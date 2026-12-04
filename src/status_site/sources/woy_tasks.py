@@ -352,6 +352,90 @@ def slug_to_task_id(tasks_dir: Path, slug: str) -> Optional[str]:
     return None
 
 
+def _time_ago_short(created_epoch: float, now: float) -> str:
+    """Compact "Nm" / "Nh" / "Nd" age for the todo-meta slot.
+
+    Mirrors ``waiting_on_you._time_ago`` but takes epoch floats to
+    avoid re-parsing ISO strings when the caller already has one.
+    """
+    if not created_epoch:
+        return ""
+    delta_sec = max(0, int(now - created_epoch))
+    if delta_sec < 60:
+        return f"{delta_sec}s"
+    minutes = delta_sec // 60
+    if minutes < 60:
+        return f"{minutes}m"
+    hours = minutes // 60
+    if hours < 24:
+        rem_min = minutes % 60
+        return f"{hours}h" + (f" {rem_min}m" if rem_min else "")
+    days = hours // 24
+    return f"{days}d"
+
+
+def build_card_rows(rows: Iterable[dict], *, now: float) -> list[dict]:
+    """Shape kind=woy rows as Agent UI Todo dicts for the Overview card list.
+
+    One dict per task, matching the TS ``Todo`` shape the ``TodoCard``
+    React component on #todos route already consumes:
+
+        {
+          id:              "task-NNNN",
+          title:           "{verb} {target}",
+          detailsExcerpt:  "<context>",
+          status:          "waiting_on_you",
+          kind:            "woy",             # tags the row for the
+                                              # frontend's POST routing
+          chipSet:         "todo"|"approval", # drives which pair of
+                                              # buttons the card shows
+          slug:            "<title-slug>",    # legacy fallback the
+                                              # /api/woy/action handler
+                                              # accepts when task_id is
+                                              # unavailable
+          when:            "Nm" | "Nh" | "Nd",
+          messages:        [],                # thread backing deferred
+                                              # to phase 3a.1
+          effort:          None,              # effort picker for woy
+                                              # tasks deferred too
+        }
+
+    The ``messages`` and ``effort`` fields are intentionally empty for
+    phase 3a — the card renders with the composer disabled and the
+    effort picker in its unset state so Jason sees the full card
+    shape without the plumbing for those being wired yet. Phase 3a.1
+    picks them up.
+    """
+    out: list[dict] = []
+    for r in rows:
+        title = str(r.get("title") or "").strip()
+        if not title:
+            continue
+        task_id = str(r.get("task_id") or "").strip()
+        if not task_id:
+            continue
+        context = str(r.get("context") or r.get("body") or "").strip()
+        chip_set = str(r.get("chip_set") or DEFAULT_CHIP_SET).lower()
+        when = _time_ago_short(float(r.get("created_epoch") or 0.0), now)
+        card: dict = {
+            "id": task_id,
+            "title": title,
+            "status": "waiting_on_you",
+            "kind": "woy",
+            "chipSet": chip_set,
+            "slug": str(r.get("slug") or ""),
+            "when": when,
+            "messages": [],
+            "unread": False,
+            "messageCount": 0,
+            "unreadCount": 0,
+        }
+        if context:
+            card["detailsExcerpt"] = context
+        out.append(card)
+    return out
+
+
 def typed_rows(rows: Iterable[dict]) -> list[dict]:
     """Shape the typed-rows the SSE snapshot carries.
 
