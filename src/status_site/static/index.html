@@ -3209,8 +3209,36 @@ function ExpandedCard({title, slug, externalLink, isPr, onClose, onDismissed}) {
   );
 }
 
-function WaitingTable({rows, handZoneMd, cardsHtml, nowMs, needsApprovalSlugs, todoChipSlugs}) {
+function WaitingTable({rows, handZoneMd, cardsHtml, cards, nowMs, needsApprovalSlugs, todoChipSlugs}) {
   const safe = rows || [];
+  // Phase 3a: ``cards`` (structured Todo-shape array) wins over the
+  // Phase-1 ``cardsHtml`` static HTML blob and the FxTable fallback.
+  // Items that are already in ``cards`` are addressable by id, so we
+  // route click → expand → effort picker / composer / Resolve/Dismiss
+  // through the React ``TodoCard`` component the #todos route already
+  // uses. Each card carries its own ``kind`` so the component can
+  // branch POST routing (asks → ``/api/todos/<id>/*``,
+  // kind=woy → ``/api/woy/action`` with a 5-s delayed POST + Undo).
+  const todoCards = React.useMemo(() => Array.isArray(cards) ? cards : [], [cards]);
+  const [cardList, setCardList] = useState(todoCards);
+  useEffect(() => { setCardList(todoCards); }, [todoCards]);
+  const onCardItemChange = useCallback((id, patch) => {
+    setCardList(prev => {
+      if (patch && patch.__archived) return prev.filter(x => x.id !== id);
+      return prev.map(x => (x.id === id ? Object.assign({}, x, patch) : x));
+    });
+  }, []);
+  // Slugs already represented by a TodoCard — skip them in the
+  // hand-zone chip subsection cloning so WoY tasks don't render twice
+  // (once as a card, once as a chip row).
+  const cardSlugSet = React.useMemo(() => {
+    const s = new Set();
+    for (const c of todoCards) {
+      const slug = c && c.slug;
+      if (slug) s.add(slug);
+    }
+    return s;
+  }, [todoCards]);
   const approvalSet = React.useMemo(() => new Set(needsApprovalSlugs || []), [needsApprovalSlugs]);
   // ``todoChipSlugs`` is the default kind=woy codepath — Done/Snooze
   // chips for plain action items. ``approvalSet`` wins if a slug is
@@ -3526,9 +3554,15 @@ function WaitingTable({rows, handZoneMd, cardsHtml, nowMs, needsApprovalSlugs, t
       const title = (strong.textContent || "").trim();
       const slug = titleSlug(title);
       if (!slug || !chipSet.has(slug)) return;
+      // Phase 3a: any slug already represented by a TodoCard
+      // (cardSlugSet) is going to render in the structured cards
+      // section below. Hide its source bullet so there's no bare
+      // "- [ ] **title**" line, but don't add a chip row either —
+      // the card IS the UI for the row now.
+      const cardTaken = cardSlugSet.has(slug);
       // approvalSet wins over todoSet if both carry the slug.
       const variant = approvalSet.has(slug) ? "approval" : "todo";
-      if (!perSlug.has(slug)) perSlug.set(slug, {title, variant, li});
+      if (!cardTaken && !perSlug.has(slug)) perSlug.set(slug, {title, variant, li});
       // Hide the source bullet — the chip subsection above IS the UI
       // for this row now (bug fix 2026-11-18: previously the markdown
       // bullet rendered a second time below the chip list, giving two
@@ -3553,7 +3587,7 @@ function WaitingTable({rows, handZoneMd, cardsHtml, nowMs, needsApprovalSlugs, t
     if (found) {
       zone.insertBefore(subsection, zone.firstChild);
     }
-  }, [handZoneMd, approvalSet, todoSet, chipSet, rowDone, nowMs]);
+  }, [handZoneMd, approvalSet, todoSet, chipSet, cardSlugSet, rowDone, nowMs]);
   // When a slug disappears from the server payload, clear its rowDone
   // state too so a future render-under-the-same-slug starts fresh.
   useEffect(() => {
@@ -3593,14 +3627,28 @@ function WaitingTable({rows, handZoneMd, cardsHtml, nowMs, needsApprovalSlugs, t
   // kind=woy / review-TODO hand-zone would render WITH a bogus
   // "(nothing waiting on you)" line below it. Bug fix 2026-11-18
   // (fix/woy-todo-semantics): aggregate the predicate.
-  // Agent UI phase 1: if the server supplied a structured HTML card
-  // list (``your_todo_cards_html``), render it in place of the old
-  // urgency-column FxTable. The markdown hand-zone block still
-  // renders above it unchanged — phase-2 work (expanded cards,
-  // intent picker, reply composer, Resolve/Dismiss) will fold the
-  // hand-zone bullets into cards too.
+  // Phase 3a: structured ``cards`` array wins — each row renders as a
+  // React ``TodoCard`` component (reused from the #todos route) so the
+  // click-to-expand / effort picker / composer / Resolve-Dismiss /
+  // Undo-strip interactions land on the Overview without a separate
+  // DOM post-render pass.
+  //
+  // Phase 1 fallback: ``cardsHtml`` static HTML blob for clients that
+  // haven't reloaded against the phase 3a bundle yet.
+  //
+  // Legacy fallback: FxTable with urgency pills.
   let table;
-  if (cardsHtml) {
+  if (cardList && cardList.length) {
+    table = h("ul", {
+      className: "todo-list",
+      "data-woy-cards": "structured",
+      "data-testid": "woy-todo-list",
+    }, cardList.map(it => h(TodoCard, {
+      key: it.id,
+      item: it,
+      onItemChange: onCardItemChange,
+    })));
+  } else if (cardsHtml) {
     table = h("div", {
       className: "woy-cards-wrap",
       "data-woy-cards": "1",
@@ -3719,7 +3767,11 @@ function YourTodoBoard({data, nowMs}) {
   const warn = list => (list && list.length)
     ? h("p", {style: {...MUTED, color: "var(--color-warn)"}}, "could not query: " + list.join(", "))
     : null;
-  const hasAsks = (d.rows || []).length > 0 || !!d.your_todo_md;
+  // Phase 3a: ``your_todo_cards`` (structured) counts toward hasAsks
+  // too — a WoY-only Overview (no hand-zone, no asks.jsonl rows) still
+  // needs the Asks group to mount so the TodoCard list renders.
+  const hasAsks = (d.rows || []).length > 0 || !!d.your_todo_md
+    || (d.your_todo_cards || []).length > 0;
   const groups = [];
   if (prs.length) {
     groups.push(h(PipelineGroup, {key: "prs", title: "PRs ready for review", count: prs.length},
@@ -3754,11 +3806,15 @@ function YourTodoBoard({data, nowMs}) {
       })));
   }
   if (hasAsks) {
-    groups.push(h(PipelineGroup, {key: "asks", title: "Asks", count: (d.rows || []).length},
+    groups.push(h(PipelineGroup, {key: "asks", title: "Asks",
+        // Phase 3a: structured cards contribute to the count too — a
+        // WoY-only Asks bucket should show (N), not (0).
+        count: (d.rows || []).length + (d.your_todo_cards || []).length},
       h(WaitingTable, {
         rows: d.rows,
         handZoneMd: d.your_todo_md,
         cardsHtml: d.your_todo_cards_html || "",
+        cards: d.your_todo_cards || [],
         needsApprovalSlugs: d.needs_approval_slugs || [],
         todoChipSlugs: d.todo_chip_slugs || [],
         nowMs,
@@ -4854,6 +4910,24 @@ function _todoPost(path, body) {
   });
 }
 function _todoBase(id) { return "/api/todos/" + encodeURIComponent(id); }
+// Phase 3a: Resolve/Dismiss for kind=woy cards goes through the
+// existing ``/api/woy/action`` endpoint. ``task-close`` = Resolved /
+// Done, ``task-reject`` = Dismissed / Reject. The handler accepts
+// either task_id or slug — we send both for robustness (task_id is
+// authoritative, slug falls back when the id is somehow unknown).
+function _woyActionPost(item, action) {
+  const key = (typeof KEY !== "undefined" && KEY) ? KEY : "";
+  return fetch("/api/woy/action", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({
+      key,
+      action,
+      task_id: item.id || "",
+      slug: item.slug || "",
+    }),
+  });
+}
 function _todoFormatTime(at) {
   if (!at) return "";
   const d = new Date(at);
@@ -4961,6 +5035,18 @@ function TodoCard({item, onItemChange}) {
   const [settled, setSettled] = useState(null); // {verb, resolution}
   const headerRef = useRef(null);
   const taRef = useRef(null);
+  // Phase 3a: kind=woy cards Resolve/Dismiss go through /api/woy/action.
+  // Effort picker + composer wiring for WoY is deferred to 3a.1 — the
+  // UI still renders both so Jason sees the full card shape, but Send
+  // and the segments are disabled with an explanatory hint.
+  const isWoy = item.kind === "woy";
+  const chipSet = (item.chipSet || item.chip_set || "todo").toLowerCase();
+  const resolveVerbLabels = isWoy && chipSet === "approval"
+    ? {primary: "Accept", secondary: "Reject"}
+    : isWoy
+      ? {primary: "Done", secondary: "Snooze"}
+      : {primary: "Resolve", secondary: "Dismiss"};
+  const pendingPostRef = useRef(null);
 
   useEffect(() => {
     if (expanded) _todoExpandedIds.add(item.id);
@@ -4969,11 +5055,24 @@ function TodoCard({item, onItemChange}) {
 
   // Undo window: 5 seconds after Resolve/Dismiss. When it elapses, the
   // card archives itself out of the list via onItemChange(..., {__archived: true}).
+  // For kind=woy cards we DELAY the backend POST to the archive point
+  // too — the task store's woy_close transition is terminal, so firing
+  // the POST immediately would strand a user who clicks Undo (the task
+  // would already be done=rejected and ``reopen`` isn't supported for
+  // WoY). Delaying keeps Undo genuinely reversible without a server
+  // round-trip.
   useEffect(() => {
     if (!settled) return;
-    const t = setTimeout(() => onItemChange(item.id, {__archived: true}), 5000);
+    const t = setTimeout(() => {
+      if (isWoy && pendingPostRef.current) {
+        const {action} = pendingPostRef.current;
+        _woyActionPost(item, action).catch(() => {});
+        pendingPostRef.current = null;
+      }
+      onItemChange(item.id, {__archived: true});
+    }, 5000);
     return () => clearTimeout(t);
-  }, [settled, item.id, onItemChange]);
+  }, [settled, item.id, onItemChange, isWoy, item]);
 
   // Auto-grow the composer textarea against its content (capped by CSS max-height).
   useEffect(() => {
@@ -5045,6 +5144,22 @@ function TodoCard({item, onItemChange}) {
   }
 
   function resolve(resolution) {
+    if (isWoy) {
+      // chip_set=approval cards reuse the "resolved" path for Accept
+      // and the "dismissed" path for Reject; chip_set=todo cards map
+      // "resolved" → task-close (Done) and "dismissed" → task-snooze
+      // (Snooze — the common dismissal verb for an action item that
+      // Jason wants to push off, not reject outright).
+      const action = resolution === "resolved"
+        ? "task-close"
+        : (chipSet === "approval" ? "task-reject" : "task-snooze");
+      const verb = resolution === "resolved"
+        ? resolveVerbLabels.primary
+        : resolveVerbLabels.secondary;
+      pendingPostRef.current = {action};
+      setSettled({verb, resolution});
+      return;
+    }
     const verb = resolution === "resolved" ? "Resolved" : "Dismissed";
     setSettled({verb, resolution});
     // Best-effort POST — the undo path still works regardless, and
@@ -5055,6 +5170,12 @@ function TodoCard({item, onItemChange}) {
   function reopen() {
     if (!settled) return;
     setSettled(null);
+    if (isWoy) {
+      // Cancel the pending delayed POST — the task was never actually
+      // closed server-side, so nothing to reverse.
+      pendingPostRef.current = null;
+      return;
+    }
     _todoPost(_todoBase(item.id) + "/reopen").catch(() => {});
   }
 
@@ -5116,8 +5237,10 @@ function TodoCard({item, onItemChange}) {
         : null,
       h(EffortPicker, {
         level: effort, onSet: setEffort,
-        busy: effortBusy, error: effortError,
+        busy: effortBusy || isWoy, error: effortError,
       }),
+      isWoy ? h("p", {className: "effort-hint todo-woy-deferred"},
+        "Effort picker for WoY tasks lands in phase 3a.1.") : null,
       h("div", {className: "todo-thread"},
         h("div", {
           className: "conversation",
@@ -5132,22 +5255,23 @@ function TodoCard({item, onItemChange}) {
             }, "Claude is on it…")
           : null,
       ),
-      h("form", {className: "composer", onSubmit: send},
+      h("form", {className: "composer", onSubmit: isWoy ? e => e.preventDefault() : send},
         h("textarea", {
           ref: taRef,
           "aria-label": "Reply to " + item.title,
           "data-testid": "composer-" + item.id,
-          placeholder: "Reply to Claude",
+          placeholder: isWoy ? "Reply backing for WoY lands in phase 3a.1" : "Reply to Claude",
           value: draft,
           rows: 1,
+          disabled: isWoy,
           onChange: e => setDraft(e.target.value),
-          onKeyDown: onComposerKeyDown,
+          onKeyDown: isWoy ? undefined : onComposerKeyDown,
         }),
         h("button", {
           type: "submit",
           className: "btn btn-primary btn-send",
           "data-testid": "send-" + item.id,
-          disabled: draft.trim() === "",
+          disabled: isWoy || draft.trim() === "",
         }, "Send"),
       ),
       sendError ? h("p", {role: "alert", className: "form-error"}, sendError) : null,
@@ -5156,16 +5280,16 @@ function TodoCard({item, onItemChange}) {
           type: "button",
           className: "btn btn-neutral",
           "data-testid": "resolve-" + item.id,
-          "aria-label": "Resolve " + item.title,
+          "aria-label": resolveVerbLabels.primary + " " + item.title,
           onClick: () => resolve("resolved"),
-        }, "Resolve"),
+        }, resolveVerbLabels.primary),
         h("button", {
           type: "button",
           className: "btn btn-ghost",
           "data-testid": "dismiss-" + item.id,
-          "aria-label": "Dismiss " + item.title,
+          "aria-label": resolveVerbLabels.secondary + " " + item.title,
           onClick: () => resolve("dismissed"),
-        }, "Dismiss"),
+        }, resolveVerbLabels.secondary),
       ),
     ) : null,
   );

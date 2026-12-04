@@ -120,6 +120,50 @@ def _time_ago(created: str, now: datetime | None) -> str:
     return f"{days}d"
 
 
+def build_card_rows(
+    records: Sequence[dict], *, now: datetime | None = None
+) -> list[dict]:
+    """Shape unresolved asks as Agent UI Todo dicts for the Overview cards.
+
+    Mirrors the TS ``Todo`` shape the ``TodoCard`` React component on
+    the #todos route already reads. The frontend hands each dict to
+    ``TodoCard`` directly, so the fields the component needs — ``id``,
+    ``title``, ``detailsExcerpt``, ``when`` — all land pre-shaped. The
+    ``kind`` tag is ``"ask"`` so the frontend keeps POSTing to
+    ``/api/todos/<id>/{resolve,reopen,effort,messages}`` (the Phase 2
+    backend routes already wired for asks).
+
+    ``messages`` is empty here — the per-ask thread file is pulled in
+    by :func:`status_site.server.build_todo_snapshot_fields` for the
+    SSE snapshot. The Overview cards don't need it on first render
+    (the composer is empty and the thread loads on click-expand in a
+    follow-up SSE tick).
+    """
+    pending = unresolved_asks(records)
+    if not pending:
+        return []
+    out: list[dict] = []
+    for rec in pending:
+        title, gist = _split_title_gist(str(rec.get("text", "")))
+        if not title:
+            continue
+        card: dict = {
+            "id": str(rec.get("id") or ""),
+            "title": title,
+            "status": "waiting_on_you",
+            "kind": "ask",
+            "when": _time_ago(str(rec.get("created") or ""), now),
+            "messages": [],
+            "unread": False,
+            "messageCount": 0,
+            "unreadCount": 0,
+        }
+        if gist:
+            card["detailsExcerpt"] = gist
+        out.append(card)
+    return out
+
+
 def render_cards(
     records: Sequence[dict], *, now: datetime | None = None
 ) -> str:

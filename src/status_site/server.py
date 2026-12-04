@@ -2380,9 +2380,13 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
             filter_dismissed_hand_zone(your_todo_md_raw, dismissed)
             if dismissed else your_todo_md_raw
         )
-        # Splice in ``kind=woy`` SM tasks as bold-title bullets so the
-        # WaitingTable chip flow renders them; the structured
-        # ``woy_tasks`` row set rides on the payload too.
+        # ``kind=woy`` SM tasks now render as structured TodoCards on
+        # the Overview via ``your_todo_cards`` (phase 3a). The markdown
+        # splice + chip subsection cloning stays as a fallback for
+        # clients that haven't reloaded against the phase 3a bundle;
+        # the frontend de-dups by matching slugs between cardSlugSet
+        # and the hand-zone chip pass, so a WoY task renders exactly
+        # once in a reloaded browser.
         woy_task_rows = _woy_tasks.scan_woy_tasks(_tasks_dir(), now=now)
         if dismissed:
             woy_task_rows = [
@@ -2464,6 +2468,16 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
             # non-empty; the FxTable fallback remains in place for
             # anyone still on the markdown path.
             "your_todo_cards_html": _waiting_on_you.render_cards(ask_rows),
+            # Agent UI phase 3a — structured Todo-shape rows for the
+            # Overview's expanded TODO card renderer. Unions ASK items
+            # (POST → /api/todos/<id>/...) with kind=woy SM tasks
+            # (POST → /api/woy/action). Frontend prefers this list
+            # when non-empty; the HTML/markdown paths stay as fallback
+            # for clients that haven't reloaded the bundle.
+            "your_todo_cards": (
+                _waiting_on_you.build_card_rows(ask_rows)
+                + _woy_tasks.build_card_rows(woy_task_rows, now=now)
+            ),
             "needs_approval_slugs": needs_approval,
             "todo_chip_slugs": todo_chip_slugs,
             "external_todos_md": external_todos_md,
