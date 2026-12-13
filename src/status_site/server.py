@@ -107,6 +107,7 @@ from status_site.history import (
 from status_site.sources import (
     done_today as _done_today,
     known_issues as _known_issues,
+    modern_mud_swarm as _modern_mud_swarm,
     pipeline as _pipeline,
     pipeline_liveness as _pipeline_liveness,
     review_queue as _review_queue,
@@ -1696,6 +1697,9 @@ DONE_TODAY_END = "<!-- done-today:end -->"
 KNOWN_ISSUES_START = "<!-- known-issues:start -->"
 KNOWN_ISSUES_END = "<!-- known-issues:end -->"
 
+MODERN_MUD_SWARM_START = "<!-- modern-mud-swarm:start -->"
+MODERN_MUD_SWARM_END = "<!-- modern-mud-swarm:end -->"
+
 TRACKED_TASKS_START = "<!-- tracked-tasks:start -->"
 TRACKED_TASKS_END = "<!-- tracked-tasks:end -->"
 
@@ -1775,6 +1779,12 @@ def _known_issues_fallback(rendered: str) -> str:
     return (
         "\n## Known issues I'm on\n"
         f"{KNOWN_ISSUES_START}\n{rendered}\n{KNOWN_ISSUES_END}\n"
+    )
+
+def _modern_mud_swarm_fallback(rendered: str) -> str:
+    return (
+        "\n## Modern MUD swarm (tonight 2026-12-12)\n"
+        f"{MODERN_MUD_SWARM_START}\n{rendered}\n{MODERN_MUD_SWARM_END}\n"
     )
 
 
@@ -2301,6 +2311,9 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
     def _render_known_issues() -> dict:
         return {"markdown": _known_issues.render(cfg.status_dir / "known-issues.md")}
 
+    def _render_modern_mud_swarm() -> dict:
+        return {"markdown": _modern_mud_swarm.render(cfg.status_dir / "modern-mud-swarm.md")}
+
     def _render_schedules() -> dict:
         """Active scheduled jobs (issue #810, Phase 1).
 
@@ -2626,6 +2639,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         "tracked_tasks": _render_tracked_tasks,
         "done_today": _render_done_today,
         "known_issues": _render_known_issues,
+        "modern_mud_swarm": _render_modern_mud_swarm,
         "schedules": _render_schedules,
         "page:chat": _render_page_chat,
         "page:bugs": _render_page_bugs,
@@ -2713,6 +2727,12 @@ def overview_splice_sections(
             KNOWN_ISSUES_END,
             _md("known_issues"),
             _known_issues_fallback,
+        ),
+        (
+            MODERN_MUD_SWARM_START,
+            MODERN_MUD_SWARM_END,
+            _md("modern_mud_swarm"),
+            _modern_mud_swarm_fallback,
         ),
     ]
 
