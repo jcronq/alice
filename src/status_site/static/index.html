@@ -1207,6 +1207,7 @@ const TIERS = [
   {id: "middle", title: "In flight", hint: "agent actively working right now", sections: ["in_flight"]},
   {id: "blocked", title: "Blocked", hint: "stalled, needs manual unblock", sections: ["blocked"]},
   {id: "bottom", title: "Recent", hint: "already handled", sections: ["done_today"]},
+  {id: "mud_swarm", title: "Modern MUD swarm (tonight 2026-12-12)", hint: "live PR + issue traffic", sections: ["modern_mud_swarm"]},
   {id: "thinking", title: "Thinking queue", aside: true, sections: ["thinking_queue"]},
   {id: "health", title: "System health", aside: true, sections: ["system_health"]},
 ];
@@ -1216,6 +1217,7 @@ const SECTION_ORDER = TIERS.flatMap(t => t.sections);
 const SECTION_LABELS = {
   thinking_queue: "Thinking's work",
   system_health: "Health",
+  modern_mud_swarm: "Modern MUD swarm (tonight 2026-12-12)",
 };
 
 // ── 3. SSE parser ─────────────────────────────────────────────────
