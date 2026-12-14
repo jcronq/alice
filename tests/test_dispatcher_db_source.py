@@ -30,6 +30,7 @@ import pytest
 from alice_forge.dispatcher.db_source import (
     _issue_numbers,
     _parse_gh_item_id,
+    _write_divergence_note,
     compare_shadow_results,
     db_list_open_done_sm_issues,
     db_list_sm_issues,
@@ -259,9 +260,134 @@ def test_compare_shadow_results_silent_when_identity_sets_match(
 
 
 def test_issue_numbers_drops_malformed_rows() -> None:
-    assert _issue_numbers(
-        [{"number": 1}, {"number": "two"}, {"number": None}, {}]
-    ) == {1}
+    assert _issue_numbers([{"number": 1}, {"number": "two"}, {"number": None}, {}]) == {
+        1
+    }
+
+
+# ---------------------------------------------------------------------------
+# Per-day dedupe on divergence notes (noise fix: persistent divergence
+# at 30s cadence used to write ~2,880 identical notes per day).
+
+
+def test_compare_shadow_results_dedupes_identical_divergence_within_day(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Second identical divergence in the same UTC day is suppressed.
+
+    This is the noise fix — a persistent gh=5/db=0 divergence used to
+    land ~2,880 notes/day. With the dedupe, the first occurrence
+    writes, every subsequent same-key call skips silently.
+    """
+    gh = [{"number": n} for n in (710, 785, 790, 805, 815)]
+    db: list[dict[str, int]] = []
+    logs: list[str] = []
+
+    # Call twice with the same identity — should write exactly once.
+    for _ in range(2):
+        divergent = compare_shadow_results(
+            gh_result=gh,
+            db_result=db,
+            source_name="gh_list_stale_closed_sm_issues",
+            repo="jcronq/alice",
+            notes_dir=tmp_path,
+            log=logs.append,
+        )
+        assert divergent is True
+
+    notes = list(tmp_path.glob("dispatcher-shadow-*.json"))
+    assert len(notes) == 1, f"dedupe failed: expected 1 note, got {len(notes)}"
+    # Ledger landed and recorded one key for today.
+    ledger = tmp_path / ".dispatcher-shadow-ledger.json"
+    assert ledger.is_file()
+    data = json.loads(ledger.read_text(encoding="utf-8"))
+    assert len(data["keys"]) == 1
+
+
+def test_compare_shadow_results_distinct_divergent_sets_both_write(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Different ``(source, repo, gh_only, db_only)`` → distinct ledger keys.
+
+    Assertion is on the ledger's recorded keys (one per distinct
+    divergence identity). We don't glob the notes dir here — the
+    existing on-disk filename is ``dispatcher-shadow-<second>-<pid>``,
+    so two writes inside the same wall-clock second collide on
+    filename (unrelated pre-existing property of the filename scheme;
+    at the 30s dispatcher cadence it doesn't trigger in prod).
+    """
+    logs: list[str] = []
+    # Diff #1: gh_only={1}, db_only={3}.
+    compare_shadow_results(
+        gh_result=[{"number": 1}, {"number": 2}],
+        db_result=[{"number": 2}, {"number": 3}],
+        source_name="gh_list_sm_issues",
+        repo="jcronq/alice",
+        notes_dir=tmp_path,
+        log=logs.append,
+    )
+    # Diff #2: different gh_only set → distinct key.
+    compare_shadow_results(
+        gh_result=[{"number": 10}, {"number": 2}],
+        db_result=[{"number": 2}, {"number": 3}],
+        source_name="gh_list_sm_issues",
+        repo="jcronq/alice",
+        notes_dir=tmp_path,
+        log=logs.append,
+    )
+    # Diff #3: same identity as #1 → dedupe'd, no new ledger entry.
+    compare_shadow_results(
+        gh_result=[{"number": 1}, {"number": 2}],
+        db_result=[{"number": 2}, {"number": 3}],
+        source_name="gh_list_sm_issues",
+        repo="jcronq/alice",
+        notes_dir=tmp_path,
+        log=logs.append,
+    )
+
+    ledger = tmp_path / ".dispatcher-shadow-ledger.json"
+    assert ledger.is_file()
+    data = json.loads(ledger.read_text(encoding="utf-8"))
+    assert len(data["keys"]) == 2, (
+        f"expected 2 distinct ledger keys, got {len(data['keys'])}: {data['keys']}"
+    )
+
+
+def test_write_divergence_note_stale_ledger_date_is_reset(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Ledger from an earlier UTC day doesn't suppress today's write.
+
+    Hand-crafts a stale ledger carrying today's key with yesterday's
+    date and verifies the note is written anyway (and the ledger
+    is rewritten to today).
+    """
+    ledger = tmp_path / ".dispatcher-shadow-ledger.json"
+    # Prime the ledger with a bogus key under a stale date. The key
+    # is arbitrary — stale-date path shouldn't even hash-compare.
+    ledger.write_text(
+        json.dumps({"date": "1999-01-01", "keys": ["deadbeef"]}),
+        encoding="utf-8",
+    )
+    path = _write_divergence_note(
+        notes_dir=tmp_path,
+        source_name="gh_list_sm_issues",
+        repo="jcronq/alice",
+        gh_only={1},
+        db_only={3},
+        gh_count=2,
+        db_count=2,
+        log=lambda _s: None,
+    )
+    assert path is not None
+    assert path.is_file()
+    # Ledger date is now today and the old stale key is gone.
+    fresh = json.loads(ledger.read_text(encoding="utf-8"))
+    from datetime import datetime, timezone
+
+    assert fresh["date"] == datetime.now(timezone.utc).date().isoformat()
+    assert "deadbeef" not in fresh["keys"]
+    assert len(fresh["keys"]) == 1
 
 
 # ---------------------------------------------------------------------------
