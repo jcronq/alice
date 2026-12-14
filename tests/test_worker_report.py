@@ -206,6 +206,100 @@ def test_validate_worker_report_allows_null_baseline_for_tactical_diff() -> None
 
 
 # ---------------------------------------------------------------------------
+# kind='config' live_verified substitution rule
+#
+# Host-only config work (systemd units, llama-server services, ollama
+# pulls, sandbox YAML edits) has no git repo + no test suite. A
+# non-trivial live_verified claim substitutes for a missing
+# commit_sha / full_suite_after when kind='config'. See
+# ``feedback_report_check_schema_overfits_to_code``.
+
+
+def _host_only_config_report(live_verified: str) -> dict:
+    return {
+        "kind": "config",
+        "branch": None,
+        "commit_sha": None,
+        "pr_url": None,
+        "baseline_suite": None,
+        "full_suite_after": None,
+        "live_verified": live_verified,
+        "amendments_addressed": [],
+        "unresolved": [],
+        "lessons": ["host-only config, no git / no test suite"],
+    }
+
+
+def test_config_accepts_live_verified_substitute_for_missing_commit_and_suite() -> None:
+    report = _host_only_config_report(
+        "ssh aimax1 systemctl status llama-qwen4: active (running) since 2026-12-14"
+    )
+    assert worker_report.validate_worker_report(report) == []
+
+
+def test_config_rejects_empty_live_verified_when_commit_and_suite_missing() -> None:
+    report = _host_only_config_report("")
+    issues = worker_report.validate_worker_report(report)
+    assert any("commit_sha" in issue for issue in issues)
+    assert any("full_suite_after" in issue for issue in issues)
+
+
+def test_config_rejects_too_short_live_verified_when_commit_and_suite_missing() -> None:
+    # Guard: a trivial live_verified ("ok", "done", "5 chars") must
+    # not be accepted as a substitute. The bar is "specific enough
+    # to be actionable during triage."
+    report = _host_only_config_report("5char")
+    issues = worker_report.validate_worker_report(report)
+    assert any("commit_sha" in issue for issue in issues)
+    assert any("full_suite_after" in issue for issue in issues)
+
+
+def test_config_rejects_whitespace_only_live_verified() -> None:
+    # 30 spaces: length > min, but strips to empty — should NOT
+    # qualify for the substitution.
+    report = _host_only_config_report(" " * 30)
+    issues = worker_report.validate_worker_report(report)
+    assert any("commit_sha" in issue for issue in issues)
+
+
+def test_config_still_valid_when_commit_and_suite_populated() -> None:
+    # Pre-existing behavior: a config report WITH commit+suite is
+    # still accepted (live_verified can be short / absent).
+    report = _ok_code_report()
+    report["kind"] = "config"
+    report["live_verified"] = "n/a"
+    assert worker_report.validate_worker_report(report) == []
+
+
+def test_code_does_not_get_live_verified_substitute() -> None:
+    # Only kind='config' gets the substitution. kind='code' with a
+    # populated live_verified but null commit_sha must still fail.
+    report = _ok_code_report()
+    report["commit_sha"] = None
+    report["live_verified"] = (
+        "ran the deployed service end-to-end against the staging URL"
+    )
+    issues = worker_report.validate_worker_report(report)
+    assert any("commit_sha" in issue for issue in issues)
+
+
+def test_config_substitute_covers_commit_only() -> None:
+    # A host-only config worker that CAN run tests but has no repo
+    # (or vice versa) should be accepted when the one missing field
+    # is covered by live_verified. Partial substitution works.
+    report = _host_only_config_report(
+        "verified via curl http://127.0.0.1:8080/v1/models returned qwen4-35b"
+    )
+    report["full_suite_after"] = {
+        "passed": 1,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+    }
+    assert worker_report.validate_worker_report(report) == []
+
+
+# ---------------------------------------------------------------------------
 # looks_like_done_without_evidence (Stop-evidence overlay)
 
 
