@@ -188,11 +188,40 @@ def parse_worker_report(text: str) -> Optional[dict[str, Any]]:
 # report; the empty-string / unknown-kind case falls through to the
 # strictest shape (code) so a worker that forgot to set ``kind``
 # gets the most informative error list.
+#
+# Substitution rule for ``kind='config'``: host-only config work
+# (systemd units on aimax1, llama-server services, ollama pulls,
+# sandbox YAML edits inside the container) legitimately has no git
+# repo + no test suite. For those reports, a non-trivial
+# ``live_verified`` claim substitutes for a missing ``commit_sha``
+# and/or ``full_suite_after`` — see ``_CONFIG_LIVE_VERIFIED_SUBSTITUTE``
+# and ``feedback_report_check_schema_overfits_to_code`` for the
+# recurring false-positive this closes. Only ``kind='config'`` gets
+# the substitution; ``code`` still requires a commit + test counts,
+# and ``research`` already requires ``live_verified`` directly.
 _REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "code": ("commit_sha", "full_suite_after"),
     "config": ("commit_sha", "full_suite_after"),
     "research": ("live_verified",),
 }
+
+
+# Fields whose absence a sufficiently-specific ``live_verified``
+# claim is allowed to cover when ``kind='config'``. Keep the set
+# small and explicit — expanding the substitution surface is a
+# schema change, not a config knob.
+_CONFIG_LIVE_VERIFIED_SUBSTITUTE: frozenset[str] = frozenset(
+    {"commit_sha", "full_suite_after"}
+)
+
+
+# Minimum character count for the substitute ``live_verified`` claim.
+# The bar is "specific enough to be actionable during triage" — a
+# bare ``"ok"`` / ``"done"`` does not qualify. 20 chars is enough
+# for a path + what-was-checked phrase ("ssh aimax1 systemctl status
+# llama-qwen4") without being so tight a real verification string
+# fails it.
+_LIVE_VERIFIED_MIN_CHARS = 20
 
 
 _SUITE_SUBFIELDS: tuple[str, ...] = ("passed", "failed", "errors", "skipped")
@@ -208,6 +237,13 @@ def validate_worker_report(report: dict[str, Any]) -> list[str]:
     but does not police the content ("is this SHA real on origin?").
     Live correctness is a Speaking-side triage decision; the parser
     only guards against workers that said "done" without evidence.
+
+    ``kind='config'`` carve-out: when the report's ``live_verified``
+    string is >= ``_LIVE_VERIFIED_MIN_CHARS`` of non-whitespace
+    content, a missing ``commit_sha`` and/or ``full_suite_after``
+    is accepted on the grounds that host-only config work has no
+    git + no test suite to point at. See the
+    ``_CONFIG_LIVE_VERIFIED_SUBSTITUTE`` block above.
     """
     issues: list[str] = []
     kind = report.get("kind")
@@ -219,9 +255,25 @@ def validate_worker_report(report: dict[str, Any]) -> list[str]:
     else:
         required = _REQUIRED_FIELDS[kind]
 
+    live_verified_raw = report.get("live_verified")
+    live_verified_text = (
+        live_verified_raw.strip()
+        if isinstance(live_verified_raw, str)
+        else ""
+    )
+    config_substitute_active = (
+        kind == "config"
+        and len(live_verified_text) >= _LIVE_VERIFIED_MIN_CHARS
+    )
+
     for field in required:
         value = report.get(field)
         if value in (None, "", [], {}):
+            if (
+                config_substitute_active
+                and field in _CONFIG_LIVE_VERIFIED_SUBSTITUTE
+            ):
+                continue
             issues.append(f"{field} is required for kind={kind!r} but is empty")
 
     # Suite-shape checks apply whenever the field is present AND the
