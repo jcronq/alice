@@ -36,6 +36,7 @@ Known fidelity gaps (acknowledged, filed as follow-ons):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -272,6 +273,98 @@ def _default_shadow_notes_dir() -> pathlib.Path:
     return DEFAULT_DB_PATH.parent.parent / "notes"
 
 
+def _default_shadow_ledger_path(notes_dir: pathlib.Path) -> pathlib.Path:
+    """Resolve the per-day dedupe ledger path for a given notes dir.
+
+    Lives inside ``notes_dir`` as a leading-dot ``.json`` file. The
+    memory worker's inbox drain skips dotfiles and non-``.md``
+    extensions (see :func:`_list_inbox_notes` in
+    ``alice_thinking/memory_worker/stage_b.py``) so the ledger is
+    invisible to the drain. Keeping it co-located with the notes
+    it tracks also gives tests clean per-``tmp_path`` isolation.
+    """
+    return notes_dir / ".dispatcher-shadow-ledger.json"
+
+
+def _divergence_key(
+    source_name: str,
+    repo: str,
+    gh_only: set[int],
+    db_only: set[int],
+) -> str:
+    """SHA1 hex of the divergence identity.
+
+    Two divergences with the same ``(source, repo, gh_only, db_only)``
+    produce the same key — the per-day ledger dedupes on this value.
+    Counts are deliberately NOT part of the key: a persistent 5-vs-0
+    divergence on the same issue set should re-key identically no
+    matter how many times it's observed.
+    """
+    payload = json.dumps(
+        {
+            "source": source_name,
+            "repo": repo,
+            "gh_only": sorted(gh_only),
+            "db_only": sorted(db_only),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+def _load_ledger(ledger_path: pathlib.Path, today: str) -> set[str]:
+    """Read the ledger file and return today's dedupe keys.
+
+    Returns an empty set when the file is missing, unreadable,
+    malformed, or carries a stale date — all of which mean "no
+    prior keys for today" and the write should proceed.
+    """
+    try:
+        raw = ledger_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return set()
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return set()
+    if not isinstance(data, dict) or data.get("date") != today:
+        return set()
+    keys = data.get("keys")
+    if not isinstance(keys, list):
+        return set()
+    return {k for k in keys if isinstance(k, str)}
+
+
+def _save_ledger(
+    ledger_path: pathlib.Path,
+    today: str,
+    keys: set[str],
+    log: Callable[[str], None],
+) -> None:
+    """Persist today's keys. Failures log but don't raise.
+
+    A failed save degrades dedupe to in-memory-only for the current
+    process — still better than the un-deduped behaviour it
+    replaces, so swallow the OSError rather than crash the dispatcher.
+    """
+    try:
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        ledger_path.write_text(
+            json.dumps(
+                {"date": today, "keys": sorted(keys)},
+                separators=(",", ":"),
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        log(
+            f"[sm-dispatcher] shadow-diff: failed to save ledger "
+            f"{ledger_path}: {type(exc).__name__}: {exc}"
+        )
+
+
 def _issue_numbers(items: list[dict[str, Any]]) -> set[int]:
     """Project an issue list to the set of issue numbers.
 
@@ -298,13 +391,21 @@ def _write_divergence_note(
     gh_count: int,
     db_count: int,
     log: Callable[[str], None],
+    ledger_path: Optional[pathlib.Path] = None,
 ) -> Optional[pathlib.Path]:
     """Persist one structured JSON note describing a divergence.
 
-    One note per divergent call. The note carries enough shape to
-    answer "which issue, which call, which side" without opening the
-    DB. Tagged ``dispatcher-shadow`` so the memory worker drains it
-    into the vault audit trail.
+    One note per divergent call — deduped so a persistent divergence
+    (same ``(source, repo, gh_only, db_only)``) writes at most one
+    note per UTC day. The dispatcher runs every ~30s so without the
+    dedupe a steady divergence produced ~2,880 identical-content
+    notes per day (#noise-fix). The audit-trail intent is preserved:
+    first occurrence of each distinct divergence still lands a note.
+
+    The note carries enough shape to answer "which issue, which
+    call, which side" without opening the DB. Tagged
+    ``dispatcher-shadow`` so the memory worker drains it into the
+    vault audit trail.
     """
     try:
         notes_dir.mkdir(parents=True, exist_ok=True)
@@ -313,6 +414,16 @@ def _write_divergence_note(
             f"[sm-dispatcher] shadow-diff: notes dir unavailable "
             f"({notes_dir}): {type(exc).__name__}: {exc}"
         )
+        return None
+
+    today = datetime.now(timezone.utc).date().isoformat()
+    key = _divergence_key(source_name, repo, gh_only, db_only)
+    ledger = ledger_path or _default_shadow_ledger_path(notes_dir)
+    seen = _load_ledger(ledger, today)
+    if key in seen:
+        # Silent skip — logging each suppression would re-create the
+        # noise this fix is killing. One-time per-key suppression
+        # ran on the first-occurrence note; nothing more to say.
         return None
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
@@ -340,6 +451,12 @@ def _write_divergence_note(
             f"{path}: {type(exc).__name__}: {exc}"
         )
         return None
+    # Record the key so subsequent calls today with the same identity
+    # skip the write. Ledger failure is non-fatal: dedupe degrades to
+    # in-memory-only for the current process, still better than the
+    # un-deduped baseline.
+    seen.add(key)
+    _save_ledger(ledger, today, seen, log)
     return path
 
 
@@ -351,6 +468,7 @@ def compare_shadow_results(
     repo: str,
     notes_dir: Optional[pathlib.Path] = None,
     log: Callable[[str], None] = lambda s: None,
+    ledger_path: Optional[pathlib.Path] = None,
 ) -> bool:
     """Compare identity sets, log divergence, return True when divergent.
 
@@ -388,6 +506,7 @@ def compare_shadow_results(
         gh_count=len(gh_numbers),
         db_count=len(db_numbers),
         log=log,
+        ledger_path=ledger_path,
     )
     return True
 
