@@ -95,6 +95,21 @@ services:
       ALICE_A2A_HOST: "${ALICE_A2A_HOST:-0.0.0.0}"
       ALICE_A2A_PRINCIPAL: "${ALICE_A2A_PRINCIPAL:-a2a}"
       ALICE_A2A_EXTERNAL_URL: "${ALICE_A2A_EXTERNAL_URL:-}"
+      # Sub-agent parent relay. Three knobs for the CLIENT side —
+      # unset on production alice (it's the PARENT), set in alice.env
+      # on sub-Alice deployments that re-use this image (experimental,
+      # grand-alice). Empty = no-op; core.parent_relay.send() returns
+      # False silently and never raises. For the SERVER side,
+      # mind/config/sub_agents.yaml names env vars whose values must
+      # be present in the container — add passthrough entries below
+      # (one per configured sub-Alice).
+      ALICE_PARENT_RELAY_URL: "${ALICE_PARENT_RELAY_URL:-}"
+      ALICE_PARENT_RELAY_TOKEN: "${ALICE_PARENT_RELAY_TOKEN:-}"
+      ALICE_INSTANCE_ID: "${ALICE_INSTANCE_ID:-}"
+      # Server-side inbound token map. One passthrough per instance
+      # listed in sub_agents.yaml. Add more as new sub-Alice
+      # deployments are provisioned.
+      ALICE_SUB_AGENT_TOKEN_EXPERIMENTAL_BAZZITE: "${ALICE_SUB_AGENT_TOKEN_EXPERIMENTAL_BAZZITE:-}"
       # WS gateway (issue #430). Opt-in via the bearer token; when
       # ALICE_WS_GATEWAY_TOKEN is empty the speaking daemon skips the
       # listener and the published host port has nothing behind it.

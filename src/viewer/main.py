@@ -1735,6 +1735,27 @@ def create_app(paths: Paths | None = None) -> FastAPI:
         )
 
     # ------------------------------------------------------------------
+    # Sub-agent parent relay — one-way write-up channel from sandboxed
+    # sub-Alice deployments (experimental on Bazzite, grand-alice, …)
+    # to production Speaking. On receipt we drop a surface markdown
+    # into inner/surface/; the daemon's surface watcher fires a normal
+    # Speaking turn. Handler + rate-limiter + auth live in
+    # ``viewer.sub_agent_relay``; here we just wire the route and
+    # load the config once at app construction.
+
+    from . import sub_agent_relay as _sub_agent_relay
+
+    app.state.sub_agent_relay_deps = _sub_agent_relay.make_deps(
+        resolved_paths.mind_dir
+    )
+
+    @app.post("/api/sub-agent/relay")
+    async def api_sub_agent_relay(request: Request):
+        return await _sub_agent_relay.handle_relay(
+            request, app.state.sub_agent_relay_deps
+        )
+
+    # ------------------------------------------------------------------
     # Stage D review — dual-judge synthesis labeling pipeline.
     #
     # Spec: cortex-memory/research/2026-05-08-stage-d-cap-redesign-quality-gated.md
