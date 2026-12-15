@@ -30,10 +30,8 @@ Design notes:
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import difflib
-import glob
 import hashlib
 import hmac
 import json
@@ -43,13 +41,14 @@ import re
 import secrets
 import subprocess
 import time
-from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
 import yaml
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from fastapi import (
     Cookie,
     Depends,
@@ -152,27 +151,6 @@ KNOWN_CREDENTIALS = [
 
 SESSION_COOKIE = "alice_console_session"
 SESSION_TTL_SECONDS = 30 * 24 * 3600  # 30 days
-
-# ─── inference monitor ───
-# llama.cpp servers on this host. Rendered in this order on the
-# Inference tab.
-LLAMA_SERVERS = [
-    {
-        "name": "swift-qwen4-35b-a3b",
-        "port": 8033,
-        "service": "llama-server.service",
-    },
-    {
-        "name": "qwen4-35b-a3b-abliterated-q4",
-        "port": 8034,
-        "service": "llama-server-q4base.service",
-    },
-]
-INFERENCE_POLL_INTERVAL_S = 2.0
-INFERENCE_SLOT_TIMEOUT_S = 1.5
-# Hard per-sample ceiling — 60 min × 30 samples/min × (4 slots + GPU) ≈ 9000.
-INFERENCE_HISTORY_MAX_ROWS = 15000
-INFERENCE_PROPS_CACHE_TTL_S = 30.0
 
 # scrypt params — mirrors hermes' knobs; CPU-bound ~100ms on aimax1.
 SCRYPT_N = 2**14
@@ -309,6 +287,54 @@ CONFIG_FILES = {
         "services_to_bounce": ["alice-speaking"],
     },
 }
+
+# Per-hemisphere → which s6 services to bounce after a scoped
+# model.yml apply.  Thinking is watchdog'd — bounce both so the
+# watchdog doesn't resurrect the old config.  Viewer is light-weight,
+# just the one service.
+HEMISPHERE_SERVICES = {
+    "speaking": ["alice-speaking"],
+    "thinking": ["alice-thinker", "alice-thinker-watchdog"],
+    "viewer": ["alice-viewer"],
+}
+
+# When set truthy, model.yml applies skip the per-hemisphere s6 bounce
+# and succeed on the file-write alone. Used by the experimental
+# instance where s6 isn't present inside the target container; a
+# missing /run/service tree means every bounce fails and the apply
+# rolls back. Production leaves this unset (default) so every change
+# still forces a service restart.
+SKIP_BOUNCE = os.environ.get("ALICE_CONSOLE_SKIP_BOUNCE", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
+
+# Harness enum — authoritative set for V1 per spec.  Values pulled
+# from the comment block at the top of model.yml.  Anything on disk
+# outside this set is still honoured (marked custom_harness) so round-
+# tripping never loses data.
+HARNESS_CHOICES = ["claude-code", "pi", "hermes-agent", "codex"]
+
+# Harness → allowed backend values.  claude-code backends come from
+# the comment block at the top of model.yml; hermes-agent backends
+# mirror hermes' own model-provider enum.
+BACKEND_CHOICES_BY_HARNESS = {
+    "claude-code": ["subscription", "api", "bedrock"],
+    "pi": ["pi"],
+    "hermes-agent": ["anthropic", "openai", "custom", "openrouter"],
+    "codex": ["codex"],
+}
+
+# Max-OAuth-supported Claude slugs — the authoritative set for
+# claude-code + subscription.  The combobox stays editable so a new
+# slug can be typed if Anthropic releases one between redeploys.
+CLAUDE_CODE_SUBSCRIPTION_MODELS = [
+    "claude-opus-4-7",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
+]
 
 
 def _read_config_file(name: str) -> dict[str, Any]:
@@ -600,481 +626,518 @@ def _write_env_file(updates: dict[str, str]) -> None:
 
 
 # ─────────────────────────────────────────────────────────────────────
-# 8. Inference monitor (llama-server /slots scrubbing + polling)
+# 7.5. Structured config (model.yml / pi-models.json / principals.yaml)
 # ─────────────────────────────────────────────────────────────────────
-
-# PRIVACY INVARIANT (hard):
-#   Jason explicitly said "don't look at any content in the message
-#   streams the servers are processing." We NEVER touch `prompt`,
-#   `content`, message bodies, or anything string-shaped from /slots.
 #
-# The only way we touch /slots is through `_scrub_slot()` below, which
-# builds a new dict using an explicit allowlist. Even if a future
-# llama.cpp build adds a new string field, it CANNOT reach the
-# frontend — missing-from-allowlist means dropped.
-_SLOT_ALLOWED_FIELDS: tuple[str, ...] = (
-    "id",
-    "n_ctx",
-    "is_processing",
-    "id_task",
-    "n_prompt_tokens",
-    "n_prompt_tokens_processed",
-    "n_prompt_tokens_cache",
-    # llama.cpp may add these later; already numeric, keep allowlisted
-    # so they flow through if present:
-    "n_past",
-    "n_decoded",
-    "release_queued",
-    "speculative",
-)
-# Nested next_token[0] — also strict allowlist.
-_SLOT_NEXT_TOKEN_ALLOWED: tuple[str, ...] = (
-    "has_next_token",
-    "n_remain",
-    "n_decoded",
-)
-
-# Per-slot tracking state for tok/s derivation. Keyed by
-# (server_name, slot_id). Resets on task_id change.
-_INFERENCE_SLOT_STATE: dict[tuple[str, int], dict[str, Any]] = {}
-
-# Rolling history for sparklines + /api/inference/history endpoint.
-_INFERENCE_HISTORY: deque[dict[str, Any]] = deque(maxlen=INFERENCE_HISTORY_MAX_ROWS)
-
-# Cached /props response per server. Keyed by server name.
-_INFERENCE_PROPS_CACHE: dict[str, dict[str, Any]] = {}
-
-# Last scrubbed /slots snapshot per server (written by poller, read by endpoint).
-_INFERENCE_SLOTS_SNAPSHOT: dict[str, dict[str, Any]] = {}
-
-# Background poll task handle.
-_INFERENCE_POLL_TASK: asyncio.Task[None] | None = None
-_INFERENCE_HTTP_CLIENT: httpx.AsyncClient | None = None
+# These endpoints back the structured-form UI on the Config tab.  The
+# raw text editor (/api/config/{name} + /diff + /apply) stays as a
+# fallback / Advanced-view surface, but Jason's primary edits happen
+# through the structured endpoints below.  Each one round-trips
+# through ruamel.yaml (comment-preserving) or json.dumps(indent=2),
+# and bounces only the services the touched subtree actually affects.
 
 
-def _scrub_slot(raw: dict[str, Any]) -> dict[str, Any]:
-    """Build a new dict from `raw` using only the allowlist.
+def _ruamel() -> YAML:
+    """A ruamel.yaml instance tuned to minimally disturb our files.
 
-    Returns a fresh dict — the original is never passed downstream.
+    * ``preserve_quotes=True`` keeps "+1555…" strings quoted.
+    * ``width=4096`` prevents mid-string line-wrapping.
+    * indent=mapping/sequence/offset 2/4/2 matches the hand-written
+      style used across our config tree.
     """
-    out: dict[str, Any] = {}
-    for k in _SLOT_ALLOWED_FIELDS:
-        if k in raw:
-            v = raw[k]
-            # Defense in depth: allowlist values are bool/int/float —
-            # anything stringy gets dropped.
-            if isinstance(v, (bool, int, float)):
-                out[k] = v
-    nt_raw = raw.get("next_token")
-    if isinstance(nt_raw, list) and nt_raw and isinstance(nt_raw[0], dict):
-        nt_out: dict[str, Any] = {}
-        for k in _SLOT_NEXT_TOKEN_ALLOWED:
-            if k in nt_raw[0]:
-                v = nt_raw[0][k]
-                if isinstance(v, (bool, int, float)):
-                    nt_out[k] = v
-        out["next_token"] = nt_out
-    return out
+    y = YAML(typ="rt")
+    y.preserve_quotes = True
+    y.width = 4096
+    y.indent(mapping=2, sequence=4, offset=2)
+    return y
 
 
-def _derive_slot_state(scrubbed: dict[str, Any]) -> str:
-    """Map scrubbed /slots fields to a UI-level state string."""
-    if scrubbed.get("release_queued"):
-        return "release_pending"
-    if not scrubbed.get("is_processing"):
-        return "idle"
-    nt = scrubbed.get("next_token") or {}
-    n_decoded = nt.get("n_decoded")
-    if n_decoded is None:
-        n_decoded = scrubbed.get("n_decoded", 0)
-    if n_decoded and n_decoded > 0:
-        return "generating"
-    return "prompt_processing"
+def _structured_model_yml() -> dict[str, Any]:
+    """Load model.yml and shape it for the form UI."""
+    if not MODEL_YML.exists():
+        return {"error": f"missing: {MODEL_YML}"}
+    text = MODEL_YML.read_text()
+    data = yaml.safe_load(text) or {}
+    if not isinstance(data, dict):
+        return {"error": "model.yml did not parse as a mapping"}
 
-
-def _sysfs_read_int(path: str) -> int | None:
-    try:
-        with open(path) as f:
-            return int(f.read().strip())
-    except Exception:
-        return None
-
-
-def _gpu_snapshot() -> dict[str, Any]:
-    """Read AMD GPU VRAM / GTT / busy from /sys/class/drm/card*/device/."""
-    cards = sorted(glob.glob("/sys/class/drm/card[0-9]*/device"))
-    for base in cards:
-        vram_total = _sysfs_read_int(f"{base}/mem_info_vram_total")
-        if vram_total is None:
+    hemispheres: dict[str, dict[str, Any]] = {}
+    extras: list[str] = []
+    KNOWN_HEMI = {"speaking", "thinking", "viewer"}
+    NON_HEMI = {"backends", "defaults"}
+    for key, val in data.items():
+        if not isinstance(key, str):
             continue
-        vram_used = _sysfs_read_int(f"{base}/mem_info_vram_used") or 0
-        gtt_total = _sysfs_read_int(f"{base}/mem_info_gtt_total") or 0
-        gtt_used = _sysfs_read_int(f"{base}/mem_info_gtt_used") or 0
-        busy = _sysfs_read_int(f"{base}/gpu_busy_percent")
-        return {
-            "busy_pct": busy,
-            "vram_total_bytes": vram_total,
-            "vram_used_bytes": vram_used,
-            "vram_used_pct": round(100.0 * vram_used / vram_total, 2) if vram_total else 0.0,
-            "gtt_total_bytes": gtt_total,
-            "gtt_used_bytes": gtt_used,
-            "gtt_used_pct": round(100.0 * gtt_used / gtt_total, 2) if gtt_total else 0.0,
-        }
+        if key in NON_HEMI:
+            continue
+        if not isinstance(val, dict):
+            continue
+        if key in KNOWN_HEMI:
+            hemispheres[key] = _hemi_payload(key, val)
+        else:
+            extras.append(key)
+            hemispheres[key] = _hemi_payload(key, val)
+
+    backends_section = data.get("backends") or {}
+    if not isinstance(backends_section, dict):
+        backends_section = {}
     return {
-        "busy_pct": None,
-        "vram_total_bytes": 0,
-        "vram_used_bytes": 0,
-        "vram_used_pct": 0.0,
-        "gtt_total_bytes": 0,
-        "gtt_used_bytes": 0,
-        "gtt_used_pct": 0.0,
+        "hemispheres": hemispheres,
+        "extras": extras,
+        "backends": backends_section,
+        "raw": text,
+        "path": str(MODEL_YML),
+        "harness_choices": HARNESS_CHOICES,
+        "backend_choices_by_harness": BACKEND_CHOICES_BY_HARNESS,
+        "claude_code_subscription_models": CLAUDE_CODE_SUBSCRIPTION_MODELS,
+        "hemisphere_services": HEMISPHERE_SERVICES,
     }
 
 
-def _host_snapshot() -> dict[str, Any]:
-    """RAM / swap / load avg from /proc. No psutil dep."""
-    out: dict[str, Any] = {
-        "ram_total_mb": 0,
-        "ram_used_mb": 0,
-        "ram_available_mb": 0,
-        "swap_used_mb": 0,
-        "load_1m": None,
+def _hemi_payload(name: str, val: dict[str, Any]) -> dict[str, Any]:
+    import io as _io
+
+    harness = val.get("harness")
+    custom_harness = bool(harness) and harness not in HARNESS_CHOICES
+    # ``enabled`` is a bool gate honored by each daemon's startup
+    # (speaking/thinking/viewer; see src/core/config/model.py). Missing
+    # on disk == True so untouched model.yml files stay enabled.
+    enabled = bool(val.get("enabled", True))
+    y = _ruamel()
+    buf = _io.StringIO()
+    y.dump({name: val}, buf)
+    subtree_yaml = buf.getvalue()
+    return {
+        "harness": harness,
+        "backend": val.get("backend"),
+        "model": val.get("model"),
+        "reasoning_effort": val.get("reasoning_effort"),
+        "streaming": val.get("streaming"),
+        "enabled": enabled,
+        "custom_harness": custom_harness,
+        "raw_subtree": subtree_yaml,
+        "known": name in {"speaking", "thinking", "viewer"},
+        "extra_fields": [
+            k for k in val.keys()
+            if k not in {"harness", "backend", "model",
+                         "reasoning_effort", "streaming", "enabled"}
+        ],
     }
+
+
+def _apply_hemisphere(hemi: str, patch: dict[str, Any]) -> dict[str, Any]:
+    """Write ``patch`` into model.yml under ``hemi``, preserving the rest."""
+    if not MODEL_YML.exists():
+        return {"ok": False, "stage": "read", "error": f"missing {MODEL_YML}"}
+    y = _ruamel()
+    original_text = MODEL_YML.read_text()
     try:
-        info: dict[str, int] = {}
-        with open("/proc/meminfo") as f:
-            for line in f:
-                k, _, rest = line.partition(":")
-                parts = rest.strip().split()
-                if parts:
-                    try:
-                        info[k.strip()] = int(parts[0])
-                    except ValueError:
-                        pass
-        total = info.get("MemTotal", 0)
-        avail = info.get("MemAvailable", 0)
-        swap_total = info.get("SwapTotal", 0)
-        swap_free = info.get("SwapFree", 0)
-        out["ram_total_mb"] = total // 1024
-        out["ram_available_mb"] = avail // 1024
-        out["ram_used_mb"] = (total - avail) // 1024
-        out["swap_used_mb"] = max(0, (swap_total - swap_free) // 1024)
-    except Exception:
-        pass
-    try:
-        with open("/proc/loadavg") as f:
-            parts = f.read().split()
-        if parts:
-            out["load_1m"] = float(parts[0])
-    except Exception:
-        pass
-    return out
-
-
-def _systemctl_status(service: str) -> dict[str, Any]:
-    """Return {status, uptime_s} for a unit. Tries user scope then system.
-
-    Uses `systemctl show --property=LoadState,ActiveState,...` so we can
-    tell a genuine inactive-but-present unit from a not-loaded-in-this-scope
-    unit and fall through accordingly.
-    """
-    def _probe(scope: list[str]) -> tuple[str | None, float | None]:
-        try:
-            r = subprocess.run(
-                [
-                    "systemctl",
-                    *scope,
-                    "show",
-                    service,
-                    "--property=LoadState,ActiveState,ActiveEnterTimestampMonotonic",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=1.0,
-            )
-            props: dict[str, str] = {}
-            for line in r.stdout.splitlines():
-                if "=" in line:
-                    k, v = line.split("=", 1)
-                    props[k] = v
-            load_state = props.get("LoadState", "")
-            if load_state in ("not-found", "", "masked"):
-                return (None, None)
-            state = props.get("ActiveState") or "unknown"
-            uptime = None
-            mono_raw = props.get("ActiveEnterTimestampMonotonic", "0")
-            try:
-                mono_us = int(mono_raw)
-            except ValueError:
-                mono_us = 0
-            if mono_us > 0:
-                try:
-                    with open("/proc/uptime") as f:
-                        boot_up_s = float(f.read().split()[0])
-                    uptime = max(0.0, boot_up_s - (mono_us / 1_000_000))
-                except Exception:
-                    pass
-            return (state, uptime)
-        except Exception:
-            return (None, None)
-
-    for scope in (["--user"], []):
-        state, uptime = _probe(scope)
-        if state is not None:
-            return {"status": state, "uptime_s": uptime}
-    return {"status": "unknown", "uptime_s": None}
-
-
-async def _get_http_client() -> httpx.AsyncClient:
-    global _INFERENCE_HTTP_CLIENT
-    if _INFERENCE_HTTP_CLIENT is None:
-        _INFERENCE_HTTP_CLIENT = httpx.AsyncClient(
-            timeout=httpx.Timeout(INFERENCE_SLOT_TIMEOUT_S),
-        )
-    return _INFERENCE_HTTP_CLIENT
-
-
-async def _fetch_llama_slots(port: int) -> list[dict[str, Any]]:
-    client = await _get_http_client()
-    r = await client.get(f"http://127.0.0.1:{port}/slots")
-    r.raise_for_status()
-    data = r.json()
-    if not isinstance(data, list):
-        raise RuntimeError("slots: expected list")
-    return data
-
-
-async def _fetch_llama_props(server: dict[str, Any]) -> dict[str, Any]:
-    name = server["name"]
-    cached = _INFERENCE_PROPS_CACHE.get(name)
-    now = time.time()
-    if cached and (now - cached["ts"]) < INFERENCE_PROPS_CACHE_TTL_S:
-        return cached["props"]
-    try:
-        client = await _get_http_client()
-        r = await client.get(f"http://127.0.0.1:{server['port']}/props")
-        r.raise_for_status()
-        props = r.json()
-        trimmed = {
-            "model_alias": props.get("model_alias"),
-            "total_slots": props.get("total_slots"),
-            "build_info": props.get("build_info"),
-        }
-        _INFERENCE_PROPS_CACHE[name] = {"ts": now, "props": trimmed}
-        return trimmed
+        data = y.load(original_text)
     except Exception as e:
-        _INFERENCE_PROPS_CACHE[name] = {
-            "ts": now,
-            "props": {"model_alias": None, "total_slots": None, "error": str(e)[:80]},
-        }
-        return _INFERENCE_PROPS_CACHE[name]["props"]
+        return {"ok": False, "stage": "parse",
+                "error": f"{type(e).__name__}: {e}"}
+    if data is None:
+        data = CommentedMap()
+    if hemi not in data or not isinstance(data.get(hemi), dict):
+        data[hemi] = CommentedMap()
+    subtree = data[hemi]
+    # Apply patch field-by-field so comments on untouched lines stay
+    # anchored. Empty-string / None means "remove this field" for text
+    # fields; ``enabled`` is treated specially because False is a
+    # meaningful value we must preserve, while an omitted key means
+    # "leave whatever's on disk alone".
+    for field in ("harness", "backend", "model",
+                  "reasoning_effort", "streaming"):
+        if field not in patch:
+            continue
+        val = patch[field]
+        if val is None or val == "":
+            if field in subtree:
+                del subtree[field]
+            continue
+        subtree[field] = val
 
+    if "enabled" in patch:
+        enabled_val = patch["enabled"]
+        if enabled_val is None:
+            # Explicit null → remove the key (rely on missing == True).
+            if "enabled" in subtree:
+                del subtree["enabled"]
+        else:
+            subtree["enabled"] = bool(enabled_val)
 
-def _compute_tok_per_sec(
-    key: tuple[str, int],
-    task_id: int | None,
-    n_decoded: int,
-    now: float,
-) -> tuple[float | None, float | None]:
-    """Return (tok_per_sec_last_3s, tok_per_sec_cumulative).
+    import io as _io
 
-    Resets state when task_id changes.
-    """
-    st = _INFERENCE_SLOT_STATE.get(key)
-    if task_id is None:
-        if st is not None:
-            _INFERENCE_SLOT_STATE.pop(key, None)
-        return (None, None)
+    buf = _io.StringIO()
+    y.dump(data, buf)
+    new_text = buf.getvalue()
+    try:
+        yaml.safe_load(new_text)
+    except Exception as e:
+        return {"ok": False, "stage": "serialize",
+                "error": f"{type(e).__name__}: {e}"}
 
-    if st is None or st.get("task_id") != task_id:
-        _INFERENCE_SLOT_STATE[key] = {
-            "task_id": task_id,
-            "ts_task_start": now,
-            "n_decoded_start": n_decoded,
-            "tps_window": deque(maxlen=16),
-        }
-        st = _INFERENCE_SLOT_STATE[key]
+    bak = MODEL_YML.with_suffix(
+        MODEL_YML.suffix + f".bak-pre-apply-{int(time.time())}"
+    )
+    bak.write_bytes(original_text.encode("utf-8"))
+    MODEL_YML.write_text(new_text)
+    diff = _diff(original_text, new_text, "model.yml")
 
-    st["tps_window"].append((now, n_decoded))
-    elapsed = now - st["ts_task_start"]
-    cum: float | None = None
-    if elapsed > 0.05:
-        cum = max(0.0, (n_decoded - st["n_decoded_start"]) / elapsed)
-    recent: float | None = None
-    cutoff = now - 3.0
-    window = [(t, n) for (t, n) in st["tps_window"] if t >= cutoff]
-    if len(window) >= 2:
-        (t0, n0), (t1, n1) = window[0], window[-1]
-        dt = t1 - t0
-        if dt > 0.05:
-            recent = max(0.0, (n1 - n0) / dt)
-    return (recent, cum)
-
-
-def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str, Any]:
-    """Build the per-server block in /api/inference/state."""
-    svc = _systemctl_status(server["service"])
-    snap = _INFERENCE_SLOTS_SNAPSHOT.get(server["name"]) or {}
-    unreachable = snap.get("unreachable")
-    scrubbed_slots = snap.get("slots") or []
-
-    out_slots: list[dict[str, Any]] = []
-    total_slots = props.get("total_slots")
-
-    if not scrubbed_slots and total_slots:
-        for i in range(int(total_slots)):
-            out_slots.append(
-                {
-                    "id": i,
-                    "state": "unreachable" if unreachable else "idle",
-                    "task_id": None,
-                    "n_past": 0,
-                    "n_prompt_tokens_processed": 0,
-                    "n_prompt_tokens_total": 0,
-                    "prompt_progress_pct": 0.0,
-                    "n_decoded": 0,
-                    "tokens_per_sec_last_3s": None,
-                    "tokens_per_sec_cumulative": None,
-                }
-            )
+    bounced: list[dict[str, Any]] = []
+    svcs = HEMISPHERE_SERVICES.get(hemi, [])
+    if SKIP_BOUNCE:
+        # Environment opts out of service bounces entirely (experimental
+        # instance where the target container has no s6 tree). The file
+        # write is still the authoritative signal; daemons pick up
+        # changes on their own restart cadence.
+        for svc in svcs:
+            bounced.append({"name": svc, "action": "restart",
+                            "ok": True, "skipped": True,
+                            "reason": "ALICE_CONSOLE_SKIP_BOUNCE"})
     else:
-        now = time.time()
-        for s in scrubbed_slots:
-            slot_id = s.get("id")
-            if slot_id is None:
+        for svc in svcs:
+            try:
+                bounced.append(_service_action(svc, "restart"))
+            except HTTPException as e:
+                bounced.append({"name": svc, "ok": False, "error": e.detail})
+        # Roll back if every bounce failed.
+        if svcs and bounced and not any(b.get("ok") for b in bounced):
+            MODEL_YML.write_text(original_text)
+            return {
+                "ok": False,
+                "stage": "bounce",
+                "error": "all service bounces failed; file rolled back",
+                "bounced": bounced,
+                "backup": str(bak),
+            }
+
+    return {"ok": True, "diff": diff, "bounced": bounced, "backup": str(bak)}
+
+
+def _structured_pi_models() -> dict[str, Any]:
+    if not PI_MODELS_JSON.exists():
+        return {"error": f"missing: {PI_MODELS_JSON}"}
+    text = PI_MODELS_JSON.read_text()
+    try:
+        data = json.loads(text)
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}", "raw": text}
+    providers = data.get("providers") or {}
+    if not isinstance(providers, dict):
+        providers = {}
+    out_providers: list[dict[str, Any]] = []
+    for name, cfg in providers.items():
+        if not isinstance(cfg, dict):
+            continue
+        models_raw = cfg.get("models") or []
+        models_list: list[dict[str, Any]] = []
+        for m in models_raw:
+            if not isinstance(m, dict):
                 continue
-            state = _derive_slot_state(s)
-            nt = s.get("next_token") or {}
-            n_decoded = nt.get("n_decoded")
-            if n_decoded is None:
-                n_decoded = s.get("n_decoded", 0) or 0
-            n_prompt_total = s.get("n_prompt_tokens", 0) or 0
-            n_prompt_proc = s.get("n_prompt_tokens_processed", 0) or 0
-            progress = 0.0
-            if state == "generating":
-                # Prompt phase is over — the bar should read full.
-                progress = 100.0
-            elif n_prompt_total > 0:
-                n_cache = s.get("n_prompt_tokens_cache", 0) or 0
-                done = max(n_prompt_proc, n_cache)
-                progress = round(100.0 * min(done, n_prompt_total) / n_prompt_total, 1)
-            task_id = s.get("id_task")
-            key = (server["name"], int(slot_id))
-            recent, cum = _compute_tok_per_sec(key, task_id, int(n_decoded or 0), now)
-            out_slots.append(
-                {
-                    "id": slot_id,
-                    "state": "unreachable" if unreachable else state,
-                    "task_id": task_id,
-                    "n_past": n_prompt_proc,
-                    "n_prompt_tokens_processed": n_prompt_proc,
-                    "n_prompt_tokens_total": n_prompt_total,
-                    "prompt_progress_pct": progress,
-                    "n_decoded": int(n_decoded or 0),
-                    "tokens_per_sec_last_3s": round(recent, 2) if recent is not None else None,
-                    "tokens_per_sec_cumulative": round(cum, 2) if cum is not None else None,
-                }
-            )
-
-    n_ctx = 0
-    if scrubbed_slots:
-        n_ctx = scrubbed_slots[0].get("n_ctx", 0) or 0
-
+            cost = m.get("cost") or {}
+            if not isinstance(cost, dict):
+                cost = {}
+            models_list.append({
+                "id": m.get("id", ""),
+                "name": m.get("name", ""),
+                "contextWindow": m.get("contextWindow"),
+                "maxTokens": m.get("maxTokens"),
+                "input_cost": cost.get("input", 0),
+                "output_cost": cost.get("output", 0),
+                "reasoning": m.get("reasoning", False),
+                "_extras": {
+                    k: v for k, v in m.items()
+                    if k not in {"id", "name", "contextWindow",
+                                 "maxTokens", "cost", "reasoning"}
+                },
+            })
+        out_providers.append({
+            "name": name,
+            "baseUrl": cfg.get("baseUrl", ""),
+            "api": cfg.get("api", "openai-completions"),
+            "apiKey_set": bool(cfg.get("apiKey")),
+            "models": models_list,
+            "_extras": {
+                k: v for k, v in cfg.items()
+                if k not in {"baseUrl", "api", "apiKey", "models"}
+            },
+        })
     return {
-        "name": server["name"],
-        "port": server["port"],
-        "service": server["service"],
-        "service_status": svc["status"],
-        "uptime_s": svc["uptime_s"],
-        "model": props.get("model_alias") or server["name"],
-        "build_info": props.get("build_info"),
-        "n_ctx": n_ctx,
-        "n_slots": props.get("total_slots") or len(out_slots),
-        "reachable": unreachable is None,
-        "unreachable_reason": unreachable,
-        "slots": out_slots,
+        "providers": out_providers,
+        "raw": text,
+        "path": str(PI_MODELS_JSON),
     }
 
 
-async def _inference_poll_once() -> None:
-    """One sweep: hit /slots on each server, update snapshots + history."""
-    now = time.time()
-    gpu = _gpu_snapshot()
+def _apply_pi_models(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {"ok": False, "stage": "parse", "error": "payload not a dict"}
+    providers = payload.get("providers") or []
+    if not isinstance(providers, list):
+        return {"ok": False, "stage": "parse",
+                "error": "providers must be a list"}
 
-    for server in LLAMA_SERVERS:
+    existing: dict[str, Any] = {}
+    if PI_MODELS_JSON.exists():
         try:
-            raw_slots = await _fetch_llama_slots(server["port"])
-            scrubbed = [_scrub_slot(s) for s in raw_slots]
-            _INFERENCE_SLOTS_SNAPSHOT[server["name"]] = {
-                "ts": now,
-                "slots": scrubbed,
-                "unreachable": None,
-            }
-            await _fetch_llama_props(server)
-            for s in scrubbed:
-                slot_id = s.get("id")
-                if slot_id is None:
-                    continue
-                state = _derive_slot_state(s)
-                nt = s.get("next_token") or {}
-                n_decoded = nt.get("n_decoded", 0) or 0
-                task_id = s.get("id_task")
-                key = (server["name"], int(slot_id))
-                recent, _cum = _compute_tok_per_sec(
-                    key, task_id, int(n_decoded or 0), now
-                )
-                _INFERENCE_HISTORY.append(
-                    {
-                        "ts": now,
-                        "kind": "slot",
-                        "server": server["name"],
-                        "slot_id": slot_id,
-                        "state": state,
-                        "tok_per_sec": round(recent, 2) if recent is not None else None,
-                    }
-                )
-        except Exception as e:
-            _INFERENCE_SLOTS_SNAPSHOT[server["name"]] = {
-                "ts": now,
-                "slots": [],
-                "unreachable": f"{type(e).__name__}: {str(e)[:80]}",
-            }
-            for k in list(_INFERENCE_SLOT_STATE.keys()):
-                if k[0] == server["name"]:
-                    _INFERENCE_SLOT_STATE.pop(k, None)
-
-    _INFERENCE_HISTORY.append(
-        {
-            "ts": now,
-            "kind": "gpu",
-            "gpu_pct": gpu.get("busy_pct"),
-            "vram_pct": gpu.get("vram_used_pct"),
-            "gtt_pct": gpu.get("gtt_used_pct"),
-        }
+            existing = json.loads(PI_MODELS_JSON.read_text()) or {}
+        except Exception:
+            existing = {}
+    existing_providers = (
+        (existing.get("providers") or {})
+        if isinstance(existing, dict) else {}
     )
 
+    new_providers: dict[str, Any] = {}
+    for p in providers:
+        if not isinstance(p, dict):
+            continue
+        name = (p.get("name") or "").strip()
+        if not name:
+            continue
+        api_key = p.get("apiKey") or ""
+        if not api_key:
+            # Preserve existing apiKey when the UI passed empty string.
+            old_p = existing_providers.get(name) or {}
+            if isinstance(old_p, dict):
+                api_key = old_p.get("apiKey", "")
+        model_list: list[dict[str, Any]] = []
+        for m in p.get("models") or []:
+            if not isinstance(m, dict):
+                continue
+            mid = (m.get("id") or "").strip()
+            if not mid:
+                continue
+            model_entry: dict[str, Any] = {
+                "id": mid,
+                "name": m.get("name") or mid,
+                "reasoning": bool(m.get("reasoning", False)),
+                "input": ["text"],
+                "contextWindow": int(m.get("contextWindow") or 0) or 32768,
+                "maxTokens": int(m.get("maxTokens") or 0) or 4096,
+                "cost": {
+                    "input": float(m.get("input_cost") or 0),
+                    "output": float(m.get("output_cost") or 0),
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                },
+            }
+            for k, v in (m.get("_extras") or {}).items():
+                if k not in model_entry:
+                    model_entry[k] = v
+            model_list.append(model_entry)
+        provider_entry: dict[str, Any] = {
+            "baseUrl": p.get("baseUrl") or "",
+            "api": p.get("api") or "openai-completions",
+            "apiKey": api_key,
+            "models": model_list,
+        }
+        for k, v in (p.get("_extras") or {}).items():
+            if k not in provider_entry:
+                provider_entry[k] = v
+        new_providers[name] = provider_entry
 
-async def _inference_poll_loop() -> None:
-    """Forever-loop polling at INFERENCE_POLL_INTERVAL_S."""
-    await asyncio.sleep(0.5)
-    while True:
-        started = time.monotonic()
+    new_doc: dict[str, Any] = {}
+    if isinstance(existing, dict):
+        for k, v in existing.items():
+            if k == "providers":
+                continue
+            new_doc[k] = v
+    new_doc["providers"] = new_providers
+    new_text = json.dumps(new_doc, indent=2) + "\n"
+
+    original_text = (
+        PI_MODELS_JSON.read_text() if PI_MODELS_JSON.exists() else ""
+    )
+    bak = PI_MODELS_JSON.with_suffix(
+        PI_MODELS_JSON.suffix + f".bak-pre-apply-{int(time.time())}"
+    )
+    if PI_MODELS_JSON.exists():
+        bak.write_bytes(original_text.encode("utf-8"))
+    PI_MODELS_JSON.write_text(new_text)
+    diff = _diff(original_text, new_text, "pi-models.json")
+    # No service bounce — pi re-reads models.json on each wake.
+    return {
+        "ok": True,
+        "diff": diff,
+        "backup": str(bak),
+        "bounced": [],
+        "note": "pi re-reads pi-models.json on each wake; no service bounce performed.",
+    }
+
+
+def _structured_principals() -> dict[str, Any]:
+    if not PRINCIPALS_YAML.exists():
+        return {"error": f"missing: {PRINCIPALS_YAML}"}
+    text = PRINCIPALS_YAML.read_text()
+    data = yaml.safe_load(text) or {}
+    if not isinstance(data, dict):
+        return {"error": "principals.yaml did not parse as a mapping",
+                "raw": text}
+    principals_raw = data.get("principals") or {}
+    if not isinstance(principals_raw, dict):
+        principals_raw = {}
+    out: list[dict[str, Any]] = []
+    for key, val in principals_raw.items():
+        if not isinstance(val, dict):
+            continue
+        channels = val.get("channels") or []
+        if not isinstance(channels, list):
+            channels = []
+        clean_channels: list[dict[str, Any]] = []
+        for ch in channels:
+            if not isinstance(ch, dict):
+                continue
+            clean_channels.append({
+                "transport": ch.get("transport", ""),
+                "address": ch.get("address", ""),
+                "durable": bool(ch.get("durable", False)),
+                "preferred": bool(ch.get("preferred", False)),
+            })
+        out.append({
+            "id": str(key),
+            "display_name": val.get("display_name", ""),
+            "acts_on_behalf_of": val.get("acts_on_behalf_of", ""),
+            "slash_commands": val.get("slash_commands", ""),
+            "channels": clean_channels,
+            "_extras": {
+                k: v for k, v in val.items()
+                if k not in {"display_name", "acts_on_behalf_of",
+                             "slash_commands", "channels"}
+            },
+        })
+    return {
+        "principals": out,
+        "raw": text,
+        "path": str(PRINCIPALS_YAML),
+    }
+
+
+def _apply_principals(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {"ok": False, "stage": "parse", "error": "payload not a dict"}
+    incoming = payload.get("principals") or []
+    if not isinstance(incoming, list):
+        return {"ok": False, "stage": "parse",
+                "error": "principals must be a list"}
+
+    original_text = (
+        PRINCIPALS_YAML.read_text() if PRINCIPALS_YAML.exists() else ""
+    )
+    y = _ruamel()
+    try:
+        doc = y.load(original_text) if original_text else CommentedMap()
+    except Exception as e:
+        return {"ok": False, "stage": "parse",
+                "error": f"{type(e).__name__}: {e}"}
+    if not isinstance(doc, (CommentedMap, dict)):
+        doc = CommentedMap()
+    if "principals" not in doc or not isinstance(doc["principals"], dict):
+        doc["principals"] = CommentedMap()
+    principals_section = doc["principals"]
+
+    # IDs not in the payload get removed; existing principals keep
+    # their anchor so attached comments survive.
+    incoming_ids = {
+        p.get("id") for p in incoming if isinstance(p, dict)
+    }
+    for pid in list(principals_section.keys()):
+        if pid not in incoming_ids:
+            del principals_section[pid]
+
+    for p in incoming:
+        if not isinstance(p, dict):
+            continue
+        pid = (p.get("id") or "").strip()
+        if not pid:
+            continue
+        if pid not in principals_section or not isinstance(
+            principals_section.get(pid), dict
+        ):
+            principals_section[pid] = CommentedMap()
+        sub = principals_section[pid]
+
+        display = p.get("display_name") or ""
+        if display:
+            sub["display_name"] = display
+        elif "display_name" in sub:
+            del sub["display_name"]
+
+        acts = p.get("acts_on_behalf_of") or ""
+        if acts:
+            sub["acts_on_behalf_of"] = acts
+        elif "acts_on_behalf_of" in sub:
+            del sub["acts_on_behalf_of"]
+
+        slash = p.get("slash_commands")
+        if slash in (None, ""):
+            if "slash_commands" in sub:
+                del sub["slash_commands"]
+        else:
+            sub["slash_commands"] = slash
+
+        channels_in = p.get("channels") or []
+        new_channels = CommentedSeq()
+        for ch in channels_in:
+            if not isinstance(ch, dict):
+                continue
+            entry = CommentedMap()
+            entry["transport"] = ch.get("transport", "")
+            entry["address"] = ch.get("address", "")
+            if ch.get("durable"):
+                entry["durable"] = True
+            if ch.get("preferred"):
+                entry["preferred"] = True
+            # Flow style keeps each channel on one line, matching the
+            # hand-written file.
+            entry.fa.set_flow_style()
+            new_channels.append(entry)
+        sub["channels"] = new_channels
+
+        for k, v in (p.get("_extras") or {}).items():
+            if k not in sub:
+                sub[k] = v
+
+    import io as _io
+
+    buf = _io.StringIO()
+    y.dump(doc, buf)
+    new_text = buf.getvalue()
+    try:
+        yaml.safe_load(new_text)
+    except Exception as e:
+        return {"ok": False, "stage": "serialize",
+                "error": f"{type(e).__name__}: {e}"}
+
+    bak = PRINCIPALS_YAML.with_suffix(
+        PRINCIPALS_YAML.suffix + f".bak-pre-apply-{int(time.time())}"
+    )
+    if PRINCIPALS_YAML.exists():
+        bak.write_bytes(original_text.encode("utf-8"))
+    PRINCIPALS_YAML.write_text(new_text)
+    diff = _diff(original_text, new_text, "principals.yaml")
+
+    bounced: list[dict[str, Any]] = []
+    for svc in CONFIG_FILES["principals.yaml"]["services_to_bounce"]:
         try:
-            await _inference_poll_once()
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:  # pragma: no cover
-            log.warning("inference poll failed: %r", e)
-        elapsed = time.monotonic() - started
-        delay = max(0.1, INFERENCE_POLL_INTERVAL_S - elapsed)
-        try:
-            await asyncio.sleep(delay)
-        except asyncio.CancelledError:
-            raise
+            bounced.append(_service_action(svc, "restart"))
+        except HTTPException as e:
+            bounced.append({"name": svc, "ok": False, "error": e.detail})
+    if bounced and not any(b.get("ok") for b in bounced):
+        PRINCIPALS_YAML.write_text(original_text)
+        return {
+            "ok": False,
+            "stage": "bounce",
+            "error": "all service bounces failed; file rolled back",
+            "bounced": bounced,
+            "backup": str(bak),
+        }
+    return {"ok": True, "diff": diff, "bounced": bounced, "backup": str(bak)}
 
 
 # ─────────────────────────────────────────────────────────────────────
-# 9. App bootstrap + routes
+# 8. App bootstrap + routes
 # ─────────────────────────────────────────────────────────────────────
 
 
@@ -1319,6 +1382,63 @@ async def config_apply(
     return {"ok": True, "bounced": results}
 
 
+# ---------- structured config (forms) ----------
+
+
+@app.get("/api/config/model-yml/structured")
+async def structured_model_yml_get(
+    _s: dict[str, Any] = Depends(require_session),
+) -> dict[str, Any]:
+    return _structured_model_yml()
+
+
+@app.post("/api/config/model-yml/apply-hemisphere")
+async def structured_model_yml_apply(
+    request: Request,
+    _s: dict[str, Any] = Depends(require_session),
+) -> dict[str, Any]:
+    body = await request.json()
+    hemi = (body.get("hemisphere") or "").strip()
+    if not hemi:
+        raise HTTPException(status_code=400, detail="hemisphere required")
+    patch = body.get("data") or {}
+    if not isinstance(patch, dict):
+        raise HTTPException(status_code=400, detail="data must be an object")
+    return _apply_hemisphere(hemi, patch)
+
+
+@app.get("/api/config/pi-models/structured")
+async def structured_pi_models_get(
+    _s: dict[str, Any] = Depends(require_session),
+) -> dict[str, Any]:
+    return _structured_pi_models()
+
+
+@app.post("/api/config/pi-models/apply")
+async def structured_pi_models_apply(
+    request: Request,
+    _s: dict[str, Any] = Depends(require_session),
+) -> dict[str, Any]:
+    body = await request.json()
+    return _apply_pi_models(body)
+
+
+@app.get("/api/config/principals/structured")
+async def structured_principals_get(
+    _s: dict[str, Any] = Depends(require_session),
+) -> dict[str, Any]:
+    return _structured_principals()
+
+
+@app.post("/api/config/principals/apply")
+async def structured_principals_apply(
+    request: Request,
+    _s: dict[str, Any] = Depends(require_session),
+) -> dict[str, Any]:
+    body = await request.json()
+    return _apply_principals(body)
+
+
 # ---------- services ----------
 
 
@@ -1419,85 +1539,6 @@ async def alice_restart(
         "stdout": r.stdout.strip(),
         "stderr": r.stderr.strip(),
     }
-
-
-# ---------- inference monitor ----------
-
-
-@app.get("/api/inference/state")
-async def inference_state(
-    _s: dict[str, Any] = Depends(require_session),
-) -> dict[str, Any]:
-    """Live snapshot of both llama-servers + GPU + host.
-
-    Reads from the in-memory snapshot the background poller maintains.
-    If a server is unreachable, its block carries unreachable_reason
-    and the whole response still 200s.
-    """
-    servers_out: list[dict[str, Any]] = []
-    for srv in LLAMA_SERVERS:
-        props = await _fetch_llama_props(srv)
-        servers_out.append(_server_snapshot(srv, props))
-    return {
-        "servers": servers_out,
-        "gpu": _gpu_snapshot(),
-        "host": _host_snapshot(),
-        "generated_at_unix": int(time.time()),
-    }
-
-
-@app.get("/api/inference/history")
-async def inference_history(
-    window_min: int = 10,
-    server: str | None = None,
-    _s: dict[str, Any] = Depends(require_session),
-) -> dict[str, Any]:
-    """Time-series for the sparkline.
-
-    window_min: 1..60 (default 10). server: filter to one llama-server name
-    (optional — gpu rows always included so sparklines work either way).
-    """
-    window_min = max(1, min(60, int(window_min)))
-    cutoff = time.time() - (window_min * 60)
-    rows: list[dict[str, Any]] = []
-    for r in _INFERENCE_HISTORY:
-        if r.get("ts", 0) < cutoff:
-            continue
-        if r.get("kind") == "slot" and server is not None and r.get("server") != server:
-            continue
-        rows.append(r)
-    return {
-        "window_min": window_min,
-        "server": server,
-        "poll_interval_s": INFERENCE_POLL_INTERVAL_S,
-        "rows": rows,
-    }
-
-
-@app.on_event("startup")
-async def _inference_startup() -> None:
-    global _INFERENCE_POLL_TASK
-    if _INFERENCE_POLL_TASK is None or _INFERENCE_POLL_TASK.done():
-        _INFERENCE_POLL_TASK = asyncio.create_task(_inference_poll_loop())
-        log.info("inference poll loop started (interval=%.1fs)", INFERENCE_POLL_INTERVAL_S)
-
-
-@app.on_event("shutdown")
-async def _inference_shutdown() -> None:
-    global _INFERENCE_POLL_TASK, _INFERENCE_HTTP_CLIENT
-    if _INFERENCE_POLL_TASK is not None:
-        _INFERENCE_POLL_TASK.cancel()
-        try:
-            await _INFERENCE_POLL_TASK
-        except (asyncio.CancelledError, Exception):
-            pass
-        _INFERENCE_POLL_TASK = None
-    if _INFERENCE_HTTP_CLIENT is not None:
-        try:
-            await _INFERENCE_HTTP_CLIENT.aclose()
-        except Exception:
-            pass
-        _INFERENCE_HTTP_CLIENT = None
 
 
 # ---------- health ----------
