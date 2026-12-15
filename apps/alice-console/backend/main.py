@@ -30,8 +30,10 @@ Design notes:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import difflib
+import glob
 import hashlib
 import hmac
 import json
@@ -41,6 +43,7 @@ import re
 import secrets
 import subprocess
 import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -149,6 +152,27 @@ KNOWN_CREDENTIALS = [
 
 SESSION_COOKIE = "alice_console_session"
 SESSION_TTL_SECONDS = 30 * 24 * 3600  # 30 days
+
+# ─── inference monitor ───
+# llama.cpp servers on this host. Rendered in this order on the
+# Inference tab.
+LLAMA_SERVERS = [
+    {
+        "name": "swift-qwen4-35b-a3b",
+        "port": 8033,
+        "service": "llama-server.service",
+    },
+    {
+        "name": "qwen4-35b-a3b-abliterated-q4",
+        "port": 8034,
+        "service": "llama-server-q4base.service",
+    },
+]
+INFERENCE_POLL_INTERVAL_S = 2.0
+INFERENCE_SLOT_TIMEOUT_S = 1.5
+# Hard per-sample ceiling — 60 min × 30 samples/min × (4 slots + GPU) ≈ 9000.
+INFERENCE_HISTORY_MAX_ROWS = 15000
+INFERENCE_PROPS_CACHE_TTL_S = 30.0
 
 # scrypt params — mirrors hermes' knobs; CPU-bound ~100ms on aimax1.
 SCRYPT_N = 2**14
@@ -576,7 +600,481 @@ def _write_env_file(updates: dict[str, str]) -> None:
 
 
 # ─────────────────────────────────────────────────────────────────────
-# 8. App bootstrap + routes
+# 8. Inference monitor (llama-server /slots scrubbing + polling)
+# ─────────────────────────────────────────────────────────────────────
+
+# PRIVACY INVARIANT (hard):
+#   Jason explicitly said "don't look at any content in the message
+#   streams the servers are processing." We NEVER touch `prompt`,
+#   `content`, message bodies, or anything string-shaped from /slots.
+#
+# The only way we touch /slots is through `_scrub_slot()` below, which
+# builds a new dict using an explicit allowlist. Even if a future
+# llama.cpp build adds a new string field, it CANNOT reach the
+# frontend — missing-from-allowlist means dropped.
+_SLOT_ALLOWED_FIELDS: tuple[str, ...] = (
+    "id",
+    "n_ctx",
+    "is_processing",
+    "id_task",
+    "n_prompt_tokens",
+    "n_prompt_tokens_processed",
+    "n_prompt_tokens_cache",
+    # llama.cpp may add these later; already numeric, keep allowlisted
+    # so they flow through if present:
+    "n_past",
+    "n_decoded",
+    "release_queued",
+    "speculative",
+)
+# Nested next_token[0] — also strict allowlist.
+_SLOT_NEXT_TOKEN_ALLOWED: tuple[str, ...] = (
+    "has_next_token",
+    "n_remain",
+    "n_decoded",
+)
+
+# Per-slot tracking state for tok/s derivation. Keyed by
+# (server_name, slot_id). Resets on task_id change.
+_INFERENCE_SLOT_STATE: dict[tuple[str, int], dict[str, Any]] = {}
+
+# Rolling history for sparklines + /api/inference/history endpoint.
+_INFERENCE_HISTORY: deque[dict[str, Any]] = deque(maxlen=INFERENCE_HISTORY_MAX_ROWS)
+
+# Cached /props response per server. Keyed by server name.
+_INFERENCE_PROPS_CACHE: dict[str, dict[str, Any]] = {}
+
+# Last scrubbed /slots snapshot per server (written by poller, read by endpoint).
+_INFERENCE_SLOTS_SNAPSHOT: dict[str, dict[str, Any]] = {}
+
+# Background poll task handle.
+_INFERENCE_POLL_TASK: asyncio.Task[None] | None = None
+_INFERENCE_HTTP_CLIENT: httpx.AsyncClient | None = None
+
+
+def _scrub_slot(raw: dict[str, Any]) -> dict[str, Any]:
+    """Build a new dict from `raw` using only the allowlist.
+
+    Returns a fresh dict — the original is never passed downstream.
+    """
+    out: dict[str, Any] = {}
+    for k in _SLOT_ALLOWED_FIELDS:
+        if k in raw:
+            v = raw[k]
+            # Defense in depth: allowlist values are bool/int/float —
+            # anything stringy gets dropped.
+            if isinstance(v, (bool, int, float)):
+                out[k] = v
+    nt_raw = raw.get("next_token")
+    if isinstance(nt_raw, list) and nt_raw and isinstance(nt_raw[0], dict):
+        nt_out: dict[str, Any] = {}
+        for k in _SLOT_NEXT_TOKEN_ALLOWED:
+            if k in nt_raw[0]:
+                v = nt_raw[0][k]
+                if isinstance(v, (bool, int, float)):
+                    nt_out[k] = v
+        out["next_token"] = nt_out
+    return out
+
+
+def _derive_slot_state(scrubbed: dict[str, Any]) -> str:
+    """Map scrubbed /slots fields to a UI-level state string."""
+    if scrubbed.get("release_queued"):
+        return "release_pending"
+    if not scrubbed.get("is_processing"):
+        return "idle"
+    nt = scrubbed.get("next_token") or {}
+    n_decoded = nt.get("n_decoded")
+    if n_decoded is None:
+        n_decoded = scrubbed.get("n_decoded", 0)
+    if n_decoded and n_decoded > 0:
+        return "generating"
+    return "prompt_processing"
+
+
+def _sysfs_read_int(path: str) -> int | None:
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except Exception:
+        return None
+
+
+def _gpu_snapshot() -> dict[str, Any]:
+    """Read AMD GPU VRAM / GTT / busy from /sys/class/drm/card*/device/."""
+    cards = sorted(glob.glob("/sys/class/drm/card[0-9]*/device"))
+    for base in cards:
+        vram_total = _sysfs_read_int(f"{base}/mem_info_vram_total")
+        if vram_total is None:
+            continue
+        vram_used = _sysfs_read_int(f"{base}/mem_info_vram_used") or 0
+        gtt_total = _sysfs_read_int(f"{base}/mem_info_gtt_total") or 0
+        gtt_used = _sysfs_read_int(f"{base}/mem_info_gtt_used") or 0
+        busy = _sysfs_read_int(f"{base}/gpu_busy_percent")
+        return {
+            "busy_pct": busy,
+            "vram_total_bytes": vram_total,
+            "vram_used_bytes": vram_used,
+            "vram_used_pct": round(100.0 * vram_used / vram_total, 2) if vram_total else 0.0,
+            "gtt_total_bytes": gtt_total,
+            "gtt_used_bytes": gtt_used,
+            "gtt_used_pct": round(100.0 * gtt_used / gtt_total, 2) if gtt_total else 0.0,
+        }
+    return {
+        "busy_pct": None,
+        "vram_total_bytes": 0,
+        "vram_used_bytes": 0,
+        "vram_used_pct": 0.0,
+        "gtt_total_bytes": 0,
+        "gtt_used_bytes": 0,
+        "gtt_used_pct": 0.0,
+    }
+
+
+def _host_snapshot() -> dict[str, Any]:
+    """RAM / swap / load avg from /proc. No psutil dep."""
+    out: dict[str, Any] = {
+        "ram_total_mb": 0,
+        "ram_used_mb": 0,
+        "ram_available_mb": 0,
+        "swap_used_mb": 0,
+        "load_1m": None,
+    }
+    try:
+        info: dict[str, int] = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, _, rest = line.partition(":")
+                parts = rest.strip().split()
+                if parts:
+                    try:
+                        info[k.strip()] = int(parts[0])
+                    except ValueError:
+                        pass
+        total = info.get("MemTotal", 0)
+        avail = info.get("MemAvailable", 0)
+        swap_total = info.get("SwapTotal", 0)
+        swap_free = info.get("SwapFree", 0)
+        out["ram_total_mb"] = total // 1024
+        out["ram_available_mb"] = avail // 1024
+        out["ram_used_mb"] = (total - avail) // 1024
+        out["swap_used_mb"] = max(0, (swap_total - swap_free) // 1024)
+    except Exception:
+        pass
+    try:
+        with open("/proc/loadavg") as f:
+            parts = f.read().split()
+        if parts:
+            out["load_1m"] = float(parts[0])
+    except Exception:
+        pass
+    return out
+
+
+def _systemctl_status(service: str) -> dict[str, Any]:
+    """Return {status, uptime_s} for a unit. Tries user scope then system.
+
+    Uses `systemctl show --property=LoadState,ActiveState,...` so we can
+    tell a genuine inactive-but-present unit from a not-loaded-in-this-scope
+    unit and fall through accordingly.
+    """
+    def _probe(scope: list[str]) -> tuple[str | None, float | None]:
+        try:
+            r = subprocess.run(
+                [
+                    "systemctl",
+                    *scope,
+                    "show",
+                    service,
+                    "--property=LoadState,ActiveState,ActiveEnterTimestampMonotonic",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+            )
+            props: dict[str, str] = {}
+            for line in r.stdout.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    props[k] = v
+            load_state = props.get("LoadState", "")
+            if load_state in ("not-found", "", "masked"):
+                return (None, None)
+            state = props.get("ActiveState") or "unknown"
+            uptime = None
+            mono_raw = props.get("ActiveEnterTimestampMonotonic", "0")
+            try:
+                mono_us = int(mono_raw)
+            except ValueError:
+                mono_us = 0
+            if mono_us > 0:
+                try:
+                    with open("/proc/uptime") as f:
+                        boot_up_s = float(f.read().split()[0])
+                    uptime = max(0.0, boot_up_s - (mono_us / 1_000_000))
+                except Exception:
+                    pass
+            return (state, uptime)
+        except Exception:
+            return (None, None)
+
+    for scope in (["--user"], []):
+        state, uptime = _probe(scope)
+        if state is not None:
+            return {"status": state, "uptime_s": uptime}
+    return {"status": "unknown", "uptime_s": None}
+
+
+async def _get_http_client() -> httpx.AsyncClient:
+    global _INFERENCE_HTTP_CLIENT
+    if _INFERENCE_HTTP_CLIENT is None:
+        _INFERENCE_HTTP_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(INFERENCE_SLOT_TIMEOUT_S),
+        )
+    return _INFERENCE_HTTP_CLIENT
+
+
+async def _fetch_llama_slots(port: int) -> list[dict[str, Any]]:
+    client = await _get_http_client()
+    r = await client.get(f"http://127.0.0.1:{port}/slots")
+    r.raise_for_status()
+    data = r.json()
+    if not isinstance(data, list):
+        raise RuntimeError("slots: expected list")
+    return data
+
+
+async def _fetch_llama_props(server: dict[str, Any]) -> dict[str, Any]:
+    name = server["name"]
+    cached = _INFERENCE_PROPS_CACHE.get(name)
+    now = time.time()
+    if cached and (now - cached["ts"]) < INFERENCE_PROPS_CACHE_TTL_S:
+        return cached["props"]
+    try:
+        client = await _get_http_client()
+        r = await client.get(f"http://127.0.0.1:{server['port']}/props")
+        r.raise_for_status()
+        props = r.json()
+        trimmed = {
+            "model_alias": props.get("model_alias"),
+            "total_slots": props.get("total_slots"),
+            "build_info": props.get("build_info"),
+        }
+        _INFERENCE_PROPS_CACHE[name] = {"ts": now, "props": trimmed}
+        return trimmed
+    except Exception as e:
+        _INFERENCE_PROPS_CACHE[name] = {
+            "ts": now,
+            "props": {"model_alias": None, "total_slots": None, "error": str(e)[:80]},
+        }
+        return _INFERENCE_PROPS_CACHE[name]["props"]
+
+
+def _compute_tok_per_sec(
+    key: tuple[str, int],
+    task_id: int | None,
+    n_decoded: int,
+    now: float,
+) -> tuple[float | None, float | None]:
+    """Return (tok_per_sec_last_3s, tok_per_sec_cumulative).
+
+    Resets state when task_id changes.
+    """
+    st = _INFERENCE_SLOT_STATE.get(key)
+    if task_id is None:
+        if st is not None:
+            _INFERENCE_SLOT_STATE.pop(key, None)
+        return (None, None)
+
+    if st is None or st.get("task_id") != task_id:
+        _INFERENCE_SLOT_STATE[key] = {
+            "task_id": task_id,
+            "ts_task_start": now,
+            "n_decoded_start": n_decoded,
+            "tps_window": deque(maxlen=16),
+        }
+        st = _INFERENCE_SLOT_STATE[key]
+
+    st["tps_window"].append((now, n_decoded))
+    elapsed = now - st["ts_task_start"]
+    cum: float | None = None
+    if elapsed > 0.05:
+        cum = max(0.0, (n_decoded - st["n_decoded_start"]) / elapsed)
+    recent: float | None = None
+    cutoff = now - 3.0
+    window = [(t, n) for (t, n) in st["tps_window"] if t >= cutoff]
+    if len(window) >= 2:
+        (t0, n0), (t1, n1) = window[0], window[-1]
+        dt = t1 - t0
+        if dt > 0.05:
+            recent = max(0.0, (n1 - n0) / dt)
+    return (recent, cum)
+
+
+def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str, Any]:
+    """Build the per-server block in /api/inference/state."""
+    svc = _systemctl_status(server["service"])
+    snap = _INFERENCE_SLOTS_SNAPSHOT.get(server["name"]) or {}
+    unreachable = snap.get("unreachable")
+    scrubbed_slots = snap.get("slots") or []
+
+    out_slots: list[dict[str, Any]] = []
+    total_slots = props.get("total_slots")
+
+    if not scrubbed_slots and total_slots:
+        for i in range(int(total_slots)):
+            out_slots.append(
+                {
+                    "id": i,
+                    "state": "unreachable" if unreachable else "idle",
+                    "task_id": None,
+                    "n_past": 0,
+                    "n_prompt_tokens_processed": 0,
+                    "n_prompt_tokens_total": 0,
+                    "prompt_progress_pct": 0.0,
+                    "n_decoded": 0,
+                    "tokens_per_sec_last_3s": None,
+                    "tokens_per_sec_cumulative": None,
+                }
+            )
+    else:
+        now = time.time()
+        for s in scrubbed_slots:
+            slot_id = s.get("id")
+            if slot_id is None:
+                continue
+            state = _derive_slot_state(s)
+            nt = s.get("next_token") or {}
+            n_decoded = nt.get("n_decoded")
+            if n_decoded is None:
+                n_decoded = s.get("n_decoded", 0) or 0
+            n_prompt_total = s.get("n_prompt_tokens", 0) or 0
+            n_prompt_proc = s.get("n_prompt_tokens_processed", 0) or 0
+            progress = 0.0
+            if state == "generating":
+                # Prompt phase is over — the bar should read full.
+                progress = 100.0
+            elif n_prompt_total > 0:
+                n_cache = s.get("n_prompt_tokens_cache", 0) or 0
+                done = max(n_prompt_proc, n_cache)
+                progress = round(100.0 * min(done, n_prompt_total) / n_prompt_total, 1)
+            task_id = s.get("id_task")
+            key = (server["name"], int(slot_id))
+            recent, cum = _compute_tok_per_sec(key, task_id, int(n_decoded or 0), now)
+            out_slots.append(
+                {
+                    "id": slot_id,
+                    "state": "unreachable" if unreachable else state,
+                    "task_id": task_id,
+                    "n_past": n_prompt_proc,
+                    "n_prompt_tokens_processed": n_prompt_proc,
+                    "n_prompt_tokens_total": n_prompt_total,
+                    "prompt_progress_pct": progress,
+                    "n_decoded": int(n_decoded or 0),
+                    "tokens_per_sec_last_3s": round(recent, 2) if recent is not None else None,
+                    "tokens_per_sec_cumulative": round(cum, 2) if cum is not None else None,
+                }
+            )
+
+    n_ctx = 0
+    if scrubbed_slots:
+        n_ctx = scrubbed_slots[0].get("n_ctx", 0) or 0
+
+    return {
+        "name": server["name"],
+        "port": server["port"],
+        "service": server["service"],
+        "service_status": svc["status"],
+        "uptime_s": svc["uptime_s"],
+        "model": props.get("model_alias") or server["name"],
+        "build_info": props.get("build_info"),
+        "n_ctx": n_ctx,
+        "n_slots": props.get("total_slots") or len(out_slots),
+        "reachable": unreachable is None,
+        "unreachable_reason": unreachable,
+        "slots": out_slots,
+    }
+
+
+async def _inference_poll_once() -> None:
+    """One sweep: hit /slots on each server, update snapshots + history."""
+    now = time.time()
+    gpu = _gpu_snapshot()
+
+    for server in LLAMA_SERVERS:
+        try:
+            raw_slots = await _fetch_llama_slots(server["port"])
+            scrubbed = [_scrub_slot(s) for s in raw_slots]
+            _INFERENCE_SLOTS_SNAPSHOT[server["name"]] = {
+                "ts": now,
+                "slots": scrubbed,
+                "unreachable": None,
+            }
+            await _fetch_llama_props(server)
+            for s in scrubbed:
+                slot_id = s.get("id")
+                if slot_id is None:
+                    continue
+                state = _derive_slot_state(s)
+                nt = s.get("next_token") or {}
+                n_decoded = nt.get("n_decoded", 0) or 0
+                task_id = s.get("id_task")
+                key = (server["name"], int(slot_id))
+                recent, _cum = _compute_tok_per_sec(
+                    key, task_id, int(n_decoded or 0), now
+                )
+                _INFERENCE_HISTORY.append(
+                    {
+                        "ts": now,
+                        "kind": "slot",
+                        "server": server["name"],
+                        "slot_id": slot_id,
+                        "state": state,
+                        "tok_per_sec": round(recent, 2) if recent is not None else None,
+                    }
+                )
+        except Exception as e:
+            _INFERENCE_SLOTS_SNAPSHOT[server["name"]] = {
+                "ts": now,
+                "slots": [],
+                "unreachable": f"{type(e).__name__}: {str(e)[:80]}",
+            }
+            for k in list(_INFERENCE_SLOT_STATE.keys()):
+                if k[0] == server["name"]:
+                    _INFERENCE_SLOT_STATE.pop(k, None)
+
+    _INFERENCE_HISTORY.append(
+        {
+            "ts": now,
+            "kind": "gpu",
+            "gpu_pct": gpu.get("busy_pct"),
+            "vram_pct": gpu.get("vram_used_pct"),
+            "gtt_pct": gpu.get("gtt_used_pct"),
+        }
+    )
+
+
+async def _inference_poll_loop() -> None:
+    """Forever-loop polling at INFERENCE_POLL_INTERVAL_S."""
+    await asyncio.sleep(0.5)
+    while True:
+        started = time.monotonic()
+        try:
+            await _inference_poll_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # pragma: no cover
+            log.warning("inference poll failed: %r", e)
+        elapsed = time.monotonic() - started
+        delay = max(0.1, INFERENCE_POLL_INTERVAL_S - elapsed)
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            raise
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 9. App bootstrap + routes
 # ─────────────────────────────────────────────────────────────────────
 
 
@@ -921,6 +1419,85 @@ async def alice_restart(
         "stdout": r.stdout.strip(),
         "stderr": r.stderr.strip(),
     }
+
+
+# ---------- inference monitor ----------
+
+
+@app.get("/api/inference/state")
+async def inference_state(
+    _s: dict[str, Any] = Depends(require_session),
+) -> dict[str, Any]:
+    """Live snapshot of both llama-servers + GPU + host.
+
+    Reads from the in-memory snapshot the background poller maintains.
+    If a server is unreachable, its block carries unreachable_reason
+    and the whole response still 200s.
+    """
+    servers_out: list[dict[str, Any]] = []
+    for srv in LLAMA_SERVERS:
+        props = await _fetch_llama_props(srv)
+        servers_out.append(_server_snapshot(srv, props))
+    return {
+        "servers": servers_out,
+        "gpu": _gpu_snapshot(),
+        "host": _host_snapshot(),
+        "generated_at_unix": int(time.time()),
+    }
+
+
+@app.get("/api/inference/history")
+async def inference_history(
+    window_min: int = 10,
+    server: str | None = None,
+    _s: dict[str, Any] = Depends(require_session),
+) -> dict[str, Any]:
+    """Time-series for the sparkline.
+
+    window_min: 1..60 (default 10). server: filter to one llama-server name
+    (optional — gpu rows always included so sparklines work either way).
+    """
+    window_min = max(1, min(60, int(window_min)))
+    cutoff = time.time() - (window_min * 60)
+    rows: list[dict[str, Any]] = []
+    for r in _INFERENCE_HISTORY:
+        if r.get("ts", 0) < cutoff:
+            continue
+        if r.get("kind") == "slot" and server is not None and r.get("server") != server:
+            continue
+        rows.append(r)
+    return {
+        "window_min": window_min,
+        "server": server,
+        "poll_interval_s": INFERENCE_POLL_INTERVAL_S,
+        "rows": rows,
+    }
+
+
+@app.on_event("startup")
+async def _inference_startup() -> None:
+    global _INFERENCE_POLL_TASK
+    if _INFERENCE_POLL_TASK is None or _INFERENCE_POLL_TASK.done():
+        _INFERENCE_POLL_TASK = asyncio.create_task(_inference_poll_loop())
+        log.info("inference poll loop started (interval=%.1fs)", INFERENCE_POLL_INTERVAL_S)
+
+
+@app.on_event("shutdown")
+async def _inference_shutdown() -> None:
+    global _INFERENCE_POLL_TASK, _INFERENCE_HTTP_CLIENT
+    if _INFERENCE_POLL_TASK is not None:
+        _INFERENCE_POLL_TASK.cancel()
+        try:
+            await _INFERENCE_POLL_TASK
+        except (asyncio.CancelledError, Exception):
+            pass
+        _INFERENCE_POLL_TASK = None
+    if _INFERENCE_HTTP_CLIENT is not None:
+        try:
+            await _INFERENCE_HTTP_CLIENT.aclose()
+        except Exception:
+            pass
+        _INFERENCE_HTTP_CLIENT = None
 
 
 # ---------- health ----------
