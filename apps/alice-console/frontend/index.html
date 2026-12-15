@@ -20,7 +20,6 @@
     <button class="tab active" data-tab="chat">Chat</button>
     <button class="tab" data-tab="config">Config</button>
     <button class="tab" data-tab="services">Services</button>
-    <button class="tab" data-tab="inference">Inference</button>
     <button class="tab" data-tab="models">Models</button>
     <button class="tab" data-tab="credentials">Credentials</button>
   </nav>
@@ -57,45 +56,85 @@
 
   <!-- CONFIG TAB -->
   <section class="tab-panel" data-panel="config">
-    <div class="config-shell">
-      <aside class="config-side">
-        <h3>Files</h3>
-        <ul class="config-file-list" id="configFileList"></ul>
-        <h3>Hemispheres</h3>
-        <div id="hemisphereSummary" class="hemi-summary">loading…</div>
-      </aside>
-      <div class="config-main">
-        <header class="config-header">
+    <div class="config-form-shell">
+      <nav class="config-sections">
+        <button class="config-section-btn active" data-section="models">
+          Models <span class="dim">· model.yml</span>
+        </button>
+        <button class="config-section-btn" data-section="providers">
+          Providers <span class="dim">· pi-models.json</span>
+        </button>
+        <button class="config-section-btn" data-section="principals">
+          Principals <span class="dim">· principals.yaml</span>
+        </button>
+      </nav>
+      <div class="config-apply-result" id="configApplyResult" hidden></div>
+
+      <!-- MODELS (model.yml) -->
+      <section class="config-section active" data-section="models">
+        <header class="config-section-head">
           <div>
-            <h2 id="configFileName">—</h2>
-            <p class="muted" id="configFilePath"></p>
+            <h2>Models — per-hemisphere routing</h2>
+            <p class="muted" id="modelsPath">—</p>
+          </div>
+          <button class="btn-link" id="modelsReloadBtn">Reload</button>
+        </header>
+        <div id="modelsCards" class="hemi-cards"></div>
+        <div class="advanced-raw">
+          <details>
+            <summary>Advanced · raw YAML (read-only)</summary>
+            <pre class="raw-view" id="modelsRaw"></pre>
+          </details>
+        </div>
+      </section>
+
+      <!-- PROVIDERS (pi-models.json) -->
+      <section class="config-section" data-section="providers">
+        <header class="config-section-head">
+          <div>
+            <h2>Providers — pi model registry</h2>
+            <p class="muted" id="providersPath">—</p>
           </div>
           <div class="config-actions">
-            <button class="btn-link" id="configReloadBtn">Reload</button>
-            <button class="btn-link" id="configDiffBtn">Preview diff</button>
-            <button class="btn-primary" id="configApplyBtn">Apply</button>
+            <button class="btn-link" id="providersReloadBtn">Reload</button>
+            <button class="btn-primary" id="addProviderBtn">+ Add provider</button>
           </div>
         </header>
-        <div class="config-editor-wrap">
-          <textarea id="configEditor" spellcheck="false"></textarea>
+        <div id="providersCards" class="provider-cards"></div>
+        <div class="advanced-raw">
+          <details>
+            <summary>Advanced · raw JSON (read-only)</summary>
+            <pre class="raw-view" id="providersRaw"></pre>
+          </details>
         </div>
-        <div class="config-footer">
-          <label class="bounce-toggle">
-            <input type="checkbox" id="configBounce" checked>
-            Bounce affected services after apply
-          </label>
-          <span id="configBounceTargets" class="muted"></span>
+      </section>
+
+      <!-- PRINCIPALS (principals.yaml) -->
+      <section class="config-section" data-section="principals">
+        <header class="config-section-head">
+          <div>
+            <h2>Principals — signal/CLI/A2A address book</h2>
+            <p class="muted" id="principalsPath">—</p>
+          </div>
+          <div class="config-actions">
+            <button class="btn-link" id="principalsReloadBtn">Reload</button>
+            <button class="btn-primary" id="addPrincipalBtn">+ Add principal</button>
+            <button class="btn-primary" id="applyPrincipalsBtn">Apply all</button>
+          </div>
+        </header>
+        <p class="muted small-note">
+          Changes bounce alice-speaking (daemon reloads principals on
+          startup). Container-level restart only needed if the daemon
+          cache is cold.
+        </p>
+        <div id="principalsCards" class="principal-cards"></div>
+        <div class="advanced-raw">
+          <details>
+            <summary>Advanced · raw YAML (read-only)</summary>
+            <pre class="raw-view" id="principalsRaw"></pre>
+          </details>
         </div>
-        <div class="config-diff" id="configDiffBox" hidden>
-          <header>
-            <h3>Diff</h3>
-            <button class="btn-link" id="configDiffCloseBtn">close</button>
-          </header>
-          <pre id="configDiffText"></pre>
-          <p class="parse-error" id="configParseError" hidden></p>
-        </div>
-        <div class="config-result" id="configResult" hidden></div>
-      </div>
+      </section>
     </div>
   </section>
 
@@ -118,50 +157,6 @@
         </thead>
         <tbody id="servicesBody"></tbody>
       </table>
-    </div>
-  </section>
-
-  <!-- INFERENCE TAB -->
-  <section class="tab-panel" data-panel="inference">
-    <div class="inference-shell">
-      <header class="inference-header">
-        <div>
-          <h2>Inference · aimax1 llama-servers</h2>
-          <p class="muted">Metrics only — no message content is read, forwarded, or rendered. <span id="infGen" class="dim"></span></p>
-        </div>
-        <label class="inf-pause">
-          <input type="checkbox" id="infPause"> Pause
-        </label>
-      </header>
-
-      <section class="inf-top-strip" id="infTopStrip">
-        <div class="pill" data-k="gpu">
-          <div class="pill-label">GPU busy</div>
-          <div class="pill-value" id="infGpuBusy">—</div>
-          <svg class="spark" id="infSparkGpu" viewBox="0 0 120 32" preserveAspectRatio="none"></svg>
-        </div>
-        <div class="pill" data-k="vram">
-          <div class="pill-label">VRAM</div>
-          <div class="pill-value" id="infVram">—</div>
-          <svg class="spark" id="infSparkVram" viewBox="0 0 120 32" preserveAspectRatio="none"></svg>
-        </div>
-        <div class="pill" data-k="gtt">
-          <div class="pill-label">GTT</div>
-          <div class="pill-value" id="infGtt">—</div>
-        </div>
-        <div class="pill" data-k="ram">
-          <div class="pill-label">Host RAM</div>
-          <div class="pill-value" id="infRam">—</div>
-        </div>
-        <div class="pill" data-k="load">
-          <div class="pill-label">Load avg (1m)</div>
-          <div class="pill-value" id="infLoad">—</div>
-        </div>
-      </section>
-
-      <section class="inf-servers" id="infServers">
-        <!-- cards injected here -->
-      </section>
     </div>
   </section>
 
