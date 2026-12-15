@@ -298,6 +298,18 @@ HEMISPHERE_SERVICES = {
     "viewer": ["alice-viewer"],
 }
 
+# When set truthy, model.yml applies skip the per-hemisphere s6 bounce
+# and succeed on the file-write alone. Used by the experimental
+# instance where s6 isn't present inside the target container; a
+# missing /run/service tree means every bounce fails and the apply
+# rolls back. Production leaves this unset (default) so every change
+# still forces a service restart.
+SKIP_BOUNCE = os.environ.get("ALICE_CONSOLE_SKIP_BOUNCE", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
+
 # Harness enum — authoritative set for V1 per spec.  Values pulled
 # from the comment block at the top of model.yml.  Anything on disk
 # outside this set is still honoured (marked custom_harness) so round-
@@ -774,21 +786,31 @@ def _apply_hemisphere(hemi: str, patch: dict[str, Any]) -> dict[str, Any]:
 
     bounced: list[dict[str, Any]] = []
     svcs = HEMISPHERE_SERVICES.get(hemi, [])
-    for svc in svcs:
-        try:
-            bounced.append(_service_action(svc, "restart"))
-        except HTTPException as e:
-            bounced.append({"name": svc, "ok": False, "error": e.detail})
-    # Roll back if every bounce failed.
-    if svcs and bounced and not any(b.get("ok") for b in bounced):
-        MODEL_YML.write_text(original_text)
-        return {
-            "ok": False,
-            "stage": "bounce",
-            "error": "all service bounces failed; file rolled back",
-            "bounced": bounced,
-            "backup": str(bak),
-        }
+    if SKIP_BOUNCE:
+        # Environment opts out of service bounces entirely (experimental
+        # instance where the target container has no s6 tree). The file
+        # write is still the authoritative signal; daemons pick up
+        # changes on their own restart cadence.
+        for svc in svcs:
+            bounced.append({"name": svc, "action": "restart",
+                            "ok": True, "skipped": True,
+                            "reason": "ALICE_CONSOLE_SKIP_BOUNCE"})
+    else:
+        for svc in svcs:
+            try:
+                bounced.append(_service_action(svc, "restart"))
+            except HTTPException as e:
+                bounced.append({"name": svc, "ok": False, "error": e.detail})
+        # Roll back if every bounce failed.
+        if svcs and bounced and not any(b.get("ok") for b in bounced):
+            MODEL_YML.write_text(original_text)
+            return {
+                "ok": False,
+                "stage": "bounce",
+                "error": "all service bounces failed; file rolled back",
+                "bounced": bounced,
+                "backup": str(bak),
+            }
 
     return {"ok": True, "diff": diff, "bounced": bounced, "backup": str(bak)}
 
