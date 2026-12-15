@@ -1,0 +1,7 @@
+venv/
+__pycache__/
+*.pyc
+screenshots/*.png
+!screenshots/.keep
+.env
+auth.json
