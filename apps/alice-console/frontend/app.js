@@ -1181,6 +1181,37 @@
     ]);
   }
 
+  // Copy text without navigator.clipboard (needs a secure context; the
+  // console is plain http on the LAN). Runs inside the click gesture.
+  function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text);
+        return;
+      }
+      const ta = el("textarea", { style: "position:fixed;top:-1000px;opacity:0" });
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    } catch (_) { /* best effort */ }
+  }
+
+  // LiteLLM 1.85.1 has no per-request deep link (its Logs "Request ID"
+  // filter isn't URL-addressable), so: open the Logs tab in a new tab and
+  // copy the full request id for pasting into that filter.
+  function litellmLink(url, requestId, text, cls) {
+    return el("a", {
+      class: `inf-litellm-link ${cls || ""}`.trim(),
+      href: url, target: "_blank", rel: "noopener noreferrer",
+      "data-request-id": requestId,
+      title: `Open LiteLLM Logs (new tab). Copies request id ${requestId} — paste into the Request ID filter.`,
+      onclick: () => copyText(requestId),
+      text,
+    });
+  }
+
   function renderRecentRequests(rr) {
     const root = $("#infRequests");
     if (!root) return;
@@ -1197,7 +1228,9 @@
       "Exact: every column from the LiteLLM spend log (logged when a request completes). " +
       "Heuristic: the Role label (same client, starts within 8s → grouped; a call <10% of the group's largest prompt is 'auxiliary'), " +
       "and Slot (finished slot task with an identical prompt-token count ending within 15s). " +
-      "Concurrent = other completed requests on the same server overlapping in time (in-flight ones appear only in the slot cards above)." }));
+      "Concurrent = other completed requests on the same server overlapping in time (in-flight ones appear only in the slot cards above). " +
+      "Request ID / matched Slot links open LiteLLM Logs in a new tab and copy the full request id — paste it into the Request ID filter (LiteLLM has no per-request URL). " +
+      "In-flight slot cards have no link: their client is only a guess." }));
     const cols = ["Time (ET)", "Model", "Client", "Prompt tok", "Completion tok", "Duration", "Role", "Concurrent", "Slot", "Request ID"];
     const table = el("table", { class: "inf-req-table" }, [
       el("thead", {}, [el("tr", {}, cols.map((c) => el("th", { text: c })))]),
@@ -1210,6 +1243,10 @@
         r.group_size > 1 ? "inf-req-grouped" : "",
         r.role && r.role.startsWith("auxiliary") ? "inf-req-aux" : ""].filter(Boolean).join(" ");
       const sm = r.slot_match;
+      const logsUrl = rr.litellm_logs_url;
+      const rid = r.request_id ? String(r.request_id) : null;
+      const slotText = sm ? `#${sm.slot_id} task ${sm.task_id}` : "—";
+      const ridText = rid ? `…${rid.slice(-10)}` : "—";
       tbody.appendChild(el("tr", { class: cls, "data-group": String(r.group) }, [
         el("td", { class: "mono", text: r.start_et || "—" }),
         el("td", { text: `${r.model || "—"}${r.port ? " :" + r.port : ""}` }),
@@ -1219,9 +1256,11 @@
         el("td", { class: "num mono", text: r.duration_s != null ? `${r.duration_s.toFixed(1)}s` : "—" }),
         el("td", { class: "inf-req-role", text: r.group_size > 1 ? `${r.role} · pair/group of ${r.group_size}` : "—" }),
         el("td", { class: "num mono", text: r.overlaps ? `${r.overlaps}` : "—" }),
-        el("td", { class: "mono dim", text: sm ? `#${sm.slot_id} task ${sm.task_id}` : "—",
-          title: sm ? `${sm.server}; identical prompt tokens, end Δ ${sm.end_delta_s}s` : "no finished slot task matched (console may not have observed it)" }),
-        el("td", { class: "mono dim inf-req-id", text: r.request_id ? `…${String(r.request_id).slice(-10)}` : "—", title: r.request_id || "" }),
+        el("td", { class: "mono dim inf-req-slot",
+          title: sm ? `${sm.server}; identical prompt tokens, end Δ ${sm.end_delta_s}s` : "no finished slot task matched (console may not have observed it)" },
+          [sm && rid && logsUrl ? litellmLink(logsUrl, rid, slotText) : slotText]),
+        el("td", { class: "mono dim inf-req-id", title: rid || "" },
+          [rid && logsUrl ? litellmLink(logsUrl, rid, ridText) : ridText]),
       ]));
     }
     if (!(rr.rows || []).length) {

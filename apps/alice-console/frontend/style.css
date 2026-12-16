@@ -990,3 +990,7 @@ table.channels-table select {
 .inf-req-grouped td:first-child { box-shadow: inset 3px 0 0 var(--accent-dim); }
 .inf-req-aux td { color: var(--text-muted); }
 .inf-req-aux .inf-req-role { color: var(--warn); }
+
+/* LiteLLM Logs links (Recent requests: Request ID + matched Slot) */
+.inf-litellm-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
+.inf-litellm-link:hover { color: var(--accent, #7aa2f7); text-decoration-style: solid; }
