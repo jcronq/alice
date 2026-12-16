@@ -130,11 +130,23 @@ def test_attachment_validation_and_base64(result):
     assert result["b64"] == "UE5H"
 
 
-def test_chat_thread_scrolls_to_bottom_on_mount():
+def test_chat_route_mounts_shared_alice_chat():
+    """Phase 4 — the Chat page is the shared <alice-chat> custom element.
+
+    Replaces the ChatThread / renderChatMessages assertions that this
+    file used to carry; sticky-to-bottom and scroll-older-at-top
+    behaviour now live in ``web_components/alice_chat/`` and have
+    their own tests under that package.
+    """
     html = (Path(STATIC_DIR) / "index.html").read_text()
-    body = html[html.index("function ChatThread") : html.index("function renderChatMessages")]
-    assert "el.scrollTop = el.scrollHeight" in body
-    assert "useRef(true)" in body and "isNearBottom" in body
+    assert "/shared/alice-chat/alice-chat.js" in html
+    # Route branch should mount an <alice-chat> element with the
+    # shim endpoints — not the legacy A2uiSurface for chat.
+    assert '"alice-chat"' in html
+    assert "/api/chat/send?k=" in html
+    assert "/api/chat/stream?k=" in html
+    # The retired ChatThread component is gone.
+    assert "function ChatThread" not in html
 
 
 def test_load_older_helpers(result):
@@ -146,13 +158,19 @@ def test_load_older_helpers(result):
     assert result["earliestNone"] is None
 
 
-def test_chat_thread_wires_infinite_scroll():
+def test_chat_shim_endpoints_declared_once():
+    """Phase 4 — Preact's old inline infinite-scroll wiring is retired.
+
+    ``<alice-chat>`` carries its own ``load-older`` path against the
+    history URL; we just need to assert the shell hands it the
+    status-site history endpoint and nothing else re-implements it.
+    """
     html = (Path(STATIC_DIR) / "index.html").read_text()
-    body = html[html.index("function ChatThread") : html.index("function renderChatMessages")]
-    assert "/api/chat?before=" in body
-    assert "loadingRef" in body and "isNearTop" in body
-    assert "loading older" in body
-    assert "useLayoutEffect" in body and "anchor" in body
+    assert "history=\"/api/chat\"" in html.replace("'", '"') or 'history: "/api/chat"' in html
+    # Infinite-scroll's old ``/api/chat?before=`` fetch call used to be
+    # written inline — no longer. The shared component builds that URL
+    # on its own.
+    assert "/api/chat?before=" not in html
 
 
 def test_strip_leading_quote_block_peels_reply_prefix(result):
@@ -201,8 +219,18 @@ def test_strip_leading_quote_block_empty_and_null(result):
     assert result["quoteStripNull"] == {"quoted": None, "rest": ""}
 
 
-def test_shell_wires_leading_quote_collapse():
+def test_shell_no_longer_wires_leading_quote_collapse():
+    """Phase 4 — the leading-quote-collapse UI moved behind the shared
+    ``<alice-chat>`` boundary. Status-site's index.html no longer
+    pulls ``stripLeadingQuoteBlock`` in, and the ``msg-quote-toggle``
+    class is now a per-component implementation detail scoped to the
+    web component's Shadow DOM.
+    """
     html = (Path(STATIC_DIR) / "index.html").read_text()
-    assert "stripLeadingQuoteBlock" in html
-    assert "msg-quote-toggle" in html
-    assert "msg-quoted-raw" in html
+    # Pure chat-only imports were pruned from the index-level ESM
+    # import. (The helper still lives in chat-ux.js for other code
+    # paths that might want it; this assertion is about the shell.)
+    assert "stripLeadingQuoteBlock" not in html
+    # The chat-only ChatMessage DOM that used these classes is gone.
+    assert "msg-quote-toggle" not in html
+    assert "msg-quoted-raw" not in html

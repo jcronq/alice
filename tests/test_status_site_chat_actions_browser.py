@@ -1,18 +1,31 @@
 """Browser tests for chat permalinks / hover actions / replies (issue #668).
 
-Needs ``playwright`` + a Chromium build and network access (the shell
-imports React from esm.sh); skipped cleanly otherwise.
+Phase 4 (micro-frontend unification) retired the inline Preact chat
+UI these tests drive — ``msg-actions``, ``reply-ref``,
+``copy-link-btn`` etc. live inside the shared ``<alice-chat>``
+Shadow DOM now, and their browser coverage moved to
+``web_components/alice_chat/tests/test_component_playwright.py``.
+
+The module stays as a skip-on-collect placeholder so a future
+chromium-in-container fix doesn't resurrect tests that no longer
+target real DOM.
 """
 
 from __future__ import annotations
 
-import json
-import threading
-
 import pytest
 
-from status_site._sse import SectionBroadcaster
-from status_site.server import Config, make_server, section_renderers
+pytest.skip(
+    "Retired in Phase 4 — chat moved to <alice-chat>; browser coverage "
+    "lives in web_components/alice_chat/tests/test_component_playwright.py.",
+    allow_module_level=True,
+)
+
+import json  # noqa: E402  (unreachable after skip, kept for grep-ability)
+import threading  # noqa: E402
+
+from status_site._sse import SectionBroadcaster  # noqa: E402
+from status_site.server import Config, make_server, section_renderers  # noqa: E402
 
 sync_api = pytest.importorskip("playwright.sync_api")
 

@@ -1074,6 +1074,15 @@ ul.todo-list {
 </head><body>
 <div id="root">Loading Alice…</div>
 <script src="marked.min.js"></script>
+<!-- Phase 4 (micro-frontend unification): the shared <alice-chat>
+     custom element is served from web_components/alice_chat/src/
+     via the /shared/alice-chat/ static mount (status_site.server).
+     The ESM module self-registers 'alice-chat' as a custom element
+     on first evaluation; Preact's `h("alice-chat", ...)` on the
+     #chat route then just works. Deferred because the module-script
+     load order doesn't matter — the element upgrades whenever it
+     lands. -->
+<script type="module" src="/shared/alice-chat/alice-chat.js"></script>
 <script type="importmap">
 {
   "imports": {
@@ -1087,13 +1096,15 @@ ul.todo-list {
 import React, {useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
 import {createPortal} from "react-dom";
+// Phase 4 — the chat-only helpers from chat-ux.js (row-key, stick-
+// to-bottom thresholds, bubble-text sanitizer, quote-block peeler,
+// anchor-id, reactions summarizer, etc.) moved out of this import.
+// They travel with the shared <alice-chat> component now. The
+// composer helpers below are shared with the A2UI Review page's
+// composer.
 import {
-  ACCEPT, CHAT_PAGE_SIZE, attachmentName, chatTextToHtml, chatRowKey, earliestAt,
-  HIGHLIGHT_MS, imageFilesFromClipboard, isNearBottom, isNearTop,
-  messageAnchorId, MORE_REACTS, parseMessageHash, permalinkFor, QUICK_REACTS,
-  quoteForReply, reactionsSignature, readAsBase64, replyPreview,
-  shouldSubmitOnKey, stripLeadingQuoteBlock, summarizeReactions,
-  validateAttachment,
+  ACCEPT, attachmentName, imageFilesFromClipboard, parseMessageHash,
+  readAsBase64, shouldSubmitOnKey, validateAttachment,
 } from "./chat-ux.js";
 const h = React.createElement;
 
@@ -1610,25 +1621,16 @@ function applyDataModel(data, pointer, value) {
 }
 
 // Post helper for button actions. ``kind`` is the semantic action
-// string from the button's props (chat.send / review.approve / …);
+// string from the button's props (review.approve / bug.deny / …);
 // the switch maps each to the existing POST endpoint + payload shape
-// so ``handle_chat`` / ``handle_review_action`` on the server stay
-// untouched — A2UI only describes the UI around them.
-async function dispatchA2uiAction(kind, {text, slug, files, replyTo, reportId}) {
+// so ``handle_review_action`` / ``handle_bug_action`` on the server
+// stay untouched — A2UI only describes the UI around them.
+//
+// Phase 4 note: ``chat.send`` was removed here along with the inline
+// chat composer. The shared ``<alice-chat>`` component posts directly
+// to ``/api/chat/send`` (see the shim in ``sources/chat_shim.py``).
+async function dispatchA2uiAction(kind, {text, slug, files, reportId}) {
   if (!KEY) return {ok: false, error: "no key"};
-  if (kind === "chat.send") {
-    const r = await fetch("/api/chat", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({
-        key: KEY, text,
-        files: (files || []).map(f => ({name: f.name, data: f.data})),
-        ...(replyTo ? {reply_to: replyTo} : {}),
-      }),
-    });
-    const j = await r.json().catch(() => ({}));
-    return {ok: r.ok, status: r.status, error: j.error};
-  }
   if (kind === "review.approve" || kind === "review.modify" || kind === "review.reject") {
     const action = kind.slice("review.".length);
     const r = await fetch("/api/review-action", {
@@ -1653,15 +1655,13 @@ async function dispatchA2uiAction(kind, {text, slug, files, replyTo, reportId}) 
     return {ok: r.ok, status: r.status, error: j.error};
   }
   if (kind === "bug.chat") {
-    // Pure client-side: jump to the Chat tab with the composer
-    // pre-seeded to ``bug-<N>: `` so Jason can just type what he
-    // wants to say about this specific bug. Reuses the existing
-    // ``chatReplyStore`` wiring that the Chat tab's composer
-    // subscribes to (same hook message replies use), so no new
-    // server endpoint or store is needed.
-    try {
-      chatReplyStore.request({at: "", quote: "bug-" + reportId + ": ", preview: "bug-" + reportId});
-    } catch (_e) { /* store not yet live — fall through to nav */ }
+    // Navigate to the Chat tab. Phase 4 moved chat to the shared
+    // <alice-chat> component whose Shadow-DOM composer sits behind
+    // an element boundary, so the old Preact chatReplyStore wiring
+    // can no longer seed the textarea directly. Pre-seeding is a
+    // cosmetic feature — Jason can still type the bug-N: prefix on
+    // arrival — and shipping it on top of the shared component is a
+    // follow-up (custom-event API on <alice-chat>).
     if (location.hash !== "#chat") location.hash = "#chat";
     return {ok: true};
   }
@@ -1822,12 +1822,11 @@ function renderA2uiComponent(id, surface, local, setLocal) {
       // Lists have two flavours:
       //   1. plain children — render each child component
       //   2. boundTo → the data at that pointer is a list of row
-      //      objects (variant = "chat-thread" / "bugs-sections" / …)
+      //      objects (variant = "bugs-sections" / …)
+      // The former chat-thread variant retired in Phase 4 — chat
+      // routes now mount <alice-chat> directly in the app shell.
       if (props.boundTo) {
         const rows = resolvePointer(surface.data, props.boundTo);
-        if (props.variant === "chat-thread") {
-          return h(ChatThread, {key: id, rows: rows || []});
-        }
         return h("div", {key: id, className: "a2ui-list a2ui-" + (props.variant || "boundlist")},
           renderBoundList(id, props, rows || []));
       }
@@ -1846,477 +1845,19 @@ function renderA2uiComponent(id, surface, local, setLocal) {
   }
 }
 
-// Reply requests (#668): a message's "↩︎ Reply" button emits
-// ``{at, quote, preview}``; the chat A2uiSurface owns the composer state
-// and subscribes to fill the textarea.
-const chatReplyStore = {
-  listeners: new Set(),
-  request(req) { for (const fn of this.listeners) fn(req); },
-  subscribe(fn) {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  },
-};
+// Phase 4 — Chat moved to the shared <alice-chat> web component. The
+// inline chat stores (chatReplyStore, chatReactionStore), POST helpers
+// (postReaction), DOM helpers (jumpToMessage, copyText) and message
+// renderers all lived here. All retired; the shared component owns
+// history, composer, reactions, scroll-anchoring, and markdown. See
+// web_components/alice_chat/ + src/status_site/sources/chat_shim.py.
 
-// Locally-known reactions per message ``at`` (#668), shown the moment a
-// POST /api/chat/react returns, until the SSE tick carries the same
-// state (or ~6 s pass — the server wins after that).
-const OVERRIDE_TTL_MS = 6000;
-const chatReactionStore = {
-  overrides: {},
-  listeners: new Set(),
-  set(at, reactions) {
-    this.overrides = {...this.overrides, [at]: {reactions, ts: Date.now()}};
-    this._emit();
-  },
-  reconcile(rows) {
-    const bySig = {};
-    for (const m of rows) if (m.at) bySig[m.at] = reactionsSignature(m.reactions);
-    const kept = {};
-    for (const [at, o] of Object.entries(this.overrides)) {
-      const fresh = Date.now() - o.ts < OVERRIDE_TTL_MS;
-      if (fresh && bySig[at] !== reactionsSignature(o.reactions)) kept[at] = o;
-    }
-    if (Object.keys(kept).length !== Object.keys(this.overrides).length) {
-      this.overrides = kept;
-      this._emit();
-    }
-  },
-  _emit() { for (const fn of this.listeners) fn(this.overrides); },
-  subscribe(fn) {
-    this.listeners.add(fn);
-    fn(this.overrides);
-    return () => this.listeners.delete(fn);
-  },
-};
-
-async function postReaction(at, emoji, action) {
-  if (!KEY) return;
-  try {
-    const r = await fetch("/api/chat/react", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({key: KEY, at, emoji, action}),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok && j.reactions) chatReactionStore.set(at, j.reactions);
-  } catch (_) { /* the next tick shows the server's truth */ }
-}
-
-// Scroll a message into the middle of the thread and flash it (#668).
-//
-// Image loads can push the target up/down AFTER the initial scrollIntoView,
-// leaving the viewport near-but-not-on the target — Jason 2026-11-06 12:55
-// EST: "The links to specific messages don't take me to that specific
-// message. Maybe the img height is not accounted for?"
-//
-// Fix: observe the thread's children with a ResizeObserver and re-center
-// the target on every reflow for a short window (2s). Also pin to image
-// load events on the target itself and its preceding siblings — those are
-// the images that can shift the target downward as they decode. The whole
-// thing bails out on a manual scroll or on the 2s budget, whichever
-// comes first.
-function jumpToMessage(at) {
-  const el = document.getElementById(messageAnchorId(at));
-  if (!el) return false;
-  // Initial scroll.
-  el.scrollIntoView({block: "center"});
-  el.classList.remove("highlight");
-  void el.offsetWidth;
-  el.classList.add("highlight");
-  setTimeout(() => el.classList.remove("highlight"), HIGHLIGHT_MS + 100);
-
-  // Re-anchor across image/working-group reflows.
-  const thread = el.closest(".a2ui-chat-thread");
-  if (!thread) return true;
-  const recenter = () => el.scrollIntoView({block: "center"});
-  let ro = null;
-  try {
-    ro = new ResizeObserver(recenter);
-    for (const child of Array.from(thread.children)) ro.observe(child);
-  } catch (_) { /* ResizeObserver unavailable — initial scroll is best-effort */ }
-  // Re-center as images that precede the target finish decoding.
-  const imgsBefore = [];
-  for (const sib of Array.from(thread.children)) {
-    if (sib === el) break;
-    sib.querySelectorAll && imgsBefore.push(...sib.querySelectorAll("img"));
-  }
-  imgsBefore.push(...el.querySelectorAll("img"));
-  const onLoad = () => recenter();
-  for (const img of imgsBefore) {
-    if (!img.complete) img.addEventListener("load", onLoad, {once: true});
-  }
-  // Bail out on manual scroll so we don't fight the user.
-  let cancelled = false;
-  const cancel = () => { cancelled = true; };
-  thread.addEventListener("wheel", cancel, {once: true, passive: true});
-  thread.addEventListener("touchmove", cancel, {once: true, passive: true});
-  // Hard timeout.
-  setTimeout(() => {
-    if (ro) ro.disconnect();
-    for (const img of imgsBefore) img.removeEventListener("load", onLoad);
-  }, 2000);
-  return true;
-}
-
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch (_) {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    let ok = false;
-    try { ok = document.execCommand("copy"); } catch (_) { /* ignore */ }
-    ta.remove();
-    return ok;
-  }
-}
-
-// Sticky-to-bottom message list: starts pinned to the latest message,
-// follows new messages while the user is within ~40px of the bottom,
-// and leaves the scroll position alone once they scroll up. A
-// ``#msg-<at>`` hash (#668) scrolls that message into view once it
-// renders, and un-sticks the list so new ticks don't yank it away.
-function ChatThread({rows}) {
-  const ref = useRef(null);
-  const stick = useRef(true);
-  const prevCount = useRef(0);
-  const jumped = useRef("");
-  const [pending, setPending] = useState(() => chatPendingStore.pending);
-  // atBottom drives whether the "Jump" button renders; hasUnread flips
-  // its label from "To latest" to "To new message" when traffic lands
-  // while the user is scrolled away.
-  const [atBottom, setAtBottom] = useState(true);
-  const [hasUnread, setHasUnread] = useState(false);
-  useEffect(() => chatPendingStore.subscribe(setPending), []);
-  useEffect(() => { chatPendingStore.reconcile(rows); }, [rows]);
-  const [overrides, setOverrides] = useState(() => chatReactionStore.overrides);
-  useEffect(() => chatReactionStore.subscribe(setOverrides), []);
-  useEffect(() => { chatReactionStore.reconcile(rows); }, [rows]);
-  const [hashAt, setHashAt] = useState(() => parseMessageHash(location.hash));
-  useEffect(() => {
-    const on = () => {
-      jumped.current = "";
-      setHashAt(parseMessageHash(location.hash));
-    };
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
-  // Infinite scroll (#671): the SSE snapshot only carries the recent
-  // tail, so every row ever seen (snapshots + fetched older pages) is
-  // accumulated here and survives the tail window sliding forward.
-  const known = useRef(new Map());
-  const loadingRef = useRef(false);
-  const exhausted = useRef(false);
-  const failed = useRef(false);
-  const anchor = useRef(null);
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const [, bump] = useState(0);
-  // Working-groups come only from the latest snapshot (their state
-  // changes in place and old ones fall out of the window).
-  for (const k of Array.from(known.current.keys())) {
-    if (k.startsWith("wg:")) known.current.delete(k);
-  }
-  for (const r of rows) known.current.set(chatRowKey(r), r);
-  const allRows = Array.from(known.current.values());
-  const serverRows = pending.length
-    ? allRows.filter(r => !serverRowMatchesPending(r, pending))
-    : allRows;
-  const atEpoch = m => { const t = Date.parse(m.at || ""); return Number.isNaN(t) ? 0 : t; };
-  const merged = [...serverRows, ...pending].sort((a, b) => atEpoch(a) - atEpoch(b));
-  const last = merged.length ? merged[merged.length - 1] : null;
-  const lastKey = last ? (last._client_id || chatRowKey(last)) : "";
-  const prevLastKey = useRef("");
-  const canLoadOlder = () =>
-    !loadingRef.current && !exhausted.current &&
-    allRows.filter(r => r.variant !== "working-group").length >= CHAT_PAGE_SIZE;
-  const loadOlder = async () => {
-    const before = earliestAt(Array.from(known.current.values()));
-    if (!before || loadingRef.current || exhausted.current) return;
-    loadingRef.current = true;
-    failed.current = false;
-    setLoadingOlder(true);
-    try {
-      const r = await fetch(
-        "/api/chat?before=" + encodeURIComponent(before) + "&limit=" + CHAT_PAGE_SIZE);
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      const j = await r.json();
-      const older = Array.isArray(j.messages) ? j.messages : [];
-      const el = ref.current;
-      if (el) anchor.current = {height: el.scrollHeight, top: el.scrollTop};
-      for (const m of older) known.current.set(chatRowKey(m), m);
-      if (older.length < CHAT_PAGE_SIZE) exhausted.current = true;
-    } catch (_) {
-      failed.current = true;
-    } finally {
-      loadingRef.current = false;
-      setLoadingOlder(false);
-      bump(n => n + 1);
-    }
-  };
-  // Keep the visible message pinned after older rows are prepended:
-  // the content above grew by (scrollHeight delta), so shift scrollTop
-  // by the same amount before paint.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    const a = anchor.current;
-    if (!el || !a) return;
-    anchor.current = null;
-    el.scrollTop = a.top + (el.scrollHeight - a.height);
-  });
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    // Mark new-unread only when the newest message changed (a tail
-    // arrival, not an older page prepended) AND the user is scrolled
-    // away from the bottom. Growth at the bottom with stick=true is
-    // already auto-followed below.
-    const grew = merged.length > prevCount.current && lastKey !== prevLastKey.current;
-    prevCount.current = merged.length;
-    prevLastKey.current = lastKey;
-    const scroll = () => { if (stick.current) el.scrollTop = el.scrollHeight; };
-    scroll();
-    const ro = new ResizeObserver(scroll);
-    for (const child of Array.from(el.children)) ro.observe(child);
-    const raf = requestAnimationFrame(scroll);
-    if (grew && !stick.current) setHasUnread(true);
-    return () => { ro.disconnect(); cancelAnimationFrame(raf); };
-  }, [merged.length, last && last.at, last && last.step_count]);
-  // Short threads (e.g. a tall window) never scroll, so scrolling can't
-  // trigger the fetch: keep pulling older pages until the thread overflows.
-  useEffect(() => {
-    const el = ref.current;
-    if (el && !failed.current && isNearTop(el) && canLoadOlder()) loadOlder();
-  }, [merged.length, loadingOlder]);
-  const jumpToLatest = () => {
-    const el = ref.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
-    stick.current = true;
-    setAtBottom(true);
-    setHasUnread(false);
-  };
-  const onScroll = e => {
-    const nearBottom = isNearBottom(e.currentTarget);
-    stick.current = nearBottom;
-    setAtBottom(nearBottom);
-    if (nearBottom) setHasUnread(false);
-    if (isNearTop(e.currentTarget) && canLoadOlder()) loadOlder();
-  };
-  useEffect(() => {
-    if (!hashAt || jumped.current === hashAt) return;
-    if (jumpToMessage(hashAt)) {
-      jumped.current = hashAt;
-      stick.current = false;
-      setAtBottom(false);
-    } else if (!failed.current && canLoadOlder()) {
-      // Permalink target predates the loaded window: page older history
-      // until it renders (each page re-fires this effect).
-      loadOlder();
-    }
-  }, [hashAt, merged.length, loadingOlder]);
-  return h(React.Fragment, null,
-    h("div", {
-      ref,
-      className: "a2ui-list a2ui-chat-thread",
-      role: "log",
-      "aria-live": "polite",
-      "aria-label": "Chat transcript",
-      onScroll,
-    },
-      loadingOlder ? h("div", {
-        key: "loading-older",
-        className: "chat-loading-older",
-        "data-testid": "chat-loading-older",
-      }, h("span", null, "loading older…")) : null,
-      renderChatMessages(merged, overrides)),
-    !atBottom ? h("button", {
-      className: "chat-jump" + (hasUnread ? " unread" : ""),
-      onClick: jumpToLatest,
-    }, hasUnread ? "↓ To new message" : "↓ To latest") : null,
-  );
-}
-
-const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
-function renderChatMessages(rows, overrides) {
-  if (!rows.length) {
-    return h("div", {className: "typing"}, "No messages yet. Say hi.");
-  }
-  const byAt = {};
-  for (const m of rows) if (m.at && !m.variant) byAt[m.at] = m;
-  // Keys must not depend on list position: older pages are prepended and
-  // an index key would remount (and reload images of) every bubble.
-  const keyCounts = new Map();
-  return rows.map((m, i) => {
-    const baseKey = (m._client_id || m.at || "") + "|" + (m.from || "");
-    const dup = keyCounts.get(baseKey) || 0;
-    keyCounts.set(baseKey, dup + 1);
-    if (m.variant === "working-group") {
-      return h(WorkingGroup, {key: "wg-" + (m.turn_id || i), group: m});
-    }
-    const reactions = (overrides && m.at && overrides[m.at])
-      ? overrides[m.at].reactions : m.reactions;
-    return h(ChatMessage, {
-      key: baseKey + "-" + dup,
-      m, reactions, quoted: m.reply_to ? byAt[m.reply_to] : null,
-    });
-  });
-}
-
-// Single formatter for chat timestamps: time-only for today, date + time
-// otherwise; full ISO kept in title and <time datetime>.
-function chatTime(at) {
-  if (!at) return null;
-  const d = new Date(at);
-  if (Number.isNaN(d.getTime())) return at;
-  const sameDay = d.toDateString() === new Date().toDateString();
-  const label = sameDay
-    ? d.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})
-    : d.toLocaleDateString([], {month: "short", day: "numeric"}) + ", " +
-      d.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
-  return h("time", {dateTime: d.toISOString(), title: at}, label);
-}
-
-function ChatMessage({m, reactions, quoted}) {
-  const [picker, setPicker] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [showQuoted, setShowQuoted] = useState(false);
-  // Replies from Jason's client both set `reply_to` AND prepend the
-  // quoted original as `> `-prefixed lines in the body. Peel that
-  // leading block off so the renderer can collapse it behind a toggle
-  // and lead with the new content; standalone markdown blockquotes
-  // (no `reply_to`) still render verbatim.
-  const splitBody = m.reply_to && m.text ? stripLeadingQuoteBlock(m.text) : null;
-  const quotedRaw = splitBody && splitBody.quoted !== null ? splitBody.quoted : null;
-  const bodyText = quotedRaw !== null ? splitBody.rest : m.text;
-  // Prefer the richer `attachments` shape (name, url) over the
-  // legacy `files` name-only shape so historical messages still
-  // render with a filename if the url isn't present.
-  const atts = (m.attachments && m.attachments.length)
-    ? m.attachments
-    : (m.files || []).map(n => ({name: n}));
-  const actionable = !!m.at && (!m._optimistic || m.status === "delivered");
-  // Per-bubble status indicator for Jason's optimistic messages.
-  // sending — in-flight; sent — single check; delivered — accent check.
-  // Server rows (historical reload) have no status and get no indicator.
-  let statusIcon = null;
-  if (m.from === "jason" && m.status) {
-    const icons = {sending: "◌ sending", sent: "✓ sent", delivered: "✓ delivered", read: "✓✓ read"};
-    statusIcon = h("span", {className: "msg-status msg-status-" + m.status}, icons[m.status] || m.status);
-  }
-  const summary = summarizeReactions(reactions);
-  const mine = new Set(summary.filter(r => r.mine).map(r => r.emoji));
-  const react = emoji => {
-    setPicker(false);
-    postReaction(m.at, emoji, mine.has(emoji) ? "remove" : "add");
-  };
-  const btn = (testid, label, title, onClick, extra) => h("button", {
-    type: "button", className: "msg-action", title, "aria-label": title,
-    "data-testid": testid, onClick, ...extra,
-  }, label);
-  return h("div", {
-    id: actionable ? messageAnchorId(m.at) : undefined,
-    "data-at": m.at || undefined,
-    className: "msg " + (m.from === "jason" ? "jason" : "alice") + (m.status ? " status-" + m.status : ""),
-  },
-    actionable ? h("div", {className: "msg-actions", "data-testid": "msg-actions"},
-      QUICK_REACTS.map(e => btn("react-btn", e, "React " + e, () => react(e),
-        {key: e, "data-emoji": e, className: "msg-action" + (mine.has(e) ? " mine" : "")})),
-      btn("react-more", "+", "More reactions", () => setPicker(p => !p), {key: "more"}),
-      btn("reply-btn", "↩︎ Reply", "Reply", () => chatReplyStore.request({
-        at: m.at, quote: quoteForReply(m), preview: replyPreview(m),
-      }), {key: "reply"}),
-      btn("copy-link-btn", copied ? "✓ Copied" : "🔗 Copy link", "Copy link", async () => {
-        if (await copyText(permalinkFor(location.origin, m.at))) {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        }
-      }, {key: "link"}),
-      picker ? h("div", {className: "msg-picker", key: "picker", "data-testid": "react-picker"},
-        MORE_REACTS.map(e => btn("react-btn", e, "React " + e, () => react(e),
-          {key: e, "data-emoji": e}))) : null,
-    ) : null,
-    m.reply_to ? h("button", {
-      type: "button", className: "msg-reply-ref", "data-testid": "reply-ref",
-      title: "Jump to the quoted message",
-      onClick: () => {
-        // Push the hash so the jump is also a bookmarkable permalink
-        // (Jason explicitly asked for "a link to that other message").
-        if (location.hash !== "#msg-" + m.reply_to) {
-          history.pushState(null, "", location.pathname + location.search + "#msg-" + m.reply_to);
-        }
-        jumpToMessage(m.reply_to);
-      },
-    }, "In reply to: " + ((quoted && replyPreview(quoted)) || "an earlier message")) : null,
-    quotedRaw !== null ? h("button", {
-      type: "button", className: "msg-quote-toggle", "data-testid": "quote-toggle",
-      "aria-expanded": showQuoted ? "true" : "false",
-      onClick: () => setShowQuoted(v => !v),
-    }, showQuoted ? "▾ Hide quoted" : "▸ Show quoted") : null,
-    quotedRaw !== null && showQuoted
-      ? h("pre", {className: "msg-quoted-raw", "data-testid": "quoted-raw"}, quotedRaw)
-      : null,
-    bodyText ? h("span", {dangerouslySetInnerHTML: {__html: chatTextToHtml(bodyText)}}) : null,
-    ...atts.map((a, j) => {
-      const name = a.name || "";
-      const url = a.url;
-      const isImage = url && IMAGE_RE.test(name);
-      if (isImage) {
-        const src = url + (url.includes("?") ? "&" : "?") + "k=" + encodeURIComponent(KEY || "");
-        return h("div", {key: "f-" + j, className: "chat-image"},
-          h("img", {src, alt: name, loading: "lazy"}));
-      }
-      return h("div", {key: "f-" + j, className: "chat-file"}, "📎 " + name);
-    }),
-    summary.length ? h("div", {className: "msg-reactions"},
-      summary.map(r => h("button", {
-        key: r.emoji, type: "button", "data-testid": "react-pill",
-        className: "msg-react-pill" + (r.mine ? " mine" : ""),
-        title: r.mine ? "Remove your reaction" : "React too",
-        onClick: () => react(r.emoji),
-      }, r.emoji + " " + r.count))) : null,
-    h("small", null,
-      (m.from === "jason" ? "You" : "Alice") + " · ",
-      chatTime(m.at),
-      statusIcon ? " · " : null,
-      statusIcon,
-    ),
-  );
-}
-
-// Per-turn working-status group (#656): "Alice is working…" plus one
-// muted row per significant tool call. Open while the turn is active,
-// auto-collapses when it ends; clicking the summary pins the user's
-// choice for the rest of the page's life.
-function WorkingGroup({group}) {
-  const [pinned, setPinned] = useState(null);
-  const open = pinned === null ? !!group.active : pinned;
-  const n = group.step_count || 0;
-  const count = n + (n === 1 ? " step" : " steps");
-  return h("details", {
-    className: "working-group" + (group.active ? " active" : ""),
-    "data-testid": "working-group",
-    "data-turn-id": group.turn_id,
-    open,
-  },
-    h("summary", {
-      onClick: e => { e.preventDefault(); setPinned(!open); },
-    }, (group.text || "") + " · " + count),
-    h("ul", {className: "wg-steps"},
-      (group.steps || []).map(st => h("li", {
-        key: st.id,
-        className: "wg-step " + (st.state || "done"),
-        "data-testid": "working-step",
-      }, st.label)),
-    ),
-    h("small", null, "Alice · ", chatTime(group.at)),
-  );
-}
+// Phase 4 — ChatThread / ChatMessage / WorkingGroup / renderChatMessages
+// / chatTime and the chat-only IMAGE_RE are gone. The shared
+// <alice-chat> component owns scroll-anchor, bubbles, working-group
+// collapsing, markdown and timestamp formatting. Attachment uploads
+// still pass through the A2UI composer for the Review page;
+// addA2uiFiles below carries that path.
 
 // Read files into the composer's pending-attachment list for textarea ``id``.
 async function addA2uiFiles(id, files, local, setLocal) {
@@ -2343,112 +1884,19 @@ async function addA2uiFiles(id, files, local, setLocal) {
   }));
 }
 
-// Shared by the Send button's click and the textarea's Enter key.
-// Optimistic chat — a sent message is shown locally the instant the
-// POST returns, without waiting for the next SSE tick (the broadcaster
-// re-renders on a ~2 s cadence, so without this Jason saw a 1-2 s
-// delay). The ChatThread subscribes to this store and merges pending
-// messages below the server rows; a dedupe filter drops any pending
-// whose (text, files) matches a server row from Jason in the recent
-// tail, so the local echo quietly vanishes when the server catches up.
-// Single-message optimistic flow (fix for Jason 2026-11-06 11:52 EST):
-// the sent message is always the pending bubble — never a separate
-// server echo. Status transitions in place: "sending" immediately on
-// click, "sent" when POST returns, "delivered" when the SSE snapshot
-// confirms the server stored it. Server-side rows that match a
-// pending row (by text + file count) are hidden from render so there
-// is never a two-bubble flash during the SSE-tick window.
-const chatPendingStore = {
-  pending: [],
-  listeners: new Set(),
-  add(msg) {
-    this.pending = [...this.pending, msg];
-    this._emit();
-    return msg;
-  },
-  setStatus(client_id, status) {
-    this.pending = this.pending.map(p =>
-      p._client_id === client_id ? {...p, status} : p);
-    this._emit();
-  },
-  reconcile(serverRows) {
-    // When the server echoes a pending message, upgrade its status
-    // along the sending -> sent -> delivered -> read rung and inherit
-    // the server's at / attachment URLs so inline images render. The
-    // server row itself is hidden by serverRowMatchesPending in the
-    // merge below. We DON'T early-return at "delivered" so that a
-    // later server-side status upgrade (e.g. "read" after Alice
-    // opens the surface) still propagates to the pending bubble.
-    const rungs = {sending: 0, sent: 1, delivered: 2, read: 3};
-    let changed = false;
-    const tail = serverRows.slice(-20).filter(r => r.from === "jason");
-    const next = this.pending.map(p => {
-      if (p.status === "read") return p;
-      const match = tail.find(r =>
-        (r.text || "") === (p.text || "") &&
-        ((r.files && r.files.length) || 0) === ((p.files && p.files.length) || 0),
-      );
-      if (!match) return p;
-      const serverRung = rungs[match.status] ?? -1;
-      const curRung = rungs[p.status] ?? -1;
-      // Promote to "delivered" on the first echo even if the server
-      // hasn't marked status yet; take the server's status when it
-      // sits higher on the rung.
-      const nextStatus = serverRung > curRung
-        ? match.status
-        : (curRung < rungs.delivered ? "delivered" : p.status);
-      const nextAt = match.at || p.at;
-      const nextAttachments = match.attachments || p.attachments;
-      const nextFiles = match.files || p.files;
-      if (
-        nextStatus === p.status &&
-        nextAt === p.at &&
-        nextAttachments === p.attachments &&
-        nextFiles === p.files
-      ) {
-        return p;
-      }
-      changed = true;
-      return {
-        ...p,
-        status: nextStatus,
-        at: nextAt,
-        attachments: nextAttachments,
-        files: nextFiles,
-      };
-    });
-    if (changed) {
-      this.pending = next;
-      this._emit();
-    }
-  },
-  _emit() { for (const fn of this.listeners) fn(this.pending); },
-  subscribe(fn) {
-    this.listeners.add(fn);
-    fn(this.pending);
-    return () => this.listeners.delete(fn);
-  },
-};
-
-// A server row is a duplicate of one of our pending rows when they
-// share from=jason, text, and file count. Hiding the server row keeps
-// the pending bubble as the single rendered message with its own
-// status transitions.
-function serverRowMatchesPending(row, pending) {
-  if (row.from !== "jason") return false;
-  return pending.some(p =>
-    (row.text || "") === (p.text || "") &&
-    ((row.files && row.files.length) || 0) === ((p.files && p.files.length) || 0),
-  );
-}
-
+// Shared by the Send button's click and the textarea's Enter key —
+// Review and (legacy) Bug composers. The Phase-4 Chat migration
+// removed this function's chat.send branch along with
+// chatPendingStore / serverRowMatchesPending; the shared
+// <alice-chat> component carries optimistic echo + reconciliation
+// internally. ``runA2uiAction`` now only dispatches review.* and
+// bug.* flows.
 async function runA2uiAction(id, props, surface, local, setLocal) {
   const action = props.action || "";
   const taId = props.textareaId || "";
   const text = taId ? (local.textareas[taId] ?? "") : "";
   const files = taId ? ((local.attachments && local.attachments[taId]) || []) : [];
   if (local.pending[id] || !KEY) return;
-  if (action === "chat.send" && !text.trim() && !files.length) return;
   if (action === "review.modify" && !text.trim()) {
     setLocal(s => ({...s, statuses: {...s.statuses, [id]: "Say what to change first."}}));
     return;
@@ -2461,38 +1909,11 @@ async function runA2uiAction(id, props, surface, local, setLocal) {
     pending: {...s.pending, [id]: true},
     statuses: {...s.statuses, [id]: ""},
   }));
-  // Capture the composer state before awaiting the POST so the
-  // optimistic bubble uses the text/files the user actually sent.
-  const sentText = text;
-  const replyTo = action === "chat.send" && local.replyTo ? local.replyTo.at : "";
-  const sentFiles = files.map(f => ({name: f.name, type: f.type}));
-  // Pre-flight pending row: appears instantly as "sending".
-  let clientId = null;
-  if (action === "chat.send") {
-    clientId = "pending-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
-    chatPendingStore.add({
-      _client_id: clientId,
-      from: "jason",
-      at: new Date().toISOString().replace("Z", "-0000"),
-      text: sentText,
-      files: sentFiles.map(f => f.name),
-      attachments: sentFiles.map(f => ({name: f.name, type: f.type})),
-      ...(replyTo ? {reply_to: replyTo} : {}),
-      status: "sending",
-      _optimistic: true,
-    });
-  }
   const res = await dispatchA2uiAction(action, {
     text,
     files,
     slug: surface.data && surface.data.slug,
-    replyTo,
   });
-  if (clientId) {
-    if (res.ok) chatPendingStore.setStatus(clientId, "sent");
-    // On POST failure the pending row stays at "sending"; it'll
-    // disappear when the composer re-sends or the user reloads.
-  }
   setLocal(s => {
     const next = {
       ...s,
@@ -2503,7 +1924,6 @@ async function runA2uiAction(id, props, surface, local, setLocal) {
       next.textareas = {...s.textareas, [taId]: ""};
       next.attachments = {...s.attachments, [taId]: []};
       next.attachErr = {...s.attachErr, [taId]: ""};
-      next.replyTo = null;
     }
     return next;
   });
@@ -2620,28 +2040,12 @@ function A2uiSurface({envelopes, surfaceId}) {
   // Local-only state: textareas and button pending/status. Replayed
   // from scratch each render so updateComponents never clobbers what
   // the user is typing (textarea ids are stable per surface).
+  // Phase 4 removed the chatReplyStore subscription: the Chat page
+  // no longer mounts A2uiSurface (the app shell routes #chat to the
+  // shared <alice-chat> component directly), so there is no
+  // in-shell composer left to reply-seed.
   const [local, setLocal] = useState({textareas: {}, statuses: {}, pending: {}, attachments: {}, attachErr: {}, dragging: {}});
   const surface = React.useMemo(() => replayA2ui(envelopes), [envelopes]);
-  // Reply requests from a message's action strip (#668): quote the
-  // message into the surface's textarea and remember what it answers.
-  useEffect(() => chatReplyStore.subscribe(req => {
-    if (!surface || surface.surfaceId !== "chat") return;
-    let taId = "";
-    for (const [cid, c] of surface.components) if (c.type === "textarea") { taId = cid; break; }
-    if (!taId) return;
-    setLocal(s => {
-      const existing = s.textareas[taId] || "";
-      return {
-        ...s,
-        textareas: {...s.textareas, [taId]: req.quote + existing},
-        replyTo: {at: req.at, preview: req.preview},
-      };
-    });
-    setTimeout(() => {
-      const ta = document.querySelector(".a2ui-composer textarea");
-      if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
-    }, 0);
-  }), [surface]);
   if (!surface) {
     return h("div", {className: "notice"}, "Waiting for the " + surfaceId + " surface…");
   }
@@ -5426,6 +4830,41 @@ function App() {
     // page runs on seeded sample data and the API handlers fire best
     // effort — failure rolls back optimistic state in-place.
     content = h(TodosPage);
+  } else if (route === "chat") {
+    // Phase 4 (micro-frontend unification): the shared <alice-chat>
+    // custom element owns the chat view. It fetches history, holds
+    // the composer, streams rows over SSE, and renders markdown via
+    // its own Shadow-DOM-scoped CSS. We just mount it and pass the
+    // backend URLs — the auth key rides in the URL on the shim
+    // endpoints (POST /api/chat/send?k=..., GET /api/chat/stream?k=...)
+    // because the shared component has no hook for a body-level key.
+    // See src/status_site/sources/chat_shim.py for the translation.
+    const kq = encodeURIComponent(KEY || "");
+    content = h("alice-chat", {
+      key: "shared-chat",
+      endpoint: "/api/chat/send?k=" + kq,
+      history: "/api/chat",
+      stream: "/api/chat/stream?k=" + kq,
+      "instance-id": "status-site",
+      "poll-ms": "4000",
+      // Design-token hand-off: the shared component reads
+      // --surface/--text/--muted/--border/--primary/--primary-fg +
+      // --bubble-alice/--bubble-jason. status-site already defines
+      // --surface/--text/--muted/--border, so we only map the
+      // bubble + primary slots onto the existing palette. style=""
+      // on a custom element becomes :host scope, which the
+      // component picks up through its var() fallbacks.
+      style: {
+        display: "block",
+        height: "calc(100vh - 14rem)",
+        minHeight: "320px",
+        "--bubble-alice": "var(--claude-bubble, var(--surface))",
+        "--bubble-jason": "var(--user-bubble, var(--accent))",
+        "--primary": "var(--accent)",
+        "--primary-fg": "var(--accent-text)",
+        "--muted": "var(--text-muted)",
+      },
+    });
   } else {
     const key = route === "review" ? "page:review" : ("page:" + route);
     const payload = state.sections[key];
