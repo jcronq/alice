@@ -1230,18 +1230,6 @@ async def app_js() -> Response:
     return FileResponse(FRONTEND_DIR / "app.js", media_type="application/javascript")
 
 
-@app.get("/marked.min.js", include_in_schema=False)
-async def marked_js() -> Response:
-    # Self-hosted ``marked`` (markdown parser) — rendered in the chat
-    # bubble so alice's **bold** / lists / code arrive as HTML, not
-    # literal asterisks. Pinned copy lives under frontend/; if it's
-    # missing we 404 and the frontend falls back to plain text.
-    p = FRONTEND_DIR / "marked.min.js"
-    if not p.exists():
-        return Response(status_code=404)
-    return FileResponse(p, media_type="application/javascript")
-
-
 @app.get("/style.css", include_in_schema=False)
 async def style_css() -> Response:
     return FileResponse(FRONTEND_DIR / "style.css", media_type="text/css")
