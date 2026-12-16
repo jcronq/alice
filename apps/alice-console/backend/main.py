@@ -1416,11 +1416,40 @@ def _chat_sort_key(row: dict[str, Any]) -> tuple[float, int]:
     return (float("inf"), 0)
 
 
+# status-site returns attachment ``url`` fields like ``/chat-upload/<date>/<file>``,
+# a path the browser can only resolve when it's talking to the status-site
+# directly. In alice-console the browser is on a different host/port, so
+# those relative URLs 404. Rewrite each attachment ``url`` to our own
+# session-gated proxy route so images survive a hard refresh.
+_CHAT_UPLOAD_PREFIX = "/chat-upload/"
+_CHAT_ATTACHMENT_PROXY_PREFIX = "/api/chat/attachments/"
+
+
+def _rewrite_attachment_urls(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        for att in m.get("attachments") or []:
+            if not isinstance(att, dict):
+                continue
+            url = att.get("url")
+            if isinstance(url, str) and url.startswith(_CHAT_UPLOAD_PREFIX):
+                att["url"] = _CHAT_ATTACHMENT_PROXY_PREFIX + url[len(_CHAT_UPLOAD_PREFIX):]
+    return msgs
+
+
 @app.get("/api/chat")
-async def chat_get(_s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
+async def chat_get(
+    _s: dict[str, Any] = Depends(require_session),
+    before: str | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
     c = await _chat_client()
+    params: dict[str, Any] = {"limit": limit if limit and limit > 0 else 200}
+    if before:
+        params["before"] = before
     try:
-        r = await c.get("/api/chat", params={"limit": 200})
+        r = await c.get("/api/chat", params=params)
         r.raise_for_status()
         data = r.json()
     except httpx.HTTPError as e:
@@ -1431,8 +1460,48 @@ async def chat_get(_s: dict[str, Any] = Depends(require_session)) -> dict[str, A
     # braces so the UI's append-only render stays correct.
     msgs = list(data.get("messages") or [])
     msgs.sort(key=_chat_sort_key)
-    data["messages"] = msgs
+    data["messages"] = _rewrite_attachment_urls(msgs)
     return data
+
+
+# Match ``<date>/<filename>`` with the same shape status-site enforces on
+# its ``/chat-upload/<date>/<file>`` handler — one date segment and one
+# filename segment, no traversal, no leading dot on the filename.
+_CHAT_ATTACHMENT_PATH_RE = re.compile(
+    r"^(?P<date>\d{4}-\d{2}-\d{2})/(?P<fname>[^/\x00][^/]*)$"
+)
+
+
+@app.get("/api/chat/attachments/{path:path}")
+async def chat_attachment_proxy(
+    path: str, _s: dict[str, Any] = Depends(require_session)
+) -> Response:
+    """Session-gated proxy for status-site's ``/chat-upload/`` route.
+
+    status-site stores chat attachments under ``UPLOAD_DIR/chat/<date>/<file>``
+    and serves them at ``/chat-upload/<date>/<file>?k=<key>``. The browser
+    can't hit that endpoint directly — it's talking to alice-console, not
+    status-site — so this route forwards the request with the shared
+    status-site key already appended, after confirming the caller has a
+    valid alice-console session (same gate as every other chat route).
+    """
+    m = _CHAT_ATTACHMENT_PATH_RE.match(path)
+    if not m:
+        raise HTTPException(status_code=404, detail="not found")
+    if m.group("fname").startswith(".") or ".." in path:
+        raise HTTPException(status_code=404, detail="not found")
+    key = _status_key()
+    if not key:
+        raise HTTPException(status_code=503, detail="status-site key missing")
+    c = await _chat_client()
+    try:
+        r = await c.get(f"/chat-upload/{path}", params={"k": key})
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"status-site: {e}")
+    if r.status_code != 200:
+        raise HTTPException(status_code=r.status_code, detail="not found")
+    media_type = r.headers.get("content-type") or "application/octet-stream"
+    return Response(content=r.content, media_type=media_type)
 
 
 @app.post("/api/chat")

@@ -132,3 +132,95 @@ def test_disallowed_mime_returns_415(client):
 def test_empty_message_returns_400(client):
     r = client.post("/api/chat", json={"text": ""})
     assert r.status_code == 400
+
+
+def test_get_rewrites_attachment_urls_to_proxy(monkeypatch):
+    """``/api/chat`` rewrites status-site ``/chat-upload/`` URLs to the
+    session-gated ``/api/chat/attachments/`` proxy so thumbnails survive
+    a hard refresh (status-site's bare path doesn't resolve on this host).
+    """
+    class FakeClient:
+        async def get(self, *a, **kw):
+            r = MagicMock()
+            r.raise_for_status = lambda: None
+            r.json = lambda: {
+                "messages": [
+                    {
+                        "from": "jason",
+                        "text": "pic",
+                        "at": "2026-12-15T01:00:00+00:00",
+                        "attachments": [
+                            {
+                                "name": "shot.png",
+                                "path": "/srv/uploads/chat/2026-12-15/shot.png",
+                                "bytes": 42,
+                                "url": "/chat-upload/2026-12-15/shot.png",
+                                "content_type": "image/png",
+                            }
+                        ],
+                    }
+                ]
+            }
+            return r
+
+    monkeypatch.setattr(main, "_chat_client", AsyncMock(return_value=FakeClient()))
+    monkeypatch.setattr(main, "_status_key", lambda: b"test-key")
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            r = c.get("/api/chat")
+            assert r.status_code == 200
+            msgs = r.json()["messages"]
+            assert msgs[0]["attachments"][0]["url"] == (
+                "/api/chat/attachments/2026-12-15/shot.png"
+            )
+            # ``path`` / ``name`` / ``bytes`` / ``content_type`` untouched.
+            assert msgs[0]["attachments"][0]["name"] == "shot.png"
+            assert msgs[0]["attachments"][0]["content_type"] == "image/png"
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
+
+
+def test_chat_attachment_proxy_forwards_bytes(monkeypatch):
+    """``/api/chat/attachments/<date>/<file>`` proxies to status-site
+    ``/chat-upload/<date>/<file>?k=<key>`` with the shared key appended,
+    gated by the session cookie like every other chat route.
+    """
+    seen: dict = {}
+
+    class FakeClient:
+        async def get(self, path, params=None, **kw):
+            seen["path"] = path
+            seen["params"] = params
+            r = MagicMock()
+            r.status_code = 200
+            r.content = b"PNG-BYTES"
+            r.headers = {"content-type": "image/png"}
+            return r
+
+    monkeypatch.setattr(main, "_chat_client", AsyncMock(return_value=FakeClient()))
+    monkeypatch.setattr(main, "_status_key", lambda: b"test-key")
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            r = c.get("/api/chat/attachments/2026-12-15/shot.png")
+            assert r.status_code == 200
+            assert r.content == b"PNG-BYTES"
+            assert r.headers["content-type"].startswith("image/png")
+            assert seen["path"] == "/chat-upload/2026-12-15/shot.png"
+            assert seen["params"] == {"k": b"test-key"}
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
+
+
+def test_chat_attachment_proxy_rejects_traversal(monkeypatch):
+    """Traversal / dotfile / malformed paths return 404 before any fetch."""
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            assert c.get("/api/chat/attachments/..%2Fetc%2Fpasswd").status_code == 404
+            assert c.get("/api/chat/attachments/2026-12-15/.hidden").status_code == 404
+            assert c.get("/api/chat/attachments/not-a-date/x.png").status_code == 404
+            assert c.get("/api/chat/attachments/2026-12-15/a/b.png").status_code == 404
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
