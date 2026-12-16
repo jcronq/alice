@@ -1711,6 +1711,12 @@ SPENDLOG_URL = os.environ.get(
     f"http://{_SPENDLOG_DEFAULT_HOST}:9621/api/v1/litellm/recent?limit=80",
 ).strip()
 SPENDLOG_REFRESH_S = 5.0
+# Browser-facing LiteLLM admin UI (alice-litellm on aimax1, port 4000).
+# LiteLLM 1.85.1's Logs view keeps its "Request ID" filter in component
+# state — it reads no URL params besides ?page= — so there is no
+# per-request deep link. We open the Logs tab and the frontend copies the
+# request id to the clipboard for pasting into that filter.
+LITELLM_UI_LOGS_URL = "http://10.20.30.177:4000/ui/?page=logs"
 SPENDLOG_DISPLAY_ROWS = 20
 SPENDLOG_MATCH_WINDOW_S = 15.0
 SPENDLOG_GROUP_GAP_S = 8.0
@@ -1995,6 +2001,7 @@ def _recent_requests_view(now: float) -> dict[str, Any]:
         "ok": _SPENDLOG_CACHE["error"] is None and bool(SPENDLOG_URL),
         "error": _SPENDLOG_CACHE["error"] if SPENDLOG_URL else "disabled (ALICE_CONSOLE_SPENDLOG_URL empty)",
         "fetched_age_s": round(now - _SPENDLOG_CACHE["fetched_at"], 1) if _SPENDLOG_CACHE["fetched_at"] else None,
+        "litellm_logs_url": LITELLM_UI_LOGS_URL,
         "rows": out[:SPENDLOG_DISPLAY_ROWS],
     }
 

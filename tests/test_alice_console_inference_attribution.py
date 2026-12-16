@@ -158,3 +158,12 @@ def test_recent_requests_pairs_small_companion_as_auxiliary():
 def test_spendlog_keep_has_no_content_columns():
     for c in ("messages", "response", "proxy_server_request", "metadata"):
         assert c not in main._SPENDLOG_KEEP
+
+
+def test_recent_requests_carries_litellm_logs_url():
+    main._SPENDLOG_CACHE["rows"] = [_row("r1", T0, T0 + 5, 1000)]
+    v = main._recent_requests_view(T0 + 10)
+    url = v["litellm_logs_url"]
+    assert url == main.LITELLM_UI_LOGS_URL
+    assert url.startswith("http://10.20.30.177:4000/ui/") and "page=logs" in url
+    assert "127.0.0.1" not in url  # browser-facing, must be LAN-reachable
