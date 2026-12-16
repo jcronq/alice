@@ -124,6 +124,7 @@ from status_site.sources import (
     resources as _resources_page,
     review as _review_page,
 )
+from status_site.sources import chat_shim as _chat_shim
 from status_site.sources.bugs import (
     format_pricing_segment as _format_pricing_segment,
     format_usd_local as _format_usd_local,
@@ -158,6 +159,25 @@ STATIC_FILES = {
     "marked.min.js",
     "design-tokens.css",
     "chat-ux.js",
+}
+
+# Phase 4 (micro-frontend unification): the shared ``<alice-chat>``
+# web component ships under ``web_components/alice_chat/`` and the
+# chat page in index.html mounts it via ``/shared/alice-chat/<file>``.
+# A thin adapter in ``sources.chat_shim`` bridges the component's
+# simple ``{text, files}`` envelope to the status-site's ``handle_chat``
+# shape. See PR #939 (shared component) + the Phase 4 PR here.
+_ALICE_CHAT_PREFIX = "/shared/alice-chat/"
+_ALICE_CHAT_BUNDLE_DIR = (
+    Path(__file__).resolve().parents[2] / "web_components" / "alice_chat" / "src"
+)
+# Whitelist to keep the static serve tight — the bundle is a fixed set
+# of files and we never serve user-writable content from this root.
+_ALICE_CHAT_FILES = {
+    "alice-chat.js",
+    "chat-helpers.js",
+    "marked.min.js",
+    "manifest.json",
 }
 
 # Content files served from STATUS_DIR: flat names only (no '/', no leading dot).
@@ -4959,10 +4979,102 @@ class Handler(BaseHTTPRequestHandler):
         # follow-up request on this socket.
         self.close_connection = True
 
+    def _chat_send_shim(self) -> None:
+        """Serve ``POST /api/chat/send`` — shared-component shim.
+
+        The shared ``<alice-chat>`` component sends
+        ``{text, files: [{name, type, size, data}], channel, reply_to}``
+        with no auth key (it has no reliable place to put one). This
+        endpoint accepts the key via ``?k=<key>`` in the URL,
+        translates the body shape with
+        :func:`chat_shim.translate_send_body`, injects the key, and
+        hands off to :func:`handle_chat` so there's exactly one
+        chat-log writer. Returns ``{"ok": true}`` on success, same
+        shape as ``POST /api/chat``, so the component's own result
+        parsing stays happy.
+        """
+        q = parse_qs(urlsplit(self.path).query)
+        key = (q.get("k") or [""])[0]
+        if not _sse_check_key(self.cfg.key, key):
+            return self._json(403, {"error": "bad key"})
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._json(400, {"error": "bad length"})
+        if n > self.cfg.max_body:
+            self.close_connection = True
+            return self._json(413, {"error": "too long"})
+        if n <= 0:
+            return self._json(400, {"error": "bad json"})
+        try:
+            raw = json.loads(self.rfile.read(n))
+        except ValueError:
+            return self._json(400, {"error": "bad json"})
+        body = _chat_shim.translate_send_body(raw)
+        body["key"] = key
+        try:
+            return self._json(200, handle_chat(self.cfg, body))
+        except ReplyError as e:
+            return self._json(e.code, {"error": e.msg})
+
+    def _chat_stream_sse(self, head: bool) -> None:
+        """Serve ``GET /api/chat/stream`` — SSE for the shared component.
+
+        Tails ``.chat.jsonl`` from EOF and emits one
+        ``data: {"type":"chat.message","row":{...}}`` frame per new
+        row. The initial back-fill is left to the component's
+        on-mount ``GET /api/chat`` — SSE is a push-delta channel only.
+        Key auth matches ``/api/events``: ``?k=<key>`` in the URL.
+        """
+        q = parse_qs(urlsplit(self.path).query)
+        key = (q.get("k") or [""])[0]
+        if not _sse_check_key(self.cfg.key, key):
+            return self._json(403, {"error": "bad key"}, head=head)
+        if head:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(b": alice-chat-stream v1\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+        try:
+            _chat_shim.stream_chat(
+                self.wfile,
+                self.cfg,
+                heartbeat=float(self.cfg.heartbeat_seconds),
+            )
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        self.close_connection = True
+
     def _resolve(self, path: str) -> Path | None:
         name = unquote(path).lstrip("/") or "index.html"
         if name in STATIC_FILES:
             return STATIC_DIR / name
+        # Phase 4 — shared <alice-chat> bundle. Served from a fixed
+        # whitelist so the mount can't become a directory-traversal
+        # vector.
+        if path.startswith(_ALICE_CHAT_PREFIX):
+            tail = unquote(path[len(_ALICE_CHAT_PREFIX):])
+            if tail in _ALICE_CHAT_FILES:
+                p = _ALICE_CHAT_BUNDLE_DIR / tail
+                if p.is_file():
+                    return p
+            return None
         if CONTENT_NAME_RE.fullmatch(name):
             p = self.cfg.status_dir / name
             if p.is_file():
@@ -5126,6 +5238,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path == "/api/events":
             return self._sse(head=head)
+        if path == "/api/chat/stream":
+            return self._chat_stream_sse(head=head)
         if path == "/api/pipeline-history":
             # Item-history drawer + full-history page backend (issue #832).
             # Read-only JOIN over ``transitions`` for one item; shape
@@ -5239,6 +5353,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         route = urlsplit(self.path).path
+        # Phase 4 — simple-shape send endpoint for the shared
+        # ``<alice-chat>`` component. Key rides in ``?k=<key>`` (the
+        # component speaks an auth-free body); we translate the body
+        # shape and hand off to ``handle_chat``.
+        if route == "/api/chat/send":
+            return self._chat_send_shim()
         handlers = {
             "/api/reply": handle_reply,
             "/api/page-visibility": handle_page_visibility,
