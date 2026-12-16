@@ -41,7 +41,6 @@ import {
   imageFilesFromClipboard,
   attachmentName,
   validateAttachment,
-  readAsBase64,
   chatTextToHtml,
   stripLeadingQuoteBlock,
 } from "./chat-helpers.js";
@@ -795,29 +794,39 @@ export class AliceChatElement extends HTMLElement {
     // AFTER the await, ``latest.at >= start`` would never succeed.)
     const start = Math.floor(Date.now() / 1000);
 
-    const filePayloads = [];
-    for (const f of files) {
-      try {
-        filePayloads.push({
-          name: attachmentName(f, filePayloads.length),
-          type: f.type || "application/octet-stream",
-          size: f.size,
-          data: await readAsBase64(f),
-        });
-      } catch {}
-    }
-
-    const body = {text, files: filePayloads, channel: this._channel};
-    if (replyTo) body.reply_to = replyTo;
-
-    let inlineReply = null;
-    try {
-      const r = await fetch(this._endpoint, {
+    // POST shape depends on whether there's any attachment:
+    //   - Attachments present → multipart/form-data with ``text`` field +
+    //     repeated ``attachments`` file parts. That's the shape every
+    //     ``alice-chat``-fronting backend (status-site via alice-console,
+    //     podman-exec mode) already parses; sending files as a JSON
+    //     base64 array would silently drop them on the backends we ship.
+    //   - No attachments → unchanged JSON body, matching the original
+    //     plain-text send path.
+    let fetchInit;
+    if (files.length) {
+      const fd = new FormData();
+      fd.append("text", text || "");
+      if (replyTo) fd.append("reply_to", replyTo);
+      fd.append("channel", this._channel);
+      files.forEach((f, i) => {
+        fd.append("attachments", f, attachmentName(f, i));
+      });
+      // Don't set Content-Type — the browser adds the boundary itself.
+      fetchInit = {method: "POST", credentials: "same-origin", body: fd};
+    } else {
+      const body = {text, files: [], channel: this._channel};
+      if (replyTo) body.reply_to = replyTo;
+      fetchInit = {
         method: "POST",
         credentials: "same-origin",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
-      });
+      };
+    }
+
+    let inlineReply = null;
+    try {
+      const r = await fetch(this._endpoint, fetchInit);
       if (!r.ok) throw new Error("HTTP " + r.status);
       const data = await r.json().catch(() => ({}));
       if (data && data.reply) inlineReply = data.reply;
