@@ -41,6 +41,7 @@ import re
 import secrets
 import subprocess
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -53,10 +54,12 @@ from fastapi import (
     Cookie,
     Depends,
     FastAPI,
+    File,
     Form,
     HTTPException,
     Request,
     Response,
+    UploadFile,
     status,
 )
 from fastapi.responses import (
@@ -111,6 +114,33 @@ LITELLM_MASTER_KEY = os.environ.get(
 
 # Docker container — Alice production.
 ALICE_CONTAINER = os.environ.get("ALICE_CONSOLE_CONTAINER", "alice")
+
+# Chat attachments — paste / file-picker uploads from the composer are
+# staged on disk here, then handed to the backing chat path (status-site
+# ``files`` array or alice-client prompt reference). Pruned by the OS'
+# tmpfs reaper; a stray leftover is harmless.
+CHAT_ATTACH_DIR = Path(
+    os.environ.get(
+        "ALICE_CONSOLE_CHAT_ATTACH_DIR", "/tmp/alice-console-attachments"
+    )
+)
+CHAT_MAX_FILES = int(os.environ.get("ALICE_CONSOLE_CHAT_MAX_FILES", "5"))
+CHAT_MAX_FILE_BYTES = int(
+    os.environ.get("ALICE_CONSOLE_CHAT_MAX_FILE_BYTES", str(100 * 1024 * 1024))
+)
+# MIME allowlist — images, PDFs, plain text; kept narrow by default,
+# override with ``ALICE_CONSOLE_CHAT_MIME_ALLOW`` (comma-separated).
+_DEFAULT_CHAT_MIME_ALLOW = (
+    "image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,"
+    "application/pdf,text/plain,text/markdown,application/json"
+)
+CHAT_MIME_ALLOW = set(
+    m.strip()
+    for m in os.environ.get(
+        "ALICE_CONSOLE_CHAT_MIME_ALLOW", _DEFAULT_CHAT_MIME_ALLOW
+    ).split(",")
+    if m.strip()
+)
 
 # S6 services exposed on the Services tab. Order matters — this is the
 # render order. The list is the intersection of what sandbox/s6/ ships
@@ -1262,15 +1292,139 @@ async def me(session: dict[str, Any] = Depends(require_session)) -> dict[str, An
 # ---------- chat (proxy to status-site) ----------
 
 
+def _ulid_ish() -> str:
+    """Lex-sortable, millisecond-precision id for attachment filenames.
+
+    Not a real ULID (no Crockford base32), but good enough: 13 timestamp
+    chars + 6 hex chars of randomness. Beats a bare uuid because the
+    staged files sort chronologically on disk.
+    """
+    return f"{int(time.time() * 1000):013d}-{secrets.token_hex(3)}"
+
+
+def _safe_filename(raw: str) -> str:
+    """Sanitize a client-supplied filename for disk storage.
+
+    Strips path separators, control characters and leading dots; caps
+    length; falls back to ``attachment`` on empty/suspicious input.
+    """
+    name = Path(raw or "").name  # drop any directory component
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name)
+    name = name.lstrip(".") or "attachment"
+    if len(name) > 160:
+        stem, _, ext = name.rpartition(".")
+        if stem and len(ext) <= 16:
+            name = stem[: 160 - len(ext) - 1] + "." + ext
+        else:
+            name = name[:160]
+    return name
+
+
+async def _stage_chat_attachments(
+    uploads: list[UploadFile],
+) -> list[dict[str, Any]]:
+    """Stream uploads to ``CHAT_ATTACH_DIR`` with per-file validation.
+
+    Returns ``[{name, path, bytes, content_type, data_b64}]`` for each
+    staged file. Callers forward ``data_b64`` to status-site (which
+    expects base64 in its ``files`` array) or pass ``path`` to
+    alice-client in podman-exec mode. Raises HTTPException on client
+    errors.
+    """
+    if not uploads:
+        return []
+    if len(uploads) > CHAT_MAX_FILES:
+        raise HTTPException(
+            status_code=413, detail=f"at most {CHAT_MAX_FILES} attachments"
+        )
+    CHAT_ATTACH_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    staged: list[dict[str, Any]] = []
+    for up in uploads:
+        name = _safe_filename(up.filename or "attachment")
+        ctype = (up.content_type or "application/octet-stream").split(";")[0].strip()
+        if CHAT_MIME_ALLOW and ctype not in CHAT_MIME_ALLOW:
+            raise HTTPException(
+                status_code=415, detail=f"{name}: content type not allowed ({ctype})"
+            )
+        data = await up.read()
+        if len(data) > CHAT_MAX_FILE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"{name} over {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB",
+            )
+        path = CHAT_ATTACH_DIR / f"{_ulid_ish()}-{name}"
+        path.write_bytes(data)
+        staged.append(
+            {
+                "name": name,
+                "path": str(path),
+                "bytes": len(data),
+                "content_type": ctype,
+                "data_b64": base64.b64encode(data).decode("ascii"),
+            }
+        )
+    return staged
+
+
+async def _parse_chat_post(
+    request: Request,
+) -> tuple[str, list[dict[str, Any]], str | None]:
+    """Normalize JSON-and-multipart POST bodies into ``(text, files, reply_to)``.
+
+    Multipart form shape: ``text`` field + repeated ``attachments`` file
+    parts. JSON shape: unchanged ``{text}`` (no attachments).
+    """
+    ctype = (request.headers.get("content-type") or "").lower()
+    if ctype.startswith("multipart/"):
+        form = await request.form()
+        text = str(form.get("text") or "").strip()
+        reply_to = str(form.get("reply_to") or "").strip() or None
+        # Duck-type: fastapi.UploadFile ≠ starlette.UploadFile at
+        # runtime (FastAPI 0.100+ wraps the starlette type), so
+        # ``isinstance`` on the fastapi alias skips real uploads.
+        uploads = [
+            v
+            for v in form.getlist("attachments")
+            if hasattr(v, "read") and getattr(v, "filename", None)
+        ]
+        files = await _stage_chat_attachments(uploads)
+        return text, files, reply_to
+    body = await request.json()
+    text = (body.get("text") or "").strip()
+    reply_to = (body.get("reply_to") or "").strip() or None
+    return text, [], reply_to
+
+
+def _chat_sort_key(row: dict[str, Any]) -> tuple[float, int]:
+    """Parse ``at`` for sort order; fall back to end-of-list on garbage."""
+    at = row.get("at")
+    if isinstance(at, (int, float)):
+        return (float(at), 0)
+    if isinstance(at, str):
+        try:
+            return (datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp(), 0)
+        except Exception:
+            pass
+    return (float("inf"), 0)
+
+
 @app.get("/api/chat")
 async def chat_get(_s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
     c = await _chat_client()
     try:
         r = await c.get("/api/chat", params={"limit": 200})
         r.raise_for_status()
-        return r.json()
+        data = r.json()
     except httpx.HTTPError as e:
         return {"messages": [], "error": f"status-site unreachable: {e}"}
+    # Normalize to chronological (oldest-first). status-site already
+    # emits in order, but any upstream pagination tweak that reversed
+    # the slice would silently reorder the thread — cheap belt-and-
+    # braces so the UI's append-only render stays correct.
+    msgs = list(data.get("messages") or [])
+    msgs.sort(key=_chat_sort_key)
+    data["messages"] = msgs
+    return data
 
 
 @app.post("/api/chat")
@@ -1280,20 +1434,26 @@ async def chat_post(
     key = _status_key()
     if not key:
         raise HTTPException(status_code=503, detail="status-site key missing")
-    body = await request.json()
-    text = (body.get("text") or "").strip()
-    if not text:
-        raise HTTPException(status_code=400, detail="empty text")
+    text, files, reply_to = await _parse_chat_post(request)
+    if not text and not files:
+        raise HTTPException(status_code=400, detail="empty message")
     c = await _chat_client()
     # status-site's handle_chat expects the shared key in the BODY
     # (not the ?k= query param — that's for SSE/reads only), plus
-    # ``text`` and an optional ``files`` array. We piggyback a
-    # ``source`` tag so downstream can tell where the row came from.
+    # ``text`` and an optional ``files`` array of ``{name, data (b64)}``.
+    # We piggyback a ``source`` tag so downstream can tell where the row
+    # came from.
+    payload: dict[str, Any] = {
+        "key": key,
+        "text": text,
+        "source": "alice-console",
+    }
+    if files:
+        payload["files"] = [{"name": f["name"], "data": f["data_b64"]} for f in files]
+    if reply_to:
+        payload["reply_to"] = reply_to
     try:
-        r = await c.post(
-            "/api/chat",
-            json={"key": key, "text": text, "source": "alice-console"},
-        )
+        r = await c.post("/api/chat", json=payload)
         return Response(
             content=r.content, status_code=r.status_code, media_type="application/json"
         )
