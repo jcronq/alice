@@ -384,25 +384,38 @@ def test_js_reaction_helpers(js):
     assert js["quick"] == ["👍", "❤️", "😂", "🎉", "👀"]
 
 
-def test_shell_wires_permalinks_reactions_and_replies(site):
+def test_shell_mounts_shared_alice_chat_on_chat_route(site):
+    """Phase 4 — the Chat page is the shared ``<alice-chat>`` component.
+
+    Reactions, permalinks and reply affordances all moved behind the
+    component's Shadow-DOM boundary (``web_components/alice_chat/``).
+    The shell's responsibility is just to mount the element against
+    the shim endpoints at the right URL. The old inline Preact
+    ``msg-actions`` / ``reply-ref`` DOM — and the free
+    ``messageAnchorId`` call — are gone.
+    """
     _, port = site
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     c.request("GET", "/index.html")
     html = c.getresponse().read().decode()
-    for needle in (
+    # Shared component bundle is loaded…
+    assert "/shared/alice-chat/alice-chat.js" in html
+    # …and the chat route mounts the custom element against the
+    # shim endpoints Phase-4 added on the server side.
+    assert '"alice-chat"' in html
+    assert "/api/chat/send?k=" in html
+    assert "/api/chat/stream?k=" in html
+    # Retired inline chat DOM nodes + helpers.
+    for dead in (
         "messageAnchorId(m.at)",
-        "/api/chat/react",
         "msg-actions",
-        "scrollIntoView({block: \"center\"})",
-        "parseMessageHash(location.hash)",
         "copy-link-btn",
         "reply-ref",
-        "reply_to",
     ):
-        assert needle in html, needle
-    assert "More actions" not in html  # dead placeholder removed (#725)
-    css = (STATIC_DIR / "design-tokens.css").read_text()
-    assert ".msg.highlight" in css and ".msg-actions" in css
+        assert dead not in html, dead
+    # Shell-level hash routing still has to understand ``#msg-<at>``
+    # permalinks even when the chat route resolves to the shared UI.
+    assert "parseMessageHash(" in html
 
 
 # ------------------------------------------- attention-react surface (#683)
