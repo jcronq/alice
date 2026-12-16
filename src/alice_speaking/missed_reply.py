@@ -160,6 +160,21 @@ def pick_fallback_text(principal_id: Optional[str]) -> str:
 # cold to understand what happened.
 
 
+#: Surface ``type:`` for the real-fault case — the turn ended with
+#: no reply AND no out-of-band recovery was detected. Operator
+#: taxonomy: investigate the backend, grep speaking.log, …
+SURFACE_TYPE_FAULT: str = "fault-detected"
+
+#: Surface ``type:`` for the recovery case — the turn ended with
+#: the MCP ``send_message`` tool never firing, BUT an out-of-band
+#: send (direct JSON-RPC curl to signal-cli) delivered the reply.
+#: Jason still got an answer; the MCP transport flaked. We keep an
+#: audit-trail surface so thinking can groom these into a running
+#: count of flake incidents without them being mistaken for real
+#: fault-detected entries.
+SURFACE_TYPE_RECOVERED: str = "mcp-flake-recovered"
+
+
 _SURFACE_TEMPLATE = """\
 ---
 priority: action
@@ -198,6 +213,44 @@ model skipping it stochastically.
 """
 
 
+_RECOVERED_SURFACE_TEMPLATE = """\
+---
+priority: info
+type: mcp-flake-recovered
+source: missed-reply-fallback
+created: {date}
+instance: {instance}
+principal_id: {principal_id}
+principal_display: {principal_display}
+original_sender: {original_sender}
+turn_id: {turn_id}
+occurred_at: {occurred_at}
+recovery_source: {recovery_source}
+recovery_detail: {recovery_detail}
+---
+
+# MCP send_message flaked — recovered via out-of-band send
+
+A Signal-inbound turn on **{instance}** ended without the MCP
+`send_message` tool firing, BUT an out-of-band send to the
+signal-cli JSON-RPC daemon was detected during the turn window.
+{principal_display} got a reply; the MCP transport did not. The
+guardrail suppressed the stacked-apology fallback.
+
+- **Who sent the inbound**: {principal_display} ({original_sender})
+- **Resolved principal**: `{principal_id}`
+- **Turn id**: `{turn_id}`
+- **Occurred at**: {occurred_at}
+- **Recovery evidence**: `{recovery_source}` — {recovery_detail}
+
+This is an audit trail, not a fault. Thinking / Speaking can groom
+these into a running count of MCP-transport flake incidents. If the
+count spikes for a given instance, the backend's ``send_message``
+tool-use path is probably the real target rather than any single
+stochastic skip.
+"""
+
+
 def _slug(text: str, *, max_len: int = 40) -> str:
     """Normalize ``text`` for a filesystem-safe surface filename stem."""
     out = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
@@ -212,8 +265,19 @@ def write_fault_surface(
     principal_display: str,
     original_sender: str,
     turn_id: str,
+    surface_type: str = SURFACE_TYPE_FAULT,
+    recovery_source: Optional[str] = None,
+    recovery_detail: Optional[str] = None,
 ) -> Optional[pathlib.Path]:
-    """Drop a ``type: fault-detected`` surface into ``inner/surface/``.
+    """Drop a missed-reply surface into ``inner/surface/``.
+
+    ``surface_type`` picks which template body is written:
+    :data:`SURFACE_TYPE_FAULT` (the historical ``fault-detected``
+    shape — the fallback apology actually went out) or
+    :data:`SURFACE_TYPE_RECOVERED` (the ``mcp-flake-recovered``
+    shape — an out-of-band send was detected and the fallback was
+    suppressed). ``recovery_source`` / ``recovery_detail`` are
+    required for the recovered flavour and ignored otherwise.
 
     Best-effort: any filesystem error is logged and swallowed so the
     guardrail itself can't raise into the Signal turn loop. Returns the
@@ -229,17 +293,31 @@ def write_fault_surface(
         now = datetime.datetime.now(datetime.timezone.utc)
         stamp = now.strftime("%Y-%m-%dT%H-%M-%S")
         label_stub = _slug(principal_id or principal_display or "unknown")
-        fname = f"{stamp}-missed-reply-{label_stub}-{turn_id}.md"
+        if surface_type == SURFACE_TYPE_RECOVERED:
+            fname = f"{stamp}-mcp-flake-recovered-{label_stub}-{turn_id}.md"
+            body = _RECOVERED_SURFACE_TEMPLATE.format(
+                date=now.date().isoformat(),
+                instance=instance,
+                principal_id=principal_id or "(unknown)",
+                principal_display=principal_display or "(unknown)",
+                original_sender=original_sender or "(unknown)",
+                turn_id=turn_id,
+                occurred_at=now.isoformat(timespec="seconds"),
+                recovery_source=recovery_source or "(unknown)",
+                recovery_detail=recovery_detail or "(no detail)",
+            )
+        else:
+            fname = f"{stamp}-missed-reply-{label_stub}-{turn_id}.md"
+            body = _SURFACE_TEMPLATE.format(
+                date=now.date().isoformat(),
+                instance=instance,
+                principal_id=principal_id or "(unknown)",
+                principal_display=principal_display or "(unknown)",
+                original_sender=original_sender or "(unknown)",
+                turn_id=turn_id,
+                occurred_at=now.isoformat(timespec="seconds"),
+            )
         path = surface_dir / fname
-        body = _SURFACE_TEMPLATE.format(
-            date=now.date().isoformat(),
-            instance=instance,
-            principal_id=principal_id or "(unknown)",
-            principal_display=principal_display or "(unknown)",
-            original_sender=original_sender or "(unknown)",
-            turn_id=turn_id,
-            occurred_at=now.isoformat(timespec="seconds"),
-        )
         path.write_text(body)
         return path
     except Exception as exc:  # noqa: BLE001 — never raise into the turn loop
@@ -321,6 +399,8 @@ __all__ = [
     "FALLBACK_REPLY_GRANDPARENT",
     "FALLBACK_REPLY_GENERIC",
     "GRANDPARENT_PRINCIPAL_IDS",
+    "SURFACE_TYPE_FAULT",
+    "SURFACE_TYPE_RECOVERED",
     "is_grand_alice",
     "notify_main_alice_via_a2a",
     "pick_fallback_text",
