@@ -1318,9 +1318,83 @@
     $("#confirmCancel").onclick = () => cleanup();
   }
 
+  // ─── shared <alice-chat> renderer toggle ───
+  //
+  // Phase 1 of the shared-chat micro-frontend migration: the legacy
+  // chat JS above and the new <alice-chat> component live side by
+  // side. Jason flips between them via a header button or the URL
+  // flag ``?v=shared`` (preference is remembered in localStorage).
+  // The shared ESM entry is dynamic-imported on first opt-in so the
+  // legacy path has zero overhead until requested.
+  const SHARED_CHAT_LS_KEY = "alice.console.chat_renderer";
+  const sharedChatModuleUrl = "/shared/alice-chat/alice-chat.js";
+  let sharedChatLoaded = false;
+
+  function _getSharedChatFlag() {
+    try {
+      const url = new URL(window.location.href);
+      const q = url.searchParams.get("v");
+      if (q === "shared") return "shared";
+      if (q === "legacy") return "legacy";
+    } catch {}
+    try {
+      return window.localStorage.getItem(SHARED_CHAT_LS_KEY) || "legacy";
+    } catch { return "legacy"; }
+  }
+  function _setSharedChatFlag(v) {
+    try { window.localStorage.setItem(SHARED_CHAT_LS_KEY, v); } catch {}
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("v", v);
+      window.history.replaceState({}, "", url.toString());
+    } catch {}
+  }
+  function _applySharedChatRenderer() {
+    const mode = _getSharedChatFlag();
+    const legacy = $("#chatShellLegacy");
+    const shared = $("#chatShellShared");
+    if (!legacy || !shared) return;
+    if (mode === "shared") {
+      legacy.hidden = true;
+      shared.hidden = false;
+      if (!sharedChatLoaded) {
+        sharedChatLoaded = true;
+        import(sharedChatModuleUrl).catch((e) => {
+          sharedChatLoaded = false;
+          shared.hidden = true;
+          legacy.hidden = false;
+          console.error("[alice-console] failed to load shared chat:", e);
+        });
+      }
+    } else {
+      legacy.hidden = false;
+      shared.hidden = true;
+    }
+  }
+  function _wireSharedChatToggle() {
+    const toggle = $("#chatRendererToggle");
+    const toggleBack = $("#chatRendererToggleBack");
+    if (toggle && !toggle._wired) {
+      toggle._wired = true;
+      toggle.addEventListener("click", () => { _setSharedChatFlag("shared"); _applySharedChatRenderer(); });
+    }
+    if (toggleBack && !toggleBack._wired) {
+      toggleBack._wired = true;
+      toggleBack.addEventListener("click", () => { _setSharedChatFlag("legacy"); _applySharedChatRenderer(); });
+    }
+  }
+  _wireSharedChatToggle();
+  _applySharedChatRenderer();
+
   // ─── tab hooks ───
   const TAB_HOOKS = {
-    chat: () => { loadChatHistory(); startChatStream(); },
+    chat: () => {
+      _applySharedChatRenderer();
+      if (_getSharedChatFlag() !== "shared") {
+        loadChatHistory();
+        startChatStream();
+      }
+    },
     config: () => {
       // Load whichever section is currently active (default: models).
       const active = $(".config-section-btn.active")?.dataset.section || "models";
