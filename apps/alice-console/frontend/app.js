@@ -1247,7 +1247,7 @@
       const rid = r.request_id ? String(r.request_id) : null;
       const slotText = sm ? `#${sm.slot_id} task ${sm.task_id}` : "—";
       const ridText = rid ? `…${rid.slice(-10)}` : "—";
-      tbody.appendChild(el("tr", { class: cls, "data-group": String(r.group) }, [
+      const tr = el("tr", { class: cls, "data-group": String(r.group) }, [
         el("td", { class: "mono", text: r.start_et || "—" }),
         el("td", { text: `${r.model || "—"}${r.port ? " :" + r.port : ""}` }),
         el("td", { text: r.client || "—", title: r.client_ip || "" }),
@@ -1261,7 +1261,11 @@
           [sm && rid && logsUrl ? litellmLink(logsUrl, rid, slotText) : slotText]),
         el("td", { class: "mono dim inf-req-id", title: rid || "" },
           [rid && logsUrl ? litellmLink(logsUrl, rid, ridText) : ridText]),
-      ]));
+      ]);
+      // data-label = column header; the phone layout (style.css, ≤720px)
+      // renders each row as a stacked card with these as field labels.
+      tr.querySelectorAll("td").forEach((td, i) => td.setAttribute("data-label", cols[i]));
+      tbody.appendChild(tr);
     }
     if (!(rr.rows || []).length) {
       tbody.appendChild(el("tr", {}, [el("td", { colspan: String(cols.length), class: "dim", text: "no rows" })]));
