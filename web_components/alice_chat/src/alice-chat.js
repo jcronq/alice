@@ -671,6 +671,7 @@ export class AliceChatElement extends HTMLElement {
     this._textarea.value = "";
     const files = this._attachments.slice();
     this._attachments = [];
+    if (this._fileInput) this._fileInput.value = "";
     this._renderAttachments();
     await this._doSend(text, {files});
   }
@@ -718,6 +719,12 @@ export class AliceChatElement extends HTMLElement {
       const data = await r.json().catch(() => ({}));
       if (data && data.reply) inlineReply = data.reply;
     } catch (e) {
+      // Restore pending attachments so the user can retry — matches
+      // the clear-on-dispatch (not clear-on-success) UX contract.
+      if (files.length) {
+        this._attachments = files.slice();
+        this._renderAttachments();
+      }
       this._renderRow({
         from: "alice",
         text: "[alice-chat] send failed: " + (e.message || e),
