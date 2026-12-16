@@ -1197,7 +1197,7 @@
       "Exact: every column from the LiteLLM spend log (logged when a request completes). " +
       "Heuristic: the Role label (same client, starts within 8s → grouped; a call <10% of the group's largest prompt is 'auxiliary'), " +
       "and Slot (finished slot task with an identical prompt-token count ending within 15s). " +
-      "Concurrent = other requests on the same server overlapping in time — that is when two slots are busy at once." }));
+      "Concurrent = other completed requests on the same server overlapping in time (in-flight ones appear only in the slot cards above)." }));
     const cols = ["Time (ET)", "Model", "Client", "Prompt tok", "Completion tok", "Duration", "Role", "Concurrent", "Slot", "Request ID"];
     const table = el("table", { class: "inf-req-table" }, [
       el("thead", {}, [el("tr", {}, cols.map((c) => el("th", { text: c })))]),
