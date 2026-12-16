@@ -104,6 +104,12 @@ class BackendSpec:
     ``backend`` and ``model`` are the load-bearing fields. The rest
     are mode-specific (region/profile for bedrock, base_url for api)
     and empty when the hemisphere doesn't use them.
+
+    ``enabled`` is a bool gate honored by each hemisphere's daemon at
+    (re)start. Missing in model.yml defaults True — existing minds
+    that predate the flag stay running. Operators flip it via the
+    alice-console Config tab; the daemon logs one line and exits
+    cleanly when it reads ``enabled: false``.
     """
 
     backend: BackendName = "subscription"
@@ -112,6 +118,7 @@ class BackendSpec:
     region: str = ""
     profile: str = ""
     base_url: str = ""
+    enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -282,6 +289,12 @@ def _hemisphere_spec(
 
     defaults = backends.get(backend, BackendDefaults())
 
+    enabled_raw = data.get("enabled", True)
+    if not isinstance(enabled_raw, bool):
+        raise ModelConfigError(
+            f"{name}.enabled = {enabled_raw!r}; expected bool (true/false)"
+        )
+
     return BackendSpec(
         backend=backend,
         model=_coerce_str(data.get("model"), f"{name}.model"),
@@ -290,6 +303,7 @@ def _hemisphere_spec(
         profile=_coerce_str(data.get("profile"), f"{name}.profile") or defaults.profile,
         base_url=_coerce_str(data.get("base_url"), f"{name}.base_url")
         or defaults.base_url,
+        enabled=enabled_raw,
     )
 
 
@@ -344,6 +358,7 @@ def _stage_spec(
         region=region_raw or base.region,
         profile=profile_raw or base.profile,
         base_url=base_url_raw or base.base_url,
+        enabled=base.enabled,
     )
 
 

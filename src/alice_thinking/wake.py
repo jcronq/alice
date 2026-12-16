@@ -428,10 +428,25 @@ def main() -> int:
     mind = pathlib.Path(args.mind)
     model_config = load_model_config(mind)
     thinking_spec = model_config.thinking
+    # Hemisphere enable gate (model.yml thinking.enabled). Thinking is
+    # cron-driven: each tick spawns a fresh wake, so a quiet early
+    # return here is all the gating we need — the cron fires, finds
+    # the flag off, and leaves immediately. Default True keeps minds
+    # that predate the flag running.
+    if thinking_spec.enabled is False:
+        print(
+            "thinking disabled via model.yml (thinking.enabled: false); "
+            "wake exiting 0 — flip the toggle in alice-console Config tab "
+            "to re-enable.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 0
     if args.backend is not None:
         # Plan-pi Phase E: ad-hoc backend override for smoke testing.
         # Reuse the model.yml-resolved model + region/profile/base_url
-        # but flip the backend value.
+        # but flip the backend value. Preserve enabled so the override
+        # doesn't accidentally flip a disabled hemisphere back on.
         from core.config.model import BackendSpec
 
         thinking_spec = BackendSpec(
@@ -440,6 +455,7 @@ def main() -> int:
             region=thinking_spec.region,
             profile=thinking_spec.profile,
             base_url=thinking_spec.base_url,
+            enabled=thinking_spec.enabled,
         )
     ensure_auth_env(
         mode_hint=thinking_spec.backend,

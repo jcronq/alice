@@ -1,0 +1,11 @@
+{
+  "name": "alice-tabs",
+  "version": "0.1.0",
+  "entry": "alice-tabs.js",
+  "assets": [
+    "alice-tabs.js",
+    "tabs-helpers.js",
+    "manifest.json"
+  ],
+  "description": "Shared <alice-tabs> web component for Alice web surfaces. Vanilla ESM, Shadow DOM, keyboard a11y."
+}

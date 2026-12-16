@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>alice-console</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="app-page">
+<header class="app-header">
+  <div class="header-left">
+    <span class="brand-dot"></span>
+    <span class="brand-name">alice-console</span>
+    <select class="instance-switcher" aria-label="Instance" id="instanceSwitcher">
+      <option value="production" selected>production (aimax1)</option>
+      <option value="experimental" disabled>experimental (bazzite — soon)</option>
+    </select>
+  </div>
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="chat">Chat</button>
+    <button class="tab" data-tab="config">Config</button>
+    <button class="tab" data-tab="services">Services</button>
+    <button class="tab" data-tab="models">Models</button>
+    <button class="tab" data-tab="credentials">Credentials</button>
+  </nav>
+  <div class="header-right">
+    <span class="user-chip" id="userChip">—</span>
+    <button class="btn-link" id="logoutBtn">Sign out</button>
+  </div>
+</header>
+
+<main class="app-main">
+  <!-- CHAT TAB -->
+  <!-- Phase 3: inline chat renderer retired. The shared <alice-chat>
+       web component is now the only renderer; its ESM entry is loaded
+       eagerly at the bottom of the page. All chat UI (history, SSE
+       stream, composer, paste/upload, markdown render) lives inside
+       the component's shadow DOM — alice-console just wires it to
+       the same ``/api/chat`` endpoints the legacy JS used. -->
+  <section class="tab-panel active" data-panel="chat">
+    <div class="chat-shell-shared">
+      <alice-chat
+        id="aliceChat"
+        endpoint="/api/chat"
+        history="/api/chat"
+        stream="/api/chat/stream"
+        channel="console"
+        instance-id="alice-console (production)">
+      </alice-chat>
+    </div>
+  </section>
+
+  <!-- CONFIG TAB -->
+  <section class="tab-panel" data-panel="config">
+    <div class="config-form-shell">
+      <nav class="config-sections">
+        <button class="config-section-btn active" data-section="models">
+          Models <span class="dim">· model.yml</span>
+        </button>
+        <button class="config-section-btn" data-section="providers">
+          Providers <span class="dim">· pi-models.json</span>
+        </button>
+        <button class="config-section-btn" data-section="principals">
+          Principals <span class="dim">· principals.yaml</span>
+        </button>
+      </nav>
+      <div class="config-apply-result" id="configApplyResult" hidden></div>
+
+      <!-- MODELS (model.yml) -->
+      <section class="config-section active" data-section="models">
+        <header class="config-section-head">
+          <div>
+            <h2>Models — per-hemisphere routing</h2>
+            <p class="muted" id="modelsPath">—</p>
+          </div>
+          <button class="btn-link" id="modelsReloadBtn">Reload</button>
+        </header>
+        <div id="modelsCards" class="hemi-cards"></div>
+        <div class="advanced-raw">
+          <details>
+            <summary>Advanced · raw YAML (read-only)</summary>
+            <pre class="raw-view" id="modelsRaw"></pre>
+          </details>
+        </div>
+      </section>
+
+      <!-- PROVIDERS (pi-models.json) -->
+      <section class="config-section" data-section="providers">
+        <header class="config-section-head">
+          <div>
+            <h2>Providers — pi model registry</h2>
+            <p class="muted" id="providersPath">—</p>
+          </div>
+          <div class="config-actions">
+            <button class="btn-link" id="providersReloadBtn">Reload</button>
+            <button class="btn-primary" id="addProviderBtn">+ Add provider</button>
+          </div>
+        </header>
+        <div id="providersCards" class="provider-cards"></div>
+        <div class="advanced-raw">
+          <details>
+            <summary>Advanced · raw JSON (read-only)</summary>
+            <pre class="raw-view" id="providersRaw"></pre>
+          </details>
+        </div>
+      </section>
+
+      <!-- PRINCIPALS (principals.yaml) -->
+      <section class="config-section" data-section="principals">
+        <header class="config-section-head">
+          <div>
+            <h2>Principals — signal/CLI/A2A address book</h2>
+            <p class="muted" id="principalsPath">—</p>
+          </div>
+          <div class="config-actions">
+            <button class="btn-link" id="principalsReloadBtn">Reload</button>
+            <button class="btn-primary" id="addPrincipalBtn">+ Add principal</button>
+            <button class="btn-primary" id="applyPrincipalsBtn">Apply all</button>
+          </div>
+        </header>
+        <p class="muted small-note">
+          Changes bounce alice-speaking (daemon reloads principals on
+          startup). Container-level restart only needed if the daemon
+          cache is cold.
+        </p>
+        <div id="principalsCards" class="principal-cards"></div>
+        <div class="advanced-raw">
+          <details>
+            <summary>Advanced · raw YAML (read-only)</summary>
+            <pre class="raw-view" id="principalsRaw"></pre>
+          </details>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <!-- SERVICES TAB -->
+  <section class="tab-panel" data-panel="services">
+    <div class="services-shell">
+      <header class="services-header">
+        <h2>s6 services · container <code id="servicesContainer">alice</code></h2>
+        <button class="btn-link" id="servicesRefreshBtn">Refresh</button>
+      </header>
+      <table class="services-table" id="servicesTable">
+        <thead>
+          <tr>
+            <th>Service</th>
+            <th>Status</th>
+            <th>Seconds</th>
+            <th>PID</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="servicesBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- MODELS TAB -->
+  <section class="tab-panel" data-panel="models">
+    <div class="models-shell">
+      <header class="models-header">
+        <h2>Models</h2>
+        <p class="muted">Read-only. Edit routing in <strong>Config → pi-models.json</strong>.</p>
+      </header>
+      <section>
+        <h3>pi-models.json (providers → models)</h3>
+        <div id="piModelsGrid" class="models-grid"></div>
+      </section>
+      <section>
+        <h3>LiteLLM (live) — <code id="litellmBase">http://127.0.0.1:4000</code></h3>
+        <div id="litellmGrid" class="models-grid"></div>
+      </section>
+    </div>
+  </section>
+
+  <!-- CREDENTIALS TAB -->
+  <section class="tab-panel" data-panel="credentials">
+    <div class="creds-shell">
+      <header class="creds-header">
+        <h2>Credentials</h2>
+        <p class="muted">Write-only. Values are masked after writing; Alice container needs a restart to pick up new env.</p>
+      </header>
+      <p class="muted">Env file: <code id="credsEnvFile">—</code></p>
+      <table class="creds-table">
+        <thead>
+          <tr><th>Key</th><th>Value</th><th></th></tr>
+        </thead>
+        <tbody id="credsBody"></tbody>
+      </table>
+      <div class="creds-restart">
+        <button class="btn-primary" id="restartAliceBtn">Restart alice container</button>
+        <span class="muted">Only needed after changing an env value. Short downtime (~5s).</span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- modals -->
+<div class="modal" id="confirmModal" hidden>
+  <div class="modal-card">
+    <h3 id="confirmTitle">Confirm</h3>
+    <p id="confirmBody">Are you sure?</p>
+    <div class="modal-actions">
+      <button class="btn-link" id="confirmCancel">Cancel</button>
+      <button class="btn-primary" id="confirmOk">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="credsModal" hidden>
+  <div class="modal-card">
+    <h3>Change <code id="credsModalKey"></code></h3>
+    <p class="muted">New value overwrites the current line in the env file. The value is never read back.</p>
+    <input type="password" id="credsModalInput" autocomplete="off" placeholder="New value">
+    <label class="reveal-toggle">
+      <input type="checkbox" id="credsModalReveal"> Show
+    </label>
+    <div class="modal-actions">
+      <button class="btn-link" id="credsModalCancel">Cancel</button>
+      <button class="btn-primary" id="credsModalSave">Save</button>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+<!-- Shared <alice-chat> web component — mounted at /shared/alice-chat
+     by the backend (see web_components/alice_chat/mount.py). Loaded
+     as an ESM module so the custom element upgrades in-place on the
+     <alice-chat> tag in the Chat tab above. -->
+<script type="module" src="/shared/alice-chat/alice-chat.js"></script>
+</body>
+</html>

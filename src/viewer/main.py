@@ -2172,7 +2172,22 @@ def _parse_window(w: str) -> tuple[int, int]:
 def run() -> None:  # pragma: no cover
     """Entry point for `alice-viewer` console script."""
     import os
+    import sys
     import uvicorn
+
+    # Hemisphere enable gate (model.yml viewer.enabled). Checked here
+    # so the uvicorn bind never happens — the s6 unit sees a clean
+    # exit and respects it. Defaults True; operators flip it via the
+    # alice-console Config tab.
+    if _viewer_disabled():
+        print(
+            "viewer disabled via model.yml (viewer.enabled: false); "
+            "exiting 0 — flip the toggle in alice-console Config tab "
+            "and restart alice-viewer to re-enable.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
 
     host = os.environ.get("ALICE_VIEWER_HOST", "0.0.0.0")
     port = int(os.environ.get("ALICE_VIEWER_PORT", "7777"))
@@ -2191,6 +2206,23 @@ def run() -> None:  # pragma: no cover
         # they live under this same dir so they're covered too. Issue #130.
         kwargs["reload_dirs"] = [str(BASE_DIR)]
     uvicorn.run("viewer.main:create_app", **kwargs)
+
+
+def _viewer_disabled() -> bool:
+    """Return True iff model.yml's ``viewer.enabled`` is explicitly false.
+
+    Mirrors the speaking-daemon gate: any read/parse error falls
+    through to "enabled" so a half-edited model.yml can't silently
+    take the viewer offline.
+    """
+    try:
+        from core.config.model import load as load_model_config
+
+        paths = load_paths()
+        spec = load_model_config(paths.mind_dir).viewer
+        return spec.enabled is False
+    except Exception:
+        return False
 
 
 if __name__ == "__main__":  # pragma: no cover
