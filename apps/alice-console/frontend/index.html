@@ -47,8 +47,23 @@
         <span class="working-dot"></span>
         <span>Alice is working…</span>
       </div>
+      <div class="chat-attachments" id="chatAttachments" hidden></div>
       <form class="chat-composer" id="chatForm" autocomplete="off">
-        <textarea id="chatInput" placeholder="Ask Alice…" rows="2"></textarea>
+        <input
+          type="file"
+          id="chatFileInput"
+          multiple
+          accept="image/*,application/pdf,text/plain,text/markdown,application/json,.png,.jpg,.jpeg,.gif,.webp,.bmp,.svg,.pdf,.txt,.md,.json"
+          hidden
+        >
+        <button
+          type="button"
+          class="btn-icon chat-upload-btn"
+          id="chatUploadBtn"
+          title="Attach files (or paste a screenshot)"
+          aria-label="Attach files"
+        >📎</button>
+        <textarea id="chatInput" placeholder="Ask Alice…  (paste a screenshot or 📎 to attach)" rows="2"></textarea>
         <button type="submit" class="btn-primary">Send</button>
       </form>
     </div>

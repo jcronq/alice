@@ -75,6 +75,9 @@
   const chatForm = $("#chatForm");
   const chatClear = $("#chatClearBtn");
   const chatBackend = $("#chatBackend");
+  const chatAttachmentsEl = $("#chatAttachments");
+  const chatFileInput = $("#chatFileInput");
+  const chatUploadBtn = $("#chatUploadBtn");
   let chatCutoff = 0; // epoch-seconds; only render rows at-or-after this to mirror "clear view"
   // Dedupe key is (who|normalizedText) → list of epoch-seconds timestamps at
   // which we've already rendered a bubble with that signature. A new row with
@@ -87,6 +90,14 @@
   let chatRenderedSigs = new Map();
   const DEDUPE_WINDOW_SEC = 60;
   let chatEventSource = null;
+
+  // Pending attachments for the next send. ``{id, file, previewUrl?}``;
+  // ``previewUrl`` is an object URL for image thumbnails, revoked on
+  // remove / clear. Capped at CHAT_MAX_ATTACHMENTS; oversized files
+  // bounce with a chatBackend hint.
+  let chatPendingAttachments = [];
+  const CHAT_MAX_ATTACHMENTS = 5;
+  const CHAT_MAX_ATTACH_BYTES = 100 * 1024 * 1024;
 
   function _who(row) {
     // status-site rows use `from`: "jason" / "alice". Our optimistic
@@ -133,20 +144,82 @@
     if (prevTs) prevTs.push(atSec);
     else chatRenderedSigs.set(sig, [atSec]);
 
+    let node;
     if (row.variant === "working-group") {
       const steps = (row.steps || []).map(s => el("div", { class: "step", text: s.summary || s.text || JSON.stringify(s) }));
-      const grp = el("details", { class: "working-group" }, [
+      node = el("details", { class: "working-group" }, [
         el("summary", { text: `${(row.steps || []).length} tool-call step(s) · ${fmt(row.at)}` }),
         el("div", { class: "steps" }, steps),
       ]);
-      chatLog.appendChild(grp);
     } else {
-      chatLog.appendChild(el("div", { class: `chat-bubble ${who}` }, [
-        _renderBubbleBody(row.text || row.body || ""),
-        el("span", { class: "ts", text: fmt(row.at) }),
-      ]));
+      // Attachment chips — status-site echoes ``files`` (name list)
+      // and ``attachments`` ([{name, url, bytes}]). Optimistic bubbles
+      // pass ``_localAttachments`` so the user sees a thumbnail BEFORE
+      // the server echo arrives.
+      const bodyKids = [_renderBubbleBody(row.text || row.body || "")];
+      const attachKids = _renderAttachmentChips(row);
+      if (attachKids.length) {
+        bodyKids.push(el("div", { class: "bubble-attachments" }, attachKids));
+      }
+      bodyKids.push(el("span", { class: "ts", text: fmt(row.at) }));
+      node = el("div", { class: `chat-bubble ${who}` }, bodyKids);
     }
+    _appendInOrder(node, atSec);
     chatLog.scrollTop = chatLog.scrollHeight;
+  }
+
+  // Chronological insertion — insert ``node`` so the chat log stays
+  // sorted ascending by ``ts`` (epoch-seconds). The DOM is the only
+  // source of truth for order here, so each rendered node carries its
+  // sort ts on a data attribute. Scanning right-to-left is O(n) in
+  // the worst case but near-constant for the normal "append the new
+  // row at the end" path. Late-arriving older messages (e.g. a
+  // snapshot refetch after a page reload while new messages are still
+  // landing, or a future ``?before=`` pagination) slot into the right
+  // spot instead of appending to the bottom.
+  function _appendInOrder(node, ts) {
+    node.dataset.ts = String(ts);
+    const children = chatLog.children;
+    for (let i = children.length - 1; i >= 0; i--) {
+      const cts = parseFloat(children[i].dataset.ts || "0");
+      if (cts <= ts) {
+        chatLog.insertBefore(node, children[i].nextSibling);
+        return;
+      }
+    }
+    chatLog.insertBefore(node, chatLog.firstChild);
+  }
+
+  function _renderAttachmentChips(row) {
+    const kids = [];
+    // 1. Optimistic (local) — pass full File refs with a preview URL.
+    for (const a of row._localAttachments || []) {
+      if (a.previewUrl) {
+        kids.push(el("img", { class: "attach-thumb", src: a.previewUrl, alt: a.file.name, title: a.file.name }));
+      } else {
+        kids.push(el("span", { class: "attach-chip", text: `📎 ${a.file.name}` }));
+      }
+    }
+    // 2. Server-side — status-site exposes /chat-upload/... URLs.
+    for (const a of row.attachments || []) {
+      const name = a.name || "attachment";
+      if (a.url && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name)) {
+        kids.push(el("a", { href: a.url, target: "_blank", rel: "noopener" }, [
+          el("img", { class: "attach-thumb", src: a.url, alt: name, title: name }),
+        ]));
+      } else if (a.url) {
+        kids.push(el("a", { class: "attach-chip", href: a.url, target: "_blank", rel: "noopener", text: `📎 ${name}` }));
+      } else {
+        kids.push(el("span", { class: "attach-chip", text: `📎 ${name}` }));
+      }
+    }
+    // 3. Fallback: ``files`` is a bare name list (e.g. podman-exec).
+    if (!row.attachments && Array.isArray(row.files)) {
+      for (const name of row.files) {
+        kids.push(el("span", { class: "attach-chip", text: `📎 ${name}` }));
+      }
+    }
+    return kids;
   }
 
   function _parseAt(at) {
@@ -168,16 +241,141 @@
     chatWorking.hidden = !on;
   }
 
+  function _sortChrono(msgs) {
+    // Stable ascending sort by parsed ``at``; rows without a usable
+    // timestamp fall to the end so they don't leapfrog real history.
+    return (msgs || []).slice().sort((a, b) => {
+      const ta = _parseAt(a.at) || Infinity;
+      const tb = _parseAt(b.at) || Infinity;
+      return ta - tb;
+    });
+  }
+
   async function loadChatHistory() {
     try {
       const data = await api("/api/chat");
-      (data.messages || []).forEach(renderChatMessage);
+      _sortChrono(data.messages).forEach(renderChatMessage);
       chatBackend.textContent = "live";
       chatBackend.classList.remove("err");
     } catch (e) {
       chatBackend.textContent = "offline (" + e.message + ")";
     }
   }
+
+  // ─── attachments (paste + file picker) ───
+  function _attachmentId() {
+    return "att-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+  }
+
+  function _attachmentExt(file) {
+    const raw = String(file.name || "");
+    const m = /\.[A-Za-z0-9]+$/.exec(raw);
+    if (m) return m[0].toLowerCase();
+    const t = String(file.type || "");
+    if (t.startsWith("image/")) return "." + t.split("/")[1].split("+")[0];
+    return "";
+  }
+
+  function _attachmentDisplayName(file) {
+    const raw = String(file.name || "");
+    if (raw && !/^image\.[a-z0-9]+$/i.test(raw)) return raw;
+    // Pasted screenshots arrive as generic "image.png"; give them a
+    // stamp so multiple pastes don't look identical in the strip.
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "");
+    return "pasted-" + stamp + _attachmentExt(file);
+  }
+
+  function _addAttachmentFiles(files) {
+    const errs = [];
+    for (const raw of Array.from(files || [])) {
+      if (chatPendingAttachments.length >= CHAT_MAX_ATTACHMENTS) {
+        errs.push(`At most ${CHAT_MAX_ATTACHMENTS} attachments.`);
+        break;
+      }
+      if (raw.size > CHAT_MAX_ATTACH_BYTES) {
+        errs.push(`${raw.name || "file"} over ${CHAT_MAX_ATTACH_BYTES / (1024 * 1024)} MB.`);
+        continue;
+      }
+      let file = raw;
+      const display = _attachmentDisplayName(raw);
+      if (display !== raw.name) {
+        try { file = new File([raw], display, { type: raw.type || "application/octet-stream" }); }
+        catch { /* older browsers: keep raw */ }
+      }
+      const entry = { id: _attachmentId(), file, previewUrl: null };
+      if ((file.type || "").startsWith("image/")) {
+        entry.previewUrl = URL.createObjectURL(file);
+      }
+      chatPendingAttachments.push(entry);
+    }
+    _renderAttachmentStrip();
+    if (errs.length) {
+      chatBackend.textContent = errs[0];
+      chatBackend.classList.add("err");
+      setTimeout(() => { chatBackend.classList.remove("err"); }, 4000);
+    }
+  }
+
+  function _removeAttachment(id) {
+    const i = chatPendingAttachments.findIndex(a => a.id === id);
+    if (i < 0) return;
+    const a = chatPendingAttachments[i];
+    if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
+    chatPendingAttachments.splice(i, 1);
+    _renderAttachmentStrip();
+  }
+
+  function _renderAttachmentStrip() {
+    if (!chatAttachmentsEl) return;
+    chatAttachmentsEl.innerHTML = "";
+    if (!chatPendingAttachments.length) {
+      chatAttachmentsEl.hidden = true;
+      return;
+    }
+    chatAttachmentsEl.hidden = false;
+    for (const a of chatPendingAttachments) {
+      const chipKids = [];
+      if (a.previewUrl) {
+        chipKids.push(el("img", { class: "attach-thumb", src: a.previewUrl, alt: a.file.name }));
+      } else {
+        chipKids.push(el("span", { class: "attach-icon", text: "📎" }));
+      }
+      chipKids.push(el("span", { class: "attach-name", text: a.file.name }));
+      chipKids.push(el("button", {
+        type: "button",
+        class: "attach-remove",
+        "aria-label": "Remove " + a.file.name,
+        title: "Remove",
+        onclick: () => _removeAttachment(a.id),
+        text: "×",
+      }));
+      chatAttachmentsEl.appendChild(el("div", { class: "attach-chip-wrap" }, chipKids));
+    }
+  }
+
+  chatUploadBtn?.addEventListener("click", () => chatFileInput?.click());
+  chatFileInput?.addEventListener("change", () => {
+    if (chatFileInput.files && chatFileInput.files.length) {
+      _addAttachmentFiles(chatFileInput.files);
+    }
+    chatFileInput.value = ""; // allow re-adding the same file
+  });
+
+  chatInput?.addEventListener("paste", (e) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const imgs = [];
+    for (const item of Array.from(cd.items || [])) {
+      if (item.kind === "file" && String(item.type).startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) imgs.push(f);
+      }
+    }
+    if (imgs.length) {
+      e.preventDefault(); // suppress literal "image.png" text insert
+      _addAttachmentFiles(imgs);
+    }
+  });
 
   function startChatStream() {
     if (chatEventSource) return;
@@ -225,10 +423,17 @@
   chatForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = chatInput.value.trim();
-    if (!text) return;
+    const pending = chatPendingAttachments.slice();
+    if (!text && !pending.length) return;
     chatInput.value = "";
-    // optimistic render
-    renderChatMessage({ role: "user", text, at: Math.floor(Date.now() / 1000) });
+    // Optimistic render — carry the attachments so the user sees the
+    // thumbnail in the just-sent bubble before the server echoes back.
+    renderChatMessage({
+      role: "user",
+      text,
+      at: Math.floor(Date.now() / 1000),
+      _localAttachments: pending.map(a => ({ file: a.file, previewUrl: a.previewUrl })),
+    });
     setWorking(true);
     // Capture ``start`` BEFORE the POST so the "row newer than our
     // send" check is honest. In podman-exec mode the POST blocks
@@ -242,11 +447,25 @@
     const start = Math.floor(Date.now() / 1000);
     let inlineReply = null;
     try {
-      const resp = await api("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
-      });
+      let resp;
+      if (pending.length) {
+        const fd = new FormData();
+        fd.append("text", text);
+        for (const a of pending) fd.append("attachments", a.file, a.file.name);
+        resp = await api("/api/chat", { method: "POST", body: fd });
+      } else {
+        resp = await api("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+      }
+      // The server accepted the attachments; clear the composer strip
+      // but keep the object URLs alive (the optimistic bubble still
+      // references them in the DOM). Dropping URL.revokeObjectURL
+      // here is intentional — the bubble owns those previews now.
+      chatPendingAttachments = [];
+      _renderAttachmentStrip();
       // podman-exec mode returns the alice reply inline, so we can
       // render it + clear the working indicator without waiting for
       // a poll tick. statussite mode returns status-site's own
@@ -267,16 +486,14 @@
     const tick = async () => {
       try {
         const data = await api("/api/chat");
-        const latest = (data.messages || [])
-          .slice()
-          .reverse()
-          .find(m => _who(m) !== "jason");
+        const sorted = _sortChrono(data.messages);
+        const latest = sorted.slice().reverse().find(m => _who(m) !== "jason");
         if (latest && _parseAt(latest.at) >= start) {
-          (data.messages || []).forEach(renderChatMessage);
+          sorted.forEach(renderChatMessage);
           setWorking(false);
           return;
         }
-        (data.messages || []).forEach(renderChatMessage);
+        sorted.forEach(renderChatMessage);
       } catch {}
       if (Math.floor(Date.now() / 1000) - start < 180) setTimeout(tick, 2000);
       else setWorking(false);
