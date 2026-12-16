@@ -542,8 +542,13 @@ export class AliceChatElement extends HTMLElement {
       const data = await r.json();
       const prev = this._log.scrollHeight;
       (data.messages || data.rows || []).forEach(m => this._renderRow(m, {prepend: true}));
-      // Preserve scroll position as new rows prepend.
-      this._log.scrollTop = this._log.scrollHeight - prev;
+      // Preserve scroll position as new rows prepend. When no new rows
+      // landed (empty page, or all dedupe to already-rendered) scrollHeight
+      // is unchanged, so touching scrollTop would snap the viewport back
+      // to 0 and swallow wheel input at the top of the thread.
+      if (this._log.scrollHeight !== prev) {
+        this._log.scrollTop = this._log.scrollHeight - prev;
+      }
     } catch {}
     finally { this._loadingOlder = false; }
   }
