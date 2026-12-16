@@ -87,6 +87,27 @@
     return "alice";
   }
 
+  // Render the chat bubble body as markdown when the ``marked`` lib is
+  // loaded (self-hosted, see index.html). Falls back to textContent so
+  // the bubble never renders as blank if marked.min.js failed to load.
+  // Scoped to chat bubbles only — this is the one place we trust the
+  // source enough to render HTML (alice's own stdout, or Jason's own
+  // input echoing back). ``marked`` escapes raw HTML by default (the
+  // ``renderer.html`` hook is not overridden), so stray ``<script>`` in
+  // either side's text stays inert.
+  function _renderBubbleBody(text) {
+    const src = text || "";
+    if (typeof window !== "undefined" && window.marked && typeof window.marked.parse === "function") {
+      try {
+        const html = window.marked.parse(src, { gfm: true, breaks: true });
+        return el("div", { class: "chat-md", html });
+      } catch (_err) {
+        // fall through to plain-text fallback
+      }
+    }
+    return el("div", { text: src });
+  }
+
   function renderChatMessage(row) {
     const who = _who(row);
     const k = (row.at || "") + "|" + who + "|" + (row.id || (row.text || "").slice(0, 48));
@@ -105,7 +126,7 @@
       chatLog.appendChild(grp);
     } else {
       chatLog.appendChild(el("div", { class: `chat-bubble ${who}` }, [
-        el("div", { text: row.text || row.body || "" }),
+        _renderBubbleBody(row.text || row.body || ""),
         el("span", { class: "ts", text: fmt(row.at) }),
       ]));
     }
@@ -193,37 +214,58 @@
     // optimistic render
     renderChatMessage({ role: "user", text, at: Math.floor(Date.now() / 1000) });
     setWorking(true);
+    // Capture ``start`` BEFORE the POST so the "row newer than our
+    // send" check is honest. In podman-exec mode the POST blocks
+    // until alice-client finishes (and the reply row is appended
+    // before the response returns) — capturing ``start`` in the
+    // ``finally`` block would stamp it AFTER the alice row's
+    // timestamp, so the comparison would never succeed and the
+    // "Alice is working…" indicator would hang until the 3-min
+    // timeout. See https://github.com/jcronq/alice (chat bubble bug
+    // report, 2026-12-15).
+    const start = Math.floor(Date.now() / 1000);
+    let inlineReply = null;
     try {
-      await api("/api/chat", {
+      const resp = await api("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
+      // podman-exec mode returns the alice reply inline, so we can
+      // render it + clear the working indicator without waiting for
+      // a poll tick. statussite mode returns status-site's own
+      // response (no ``reply`` field) — we fall through to polling.
+      if (resp && resp.reply && typeof resp.reply === "object") {
+        inlineReply = resp.reply;
+        if (resp.user) renderChatMessage(resp.user);
+        renderChatMessage(inlineReply);
+        setWorking(false);
+      }
     } catch (e) {
       renderChatMessage({ role: "alice", text: "[alice-console] send failed: " + e.message, at: Math.floor(Date.now() / 1000) });
-    } finally {
-      // Working indicator stays on until an Alice-side row newer than
-      // our send lands. Poll /api/chat every 2s for up to 3 min.
-      const start = Math.floor(Date.now() / 1000);
-      const tick = async () => {
-        try {
-          const data = await api("/api/chat");
-          const latest = (data.messages || [])
-            .slice()
-            .reverse()
-            .find(m => _who(m) !== "jason");
-          if (latest && _parseAt(latest.at) >= start) {
-            (data.messages || []).forEach(renderChatMessage);
-            setWorking(false);
-            return;
-          }
-          (data.messages || []).forEach(renderChatMessage);
-        } catch {}
-        if (Math.floor(Date.now() / 1000) - start < 180) setTimeout(tick, 2000);
-        else setWorking(false);
-      };
-      setTimeout(tick, 1500);
+      setWorking(false);
     }
+    if (inlineReply) return;
+    // No inline reply (statussite mode or unexpected response). Poll
+    // /api/chat every 2s for up to 3 min for the alice-side row.
+    const tick = async () => {
+      try {
+        const data = await api("/api/chat");
+        const latest = (data.messages || [])
+          .slice()
+          .reverse()
+          .find(m => _who(m) !== "jason");
+        if (latest && _parseAt(latest.at) >= start) {
+          (data.messages || []).forEach(renderChatMessage);
+          setWorking(false);
+          return;
+        }
+        (data.messages || []).forEach(renderChatMessage);
+      } catch {}
+      if (Math.floor(Date.now() / 1000) - start < 180) setTimeout(tick, 2000);
+      else setWorking(false);
+    };
+    setTimeout(tick, 1500);
   });
   chatClear.addEventListener("click", clearChatView);
   chatInput.addEventListener("keydown", (e) => {
