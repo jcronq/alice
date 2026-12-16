@@ -57,12 +57,21 @@ async def run(base: str, password: str, out_dir: Path) -> int:
         # Should land on / now. If the page auto-redirects via JS, give it a sec.
         await page.wait_for_selector(".tabs", timeout=5000)
 
-        # 2. Chat tab — type a message, wait briefly for optimistic render
+        # 2. Chat tab — drive the shared <alice-chat> web component.
+        #
+        # The composer lives inside the component's shadow DOM, so we
+        # reach it via Playwright's shadow-piercing locators. Phase 3
+        # retired the inline chat; there is no more #chatForm /
+        # #chatInput to target.
         await page.click('.tab[data-tab="chat"]')
-        await page.wait_for_selector("#chatForm", timeout=3000)
-        await page.fill("#chatInput", "What color is a ripe banana?")
-        # Fire the submit; the optimistic render drops the user bubble immediately.
-        await page.click('#chatForm button[type="submit"]')
+        await page.wait_for_selector("alice-chat", timeout=3000)
+        chat_textarea = page.locator("alice-chat").locator("textarea")
+        await chat_textarea.wait_for(timeout=5000)
+        await chat_textarea.fill("What color is a ripe banana?")
+        # Submit via the component's own composer form.
+        await page.locator("alice-chat").locator(
+            'form.chat-composer button[type="submit"]'
+        ).click()
         # Give the status-site POST + any immediate echo a chance (we don't
         # block on Alice's reply — can take minutes in prod).
         await page.wait_for_timeout(2500)

@@ -196,211 +196,23 @@ input:focus, textarea:focus, select:focus {
 .tab-panel { display: none; }
 .tab-panel.active { display: block; }
 
-/* ─── chat ─── */
-.chat-shell {
-  display: flex; flex-direction: column;
+/* ─── chat (shared <alice-chat> web component) ─── */
+/*
+ * Phase 3: all legacy chat / bubble / composer / attachment / working-
+ * indicator styles were removed. The shared <alice-chat> web component
+ * lives inside its own shadow DOM and ships a self-contained stylesheet,
+ * so alice-console just needs a thin host wrapper to give the component
+ * a sensible height inside the tab-panel.
+ */
+.chat-shell-shared {
+  display: block;
   height: calc(100vh - 130px);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
 }
-.chat-header {
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 0.8rem 1rem;
-  border-bottom: 1px solid var(--border);
-}
-.chat-log {
-  flex: 1;
-  overflow-y: auto;
-  padding: 1rem 1rem 0.5rem;
-  display: flex; flex-direction: column; gap: 0.75rem;
-}
-.chat-bubble {
-  max-width: 78%;
-  padding: 0.7rem 0.9rem;
-  border-radius: 10px;
-  white-space: pre-wrap; word-wrap: break-word;
-  font-size: 0.93rem;
-}
-.chat-bubble.jason {
-  align-self: flex-end;
-  background: var(--accent-soft);
-  color: var(--text);
-  border: 1px solid var(--accent-dim);
-}
-.chat-bubble.alice {
-  align-self: flex-start;
-  background: var(--bg-elev-2);
-  color: var(--text);
-  border: 1px solid var(--border-soft);
-}
-.chat-bubble .ts {
+.chat-shell-shared alice-chat {
   display: block;
-  margin-top: 0.3rem;
-  font-size: 0.72rem;
-  color: var(--text-dim);
-}
-/* marked-generated body: block elements lay out their own
-   whitespace, so turn off the bubble's pre-wrap inside. Collapse
-   the default <p> margins so a single-paragraph bubble doesn't
-   gain a top/bottom gap vs the plain-text fallback. */
-.chat-bubble .chat-md {
-  white-space: normal;
-}
-.chat-bubble .chat-md > :first-child { margin-top: 0; }
-.chat-bubble .chat-md > :last-child  { margin-bottom: 0; }
-.chat-bubble .chat-md p { margin: 0.35rem 0; }
-.chat-bubble .chat-md ul,
-.chat-bubble .chat-md ol { margin: 0.35rem 0; padding-left: 1.4rem; }
-.chat-bubble .chat-md code {
-  background: var(--bg-elev-1, rgba(0,0,0,0.25));
-  padding: 0.05rem 0.3rem;
-  border-radius: 4px;
-  font-size: 0.86em;
-}
-.chat-bubble .chat-md pre {
-  background: var(--bg-elev-1, rgba(0,0,0,0.25));
-  padding: 0.5rem 0.7rem;
-  border-radius: 6px;
-  overflow-x: auto;
-  margin: 0.4rem 0;
-}
-.chat-bubble .chat-md pre code { background: transparent; padding: 0; }
-.chat-bubble .chat-md a { color: var(--accent, #58a6ff); }
-.working-group {
-  align-self: flex-start;
-  background: transparent;
-  border-left: 2px solid var(--accent-dim);
-  padding: 0.2rem 0.7rem;
-  margin-left: 0.2rem;
-  max-width: 78%;
-}
-.working-group summary {
-  cursor: pointer; color: var(--text-muted);
-  font-size: 0.85rem;
-  list-style: none;
-  user-select: none;
-}
-.working-group summary::before {
-  content: "▸ "; color: var(--accent); margin-right: 0.3rem;
-  display: inline-block; transition: transform 0.15s ease;
-}
-.working-group[open] summary::before { transform: rotate(90deg); }
-.working-group .steps {
-  margin-top: 0.4rem;
-  display: flex; flex-direction: column; gap: 0.2rem;
-  font-family: var(--mono); font-size: 0.78rem;
-  color: var(--text-dim);
-}
-.working-group .steps .step {
-  padding: 0.15rem 0;
-  border-left: 1px dashed var(--border);
-  padding-left: 0.6rem;
+  height: 100%;
 }
 
-.chat-working {
-  padding: 0.5rem 1rem;
-  color: var(--text-muted);
-  font-size: 0.88rem;
-  border-top: 1px solid var(--border-soft);
-  display: flex; align-items: center; gap: 0.5rem;
-}
-/* The ``display: flex`` above beats the UA's ``[hidden] { display:
-   none }`` default on specificity — without this rule the indicator
-   was always visible, even when ``chatWorking.hidden`` was correctly
-   toggled to true. Explicit override restores the attribute's
-   contract. */
-.chat-working[hidden] { display: none; }
-.working-dot {
-  display: inline-block;
-  width: 8px; height: 8px; border-radius: 50%;
-  background: var(--accent);
-  animation: pulse 1.2s ease-in-out infinite;
-}
-@keyframes pulse {
-  0%,100% { opacity: 0.3; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1); }
-}
-
-.chat-composer {
-  display: flex; gap: 0.6rem;
-  padding: 0.7rem 1rem;
-  border-top: 1px solid var(--border);
-  background: var(--bg-elev-2);
-  align-items: flex-end;
-}
-.chat-composer textarea {
-  flex: 1; resize: none;
-  font-family: inherit; font-size: 0.95rem;
-}
-
-/* Attachment strip above the composer — paste/upload previews. */
-.chat-attachments {
-  display: flex; flex-wrap: wrap; gap: 0.4rem;
-  padding: 0.5rem 1rem;
-  border-top: 1px solid var(--border-soft);
-  background: var(--bg-elev);
-}
-.chat-attachments[hidden] { display: none; }
-.attach-chip-wrap {
-  display: inline-flex; align-items: center; gap: 0.4rem;
-  padding: 0.25rem 0.5rem;
-  background: var(--bg-elev-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  max-width: 220px;
-}
-.attach-chip-wrap .attach-thumb {
-  width: 32px; height: 32px; object-fit: cover; border-radius: 3px;
-  flex-shrink: 0;
-}
-.attach-chip-wrap .attach-name {
-  font-size: 0.82rem; color: var(--text); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap;
-}
-.attach-chip-wrap .attach-remove {
-  background: transparent; border: none; color: var(--text-muted);
-  cursor: pointer; font-size: 1.1rem; line-height: 1;
-  padding: 0 0.1rem;
-}
-.attach-chip-wrap .attach-remove:hover { color: var(--err); }
-.attach-chip-wrap .attach-icon { color: var(--text-muted); }
-
-/* 📎 icon button in the composer (opens file picker). */
-.btn-icon {
-  background: transparent; border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: var(--radius);
-  padding: 0 0.6rem;
-  font-size: 1.05rem;
-  cursor: pointer;
-  align-self: stretch;
-}
-.btn-icon:hover {
-  background: var(--bg-elev);
-  border-color: var(--accent-dim);
-}
-
-/* Attachment chips INSIDE a rendered chat bubble. */
-.chat-bubble .bubble-attachments {
-  display: flex; flex-wrap: wrap; gap: 0.35rem;
-  margin-top: 0.4rem;
-}
-.chat-bubble .bubble-attachments .attach-thumb {
-  width: 96px; max-height: 96px; object-fit: cover; border-radius: 4px;
-  display: block;
-}
-.chat-bubble .bubble-attachments .attach-chip {
-  display: inline-flex; align-items: center;
-  padding: 0.2rem 0.45rem;
-  background: rgba(0,0,0,0.15);
-  border-radius: 4px;
-  font-size: 0.82rem;
-  color: var(--text);
-  text-decoration: none;
-}
-.chat-bubble .bubble-attachments .attach-chip:hover { color: var(--accent); }
 
 /* ─── config (structured forms) ─── */
 .config-form-shell {
