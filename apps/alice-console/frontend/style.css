@@ -994,3 +994,127 @@ table.channels-table select {
 /* LiteLLM Logs links (Recent requests: Request ID + matched Slot) */
 .inf-litellm-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
 .inf-litellm-link:hover { color: var(--accent, #7aa2f7); text-decoration-style: solid; }
+
+/* ─── phone layout (≤720px) ───
+   Desktop is untouched: every rule below is scoped to the media query.
+   Header stacks (brand + user / tab strip), the tab strip becomes a
+   deliberate horizontal scroller, server/slot cards go single-column, and
+   the Recent-requests table renders each row as a stacked card using the
+   td[data-label] attributes set in renderRecentRequests(). */
+@media (max-width: 720px) {
+  .app-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "left right" "tabs tabs";
+    gap: 0.4rem 0.6rem;
+    padding: 0.5rem 0.75rem 0.3rem;
+  }
+  .header-left { grid-area: left; gap: 0.5rem; min-width: 0; }
+  .header-right { grid-area: right; gap: 0.3rem; }
+  .brand-name { white-space: nowrap; }
+  .instance-switcher { min-width: 0; max-width: 100%; min-height: 40px; flex: 0 1 auto; }
+  .user-chip { display: none; }
+  #logoutBtn { min-height: 40px; white-space: nowrap; }
+  .tabs {
+    grid-area: tabs;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    margin: 0 -0.75rem;
+    padding: 0 0.75rem 0.2rem;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { min-height: 40px; flex: 0 0 auto; white-space: nowrap; }
+  .app-main { padding: 0.75rem 0.6rem 2rem; }
+
+  /* inference: header + server cards */
+  .inference-shell { padding: 0; gap: 0.75rem; }
+  .inference-header { flex-wrap: wrap; }
+  .inf-pause { min-height: 40px; }
+  .inf-pause input { width: 20px; height: 20px; }
+  .inf-servers { grid-template-columns: minmax(0, 1fr); }
+  .inf-card { padding: 0.75rem; min-width: 0; }
+  .inf-card-head { flex-direction: column; gap: 0.35rem; }
+  .inf-card-model { overflow-wrap: anywhere; }
+  .inf-card-pills { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+  .inf-card-pills .pill[data-k="gpu-host"] { grid-column: 1 / -1; min-height: 0; }
+  .pill-value { overflow-wrap: anywhere; }
+
+  /* slot rows: id/state + tok/s on top, bars full width, attribution below */
+  .inf-slot {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "left metrics" "bar bar" "attr attr";
+    gap: 0.45rem 0.6rem;
+    padding: 0.55rem 0.6rem;
+  }
+  .inf-slot-left { grid-area: left; flex-wrap: wrap; min-width: 0; }
+  .inf-slot-metrics { grid-area: metrics; }
+  .inf-progress-stack, .inf-progress { grid-area: bar; min-width: 0; }
+  .inf-slot-attr { grid-area: attr; }
+  .inf-slot-attr > * { overflow-wrap: anywhere; }
+  .inf-bar-label { min-width: 0; }
+
+  /* recent requests: table → stacked cards */
+  .inf-req-head { flex-wrap: wrap; gap: 0.2rem 0.8rem; }
+  .inf-req-legend { font-size: 0.8rem; }
+  .inf-req-scroll { overflow-x: visible; }
+  .inf-req-table, .inf-req-table tbody { display: block; width: 100%; }
+  .inf-req-table thead { display: none; }
+  .inf-req-table tr {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-areas:
+      "time time client client client client"
+      "model model model model model model"
+      "ptok ptok ctok ctok dur dur"
+      "role role role role conc conc"
+      "slot slot slot rid rid rid";
+    gap: 0.35rem 0.6rem;
+    margin-bottom: 0.55rem;
+    padding: 0.55rem 0.7rem;
+    background: var(--bg-elev);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius);
+    font-size: 0.9rem;
+  }
+  .inf-req-table tr:not(.inf-req-row) { display: block; }
+  .inf-req-table td {
+    display: block;
+    padding: 0;
+    border: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+    min-width: 0;
+    background: none;
+  }
+  .inf-req-table td.num { text-align: left; }
+  .inf-req-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    font-size: 0.68rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+  }
+  .inf-req-table td[data-label="Time (ET)"] { grid-area: time; }
+  .inf-req-table td[data-label="Client"] { grid-area: client; }
+  .inf-req-table td[data-label="Model"] { grid-area: model; }
+  .inf-req-table td[data-label="Prompt tok"] { grid-area: ptok; }
+  .inf-req-table td[data-label="Completion tok"] { grid-area: ctok; }
+  .inf-req-table td[data-label="Duration"] { grid-area: dur; }
+  .inf-req-table td[data-label="Role"] { grid-area: role; }
+  .inf-req-table td[data-label="Concurrent"] { grid-area: conc; }
+  .inf-req-table td[data-label="Slot"] { grid-area: slot; }
+  .inf-req-table td[data-label="Request ID"] { grid-area: rid; }
+  .inf-req-shade td { background: none; }
+  .inf-req-table tr.inf-req-shade { background: var(--bg-elev-2); }
+  .inf-req-grouped td:first-child { box-shadow: none; }
+  .inf-req-table tr.inf-req-grouped { border-left: 3px solid var(--accent-dim); }
+  .inf-litellm-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding-right: 0.5rem;
+  }
+}
