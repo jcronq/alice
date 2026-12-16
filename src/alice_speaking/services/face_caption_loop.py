@@ -23,8 +23,10 @@ log and continue; the loop itself never crashes.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import os
+import pathlib
 import signal
 import sys
 import time
@@ -77,6 +79,23 @@ def _resolve_interval() -> int:
     return value
 
 
+def _load_config(mind: pathlib.Path) -> dict:
+    """Pull ``face_caption.*`` from ``alice.config.json`` ({} on any miss)."""
+    cfg_path = mind / "config" / "alice.config.json"
+    if not cfg_path.is_file():
+        return {}
+    try:
+        blob = json.loads(cfg_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    section = (blob if isinstance(blob, dict) else {}).get("face_caption") or {}
+    return section if isinstance(section, dict) else {}
+
+
+def _mind_dir() -> pathlib.Path:
+    return pathlib.Path(os.environ.get("ALICE_MIND") or pathlib.Path.home() / "alice-mind")
+
+
 _stopping = False
 
 
@@ -93,6 +112,13 @@ def main() -> int:
     )
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
+
+    # Disabled-in-config: idle (don't exit) so s6 doesn't restart-loop us.
+    if _load_config(_mind_dir()).get("enabled", True) is False:
+        log.info("face_caption_loop: disabled via face_caption.enabled=false; idling")
+        while not _stopping:
+            time.sleep(1)
+        return 0
 
     interval = _resolve_interval()
     driver = FaceCaptionDriver()
