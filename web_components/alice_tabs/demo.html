@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>alice-tabs demo</title>
+  <style>
+    body {
+      background: #0f1116; color: #e8e8ea; margin: 0; padding: 20px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    h1 { margin: 0 0 12px 0; font-size: 1.2rem; }
+    p.hint { color: #8a8a95; margin: 0 0 16px 0; font-size: 0.85rem; }
+    alice-tabs { display: block; height: 70vh; min-height: 420px; }
+    section { padding: 16px; color: #d0d0d5; }
+    section h2 { margin-top: 0; }
+    #log {
+      margin-top: 16px; padding: 8px 12px;
+      background: rgba(255,255,255,0.03);
+      border: 1px solid rgba(255,255,255,0.08); border-radius: 6px;
+      color: #8a8a95; font-size: 0.78rem;
+      max-height: 160px; overflow: auto;
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+    }
+    .row { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .row label { color: #8a8a95; font-size: 0.85rem; }
+    select {
+      background: #1b1d25; color: #e8e8ea;
+      border: 1px solid rgba(255,255,255,0.08); border-radius: 4px;
+      padding: 4px 8px; font: inherit;
+    }
+  </style>
+</head>
+<body>
+  <h1>&lt;alice-tabs&gt; demo</h1>
+  <p class="hint">
+    Click tabs, arrow-key navigate, Home/End, Enter/Space to activate,
+    "+" adds, "X" closes, drag to reorder. Events show below.
+  </p>
+
+  <div class="row">
+    <label for="orient">Orientation:</label>
+    <select id="orient">
+      <option value="horizontal">horizontal</option>
+      <option value="vertical">vertical</option>
+    </select>
+  </div>
+
+  <alice-tabs id="demo" addable="true" closeable="true" reorderable="true" active="Chat">
+    <section data-tab="Chat">
+      <h2>Chat</h2>
+      <p>Pretend this is a full &lt;alice-chat&gt; embedded here.</p>
+    </section>
+    <section data-tab="Config">
+      <h2>Config</h2>
+      <p>Hemisphere toggles, retention, transport flags.</p>
+    </section>
+    <section data-tab="Services">
+      <h2>Services</h2>
+      <p>s6 service states — cue runner, memory worker, cozylobe.</p>
+    </section>
+    <section data-tab="Models">
+      <h2>Models</h2>
+      <p>LiteLLM routes + local backends.</p>
+    </section>
+  </alice-tabs>
+
+  <pre id="log">// events will appear here</pre>
+
+  <script type="module">
+    import "./src/alice-tabs.js";
+    const el = document.getElementById("demo");
+    const log = document.getElementById("log");
+    const orient = document.getElementById("orient");
+
+    orient.addEventListener("change", () => {
+      el.setAttribute("orientation", orient.value);
+    });
+
+    let _logPristine = true;
+    const append = (type, detail) => {
+      if (_logPristine) { log.textContent = ""; _logPristine = false; }
+      log.textContent += `${new Date().toISOString().slice(11,19)}  ${type}  ${JSON.stringify(detail)}\n`;
+      log.scrollTop = log.scrollHeight;
+    };
+
+    el.addEventListener("tab-change", (ev) => append("tab-change", ev.detail));
+    el.addEventListener("tab-add", (ev) => {
+      append("tab-add", ev.detail);
+      // Host handles the actual append of a new tab.
+      const n = el.children.length + 1;
+      const s = document.createElement("section");
+      s.setAttribute("data-tab", `Tab ${n}`);
+      s.innerHTML = `<h2>Tab ${n}</h2><p>Added at ${new Date().toISOString()}.</p>`;
+      el.appendChild(s);
+      el.setActive(`Tab ${n}`);
+    });
+    el.addEventListener("tab-close", (ev) => {
+      append("tab-close", ev.detail);
+      // Host handles the actual removal.
+      const match = Array.from(el.children).find(c => c.dataset.tab === ev.detail.key);
+      if (match) match.remove();
+    });
+    el.addEventListener("tab-reorder", (ev) => append("tab-reorder", ev.detail));
+  </script>
+</body>
+</html>
