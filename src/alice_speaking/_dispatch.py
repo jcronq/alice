@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Optional
 from core.sdk_compat import _short
 
 from . import missed_reply as missed_reply_module
+from . import missed_reply_recovery as missed_reply_recovery_module
 from . import signal_outbound
 from . import slash_commands
 from . import stage_run_client as stage_run_client_module
@@ -71,6 +72,21 @@ def _tool_calls_snapshot(ctx: DaemonContext) -> list[dict]:
         {"name": tc.get("name"), "id": tc.get("id")}
         for tc in (getattr(runner, "last_tool_calls", None) or [])
     ]
+
+
+def _tool_calls_with_input_snapshot(ctx: DaemonContext) -> list[dict]:
+    """Return the raw captured tool calls (name + id + truncated input).
+
+    Companion to :func:`_tool_calls_snapshot`, which strips ``input``
+    for persistence. The missed-reply guardrail needs ``input`` to scan
+    for an out-of-band ``curl`` to the signal-cli daemon (see
+    :mod:`.missed_reply_recovery`), so it reads through this accessor
+    instead. Live list — do not mutate.
+    """
+    runner = getattr(ctx, "turn_runner", None)
+    if runner is None:
+        return []
+    return list(getattr(runner, "last_tool_calls", None) or [])
 
 if TYPE_CHECKING:
     from .daemon import (
@@ -155,20 +171,34 @@ async def _fire_missed_reply_guardrail(
     source: str,
     sender_name: str,
     turn_id: str,
+    turn_start_ms: int,
 ) -> bool:
     """Send the missed-reply fallback + drop a fault surface + (grand-alice)
     A2A-notify main-alice.
 
+    Pre-emit gate: before the apology goes out, we check for evidence
+    that an out-of-band send already delivered a reply during the turn
+    window — either a captured Bash ``curl`` to the signal-cli daemon
+    (the documented fallback when MCP's ``send_message`` flakes; see
+    ``feedback_mcp_send_message_fallback``) or a Signal delivery receipt
+    from the inbound sender dated inside the turn window. On a hit, we
+    skip the fallback send, drop a ``mcp-flake-recovered`` audit
+    surface instead of ``fault-detected``, and still return ``True``
+    so the caller flips the turn to ``"replied"``. See
+    :mod:`.missed_reply_recovery` for the detection details.
+
     Returns ``True`` when a fallback reply actually went out on Signal
-    (so the caller flips ``terminal_state = "replied"``). Returns
-    ``False`` when the fallback send itself failed — the user still
-    sees dead air but the surface + event trail are durable records for
-    the operator. Never raises.
+    OR an out-of-band send was detected (so the caller flips
+    ``terminal_state = "replied"``). Returns ``False`` when the
+    fallback send itself failed — the user still sees dead air but the
+    surface + event trail are durable records for the operator. Never
+    raises.
 
     The structured event this fires — ``fallback_reply_sent`` — is in
     addition to the ``missed_reply`` event ``TurnRunner.run_turn``
     already emitted; both appear in ``speaking.log`` so the audit trail
-    shows both the detection and the response.
+    shows both the detection and the response. When recovery is
+    detected, a ``guardrail_suppressed`` event fires instead.
     """
     # Resolve the Signal sender to an address-book principal. The lookup
     # may return None — unknown senders exist (temp allowed-senders
@@ -181,8 +211,65 @@ async def _fire_missed_reply_guardrail(
     except Exception:  # noqa: BLE001 — never fail the guardrail on lookup
         log.exception("missed-reply guardrail: principal lookup raised")
     principal_id = principal.id if principal is not None else None
-    fallback_text = missed_reply_module.pick_fallback_text(principal_id)
     instance = missed_reply_module.resolve_instance_name()
+    mind_dir = getattr(getattr(ctx, "cfg", None), "mind_dir", None)
+
+    # 0. Out-of-band recovery check — the fix for the stacked-apology
+    #    bug. If the model curled signal-cli directly (MCP transport
+    #    flake recovery) OR the recipient's phone acked a message we
+    #    sent during the turn window, the user already has a reply and
+    #    the apology would stack on top. Drop a ``mcp-flake-recovered``
+    #    audit surface so thinking can track the flake rate, emit
+    #    ``guardrail_suppressed``, and return True so the caller marks
+    #    the turn ``"replied"``.
+    tool_calls = _tool_calls_with_input_snapshot(ctx)
+    signal_log_path = getattr(
+        getattr(ctx, "cfg", None), "signal_log_path", None
+    )
+    recovery = missed_reply_recovery_module.detect_oob_recovery(
+        tool_calls=tool_calls,
+        signal_log_path=signal_log_path,
+        recipient=source,
+        turn_start_ms=turn_start_ms,
+    )
+    if recovery is not None:
+        recovered_surface_path = missed_reply_module.write_fault_surface(
+            mind_dir=mind_dir,
+            instance=instance,
+            principal_id=principal_id,
+            principal_display=sender_name,
+            original_sender=source,
+            turn_id=turn_id,
+            surface_type=missed_reply_module.SURFACE_TYPE_RECOVERED,
+            recovery_source=recovery.source,
+            recovery_detail=recovery.detail,
+        )
+        with contextlib.suppress(Exception):
+            ctx.events.emit(
+                "guardrail_suppressed",
+                turn_id=turn_id,
+                recipient=source,
+                original_sender=source,
+                reason="out_of_band_send",
+                recovery_source=recovery.source,
+                recovery_detail=recovery.detail,
+                instance=instance,
+                principal_id=principal_id,
+                surface_path=(
+                    str(recovered_surface_path)
+                    if recovered_surface_path is not None
+                    else None
+                ),
+            )
+        log.info(
+            "missed-reply guardrail suppressed for %s: %s / %s",
+            sender_name,
+            recovery.source,
+            recovery.detail,
+        )
+        return True
+
+    fallback_text = missed_reply_module.pick_fallback_text(principal_id)
 
     # 1. Fallback send on the originating Signal channel. Bypasses the
     #    quiet-hours queue — this is a reply to an inbound, same rule
@@ -211,7 +298,6 @@ async def _fire_missed_reply_guardrail(
     #    next wake and investigates the backend. Written regardless of
     #    whether the fallback send succeeded, so a transient Signal
     #    outage doesn't swallow the fault signal.
-    mind_dir = getattr(getattr(ctx, "cfg", None), "mind_dir", None)
     surface_path = missed_reply_module.write_fault_surface(
         mind_dir=mind_dir,
         instance=instance,
@@ -375,6 +461,13 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     quiet = is_quiet_hours(ctx.cfg.speaking)
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
+    # Signal timestamps are ms-since-epoch. Record the turn window start
+    # here so the missed-reply guardrail can check whether any messages
+    # we sent during this turn (whether via the MCP ``send_message``
+    # tool or an out-of-band ``curl`` to the signal-cli daemon) landed
+    # before firing a stacked-apology fallback. See
+    # :mod:`.missed_reply_recovery`.
+    turn_start_ms = int(started * 1000)
 
     all_attachments = [a for ev in batch for a in ev.envelope.attachments]
     total_chars = sum(len(ev.envelope.body) for ev in batch)
@@ -467,6 +560,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 source=source,
                 sender_name=sender_name,
                 turn_id=turn_id,
+                turn_start_ms=turn_start_ms,
             ):
                 terminal_state = "replied"
     except Exception as exc:  # noqa: BLE001

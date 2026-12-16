@@ -1,0 +1,243 @@
+"""Out-of-band send detection for the missed-reply guardrail.
+
+Context: the missed-reply guardrail in :mod:`.missed_reply` fires
+when a Signal-inbound turn ends without any ``send_message`` tool
+call — the signal the turn runner emits as ``missed_reply``. When
+the MCP ``send_message`` tool transport flakes mid-turn (recurring
+pattern — see ``feedback_mcp_send_message_fallback`` and
+``feedback_daemon_rpc_trips_missed_reply``), the model's documented
+fallback is to ``curl`` the signal-cli JSON-RPC daemon at
+``127.0.0.1:8080`` directly. The reply lands on Signal, but the
+guardrail — which only watched for the MCP tool — concludes the
+turn missed its reply and sends a stacked apology on top. Jason
+sees two messages per turn: the real one and the canned "something
+went wrong on my end" fallback.
+
+This module is the second source of truth the guardrail checks
+before firing the apology. Two advisory signals, cheapest first:
+
+* :func:`has_oob_curl_send` scans the turn's captured tool calls
+  for a Bash ``curl`` to the signal-cli JSON-RPC daemon whose
+  payload targets the current inbound sender.
+* :func:`scan_signal_log_for_delivery_receipt` tails the signal-cli
+  daemon log for a delivery receipt from the inbound sender dated
+  inside the turn window — the recipient's phone acknowledging
+  that it got a message we sent.
+
+:func:`detect_oob_recovery` composes both and returns a structured
+:class:`OutOfBandRecovery` or ``None``. A positive hit on either
+suppresses the fallback. False negatives leak back into the
+existing fallback path — which is the pre-fix behavior, so nothing
+regresses when the signals are unreliable.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import pathlib
+import re
+from typing import Any, Iterable, Optional
+
+
+log = logging.getLogger(__name__)
+
+
+#: Last-N bytes of the signal-cli daemon log we scan per guardrail
+#: fire. The log reaches ~25 MB in production; we only care about
+#: recent entries that fall inside the turn window (≤ a few minutes
+#: at the outside). 128 KB covers hundreds of envelopes with
+#: comfortable headroom.
+_LOG_TAIL_BYTES = 128 * 1024
+
+
+#: Match the signal-cli JSON-RPC endpoint in a Bash ``curl`` blob.
+#: The documented fallback in ``CLAUDE.md`` targets ``127.0.0.1:8080``
+#: inside the alice container, but model-written variants may hit
+#: ``localhost``, the container's published host port on
+#: ``10.20.30.177:8080``, or ``host.docker.internal`` from a sibling
+#: container. We keep the regex loose: the point is to *positively
+#: identify a recovery*, not to police every curl.
+_CURL_TARGET = re.compile(
+    r"(?:127\.0\.0\.1|localhost|0\.0\.0\.0"
+    r"|host\.docker\.internal"
+    r"|10\.20\.30\.177):8080/api/v1/rpc",
+    re.IGNORECASE,
+)
+_METHOD_SEND = re.compile(r'"method"\s*:\s*"send"')
+
+
+@dataclasses.dataclass(frozen=True)
+class OutOfBandRecovery:
+    """Structured evidence of an out-of-band signal-cli send.
+
+    Returned by :func:`detect_oob_recovery` when the fallback-apology
+    gate should stand down. The guardrail logs these fields in the
+    ``guardrail_suppressed`` event so the audit trail shows *why*
+    the guardrail stayed quiet.
+    """
+
+    source: str  # "tool_call" | "signal_log"
+    detail: str  # short free-form note (tool index, log line timestamp, …)
+
+
+def _tool_input_as_text(tc: dict[str, Any]) -> str:
+    """Flatten a captured tool call's ``input`` dict to one text blob.
+
+    :class:`ToolCaptureHandler` records inputs as truncated strings
+    per key (see :func:`turn_runner._truncate_tool_input`). We concat
+    the values so regex scans can inspect command / body / payload
+    fields in a single pass, regardless of which Bash argument the
+    model used.
+    """
+    inp = tc.get("input") or {}
+    if not isinstance(inp, dict):
+        return ""
+    return " ".join(str(v) for v in inp.values())
+
+
+def has_oob_curl_send(
+    tool_calls: Iterable[dict[str, Any]],
+    *,
+    recipient: str,
+) -> Optional[OutOfBandRecovery]:
+    """Return evidence of a Bash ``curl`` to the signal-cli daemon.
+
+    ``tool_calls`` is the ``last_tool_calls`` list the turn runner
+    exposes (``[{name, id, input}, ...]``). ``recipient`` is the
+    inbound Signal sender's E.164 number.
+
+    We require all three signals to appear in the SAME Bash call's
+    command blob: the RPC target, ``"method":"send"``, and the
+    recipient number. Looser matches would risk conflating unrelated
+    curls (health checks, ``receive`` polling, sends targeting a
+    different sender from an earlier turn whose output lingered in
+    scrollback).
+    """
+    if not recipient:
+        return None
+    for idx, tc in enumerate(tool_calls or ()):
+        if tc.get("name") != "Bash":
+            continue
+        blob = _tool_input_as_text(tc)
+        if not blob:
+            continue
+        if not _CURL_TARGET.search(blob):
+            continue
+        if not _METHOD_SEND.search(blob):
+            continue
+        if recipient not in blob:
+            continue
+        return OutOfBandRecovery(
+            source="tool_call",
+            detail=f"Bash#{idx} matched recipient {recipient}",
+        )
+    return None
+
+
+def scan_signal_log_for_delivery_receipt(
+    log_path: Optional[pathlib.Path],
+    *,
+    sender: str,
+    since_ms: int,
+) -> Optional[OutOfBandRecovery]:
+    """Return evidence of a Signal delivery receipt from ``sender``.
+
+    A receipt in the signal-cli daemon log looks like::
+
+        {"envelope": {"source": "+14357091512", ...,
+           "receiptMessage": {"isDelivery": true,
+                              "timestamps": [1797310357937]}},
+         "account": "+15853109661"}
+
+    where ``timestamps`` are the message timestamps the recipient is
+    acknowledging. If any acknowledged timestamp is ``>= since_ms``,
+    that's a message *we* sent during the current turn and the
+    recipient's device confirmed receipt — regardless of whether
+    the MCP tool or the curl fallback produced it.
+
+    ``log_path`` may be ``None`` (no signal log wired, e.g. in tests);
+    the scan short-circuits to ``None`` without raising.
+    """
+    if log_path is None or not sender:
+        return None
+    try:
+        p = pathlib.Path(log_path)
+        if not p.is_file():
+            return None
+        size = p.stat().st_size
+        read_bytes = min(size, _LOG_TAIL_BYTES)
+        with p.open("rb") as fh:
+            if size > read_bytes:
+                fh.seek(size - read_bytes)
+            tail = fh.read()
+    except OSError as exc:
+        log.debug("signal-log tail read failed: %s", exc)
+        return None
+    # Byte-level split, decode line by line so a mid-char seek doesn't
+    # blow up the whole scan. We iterate NEWEST-first (reversed) so a
+    # fresh delivery receipt wins over any stale ones in the window.
+    for raw in reversed(tail.splitlines()):
+        try:
+            line = raw.decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            continue
+        if sender not in line or "receiptMessage" not in line:
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        envelope = payload.get("envelope")
+        if not isinstance(envelope, dict):
+            continue
+        if envelope.get("source") != sender:
+            continue
+        receipt = envelope.get("receiptMessage")
+        if not isinstance(receipt, dict):
+            continue
+        if not receipt.get("isDelivery"):
+            continue
+        timestamps = receipt.get("timestamps") or []
+        for ts in timestamps:
+            if isinstance(ts, (int, float)) and ts >= since_ms:
+                return OutOfBandRecovery(
+                    source="signal_log",
+                    detail=(
+                        f"delivery receipt from {sender} "
+                        f"acking ts={int(ts)}"
+                    ),
+                )
+    return None
+
+
+def detect_oob_recovery(
+    *,
+    tool_calls: Iterable[dict[str, Any]],
+    signal_log_path: Optional[pathlib.Path],
+    recipient: str,
+    turn_start_ms: int,
+) -> Optional[OutOfBandRecovery]:
+    """Composite detector — tool-call evidence first, log scan second.
+
+    Cheapest signal first: the tool-call list is in-memory and the
+    scan is a dozen dict lookups. The log scan is a bounded disk
+    read, only reached when the tool-call check missed. Either
+    matching suppresses the apology; both missing means the turn
+    truly produced no reply and the guardrail should fire.
+    """
+    tc_hit = has_oob_curl_send(tool_calls, recipient=recipient)
+    if tc_hit is not None:
+        return tc_hit
+    return scan_signal_log_for_delivery_receipt(
+        signal_log_path, sender=recipient, since_ms=turn_start_ms
+    )
+
+
+__all__ = [
+    "OutOfBandRecovery",
+    "detect_oob_recovery",
+    "has_oob_curl_send",
+    "scan_signal_log_for_delivery_receipt",
+]
