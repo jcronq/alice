@@ -1160,6 +1160,77 @@
     return el("span", { class: `badge badge-${state}`, text: state.replace("_", " ") });
   }
 
+  // What is this slot working on? Exact fields come straight from
+  // /slots; the client is a heuristic (LiteLLM logs on completion only).
+  function renderSlotAttribution(s) {
+    const t = s.task;
+    if (!t) return null;
+    const a = t.attribution || {};
+    const fmtN = (n) => (n || 0).toLocaleString();
+    const clientText = a.client
+      ? `client ≈ ${a.client}${a.client_ip && a.client_ip !== a.client ? ` (${a.client_ip})` : ""}`
+      : "client unknown";
+    return el("div", { class: "inf-slot-attr" }, [
+      el("span", { class: "inf-attr-exact mono", title: "exact — from llama-server /slots",
+        text: `task ${s.task_id} · prompt ${t.prompt_exact ? "" : "≥ "}${fmtN(t.prompt_tokens)}${t.prompt_exact ? "" : " (still loading)"} · cache hit ${fmtN(s.n_prompt_tokens_cache)} · decoded ${fmtN(s.n_decoded)}` }),
+      el("span", { class: "inf-attr-observed mono dim", title: "observed — first poll that saw this task (±2s; later if the console restarted mid-task)",
+        text: `first seen ${t.first_seen_et} ET · ${fmtDuration(t.elapsed_s)} elapsed` }),
+      el("span", { class: `inf-attr-client inf-attr-${a.kind || "unknown"}`, title: `heuristic — ${a.basis || ""}`,
+        text: `${clientText}` }),
+      el("span", { class: "inf-attr-basis dim", text: a.basis ? `heuristic: ${a.basis}` : "" }),
+    ]);
+  }
+
+  function renderRecentRequests(rr) {
+    const root = $("#infRequests");
+    if (!root) return;
+    root.innerHTML = "";
+    rr = rr || { rows: [] };
+    const head = el("header", { class: "inf-req-head" }, [
+      el("h3", { text: "Recent requests (LiteLLM, metadata only)" }),
+      el("span", { class: "dim", text: rr.ok
+        ? `last ${rr.rows.length} · refreshed ${rr.fetched_age_s != null ? Math.round(rr.fetched_age_s) + "s ago" : "—"}`
+        : `unavailable — ${rr.error || "no data"}` }),
+    ]);
+    root.appendChild(head);
+    root.appendChild(el("p", { class: "inf-req-legend muted", text:
+      "Exact: every column from the LiteLLM spend log (logged when a request completes). " +
+      "Heuristic: the Role label (same client, starts within 8s → grouped; a call <10% of the group's largest prompt is 'auxiliary'), " +
+      "and Slot (finished slot task with an identical prompt-token count ending within 15s). " +
+      "Concurrent = other requests on the same server overlapping in time — that is when two slots are busy at once." }));
+    const cols = ["Time (ET)", "Model", "Client", "Prompt tok", "Completion tok", "Duration", "Role", "Concurrent", "Slot", "Request ID"];
+    const table = el("table", { class: "inf-req-table" }, [
+      el("thead", {}, [el("tr", {}, cols.map((c) => el("th", { text: c })))]),
+    ]);
+    const tbody = el("tbody", {});
+    let prevGroup = null, shade = false;
+    for (const r of (rr.rows || [])) {
+      if (r.group !== prevGroup) { shade = !shade; prevGroup = r.group; }
+      const cls = ["inf-req-row", shade ? "inf-req-shade" : "",
+        r.group_size > 1 ? "inf-req-grouped" : "",
+        r.role && r.role.startsWith("auxiliary") ? "inf-req-aux" : ""].filter(Boolean).join(" ");
+      const sm = r.slot_match;
+      tbody.appendChild(el("tr", { class: cls, "data-group": String(r.group) }, [
+        el("td", { class: "mono", text: r.start_et || "—" }),
+        el("td", { text: `${r.model || "—"}${r.port ? " :" + r.port : ""}` }),
+        el("td", { text: r.client || "—", title: r.client_ip || "" }),
+        el("td", { class: "num mono", text: r.prompt_tokens != null ? r.prompt_tokens.toLocaleString() : "—" }),
+        el("td", { class: "num mono", text: r.completion_tokens != null ? r.completion_tokens.toLocaleString() : "—" }),
+        el("td", { class: "num mono", text: r.duration_s != null ? `${r.duration_s.toFixed(1)}s` : "—" }),
+        el("td", { class: "inf-req-role", text: r.group_size > 1 ? `${r.role} · pair/group of ${r.group_size}` : "—" }),
+        el("td", { class: "num mono", text: r.overlaps ? `${r.overlaps}` : "—" }),
+        el("td", { class: "mono dim", text: sm ? `#${sm.slot_id} task ${sm.task_id}` : "—",
+          title: sm ? `${sm.server}; identical prompt tokens, end Δ ${sm.end_delta_s}s` : "no finished slot task matched (console may not have observed it)" }),
+        el("td", { class: "mono dim inf-req-id", text: r.request_id ? `…${String(r.request_id).slice(-10)}` : "—", title: r.request_id || "" }),
+      ]));
+    }
+    if (!(rr.rows || []).length) {
+      tbody.appendChild(el("tr", {}, [el("td", { colspan: String(cols.length), class: "dim", text: "no rows" })]));
+    }
+    table.appendChild(tbody);
+    root.appendChild(el("div", { class: "inf-req-scroll" }, [table]));
+  }
+
   function renderInferenceServers(data) {
     const root = $("#infServers");
     root.innerHTML = "";
@@ -1253,6 +1324,8 @@
         row.appendChild(left);
         row.appendChild(bar);
         row.appendChild(toks);
+        const attrLine = renderSlotAttribution(s);
+        if (attrLine) row.appendChild(attrLine);
         slotsBox.appendChild(row);
       }
       card.appendChild(slotsBox);
@@ -1288,6 +1361,7 @@
       const data = await api("/api/inference/state");
       renderInferenceTop(data);
       renderInferenceServers(data);
+      renderRecentRequests(data.recent_requests);
     } catch (e) {
       $("#infServers").innerHTML = "";
       $("#infServers").appendChild(el("div", {
