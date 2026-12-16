@@ -1521,9 +1521,11 @@ def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str,
                     "task_id": None,
                     "n_past": 0,
                     "n_prompt_tokens_processed": 0,
+                    "n_prompt_tokens_cache": 0,
                     "n_prompt_tokens_total": 0,
                     "prompt_progress_pct": 0.0,
                     "n_decoded": 0,
+                    "n_decoded_target": None,
                     "tokens_per_sec_last_3s": None,
                     "tokens_per_sec_cumulative": None,
                 }
@@ -1541,14 +1543,22 @@ def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str,
                 n_decoded = s.get("n_decoded", 0) or 0
             n_prompt_total = s.get("n_prompt_tokens", 0) or 0
             n_prompt_proc = s.get("n_prompt_tokens_processed", 0) or 0
+            n_cache = s.get("n_prompt_tokens_cache", 0) or 0
             progress = 0.0
             if state == "generating":
                 # Prompt phase is over — the bar should read full.
                 progress = 100.0
             elif n_prompt_total > 0:
-                n_cache = s.get("n_prompt_tokens_cache", 0) or 0
                 done = max(n_prompt_proc, n_cache)
                 progress = round(100.0 * min(done, n_prompt_total) / n_prompt_total, 1)
+            n_remain_raw = nt.get("n_remain")
+            n_remain = int(n_remain_raw) if isinstance(n_remain_raw, (int, float)) else None
+            # Derive a generation target when llama reported a finite budget.
+            # n_remain<0 means "unlimited" per llama.cpp — leave target as None.
+            if n_remain is not None and n_remain >= 0:
+                n_decoded_target = int(n_decoded or 0) + n_remain
+            else:
+                n_decoded_target = None
             task_id = s.get("id_task")
             key = (server["name"], int(slot_id))
             recent, cum = _compute_tok_per_sec(key, task_id, int(n_decoded or 0), now)
@@ -1559,9 +1569,11 @@ def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str,
                     "task_id": task_id,
                     "n_past": n_prompt_proc,
                     "n_prompt_tokens_processed": n_prompt_proc,
+                    "n_prompt_tokens_cache": n_cache,
                     "n_prompt_tokens_total": n_prompt_total,
                     "prompt_progress_pct": progress,
                     "n_decoded": int(n_decoded or 0),
+                    "n_decoded_target": n_decoded_target,
                     "tokens_per_sec_last_3s": round(recent, 2) if recent is not None else None,
                     "tokens_per_sec_cumulative": round(cum, 2) if cum is not None else None,
                 }

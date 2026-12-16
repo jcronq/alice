@@ -882,6 +882,55 @@ table.channels-table select {
 }
 .inf-slot-metrics .accent { color: var(--accent); font-weight: 600; }
 
+/* stacked prompt-processing + generation progress bars */
+.inf-progress-stack {
+  display: flex; flex-direction: column; gap: 0.2rem;
+  min-width: 180px;
+}
+.inf-bar-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.5rem;
+  align-items: center;
+  opacity: 0.55;
+  transition: opacity 0.2s ease;
+}
+.inf-bar-row.active { opacity: 1; }
+.inf-bar {
+  position: relative;
+  height: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.inf-bar-fill {
+  position: absolute;
+  top: 0; left: 0; bottom: 0;
+  height: 100%;
+  transition: width 0.25s ease;
+}
+.inf-bar-cache {
+  /* Portion of the prompt served from KV-cache — darker, instantly full. */
+  background: var(--accent-dim, rgba(120, 160, 200, 0.45));
+}
+.inf-bar-pp-fill {
+  /* Total prompt done = cache + reprocessed, drawn over cache. */
+  background: var(--accent);
+  opacity: 0.85;
+}
+.inf-bar-gen-fill {
+  background: var(--ok, #6fbf73);
+}
+.inf-bar-label {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  min-width: 10rem;
+  text-align: right;
+}
+.inf-bar-row.active .inf-bar-label { color: var(--text); }
+
 /* badges — small color-coded state labels */
 .badge {
   display: inline-block;

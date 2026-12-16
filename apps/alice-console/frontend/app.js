@@ -1195,21 +1195,59 @@
           slotStateBadge(s.state),
           el("span", { class: "inf-slot-task mono dim", text: s.task_id != null ? `task ${s.task_id}` : "—" }),
         ]);
-        const bar = el("div", { class: "inf-progress" }, [
-          el("div", {
-            class: "inf-progress-fill",
-            style: `width: ${Math.max(0, Math.min(100, s.prompt_progress_pct || 0))}%`,
-          }),
-          el("span", { class: "inf-progress-label", text: `${(s.prompt_progress_pct || 0).toFixed(0)}%` }),
+        // Prompt-processing bar — stacked cache (darker) + reprocessed (lighter)
+        // segments. During "generating" it reads 100%; during idle it collapses to 0.
+        const pTotal = s.n_prompt_tokens_total || 0;
+        const pProc = s.n_prompt_tokens_processed || 0;
+        const pCache = s.n_prompt_tokens_cache || 0;
+        const pDone = Math.max(pProc, pCache);
+        const cacheFrac = pTotal > 0 ? (Math.min(pCache, pTotal) / pTotal) * 100 : 0;
+        let ppFrac = 0;
+        if (s.state === "generating" || s.state === "release_pending") ppFrac = 100;
+        else if (pTotal > 0) ppFrac = Math.min(pDone, pTotal) / pTotal * 100;
+        // Generation bar — n_decoded / n_decoded_target when budget known,
+        // else just show indeterminate-but-growing against n_ctx.
+        const gTotal = s.n_decoded_target || 0;
+        const gDone = s.n_decoded || 0;
+        const genFrac = gTotal > 0 ? Math.min(gDone, gTotal) / gTotal * 100 : 0;
+        const ppActive = s.state === "prompt_processing";
+        const genActive = s.state === "generating";
+        const ppLabel = pTotal > 0
+          ? `prompt ${pDone.toLocaleString()} / ${pTotal.toLocaleString()}`
+          : "prompt —";
+        const genLabel = gTotal > 0
+          ? `gen ${gDone.toLocaleString()} / ${gTotal.toLocaleString()}`
+          : (gDone > 0 ? `gen ${gDone.toLocaleString()}` : "gen —");
+        const bar = el("div", { class: "inf-progress-stack" }, [
+          el("div", { class: `inf-bar-row${ppActive ? " active" : ""}` }, [
+            el("div", { class: "inf-bar inf-bar-pp" }, [
+              el("div", {
+                class: "inf-bar-fill inf-bar-cache",
+                style: `width: ${Math.max(0, Math.min(100, cacheFrac))}%`,
+              }),
+              el("div", {
+                class: "inf-bar-fill inf-bar-pp-fill",
+                style: `width: ${Math.max(0, Math.min(100, ppFrac))}%`,
+              }),
+            ]),
+            el("span", { class: "inf-bar-label mono", text: ppLabel }),
+          ]),
+          el("div", { class: `inf-bar-row${genActive ? " active" : ""}` }, [
+            el("div", { class: "inf-bar inf-bar-gen" }, [
+              el("div", {
+                class: "inf-bar-fill inf-bar-gen-fill",
+                style: `width: ${Math.max(0, Math.min(100, genFrac))}%`,
+              }),
+            ]),
+            el("span", { class: "inf-bar-label mono", text: genLabel }),
+          ]),
         ]);
         const toks = el("div", { class: "inf-slot-metrics mono" }, [
-          el("span", { text: `${(s.n_prompt_tokens_processed || 0).toLocaleString()} / ${(s.n_prompt_tokens_total || 0).toLocaleString()} ptok` }),
-          el("span", { class: "dim", text: `· ${(s.n_decoded || 0).toLocaleString()} gen` }),
           el("span", {
             class: s.tokens_per_sec_last_3s != null ? "accent" : "dim",
             text: s.tokens_per_sec_last_3s != null
-              ? `· ${s.tokens_per_sec_last_3s.toFixed(1)} tok/s`
-              : "· — tok/s",
+              ? `${s.tokens_per_sec_last_3s.toFixed(1)} tok/s`
+              : "— tok/s",
           }),
         ]);
         row.appendChild(left);
