@@ -241,6 +241,33 @@ input:focus, textarea:focus, select:focus {
   font-size: 0.72rem;
   color: var(--text-dim);
 }
+/* marked-generated body: block elements lay out their own
+   whitespace, so turn off the bubble's pre-wrap inside. Collapse
+   the default <p> margins so a single-paragraph bubble doesn't
+   gain a top/bottom gap vs the plain-text fallback. */
+.chat-bubble .chat-md {
+  white-space: normal;
+}
+.chat-bubble .chat-md > :first-child { margin-top: 0; }
+.chat-bubble .chat-md > :last-child  { margin-bottom: 0; }
+.chat-bubble .chat-md p { margin: 0.35rem 0; }
+.chat-bubble .chat-md ul,
+.chat-bubble .chat-md ol { margin: 0.35rem 0; padding-left: 1.4rem; }
+.chat-bubble .chat-md code {
+  background: var(--bg-elev-1, rgba(0,0,0,0.25));
+  padding: 0.05rem 0.3rem;
+  border-radius: 4px;
+  font-size: 0.86em;
+}
+.chat-bubble .chat-md pre {
+  background: var(--bg-elev-1, rgba(0,0,0,0.25));
+  padding: 0.5rem 0.7rem;
+  border-radius: 6px;
+  overflow-x: auto;
+  margin: 0.4rem 0;
+}
+.chat-bubble .chat-md pre code { background: transparent; padding: 0; }
+.chat-bubble .chat-md a { color: var(--accent, #58a6ff); }
 .working-group {
   align-self: flex-start;
   background: transparent;
@@ -279,6 +306,12 @@ input:focus, textarea:focus, select:focus {
   border-top: 1px solid var(--border-soft);
   display: flex; align-items: center; gap: 0.5rem;
 }
+/* The ``display: flex`` above beats the UA's ``[hidden] { display:
+   none }`` default on specificity — without this rule the indicator
+   was always visible, even when ``chatWorking.hidden`` was correctly
+   toggled to true. Explicit override restores the attribute's
+   contract. */
+.chat-working[hidden] { display: none; }
 .working-dot {
   display: inline-block;
   width: 8px; height: 8px; border-radius: 50%;
