@@ -20,6 +20,7 @@
     <button class="tab active" data-tab="chat">Chat</button>
     <button class="tab" data-tab="config">Config</button>
     <button class="tab" data-tab="services">Services</button>
+    <button class="tab" data-tab="inference">Inference</button>
     <button class="tab" data-tab="models">Models</button>
     <button class="tab" data-tab="credentials">Credentials</button>
   </nav>
@@ -153,6 +154,50 @@
         </thead>
         <tbody id="servicesBody"></tbody>
       </table>
+    </div>
+  </section>
+
+  <!-- INFERENCE TAB -->
+  <section class="tab-panel" data-panel="inference">
+    <div class="inference-shell">
+      <header class="inference-header">
+        <div>
+          <h2>Inference · aimax1 llama-servers</h2>
+          <p class="muted">Metrics only — no message content is read, forwarded, or rendered. <span id="infGen" class="dim"></span></p>
+        </div>
+        <label class="inf-pause">
+          <input type="checkbox" id="infPause"> Pause
+        </label>
+      </header>
+
+      <section class="inf-top-strip" id="infTopStrip">
+        <div class="pill" data-k="gpu">
+          <div class="pill-label">GPU busy</div>
+          <div class="pill-value" id="infGpuBusy">—</div>
+          <svg class="spark" id="infSparkGpu" viewBox="0 0 120 32" preserveAspectRatio="none"></svg>
+        </div>
+        <div class="pill" data-k="vram">
+          <div class="pill-label">VRAM</div>
+          <div class="pill-value" id="infVram">—</div>
+          <svg class="spark" id="infSparkVram" viewBox="0 0 120 32" preserveAspectRatio="none"></svg>
+        </div>
+        <div class="pill" data-k="gtt">
+          <div class="pill-label">GTT</div>
+          <div class="pill-value" id="infGtt">—</div>
+        </div>
+        <div class="pill" data-k="ram">
+          <div class="pill-label">Host RAM</div>
+          <div class="pill-value" id="infRam">—</div>
+        </div>
+        <div class="pill" data-k="load">
+          <div class="pill-label">Load avg (1m)</div>
+          <div class="pill-value" id="infLoad">—</div>
+        </div>
+      </section>
+
+      <section class="inf-servers" id="infServers">
+        <!-- cards injected here -->
+      </section>
     </div>
   </section>
 
