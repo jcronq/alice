@@ -62,3 +62,15 @@ systemd user unit: `~/.config/systemd/user/alice-console.service`
 - **Diff before apply** on every config write. Parse errors block the write.
 - **sudo docker exec** must stay passwordless — the Services tab assumes it.
 - **Chat proxies to status-site** — alice-console never writes `.chat.jsonl` directly.
+
+## Inference tab — request attribution
+
+- Slot cards show per-task exact counters from `/slots` plus a **heuristic**
+  client guess; the "Recent requests" table reads LiteLLM spend-log
+  **metadata** via alice-hostinfo `GET :9621/api/v1/litellm/recent`
+  (override with `ALICE_CONSOLE_SPENDLOG_URL`; empty string disables).
+- Invariant: never select or render message/response/request-body
+  columns. Both sides allowlist columns (`SPENDLOG_COLUMNS` in hostinfo,
+  `_SPENDLOG_KEEP` here).
+- `scripts/verify_inference_attribution.py` — read-only Playwright pass
+  (sends no inference requests).

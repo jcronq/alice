@@ -960,3 +960,33 @@ table.channels-table select {
   font-size: 0.85rem;
   background: rgba(229,115,115,0.06);
 }
+
+/* ─── Inference: slot attribution + recent requests ─── */
+.inf-slot-attr {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  font-size: 0.78rem;
+  padding-top: 0.3rem;
+  border-top: 1px dashed var(--border-soft);
+}
+.inf-attr-client { font-weight: 600; }
+.inf-attr-heuristic { color: var(--warn); }
+.inf-attr-unknown { color: var(--text-dim); }
+.inf-requests { margin-top: 1.2rem; }
+.inf-req-head { display: flex; align-items: baseline; gap: 1rem; }
+.inf-req-head h3 { margin: 0; font-size: 1rem; }
+.inf-req-legend { font-size: 0.78rem; margin: 0.3rem 0 0.6rem; }
+.inf-req-scroll { overflow-x: auto; }
+.inf-req-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+.inf-req-table th, .inf-req-table td {
+  text-align: left; padding: 0.3rem 0.55rem;
+  border-bottom: 1px solid var(--border-soft); white-space: nowrap;
+}
+.inf-req-table th { color: var(--text-muted); font-weight: 500; }
+.inf-req-table td.num { text-align: right; }
+.inf-req-shade td { background: var(--bg-elev-2); }
+.inf-req-grouped td:first-child { box-shadow: inset 3px 0 0 var(--accent-dim); }
+.inf-req-aux td { color: var(--text-muted); }
+.inf-req-aux .inf-req-role { color: var(--warn); }
