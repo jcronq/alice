@@ -1576,6 +1576,7 @@ def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str,
                     "n_decoded_target": n_decoded_target,
                     "tokens_per_sec_last_3s": round(recent, 2) if recent is not None else None,
                     "tokens_per_sec_cumulative": round(cum, 2) if cum is not None else None,
+                    "task": _slot_task_view(server["name"], int(slot_id), now),
                 }
             )
 
@@ -1614,6 +1615,7 @@ async def _inference_poll_once() -> None:
                 "unreachable": None,
             }
             await _fetch_llama_props(server)
+            _track_slot_tasks(server, scrubbed, now)
             for s in scrubbed:
                 slot_id = s.get("id")
                 if slot_id is None:
@@ -1646,6 +1648,8 @@ async def _inference_poll_once() -> None:
                 if k[0] == server["name"]:
                     _INFERENCE_SLOT_STATE.pop(k, None)
 
+    await _refresh_spendlog(now)
+
     _INFERENCE_HISTORY.append(
         {
             "ts": now,
@@ -1674,6 +1678,325 @@ async def _inference_poll_loop() -> None:
             await asyncio.sleep(delay)
         except asyncio.CancelledError:
             raise
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 8b. Slot-task tracking + LiteLLM request attribution
+# ─────────────────────────────────────────────────────────────────────
+#
+# Answers "what is each slot working on / who sent it". PRIVACY: only
+# numbers + ids. Slot data comes from _scrub_slot() (numeric allowlist);
+# request data comes from alice-hostinfo's /api/v1/litellm/recent, which
+# SELECTs an explicit metadata column list (no messages / response /
+# request body). We re-filter those rows through _SPENDLOG_KEEP here too.
+#
+# Exact vs heuristic:
+#   exact     — slot id, id_task, prompt/cache/decoded token counts (from
+#               /slots); every column of a LiteLLM row (request_id, times,
+#               model, client IP, token counts).
+#   observed  — slot task start = first poll that saw the task (±poll
+#               interval; later than reality if the console restarted
+#               mid-task).
+#   matched   — finished slot task ↔ LiteLLM row when the prompt-token
+#               count is identical and the end times agree within
+#               SPENDLOG_MATCH_WINDOW_S. Strong, but still an inference.
+#   heuristic — client of an *in-flight* slot (LiteLLM only logs on
+#               completion): nearest-size recent request on the same port,
+#               or the only client seen on that port recently. And the
+#               main / "auxiliary (small, paired)" labels (size + timing).
+
+_SPENDLOG_DEFAULT_HOST = str(LLAMA_SERVERS[0].get("host") or "127.0.0.1")
+SPENDLOG_URL = os.environ.get(
+    "ALICE_CONSOLE_SPENDLOG_URL",
+    f"http://{_SPENDLOG_DEFAULT_HOST}:9621/api/v1/litellm/recent?limit=80",
+).strip()
+SPENDLOG_REFRESH_S = 5.0
+SPENDLOG_DISPLAY_ROWS = 20
+SPENDLOG_MATCH_WINDOW_S = 15.0
+SPENDLOG_GROUP_GAP_S = 8.0
+SPENDLOG_CLIENT_LOOKBACK_S = 15 * 60
+_SPENDLOG_KEEP = (
+    "request_id", "startTime", "endTime", "completionStartTime", "model",
+    "model_group", "api_base", "requester_ip_address", "prompt_tokens",
+    "completion_tokens", "status",
+)
+
+_SLOT_TASKS_ACTIVE: dict[tuple[str, int], dict[str, Any]] = {}
+_SLOT_TASKS_FINISHED: deque[dict[str, Any]] = deque(maxlen=400)
+_SPENDLOG_CACHE: dict[str, Any] = {"ts": 0.0, "rows": [], "error": None, "fetched_at": None}
+
+try:
+    from zoneinfo import ZoneInfo
+
+    _ET = ZoneInfo("America/New_York")
+except Exception:  # pragma: no cover — tzdata missing
+    _ET = timezone.utc
+
+
+def _client_name(ip: str | None) -> str:
+    """Map a requester IP to a human name. Unknown IPs pass through."""
+    if not ip:
+        return "unknown"
+    if ip == "10.20.30.199":
+        return "Bazzite / Hermes"
+    if ip.startswith("172.18."):
+        return "alice container"
+    if ip in ("127.0.0.1", "::1", "localhost"):
+        return "aimax-local"
+    if ip == "10.20.30.177":
+        return "aimax1 host"
+    return ip
+
+
+def _parse_utc(v: Any) -> float | None:
+    """LiteLLM stores naive-UTC timestamps; return unix seconds."""
+    if not isinstance(v, str) or not v:
+        return None
+    try:
+        dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _port_of(api_base: Any) -> int | None:
+    m = re.search(r":(\d{2,5})(?:/|$)", api_base or "") if isinstance(api_base, str) else None
+    return int(m.group(1)) if m else None
+
+
+def _fmt_et(ts: float | None) -> str | None:
+    if ts is None:
+        return None
+    return datetime.fromtimestamp(ts, tz=_ET).strftime("%H:%M:%S")
+
+
+def _track_slot_tasks(server: dict[str, Any], scrubbed: list[dict[str, Any]], now: float) -> None:
+    """Record first/last-seen + token counts for each (slot, id_task)."""
+    seen: set[tuple[str, int]] = set()
+    for s in scrubbed:
+        sid = s.get("id")
+        if sid is None:
+            continue
+        key = (server["name"], int(sid))
+        task_id = s.get("id_task")
+        busy = bool(s.get("is_processing")) and task_id is not None
+        cur = _SLOT_TASKS_ACTIVE.get(key)
+        if cur is not None and (not busy or cur["task_id"] != task_id):
+            _SLOT_TASKS_FINISHED.append(_SLOT_TASKS_ACTIVE.pop(key))
+            cur = None
+        if not busy:
+            continue
+        seen.add(key)
+        nt = s.get("next_token") or {}
+        if cur is None:
+            cur = _SLOT_TASKS_ACTIVE[key] = {
+                "server": server["name"],
+                "port": int(server["port"]),
+                "slot_id": int(sid),
+                "task_id": task_id,
+                "first_seen": now,
+            }
+        cur["last_seen"] = now
+        n_raw = int(s.get("n_prompt_tokens") or 0)
+        n_dec = int(nt.get("n_decoded") or s.get("n_decoded") or 0)
+        cur["n_cache"] = int(s.get("n_prompt_tokens_cache") or 0)
+        cur["n_decoded"] = n_dec
+        # llama.cpp semantics (observed on our build): while the prompt is
+        # still being ingested, n_prompt_tokens = tokens queued so far
+        # (grows in n_batch chunks) — only a lower bound. Once decoding
+        # starts it reads prompt + n_decoded, so the true prompt size is
+        # n_prompt_tokens - n_decoded and matches LiteLLM's prompt_tokens.
+        if n_dec > 0:
+            cur["n_prompt"] = n_raw - n_dec
+            cur["prompt_exact"] = True
+        elif not cur.get("prompt_exact"):
+            cur["n_prompt"] = n_raw
+            cur["prompt_exact"] = False
+    # Slots that vanished from the response entirely → finished.
+    for key in [k for k in _SLOT_TASKS_ACTIVE if k[0] == server["name"] and k not in seen]:
+        _SLOT_TASKS_FINISHED.append(_SLOT_TASKS_ACTIVE.pop(key))
+
+
+async def _refresh_spendlog(now: float) -> None:
+    if not SPENDLOG_URL or now - _SPENDLOG_CACHE["ts"] < SPENDLOG_REFRESH_S:
+        return
+    _SPENDLOG_CACHE["ts"] = now
+    try:
+        client = await _get_http_client()
+        r = await client.get(SPENDLOG_URL, timeout=6.0)
+        r.raise_for_status()
+        data = r.json()
+        if not data.get("ok"):
+            raise RuntimeError(str(data.get("error") or "upstream error")[:60])
+        rows = []
+        for raw in data.get("rows") or []:
+            if not isinstance(raw, dict):
+                continue
+            row = {k: raw.get(k) for k in _SPENDLOG_KEEP}
+            row["start_ts"] = _parse_utc(row["startTime"])
+            row["end_ts"] = _parse_utc(row["endTime"])
+            row["first_token_ts"] = _parse_utc(row["completionStartTime"])
+            row["port"] = _port_of(row["api_base"])
+            rows.append(row)
+        _SPENDLOG_CACHE.update(rows=rows, error=None, fetched_at=now)
+    except Exception as e:
+        _SPENDLOG_CACHE["error"] = f"{type(e).__name__}: {str(e)[:80]}"
+
+
+def _match_task_to_row(task: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Finished slot task ↔ LiteLLM row: same port, identical prompt
+    tokens, end times within SPENDLOG_MATCH_WINDOW_S. Closest end wins."""
+    best, best_dt = None, None
+    if not task.get("prompt_exact"):
+        return None
+    for r in rows:
+        if r.get("port") != task["port"] or r.get("prompt_tokens") != task.get("n_prompt"):
+            continue
+        if r.get("end_ts") is None:
+            continue
+        dt = abs(r["end_ts"] - task["last_seen"])
+        if dt <= SPENDLOG_MATCH_WINDOW_S and (best_dt is None or dt < best_dt):
+            best, best_dt = r, dt
+    if best is None:
+        return None
+    return {"row": best, "end_delta_s": round(best_dt or 0.0, 1)}
+
+
+def _attribute_active_slot(task: dict[str, Any], rows: list[dict[str, Any]], now: float) -> dict[str, Any]:
+    """Guess the client of an in-flight slot task. Always heuristic."""
+    n = int(task.get("n_prompt") or 0)
+    recent = [
+        r for r in rows
+        if r.get("port") == task["port"] and r.get("end_ts")
+        and now - r["end_ts"] <= SPENDLOG_CLIENT_LOOKBACK_S
+    ]
+    if n > 0 and task.get("prompt_exact"):
+        tol = max(8000, int(0.10 * n))
+        cands = [r for r in recent if r.get("prompt_tokens") and abs(n - r["prompt_tokens"]) <= tol]
+        if cands:
+            r = min(cands, key=lambda r: abs(n - r["prompt_tokens"]) / n + (now - r["end_ts"]) / 600)
+            delta = n - r["prompt_tokens"]
+            return {
+                "kind": "heuristic",
+                "client": _client_name(r.get("requester_ip_address")),
+                "client_ip": r.get("requester_ip_address"),
+                "basis": (
+                    f"prompt size within {abs(delta):,} tokens of request "
+                    f"{str(r.get('request_id') or '')[-8:]} ({int(now - r['end_ts'])}s ago)"
+                ),
+                "request_id": r.get("request_id"),
+            }
+    ips = {r.get("requester_ip_address") for r in recent}
+    if len(ips) == 1:
+        ip = next(iter(ips))
+        return {
+            "kind": "heuristic",
+            "client": _client_name(ip),
+            "client_ip": ip,
+            "basis": f"only client on :{task['port']} in the last {SPENDLOG_CLIENT_LOOKBACK_S // 60} min",
+            "request_id": None,
+        }
+    return {
+        "kind": "unknown",
+        "client": None,
+        "client_ip": None,
+        "basis": (
+            "no completed LiteLLM request of similar size yet (logged on completion)"
+            if task.get("prompt_exact") else
+            "prompt still loading — size unknown until generation starts; multiple clients recently"
+        ),
+        "request_id": None,
+    }
+
+
+def _slot_task_view(server_name: str, slot_id: int, now: float) -> dict[str, Any] | None:
+    task = _SLOT_TASKS_ACTIVE.get((server_name, int(slot_id)))
+    if task is None:
+        return None
+    return {
+        "first_seen_unix": int(task["first_seen"]),
+        "first_seen_et": _fmt_et(task["first_seen"]),
+        "elapsed_s": round(now - task["first_seen"], 1),
+        "prompt_tokens": task.get("n_prompt"),
+        "prompt_exact": bool(task.get("prompt_exact")),
+        "attribution": _attribute_active_slot(task, _SPENDLOG_CACHE["rows"], now),
+    }
+
+
+def _recent_requests_view(now: float) -> dict[str, Any]:
+    rows = sorted(
+        (r for r in _SPENDLOG_CACHE["rows"] if r.get("start_ts") is not None),
+        key=lambda r: r["start_ts"],
+    )
+    # Group: same client, start within SPENDLOG_GROUP_GAP_S of the
+    # previous row in the group (ascending order).
+    groups: list[list[dict[str, Any]]] = []
+    last_by_client: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        ip = r.get("requester_ip_address") or "?"
+        g = last_by_client.get(ip)
+        if g is not None and r["start_ts"] - g[-1]["start_ts"] <= SPENDLOG_GROUP_GAP_S:
+            g.append(r)
+        else:
+            g = [r]
+            groups.append(g)
+            last_by_client[ip] = g
+    finished = list(_SLOT_TASKS_FINISHED)
+    out: list[dict[str, Any]] = []
+    for gi, g in enumerate(groups):
+        biggest = max((x.get("prompt_tokens") or 0) for x in g)
+        for r in g:
+            pt = r.get("prompt_tokens") or 0
+            role = None
+            if len(g) > 1:
+                small = pt < 0.10 * biggest and pt < 8000
+                role = "auxiliary (small, paired)" if small else "main"
+            overlaps = sum(
+                1 for o in rows
+                if o is not r and o.get("port") == r.get("port")
+                and o.get("end_ts") and r.get("end_ts")
+                and o["start_ts"] < r["end_ts"] and r["start_ts"] < o["end_ts"]
+            )
+            slot_match = None
+            for t in reversed(finished):
+                m = _match_task_to_row(t, [r])
+                if m:
+                    slot_match = {
+                        "server": t["server"], "slot_id": t["slot_id"],
+                        "task_id": t["task_id"], "end_delta_s": m["end_delta_s"],
+                    }
+                    break
+            dur = (r["end_ts"] - r["start_ts"]) if r.get("end_ts") else None
+            ttft = (r["first_token_ts"] - r["start_ts"]) if r.get("first_token_ts") else None
+            out.append({
+                "request_id": r.get("request_id"),
+                "start_unix": r["start_ts"],
+                "start_et": _fmt_et(r["start_ts"]),
+                "model": r.get("model_group") or r.get("model"),
+                "port": r.get("port"),
+                "client": _client_name(r.get("requester_ip_address")),
+                "client_ip": r.get("requester_ip_address"),
+                "prompt_tokens": r.get("prompt_tokens"),
+                "completion_tokens": r.get("completion_tokens"),
+                "duration_s": round(dur, 1) if dur is not None else None,
+                "ttft_s": round(ttft, 1) if ttft is not None and ttft >= 0 else None,
+                "status": r.get("status"),
+                "group": gi,
+                "group_size": len(g),
+                "role": role,
+                "overlaps": overlaps,
+                "slot_match": slot_match,
+            })
+    out.sort(key=lambda x: x["start_unix"], reverse=True)
+    return {
+        "source": SPENDLOG_URL or None,
+        "ok": _SPENDLOG_CACHE["error"] is None and bool(SPENDLOG_URL),
+        "error": _SPENDLOG_CACHE["error"] if SPENDLOG_URL else "disabled (ALICE_CONSOLE_SPENDLOG_URL empty)",
+        "fetched_age_s": round(now - _SPENDLOG_CACHE["fetched_at"], 1) if _SPENDLOG_CACHE["fetched_at"] else None,
+        "rows": out[:SPENDLOG_DISPLAY_ROWS],
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -2322,6 +2645,7 @@ async def inference_state(
         "gpu": _gpu_snapshot(),
         "host": _host_snapshot(),
         "generated_at_unix": int(time.time()),
+        "recent_requests": _recent_requests_view(time.time()),
     }
 
 

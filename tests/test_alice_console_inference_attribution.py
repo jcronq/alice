@@ -1,0 +1,160 @@
+"""alice-console Inference tab — slot-task tracking + LiteLLM attribution.
+
+Pure-function tests over synthetic metadata (ids + token counts only —
+no message content exists anywhere in these fixtures).
+"""
+
+from __future__ import annotations
+
+import importlib
+import sys
+from pathlib import Path
+
+import pytest
+
+_CONSOLE_DIR = Path(__file__).resolve().parents[1] / "apps" / "alice-console"
+sys.path.insert(0, str(_CONSOLE_DIR))
+try:
+    main = importlib.import_module("backend.main")
+except ImportError as e:
+    pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
+
+SRV = {"name": "q4", "port": 8034, "service": "x"}
+T0 = 1_800_000_000.0
+
+
+def _row(rid, start, end, pt, ct=50, ip="10.20.30.199", port=8034):
+    return {
+        "request_id": rid,
+        "start_ts": start,
+        "end_ts": end,
+        "first_token_ts": None,
+        "port": port,
+        "prompt_tokens": pt,
+        "completion_tokens": ct,
+        "requester_ip_address": ip,
+        "model_group": "m",
+        "status": "success",
+    }
+
+
+@pytest.fixture(autouse=True)
+def _reset():
+    main._SLOT_TASKS_ACTIVE.clear()
+    main._SLOT_TASKS_FINISHED.clear()
+    main._SPENDLOG_CACHE.update(ts=0.0, rows=[], error=None, fetched_at=T0)
+    yield
+
+
+def test_client_name_map():
+    assert main._client_name("10.20.30.199") == "Bazzite / Hermes"
+    assert main._client_name("172.18.0.5") == "alice container"
+    assert main._client_name("127.0.0.1") == "aimax-local"
+    assert main._client_name("10.9.9.9") == "10.9.9.9"
+    assert main._client_name(None) == "unknown"
+
+
+def test_port_and_time_parsing():
+    assert main._port_of("http://10.20.30.177:8034/v1") == 8034
+    assert main._port_of("http://10.20.30.177:8034/v1/") == 8034
+    assert main._parse_utc("2026-12-16T19:03:40.231") == pytest.approx(
+        main._parse_utc("2026-12-16T19:03:40.231+00:00")
+    )
+
+
+def test_track_tasks_finishes_on_idle_and_on_task_change():
+    def busy(tid, n):
+        return {
+            "id": 0,
+            "id_task": tid,
+            "is_processing": True,
+            "n_prompt_tokens": n,
+            "next_token": {"n_decoded": 3},
+        }
+
+    main._track_slot_tasks(SRV, [busy(1, 100)], T0)
+    main._track_slot_tasks(SRV, [busy(2, 200)], T0 + 2)
+    assert [t["task_id"] for t in main._SLOT_TASKS_FINISHED] == [1]
+    main._track_slot_tasks(
+        SRV, [{"id": 0, "id_task": 2, "is_processing": False}], T0 + 4
+    )
+    assert [t["task_id"] for t in main._SLOT_TASKS_FINISHED] == [1, 2]
+    assert not main._SLOT_TASKS_ACTIVE
+
+
+def test_prompt_size_lower_bound_until_generation_then_exact():
+    def st(n, dec):
+        return {
+            "id": 1,
+            "id_task": 7,
+            "is_processing": True,
+            "n_prompt_tokens": n,
+            "next_token": {"n_decoded": dec},
+        }
+
+    main._track_slot_tasks(SRV, [st(8192, 0)], T0)
+    t = main._SLOT_TASKS_ACTIVE[("q4", 1)]
+    assert (t["n_prompt"], t["prompt_exact"]) == (8192, False)
+    main._track_slot_tasks(SRV, [st(225679 + 5, 5)], T0 + 2)
+    assert (t["n_prompt"], t["prompt_exact"]) == (225679, True)
+
+
+def test_finished_task_matches_row_with_identical_prompt_tokens():
+    task = {
+        "port": 8034,
+        "n_prompt": 237076,
+        "prompt_exact": True,
+        "last_seen": T0 + 10,
+    }
+    rows = [_row("a", T0, T0 + 12, 237075), _row("b", T0, T0 + 11, 237076)]
+    m = main._match_task_to_row(task, rows)
+    assert m and m["row"]["request_id"] == "b"
+    assert main._match_task_to_row({**task, "last_seen": T0 + 60}, rows) is None
+    # Never saw generation → prompt size is only a lower bound → no match.
+    assert main._match_task_to_row({**task, "prompt_exact": False}, rows) is None
+
+
+def test_active_slot_attribution_is_heuristic_nearest_size():
+    rows = [
+        _row("big", T0 - 30, T0 - 20, 236000),
+        _row("other", T0 - 30, T0 - 25, 5000, ip="172.18.0.4"),
+    ]
+    task = {"port": 8034, "n_prompt": 237000, "prompt_exact": True}
+    a = main._attribute_active_slot(task, rows, T0)
+    assert a["kind"] == "heuristic" and a["client"] == "Bazzite / Hermes"
+    a = main._attribute_active_slot(
+        {"port": 8034, "n_prompt": 90000, "prompt_exact": True}, rows, T0
+    )
+    assert a["kind"] == "unknown"
+
+
+def test_recent_requests_pairs_small_companion_as_auxiliary():
+    main._SPENDLOG_CACHE["rows"] = [
+        _row("aux", T0, T0 + 3, 892),
+        _row("main", T0 + 3.3, T0 + 9, 237076),
+        _row("later", T0 + 60, T0 + 70, 238000),
+    ]
+    main._SLOT_TASKS_FINISHED.append(
+        {
+            "server": "q4",
+            "port": 8034,
+            "slot_id": 1,
+            "task_id": 42,
+            "n_prompt": 237076,
+            "prompt_exact": True,
+            "last_seen": T0 + 10,
+        }
+    )
+    v = main._recent_requests_view(T0 + 100)
+    by = {r["request_id"]: r for r in v["rows"]}
+    assert by["aux"]["role"] == "auxiliary (small, paired)"
+    assert by["main"]["role"] == "main"
+    assert by["aux"]["group"] == by["main"]["group"] != by["later"]["group"]
+    assert by["later"]["role"] is None
+    assert by["main"]["slot_match"]["task_id"] == 42
+    assert v["rows"][0]["request_id"] == "later"  # newest first
+
+
+def test_spendlog_keep_has_no_content_columns():
+    for c in ("messages", "response", "proxy_server_request", "metadata"):
+        assert c not in main._SPENDLOG_KEEP
