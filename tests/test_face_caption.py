@@ -259,3 +259,30 @@ def test_summarize_via_qwen_truncates_long_output() -> None:
     out = _summarize_via_qwen("anything", model="test-caption-model", client=client)
     assert out is not None
     assert len(out) <= MAX_CAPTION_CHARS
+
+
+def test_face_caption_loop_enable_gate(tmp_path, monkeypatch):
+    from alice_speaking.services import face_caption_loop as loop
+
+    assert loop._load_config(tmp_path) == {}  # missing file → enabled default
+    (tmp_path / "config").mkdir()
+    cfg = tmp_path / "config" / "alice.config.json"
+    cfg.write_text(json.dumps({"face_caption": {"enabled": False}}))
+    assert loop._load_config(tmp_path) == {"enabled": False}
+
+    # Disabled: main() idles without constructing the driver, exits on signal.
+    monkeypatch.setenv("ALICE_MIND", str(tmp_path))
+    monkeypatch.setattr(loop.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(
+        loop, "FaceCaptionDriver", lambda: (_ for _ in ()).throw(AssertionError)
+    )
+    sleeps = []
+
+    def fake_sleep(_s):
+        sleeps.append(_s)
+        loop._handle_signal(15, None)
+
+    monkeypatch.setattr(loop.time, "sleep", fake_sleep)
+    monkeypatch.setattr(loop, "_stopping", False)
+    assert loop.main() == 0
+    assert sleeps == [1]
