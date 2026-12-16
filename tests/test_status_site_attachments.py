@@ -181,10 +181,13 @@ def test_chat_message_record_carries_attachment_paths(cfg):
     assert stored.parent.parent.name == "chat"
     # read_chat rewrites each attachment's ``path`` into a ``url`` under
     # ``/chat-upload/<date>/<filename>`` so the client can render images
-    # inline (``path`` stays for existing consumers).
+    # inline (``path`` stays for existing consumers), and mime-guesses a
+    # ``content_type`` so the client can decide image-vs-chip for rows
+    # that were persisted before content_type lived in the JSONL.
     assert att == {
         "name": "shot.png",
         "path": f"{ALIAS}/{stored.relative_to(cfg.upload_dir)}",
         "bytes": 3,
         "url": f"/chat-upload/{stored.relative_to(cfg.upload_dir / 'chat')}",
+        "content_type": "image/png",
     }

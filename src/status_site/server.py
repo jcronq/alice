@@ -542,11 +542,19 @@ def read_chat(
     for m in msgs:
         for att in m.get("attachments") or []:
             raw = att.get("path") or ""
-            if not raw:
-                continue
-            match = chat_suffix.search(raw)
-            if match:
-                att["url"] = "/chat-upload/" + match.group(1)
+            if raw:
+                match = chat_suffix.search(raw)
+                if match:
+                    att["url"] = "/chat-upload/" + match.group(1)
+            # Derive content_type from filename (stored attachments
+            # don't carry MIME metadata in the JSONL — mime-guess from
+            # the suffix is good enough for the client to decide
+            # image-vs-chip and to set a sensible ``<img alt>``).
+            if not att.get("content_type"):
+                name = att.get("name") or raw
+                guess, _ = mimetypes.guess_type(str(name))
+                if guess:
+                    att["content_type"] = guess
     return merge_reactions(msgs, cfg.chat_reactions_log)
 
 
