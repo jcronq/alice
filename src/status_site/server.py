@@ -167,10 +167,40 @@ STATIC_FILES = {
 # A thin adapter in ``sources.chat_shim`` bridges the component's
 # simple ``{text, files}`` envelope to the status-site's ``handle_chat``
 # shape. See PR #939 (shared component) + the Phase 4 PR here.
+#
+# Resolution order for the on-disk bundle:
+#   1. ``STATUS_SITE_ALICE_CHAT_DIR`` env override (explicit deploys).
+#   2. ``<repo>/web_components/alice_chat/src/`` relative to this file.
+#      Works for worktree / dev / pytest imports where ``parents[2]``
+#      is the repo root.
+#   3. ``/home/alice/alice/web_components/alice_chat/src/``. The
+#      compose override bind-mounts the host repo there for the
+#      ``alice-status`` container; ``/app`` only carries the four
+#      ``src/*`` subpackages status-site imports, so parents[2]
+#      resolves to ``/`` and misses the bundle. This path is the
+#      backstop.
+# Resolved once at import so each request is a dict lookup, not a
+# four-stat probe.
 _ALICE_CHAT_PREFIX = "/shared/alice-chat/"
-_ALICE_CHAT_BUNDLE_DIR = (
-    Path(__file__).resolve().parents[2] / "web_components" / "alice_chat" / "src"
-)
+
+
+def _resolve_alice_chat_bundle_dir() -> Path | None:
+    override = os.environ.get("STATUS_SITE_ALICE_CHAT_DIR")
+    if override:
+        p = Path(override)
+        if p.is_dir():
+            return p
+    candidates = [
+        Path(__file__).resolve().parents[2] / "web_components" / "alice_chat" / "src",
+        Path("/home/alice/alice/web_components/alice_chat/src"),
+    ]
+    for p in candidates:
+        if p.is_dir():
+            return p
+    return None
+
+
+_ALICE_CHAT_BUNDLE_DIR = _resolve_alice_chat_bundle_dir()
 # Whitelist to keep the static serve tight — the bundle is a fixed set
 # of files and we never serve user-writable content from this root.
 _ALICE_CHAT_FILES = {
@@ -5067,8 +5097,13 @@ class Handler(BaseHTTPRequestHandler):
             return STATIC_DIR / name
         # Phase 4 — shared <alice-chat> bundle. Served from a fixed
         # whitelist so the mount can't become a directory-traversal
-        # vector.
+        # vector. ``_ALICE_CHAT_BUNDLE_DIR`` is ``None`` when the bundle
+        # directory isn't reachable from this process (bad deploy); in
+        # that case every request under the prefix is a clean 404 so
+        # the client sees "component unavailable" instead of a 500.
         if path.startswith(_ALICE_CHAT_PREFIX):
+            if _ALICE_CHAT_BUNDLE_DIR is None:
+                return None
             tail = unquote(path[len(_ALICE_CHAT_PREFIX):])
             if tail in _ALICE_CHAT_FILES:
                 p = _ALICE_CHAT_BUNDLE_DIR / tail

@@ -227,6 +227,39 @@ def test_shared_alice_chat_no_traversal(live_status_site):
     assert status == 404
 
 
+def test_alice_chat_bundle_dir_resolves_via_env_override(tmp_path, monkeypatch):
+    """``STATUS_SITE_ALICE_CHAT_DIR`` takes precedence over fallbacks."""
+    bundle = tmp_path / "custom-bundle"
+    bundle.mkdir()
+    monkeypatch.setenv("STATUS_SITE_ALICE_CHAT_DIR", str(bundle))
+    # Re-run the resolver with the override in place.
+    from status_site import server as _server
+
+    resolved = _server._resolve_alice_chat_bundle_dir()
+    assert resolved == bundle
+
+
+def test_alice_chat_bundle_dir_resolves_via_repo_layout():
+    """No env override → the repo-relative fallback catches the bundle."""
+    from status_site import server as _server
+
+    resolved = _server._resolve_alice_chat_bundle_dir()
+    assert resolved is not None
+    assert (resolved / "alice-chat.js").is_file()
+
+
+def test_shared_alice_chat_returns_404_when_bundle_missing(
+    live_status_site, monkeypatch
+):
+    """Bad deploys with no bundle dir surface as a clean 404, not a 500."""
+    from status_site import server as _server
+
+    base, _ = live_status_site
+    monkeypatch.setattr(_server, "_ALICE_CHAT_BUNDLE_DIR", None)
+    status, _, _ = _get(base + "/shared/alice-chat/alice-chat.js")
+    assert status == 404
+
+
 # ─── integration: /api/chat/stream SSE ───────────────────────────
 
 
