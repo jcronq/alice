@@ -1978,9 +1978,47 @@ async def _amain() -> None:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
     cfg = config_module.load()
+    # Hemisphere enable gate (model.yml speaking.enabled). Default True;
+    # operators flip it via the alice-console Config tab. When False,
+    # log one line and exit cleanly — s6-overlay will interpret this
+    # as a self-chosen stop and respect it until the next restart.
+    # Resolved via :mod:`core.config.model`, which handles the missing-
+    # file and missing-field defaults consistently with the frontend's
+    # "missing == true" contract.
+    if _speaking_disabled(cfg):
+        log.info(
+            "speaking disabled via model.yml (speaking.enabled: false); "
+            "exiting 0 — flip the toggle in alice-console Config tab and "
+            "restart alice-speaking to re-enable."
+        )
+        return
     log.info("speaking alice starting (model=%s)", cfg.speaking.get("model"))
     daemon = SpeakingDaemon(cfg)
     await daemon.run()
+
+
+def _speaking_disabled(cfg: Config) -> bool:
+    """Return True iff model.yml's ``speaking.enabled`` is explicitly false.
+
+    Resolved through :mod:`core.config.model` so a bare ``enabled:
+    false`` in model.yml is honored even when the rest of the file is
+    empty. Any read/parse error logs a warning and falls through to
+    "enabled" — a misconfigured file shouldn't silently take speaking
+    offline.
+    """
+    try:
+        from core.config.model import load as load_model_config
+
+        mind_dir = pathlib.Path(cfg.mind_dir)
+        spec = load_model_config(mind_dir).speaking
+        return spec.enabled is False
+    except Exception as exc:  # pragma: no cover — defensive
+        log.warning(
+            "could not evaluate model.yml speaking.enabled; assuming "
+            "enabled=True (%s)",
+            exc,
+        )
+        return False
 
 
 def main() -> None:

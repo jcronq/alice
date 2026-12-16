@@ -215,6 +215,37 @@ const STYLE = `
   display: block;
   margin-top: 6px;
 }
+.chat-bubble .bubble-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.chat-bubble .attachment-link {
+  display: block;
+  line-height: 0;
+}
+.chat-bubble .attachment-link img.attachment {
+  max-width: min(280px, 100%);
+  max-height: 220px;
+  object-fit: cover;
+  margin-top: 0;
+}
+.chat-bubble .bubble-attachment-chip {
+  background: rgba(255,255,255,0.08);
+  border: 1px solid var(--ac-border);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.75rem;
+  color: var(--ac-fg);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.chat-bubble a.bubble-attachment-chip:hover {
+  background: rgba(255,255,255,0.14);
+}
 .working-group {
   align-self: center;
   color: var(--ac-muted);
@@ -542,8 +573,13 @@ export class AliceChatElement extends HTMLElement {
       const data = await r.json();
       const prev = this._log.scrollHeight;
       (data.messages || data.rows || []).forEach(m => this._renderRow(m, {prepend: true}));
-      // Preserve scroll position as new rows prepend.
-      this._log.scrollTop = this._log.scrollHeight - prev;
+      // Preserve scroll position as new rows prepend. When no new rows
+      // landed (empty page, or all dedupe to already-rendered) scrollHeight
+      // is unchanged, so touching scrollTop would snap the viewport back
+      // to 0 and swallow wheel input at the top of the thread.
+      if (this._log.scrollHeight !== prev) {
+        this._log.scrollTop = this._log.scrollHeight - prev;
+      }
     } catch {}
     finally { this._loadingOlder = false; }
   }
@@ -648,19 +684,69 @@ export class AliceChatElement extends HTMLElement {
     }
     el.appendChild(body);
     el.appendChild(ts);
-    // Inline image attachments.
-    const atts = Array.isArray(row.attachments) ? row.attachments : [];
-    atts.forEach(a => {
-      if (a && a.url && String(a.type || "").startsWith("image/")) {
+    // Attachment strip — images render as inline thumbnails, non-images
+    // as a chip with filename + size. ``row.attachments`` is the single
+    // source of truth for both live-echo and history-loaded rows: the
+    // server's ``url`` field is a session-gated backend path (e.g.
+    // ``/api/chat/attachments/<...>``), so thumbnails survive a hard
+    // refresh instead of depending on in-memory data URIs. The optional
+    // ``_localAttachments`` on the live echo carries blob URLs so the
+    // user sees an immediate preview; those get replaced by history-
+    // sourced rows on the first ``/api/chat`` poll after send.
+    this._appendAttachments(el, ts, row);
+    return el;
+  }
+
+  // Render image + chip entries for every attachment on ``row``. Called
+  // from ``_makeRowElement`` — split out so the live-send path and the
+  // history-load path share the same renderer.
+  _appendAttachments(el, before, row) {
+    const atts = Array.isArray(row && row.attachments) ? row.attachments : [];
+    if (!atts.length) return;
+    const strip = document.createElement("div");
+    strip.className = "bubble-attachments";
+    strip.setAttribute("part", "bubble-attachments");
+    let rendered = 0;
+    for (const a of atts) {
+      if (!a || typeof a !== "object") continue;
+      const href = a.url || a.previewUrl || "";
+      const name = a.name || "attachment";
+      const ctype = String(a.content_type || a.type || "").toLowerCase();
+      const isImage = ctype.startsWith("image/")
+        || (!ctype && _looksLikeImageName(name));
+      if (isImage && href) {
+        // Anchor so the user can click to open full-size. ``target``
+        // keeps the chat page intact; ``rel`` closes the opener.
+        const anchor = document.createElement("a");
+        anchor.href = href;
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+        anchor.className = "attachment-link";
         const img = document.createElement("img");
         img.className = "attachment";
         img.loading = "lazy";
-        img.src = a.url;
-        img.alt = a.name || "attachment";
-        el.insertBefore(img, ts);
+        img.src = href;
+        img.alt = name;
+        anchor.appendChild(img);
+        strip.appendChild(anchor);
+        rendered += 1;
+        continue;
       }
-    });
-    return el;
+      const chip = document.createElement(href ? "a" : "span");
+      chip.className = "attachment-chip bubble-attachment-chip";
+      if (href) {
+        chip.href = href;
+        chip.target = "_blank";
+        chip.rel = "noopener noreferrer";
+      }
+      const sizeKb = Number.isFinite(a.bytes) && a.bytes > 0
+        ? " · " + Math.max(1, Math.ceil(a.bytes / 1024)) + " KB"
+        : "";
+      chip.textContent = "📎 " + name + sizeKb;
+      strip.appendChild(chip);
+      rendered += 1;
+    }
+    if (rendered) el.insertBefore(strip, before);
   }
 
   // ── send path ──
@@ -677,10 +763,27 @@ export class AliceChatElement extends HTMLElement {
   }
 
   async _doSend(text, {files = [], replyTo = null} = {}) {
-    // optimistic echo
+    // optimistic echo — include a blob-URL preview per attachment so the
+    // user sees the thumbnail immediately. These blob URLs are gone on
+    // reload (they're per-document), but a fresh history fetch will
+    // supply server-rendered rows with ``url`` set to the session-gated
+    // backend route, which is the source of truth after a refresh.
     const now = Math.floor(Date.now() / 1000);
+    const liveAtts = files.map(f => {
+      try {
+        return {
+          name: f.name || "attachment",
+          content_type: f.type || "",
+          bytes: f.size || 0,
+          url: URL.createObjectURL(f),
+        };
+      } catch {
+        return {name: f.name || "attachment", bytes: f.size || 0};
+      }
+    });
     this._renderRow({
       from: "jason", text, at: now,
+      attachments: liveAtts,
       id: "local:" + now + ":" + Math.random().toString(36).slice(2, 7),
     });
     this.setWorking(true);
@@ -836,6 +939,11 @@ export class AliceChatElement extends HTMLElement {
 function _esc(s) {
   return String(s || "").replace(/[&<>"]/g,
     c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+}
+
+const _IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
+function _looksLikeImageName(name) {
+  return _IMAGE_EXT_RE.test(String(name || ""));
 }
 
 if (!customElements.get("alice-chat")) {

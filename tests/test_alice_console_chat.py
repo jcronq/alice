@@ -1,0 +1,226 @@
+"""Smoke tests for the alice-console chat POST + GET.
+
+Covers the three features added together:
+  * multipart POST with ``attachments[]`` → forwarded as base64 ``files``
+  * JSON POST backwards compatibility (no attachments)
+  * GET /api/chat normalizes to chronological order
+  * attachment limits — ``CHAT_MAX_FILES`` (413) and MIME allowlist (415)
+
+The backend is a FastAPI single-file app that imports cleanly when
+``sys.path`` points at ``apps/alice-console``. Tests patch the
+status-site forwarder + auth so no external services are needed.
+"""
+from __future__ import annotations
+
+import base64
+import importlib
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+# ``apps/alice-console/`` is not on the default import path (it's a
+# sibling app, not under ``src/``). Prepend it before importing.
+_CONSOLE_DIR = Path(__file__).resolve().parents[1] / "apps" / "alice-console"
+sys.path.insert(0, str(_CONSOLE_DIR))
+
+# Importing ``backend.main`` requires alice-console's extra deps
+# (``ruamel.yaml``, FastAPI, etc.). Skip gracefully when the dev venv
+# lacks them — the dedicated ``apps/alice-console/venv`` always has
+# them when Jason runs these locally.
+try:
+    main = importlib.import_module("backend.main")
+except ImportError as e:
+    pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
+
+
+@pytest.fixture
+def client(monkeypatch):
+    forwarded = {}
+
+    class FakeClient:
+        async def post(self, path, json=None, **kw):
+            forwarded["path"] = path
+            forwarded["text"] = (json or {}).get("text")
+            forwarded["files"] = (json or {}).get("files")
+            r = MagicMock()
+            r.content = b'{"ok":true}'
+            r.status_code = 200
+            return r
+
+        async def get(self, *a, **kw):
+            r = MagicMock()
+            r.raise_for_status = lambda: None
+            r.json = lambda: {
+                "messages": [
+                    {"from": "jason", "text": "first", "at": "2026-12-15T01:00:00+00:00"},
+                    {"from": "alice", "text": "second", "at": "2026-12-15T00:00:00+00:00"},
+                ]
+            }
+            return r
+
+    monkeypatch.setattr(main, "_chat_client", AsyncMock(return_value=FakeClient()))
+    monkeypatch.setattr(main, "_status_key", lambda: b"test-key")
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            c.forwarded = forwarded
+            yield c
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
+
+
+def test_safe_filename_strips_traversal():
+    assert main._safe_filename("../../etc/passwd") == "passwd"
+    assert main._safe_filename(".hidden") == "hidden"
+    assert main._safe_filename("") == "attachment"
+    assert main._safe_filename("ok.png") == "ok.png"
+
+
+def test_chat_sort_key_orders_mixed_timestamps():
+    k_int = main._chat_sort_key({"at": 1})
+    k_iso = main._chat_sort_key({"at": "2026-12-15T00:00:00+00:00"})
+    k_missing = main._chat_sort_key({})
+    assert k_int < k_iso < k_missing
+
+
+def test_multipart_post_forwards_base64(client):
+    r = client.post(
+        "/api/chat",
+        data={"text": "hello pic"},
+        files={"attachments": ("test.png", b"dummybytes123", "image/png")},
+    )
+    assert r.status_code == 200
+    assert client.forwarded["text"] == "hello pic"
+    assert client.forwarded["files"][0]["name"] == "test.png"
+    assert base64.b64decode(client.forwarded["files"][0]["data"]) == b"dummybytes123"
+
+
+def test_json_post_still_works_without_attachments(client):
+    r = client.post("/api/chat", json={"text": "hi"})
+    assert r.status_code == 200
+    assert client.forwarded["text"] == "hi"
+    assert client.forwarded.get("files") is None
+
+
+def test_get_normalizes_to_chronological(client):
+    r = client.get("/api/chat")
+    msgs = r.json()["messages"]
+    assert [m["text"] for m in msgs] == ["second", "first"]
+
+
+def test_too_many_attachments_returns_413(client):
+    files_list = [
+        ("attachments", (f"f{i}.png", b"x" * 10, "image/png"))
+        for i in range(main.CHAT_MAX_FILES + 1)
+    ]
+    r = client.post("/api/chat", data={"text": "many"}, files=files_list)
+    assert r.status_code == 413
+
+
+def test_disallowed_mime_returns_415(client):
+    r = client.post(
+        "/api/chat",
+        data={"text": "bad"},
+        files={"attachments": ("evil.sh", b"#!/bin/sh\n", "application/x-sh")},
+    )
+    assert r.status_code == 415
+
+
+def test_empty_message_returns_400(client):
+    r = client.post("/api/chat", json={"text": ""})
+    assert r.status_code == 400
+
+
+def test_get_rewrites_attachment_urls_to_proxy(monkeypatch):
+    """``/api/chat`` rewrites status-site ``/chat-upload/`` URLs to the
+    session-gated ``/api/chat/attachments/`` proxy so thumbnails survive
+    a hard refresh (status-site's bare path doesn't resolve on this host).
+    """
+    class FakeClient:
+        async def get(self, *a, **kw):
+            r = MagicMock()
+            r.raise_for_status = lambda: None
+            r.json = lambda: {
+                "messages": [
+                    {
+                        "from": "jason",
+                        "text": "pic",
+                        "at": "2026-12-15T01:00:00+00:00",
+                        "attachments": [
+                            {
+                                "name": "shot.png",
+                                "path": "/srv/uploads/chat/2026-12-15/shot.png",
+                                "bytes": 42,
+                                "url": "/chat-upload/2026-12-15/shot.png",
+                                "content_type": "image/png",
+                            }
+                        ],
+                    }
+                ]
+            }
+            return r
+
+    monkeypatch.setattr(main, "_chat_client", AsyncMock(return_value=FakeClient()))
+    monkeypatch.setattr(main, "_status_key", lambda: b"test-key")
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            r = c.get("/api/chat")
+            assert r.status_code == 200
+            msgs = r.json()["messages"]
+            assert msgs[0]["attachments"][0]["url"] == (
+                "/api/chat/attachments/2026-12-15/shot.png"
+            )
+            # ``path`` / ``name`` / ``bytes`` / ``content_type`` untouched.
+            assert msgs[0]["attachments"][0]["name"] == "shot.png"
+            assert msgs[0]["attachments"][0]["content_type"] == "image/png"
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
+
+
+def test_chat_attachment_proxy_forwards_bytes(monkeypatch):
+    """``/api/chat/attachments/<date>/<file>`` proxies to status-site
+    ``/chat-upload/<date>/<file>?k=<key>`` with the shared key appended,
+    gated by the session cookie like every other chat route.
+    """
+    seen: dict = {}
+
+    class FakeClient:
+        async def get(self, path, params=None, **kw):
+            seen["path"] = path
+            seen["params"] = params
+            r = MagicMock()
+            r.status_code = 200
+            r.content = b"PNG-BYTES"
+            r.headers = {"content-type": "image/png"}
+            return r
+
+    monkeypatch.setattr(main, "_chat_client", AsyncMock(return_value=FakeClient()))
+    monkeypatch.setattr(main, "_status_key", lambda: b"test-key")
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            r = c.get("/api/chat/attachments/2026-12-15/shot.png")
+            assert r.status_code == 200
+            assert r.content == b"PNG-BYTES"
+            assert r.headers["content-type"].startswith("image/png")
+            assert seen["path"] == "/chat-upload/2026-12-15/shot.png"
+            assert seen["params"] == {"k": b"test-key"}
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
+
+
+def test_chat_attachment_proxy_rejects_traversal(monkeypatch):
+    """Traversal / dotfile / malformed paths return 404 before any fetch."""
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            assert c.get("/api/chat/attachments/..%2Fetc%2Fpasswd").status_code == 404
+            assert c.get("/api/chat/attachments/2026-12-15/.hidden").status_code == 404
+            assert c.get("/api/chat/attachments/not-a-date/x.png").status_code == 404
+            assert c.get("/api/chat/attachments/2026-12-15/a/b.png").status_code == 404
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
