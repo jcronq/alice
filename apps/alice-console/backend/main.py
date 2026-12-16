@@ -1176,6 +1176,26 @@ app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
+# ---------- shared <alice-chat> ----------
+#
+# Micro-frontend migration (Phase 1): mount the shared chat web
+# component at /shared/alice-chat/. Falls back silently if the bundle
+# dir has been stripped (dev installs that skipped it etc.) so the
+# console still boots.
+try:
+    import sys as _sys
+    _REPO_ROOT = Path(__file__).resolve().parents[3]
+    if str(_REPO_ROOT) not in _sys.path:
+        _sys.path.insert(0, str(_REPO_ROOT))
+    from web_components.alice_chat.mount import mount_alice_chat as _mount_alice_chat  # noqa: E402
+
+    _mount_alice_chat(app)
+except Exception as _e:  # pragma: no cover — logged, non-fatal
+    logging.getLogger(__name__).warning(
+        "alice-console: shared <alice-chat> not mounted: %r", _e
+    )
+
+
 # ---------- static ----------
 
 
