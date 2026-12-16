@@ -95,14 +95,64 @@ DEFAULT_TURN_MAX_SECONDS = 1200
 # MCP bridge watchdog — Component 1 (Component 2 = send_message idempotency
 # guard, shipped in PR #513). The in-process MCP server <-> claude CLI
 # subprocess bridge drops intermittently after long healthy stretches; the
-# kernel surfaces this as a "Stream closed" error either in
-# ``result.error`` (post-hoc) or as an exception during ``kernel.run``.
+# kernel surfaces this as either:
+#
+# 1. A legacy "Stream closed" error in ``result.error`` or as an exception
+#    raised from ``kernel.run`` (the original 2026-04 .. 2026-06 shape).
+# 2. A per-tool ``is_error=True`` result with content
+#    ``"The tool call was interrupted before a result was received."``
+#    on individual MCP tool calls, while ``kernel.run`` itself returns
+#    normally with the overall turn marked successful (the shape the
+#    Claude Agent SDK has been emitting since ~2026-11; see
+#    ``cortex-memory/research/2026-04-26-mcp-transport-flake.md`` update
+#    for 2026-11-20, which documented the shape change and the vanished
+#    auto-recovery).
+#
+# For shape (1) we fire the sentinel inline at the exception/result-error
+# site (unchanged from PR #523). For shape (2) we install a dedicated
+# kernel handler (:class:`BridgeInterruptHandler`) that observes
+# ``on_tool_result`` and sets a per-turn flag; :meth:`TurnRunner.run_turn`
+# fires the sentinel post-hoc after the kernel returns, so the recycle
+# happens at a safe turn boundary rather than mid-stream.
+#
 # The reload-requested sentinel is the proven recovery path (s6
 # alice-reload-watcher picks it up and recycles the speaking process); we
 # write it directly via the filesystem rather than via the MCP tool because
 # the bridge is precisely what's broken at the moment of detection.
 _WATCHDOG_SENTINEL_PATH = pathlib.Path("/state/worker/reload-requested")
-_WATCHDOG_BRIDGE_DOWN_MARKER = "Stream closed"
+# Substrings that identify a dead MCP bridge in a stringified error /
+# tool-result-content. ``_WATCHDOG_BRIDGE_DOWN_MARKER`` is kept as an
+# alias for the legacy marker so callers / tests that reach into it
+# keep working.
+_WATCHDOG_BRIDGE_DOWN_MARKERS: tuple[str, ...] = (
+    # Legacy pre-2026-11 shape (PR #523 original marker).
+    "Stream closed",
+    # Modern (2026-11+) per-tool-result shape from the Claude Agent SDK.
+    # Match on the stable prefix — the suffix text ("It may or may not
+    # have completed on the server …") has drifted across SDK versions.
+    "tool call was interrupted before a result was received",
+)
+_WATCHDOG_BRIDGE_DOWN_MARKER = _WATCHDOG_BRIDGE_DOWN_MARKERS[0]
+
+
+def _is_bridge_down_text(text: object) -> bool:
+    """True iff ``text`` (stringified) contains any bridge-down marker.
+
+    Defensive against non-string content (tool-result content can arrive
+    as a list of blocks, a dict, or ``None`` depending on the kernel /
+    SDK version). ``str()`` coerces; any coercion failure falls back
+    to ``repr`` and keeps scanning.
+    """
+    if text is None:
+        return False
+    try:
+        haystack = text if isinstance(text, str) else str(text)
+    except Exception:  # noqa: BLE001 — never raise from the watchdog
+        try:
+            haystack = repr(text)
+        except Exception:  # noqa: BLE001
+            return False
+    return any(marker in haystack for marker in _WATCHDOG_BRIDGE_DOWN_MARKERS)
 
 
 def _write_watchdog_sentinel(reason: str) -> None:
@@ -276,6 +326,16 @@ class TurnRunner:
         # session-resume retry keep writing to the same list.
         self._tool_capture: list[dict] = []
         self.last_tool_calls: Optional[list[dict]] = None
+        # Per-turn flag set by :class:`BridgeInterruptHandler` when any
+        # MCP tool call in the turn comes back with an ``is_error=True``
+        # tool-result whose content contains a bridge-down marker (today
+        # that's "The tool call was interrupted before a result was
+        # received"). ``run_turn`` reads this at the end of the kernel
+        # loop and fires the reload sentinel if set — recycle happens at
+        # a safe turn boundary, not mid-stream. Identity stable across
+        # resumes (cleared, not reassigned) so a re-handler-built retry
+        # keeps writing to the same flag container.
+        self._bridge_interrupt: list[str] = []
 
     # ------------------------------------------------------------------
     # Chat-tab working-status (#656)
@@ -482,6 +542,14 @@ class TurnRunner:
             # Installed first (and for silent turns too) so nothing is
             # missed; it's a pure observer with no side effects.
             ToolCaptureHandler(self._tool_capture),
+            # MCP bridge watchdog handler — observes ``on_tool_result``
+            # and records when a bridge-down marker fires on a per-tool
+            # error result. Pure observer at handler time; ``run_turn``
+            # fires the sentinel post-hoc so the recycle lands at a
+            # safe turn boundary. Installed for silent turns too so a
+            # bridge drop during a background/compaction turn still
+            # triggers recovery.
+            BridgeInterruptHandler(self._bridge_interrupt),
             SessionHandler(
                 session_path=self._session_path,
                 set_session_id=_set_session_id,
@@ -702,6 +770,10 @@ class TurnRunner:
         # into the same buffer.
         self._tool_capture.clear()
         self.last_tool_calls = None
+        # Fresh bridge-interrupt flag for this turn. Same identity-stable
+        # pattern as ``_tool_capture`` so a resume retry's rebuilt handler
+        # keeps writing to the same list.
+        self._bridge_interrupt.clear()
         # Pi-mono has no working SDK resume (see
         # :meth:`_prime_pi_mono_preamble`). Rebuild the bootstrap
         # preamble on every real turn so the model sees prior
@@ -764,12 +836,14 @@ class TurnRunner:
                     retry_prompt, retry_spec, handlers=retry_handlers
                 )
             else:
-                # MCP bridge watchdog: a "Stream closed" exception that's
-                # NOT a stale-resume hit means the in-process bridge died.
-                # Drop the reload sentinel so alice-reload-watcher recycles
-                # us before re-raising — the next turn starts on a fresh
-                # process with a fresh bridge.
-                if _WATCHDOG_BRIDGE_DOWN_MARKER in str(exc):
+                # MCP bridge watchdog: a bridge-down exception (legacy
+                # "Stream closed" or the newer per-call interrupt shape
+                # bubbled as an exception) that's NOT a stale-resume hit
+                # means the in-process bridge died. Drop the reload
+                # sentinel so alice-reload-watcher recycles us before
+                # re-raising — the next turn starts on a fresh process
+                # with a fresh bridge.
+                if _is_bridge_down_text(exc):
                     log.warning(
                         "watchdog: MCP bridge dropped mid-turn (%s); "
                         "requesting hot reload",
@@ -789,11 +863,11 @@ class TurnRunner:
             # Kernel returned an error result (timeout, etc.). Callers
             # see an empty / partial text; the kernel already emitted
             # the specific error event.
-            # MCP bridge watchdog: a "Stream closed" message on the
-            # error result is the post-hoc form of the same bridge
-            # death we catch in the except branch above.
+            # MCP bridge watchdog: a bridge-down marker on the error
+            # result is the post-hoc form of the same bridge death we
+            # catch in the except branch above.
             err_text = str(result.error or "")
-            if _WATCHDOG_BRIDGE_DOWN_MARKER in err_text:
+            if _is_bridge_down_text(err_text):
                 log.warning(
                     "watchdog: MCP bridge dropped (result.error: %s); "
                     "requesting hot reload",
@@ -802,6 +876,28 @@ class TurnRunner:
                 _write_watchdog_sentinel(
                     "MCP bridge dropped (result.error)"
                 )
+
+        # MCP bridge watchdog — modern per-tool-result shape. When any
+        # tool call this turn came back with a bridge-down marker in
+        # ``on_tool_result``, :class:`BridgeInterruptHandler` recorded
+        # the marker in ``self._bridge_interrupt``. Fire the sentinel
+        # here, at the safe turn boundary, so the recycle lands between
+        # turns rather than mid-stream. Clear the list after firing so a
+        # resume retry of this runner starts clean. One sentinel-write
+        # per turn no matter how many tool calls interrupted.
+        if self._bridge_interrupt:
+            reason_markers = ", ".join(sorted(set(self._bridge_interrupt)))
+            log.warning(
+                "watchdog: MCP bridge dropped (tool_result interrupted ×%d: %s); "
+                "requesting hot reload",
+                len(self._bridge_interrupt),
+                reason_markers[:200],
+            )
+            _write_watchdog_sentinel(
+                f"MCP bridge dropped (tool_result interrupted ×"
+                f"{len(self._bridge_interrupt)})"
+            )
+            self._bridge_interrupt.clear()
 
         # Missed-reply observability: only meaningful when the turn
         # was supposed to be able to reach a user and Alice skipped
@@ -820,6 +916,7 @@ class TurnRunner:
 __all__ = [
     "BUILTIN_TOOLS",
     "SUMMARY_TAIL_TURNS",
+    "BridgeInterruptHandler",
     "ChatStatusHandler",
     "ToolCaptureHandler",
     "TurnRunner",
@@ -883,6 +980,57 @@ class ToolCaptureHandler(NullHandler):
         self._sink.append(
             {"name": name, "id": id, "input": _truncate_tool_input(input)}
         )
+
+
+class BridgeInterruptHandler(NullHandler):
+    """Record bridge-down markers surfacing on per-tool error results.
+
+    The MCP bridge watchdog's original design (PR #523) only detected a
+    dead bridge via the kernel's top-level ``result.error`` or an
+    exception raised from ``kernel.run``. Since ~2026-11 the Claude
+    Agent SDK's wire format changed: when the in-process MCP
+    server-to-``claude`` subprocess bridge drops, individual MCP tool
+    calls return an ``is_error=True`` tool-result with content ``"The
+    tool call was interrupted before a result was received. …"`` while
+    the kernel itself returns a successful result. The legacy watchdog
+    never fires in that shape, so months of bridge-death incidents
+    silently rode through without the hot-reload recovery kicking in
+    (see ``cortex-memory/research/2026-04-26-mcp-transport-flake.md``
+    update for 2026-11-20).
+
+    This handler is a pure observer: on each ``on_tool_result`` with
+    ``is_error=True``, if the content stringifies to anything containing
+    a bridge-down marker (:data:`_WATCHDOG_BRIDGE_DOWN_MARKERS`), append
+    the triggering marker to the caller-owned sink.
+    :meth:`TurnRunner.run_turn` reads the sink after the kernel loop
+    returns and fires the reload sentinel once, so the recycle lands at
+    a safe turn boundary rather than mid-stream. Multiple interrupts in
+    the same turn collapse to a single recycle.
+    """
+
+    def __init__(self, sink: list[str]) -> None:
+        self._sink = sink
+
+    async def on_tool_result(
+        self, tool_use_id: str, content: Any, is_error: bool
+    ) -> None:
+        if not is_error:
+            return
+        if not _is_bridge_down_text(content):
+            return
+        # Record which marker tripped so the post-hoc log line is
+        # self-describing (helps bisect future SDK wire-format drifts).
+        try:
+            text = content if isinstance(content, str) else str(content)
+        except Exception:  # noqa: BLE001
+            text = ""
+        for marker in _WATCHDOG_BRIDGE_DOWN_MARKERS:
+            if marker in text:
+                self._sink.append(marker)
+                return
+        # Defensive fallback: _is_bridge_down_text matched via the repr
+        # path. Record a generic sentinel so the turn still recycles.
+        self._sink.append("bridge-down (non-string content)")
 
 
 class ChatStatusHandler(NullHandler):
