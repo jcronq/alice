@@ -1,0 +1,11 @@
+{
+  "name": "alice-chat",
+  "version": "0.1.0",
+  "entry": "alice-chat.js",
+  "assets": [
+    "alice-chat.js",
+    "chat-helpers.js",
+    "marked.min.js"
+  ],
+  "description": "Shared <alice-chat> web component for Alice web surfaces. Vanilla ESM, Shadow DOM."
+}

@@ -32,13 +32,18 @@
 <main class="app-main">
   <!-- CHAT TAB -->
   <section class="tab-panel active" data-panel="chat">
-    <div class="chat-shell">
+    <!-- Legacy chat shell. Renderer swaps based on `?v=shared` or the
+         ``alice.console.chat_renderer=shared`` localStorage flag.
+         Phase 1 of the shared-chat micro-frontend migration — both
+         shells live side by side so Jason can diff them. -->
+    <div class="chat-shell" id="chatShellLegacy">
       <header class="chat-header">
         <div>
           <h2>Chat with Alice</h2>
           <p class="muted">Routed through status-site · session-local view · <span id="chatBackend">connecting…</span></p>
         </div>
         <div>
+          <button class="btn-link" id="chatRendererToggle" title="Switch to shared <alice-chat>">Try shared UI</button>
           <button class="btn-link" id="chatClearBtn">Clear view</button>
         </div>
       </header>
@@ -66,6 +71,21 @@
         <textarea id="chatInput" placeholder="Ask Alice…  (paste a screenshot or 📎 to attach)" rows="2"></textarea>
         <button type="submit" class="btn-primary">Send</button>
       </form>
+    </div>
+    <!-- Shared <alice-chat> renderer. Hidden by default; the loader in
+         app.js un-hides this and dynamic-imports the ESM entry when
+         ``?v=shared`` or the localStorage flag is set. -->
+    <div class="chat-shell shared" id="chatShellShared" hidden style="padding:0;border:0;background:transparent;">
+      <alice-chat
+        id="aliceChat"
+        endpoint="/api/chat"
+        history="/api/chat"
+        stream="/api/chat/stream"
+        channel="console"
+        instance-id="alice-console"
+        style="display:block;height:min(70vh,640px);">
+        <button slot="actions" class="btn-link" id="chatRendererToggleBack" title="Back to legacy chat">Legacy UI</button>
+      </alice-chat>
     </div>
   </section>
 
@@ -244,5 +264,7 @@
 
 <script src="/marked.min.js"></script>
 <script src="/app.js"></script>
+<!-- Shared <alice-chat> is dynamic-imported from app.js on opt-in,
+     so the legacy path has zero overhead until Jason flips the flag. -->
 </body>
 </html>
