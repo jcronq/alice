@@ -167,3 +167,32 @@ def test_recent_requests_carries_litellm_logs_url():
     assert url == main.LITELLM_UI_LOGS_URL
     assert url.startswith("http://10.20.30.177:4000/ui/") and "page=logs" in url
     assert "127.0.0.1" not in url  # browser-facing, must be LAN-reachable
+
+
+def _finished(slot_id=1, task_id=42, n=237076, last=T0 + 10):
+    return {"server": "q4", "port": 8034, "slot_id": slot_id, "task_id": task_id,
+            "n_prompt": n, "prompt_exact": True, "first_seen": T0, "last_seen": last}
+
+
+def test_inflight_slot_tile_links_logs_without_request_id():
+    main._SPENDLOG_CACHE["rows"] = [_row("done", T0 - 30, T0 - 20, 237076)]
+    main._SLOT_TASKS_ACTIVE[("q4", 0)] = {**_finished(slot_id=0), "last_seen": T0 - 20}
+    v = main._slot_task_view("q4", 0, T0)
+    assert v["litellm"]["logs_url"] == main.LITELLM_UI_LOGS_URL
+    # In flight → never an exact id, even if an identical-size row exists.
+    assert v["litellm"]["request_id"] is None
+    assert main._slot_last_task_view("q4", 0, T0) is None
+
+
+def test_finished_slot_tile_gets_request_id_once_logged():
+    main._SLOT_TASKS_FINISHED.append(_finished())
+    lt = main._slot_last_task_view("q4", 1, T0 + 12)
+    assert lt["task_id"] == 42 and lt["litellm"]["request_id"] is None
+    assert lt["litellm"]["logs_url"] == main.LITELLM_UI_LOGS_URL
+    main._SPENDLOG_CACHE["rows"] = [_row("other", T0, T0 + 11, 237075), _row("b", T0, T0 + 11, 237076)]
+    lt = main._slot_last_task_view("q4", 1, T0 + 20)
+    assert lt["litellm"]["request_id"] == "b"
+    assert lt["litellm"]["client"] == "Bazzite / Hermes"
+    # Different slot / too old → no tile.
+    assert main._slot_last_task_view("q4", 2, T0 + 20) is None
+    assert main._slot_last_task_view("q4", 1, T0 + 10 + main.SPENDLOG_CLIENT_LOOKBACK_S + 1) is None
