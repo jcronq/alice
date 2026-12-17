@@ -1198,20 +1198,26 @@
   function renderSlotAttribution(s) {
     const t = s.task;
     if (!t) return null;
-    const a = t.attribution || {};
+    const px = t.proxy;
+    // alice-llm-proxy pinned this slot → client + request id are exact.
+    const a = px
+      ? { kind: "exact", client: px.client, client_ip: px.client_ip,
+          basis: "" }
+      : (t.attribution || {});
     const fmtN = (n) => (n || 0).toLocaleString();
     const clientText = a.client
-      ? `client ≈ ${a.client}${a.client_ip && a.client_ip !== a.client ? ` (${a.client_ip})` : ""}`
+      ? `client ${px ? "" : "≈ "}${a.client}${a.client_ip && a.client_ip !== a.client ? ` (${a.client_ip})` : ""}`
       : "client unknown";
     return el("div", { class: "inf-slot-attr" }, [
       el("span", { class: "inf-attr-exact mono", title: "exact — from llama-server /slots",
         text: `task ${s.task_id} · prompt ${promptSizeText(s, t)} · cache hit ${fmtN(s.n_prompt_tokens_cache)} · decoded ${fmtN(s.n_decoded)}` }),
       el("span", { class: "inf-attr-observed mono dim", title: "observed — first poll that saw this task (±2s; later if the console restarted mid-task)",
         text: `first seen ${t.first_seen_et} ET · ${fmtDuration(t.elapsed_s)} elapsed` }),
-      el("span", { class: `inf-attr-client inf-attr-${a.kind || "unknown"}`, title: `heuristic — ${a.basis || ""}`,
+      el("span", { class: `inf-attr-client inf-attr-${a.kind || "unknown"}`,
+        title: px ? "exact — alice-llm-proxy pinned this request to this slot" : `heuristic — ${a.basis || ""}`,
         text: `${clientText}` }),
       el("span", { class: "inf-attr-basis dim", text: a.basis ? `heuristic: ${a.basis}` : "" }),
-      slotLitellmLink(t.litellm, true),
+      px ? proxyRequestLink(px, "inf-slot-link") : slotLitellmLink(t.litellm, true),
     ]);
   }
 
@@ -1221,13 +1227,16 @@
     const lt = s.last_task;
     if (!lt || s.task) return null;
     const lk = lt.litellm || {};
+    const px = lt.proxy;
     const size = lt.prompt_tokens != null ? `${lt.prompt_exact ? "" : "≥ "}${lt.prompt_tokens.toLocaleString()}` : "—";
     return el("div", { class: "inf-slot-attr inf-slot-last" }, [
       el("span", { class: "inf-attr-exact mono dim",
         text: `last task ${lt.task_id} · finished ${lt.finished_et} ET · prompt ${size}` }),
-      lk.client ? el("span", { class: "inf-attr-client inf-attr-matched", title: "from the matched LiteLLM request",
+      px ? el("span", { class: "inf-attr-client inf-attr-matched", title: "alice-llm-proxy request on this slot that ended with this task",
+        text: `client ${px.client}` })
+        : lk.client ? el("span", { class: "inf-attr-client inf-attr-matched", title: "from the matched LiteLLM request",
         text: `client ${lk.client}` }) : null,
-      slotLitellmLink(lk, false),
+      px ? proxyRequestLink(px, "inf-slot-link") : slotLitellmLink(lk, false),
     ].filter(Boolean));
   }
 
@@ -1246,6 +1255,21 @@
     const note = rid ? null : el("span", { class: "inf-slot-link-note dim",
       text: inFlight ? "request ID available when it finishes" : "no exact LiteLLM match yet" });
     return el("span", { class: "inf-slot-links" }, [a, note].filter(Boolean));
+  }
+
+  // alice-llm-proxy request viewer: a real per-request page
+  // (/requests/<id>, behind the proxy's own login). Opens in a new tab.
+  function proxyRequestLink(px, cls, text) {
+    const rid = String(px.request_id || "");
+    if (!px.viewer_url || !rid) return null;
+    const live = px.phase && px.phase !== "done";
+    return el("a", {
+      class: `inf-proxy-link ${cls || ""}`.trim(),
+      href: px.viewer_url, target: "_blank", rel: "noopener noreferrer",
+      "data-request-id": rid,
+      title: `Open request ${rid} in the alice-llm-proxy viewer (new tab, login required)`,
+      text: text || `request …${rid.slice(-8)}${live ? ` · ${px.phase}` : ""}`,
+    });
   }
 
   // Copy text without navigator.clipboard (needs a secure context; the
@@ -1285,7 +1309,7 @@
     root.innerHTML = "";
     rr = rr || { rows: [] };
     const head = el("header", { class: "inf-req-head" }, [
-      el("h3", { text: "Recent requests (LiteLLM, metadata only)" }),
+      el("h3", { text: "Recent requests (llm-proxy + LiteLLM, metadata only)" }),
       el("span", { class: "dim", text: rr.ok
         ? `last ${rr.rows.length} · refreshed ${rr.fetched_age_s != null ? Math.round(rr.fetched_age_s) + "s ago" : "—"}`
         : `unavailable — ${rr.error || "no data"}` }),
@@ -1296,7 +1320,8 @@
       "Heuristic: the Role label (same client, starts within 8s → grouped; a call <10% of the group's largest prompt is 'auxiliary'), " +
       "and Slot (finished slot task with an identical prompt-token count ending within 15s). " +
       "Concurrent = other completed requests on the same server overlapping in time (in-flight ones appear only in the slot cards above). " +
-      "Request ID / matched Slot links open LiteLLM Logs in a new tab and copy the full request id — paste it into the Request ID filter (LiteLLM has no per-request URL). " +
+      "llm-proxy rows (in flight included) carry their exact slot and link to that request's page in the alice-llm-proxy viewer (login required). " +
+      "LiteLLM rows: Request ID / matched Slot links open LiteLLM Logs in a new tab and copy the full request id — paste it into the Request ID filter (LiteLLM has no per-request URL). " +
       "Slot cards link to LiteLLM Logs too: a finished task with an exact match copies its request id; an in-flight task has no id yet (LiteLLM logs on completion), and its client stays a guess." }));
     const cols = ["Time (ET)", "Model", "Client", "Prompt tok", "Completion tok", "Duration", "Role", "Concurrent", "Slot", "Request ID"];
     const table = el("table", { class: "inf-req-table" }, [
@@ -1312,8 +1337,11 @@
       const sm = r.slot_match;
       const logsUrl = rr.litellm_logs_url;
       const rid = r.request_id ? String(r.request_id) : null;
-      const slotText = sm ? `#${sm.slot_id} task ${sm.task_id}` : "—";
-      const ridText = rid ? `…${rid.slice(-10)}` : "—";
+      const isProxy = r.source === "proxy" && r.viewer_url;
+      const live = isProxy && r.phase && r.phase !== "done";
+      const slotText = sm ? (sm.exact ? `#${sm.slot_id} (exact)` : `#${sm.slot_id} task ${sm.task_id}`) : "—";
+      const ridText = rid ? `…${rid.slice(-10)}${live ? ` · ${r.phase}` : ""}` : "—";
+      const pxl = (text) => proxyRequestLink({ request_id: rid, viewer_url: r.viewer_url, phase: r.phase }, "", text);
       const tr = el("tr", { class: cls, "data-group": String(r.group) }, [
         el("td", { class: "mono", text: r.start_et || "—" }),
         el("td", { text: `${r.model || "—"}${r.port ? " :" + r.port : ""}` }),
@@ -1325,9 +1353,9 @@
         el("td", { class: "num mono", text: r.overlaps ? `${r.overlaps}` : "—" }),
         el("td", { class: "mono dim inf-req-slot",
           title: sm ? `${sm.server}; identical prompt tokens, end Δ ${sm.end_delta_s}s` : "no finished slot task matched (console may not have observed it)" },
-          [sm && rid && logsUrl ? litellmLink(logsUrl, rid, slotText) : slotText]),
+          [isProxy && sm ? pxl(slotText) : sm && rid && logsUrl ? litellmLink(logsUrl, rid, slotText) : slotText]),
         el("td", { class: "mono dim inf-req-id", title: rid || "" },
-          [rid && logsUrl ? litellmLink(logsUrl, rid, ridText) : ridText]),
+          [isProxy ? pxl(ridText) : rid && logsUrl ? litellmLink(logsUrl, rid, ridText) : ridText]),
       ]);
       // data-label = column header; the phone layout (style.css, ≤720px)
       // renders each row as a stacked card with these as field labels.

@@ -1,0 +1,71 @@
+# alice-llm-proxy — model/alias map + backends.
+#
+# Ported from the LIVE alice-litellm config (the in-container
+# /etc/litellm/config.yaml on 2026-12-16, which had drifted from
+# sandbox/litellm/config.yaml in git). No secrets here: the master key
+# comes from ALICE_LLM_PROXY_MASTER_KEY (see systemd/proxy.env.example).
+#
+# backends: one entry per local OpenAI-compatible server.
+#   url       — base URL WITHOUT /v1
+#   model     — upstream model name; rewritten into the request body
+#   slots     — llama-server --parallel N (enables slot affinity)
+#   affinity  — pin each conversation to a slot via id_slot
+# models:   client-facing names. `listed: true` → shows up in /v1/models
+#           (Hermes' dropdown reads this; keep it to the explicit entries).
+
+backends:
+  swift:
+    url: http://127.0.0.1:8033
+    model: swift-qwen4-35b-a3b
+    slots: 2
+    affinity: true
+  abliterated:
+    url: http://127.0.0.1:8034
+    model: qwen4-35b-a3b-abliterated-q4
+    slots: 2
+    affinity: true
+  embed:
+    url: http://127.0.0.1:8182
+    model: qwen3-embedding-8b
+
+models:
+  # Explicit entries (same two LiteLLM lists today).
+  - name: swift-qwen4-35b-a3b-q5
+    backend: swift
+    listed: true
+  - name: qwen4-35b-a3b-abliterated
+    backend: abliterated
+    listed: true
+  # Hidden aliases. qwen-local is referenced by 13+ Alice services' env
+  # (LiteLLM router_settings.model_group_alias, hidden: true).
+  - name: qwen-local
+    backend: swift
+  # Upstream ids, so a client that copies them from llama's /v1/models works.
+  - name: swift-qwen4-35b-a3b
+    backend: swift
+  - name: qwen4-35b-a3b-abliterated-q4
+    backend: abliterated
+  # Not in the live LiteLLM config but present in git history; :8033 runs
+  # with --reranking, so keep the name routable.
+  - name: qwen-rerank
+    backend: swift
+  - name: qwen3-embedding-8b
+    backend: embed
+
+# Requester IP → friendly name (prefix match when the key ends with '.').
+clients:
+  "10.20.30.199": Bazzite / Hermes
+  "10.20.30.177": aimax1 host
+  "127.0.0.1": aimax-local
+  "::1": aimax-local
+  "172.18.": alice container
+
+affinity:
+  # How long a request waits (in the proxy) for its sticky slot — or, for
+  # a new conversation, for any free slot — before falling back.
+  wait_s: 3.0
+  poll_s: 0.25
+
+retention:
+  bodies_days: 14
+  metadata_days: 90
