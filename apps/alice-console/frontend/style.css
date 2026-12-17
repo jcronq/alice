@@ -997,6 +997,10 @@ table.channels-table select {
 /* LiteLLM Logs links (Recent requests: Request ID + matched Slot) */
 .inf-litellm-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
 .inf-litellm-link:hover { color: var(--accent, #7aa2f7); text-decoration-style: solid; }
+.inf-slot-links { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.6rem; }
+.inf-slot-link { color: var(--accent, #7aa2f7); font-weight: 500; }
+.inf-slot-link-note { font-size: 0.74rem; }
+.inf-attr-matched { color: var(--text); }
 
 /* ─── phone layout (≤720px) ───
    Desktop is untouched: every rule below is scoped to the media query.
@@ -1121,4 +1125,6 @@ table.channels-table select {
     min-height: 40px;
     padding-right: 0.5rem;
   }
+  .inf-slot-links { align-items: center; }
+  .inf-slot-link { min-width: 40px; }
 }

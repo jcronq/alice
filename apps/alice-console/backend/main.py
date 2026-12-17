@@ -1603,6 +1603,7 @@ def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str,
                     "tokens_per_sec_last_3s": round(recent, 2) if recent is not None else None,
                     "tokens_per_sec_cumulative": round(cum, 2) if cum is not None else None,
                     "task": _slot_task_view(server["name"], int(slot_id), now),
+                    "last_task": _slot_last_task_view(server["name"], int(slot_id), now),
                 }
             )
 
@@ -2036,18 +2037,55 @@ def _attribute_active_slot(task: dict[str, Any], rows: list[dict[str, Any]], now
     }
 
 
+def _task_litellm_link(task: dict[str, Any], rows: list[dict[str, Any]], finished: bool) -> dict[str, Any]:
+    """LiteLLM Logs link for a slot tile. request_id only on an exact
+    match (finished task, identical prompt tokens, end within window);
+    in-flight tasks never have one — LiteLLM logs on completion."""
+    m = _match_task_to_row(task, rows) if finished else None
+    row = m["row"] if m else None
+    return {
+        "logs_url": LITELLM_UI_LOGS_URL,
+        "request_id": row.get("request_id") if row else None,
+        "client": _client_name(row.get("requester_ip_address")) if row else None,
+        "end_delta_s": m["end_delta_s"] if m else None,
+    }
+
+
 def _slot_task_view(server_name: str, slot_id: int, now: float) -> dict[str, Any] | None:
     task = _SLOT_TASKS_ACTIVE.get((server_name, int(slot_id)))
     if task is None:
         return None
+    rows = _SPENDLOG_CACHE["rows"]
     return {
         "first_seen_unix": int(task["first_seen"]),
         "first_seen_et": _fmt_et(task["first_seen"]),
         "elapsed_s": round(now - task["first_seen"], 1),
         "prompt_tokens": task.get("n_prompt"),
         "prompt_exact": bool(task.get("prompt_exact")),
-        "attribution": _attribute_active_slot(task, _SPENDLOG_CACHE["rows"], now),
+        "attribution": _attribute_active_slot(task, rows, now),
+        "litellm": _task_litellm_link(task, rows, finished=False),
     }
+
+
+def _slot_last_task_view(server_name: str, slot_id: int, now: float) -> dict[str, Any] | None:
+    """Most recent finished task on an idle slot (within the client
+    lookback), with its exact LiteLLM match once the spend log has it."""
+    if (server_name, int(slot_id)) in _SLOT_TASKS_ACTIVE:
+        return None
+    for task in reversed(_SLOT_TASKS_FINISHED):
+        if task["server"] != server_name or task["slot_id"] != int(slot_id):
+            continue
+        if now - task["last_seen"] > SPENDLOG_CLIENT_LOOKBACK_S:
+            return None
+        return {
+            "task_id": task["task_id"],
+            "finished_et": _fmt_et(task["last_seen"]),
+            "finished_ago_s": round(now - task["last_seen"], 1),
+            "prompt_tokens": task.get("n_prompt"),
+            "prompt_exact": bool(task.get("prompt_exact")),
+            "litellm": _task_litellm_link(task, _SPENDLOG_CACHE["rows"], finished=True),
+        }
+    return None
 
 
 def _recent_requests_view(now: float) -> dict[str, Any]:
