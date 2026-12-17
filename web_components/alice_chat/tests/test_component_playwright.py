@@ -139,6 +139,33 @@ def test_host():
     async def qs_plain(payload: dict = Body(...)):
         return await _qsend("plain", payload)
 
+    # Slow, non-echoing backend (Bazzite podman-exec shape before it stored
+    # client_id): history already holds an older identical message, and the
+    # new user row only lands a couple of seconds after the POST.
+    srows: list[dict] = [{"from": "jason", "at": "2026-12-01T12:00:00Z", "text": "hello"},
+                         {"from": "alice", "at": "2026-12-01T12:00:05Z", "text": "hi there"}]
+
+    @app.get("/api/s/slow")
+    async def sh_slow():
+        return JSONResponse({"messages": srows[-50:]})
+
+    @app.post("/api/s/slow")
+    async def ss_slow(payload: dict = Body(...)):
+        import asyncio
+        text = (payload or {}).get("text", "")
+        await asyncio.sleep(2.0)
+        srows.append({"from": "jason", "at": time.strftime(
+            "%Y-%m-%dT%H:%M:%S.000001+00:00", time.gmtime()), "text": text})
+        return {"ok": True}
+
+    @app.get("/s/slow", response_class=HTMLResponse)
+    async def sindex():
+        return """<!doctype html><html><body>
+  <alice-chat id="ac" endpoint="/api/s/slow" history="/api/s/slow"
+    stream="/api/chat/stream" poll-ms="300" style="display:block;height:500px;"></alice-chat>
+  <script type="module" src="/shared/alice-chat/alice-chat.js"></script>
+</body></html>"""
+
     @app.get("/q/{kind}", response_class=HTMLResponse)
     async def qindex(kind: str):
         return f"""<!doctype html><html><body>
@@ -330,3 +357,34 @@ def test_queued_send_renders_once(test_host, kind):
             .querySelectorAll('.chat-bubble.jason .body')].map(b => b.textContent.trim())""")
         browser.close()
     assert texts == [f"first {kind}", f"queued {kind}"], texts
+
+
+def test_resend_of_old_text_keeps_fresh_echo(test_host):
+    """Regression: on a backend that doesn't echo ``client_id``, the
+    text-equality fallback let an OLDER identical message already in
+    history claim the fresh send's optimistic echo, so the new bubble
+    vanished until the server row landed. The fresh echo must survive,
+    and once the server row lands there must be exactly one new bubble."""
+    from playwright.sync_api import sync_playwright
+
+    bubbles = """() => [...document.querySelector('alice-chat').shadowRoot
+        .querySelectorAll('.chat-bubble.jason .body')].map(b => b.textContent.trim())"""
+    with sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+        except Exception as e:
+            pytest.skip(f"chromium unavailable: {e}")
+        page = browser.new_page()
+        page.goto(f"{test_host}/s/slow", wait_until="domcontentloaded")
+        page.wait_for_function(
+            """() => document.querySelector('alice-chat')?.shadowRoot
+                ?.querySelectorAll('.chat-bubble.jason').length === 1""")
+        page.evaluate("""() => { const sr = document.querySelector('alice-chat').shadowRoot;
+            sr.querySelector('textarea').value = 'hello'; sr.querySelector('form').requestSubmit(); }""")
+        page.wait_for_timeout(1200)  # several polls; server row not stored yet
+        during = page.evaluate(bubbles)
+        page.wait_for_timeout(2500)  # server row stored + polled
+        after = page.evaluate(bubbles)
+        browser.close()
+    assert during == ["hello", "hello"], during
+    assert after == ["hello", "hello"], after
