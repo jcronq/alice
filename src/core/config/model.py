@@ -48,6 +48,8 @@ import pathlib
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping
 
+from .model_aliases import resolve_model
+
 
 __all__ = [
     "BackendName",
@@ -297,7 +299,11 @@ def _hemisphere_spec(
 
     return BackendSpec(
         backend=backend,
-        model=_coerce_str(data.get("model"), f"{name}.model"),
+        # ``opus-latest`` & co. resolve to a concrete id here; exact
+        # pins and non-Claude backends pass through unchanged.
+        model=resolve_model(
+            _coerce_str(data.get("model"), f"{name}.model"), backend, where=name
+        ),
         harness=harness,
         region=_coerce_str(data.get("region"), f"{name}.region") or defaults.region,
         profile=_coerce_str(data.get("profile"), f"{name}.profile") or defaults.profile,
@@ -353,7 +359,7 @@ def _stage_spec(
 
     return BackendSpec(
         backend=backend,
-        model=model_raw or base.model,
+        model=resolve_model(model_raw or base.model, backend, where=field_prefix),
         harness=harness,
         region=region_raw or base.region,
         profile=profile_raw or base.profile,
