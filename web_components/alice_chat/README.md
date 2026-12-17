@@ -35,6 +35,7 @@ upload + enter-send + autoscroll on its own.
 | `instance-id`   | *(empty)*            | Short label for the header      |
 | `max-files`     | `5`                  | Attachment cap                  |
 | `poll-ms`       | `3000`               | Belt-and-braces poll interval   |
+| `mutate-url`    | *(empty — off)*      | POST URL for rewind/edit/delete |
 
 Backend URL attributes trigger a stream-tear-down + reload on change.
 
@@ -46,6 +47,28 @@ boundary — host can listen on the `<alice-chat>` element directly):
 - `alice-chat-send`   — `detail: {text, files, replyTo}`
 - `alice-chat-reply`  — `detail: {row}`
 - `alice-chat-error`  — `detail: {phase, error}`
+- `alice-chat-mutate` — `detail: {action, row, result}`
+
+## Message actions (rewind / edit / delete)
+
+With `mutate-url` set, every persisted bubble gets an action sheet:
+long-press (~500 ms, touch — bubbles opt out of iOS text selection /
+callout), right-click, or the hover `⋯` button on desktop.
+
+- **Rewind to here** — Alice message: drop everything after it.
+  Your message: drop it and everything after, then re-send it.
+- **Edit** — Alice message: rewrite it in place. Your message: same as
+  rewind, re-sending the edited text.
+- **Delete** — remove that one message.
+
+Every action is confirmed against a server dry-run (`action: "preview"`)
+and mutates Alice's **real model context**, not just the display:
+`POST mutate-url {action, op?, target: {id, client_id, from, at, text},
+text?}`. Host side: `history_ops.py` (display log) + the speaking
+daemon's `/api/viewer-chat/context` (`src/alice_speaking/context_rewind.py`
+— forks the SDK / pi session at a turn boundary; one-deep undo via
+`action: "restore"`). The SSE event `{"type": "chat.reset"}` makes every
+open tab reload after a mutation.
 
 ## Serve
 
@@ -66,6 +89,7 @@ app uses a different canonical path.
 - `src/marked.min.js`   — bundled markdown parser
 - `src/manifest.json`   — asset listing
 - `mount.py`            — FastAPI StaticFiles helper
+- `history_ops.py`      — display-log side of rewind / edit / delete
 - `tests/`              — pytest (pure helpers via node)
 
 ## Why vanilla?

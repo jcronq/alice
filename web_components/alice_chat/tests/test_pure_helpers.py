@@ -104,6 +104,24 @@ out.htmlLink = ux.chatTextToHtml("see https://example.com now");
 out.quoteBasic = ux.stripLeadingQuoteBlock("> prev\n> more\n\nnew reply");
 out.quoteNone = ux.stripLeadingQuoteBlock("hello");
 
+// Message actions (rewind / edit / delete).
+out.lpStill = ux.longPressMoved({x: 10, y: 10}, {x: 14, y: 13});
+out.lpMoved = ux.longPressMoved({x: 10, y: 10}, {x: 10, y: 40});
+out.actServer = ux.rowIsActionable({from: "alice", at: "2026-12-17T01:00:00-0500"});
+out.actPending = ux.rowIsActionable({from: "jason", at: "x", _pending: true});
+out.actLocal = ux.rowIsActionable({from: "alice", at: "x", _local: true});
+out.actNumericAt = ux.rowIsActionable({from: "alice", at: 123});
+out.actGroup = ux.rowIsActionable({variant: "working-group", at: "x"});
+const pv = (dropped, plan) => ({display_rows_dropped: dropped, plan});
+out.descRewindJason = ux.describeMutation("rewind", {from: "jason"},
+  pv(4, {resend: true, target_turn: "t", other_channel_turns_dropped: 2}));
+out.descRewindAlice = ux.describeMutation("rewind", {from: "alice"}, pv(1, {target_turn: "t"}));
+out.descRewindAliceEnd = ux.describeMutation("rewind", {from: "alice"}, pv(0, {target_turn: "t"}));
+out.descEditAlice = ux.describeMutation("edit", {from: "alice"}, pv(0, {target_turn: "t"}));
+out.descEditJasonAtt = ux.describeMutation("edit", {from: "jason", attachments: [{}]},
+  pv(1, {resend: true, target_turn: "t"}));
+out.descDeleteUnseen = ux.describeMutation("delete", {from: "jason"}, pv(1, {target_turn: null}));
+
 console.log(JSON.stringify(out));
 """
 
@@ -197,3 +215,20 @@ def test_component_declares_shadow_dom():
     assert "attachShadow({mode: \"open\"})" in body
     # Pure-helper import — ensures we don't duplicate logic in the element.
     assert "./chat-helpers.js" in body
+
+
+def test_message_action_helpers(result):
+    assert result["lpStill"] is False and result["lpMoved"] is True
+    assert result["actServer"] is True
+    assert not any(result[k] for k in ("actPending", "actLocal", "actNumericAt", "actGroup"))
+
+
+def test_describe_mutation(result):
+    assert result["descRewindJason"].startswith("Drops 3 later messages, cuts Alice's memory")
+    assert "Also forgets 2 turns from other channels" in result["descRewindJason"]
+    assert result["descRewindAlice"] == "Drops 1 later message from the chat and from Alice's memory."
+    assert result["descRewindAliceEnd"].startswith("Nothing after this message")
+    assert result["descEditAlice"] == "Rewrites this message in the chat and in Alice's memory."
+    assert result["descEditJasonAtt"].startswith("Sends your edited message")
+    assert result["descEditJasonAtt"].endswith("Attachments aren't re-sent.")
+    assert result["descDeleteUnseen"].endswith("(Alice never saw this message.)")

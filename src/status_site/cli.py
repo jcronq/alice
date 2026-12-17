@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import sys
+import uuid
 from pathlib import Path
 
 from status_site.server import Config, archive_done, now_iso, thread_id
@@ -73,7 +74,14 @@ def main_chat(argv: list[str] | None = None) -> int:
     d.mkdir(parents=True, exist_ok=True)
     with open(d / ".chat.jsonl", "a") as f:
         f.write(
-            json.dumps({"from": "alice", "at": now_iso(), "text": args[0].strip()})
+            json.dumps(
+                {
+                    "id": uuid.uuid4().hex,
+                    "from": "alice",
+                    "at": now_iso(),
+                    "text": args[0].strip(),
+                }
+            )
             + "\n"
         )
     print("posted to chat")
