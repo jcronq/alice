@@ -564,7 +564,15 @@ def load() -> Config:
     # the daemon with every inbound request mapped to the catch-all
     # principal. If this blocks a deploy, fix the YAML / env var; the
     # exception message names the file + the offending field.
-    a2a_peers = _load_a2a_peers(a2a_peers_path)
+    # Resolve peer token env vars against alice.env as well as the
+    # process environment (non-blank alice.env values win, same as
+    # ``from_any``). Without the file half, a token added to alice.env
+    # only took effect after a container recreate; now a speaking
+    # hot-reload is enough.
+    a2a_peers = _load_a2a_peers(
+        a2a_peers_path,
+        env={**os.environ, **{k: v for k, v in env.items() if v}},
+    )
 
     return Config(
         signal_api=signal_api,
