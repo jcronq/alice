@@ -108,6 +108,12 @@ from a2a.types import (
 )
 from starlette.applications import Starlette
 
+from ..infra.a2a_content_filter import (
+    DEFAULT_SENSITIVITY,
+    ContentClassifier,
+    FilterDecision,
+    evaluate as _evaluate_content,
+)
 from .a2a_client import A2AClient, A2AReply, PEER_TOKEN_HEADER
 from .base import (
     A2A_CAPS,
@@ -248,6 +254,9 @@ class A2ATransport:
         peer_rate_limits: Optional[dict[str, int]] = None,
         outbound_tokens: Optional[dict[str, str]] = None,
         require_peer_token: bool = False,
+        peer_content_filters: Optional[dict[str, str]] = None,
+        content_classifier: Optional[ContentClassifier] = None,
+        events: Optional[object] = None,
     ) -> None:
         self._port = port
         self._host = host
@@ -289,6 +298,15 @@ class A2ATransport:
         # When True, inbound without a registered peer token is rejected
         # instead of served as the catch-all principal.
         self._require_peer_token = require_peer_token
+        # Per-peer inbound content-filter sensitivity (``a2a-peers.yaml``
+        # ``content_filter``). Peers missing from the map and the
+        # catch-all principal get DEFAULT_SENSITIVITY (medium). Blocked
+        # tasks FAIL at the executor without reaching the daemon inbox.
+        self._peer_content_filters: dict[str, str] = dict(peer_content_filters or {})
+        self._content_classifier = content_classifier
+        # Daemon EventLogger (``.emit(event, **fields)``); optional so
+        # tests / minimal builds can omit it.
+        self._events = events
         # Outbound A2A client — lazy inner construction so tests that
         # don't exercise outbound can instantiate the transport without
         # touching httpx. Shared across every peer URL; the client
@@ -551,6 +569,48 @@ class A2ATransport:
         bucket.append(current)
         return False
 
+    def _content_sensitivity(self, peer_id: Optional[str]) -> str:
+        """Filter sensitivity for ``peer_id``; catch-all → default."""
+        if not peer_id:
+            return DEFAULT_SENSITIVITY
+        return self._peer_content_filters.get(peer_id, DEFAULT_SENSITIVITY)
+
+    async def _check_content(
+        self, peer_id: Optional[str], text: str, task_id: str
+    ) -> FilterDecision:
+        """Classify one inbound; log + emit an event when blocked.
+
+        The event carries only peer / category / confidence /
+        sensitivity / task id — never the message content.
+        """
+        sensitivity = self._content_sensitivity(peer_id)
+        decision = await _evaluate_content(self._content_classifier, text, sensitivity)
+        if decision.blocked:
+            log.warning(
+                "a2a inbound from %s blocked by content filter: category=%s "
+                "confidence=%.2f sensitivity=%s task=%s%s",
+                peer_id or self._principal_name,
+                decision.category,
+                decision.confidence,
+                sensitivity,
+                task_id,
+                f" error={decision.error}" if decision.error else "",
+            )
+            if self._events is not None:
+                try:
+                    self._events.emit(
+                        "a2a_content_blocked",
+                        peer_id=peer_id or self._principal_name,
+                        category=decision.category,
+                        confidence=decision.confidence,
+                        sensitivity=sensitivity,
+                        task_id=task_id,
+                        classifier_error=decision.error,
+                    )
+                except Exception:  # noqa: BLE001 — observability only
+                    log.debug("a2a_content_blocked emit failed", exc_info=True)
+        return decision
+
     async def typing(self, channel: ChannelRef, on: bool) -> None:
         # No-op: A2A status updates fill the same role.
         return
@@ -704,6 +764,31 @@ class A2ATransport:
         )
 
 
+def _classifiable_text(text: str, message: object, metadata: dict) -> str:
+    """Everything textual a peer sent: body, non-text part filenames /
+    URLs / structured data, and forwarded label metadata. Binary
+    (``raw``) parts are skipped."""
+    pieces = [text]
+    for part in getattr(message, "parts", None) or []:
+        try:
+            if getattr(part, "filename", ""):
+                pieces.append(f"[filename] {part.filename}")
+            which = part.WhichOneof("content") if hasattr(part, "WhichOneof") else None
+            if which == "url":
+                pieces.append(f"[url] {part.url}")
+            elif which == "data":
+                from google.protobuf.json_format import MessageToJson
+
+                pieces.append(f"[data] {MessageToJson(part.data)}")
+        except Exception:  # noqa: BLE001 — best-effort extraction
+            continue
+    for key in ("signal_sender_name", "dispatch_label"):
+        value = metadata.get(key)
+        if value:
+            pieces.append(f"[{key}] {value}")
+    return "\n".join(pieces)
+
+
 class _AliceExecutor(AgentExecutor):
     """Per-task bridge between A2A's event-queue model and Alice's daemon.
 
@@ -827,6 +912,22 @@ class _AliceExecutor(AgentExecutor):
                 value = md.get(key)
                 if value is not None:
                     inbound_metadata[key] = value
+
+        # Content filter — after auth + rate limit, before anything can
+        # reach Speaking. Fails closed (see a2a_content_filter).
+        decision = await self._t._check_content(
+            peer_id, _classifiable_text(text, context.message, inbound_metadata), task_id
+        )
+        if decision.blocked:
+            await event_queue.enqueue_event(
+                new_text_status_update_event(
+                    task_id=task_id,
+                    context_id=ctx_id,
+                    state=TaskState.TASK_STATE_REJECTED,
+                    text=f"Rejected by content policy ({decision.category}).",
+                )
+            )
+            return
 
         outbox = self._t._open_task_outbox(task_id)
         try:
