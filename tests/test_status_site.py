@@ -203,7 +203,8 @@ def test_upload_stored_privately_not_served(site, tmp_path):
     stored = list((cfg.upload_dir / "pic").iterdir())
     assert len(stored) == 1 and stored[0].read_bytes() == b"PNGDATA"
     assert stored[0].name.endswith("shot.png") and ".." not in stored[0].name
-    assert (cfg.upload_dir / "pic").stat().st_mode & 0o077 == 0
+    # #948: uploads are 0755 so speaking (uid 1000) can read them.
+    assert (cfg.upload_dir / "pic").stat().st_mode & 0o777 == 0o755
     doc = surfaces(cfg)[0].read_text()
     assert (
         f"/home/alice/alice-mind/inner/status-uploads/pic/{stored[0].name} (7 bytes)"

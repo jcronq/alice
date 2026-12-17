@@ -54,7 +54,8 @@ def test_ingest_accepts_allowed_and_writes_safe_names(cfg):
     stored = sorted((cfg.upload_dir / "sub").iterdir())
     assert len(stored) == 5
     assert all(".." not in p.name for p in stored)
-    assert (cfg.upload_dir / "sub").stat().st_mode & 0o077 == 0
+    # #948: uploads are 0755 so speaking (uid 1000) can read them.
+    assert (cfg.upload_dir / "sub").stat().st_mode & 0o777 == 0o755
     for f in files:
         assert f["path"].startswith(f"{ALIAS}/sub/")
     assert files[0]["bytes"] == 3
