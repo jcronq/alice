@@ -246,3 +246,67 @@ export function chatTextToHtml(text, repo = "jcronq/alice") {
       ? "<code>" + esc(part.slice(1, -1)) + "</code>" : inline(part))
     .join("");
 }
+
+// ── message actions (rewind / edit / delete) ──────────────────────────
+
+// Long-press tuning: hold this long without drifting further than
+// LONG_PRESS_SLOP_PX to open the message menu on touch devices.
+export const LONG_PRESS_MS = 500;
+export const LONG_PRESS_SLOP_PX = 10;
+
+// True when a press that started at ``start`` ({x, y}) has drifted far
+// enough (scroll / swipe) that it's no longer a long-press.
+export function longPressMoved(start, now, slop = LONG_PRESS_SLOP_PX) {
+  if (!start || !now) return true;
+  return Math.hypot((now.x || 0) - (start.x || 0), (now.y || 0) - (start.y || 0)) > slop;
+}
+
+// Rows the action menu may target: server-persisted chat bubbles only
+// (no optimistic echoes, local error notes or working-group rows).
+export function rowIsActionable(row) {
+  if (!row || row.variant === "working-group" || row._pending || row._local) return false;
+  return typeof row.at === "string" && row.at.length > 0;
+}
+
+function plural(n, one, many) {
+  return n + " " + (n === 1 ? one : many);
+}
+
+// Plain-English description of what a mutation will do, built from the
+// server's dry-run ``preview`` (counts only). ``action``: rewind|edit|delete.
+export function describeMutation(action, row, preview) {
+  const plan = (preview && preview.plan) || {};
+  const fromJason = row && (row.from === "jason" || row.from === "user");
+  const dropped = Math.max(0, Number(preview && preview.display_rows_dropped) || 0);
+  const others = Math.max(0, Number(plan.other_channel_turns_dropped) || 0);
+  const parts = [];
+  if (action === "rewind" && fromJason) {
+    const later = Math.max(0, dropped - 1);
+    parts.push((later ? "Drops " + plural(later, "later message", "later messages") + ", cuts"
+      : "Cuts") + " Alice's memory back to just before this message, then sends it again.");
+  } else if (action === "rewind") {
+    parts.push(dropped
+      ? "Drops " + plural(dropped, "later message", "later messages") + " from the chat and from Alice's memory."
+      : "Nothing after this message yet — Alice's memory already ends here.");
+  } else if (action === "edit" && fromJason) {
+    const later = Math.max(0, dropped - 1);
+    parts.push((later ? "Drops " + plural(later, "later message", "later messages") + " and sends"
+      : "Sends") + " your edited message in place of this one.");
+  } else if (action === "edit") {
+    parts.push("Rewrites this message in the chat and in Alice's memory.");
+  } else if (action === "delete") {
+    parts.push("Removes this message from the chat and from Alice's memory.");
+  }
+  if (others) {
+    parts.push("Also forgets " + plural(others, "turn", "turns")
+      + " from other channels (Signal, tasks…) that happened after it.");
+  }
+  if (plan.target_turn == null && !plan.resend && action !== "rewind") {
+    parts.push("(Alice never saw this message.)");
+  }
+  if (fromJason && (action === "rewind" || action === "edit")
+      && Array.isArray(row.attachments) && row.attachments.length) {
+    parts.push("Attachments aren't re-sent.");
+  }
+  return parts.join(" ");
+}

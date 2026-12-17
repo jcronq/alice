@@ -3196,6 +3196,151 @@ async def _chat_post(request: Request) -> Response:
         raise HTTPException(status_code=502, detail=f"status-site: {e}")
 
 
+# ---------- chat rewind / edit / delete ----------
+#
+# The display log (status-site .chat.jsonl, or CHAT_PODMAN_LOG) is only
+# what the browser shows; the model's copy of the conversation is the
+# speaking daemon's session inside ALICE_CONTAINER. The daemon's
+# loopback-only viewer-chat ingress (/api/viewer-chat/context) mutates
+# that session for real; we reach it with ``<runtime> exec`` — the same
+# passwordless path the Services tab uses — and then apply the same plan
+# to the display log (via status-site, which owns .chat.jsonl, in
+# statussite mode). See src/alice_speaking/context_rewind.py.
+
+_DAEMON_CALL_PY = r"""
+import json, os, sys, urllib.request, urllib.error
+host = os.environ.get("ALICE_VIEWER_CHAT_HOST", "127.0.0.1") or "127.0.0.1"
+port = os.environ.get("ALICE_VIEWER_CHAT_PORT", "8181") or "8181"
+req = urllib.request.Request(
+    "http://%s:%s/api/viewer-chat/context" % (host, port),
+    data=sys.stdin.buffer.read(), headers={"Content-Type": "application/json"})
+try:
+    r = urllib.request.urlopen(req, timeout=90); code, body = r.status, r.read()
+except urllib.error.HTTPError as e:
+    code, body = e.code, e.read()
+except Exception as e:
+    code, body = 503, json.dumps({"error": "speaking daemon unreachable (%s)" % type(e).__name__}).encode()
+try:
+    parsed = json.loads(body or b"{}")
+except ValueError:
+    parsed = {"error": "bad daemon response"}
+sys.stdout.write(json.dumps({"status": code, "body": parsed}))
+"""
+
+def _daemon_context_call(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """POST ``payload`` to the speaking daemon's context route inside
+    ALICE_CONTAINER (sync; run off the event loop)."""
+    cmd = [
+        *CONTAINER_CMD, "exec", "-i", "-u", CHAT_PODMAN_USER, ALICE_CONTAINER,
+        "python3", "-c", _DAEMON_CALL_PY,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, input=json.dumps(payload).encode(), capture_output=True, timeout=120
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 503, {"error": f"container exec failed: {type(e).__name__}"}
+    if proc.returncode != 0:
+        return 503, {"error": "container exec failed"}
+    try:
+        out = json.loads(proc.stdout.decode("utf-8", "replace"))
+        return int(out["status"]), dict(out["body"])
+    except (ValueError, KeyError, TypeError):
+        return 502, {"error": "bad daemon response"}
+
+
+class _StatusSiteDisplay:
+    """history_ops display adapter backed by status-site's
+    ``/api/chat/history-op`` (status-site owns .chat.jsonl)."""
+
+    def __init__(self, key: str) -> None:
+        self._key = key
+
+    def _call(self, body: dict[str, Any]) -> dict[str, Any]:
+        from web_components.alice_chat import history_ops
+
+        try:
+            r = httpx.post(
+                STATUS_SITE_URL.rstrip("/") + "/api/chat/history-op",
+                json={"key": self._key, **body},
+                timeout=30.0,
+            )
+        except httpx.HTTPError as e:
+            raise history_ops.HistoryOpError(502, f"status-site: {e}") from e
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+        if r.status_code != 200:
+            raise history_ops.HistoryOpError(
+                r.status_code, str(data.get("error") or f"status-site {r.status_code}")
+            )
+        return data
+
+    def window(self, target: Any) -> dict[str, Any]:
+        return self._call({"op": "window", "target": target})
+
+    def apply(self, **kw: Any) -> dict[str, Any]:
+        d = self._call({"op": "apply", **kw})
+        return {k: d[k] for k in ("display_rows_before", "display_rows_after") if k in d}
+
+    def restore(self) -> bool:
+        return bool(self._call({"op": "restore"}).get("restored"))
+
+
+_CHAT_MUTATE_LOCK = asyncio.Lock()
+
+
+@app.post("/api/chat/mutate")
+async def chat_mutate(
+    request: Request, _s: dict[str, Any] = Depends(require_session)
+) -> Response:
+    """Rewind / edit / delete a chat message in the display log AND the
+    model's real context. Body: ``{action: preview|rewind|edit|delete|
+    restore, op?, target: {id?, client_id?, from, at, text?}, text?}``.
+    409 while a chat send or Alice turn is in flight."""
+    from web_components.alice_chat import history_ops
+
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad json")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="expected object")
+    if body.get("action") != "preview" and _CHAT_INFLIGHT > 0:
+        raise HTTPException(
+            status_code=409, detail="Alice is mid-turn; try again when she's done"
+        )
+    if CHAT_MODE == "podman-exec":
+        display: Any = history_ops.LocalDisplay(
+            CHAT_PODMAN_LOG, CHAT_PODMAN_LOG.with_name(CHAT_PODMAN_LOG.name + ".pre-mutate")
+        )
+    else:
+        key = _status_key()
+        if not key:
+            raise HTTPException(status_code=503, detail="status-site key missing")
+        display = _StatusSiteDisplay(key)
+    async with _CHAT_MUTATE_LOCK:
+        try:
+            result = await asyncio.to_thread(
+                history_ops.run,
+                display=display,
+                body=body,
+                call_daemon=_daemon_context_call,
+            )
+        except history_ops.HistoryOpError as e:
+            raise HTTPException(status_code=e.status, detail=e.msg)
+    log.info(
+        "chat mutate %s: display %s→%s rows, context %s→%s msgs",
+        result.get("action"),
+        result.get("display_rows_before"),
+        result.get("display_rows_after"),
+        result.get("message_count_before"),
+        result.get("message_count_after"),
+    )
+    return JSONResponse(result)
+
+
 @app.get("/api/chat/stream")
 async def chat_stream(
     _s: dict[str, Any] = Depends(require_session),

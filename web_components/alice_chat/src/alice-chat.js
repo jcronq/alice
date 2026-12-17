@@ -13,6 +13,13 @@
 //   channel      channel / room name                   default "default"
 //   max-files    override MAX_FILES                    default 5
 //   poll-ms      fallback poll interval                default 3000
+//   mutate-url   POST URL for rewind / edit / delete   default "" (off)
+//
+// Message actions (when ``mutate-url`` is set): long-press a bubble on
+// touch, right-click or hover-"⋯" on desktop → Rewind to here / Edit /
+// Delete. The backend mutates the display log AND Alice's real model
+// context (see web_components/alice_chat/history_ops.py), so every
+// destructive action is confirmed with a server dry-run first.
 //
 // Methods:
 //   refresh()  — re-fetch history and render
@@ -45,6 +52,10 @@ import {
   validateAttachment,
   chatTextToHtml,
   stripLeadingQuoteBlock,
+  LONG_PRESS_MS,
+  longPressMoved,
+  rowIsActionable,
+  describeMutation,
 } from "./chat-helpers.js";
 
 const HTML = `
@@ -89,6 +100,12 @@ const HTML = `
   </form>
 </section>
 <p class="offscreen" aria-live="polite" data-role="status"></p>
+<div class="msg-sheet-backdrop" part="sheet-backdrop" hidden>
+  <div class="msg-sheet" part="sheet" role="dialog" aria-modal="true" aria-label="Message actions">
+    <div class="sheet-excerpt"></div>
+    <div class="sheet-body"></div>
+  </div>
+</div>
 `;
 
 // Component-authored stylesheet (adoptedStyleSheets when supported, else
@@ -333,6 +350,113 @@ const STYLE = `
   font: inherit;
   padding: 0 2px;
 }
+.chat-bubble { position: relative; }
+.chat-bubble .msg-actions-btn {
+  position: absolute;
+  top: 4px;
+  right: -30px;
+  background: rgba(0,0,0,0.35);
+  color: var(--ac-fg);
+  border: 0;
+  border-radius: 4px;
+  padding: 0 6px;
+  line-height: 1.4;
+  font: inherit;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+.chat-bubble.jason .msg-actions-btn { right: auto; left: -30px; }
+.chat-bubble:hover .msg-actions-btn,
+.chat-bubble .msg-actions-btn:focus-visible { opacity: 1; }
+@media (hover: none) {
+  .chat-bubble .msg-actions-btn { display: none; }
+}
+/* Long-press must open OUR menu, not iOS's selection loupe / callout. */
+.chat-log.actions-on .chat-bubble {
+  -webkit-touch-callout: none;
+}
+@media (hover: none), (pointer: coarse) {
+  .chat-log.actions-on .chat-bubble {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+.chat-bubble.pressing { filter: brightness(1.25); transition: filter 0.2s; }
+.chat-bubble.selected { outline: 2px solid var(--ac-primary); }
+.chat-bubble .edited { color: var(--ac-muted); font-size: 0.7rem; margin-left: 6px; }
+.msg-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.5);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  z-index: 1000;
+}
+.msg-sheet-backdrop[hidden] { display: none; }
+.msg-sheet {
+  width: 100%;
+  max-width: 480px;
+  max-height: 85vh;
+  overflow-y: auto;
+  background: var(--ac-bubble-alice);
+  color: var(--ac-fg);
+  border: 1px solid var(--ac-border);
+  border-radius: 14px 14px 0 0;
+  padding: 14px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 -8px 30px rgba(0,0,0,0.4);
+}
+@media (min-width: 640px) {
+  .msg-sheet-backdrop { align-items: center; }
+  .msg-sheet { border-radius: 12px; }
+}
+.sheet-excerpt {
+  font-size: 0.85rem;
+  color: var(--ac-muted);
+  border-left: 3px solid var(--ac-border);
+  padding: 2px 8px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+.sheet-body { display: flex; flex-direction: column; gap: 8px; }
+.sheet-body .sheet-note { font-size: 0.9rem; margin: 0; }
+.sheet-body .sheet-err { color: #e06060; font-size: 0.85rem; margin: 0; }
+.sheet-btn {
+  width: 100%;
+  text-align: left;
+  background: rgba(255,255,255,0.05);
+  color: var(--ac-fg);
+  border: 1px solid var(--ac-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  font: inherit;
+  cursor: pointer;
+}
+.sheet-btn:hover { background: rgba(255,255,255,0.1); }
+.sheet-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.sheet-btn.danger { color: #ff8a8a; }
+.sheet-btn.primary { background: var(--ac-primary); color: var(--ac-primary-fg); text-align: center; }
+.sheet-btn.primary.danger { background: #a33a3a; color: #fff; }
+.sheet-row { display: flex; gap: 8px; }
+.sheet-row .sheet-btn { text-align: center; }
+.sheet-body textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ac-border);
+  background: rgba(0,0,0,0.25);
+  color: var(--ac-fg);
+  font: inherit;
+  resize: vertical;
+}
 .offscreen {
   position: absolute;
   width: 1px;
@@ -428,7 +552,7 @@ export class AliceChatElement extends HTMLElement {
   static get observedAttributes() {
     return [
       "endpoint", "history", "stream", "react-url",
-      "instance-id", "channel", "max-files", "poll-ms",
+      "instance-id", "channel", "max-files", "poll-ms", "mutate-url",
     ];
   }
 
@@ -454,6 +578,12 @@ export class AliceChatElement extends HTMLElement {
     this._working = false;
     this._ready = false;
     this._marked = null;
+    this._press = null;         // in-flight long-press {timer, x, y, el}
+    this._suppressClickUntil = 0;
+    this._lpFired = false;
+    this._lpOpenedAt = 0;
+    this._sheetRow = null;      // row the action sheet targets
+    this._sheetEl = null;
   }
 
   // ── public API ──
@@ -505,6 +635,8 @@ export class AliceChatElement extends HTMLElement {
       }
     });
 
+    this._wireMessageActions();
+
     _loadMarked(import.meta.url).then((m) => { this._marked = m; });
 
     // Boot
@@ -526,6 +658,9 @@ export class AliceChatElement extends HTMLElement {
       if (this._log) this._log.innerHTML = "";
       this._loadHistory().then(() => this._startStream());
     }
+    if (name === "mutate-url" && this._log) {
+      this._log.classList.toggle("actions-on", !!this._mutateUrl);
+    }
     if (name === "instance-id" && this._instance) {
       this._instance.textContent = this.getAttribute("instance-id") || "";
     }
@@ -536,6 +671,7 @@ export class AliceChatElement extends HTMLElement {
   get _historyUrl() { return this.getAttribute("history") || this._endpoint; }
   get _streamUrl() { return this.getAttribute("stream") || "/api/chat/stream"; }
   get _reactUrl() { return this.getAttribute("react-url") || "/api/chat/react"; }
+  get _mutateUrl() { return this.getAttribute("mutate-url") || ""; }
   get _channel() { return this.getAttribute("channel") || "default"; }
   get _maxFiles() {
     const n = parseInt(this.getAttribute("max-files") || "", 10);
@@ -618,6 +754,12 @@ export class AliceChatElement extends HTMLElement {
     if (!payload) return;
     if (payload.type === "chat.message" && payload.row) {
       this._renderRow(payload.row);
+      return;
+    }
+    if (payload.type === "chat.reset") {
+      // The display log was rewritten (rewind / edit / delete, maybe from
+      // another tab): drop everything and re-fetch.
+      this._reloadAll();
       return;
     }
     if (payload.type === "snapshot"
@@ -705,8 +847,24 @@ export class AliceChatElement extends HTMLElement {
       timeEl.textContent = when;
       ts.appendChild(timeEl);
     }
+    if (row.edited_at) {
+      const ed = document.createElement("span");
+      ed.className = "edited";
+      ed.textContent = "edited";
+      ts.appendChild(ed);
+    }
     el.appendChild(body);
     el.appendChild(ts);
+    if (rowIsActionable(row)) {
+      el.classList.add("actionable");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "msg-actions-btn";
+      btn.setAttribute("part", "msg-actions-btn");
+      btn.setAttribute("aria-label", "Message actions");
+      btn.textContent = "⋯";
+      el.appendChild(btn);
+    }
     // Attachment strip — images render as inline thumbnails, non-images
     // as a chip with filename + size. ``row.attachments`` is the single
     // source of truth for both live-echo and history-loaded rows: the
@@ -875,6 +1033,7 @@ export class AliceChatElement extends HTMLElement {
         from: "alice",
         text: "[alice-chat] send failed: " + (e.message || e),
         at: Math.floor(Date.now() / 1000),
+        _local: true,
       });
       this.setWorking(false);
       this._emit("alice-chat-error", {phase: "send", error: String(e)});
@@ -970,6 +1129,272 @@ export class AliceChatElement extends HTMLElement {
       chip.appendChild(rm);
       box.appendChild(chip);
     });
+  }
+
+  // ── message actions: rewind / edit / delete ──
+  _wireMessageActions() {
+    const log = this._log;
+    log.classList.toggle("actions-on", !!this._mutateUrl);
+    const bubbleOf = (t) => {
+      const el = t && t.closest ? t.closest(".chat-bubble.actionable") : null;
+      return el && el._row && rowIsActionable(el._row) ? el : null;
+    };
+    const cancelPress = () => {
+      if (!this._press) return;
+      clearTimeout(this._press.timer);
+      this._press.el.classList.remove("pressing");
+      this._press = null;
+    };
+    log.addEventListener("pointerdown", (e) => {
+      if (!this._mutateUrl || e.pointerType === "mouse" || e.button > 0) return;
+      const el = bubbleOf(e.target);
+      if (!el) return;
+      cancelPress();
+      el.classList.add("pressing");
+      this._press = {
+        x: e.clientX, y: e.clientY, el,
+        timer: setTimeout(() => {
+          const p = this._press;
+          cancelPress();
+          if (!p) return;
+          // Swallow only the ghost click the release synthesizes (armed
+          // on pointerup below), not the user's next real tap.
+          this._lpFired = true;
+          this._lpOpenedAt = Date.now();
+          try { navigator.vibrate && navigator.vibrate(10); } catch {}
+          this._openMenu(p.el);
+        }, LONG_PRESS_MS),
+      };
+    });
+    log.addEventListener("pointermove", (e) => {
+      if (this._press && longPressMoved(this._press, {x: e.clientX, y: e.clientY})) cancelPress();
+    });
+    for (const ev of ["pointerup", "pointercancel", "pointerleave"]) {
+      log.addEventListener(ev, cancelPress);
+    }
+    log.addEventListener("pointerup", () => {
+      if (this._lpFired) {
+        this._lpFired = false;
+        this._suppressClickUntil = Date.now() + 400;
+      }
+    });
+    log.addEventListener("scroll", cancelPress, {passive: true});
+    // Right-click on desktop; Android also fires contextmenu on long-press
+    // (we may already have opened the menu from the timer — don't double up).
+    log.addEventListener("contextmenu", (e) => {
+      if (!this._mutateUrl) return;
+      const el = bubbleOf(e.target);
+      if (!el) return;
+      e.preventDefault();
+      cancelPress();
+      if (Date.now() - this._lpOpenedAt < 1500) return;
+      this._openMenu(el);
+    });
+    log.addEventListener("click", (e) => {
+      if (Date.now() < this._suppressClickUntil) {
+        this._suppressClickUntil = 0;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      const btn = e.target.closest && e.target.closest(".msg-actions-btn");
+      if (btn && this._mutateUrl) {
+        const el = bubbleOf(btn);
+        if (el) { e.preventDefault(); this._openMenu(el); }
+      }
+    }, true);
+    const backdrop = this._shadow.querySelector(".msg-sheet-backdrop");
+    this._sheetBackdrop = backdrop;
+    backdrop.addEventListener("click", (e) => {
+      // The click synthesized after a long-press's touchend lands on the
+      // freshly-opened backdrop — swallow it instead of closing.
+      if (Date.now() < this._suppressClickUntil) {
+        this._suppressClickUntil = 0;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (e.target === backdrop && !this._sheetBusy) this._closeMenu();
+    }, true);
+    backdrop.addEventListener("contextmenu", (e) => e.preventDefault());
+    this._shadow.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !backdrop.hidden && !this._sheetBusy) this._closeMenu();
+    });
+  }
+
+  _openMenu(el) {
+    if (!this._mutateUrl || !el || !el._row) return;
+    if (this._sheetEl) this._sheetEl.classList.remove("selected");
+    this._sheetEl = el;
+    this._sheetRow = el._row;
+    el.classList.add("selected");
+    const row = el._row;
+    const who = row.from === "jason" ? "You" : "Alice";
+    const ex = this._shadow.querySelector(".sheet-excerpt");
+    ex.textContent = who + " · " + fmtWhen(row.at) + "\n" + String(row.text || "").slice(0, 400);
+    this._sheetActions();
+    this._sheetBackdrop.hidden = false;
+    const first = this._sheetBackdrop.querySelector(".sheet-btn");
+    if (first) first.focus({preventScroll: true});
+  }
+
+  _closeMenu() {
+    if (this._sheetBackdrop) this._sheetBackdrop.hidden = true;
+    if (this._sheetEl) this._sheetEl.classList.remove("selected");
+    this._sheetEl = null;
+    this._sheetRow = null;
+    this._sheetBusy = false;
+  }
+
+  _sheetBody(...nodes) {
+    const body = this._shadow.querySelector(".sheet-body");
+    body.replaceChildren(...nodes);
+    return body;
+  }
+
+  _btn(label, cls, onClick, action) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "sheet-btn " + (cls || "");
+    b.textContent = label;
+    if (action) b.dataset.action = action;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  _note(text, cls = "sheet-note") {
+    const p = document.createElement("p");
+    p.className = cls;
+    p.textContent = text;
+    return p;
+  }
+
+  _sheetActions() {
+    const row = this._sheetRow;
+    const mine = row.from === "jason";
+    this._sheetBody(
+      this._btn("↶ Rewind to here", "", () => this._sheetConfirm("rewind"), "rewind"),
+      this._btn(mine ? "✎ Edit & resend" : "✎ Edit", "", () => this._sheetEdit(), "edit"),
+      this._btn("✕ Delete", "danger", () => this._sheetConfirm("delete"), "delete"),
+      this._btn("Cancel", "", () => this._closeMenu(), "cancel"),
+    );
+  }
+
+  async _preview(op, text) {
+    const r = await fetch(this._mutateUrl, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({action: "preview", op, target: this._targetOf(this._sheetRow), text}),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || data.error || ("HTTP " + r.status));
+    return data;
+  }
+
+  _targetOf(row) {
+    return {id: row.id || null, client_id: row.client_id || null,
+            from: row.from, at: row.at, text: row.text || ""};
+  }
+
+  async _sheetConfirm(action) {
+    const row = this._sheetRow;
+    const verb = {rewind: row.from === "jason" ? "Rewind & resend" : "Rewind", delete: "Delete"}[action];
+    this._sheetBody(this._note("Checking what this changes…"));
+    let preview;
+    try {
+      preview = await this._preview(action);
+    } catch (e) {
+      this._sheetError(e);
+      return;
+    }
+    if (this._sheetRow !== row) return;
+    const nodes = [this._note(describeMutation(action, row, preview))];
+    if (preview.busy) nodes.push(this._note("Alice is mid-turn — wait until she's done.", "sheet-err"));
+    const go = this._btn(verb, "primary danger", () => this._apply(action, null), "confirm");
+    go.disabled = !!preview.busy;
+    const row2 = document.createElement("div");
+    row2.className = "sheet-row";
+    row2.append(this._btn("Back", "", () => this._sheetActions(), "back"), go);
+    nodes.push(row2);
+    this._sheetBody(...nodes);
+    go.focus({preventScroll: true});
+  }
+
+  async _sheetEdit() {
+    const row = this._sheetRow;
+    const ta = document.createElement("textarea");
+    ta.value = String(row.text || "");
+    ta.setAttribute("aria-label", "Edited message");
+    const note = this._note("");
+    const save = this._btn(row.from === "jason" ? "Save & resend" : "Save", "primary",
+      () => {
+        const t = ta.value.trim();
+        if (!t) { note.textContent = "Message can't be empty."; return; }
+        this._apply("edit", t);
+      }, "confirm");
+    const r2 = document.createElement("div");
+    r2.className = "sheet-row";
+    r2.append(this._btn("Back", "", () => this._sheetActions(), "back"), save);
+    this._sheetBody(ta, note, r2);
+    ta.focus({preventScroll: true});
+    try {
+      const preview = await this._preview("edit", ta.value || "x");
+      if (this._sheetRow !== row) return;
+      note.textContent = describeMutation("edit", row, preview)
+        + (preview.busy ? " Alice is mid-turn — wait until she's done." : "");
+      save.disabled = !!preview.busy;
+    } catch (e) {
+      note.className = "sheet-err";
+      note.textContent = String(e.message || e);
+      save.disabled = true;
+    }
+  }
+
+  _sheetError(e) {
+    this._sheetBody(
+      this._note(String((e && e.message) || e), "sheet-err"),
+      this._btn("Back", "", () => this._sheetActions(), "back"),
+    );
+  }
+
+  async _apply(action, text) {
+    const row = this._sheetRow;
+    if (!row || this._sheetBusy) return;
+    this._sheetBusy = true;
+    this._sheetBody(this._note(action === "delete" ? "Deleting…" : action === "edit" ? "Saving…" : "Rewinding…"));
+    let data;
+    try {
+      const r = await fetch(this._mutateUrl, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({action, target: this._targetOf(row), text}),
+      });
+      data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || data.error || ("HTTP " + r.status));
+    } catch (e) {
+      this._sheetBusy = false;
+      this._sheetError(e);
+      this._emit("alice-chat-error", {phase: "mutate", error: String(e)});
+      return;
+    }
+    this._closeMenu();
+    this._emit("alice-chat-mutate", {action, row, result: data});
+    await this._reloadAll();
+    if (data.resend) {
+      const resendText = action === "edit" ? text : String(row.text || "");
+      if (resendText.trim()) await this._doSend(resendText);
+    }
+  }
+
+  async _reloadAll() {
+    this._rendered.clear();
+    this._pending = [];
+    if (this._log) this._log.innerHTML = "";
+    this._stickToBottom = true;
+    await this._loadHistory();
+    if (this._log) this._log.scrollTop = this._log.scrollHeight;
   }
 
   _emit(name, detail) {

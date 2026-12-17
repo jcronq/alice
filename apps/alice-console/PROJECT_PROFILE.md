@@ -63,6 +63,20 @@ After deploying, run the live check (every tab, Inference data, one "ping"):
 The Inference header badge says `unknown` on hosts whose llama-servers run
 elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
 
+## Chat rewind / edit / delete
+
+`POST /api/chat/mutate` (long-press / right-click a chat bubble). The
+display log is not the model's context: the console reaches the speaking
+daemon's loopback `/api/viewer-chat/context` with
+`<runtime> exec <container> python3 -c …` (same passwordless path as the
+Services tab), which forks the real session (Claude SDK on aimax1, pi on
+Bazzite) at a turn boundary; then the display log is updated — via
+status-site `/api/chat/history-op` in statussite mode (status-site owns
+`.chat.jsonl`), locally in podman-exec mode. 409 while a turn / send is in
+flight. One-deep undo: `{"action": "restore"}`. Browser pass (temp root,
+fake session, no live Alice):
+`python3 apps/alice-console/scripts/verify_chat_rewind.py --out /tmp/rewind-shots`.
+
 ## Per-host config
 
 Lives at **`~/.config/alice-console/console.env`** on each host (systemd

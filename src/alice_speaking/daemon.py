@@ -120,6 +120,7 @@ from .transports.modern_mud import (
     load_key as load_modern_mud_key,
 )
 from .transports.viewer_chat import ViewerChatEvent
+from . import context_rewind
 from .transports.ws import resolve_token as resolve_ws_token
 
 # Re-export for back-compat with callers that import the event dataclass
@@ -729,6 +730,25 @@ class SpeakingDaemon:
             },
         )
         self.turn_runner.session_id = initial_session_id
+        # Chat rewind / edit / delete (context_rewind.py): per-turn
+        # checkpoints + session forking. ``store`` is None on harnesses
+        # with no rewindable transcript; the HTTP routes then 501.
+        self.context_editor = context_rewind.ContextEditor(
+            store=context_rewind.store_for_harness(
+                self._model_config.speaking.harness, skills_cwd=self._skills_cwd
+            ),
+            state_dir=self._state_dir,
+            session_path=self._session_path,
+            turn_log_path=cfg.turn_log_path,
+            summary_path=self._summary_path,
+            state=context_rewind.EditorState(
+                get_session_id=lambda: self.turn_runner.session_id,
+                set_session_id=self._set_session_id_from_editor,
+                is_busy=lambda: self._turn_lock.locked(),
+            ),
+        )
+        if self.viewer_chat_transport is not None:
+            self.viewer_chat_transport.set_context_handler(self._handle_context_request)
         # ContextProbe — read-only snapshot of the live context
         # composition for the CLI socket's ``{"type": "context"}``
         # request. All accessors are lambdas so the probe always
@@ -805,11 +825,40 @@ class SpeakingDaemon:
         """
         self._turn_did_send = False
         self._turn_last_outbound = None
-        return await self.turn_runner.run_turn(
-            prompt,
-            turn_id=turn_id,
-            outbound_recipient=outbound_recipient,
-            silent=silent,
+        editor = getattr(self, "context_editor", None)
+        if editor is not None and not silent:
+            try:
+                editor.begin_turn(
+                    turn_id=turn_id, kind=self._current_turn_kind or "", prompt=prompt
+                )
+            except Exception:  # noqa: BLE001 — bookkeeping must never break a turn
+                log.exception("context checkpoint (begin) failed")
+        try:
+            return await self.turn_runner.run_turn(
+                prompt,
+                turn_id=turn_id,
+                outbound_recipient=outbound_recipient,
+                silent=silent,
+            )
+        finally:
+            if editor is not None and not silent:
+                try:
+                    editor.end_turn()
+                except Exception:  # noqa: BLE001
+                    log.exception("context checkpoint (end) failed")
+
+    def _set_session_id_from_editor(self, sid: Optional[str]) -> None:
+        self.turn_runner.session_id = sid
+        if sid is None:
+            # Fresh session next turn: re-prime Layer 2 from the (already
+            # truncated) turn_log + summary.
+            self.turn_runner.prime_bootstrap_preamble()
+
+    async def _handle_context_request(self, payload: dict) -> tuple[int, dict]:
+        """Viewer-chat ``/api/viewer-chat/context`` backend — see
+        :func:`context_rewind.handle_request`."""
+        return await context_rewind.handle_request(
+            self.context_editor, self._turn_lock, payload, emit=self.events.emit
         )
 
     def _prime_bootstrap_preamble(self) -> None:
