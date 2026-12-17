@@ -628,6 +628,47 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
 # CLI turn — local-socket transport for terminal users + agents.
 
 
+async def _deliver_unsent_final_text(
+    ctx: DaemonContext, final_text: Optional[str], *, turn_id: str, kind: str
+) -> bool:
+    """Deliver a CLI/WS turn's final assistant text when it never called
+    ``send_message``.
+
+    CLI/WS clients (``alice-client -p``, manga-ui's bridge, the console)
+    are waiting on the socket for the reply; the pi backend only routes
+    ``send_message`` calls there. A turn that ends with a plain-text
+    answer (e.g. a prompt that says "answer with a short summary") used
+    to fire ``missed_reply`` and leave the client with an empty reply.
+    Here the final text goes out on the inbound channel instead, through
+    the normal ``send_message`` path so did-send / turn-log bookkeeping
+    stays consistent. Signal turns keep the guardrail (no auto-forward).
+    Never raises; returns True when a reply was delivered.
+    """
+    text = (final_text or "").strip()
+    if not text or getattr(ctx, "_turn_did_send", False):
+        return False
+    try:
+        from .tools.messaging import SELF_RECIPIENT
+
+        await ctx._send_message(SELF_RECIPIENT, text)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("%s final-text fallback delivery failed", kind)
+        with contextlib.suppress(Exception):
+            ctx.events.emit(
+                f"{kind}_final_text_fallback_failed",
+                turn_id=turn_id,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        return False
+    with contextlib.suppress(Exception):
+        ctx.events.emit(
+            f"{kind}_final_text_fallback",
+            turn_id=turn_id,
+            text_len=len(text),
+        )
+    return True
+
+
 async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
     """Run one turn for a CLI message and signal completion to the
     client when done.
@@ -679,11 +720,12 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
             text=msg.text,
             acts_on_behalf_of=msg.metadata.get("acts_on_behalf_of"),
         )
-        await ctx._run_turn(
+        final_text = await ctx._run_turn(
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"cli:{msg.principal.native_id}",
         )
+        await _deliver_unsent_final_text(ctx, final_text, turn_id=turn_id, kind="cli")
     except Exception as exc:  # noqa: BLE001
         log.exception("cli turn failed for %s", msg.principal.display_name)
         error = f"{type(exc).__name__}: {exc}"
@@ -782,11 +824,12 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
             stamp=stamp,
             text=msg.text,
         )
-        await ctx._run_turn(
+        final_text = await ctx._run_turn(
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"ws:{msg.origin.address}",
         )
+        await _deliver_unsent_final_text(ctx, final_text, turn_id=turn_id, kind="ws")
     except Exception as exc:  # noqa: BLE001
         log.exception("ws turn failed for %s", msg.principal.display_name)
         error = f"{type(exc).__name__}: {exc}"
