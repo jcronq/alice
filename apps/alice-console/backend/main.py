@@ -33,11 +33,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import difflib
-import glob
 import hashlib
 import hmac
 import json
 import logging
+import mimetypes
 import os
 import re
 import secrets
@@ -115,8 +115,37 @@ LITELLM_MASTER_KEY = os.environ.get(
     "ALICE_CONSOLE_LITELLM_MASTER_KEY", "sk-alice-local"
 )
 
-# Docker container — Alice production.
+# ─── per-host config ───
+# Every host runs this same file. Host differences come only from the
+# environment (systemd ``EnvironmentFile=`` — see PROJECT_PROFILE.md
+# "Per-host config"); defaults below are aimax1 production.
+
+# Alice's container and the runtime that owns it. aimax1 runs rootful
+# docker behind passwordless ``sudo -n``; Bazzite runs rootless podman
+# (no sudo). sudo follows the runtime — there's no separate knob.
 ALICE_CONTAINER = os.environ.get("ALICE_CONSOLE_CONTAINER", "alice")
+CONTAINER_RUNTIME = os.environ.get("ALICE_CONSOLE_CONTAINER_RUNTIME", "docker").strip()
+
+
+def _container_cmd(runtime: str) -> list[str]:
+    return ["sudo", "-n", runtime] if runtime == "docker" else [runtime]
+
+
+CONTAINER_CMD = _container_cmd(CONTAINER_RUNTIME)
+
+# Instance label shown in the header + /api/me ("production", "experimental").
+ALICE_CONSOLE_INSTANCE = os.environ.get("ALICE_CONSOLE_INSTANCE", "production")
+
+# Chat backend:
+#   "statussite"  (default) → proxy to status-site; it owns .chat.jsonl.
+#   "podman-exec" → run alice-client inside ALICE_CONTAINER (Bazzite has
+#                   no status-site) and keep a local JSONL log.
+CHAT_MODE = os.environ.get("ALICE_CONSOLE_CHAT_MODE", "statussite").strip().lower()
+CHAT_PODMAN_SOCKET = "/state/alice.sock"
+CHAT_PODMAN_CLIENT = "/home/alice/alice/bin/alice-client"
+CHAT_PODMAN_USER = "alice"
+CHAT_PODMAN_LOG = HOME / ".config/alice-console/chat-podman.jsonl"
+CHAT_PODMAN_TIMEOUT = 180
 
 # Chat attachments — paste / file-picker uploads from the composer are
 # staged on disk here, then handed to the backing chat path (status-site
@@ -127,6 +156,10 @@ CHAT_ATTACH_DIR = Path(
         "ALICE_CONSOLE_CHAT_ATTACH_DIR", "/tmp/alice-console-attachments"
     )
 )
+# podman-exec only: where CHAT_ATTACH_DIR is bind-mounted inside the
+# container, so alice-client is handed a path it can actually read.
+# Empty = same path on both sides.
+CHAT_ATTACH_CONTAINER_DIR = os.environ.get("ALICE_CONSOLE_CHAT_ATTACH_CONTAINER_DIR", "").strip()
 CHAT_MAX_FILES = int(os.environ.get("ALICE_CONSOLE_CHAT_MAX_FILES", "5"))
 CHAT_MAX_FILE_BYTES = int(
     os.environ.get("ALICE_CONSOLE_CHAT_MAX_FILE_BYTES", str(100 * 1024 * 1024))
@@ -186,25 +219,66 @@ SESSION_COOKIE = "alice_console_session"
 SESSION_TTL_SECONDS = 30 * 24 * 3600  # 30 days
 
 # ─── inference monitor ───
-# llama.cpp servers on this host. Rendered in this order on the
-# Inference tab.
-LLAMA_SERVERS = [
-    {
-        "name": "swift-qwen4-35b-a3b",
-        "port": 8033,
-        "service": "llama-server.service",
-    },
-    {
-        "name": "qwen4-35b-a3b-abliterated-q4",
-        "port": 8034,
-        "service": "llama-server-q4base.service",
-    },
+# llama.cpp servers shown on the Inference tab, in render order.
+# ``ALICE_CONSOLE_LLAMA_SERVERS`` (JSON array of {name, port, service,
+# host?}) overrides the aimax1 default. ``host`` (default 127.0.0.1) is
+# where the llama-server runs; its alice-hostinfo is assumed at
+# http://<host>:9621 (GPU pills, prompt estimate, cache panel, spend log).
+_DEFAULT_LLAMA_SERVERS: list[dict[str, Any]] = [
+    {"name": "swift-qwen4-35b-a3b", "port": 8033, "service": "llama-server.service"},
+    {"name": "qwen4-35b-a3b-abliterated-q4", "port": 8034, "service": "llama-server-q4base.service"},
 ]
+
+
+def _load_llama_servers(raw: str | None = None) -> list[dict[str, Any]]:
+    if raw is None:
+        raw = os.environ.get("ALICE_CONSOLE_LLAMA_SERVERS", "")
+    raw = raw.strip()
+    if not raw:
+        return [dict(s) for s in _DEFAULT_LLAMA_SERVERS]
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list) or not parsed:
+            raise ValueError("expected a non-empty JSON array")
+        out: list[dict[str, Any]] = []
+        for i, entry in enumerate(parsed):
+            if not isinstance(entry, dict):
+                raise ValueError(f"entry {i} is not an object")
+            name, port, service = entry.get("name"), entry.get("port"), entry.get("service")
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"entry {i}: bad name")
+            if not isinstance(port, int) or not (0 < port < 65536):
+                raise ValueError(f"entry {i}: bad port")
+            if not isinstance(service, str) or not service:
+                raise ValueError(f"entry {i}: bad service")
+            row: dict[str, Any] = {"name": name, "port": port, "service": service}
+            host = entry.get("host")
+            if host is not None:
+                if not isinstance(host, str) or not host:
+                    raise ValueError(f"entry {i}: bad host")
+                row["host"] = host
+            out.append(row)
+        return out
+    except Exception as e:
+        logging.getLogger("alice-console").warning(
+            "ALICE_CONSOLE_LLAMA_SERVERS invalid (%r) — using defaults", e
+        )
+        return [dict(s) for s in _DEFAULT_LLAMA_SERVERS]
+
+
+LLAMA_SERVERS = _load_llama_servers()
 INFERENCE_POLL_INTERVAL_S = 2.0
 INFERENCE_SLOT_TIMEOUT_S = 1.5
 # Hard per-sample ceiling — 60 min × 30 samples/min × (4 slots + GPU) ≈ 9000.
 INFERENCE_HISTORY_MAX_ROWS = 15000
 INFERENCE_PROPS_CACHE_TTL_S = 30.0
+
+# alice-hostinfo — systemd --user on each llama host, exposes
+# /api/v1/gpu + /api/v1/host. GPU pills read it per llama-server host, so
+# a console on Bazzite shows aimax's Radeon, not Bazzite's RTX.
+HOSTINFO_DEFAULT_PORT = 9621
+HOSTINFO_TIMEOUT_S = 1.5
+HOSTINFO_CACHE_TTL_S = 2.0
 
 # scrypt params — mirrors hermes' knobs; CPU-bound ~100ms on aimax1.
 SCRYPT_N = 2**14
@@ -520,7 +594,7 @@ def _write_config(name: str, text: str) -> None:
 def _docker_exec(
     *args: str, timeout: int = 10, check: bool = False
 ) -> subprocess.CompletedProcess[str]:
-    cmd = ["sudo", "-n", "docker", "exec", ALICE_CONTAINER, *args]
+    cmd = [*CONTAINER_CMD, "exec", ALICE_CONTAINER, *args]
     return subprocess.run(
         cmd,
         capture_output=True,
@@ -1378,6 +1452,13 @@ _INFERENCE_PROPS_CACHE: dict[str, dict[str, Any]] = {}
 # Last scrubbed /slots snapshot per server (written by poller, read by endpoint).
 _INFERENCE_SLOTS_SNAPSHOT: dict[str, dict[str, Any]] = {}
 
+# Per-host alice-hostinfo snapshot. Keyed by (gpu_url, host_url) tuple
+# (one upstream service covers both, so they collapse to the same host
+# in practice, but we key on the pair so a weird override that splits
+# them still works). Value is {"ts": float, "gpu": {...}, "host": {...},
+# "unreachable": None | "reason"}.
+_INFERENCE_HOSTINFO_SNAPSHOT: dict[tuple[str, str], dict[str, Any]] = {}
+
 # Background poll task handle.
 _INFERENCE_POLL_TASK: asyncio.Task[None] | None = None
 _INFERENCE_HTTP_CLIENT: httpx.AsyncClient | None = None
@@ -1421,85 +1502,6 @@ def _derive_slot_state(scrubbed: dict[str, Any]) -> str:
     if n_decoded and n_decoded > 0:
         return "generating"
     return "prompt_processing"
-
-
-def _sysfs_read_int(path: str) -> int | None:
-    try:
-        with open(path) as f:
-            return int(f.read().strip())
-    except Exception:
-        return None
-
-
-def _gpu_snapshot() -> dict[str, Any]:
-    """Read AMD GPU VRAM / GTT / busy from /sys/class/drm/card*/device/."""
-    cards = sorted(glob.glob("/sys/class/drm/card[0-9]*/device"))
-    for base in cards:
-        vram_total = _sysfs_read_int(f"{base}/mem_info_vram_total")
-        if vram_total is None:
-            continue
-        vram_used = _sysfs_read_int(f"{base}/mem_info_vram_used") or 0
-        gtt_total = _sysfs_read_int(f"{base}/mem_info_gtt_total") or 0
-        gtt_used = _sysfs_read_int(f"{base}/mem_info_gtt_used") or 0
-        busy = _sysfs_read_int(f"{base}/gpu_busy_percent")
-        return {
-            "busy_pct": busy,
-            "vram_total_bytes": vram_total,
-            "vram_used_bytes": vram_used,
-            "vram_used_pct": round(100.0 * vram_used / vram_total, 2) if vram_total else 0.0,
-            "gtt_total_bytes": gtt_total,
-            "gtt_used_bytes": gtt_used,
-            "gtt_used_pct": round(100.0 * gtt_used / gtt_total, 2) if gtt_total else 0.0,
-        }
-    return {
-        "busy_pct": None,
-        "vram_total_bytes": 0,
-        "vram_used_bytes": 0,
-        "vram_used_pct": 0.0,
-        "gtt_total_bytes": 0,
-        "gtt_used_bytes": 0,
-        "gtt_used_pct": 0.0,
-    }
-
-
-def _host_snapshot() -> dict[str, Any]:
-    """RAM / swap / load avg from /proc. No psutil dep."""
-    out: dict[str, Any] = {
-        "ram_total_mb": 0,
-        "ram_used_mb": 0,
-        "ram_available_mb": 0,
-        "swap_used_mb": 0,
-        "load_1m": None,
-    }
-    try:
-        info: dict[str, int] = {}
-        with open("/proc/meminfo") as f:
-            for line in f:
-                k, _, rest = line.partition(":")
-                parts = rest.strip().split()
-                if parts:
-                    try:
-                        info[k.strip()] = int(parts[0])
-                    except ValueError:
-                        pass
-        total = info.get("MemTotal", 0)
-        avail = info.get("MemAvailable", 0)
-        swap_total = info.get("SwapTotal", 0)
-        swap_free = info.get("SwapFree", 0)
-        out["ram_total_mb"] = total // 1024
-        out["ram_available_mb"] = avail // 1024
-        out["ram_used_mb"] = (total - avail) // 1024
-        out["swap_used_mb"] = max(0, (swap_total - swap_free) // 1024)
-    except Exception:
-        pass
-    try:
-        with open("/proc/loadavg") as f:
-            parts = f.read().split()
-        if parts:
-            out["load_1m"] = float(parts[0])
-    except Exception:
-        pass
-    return out
 
 
 def _systemctl_status(service: str) -> dict[str, Any]:
@@ -1565,9 +1567,82 @@ async def _get_http_client() -> httpx.AsyncClient:
     return _INFERENCE_HTTP_CLIENT
 
 
-async def _fetch_llama_slots(port: int) -> list[dict[str, Any]]:
+def _resolve_hostinfo_urls(server: dict[str, Any]) -> tuple[str, str]:
+    """(gpu_url, host_url) — alice-hostinfo on the llama-server's own host
+    (``host``, default 127.0.0.1)."""
+    base = f"http://{server.get('host') or '127.0.0.1'}:{HOSTINFO_DEFAULT_PORT}"
+    return f"{base}/api/v1/gpu", f"{base}/api/v1/host"
+
+
+async def _fetch_hostinfo(server: dict[str, Any]) -> dict[str, Any]:
+    """Cached per-host alice-hostinfo fetch. Returns
+    {"gpu": {...}, "host": {...}, "unreachable": None | str}.
+
+    Cache keyed by (gpu_url, host_url) with TTL HOSTINFO_CACHE_TTL_S so
+    two llama-servers on the same host only trigger one upstream pair
+    per poll cycle.
+    """
+    gpu_url, host_url = _resolve_hostinfo_urls(server)
+    key = (gpu_url, host_url)
+    now = time.time()
+    cached = _INFERENCE_HOSTINFO_SNAPSHOT.get(key)
+    if cached and (now - cached.get("ts", 0.0)) < HOSTINFO_CACHE_TTL_S:
+        return cached
+
     client = await _get_http_client()
-    r = await client.get(f"http://127.0.0.1:{port}/slots")
+    out: dict[str, Any] = {"ts": now, "gpu": None, "host": None, "unreachable": None}
+    try:
+        r_gpu = await client.get(gpu_url, timeout=HOSTINFO_TIMEOUT_S)
+        r_gpu.raise_for_status()
+        out["gpu"] = r_gpu.json()
+    except Exception as e:
+        out["unreachable"] = f"{type(e).__name__}: {str(e)[:80]}"
+    try:
+        r_host = await client.get(host_url, timeout=HOSTINFO_TIMEOUT_S)
+        r_host.raise_for_status()
+        out["host"] = r_host.json()
+    except Exception as e:
+        if out["unreachable"] is None:
+            out["unreachable"] = f"{type(e).__name__}: {str(e)[:80]}"
+    _INFERENCE_HOSTINFO_SNAPSHOT[key] = out
+    return out
+
+
+def _empty_remote_gpu() -> dict[str, Any]:
+    return {
+        "device": "none",
+        "name": None,
+        "vram_bytes_used": 0,
+        "vram_bytes_total": 0,
+        "vram_used_pct": 0.0,
+        "gtt_bytes_used": 0,
+        "gtt_bytes_total": 0,
+        "gtt_used_pct": 0.0,
+        "busy_pct": None,
+        "temp_c": None,
+        "power_w": None,
+    }
+
+
+def _empty_remote_host() -> dict[str, Any]:
+    return {
+        "hostname": None,
+        "load_avg_1m": None,
+        "load_avg_5m": None,
+        "load_avg_15m": None,
+        "ram_bytes_used": 0,
+        "ram_bytes_total": 0,
+        "ram_bytes_available": 0,
+        "swap_bytes_used": 0,
+        "swap_bytes_total": 0,
+    }
+
+
+async def _fetch_llama_slots(server: dict[str, Any]) -> list[dict[str, Any]]:
+    client = await _get_http_client()
+    host = server.get("host", "127.0.0.1")
+    port = server["port"]
+    r = await client.get(f"http://{host}:{port}/slots")
     r.raise_for_status()
     data = r.json()
     if not isinstance(data, list):
@@ -1583,7 +1658,8 @@ async def _fetch_llama_props(server: dict[str, Any]) -> dict[str, Any]:
         return cached["props"]
     try:
         client = await _get_http_client()
-        r = await client.get(f"http://127.0.0.1:{server['port']}/props")
+        host = server.get("host", "127.0.0.1")
+        r = await client.get(f"http://{host}:{server['port']}/props")
         r.raise_for_status()
         props = r.json()
         trimmed = {
@@ -1751,6 +1827,16 @@ def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str,
     if scrubbed_slots:
         n_ctx = scrubbed_slots[0].get("n_ctx", 0) or 0
 
+    # Pull the per-host cached alice-hostinfo snapshot. The poller
+    # refreshes it; here we only read what's already cached so the
+    # endpoint stays non-blocking and consistent across servers that
+    # share a host.
+    gpu_url, host_url = _resolve_hostinfo_urls(server)
+    host_snap = _INFERENCE_HOSTINFO_SNAPSHOT.get((gpu_url, host_url)) or {}
+    remote_gpu = host_snap.get("gpu") or _empty_remote_gpu()
+    remote_host = host_snap.get("host") or _empty_remote_host()
+    hostinfo_unreachable = host_snap.get("unreachable")
+
     return {
         "name": server["name"],
         "port": server["port"],
@@ -1764,17 +1850,53 @@ def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str,
         "reachable": unreachable is None,
         "unreachable_reason": unreachable,
         "slots": out_slots,
+        # Per-server host/GPU readings — reflect wherever this llama-server
+        # actually runs (via alice-hostinfo on that host), not the host
+        # that happens to run alice-console. Two servers sharing a host
+        # see the same numbers (cached once per poll tick).
+        "host": server.get("host") or "127.0.0.1",
+        "gpu": remote_gpu,
+        "host_info": remote_host,
+        "hostinfo_unreachable": hostinfo_unreachable,
     }
 
 
 async def _inference_poll_once() -> None:
-    """One sweep: hit /slots on each server, update snapshots + history."""
+    """One sweep: hit /slots on each server, update snapshots + history.
+
+    Also hits alice-hostinfo on each unique llama-server host so the
+    per-server GPU/VRAM/GTT + RAM/load records stay fresh for the
+    `/api/inference/state` endpoint.
+    """
     now = time.time()
-    gpu = _gpu_snapshot()
+
+    # Refresh hostinfo for each unique host in LLAMA_SERVERS. Two
+    # servers on the same host collapse via the cache key (gpu_url,
+    # host_url) — only one upstream pair is fetched per tick.
+    seen_host_keys: set[tuple[str, str]] = set()
+    host_gpu_for_history: dict[str, dict[str, Any]] = {}
+    for server in LLAMA_SERVERS:
+        key = _resolve_hostinfo_urls(server)
+        if key in seen_host_keys:
+            continue
+        seen_host_keys.add(key)
+        try:
+            snap = await _fetch_hostinfo(server)
+        except Exception as e:  # defensive — _fetch_hostinfo swallows its own
+            snap = {
+                "ts": now,
+                "gpu": _empty_remote_gpu(),
+                "host": _empty_remote_host(),
+                "unreachable": f"{type(e).__name__}: {str(e)[:80]}",
+            }
+            _INFERENCE_HOSTINFO_SNAPSHOT[key] = snap
+        gpu_for_host = snap.get("gpu") or _empty_remote_gpu()
+        host_key_name = server.get("host") or "127.0.0.1"
+        host_gpu_for_history[host_key_name] = gpu_for_host
 
     for server in LLAMA_SERVERS:
         try:
-            raw_slots = await _fetch_llama_slots(server["port"])
+            raw_slots = await _fetch_llama_slots(server)
             scrubbed = [_scrub_slot(s) for s in raw_slots]
             _INFERENCE_SLOTS_SNAPSHOT[server["name"]] = {
                 "ts": now,
@@ -1819,15 +1941,19 @@ async def _inference_poll_once() -> None:
     await _refresh_proxy(now)
     await _refresh_llama_progress(now)
 
-    _INFERENCE_HISTORY.append(
-        {
-            "ts": now,
-            "kind": "gpu",
-            "gpu_pct": gpu.get("busy_pct"),
-            "vram_pct": gpu.get("vram_used_pct"),
-            "gtt_pct": gpu.get("gtt_used_pct"),
-        }
-    )
+    # One GPU row per unique host so the sparkline stays coherent even
+    # when alice-console sits on a different machine from the llama-server.
+    for host_name, gpu in host_gpu_for_history.items():
+        _INFERENCE_HISTORY.append(
+            {
+                "ts": now,
+                "kind": "gpu",
+                "host": host_name,
+                "gpu_pct": gpu.get("busy_pct"),
+                "vram_pct": gpu.get("vram_used_pct"),
+                "gtt_pct": gpu.get("gtt_used_pct"),
+            }
+        )
 
 
 async def _inference_poll_loop() -> None:
@@ -2454,6 +2580,7 @@ except Exception as _e:  # pragma: no cover — logged, non-fatal
     )
 
 
+
 # ---------- static ----------
 
 
@@ -2551,11 +2678,109 @@ async def me(session: dict[str, Any] = Depends(require_session)) -> dict[str, An
         "exp": session["exp"],
         "app": APP_NAME,
         "version": APP_VERSION,
-        "instance": "production",
+        "instance": ALICE_CONSOLE_INSTANCE,
     }
 
 
-# ---------- chat (proxy to status-site) ----------
+# ---------- chat ----------
+#
+# Two modes, selected by ALICE_CONSOLE_CHAT_MODE:
+#   - "statussite" (default) → proxy to status-site :8095 (production on
+#     aimax1 — single source of truth lives in status-site's .chat.jsonl).
+#   - "podman-exec" → shell out to alice-client inside an experimental
+#     container, keep a local JSONL log at CHAT_PODMAN_LOG. Used by the
+#     Bazzite experimental-alice instance where status-site isn't running.
+
+
+def _chat_podman_append(row: dict[str, Any]) -> None:
+    CHAT_PODMAN_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with CHAT_PODMAN_LOG.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def _chat_podman_read(limit: int = 200) -> list[dict[str, Any]]:
+    if not CHAT_PODMAN_LOG.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    with CHAT_PODMAN_LOG.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except Exception:
+                continue
+    return rows[-limit:]
+
+
+def _container_attach_path(host_path: str) -> str:
+    """Map a staged attachment's host path to its in-container path."""
+    if CHAT_ATTACH_CONTAINER_DIR:
+        try:
+            rel = Path(host_path).relative_to(CHAT_ATTACH_DIR)
+        except ValueError:
+            return host_path
+        return str(Path(CHAT_ATTACH_CONTAINER_DIR) / rel)
+    return host_path
+
+
+async def _chat_podman_send(text: str, attachments: list[dict[str, Any]] | None = None) -> str:
+    """Run ``alice-client -p`` inside ALICE_CONTAINER, return stdout.
+
+    When ``attachments`` are present, their paths (mapped into the
+    container via CHAT_ATTACH_CONTAINER_DIR) are appended to the prompt
+    as a short reference section so Alice can read them if addressed.
+    """
+    prompt = text
+    if attachments:
+        lines = [
+            f"- {_container_attach_path(a['path'])} "
+            f"({a.get('name') or Path(a['path']).name}, {a.get('bytes', 0)} bytes)"
+            for a in attachments
+        ]
+        suffix = "\n\nAttachments (readable paths, may be empty if not needed):\n" + "\n".join(lines)
+        prompt = (text + suffix) if text else suffix.lstrip("\n")
+    cmd = [
+        *CONTAINER_CMD,
+        "exec",
+        "-i",
+        "-u",
+        CHAT_PODMAN_USER,
+        "-e",
+        f"ALICE_CLI_SOCKET={CHAT_PODMAN_SOCKET}",
+        "-e",
+        # Mid-turn steering (jcronq/alice#966): a message sent while a
+        # chat turn runs is injected into it instead of queueing.
+        "ALICE_CLI_CONVERSATION=alice-console",
+        ALICE_CONTAINER,
+        CHAT_PODMAN_CLIENT,
+        "--socket",
+        CHAT_PODMAN_SOCKET,
+        "-p",
+        prompt,
+    ]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(), timeout=CHAT_PODMAN_TIMEOUT
+        )
+    except asyncio.TimeoutError:
+        proc.kill()
+        raise HTTPException(
+            status_code=504,
+            detail=f"alice-client timed out after {CHAT_PODMAN_TIMEOUT}s",
+        )
+    out = (stdout or b"").decode("utf-8", errors="replace").rstrip()
+    err = (stderr or b"").decode("utf-8", errors="replace").rstrip()
+    if proc.returncode != 0:
+        detail = err or out or f"alice-client exited {proc.returncode}"
+        raise HTTPException(status_code=502, detail=f"alice-client: {detail}")
+    return out or "[alice returned empty response]"
 
 
 def _ulid_ish() -> str:
@@ -2639,13 +2864,17 @@ async def _parse_chat_post(
     ``(text, files, reply_to, client_id)``.
 
     Multipart form shape: ``text`` field + repeated ``attachments`` file
-    parts. JSON shape: unchanged ``{text}`` (no attachments).
+    parts. JSON shape: ``{text, reply_to?, client_id?}`` (no attachments).
+    ``client_id`` is the <alice-chat> echo identity (alice#968), stored on
+    the row so the optimistic bubble and the persisted row reconcile by
+    id, not text; capped at 64 chars.
     """
     ctype = (request.headers.get("content-type") or "").lower()
     if ctype.startswith("multipart/"):
         form = await request.form()
         text = str(form.get("text") or "").strip()
         reply_to = str(form.get("reply_to") or "").strip() or None
+        client_id = str(form.get("client_id") or "").strip()[:64] or None
         # Duck-type: fastapi.UploadFile ≠ starlette.UploadFile at
         # runtime (FastAPI 0.100+ wraps the starlette type), so
         # ``isinstance`` on the fastapi alias skips real uploads.
@@ -2655,12 +2884,11 @@ async def _parse_chat_post(
             if hasattr(v, "read") and getattr(v, "filename", None)
         ]
         files = await _stage_chat_attachments(uploads)
-        client_id = str(form.get("client_id") or "").strip() or None
         return text, files, reply_to, client_id
     body = await request.json()
     text = (body.get("text") or "").strip()
     reply_to = (body.get("reply_to") or "").strip() or None
-    client_id = str(body.get("client_id") or "").strip() or None
+    client_id = str(body.get("client_id") or "").strip()[:64] or None
     return text, [], reply_to, client_id
 
 
@@ -2677,16 +2905,31 @@ def _chat_sort_key(row: dict[str, Any]) -> tuple[float, int]:
     return (float("inf"), 0)
 
 
+def _sort_messages_chrono(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Chronological (oldest-first). status-site already emits in order,
+    but an upstream pagination tweak that reversed the slice would
+    silently reorder the thread — cheap belt-and-braces so the UI's
+    append-only render stays correct."""
+    out = list(msgs or [])
+    out.sort(key=_chat_sort_key)
+    return out
+
+
 # status-site returns attachment ``url`` fields like ``/chat-upload/<date>/<file>``,
-# a path the browser can only resolve when it's talking to the status-site
-# directly. In alice-console the browser is on a different host/port, so
-# those relative URLs 404. Rewrite each attachment ``url`` to our own
-# session-gated proxy route so images survive a hard refresh.
+# which only resolves when the browser is talking to status-site directly;
+# in alice-console it's not, so a bare proxy of that URL 404s after a
+# hard refresh. Rewrite each attachment ``url`` to our own session-gated
+# proxy route so images survive a hard reload. In podman-exec mode the
+# attachments live under ``CHAT_ATTACH_DIR`` and are derived locally (no
+# upstream to rewrite); we attach a ``url`` to each attachment entry so
+# the same frontend render path works for both backends.
 _CHAT_UPLOAD_PREFIX = "/chat-upload/"
 _CHAT_ATTACHMENT_PROXY_PREFIX = "/api/chat/attachments/"
 
 
-def _rewrite_attachment_urls(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _rewrite_statussite_attachment_urls(
+    msgs: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     for m in msgs:
         if not isinstance(m, dict):
             continue
@@ -2699,12 +2942,62 @@ def _rewrite_attachment_urls(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]
     return msgs
 
 
+def _podman_attachment_stored_name(att: dict[str, Any]) -> str | None:
+    """Return the on-disk basename of a podman-mode attachment, if any.
+
+    ``path`` points at ``CHAT_ATTACH_DIR/<ulid>-<name>``; we expose the
+    basename so the client can hit ``/api/chat/attachments/<basename>``
+    without leaking the full host path. Falls back to ``name`` when the
+    stored path is missing (older rows written before this fix).
+    """
+    raw = att.get("path") or ""
+    if raw:
+        try:
+            p = Path(raw)
+        except (TypeError, ValueError):
+            return None
+        return p.name
+    name = att.get("name")
+    if isinstance(name, str) and name:
+        return name
+    return None
+
+
+def _decorate_podman_attachments(
+    msgs: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Attach ``url`` + ``content_type`` to every podman-mode attachment.
+
+    Covers both freshly-written rows (handled on write) and history rows
+    persisted before this fix landed (no ``url`` on disk). Mutates in
+    place and returns ``msgs`` for chainability.
+    """
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        for att in m.get("attachments") or []:
+            if not isinstance(att, dict):
+                continue
+            if not att.get("url"):
+                basename = _podman_attachment_stored_name(att)
+                if basename:
+                    att["url"] = _CHAT_ATTACHMENT_PROXY_PREFIX + basename
+            if not att.get("content_type"):
+                guess, _ = mimetypes.guess_type(att.get("name") or att.get("url") or "")
+                if guess:
+                    att["content_type"] = guess
+    return msgs
+
+
 @app.get("/api/chat")
 async def chat_get(
     _s: dict[str, Any] = Depends(require_session),
     before: str | None = None,
     limit: int | None = None,
 ) -> dict[str, Any]:
+    if CHAT_MODE == "podman-exec":
+        msgs = _sort_messages_chrono(_chat_podman_read(limit=limit if limit and limit > 0 else 200))
+        return {"messages": _decorate_podman_attachments(msgs)}
     c = await _chat_client()
     params: dict[str, Any] = {"limit": limit if limit and limit > 0 else 200}
     if before:
@@ -2715,41 +3008,72 @@ async def chat_get(
         data = r.json()
     except httpx.HTTPError as e:
         return {"messages": [], "error": f"status-site unreachable: {e}"}
-    # Normalize to chronological (oldest-first). status-site already
-    # emits in order, but any upstream pagination tweak that reversed
-    # the slice would silently reorder the thread — cheap belt-and-
-    # braces so the UI's append-only render stays correct.
-    msgs = list(data.get("messages") or [])
-    msgs.sort(key=_chat_sort_key)
-    data["messages"] = _rewrite_attachment_urls(msgs)
+    msgs = _sort_messages_chrono(data.get("messages") or [])
+    data["messages"] = _rewrite_statussite_attachment_urls(msgs)
     return data
 
 
 # Match ``<date>/<filename>`` with the same shape status-site enforces on
 # its ``/chat-upload/<date>/<file>`` handler — one date segment and one
 # filename segment, no traversal, no leading dot on the filename.
-_CHAT_ATTACHMENT_PATH_RE = re.compile(
+_CHAT_ATTACHMENT_DATED_RE = re.compile(
     r"^(?P<date>\d{4}-\d{2}-\d{2})/(?P<fname>[^/\x00][^/]*)$"
 )
+# Podman-mode attachments are a flat ``<ulid>-<safe-name>`` in ``CHAT_ATTACH_DIR``.
+_CHAT_ATTACHMENT_FLAT_RE = re.compile(r"^(?!\.)[^/\x00]+$")
+
+
+def _podman_attachment_path(name: str) -> Path | None:
+    """Resolve a flat basename inside ``CHAT_ATTACH_DIR`` safely."""
+    if not _CHAT_ATTACHMENT_FLAT_RE.match(name):
+        return None
+    try:
+        root = CHAT_ATTACH_DIR.resolve()
+    except OSError:
+        return None
+    try:
+        candidate = (root / name).resolve()
+        candidate.relative_to(root)
+    except (OSError, ValueError):
+        return None
+    if not candidate.is_file():
+        return None
+    return candidate
 
 
 @app.get("/api/chat/attachments/{path:path}")
 async def chat_attachment_proxy(
     path: str, _s: dict[str, Any] = Depends(require_session)
 ) -> Response:
-    """Session-gated proxy for status-site's ``/chat-upload/`` route.
+    """Session-gated route for attachment bytes.
 
-    status-site stores chat attachments under ``UPLOAD_DIR/chat/<date>/<file>``
-    and serves them at ``/chat-upload/<date>/<file>?k=<key>``. The browser
-    can't hit that endpoint directly — it's talking to alice-console, not
-    status-site — so this route forwards the request with the shared
-    status-site key already appended, after confirming the caller has a
-    valid alice-console session (same gate as every other chat route).
+    Two backends:
+
+    * podman-exec — read from ``CHAT_ATTACH_DIR / <flat-basename>``. The
+      path is a single segment matching what ``_chat_podman_send`` wrote
+      into ``user_row['attachments'][i]['url']``.
+    * status-site proxy — forward to status-site's
+      ``/chat-upload/<date>/<file>?k=<key>`` with the shared key already
+      appended, after confirming the caller has a valid alice-console
+      session. Same gate as every other chat route.
     """
-    m = _CHAT_ATTACHMENT_PATH_RE.match(path)
-    if not m:
+    if ".." in path.split("/"):
         raise HTTPException(status_code=404, detail="not found")
-    if m.group("fname").startswith(".") or ".." in path:
+
+    if CHAT_MODE == "podman-exec":
+        if "/" in path:
+            raise HTTPException(status_code=404, detail="not found")
+        fpath = _podman_attachment_path(path)
+        if fpath is None:
+            raise HTTPException(status_code=404, detail="not found")
+        ctype, _ = mimetypes.guess_type(fpath.name)
+        return Response(
+            content=fpath.read_bytes(),
+            media_type=ctype or "application/octet-stream",
+        )
+
+    m = _CHAT_ATTACHMENT_DATED_RE.match(path)
+    if not m or m.group("fname").startswith("."):
         raise HTTPException(status_code=404, detail="not found")
     key = _status_key()
     if not key:
@@ -2765,22 +3089,74 @@ async def chat_attachment_proxy(
     return Response(content=r.content, media_type=media_type)
 
 
+# Chat POSTs currently being handled. /healthz exposes it so the deploy
+# script only restarts the console when no chat send is in flight (a
+# podman-exec send holds its POST open for the whole Alice turn).
+_CHAT_INFLIGHT = 0
+
+
 @app.post("/api/chat")
 async def chat_post(
     request: Request, _s: dict[str, Any] = Depends(require_session)
 ) -> Response:
-    key = _status_key()
-    if not key:
-        raise HTTPException(status_code=503, detail="status-site key missing")
+    global _CHAT_INFLIGHT
+    _CHAT_INFLIGHT += 1
+    try:
+        return await _chat_post(request)
+    finally:
+        _CHAT_INFLIGHT -= 1
+
+
+async def _chat_post(request: Request) -> Response:
     text, files, reply_to, client_id = await _parse_chat_post(request)
     if not text and not files:
         raise HTTPException(status_code=400, detail="empty message")
+
+    if CHAT_MODE == "podman-exec":
+        now_iso = datetime.now(timezone.utc).isoformat()
+        attach_meta = []
+        for f in files:
+            stored_name = Path(f["path"]).name
+            att: dict[str, Any] = {
+                "name": f["name"],
+                "path": f["path"],
+                "bytes": f["bytes"],
+                "url": _CHAT_ATTACHMENT_PROXY_PREFIX + stored_name,
+            }
+            ctype = f.get("content_type")
+            if ctype:
+                att["content_type"] = ctype
+            attach_meta.append(att)
+        user_row = {
+            "id": uuid.uuid4().hex,
+            "from": "jason",
+            "text": text,
+            "at": now_iso,
+            "source": "alice-console",
+            "files": [f["name"] for f in files],
+            "attachments": attach_meta,
+        }
+        if client_id:
+            user_row["client_id"] = client_id
+        _chat_podman_append(user_row)
+        reply = await _chat_podman_send(text, attachments=attach_meta)
+        reply_row = {
+            "id": uuid.uuid4().hex,
+            "from": "alice",
+            "text": reply,
+            "at": datetime.now(timezone.utc).isoformat(),
+            "source": "podman-exec",
+        }
+        _chat_podman_append(reply_row)
+        return JSONResponse({"ok": True, "user": user_row, "reply": reply_row})
+
+    key = _status_key()
+    if not key:
+        raise HTTPException(status_code=503, detail="status-site key missing")
     c = await _chat_client()
     # status-site's handle_chat expects the shared key in the BODY
     # (not the ?k= query param — that's for SSE/reads only), plus
     # ``text`` and an optional ``files`` array of ``{name, data (b64)}``.
-    # We piggyback a ``source`` tag so downstream can tell where the row
-    # came from.
     payload: dict[str, Any] = {
         "key": key,
         "text": text,
@@ -2806,7 +3182,37 @@ async def chat_post(
 async def chat_stream(
     _s: dict[str, Any] = Depends(require_session),
 ) -> StreamingResponse:
-    """Proxy SSE from status-site. Each tick rides page:chat updates."""
+    """SSE — status-site proxy on production, heartbeat-only in podman-exec mode.
+
+    The frontend treats any event (even unknown ones) as a hint to refetch
+    /api/chat, so a bare heartbeat is sufficient to keep the EventSource
+    connection alive. In podman-exec mode the chat log is updated inline
+    by the POST handler before it returns, so the 3-second belt-and-braces
+    poll on the frontend picks up the alice-side row on its own.
+    """
+    if CHAT_MODE == "podman-exec":
+
+        async def hb() -> Any:
+            # Prime with a snapshot event so the frontend does its initial
+            # refetch, then emit a comment heartbeat every 20s to keep
+            # intermediaries from closing the stream.
+            yield b'data: {"type":"snapshot"}\n\n'
+            while True:
+                try:
+                    await asyncio.sleep(20)
+                except asyncio.CancelledError:
+                    break
+                yield b": keepalive\n\n"
+
+        return StreamingResponse(
+            hb(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     key = _status_key()
     if not key:
         raise HTTPException(status_code=503, detail="status-site key missing")
@@ -3053,7 +3459,7 @@ async def alice_restart(
 ) -> dict[str, Any]:
     """Restart the whole alice container — needed to pick up new env vars."""
     r = subprocess.run(
-        ["sudo", "-n", "docker", "restart", ALICE_CONTAINER],
+        [*CONTAINER_CMD, "restart", ALICE_CONTAINER],
         capture_output=True,
         text=True,
         timeout=60,
@@ -3072,20 +3478,58 @@ async def alice_restart(
 async def inference_state(
     _s: dict[str, Any] = Depends(require_session),
 ) -> dict[str, Any]:
-    """Live snapshot of both llama-servers + GPU + host.
+    """Live snapshot of the configured llama-servers + GPU + host.
 
     Reads from the in-memory snapshot the background poller maintains.
     If a server is unreachable, its block carries unreachable_reason
     and the whole response still 200s.
+
+    GPU/VRAM/GTT + RAM/load are per-server (see the `gpu` and
+    `host_info` fields inside each `servers[*]` block), because each
+    llama-server may run on a different host from the alice-console
+    backend itself. The top-level `gpu` / `host` keys stay for
+    backward compat and reflect the FIRST llama-server's host.
     """
     servers_out: list[dict[str, Any]] = []
     for srv in LLAMA_SERVERS:
         props = await _fetch_llama_props(srv)
         servers_out.append(_server_snapshot(srv, props))
+
+    # Backward-compat top-level gpu/host — first server wins.
+    top_gpu: dict[str, Any] = _empty_remote_gpu()
+    top_host: dict[str, Any] = _empty_remote_host()
+    if servers_out:
+        first = servers_out[0]
+        top_gpu = first.get("gpu") or top_gpu
+        top_host = first.get("host_info") or top_host
+
+    # Shim: /api/inference/state's historical top-level shape used keys
+    # like `vram_total_bytes`, `vram_used_pct`, `gpu_busy_percent`
+    # mirroring alice-console's _gpu_snapshot. alice-hostinfo returns
+    # the new `vram_bytes_total`, `vram_bytes_used`, `busy_pct` shape.
+    # Expose BOTH on the top-level so legacy frontend JS keeps working
+    # if someone pulls an older bundle; the servers[*].gpu block only
+    # uses the new shape.
+    legacy_top_gpu = {
+        **top_gpu,
+        "vram_total_bytes": top_gpu.get("vram_bytes_total", 0),
+        "vram_used_bytes": top_gpu.get("vram_bytes_used", 0),
+        "gtt_total_bytes": top_gpu.get("gtt_bytes_total", 0),
+        "gtt_used_bytes": top_gpu.get("gtt_bytes_used", 0),
+    }
+    legacy_top_host = {
+        **top_host,
+        "load_1m": top_host.get("load_avg_1m"),
+        "ram_total_mb": (top_host.get("ram_bytes_total") or 0) // (1024 * 1024),
+        "ram_used_mb": (top_host.get("ram_bytes_used") or 0) // (1024 * 1024),
+        "ram_available_mb": (top_host.get("ram_bytes_available") or 0) // (1024 * 1024),
+        "swap_used_mb": (top_host.get("swap_bytes_used") or 0) // (1024 * 1024),
+    }
+
     return {
         "servers": servers_out,
-        "gpu": _gpu_snapshot(),
-        "host": _host_snapshot(),
+        "gpu": legacy_top_gpu,
+        "host": legacy_top_host,
         "generated_at_unix": int(time.time()),
         "recent_requests": _recent_requests_view(time.time()),
     }
@@ -3150,7 +3594,14 @@ async def _inference_shutdown() -> None:
 
 @app.get("/healthz")
 async def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": APP_NAME, "version": APP_VERSION}
+    return {
+        "ok": True,
+        "app": APP_NAME,
+        "version": APP_VERSION,
+        "instance": ALICE_CONSOLE_INSTANCE,
+        "chat_mode": CHAT_MODE,
+        "chat_inflight": _CHAT_INFLIGHT,
+    }
 
 
 # ---------- inference cache panel (backend/inference_cache.py) ----------
