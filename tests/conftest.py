@@ -100,6 +100,38 @@ def _reset_alice_prompts_default_loader():
     _prompts._default_loader = None
 
 
+@pytest.fixture(autouse=True)
+def _a2a_allow_all_content_classifier(monkeypatch):
+    """Default A2A transports in tests to an allow-all content classifier.
+
+    Production fails closed when no classifier is wired, which would
+    block every inbound in the many tests that construct
+    ``A2ATransport`` without one. Only injected when the caller omits
+    ``content_classifier``; ``tests/test_a2a_content_filter.py`` passes
+    it explicitly (including ``None``) to exercise the real behaviour.
+    No live LLM is ever called.
+    """
+    try:
+        from alice_speaking.infra.a2a_content_filter import Verdict
+        from alice_speaking.transports.a2a import A2ATransport
+    except ImportError:  # minimal builds without a2a-sdk
+        yield
+        return
+
+    class _AllowAll:
+        async def classify(self, text: str) -> Verdict:
+            return Verdict("allow", "none", 0.0)
+
+    original = A2ATransport.__init__
+
+    def _init(self, *args, **kwargs):
+        kwargs.setdefault("content_classifier", _AllowAll())
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(A2ATransport, "__init__", _init)
+    yield
+
+
 @pytest.fixture
 def cfg(tmp_path: pathlib.Path) -> Config:
     """Minimal Config for tests. All paths live under tmp_path so tests
