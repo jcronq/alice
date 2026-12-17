@@ -1160,6 +1160,39 @@
     return el("span", { class: `badge badge-${state}`, text: state.replace("_", " ") });
   }
 
+  // "~" while the journal-based estimate is still converging.
+  function promptSizeText(s, t) {
+    const pe = s.prompt_estimate;
+    if (t.prompt_exact) return (t.prompt_tokens || 0).toLocaleString();
+    if (pe) return `${pe.approx ? "~" : ""}${pe.total.toLocaleString()} (est. from server log)`;
+    return `≥ ${(t.prompt_tokens || 0).toLocaleString()} (still loading)`;
+  }
+
+  function fmtEta(s) {
+    if (s == null) return "—";
+    s = Math.max(0, Math.round(s));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+    return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+  }
+
+  // Prompt bar label. While ingesting, /slots only knows tokens queued so
+  // far, so its "total" grows in batch chunks — use the hostinfo journal
+  // estimate when present, else say the total is a lower bound.
+  function promptBarLabel(s, pDone, pTotal) {
+    const pe = s.prompt_estimate;
+    if (s.state === "prompt_processing" && pe) {
+      const eta = pe.eta_s != null ? ` · ETA ${fmtEta(pe.eta_s)}` : "";
+      return `${pe.done_tokens.toLocaleString()} / ${pe.approx ? "~" : ""}${pe.total.toLocaleString()} tokens (${Math.floor(pe.progress_pct)}%)${eta}`;
+    }
+    if (pTotal <= 0) return "prompt —";
+    if (s.state === "prompt_processing" && !s.prompt_total_known) {
+      return `prompt ${pDone.toLocaleString()} / ≥ ${pTotal.toLocaleString()}`;
+    }
+    return `prompt ${pDone.toLocaleString()} / ${pTotal.toLocaleString()}`;
+  }
+
   // What is this slot working on? Exact fields come straight from
   // /slots; the client is a heuristic (LiteLLM logs on completion only).
   function renderSlotAttribution(s) {
@@ -1172,7 +1205,7 @@
       : "client unknown";
     return el("div", { class: "inf-slot-attr" }, [
       el("span", { class: "inf-attr-exact mono", title: "exact — from llama-server /slots",
-        text: `task ${s.task_id} · prompt ${t.prompt_exact ? "" : "≥ "}${fmtN(t.prompt_tokens)}${t.prompt_exact ? "" : " (still loading)"} · cache hit ${fmtN(s.n_prompt_tokens_cache)} · decoded ${fmtN(s.n_decoded)}` }),
+        text: `task ${s.task_id} · prompt ${promptSizeText(s, t)} · cache hit ${fmtN(s.n_prompt_tokens_cache)} · decoded ${fmtN(s.n_decoded)}` }),
       el("span", { class: "inf-attr-observed mono dim", title: "observed — first poll that saw this task (±2s; later if the console restarted mid-task)",
         text: `first seen ${t.first_seen_et} ET · ${fmtDuration(t.elapsed_s)} elapsed` }),
       el("span", { class: `inf-attr-client inf-attr-${a.kind || "unknown"}`, title: `heuristic — ${a.basis || ""}`,
@@ -1314,7 +1347,7 @@
         const pTotal = s.n_prompt_tokens_total || 0;
         const pProc = s.n_prompt_tokens_processed || 0;
         const pCache = s.n_prompt_tokens_cache || 0;
-        const pDone = Math.max(pProc, pCache);
+        const pDone = s.prompt_estimate ? s.prompt_estimate.done_tokens : Math.min(Math.max(pProc, pCache), pTotal || Infinity);
         const cacheFrac = pTotal > 0 ? (Math.min(pCache, pTotal) / pTotal) * 100 : 0;
         let ppFrac = 0;
         if (s.state === "generating" || s.state === "release_pending") ppFrac = 100;
@@ -1326,14 +1359,12 @@
         const genFrac = gTotal > 0 ? Math.min(gDone, gTotal) / gTotal * 100 : 0;
         const ppActive = s.state === "prompt_processing";
         const genActive = s.state === "generating";
-        const ppLabel = pTotal > 0
-          ? `prompt ${pDone.toLocaleString()} / ${pTotal.toLocaleString()}`
-          : "prompt —";
+        const ppLabel = promptBarLabel(s, pDone, pTotal);
         const genLabel = gTotal > 0
           ? `gen ${gDone.toLocaleString()} / ${gTotal.toLocaleString()}`
           : (gDone > 0 ? `gen ${gDone.toLocaleString()}` : "gen —");
         const bar = el("div", { class: "inf-progress-stack" }, [
-          el("div", { class: `inf-bar-row${ppActive ? " active" : ""}` }, [
+          el("div", { class: `inf-bar-row${ppActive ? " active" : ""}${s.prompt_estimate ? " inf-bar-row-stacked" : ""}` }, [
             el("div", { class: "inf-bar inf-bar-pp" }, [
               el("div", {
                 class: "inf-bar-fill inf-bar-cache",
@@ -1344,7 +1375,13 @@
                 style: `width: ${Math.max(0, Math.min(100, ppFrac))}%`,
               }),
             ]),
-            el("span", { class: "inf-bar-label mono", text: ppLabel }),
+            el("span", {
+              class: "inf-bar-label mono",
+              text: ppLabel,
+              title: s.prompt_estimate
+                ? `total estimated from llama-server log progress (range ${(s.prompt_estimate.total_lo || 0).toLocaleString()}–${s.prompt_estimate.total_hi != null ? s.prompt_estimate.total_hi.toLocaleString() : "?"}); ETA assumes current throughput`
+                : "",
+            }),
           ]),
           el("div", { class: `inf-bar-row${genActive ? " active" : ""}` }, [
             el("div", { class: "inf-bar inf-bar-gen" }, [

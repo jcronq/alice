@@ -12,6 +12,9 @@ Endpoints (all GET, no auth — assume LAN/WG only):
   gtt_bytes_used, gtt_bytes_total, gtt_used_pct, busy_pct, temp_c, power_w}`.
 - `/api/v1/host` — `{hostname, load_avg_{1m,5m,15m}, ram_bytes_*, swap_bytes_*}`.
 - `/api/v1/snapshot` — one-shot `{"gpu": ..., "host": ...}`.
+- `/api/v1/llama/progress` — llama-server prompt-processing progress +
+  estimated prompt total / ETA (journal metadata; see below).
+- `/api/v1/litellm/recent` — LiteLLM spend-log metadata (see below).
 - `/healthz` — `{ok: true, service, version}`.
 
 ## Install (systemd --user on the host — NOT inside the alice container)
@@ -38,6 +41,32 @@ shells `nvidia-smi` — both need direct access to host devices. Running
 on the host (systemd --user) is simpler than threading /sys + GPU
 devices into the alice container, and keeps the alice container's
 dependency surface small.
+
+## llama-server prompt progress
+
+`/api/v1/llama/progress` — per `(port, slot, task)` prompt-processing
+progress with an **estimated prompt total** and ETA. llama.cpp's `/slots`
+only reports tokens queued so far while a prompt is being ingested; the
+server's journal has `progress = 0.NN` on each `print_timing` line, which
+pins the total down. `llama_progress.py` follows
+`journalctl -u <unit> -f` for each unit in `ALICE_HOSTINFO_LLAMA_UNITS`
+(default `8033=llama-server.service,8034=llama-server-q4base.service`)
+and parses only the `select` / `launch_slot_` / `print_timing` /
+`release` lines with strict anchored regexes. Every other line is dropped
+unread, and no line text is stored. The service user needs journal read
+access (the `adm` group). Set `ALICE_HOSTINFO_LLAMA_FOLLOW=0` to disable.
+
+The `n_tokens` on the prompt-processing line excludes the cached prefix,
+but `progress` includes it. So the total is solved jointly with the
+unknown cache size from all samples (±0.005 rounding per sample). An LCP
+select's `f_keep × previous slot size` is used as a cache hint when it is
+consistent. Once the task is released, the exact total is the release
+`n_tokens` minus the generated tokens. `est_approx` stays true until the
+bounds are within 5% and progress ≥ 0.10. Backtest over 1,552 finished
+tasks: firm estimates had a median error of 0.2% and a max of 2.1%. ETA
+fits per-token time as linear in context position, giving a median
+error of 0%, with p10/p90 at −16%/+53% (concurrent slots shift
+throughput).
 
 ## LiteLLM request metadata
 

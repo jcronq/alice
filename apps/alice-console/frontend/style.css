@@ -930,6 +930,9 @@ table.channels-table select {
   text-align: right;
 }
 .inf-bar-row.active .inf-bar-label { color: var(--text); }
+/* Long "X / Y tokens (P%) · ETA" label: put it under a full-width bar. */
+.inf-bar-row.inf-bar-row-stacked { grid-template-columns: 1fr; gap: 0.15rem; }
+.inf-bar-row.inf-bar-row-stacked .inf-bar-label { text-align: left; min-width: 0; }
 
 /* badges — small color-coded state labels */
 .badge {
@@ -1051,7 +1054,8 @@ table.channels-table select {
   .inf-progress-stack, .inf-progress { grid-area: bar; min-width: 0; }
   .inf-slot-attr { grid-area: attr; }
   .inf-slot-attr > * { overflow-wrap: anywhere; }
-  .inf-bar-label { min-width: 0; }
+  .inf-bar-row { grid-template-columns: minmax(64px, 1fr) auto; }
+  .inf-bar-label { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 
   /* recent requests: table → stacked cards */
   .inf-req-head { flex-wrap: wrap; gap: 0.2rem 0.8rem; }
