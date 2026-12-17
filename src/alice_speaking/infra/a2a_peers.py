@@ -39,11 +39,21 @@ YAML shape (minimum)::
         # Optional: inbound tasks accepted per rolling hour. Excess
         # tasks fail fast without reaching Speaking.
         rate_limit_per_hour: 12
+        # Optional (default medium): inbound content filter. Tasks the
+        # classifier judges NSFW / illegal at this sensitivity fail with
+        # "Rejected by content policy (<category>)." and never reach
+        # Speaking. off | low | medium | high. Unknown values fail the
+        # load with a ValueError (same as a bad rate_limit_per_hour).
+        content_filter: medium
 
 Only ``peers.<id>.token_env`` is required for each entry. The
 ``identity_token_env`` falls back to ``ALICE_A2A_IDENTITY_TOKEN``
 (same default the client-side helper uses) so single-line configs
 stay single-line.
+
+Unregistered / catch-all inbound is always filtered at ``medium``.
+Thresholds and the classifier live in
+:mod:`alice_speaking.infra.a2a_content_filter`.
 
 The address book (``principals.yaml``) carries the outbound URL
 alongside each peer principal. We deliberately keep ``url`` out of
@@ -61,6 +71,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import yaml
+
+from .a2a_content_filter import DEFAULT_SENSITIVITY, normalize_sensitivity
 
 
 log = logging.getLogger(__name__)
@@ -86,6 +98,7 @@ class A2APeerEntry:
     outbound_token: Optional[str] = None
     scope: Optional[str] = None
     rate_limit_per_hour: Optional[int] = None
+    content_filter: str = DEFAULT_SENSITIVITY
 
 
 @dataclass
@@ -137,6 +150,10 @@ class A2APeersConfig:
             for e in self.peers
             if e.rate_limit_per_hour
         }
+
+    def content_filter_map(self) -> dict[str, str]:
+        """``principal_id → content_filter sensitivity`` for every peer."""
+        return {e.principal_id: e.content_filter for e in self.peers}
 
     def outbound_token_map(self) -> dict[str, str]:
         """``principal_id → token we present`` for per-peer overrides."""
@@ -235,6 +252,10 @@ def load(
                 raise ValueError(
                     f"{yaml_path}: peer {pid!r} rate_limit_per_hour must be > 0"
                 )
+        try:
+            content_filter = normalize_sensitivity(body.get("content_filter"))
+        except ValueError as exc:
+            raise ValueError(f"{yaml_path}: peer {pid!r} {exc}") from exc
         scope_raw = str(body.get("scope") or "").strip()
         peers.append(
             A2APeerEntry(
@@ -245,6 +266,7 @@ def load(
                 outbound_token=outbound_token,
                 scope=scope_raw or None,
                 rate_limit_per_hour=rate,
+                content_filter=content_filter,
             )
         )
 
