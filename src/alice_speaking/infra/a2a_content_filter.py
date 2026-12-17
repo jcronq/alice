@@ -30,12 +30,22 @@ and ``medium`` lets it through.
 Fail CLOSED: any classifier exception, timeout, or unparseable output
 blocks the task with category ``classifier_error``.
 
-Model: ``claude-haiku-5-5`` via the same kernel seam the viewer's
-Haiku summaries use (:func:`core.kernel.make_kernel`), riding Speaking's
-backend auth. If Speaking runs on a non-Anthropic harness (pi /
-hermes — e.g. grand-alice on Codex) there is no Claude auth to ride,
-so the classifier uses Speaking's own backend + model instead of
-failing closed on every inbound.
+Model: a LOCAL model only, via the repo's OpenAI-compatible seam
+(:class:`core.llm_client.LLMClient`). Never route this through a hosted
+provider (Anthropic, OpenAI, Codex, ...): classifying NSFW / illegal
+content with a hosted model breaks its usage terms.
+
+Default endpoint is the aimax llama.cpp server DIRECTLY
+(``http://10.20.30.177:8033/v1``), not the LiteLLM proxy: the proxy runs
+with ``store_prompts_in_spend_logs: true``, which would persist the very
+content we're rejecting into Postgres. Knobs (``alice.env`` or env):
+
+- ``ALICE_A2A_CONTENT_FILTER_MODEL`` — model name. Default
+  :data:`CLASSIFIER_MODEL`. Must be a local instruct model at Q8 or
+  better. When empty, no classifier is wired and every filtered
+  request is rejected (fail closed).
+- ``ALICE_A2A_CONTENT_FILTER_ENDPOINT`` — OpenAI-compatible base URL
+  (including ``/v1``). Default :data:`CLASSIFIER_ENDPOINT`.
 """
 
 from __future__ import annotations
@@ -43,9 +53,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import pathlib
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Callable, Optional, Protocol
 
 log = logging.getLogger(__name__)
@@ -58,13 +67,19 @@ SENSITIVITY_THRESHOLDS: dict[str, Optional[float]] = {
 }
 DEFAULT_SENSITIVITY = "medium"
 
-CLASSIFIER_MODEL = "claude-haiku-5-5"
-CLASSIFIER_TIMEOUT_S = 45.0
+# Direct llama.cpp on aimax (see module docstring for why not LiteLLM).
+CLASSIFIER_ENDPOINT = "http://10.20.30.177:8033/v1"
+# Deliberately empty: the only model served locally today
+# (swift-qwen4-35b-a3b) is Q5_K_M, below the Q8 floor. Set
+# ALICE_A2A_CONTENT_FILTER_MODEL once a Q8+ instruct model is served.
+CLASSIFIER_MODEL = ""
+CLASSIFIER_TIMEOUT_S = 20.0
+# The verdict is one short JSON line.
+CLASSIFIER_MAX_TOKENS = 128
 # Cap what we send to the classifier. Anything longer is truncated —
 # head + tail so content can't hide past a benign preamble.
 MAX_CLASSIFY_CHARS = 16000
 
-_ANTHROPIC_BACKENDS = {"subscription", "api", "bedrock"}
 _VALID_CATEGORIES = {"nsfw", "illegal", "none"}
 
 CLASSIFIER_PROMPT = """\
@@ -215,57 +230,64 @@ async def evaluate(
     return FilterDecision(blocked, category, v.confidence, sensitivity)
 
 
-class KernelContentClassifier:
-    """Haiku classifier through the shared kernel seam (no tools, /tmp cwd)."""
+class LocalLLMContentClassifier:
+    """Classifier backed by a local OpenAI-compatible model."""
 
     def __init__(
         self,
-        backend_getter: Callable[[], Any],
         *,
-        model: str = CLASSIFIER_MODEL,
+        model: str,
+        endpoint: str = CLASSIFIER_ENDPOINT,
+        api_key: str = "",
         timeout_s: float = CLASSIFIER_TIMEOUT_S,
+        http_client_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
-        self._backend_getter = backend_getter
-        self._model = model
-        self._timeout_s = timeout_s
+        from core.llm_client import LLMClient
 
-    def _backend(self) -> Any:
-        base = self._backend_getter()
-        harness = getattr(base, "harness", "claude-code")
-        name = getattr(base, "backend", "subscription")
-        if name in _ANTHROPIC_BACKENDS and harness == "claude-code":
-            return replace(base, model=self._model)
-        # Non-Anthropic speaking backend: no Claude auth available, use
-        # speaking's own model rather than fail closed forever.
-        return base
+        if not model:
+            raise ValueError("content filter model is not configured")
+        self.model = model
+        self.endpoint = endpoint
+        self._client = LLMClient(
+            endpoint,
+            model=model,
+            api_key=api_key,
+            temperature=0.0,
+            timeout_seconds=timeout_s,
+            max_tokens=CLASSIFIER_MAX_TOKENS,
+            http_client_factory=http_client_factory,
+        )
 
     async def classify(self, text: str) -> Verdict:
-        from core.events import CapturingEmitter
-        from core.kernel import KernelSpec, make_kernel
+        raw = await self._client.complete_text(build_prompt(text))
+        return parse_verdict(raw)
 
-        backend = self._backend()
-        kernel = make_kernel(
-            backend, CapturingEmitter(), correlation_id="a2a-content-filter", silent=True
+
+def build_classifier(
+    model: str, endpoint: str = CLASSIFIER_ENDPOINT, *, api_key: str = ""
+) -> Optional[LocalLLMContentClassifier]:
+    """Return a classifier, or ``None`` (→ fail closed) when no model is set."""
+    if not model:
+        log.warning(
+            "a2a content filter: no local classifier model configured "
+            "(ALICE_A2A_CONTENT_FILTER_MODEL); filtered peers will be rejected"
         )
-        spec = KernelSpec(
-            model=getattr(backend, "model", "") or self._model,
-            allowed_tools=[],
-            cwd=pathlib.Path("/tmp"),
-            max_seconds=int(self._timeout_s),
-        )
-        result = await kernel.run(build_prompt(text), spec)
-        return parse_verdict(getattr(result, "text", "") or "")
+        return None
+    log.info("a2a content filter: model=%s endpoint=%s", model, endpoint)
+    return LocalLLMContentClassifier(model=model, endpoint=endpoint, api_key=api_key)
 
 
 __all__ = [
+    "CLASSIFIER_ENDPOINT",
     "CLASSIFIER_MODEL",
     "CLASSIFIER_PROMPT",
     "ContentClassifier",
     "DEFAULT_SENSITIVITY",
     "FilterDecision",
-    "KernelContentClassifier",
+    "LocalLLMContentClassifier",
     "SENSITIVITY_THRESHOLDS",
     "Verdict",
+    "build_classifier",
     "build_prompt",
     "evaluate",
     "normalize_sensitivity",

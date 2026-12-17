@@ -406,7 +406,7 @@ class SpeakingDaemon:
         self.a2a_transport: Optional["A2ATransport"] = None
         if cfg.a2a_enabled:
             from .transports.a2a import A2ATransport
-            from .infra.a2a_content_filter import KernelContentClassifier
+            from .infra.a2a_content_filter import build_classifier
 
             self.a2a_transport = A2ATransport(
                 port=cfg.a2a_port,
@@ -424,11 +424,12 @@ class SpeakingDaemon:
                 peer_rate_limits=cfg.a2a_peers.rate_limit_map(),
                 require_peer_token=cfg.a2a_peers.require_peer_token,
                 # Inbound content filter (NSFW / illegal → rejected before
-                # Speaking). Backend getter is lazy: _model_config is
-                # resolved further down __init__.
+                # Speaking). Local model only; None → fail closed.
                 peer_content_filters=cfg.a2a_peers.content_filter_map(),
-                content_classifier=KernelContentClassifier(
-                    lambda: self._model_config.speaking
+                content_classifier=build_classifier(
+                    cfg.a2a_content_filter_model,
+                    cfg.a2a_content_filter_endpoint,
+                    api_key=os.environ.get("LITELLM_MASTER_KEY", ""),
                 ),
                 events=self.events,
                 outbound_tokens=_a2a_outbound_tokens(
