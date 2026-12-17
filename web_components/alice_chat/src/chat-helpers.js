@@ -25,10 +25,37 @@ export function isNearTop(el, threshold = LOAD_OLDER_THRESHOLD_PX) {
 }
 
 // Stable identity for a server chat row, so overlapping snapshots and
-// older pages fold into one list. Working-groups are keyed by turn.
+// older pages fold into one list. Working-groups are keyed by turn; rows
+// carrying the sender's ``client_id`` (stamped by <alice-chat> on send and
+// echoed back by the backend) are keyed by it, so the optimistic echo and
+// the persisted row share one key regardless of whose clock stamped ``at``.
 export function chatRowKey(m) {
   if (m.variant === "working-group") return "wg:" + m.turn_id;
+  if (m.client_id) return "cid:" + m.client_id;
   return (m.from || "") + "|" + (m.at || "") + "|" + (m.text || "");
+}
+
+// Random per-send id the backend persists as ``client_id``.
+export function newClientId() {
+  try {
+    if (globalThis.crypto && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+  } catch (_) {}
+  return "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}
+
+// Index into ``pending`` (optimistic echoes, oldest first) of the echo the
+// server row ``row`` confirms, or -1. Matches on ``client_id`` when the
+// backend echoed it; otherwise (older backends) the oldest pending echo
+// from the same sender with identical text.
+export function matchPendingEcho(pending, row) {
+  if (!row || row._pending) return -1;
+  if (row.client_id) {
+    return pending.findIndex(p => p.client_id === row.client_id);
+  }
+  return pending.findIndex(p =>
+    p.from === row.from && String(p.text || "").trim() === String(row.text || "").trim());
 }
 
 // ``at`` of the earliest real (non working-group) message with a parsable

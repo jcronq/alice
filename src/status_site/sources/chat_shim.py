@@ -67,6 +67,9 @@ def translate_send_body(body: Any) -> dict:
     rt = body.get("reply_to")
     if isinstance(rt, str) and rt.strip():
         out["reply_to"] = rt.strip()
+    cid = body.get("client_id")
+    if isinstance(cid, str) and cid.strip():
+        out["client_id"] = cid.strip()
     return out
 
 

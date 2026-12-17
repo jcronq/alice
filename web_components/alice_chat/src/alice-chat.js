@@ -36,6 +36,8 @@ import {
   isNearTop,
   isNearBottom,
   chatRowKey,
+  newClientId,
+  matchPendingEcho,
   earliestAt,
   shouldSubmitOnKey,
   imageFilesFromClipboard,
@@ -442,6 +444,7 @@ export class AliceChatElement extends HTMLElement {
       } catch {}
     }
     this._rendered = new Map(); // key -> element
+    this._pending = [];         // optimistic echoes awaiting their server row
     this._cutoff = 0;           // epoch-seconds for "clear view"
     this._es = null;
     this._pollTimer = null;
@@ -460,6 +463,7 @@ export class AliceChatElement extends HTMLElement {
     const log = this._log;
     if (log) log.innerHTML = "";
     this._rendered.clear();
+    this._pending = [];
   }
   async sendText(text, opts = {}) { return this._doSend(text, opts); }
 
@@ -518,6 +522,7 @@ export class AliceChatElement extends HTMLElement {
     if (["endpoint", "history", "stream"].includes(name)) {
       if (this._es) { try { this._es.close(); } catch {} this._es = null; }
       this._rendered.clear();
+      this._pending = [];
       if (this._log) this._log.innerHTML = "";
       this._loadHistory().then(() => this._startStream());
     }
@@ -627,6 +632,23 @@ export class AliceChatElement extends HTMLElement {
   _renderRow(raw, {prepend = false} = {}) {
     const row = normalizeRow(raw);
     const key = chatRowKey(row);
+    // The server row confirming one of our optimistic echoes replaces the
+    // echo in place (server ``at`` / attachment URLs win) instead of
+    // rendering a second bubble — echo and row are stamped by different
+    // clocks, so ``from|at|text`` alone can't fold them (queued sends).
+    const pi = matchPendingEcho(this._pending, row);
+    if (pi !== -1) {
+      const echo = this._pending.splice(pi, 1)[0];
+      const old = this._rendered.get(echo._key);
+      this._rendered.delete(echo._key);
+      if (this._rendered.has(key)) { old?.remove(); return; }
+      const el = this._makeRowElement(row);
+      el._row = row;
+      this._rendered.set(key, el);
+      if (old && old.parentNode) old.replaceWith(el);
+      else this._log.appendChild(el);
+      return;
+    }
     if (this._rendered.has(key)) return;
     const at = parseAt(row.at);
     if (at && this._cutoff && at < this._cutoff) return;
@@ -634,6 +656,7 @@ export class AliceChatElement extends HTMLElement {
     const el = this._makeRowElement(row);
     el._row = row;
     this._rendered.set(key, el);
+    if (row._pending) this._pending.push({...row, _key: key});
     if (prepend) {
       this._log.insertBefore(el, this._log.firstChild);
     } else {
@@ -780,10 +803,16 @@ export class AliceChatElement extends HTMLElement {
         return {name: f.name || "attachment", bytes: f.size || 0};
       }
     });
+    // ``client_id`` travels with the POST; backends persist it on the
+    // row so the echo and the stored row share one identity (see
+    // chatRowKey / matchPendingEcho).
+    const clientId = newClientId();
     this._renderRow({
       from: "jason", text, at: now,
       attachments: liveAtts,
-      id: "local:" + now + ":" + Math.random().toString(36).slice(2, 7),
+      id: "local:" + clientId,
+      client_id: clientId,
+      _pending: true,
     });
     this.setWorking(true);
     this._emit("alice-chat-send", {text, files, replyTo});
@@ -808,13 +837,14 @@ export class AliceChatElement extends HTMLElement {
       fd.append("text", text || "");
       if (replyTo) fd.append("reply_to", replyTo);
       fd.append("channel", this._channel);
+      fd.append("client_id", clientId);
       files.forEach((f, i) => {
         fd.append("attachments", f, attachmentName(f, i));
       });
       // Don't set Content-Type — the browser adds the boundary itself.
       fetchInit = {method: "POST", credentials: "same-origin", body: fd};
     } else {
-      const body = {text, files: [], channel: this._channel};
+      const body = {text, files: [], channel: this._channel, client_id: clientId};
       if (replyTo) body.reply_to = replyTo;
       fetchInit = {
         method: "POST",
