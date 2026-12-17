@@ -14,6 +14,8 @@ Endpoints (all GET, no auth — assume LAN/WG only):
 - `/api/v1/snapshot` — one-shot `{"gpu": ..., "host": ...}`.
 - `/api/v1/llama/progress` — llama-server prompt-processing progress +
   estimated prompt total / ETA (journal metadata; see below).
+- `/api/v1/llama/cache` — KV slot occupancy, RAM prompt-cache events and
+  per-task cached-vs-reprocessed tokens (journal metadata; see below).
 - `/api/v1/litellm/recent` — LiteLLM spend-log metadata (see below).
 - `/healthz` — `{ok: true, service, version}`.
 
@@ -67,6 +69,21 @@ tasks: firm estimates had a median error of 0.2% and a max of 2.1%. ETA
 fits per-token time as linear in context position, giving a median
 error of 0%, with p10/p90 at −16%/+53% (concurrent slots shift
 throughput).
+
+## llama-server KV / prompt cache
+
+`/api/v1/llama/cache` (`llama_cache.py`) rides the same journal follower
+and adds strict regexes for the cache lines this llama.cpp build prints at
+INFO: RAM prompt-cache evictions (with MiB), oversize skips (which carry
+the limit), failed restores, slot purges, checkpoint erasures, "no free KV
+space" retries, `model loaded` (restart), and context-exceeded/cancel
+errors. Per finished task the split is exact: total = release `n_tokens`
+− generated + 1, reprocessed = `prompt eval … / N tokens`, cached =
+total − reprocessed. Successful cache saves/loads, total cache size and
+entry count are **not** logged by this build, so the snapshot sets
+`ram_cache.totals_exposed = false`. `causes` on misses (restart, LRU
+eviction, new prefix, failed restore, RAM-cache eviction) and
+`cache_source` are heuristics. Journal backfill is 20k lines (≈6–8 h).
 
 ## LiteLLM request metadata
 

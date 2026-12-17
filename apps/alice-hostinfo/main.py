@@ -402,6 +402,14 @@ async def llama_progress() -> dict[str, Any]:
     return LLAMA_PROGRESS.snapshot()
 
 
+@app.get("/api/v1/llama/cache")
+async def llama_cache() -> dict[str, Any]:
+    """Per-port KV slot occupancy (journal), RAM prompt-cache events, and
+    the last ~40 tasks' cached-vs-reprocessed split. Numbers only; see
+    llama_cache.py for exact-vs-heuristic."""
+    return LLAMA_PROGRESS.cache_snapshot()
+
+
 @app.get("/healthz")
 async def healthz() -> dict[str, Any]:
     return {"ok": True, "service": APP_NAME, "version": APP_VERSION}

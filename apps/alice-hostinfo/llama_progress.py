@@ -38,13 +38,17 @@ import time
 from collections import OrderedDict
 from typing import Any, Callable, Iterable
 
+import llama_cache
+
 # `progress` is printed with 2 decimals → true value within ±0.005.
 # A hair of slack for float noise in the printf.
 PROGRESS_HALF_STEP = 0.0055
 MAX_TASKS = 64
 MAX_SAMPLES_PER_TASK = 400
 DONE_TTL_S = 15 * 60
-JOURNAL_BACKFILL_LINES = int(os.environ.get("ALICE_HOSTINFO_LLAMA_BACKFILL", "4000"))
+# ~20k lines ≈ 6-8 h of a busy server — enough for the cache panel's
+# 30-task history + 1 h eviction counts after a hostinfo restart.
+JOURNAL_BACKFILL_LINES = int(os.environ.get("ALICE_HOSTINFO_LLAMA_BACKFILL", "20000"))
 RESTART_BACKOFF_S = 5.0
 
 
@@ -70,7 +74,8 @@ _ID = r": id +(?P<slot>\d+) \| task "
 RE_SELECT = re.compile(
     _PFX + r"select" + _ID + r"-?\d+ \| selected slot by "
     r"(?:LCP similarity, f_sim_best = (?P<fsim>[\d.]+) \(> [\d.]+ thold\), f_keep = (?P<fkeep>[\d.]+)"
-    r"|LRU, n_tokens = (?P<lru_n>\d+), t_last = -?\d+)$"
+    r"|LRU, n_tokens = (?P<lru_n>\d+), t_last = -?\d+"
+    r"|id \(\d+\))$"
 )
 RE_LAUNCH = re.compile(
     _PFX + r"launch_slot_" + _ID + r"(?P<task>\d+) \| processing task, is_child = \d+$"
@@ -85,7 +90,7 @@ RE_GEN = re.compile(
     r"tg = +(?P<tg>[\d.]+) t/s(?:, tg_3s = +[\d.]+ t/s)?$"
 )
 RE_EVAL = re.compile(
-    _PFX + r"print_timing" + _ID + r"(?P<task>\d+) \| +(?P<kind>prompt eval|eval) time = +[\d.]+ ms / +(?P<n>\d+) tokens "
+    _PFX + r"print_timing" + _ID + r"(?P<task>\d+) \| +(?P<kind>prompt eval|eval) time = +(?P<ms>[\d.]+) ms / +(?P<n>\d+) tokens "
     r"\( *[\d.]+ ms per token, +[\d.]+ tokens per second\)$"
 )
 RE_RELEASE = re.compile(
@@ -243,6 +248,8 @@ class LlamaProgress:
         self._pending_select: dict[tuple[int, int], dict[str, Any]] = {}
         self._slot_size: dict[tuple[int, int], int] = {}
         self.units: dict[int, dict[str, Any]] = {}
+        # KV / prompt-cache bookkeeping (llama_cache.py) rides this follower.
+        self.cache = llama_cache.LlamaCacheLog()
 
     # -- ingest --
 
@@ -250,6 +257,12 @@ class LlamaProgress:
         """Parse one journal line. Returns True when it was a known
         metadata line. Anything else is discarded unread."""
         line = line.rstrip("\n")
+        hit = llama_cache.match(line)
+        if hit is not None:
+            with self._lock:
+                self.cache.apply(port, hit[0], hit[1])
+                self.units.setdefault(port, {})["last_line_ts"] = float(hit[1].group("ts"))
+            return True
         if " I slot " not in line:
             return False
         for rx, fn in (
@@ -298,12 +311,17 @@ class LlamaProgress:
                 # Observed: cached prefix = f_keep·prev − 1 (the slot's
                 # last token is re-evaluated).
                 sel["cache_hint"] = max(0, int(round(sel["f_keep"] * prev)) - 1)
-        else:
+        elif m.group("lru_n") is not None:
             sel.update(kind="lru", f_sim_best=None, f_keep=None)
             lru_n = int(m.group("lru_n"))
+            sel["prev_slot_tokens"] = lru_n  # what the slot actually held
             if lru_n:
                 self._slot_size[(port, slot)] = lru_n
+        else:
+            sel.update(kind="id", f_sim_best=None, f_keep=None)
         self._pending_select[(port, slot)] = sel
+        self.cache.on_select(port, slot, sel, float(m.group("ts")),
+                             int(m.group("lru_n")) if m.group("lru_n") is not None else None)
 
     def _on_launch(self, port: int, m: re.Match[str]) -> None:
         t = self._task(port, m)
@@ -339,8 +357,10 @@ class LlamaProgress:
         assert t is not None
         if m.group("kind") == "eval":
             t["n_gen_final"] = int(m.group("n"))
+            t["eval_ms"] = float(m.group("ms"))
         else:
             t["prompt_eval_tokens"] = int(m.group("n"))
+            t["prompt_eval_ms"] = float(m.group("ms"))
 
     def _on_release(self, port: int, m: re.Match[str]) -> None:
         n = int(m.group("n"))
@@ -353,6 +373,7 @@ class LlamaProgress:
         gen = t.get("n_gen_final")
         if gen is not None:
             t["prompt_total_exact"] = n - gen
+        self.cache.on_release(port, t, n, t["done_ts"])
 
     # -- view --
 
@@ -438,6 +459,18 @@ class LlamaProgress:
             }
         tasks.sort(key=lambda x: (x["phase"] == "done", -(x["updated_ts"] or 0)))
         return {"ok": True, "now": now, "units": units, "tasks": tasks}
+
+    def cache_snapshot(self, now: float | None = None) -> dict[str, Any]:
+        """KV occupancy / RAM prompt-cache events / per-task cache hits
+        (llama_cache.py). Numbers only."""
+        now = self._clock() if now is None else now
+        with self._lock:
+            live = [(p, t) for (p, _s, _t), t in self._tasks.items()]
+            ports = self.cache.snapshot(now, live)
+            for p in self.units:
+                ports.setdefault(str(p), None)
+        return {"ok": True, "now": now, "ports": {k: v for k, v in ports.items() if v is not None},
+                "following": {str(p): bool(u.get("following")) for p, u in sorted(self.units.items())}}
 
     # -- journal followers --
 

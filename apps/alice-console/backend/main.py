@@ -2873,3 +2873,11 @@ async def _inference_shutdown() -> None:
 @app.get("/healthz")
 async def healthz() -> dict[str, Any]:
     return {"ok": True, "app": APP_NAME, "version": APP_VERSION}
+
+
+# ---------- inference cache panel (backend/inference_cache.py) ----------
+import sys as _sys_ic  # noqa: E402
+
+from . import inference_cache as _inference_cache  # noqa: E402
+
+_inference_cache.register(app, _sys_ic.modules[__name__], require_session, FRONTEND_DIR)
