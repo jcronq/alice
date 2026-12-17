@@ -1,0 +1,101 @@
+/* Inference tab — KV & prompt-cache panel (inference_cache.js).
+   Slot hues validated for the dark surface (CVD-safe); cached = slot-0 teal,
+   reprocessed = neutral gray, big miss = --err + ⚠ icon + text label. */
+.icache-panel { margin-top: 1rem; min-width: 0; }
+.icache-head h2 { margin: 0 0 0.2rem; font-size: 1.1rem; }
+.icache-head p { margin: 0 0 0.6rem; }
+.icache-servers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr));
+  gap: 0.8rem;
+}
+.icache-server {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.75rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.icache-server-head { display: flex; flex-wrap: wrap; gap: 0.3rem 0.8rem; align-items: baseline; }
+.icache-server-head h3 { margin: 0; font-size: 0.95rem; }
+.icache-server-head .dim { font-size: 0.78rem; }
+.icache-block { margin-top: 0.8rem; min-width: 0; }
+.icache-block h4 {
+  margin: 0 0 0.4rem; font-size: 0.72rem; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted);
+}
+.icache-note { font-size: 0.78rem; margin: 0.4rem 0 0; }
+.icache-note.warn { color: var(--warn); }
+
+/* view 1 — occupancy */
+.icache-occ-bar {
+  display: flex; gap: 2px; height: 22px; width: 100%;
+  background: var(--bg); border: 1px solid var(--border-soft);
+  border-radius: 4px; overflow: hidden;
+}
+.icache-occ-seg { height: 100%; min-width: 3px; }
+.icache-occ-seg:first-child { border-radius: 3px 0 0 3px; }
+.icache-occ-seg.busy {
+  background-image: repeating-linear-gradient(135deg, rgba(255,255,255,0.18) 0 4px, transparent 4px 9px) !important;
+  background-blend-mode: normal;
+}
+.icache-occ-free {
+  flex: 1 1 auto; height: 100%;
+  background-image: repeating-linear-gradient(45deg, var(--border-soft) 0 2px, transparent 2px 8px);
+}
+.icache-occ-scale { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0 1rem; font-size: 0.74rem; margin-top: 0.2rem; }
+.icache-slot-list { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.35rem; }
+.icache-slot-row {
+  display: grid; grid-template-columns: 12px minmax(0, 1fr) auto;
+  gap: 0.1rem 0.5rem; align-items: center; font-size: 0.84rem;
+}
+.icache-slot-main { display: flex; flex-wrap: wrap; gap: 0.2rem 0.6rem; align-items: baseline; min-width: 0; }
+.icache-slot-sub { grid-column: 2 / -1; font-size: 0.74rem; }
+.icache-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; }
+.icache-sw-cached { background: #1fa88f; }
+.icache-sw-reproc { background: #5d6474; }
+.icache-state { font-size: 0.72rem; padding: 0 0.35rem; border-radius: 3px; border: 1px solid var(--border); color: var(--text-muted); }
+.icache-state-generating, .icache-state-prompt_processing { color: var(--text); border-color: var(--accent-dim); }
+.icache-owner { font-size: 0.78rem; color: var(--text-muted); text-align: right; }
+.icache-owner-exact, .icache-owner-matched { color: var(--text); }
+.icache-owner-heuristic { font-style: italic; }
+
+/* view 2 — RAM cache */
+.icache-ram-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 0.4rem; }
+.icache-stat { background: var(--bg-elev-2); border: 1px solid var(--border-soft); border-radius: 4px; padding: 0.35rem 0.5rem; min-width: 0; }
+.icache-stat-label { font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); }
+.icache-stat-value { font-size: 0.92rem; }
+.icache-stat-sub { font-size: 0.7rem; line-height: 1.3; }
+.icache-ev { display: flex; flex-wrap: wrap; gap: 0.2rem 0.8rem; font-size: 0.72rem; margin-top: 0.35rem; }
+
+/* view 3 — hit/miss strip */
+.icache-legend { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; font-size: 0.74rem; margin-bottom: 0.4rem; }
+.icache-strip { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; }
+.icache-hm-row { border-left: 3px solid transparent; padding-left: 0.45rem; min-width: 0; }
+.icache-hm-row.big-miss { border-left-color: var(--err); }
+.icache-hm-row.live { border-left-color: var(--accent-dim); }
+.icache-hm-head { display: flex; flex-wrap: wrap; gap: 0.15rem 0.6rem; align-items: baseline; font-size: 0.8rem; }
+.icache-hm-head .icache-owner { text-align: left; }
+.icache-hm-track { width: 100%; height: 12px; margin: 0.15rem 0; }
+.icache-hm-bar { display: flex; gap: 2px; height: 100%; min-width: 4px; }
+.icache-hm-cached { background: #1fa88f; height: 100%; border-radius: 3px 0 0 3px; }
+.icache-hm-reproc { background: #5d6474; height: 100%; border-radius: 0 3px 3px 0; min-width: 2px; }
+.icache-hm-row.big-miss .icache-hm-reproc { background: var(--err); }
+.icache-hm-nums { font-size: 0.72rem; }
+.icache-miss-tag { color: var(--err); font-weight: 600; font-size: 0.74rem; }
+.icache-err-tag { color: var(--warn); font-size: 0.74rem; }
+.icache-more { margin-top: 0.4rem; }
+.icache-more > summary {
+  min-height: 40px; display: flex; align-items: center; cursor: pointer;
+  color: var(--accent); font-size: 0.82rem;
+}
+.icache-more > .icache-strip { margin-top: 0.3rem; }
+.icache-causes { margin: 0.2rem 0 0; padding-left: 1rem; font-size: 0.74rem; }
+.icache-causes strong { color: var(--text); font-weight: 600; }
+
+@media (max-width: 720px) {
+  .icache-server { padding: 0.6rem; }
+  .icache-slot-row { grid-template-columns: 12px minmax(0, 1fr); }
+  .icache-slot-row .icache-owner { grid-column: 2; text-align: left; }
+}
