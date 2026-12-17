@@ -659,6 +659,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
     ctx._current_turn_kind = "cli"
     ctx._current_reply_channel = msg.origin
     ctx._current_principal_display_name = msg.principal.display_name
+    ctx._current_turn_replied = False
     error: Optional[str] = None
     try:
         # Lifecycle: notify the client the turn has been dispatched.
@@ -699,6 +700,10 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
         # path already uses.
         with contextlib.suppress(Exception):
             await ctx.cli_transport.signal_done(msg.origin)
+        # Follow-ups steered at this conversation that never reached
+        # the model roll over as the next turn (mirrors handle_signal).
+        with contextlib.suppress(Exception):
+            ctx._flush_mid_turn_inbox(msg.origin)
         ctx._current_turn_kind = prev_kind
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
