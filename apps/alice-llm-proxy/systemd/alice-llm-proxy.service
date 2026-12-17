@@ -1,0 +1,24 @@
+[Unit]
+Description=alice-llm-proxy — thin OpenAI-compatible proxy for local llama-servers (:4100)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+Environment=HOME=%h
+Environment=ALICE_LLM_PROXY_CONFIG=%h/apps/alice-llm-proxy/config.yaml
+Environment=ALICE_LLM_PROXY_DATA=%h/.local/state/alice-llm-proxy
+Environment=ALICE_LLM_PROXY_AUTH=%h/.config/alice-llm-proxy/auth.json
+Environment=ALICE_LLM_PROXY_PUBLIC_URL=http://10.20.30.177:4100
+# ALICE_LLM_PROXY_MASTER_KEY (same value clients send LiteLLM today)
+EnvironmentFile=%h/.config/alice-llm-proxy/proxy.env
+WorkingDirectory=%h/apps/alice-llm-proxy
+# One worker on purpose: in-flight + slot-affinity state is in-process.
+# --timeout-graceful-shutdown lets streams finish on restart.
+ExecStart=%h/apps/alice-llm-proxy/venv/bin/uvicorn main:app --host 0.0.0.0 --port 4100 --log-level warning --no-access-log --timeout-graceful-shutdown 30
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

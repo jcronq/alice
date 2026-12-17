@@ -1676,6 +1676,7 @@ async def _inference_poll_once() -> None:
                     _INFERENCE_SLOT_STATE.pop(k, None)
 
     await _refresh_spendlog(now)
+    await _refresh_proxy(now)
     await _refresh_llama_progress(now)
 
     _INFERENCE_HISTORY.append(
@@ -1845,6 +1846,25 @@ _SLOT_TASKS_ACTIVE: dict[tuple[str, int], dict[str, Any]] = {}
 _SLOT_TASKS_FINISHED: deque[dict[str, Any]] = deque(maxlen=400)
 _SPENDLOG_CACHE: dict[str, Any] = {"ts": 0.0, "rows": [], "error": None, "fetched_at": None}
 
+# alice-llm-proxy (aimax1 :4100) — the LiteLLM replacement. Its metadata
+# API knows each request's exact backend port + slot from the moment it
+# arrives (the proxy pins slots), so slot tiles and table rows get exact
+# request ids — in flight included — and a per-request viewer link
+# (/requests/<id>, behind the proxy's own login). Metadata only here.
+LLM_PROXY_URL = os.environ.get(
+    "ALICE_CONSOLE_LLM_PROXY_URL", f"http://{_SPENDLOG_DEFAULT_HOST}:4100"
+).strip().rstrip("/")
+LLM_PROXY_PUBLIC_URL = os.environ.get(
+    "ALICE_CONSOLE_LLM_PROXY_PUBLIC_URL", "http://10.20.30.177:4100"
+).strip().rstrip("/")
+LLM_PROXY_REFRESH_S = 2.0
+_PROXY_KEEP = (
+    "request_id", "client_ip", "client_name", "alias", "backend", "backend_port",
+    "slot", "affinity", "stream", "start_ts", "first_token_ts", "end_ts",
+    "prompt_tokens", "completion_tokens", "cached_tokens", "status", "phase",
+)
+_PROXY_CACHE: dict[str, Any] = {"ts": 0.0, "rows": [], "error": None, "fetched_at": None}
+
 try:
     from zoneinfo import ZoneInfo
 
@@ -1937,6 +1957,67 @@ def _track_slot_tasks(server: dict[str, Any], scrubbed: list[dict[str, Any]], no
     # Slots that vanished from the response entirely → finished.
     for key in [k for k in _SLOT_TASKS_ACTIVE if k[0] == server["name"] and k not in seen]:
         _SLOT_TASKS_FINISHED.append(_SLOT_TASKS_ACTIVE.pop(key))
+
+
+def _proxy_viewer_url(request_id: Any) -> str | None:
+    if not request_id or not LLM_PROXY_PUBLIC_URL:
+        return None
+    return f"{LLM_PROXY_PUBLIC_URL}/requests/{request_id}"
+
+
+async def _refresh_proxy(now: float) -> None:
+    """Pull alice-llm-proxy's recent + in-flight request metadata."""
+    if not LLM_PROXY_URL or now - _PROXY_CACHE["ts"] < LLM_PROXY_REFRESH_S:
+        return
+    _PROXY_CACHE["ts"] = now
+    try:
+        client = await _get_http_client()
+        r = await client.get(f"{LLM_PROXY_URL}/api/v1/requests/recent?limit=60", timeout=3.0)
+        r.raise_for_status()
+        data = r.json()
+        rows = []
+        for raw in data.get("rows") or []:
+            if not isinstance(raw, dict) or not raw.get("request_id"):
+                continue
+            row = {k: raw.get(k) for k in _PROXY_KEEP}
+            row["viewer_url"] = _proxy_viewer_url(row["request_id"])
+            rows.append(row)
+        _PROXY_CACHE.update(rows=rows, error=None, fetched_at=now)
+    except Exception as e:
+        _PROXY_CACHE["error"] = f"{type(e).__name__}: {str(e)[:80]}"
+
+
+def _proxy_request_on_slot(port: int, slot_id: int, *, in_flight: bool,
+                           near_ts: float | None = None) -> dict[str, Any] | None:
+    """Exact proxy request on (port, slot): the in-flight one, or the most
+    recent finished one that ended within SPENDLOG_MATCH_WINDOW_S of
+    `near_ts` (the slot task's last-seen time)."""
+    best = None
+    for r in _PROXY_CACHE["rows"]:
+        if r.get("backend_port") != port or r.get("slot") != slot_id:
+            continue
+        live = r.get("phase") not in (None, "done")
+        if in_flight != live:
+            continue
+        if not in_flight:
+            if near_ts is None or r.get("end_ts") is None:
+                continue
+            if abs(r["end_ts"] - near_ts) > SPENDLOG_MATCH_WINDOW_S:
+                continue
+        if best is None or (r.get("start_ts") or 0) > (best.get("start_ts") or 0):
+            best = r
+    if best is None:
+        return None
+    return {
+        "request_id": best["request_id"],
+        "viewer_url": best.get("viewer_url"),
+        "client": best.get("client_name") or _client_name(best.get("client_ip")),
+        "client_ip": best.get("client_ip"),
+        "model": best.get("alias"),
+        "phase": best.get("phase"),
+        "status": best.get("status"),
+        "affinity": best.get("affinity"),
+    }
 
 
 async def _refresh_spendlog(now: float) -> None:
@@ -2064,6 +2145,7 @@ def _slot_task_view(server_name: str, slot_id: int, now: float) -> dict[str, Any
         "prompt_exact": bool(task.get("prompt_exact")),
         "attribution": _attribute_active_slot(task, rows, now),
         "litellm": _task_litellm_link(task, rows, finished=False),
+        "proxy": _proxy_request_on_slot(task["port"], task["slot_id"], in_flight=True),
     }
 
 
@@ -2084,13 +2166,40 @@ def _slot_last_task_view(server_name: str, slot_id: int, now: float) -> dict[str
             "prompt_tokens": task.get("n_prompt"),
             "prompt_exact": bool(task.get("prompt_exact")),
             "litellm": _task_litellm_link(task, _SPENDLOG_CACHE["rows"], finished=True),
+            "proxy": _proxy_request_on_slot(
+                task["port"], task["slot_id"], in_flight=False, near_ts=task["last_seen"]
+            ),
         }
     return None
 
 
+def _proxy_rows_as_spendlog() -> list[dict[str, Any]]:
+    """alice-llm-proxy rows in the LiteLLM row shape (so grouping, roles
+    and overlap counts treat both sources the same) + exact slot/link."""
+    out = []
+    for p in _PROXY_CACHE["rows"]:
+        if p.get("start_ts") is None:
+            continue
+        out.append({
+            "request_id": p["request_id"],
+            "start_ts": p["start_ts"],
+            "end_ts": p.get("end_ts"),
+            "first_token_ts": p.get("first_token_ts"),
+            "model_group": p.get("alias"),
+            "requester_ip_address": p.get("client_ip"),
+            "prompt_tokens": p.get("prompt_tokens"),
+            "completion_tokens": p.get("completion_tokens"),
+            "status": p.get("status"),
+            "port": p.get("backend_port"),
+            "_proxy": p,
+        })
+    return out
+
+
 def _recent_requests_view(now: float) -> dict[str, Any]:
     rows = sorted(
-        (r for r in _SPENDLOG_CACHE["rows"] if r.get("start_ts") is not None),
+        (r for r in list(_SPENDLOG_CACHE["rows"]) + _proxy_rows_as_spendlog()
+         if r.get("start_ts") is not None),
         key=lambda r: r["start_ts"],
     )
     # Group: same client, start within SPENDLOG_GROUP_GAP_S of the
@@ -2123,7 +2232,11 @@ def _recent_requests_view(now: float) -> dict[str, Any]:
                 and o["start_ts"] < r["end_ts"] and r["start_ts"] < o["end_ts"]
             )
             slot_match = None
-            for t in reversed(finished):
+            px = r.get("_proxy")
+            if px is not None and isinstance(px.get("slot"), int):
+                slot_match = {"server": px.get("backend"), "slot_id": px["slot"],
+                              "task_id": None, "exact": True}
+            for t in ([] if px is not None else reversed(finished)):
                 m = _match_task_to_row(t, [r])
                 if m:
                     slot_match = {
@@ -2151,6 +2264,9 @@ def _recent_requests_view(now: float) -> dict[str, Any]:
                 "role": role,
                 "overlaps": overlaps,
                 "slot_match": slot_match,
+                "source": "proxy" if px is not None else "litellm",
+                "viewer_url": px.get("viewer_url") if px is not None else None,
+                "phase": px.get("phase") if px is not None else None,
             })
     out.sort(key=lambda x: x["start_unix"], reverse=True)
     return {
@@ -2159,6 +2275,11 @@ def _recent_requests_view(now: float) -> dict[str, Any]:
         "error": _SPENDLOG_CACHE["error"] if SPENDLOG_URL else "disabled (ALICE_CONSOLE_SPENDLOG_URL empty)",
         "fetched_age_s": round(now - _SPENDLOG_CACHE["fetched_at"], 1) if _SPENDLOG_CACHE["fetched_at"] else None,
         "litellm_logs_url": LITELLM_UI_LOGS_URL,
+        "proxy": {
+            "url": LLM_PROXY_PUBLIC_URL or None,
+            "ok": _PROXY_CACHE["error"] is None and bool(LLM_PROXY_URL),
+            "error": _PROXY_CACHE["error"],
+        },
         "rows": out[:SPENDLOG_DISPLAY_ROWS],
     }
 

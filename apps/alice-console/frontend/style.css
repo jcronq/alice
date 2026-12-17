@@ -997,6 +997,10 @@ table.channels-table select {
 /* LiteLLM Logs links (Recent requests: Request ID + matched Slot) */
 .inf-litellm-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
 .inf-litellm-link:hover { color: var(--accent, #7aa2f7); text-decoration-style: solid; }
+/* alice-llm-proxy request viewer links (exact per-request pages) */
+.inf-proxy-link { color: var(--accent, #7aa2f7); text-decoration: underline; text-underline-offset: 2px; }
+.inf-proxy-link:hover { text-decoration-thickness: 2px; }
+.inf-attr-exact.inf-attr-client { color: var(--text); }
 .inf-slot-links { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.6rem; }
 .inf-slot-link { color: var(--accent, #7aa2f7); font-weight: 500; }
 .inf-slot-link-note { font-size: 0.74rem; }
@@ -1119,7 +1123,8 @@ table.channels-table select {
   .inf-req-table tr.inf-req-shade { background: var(--bg-elev-2); }
   .inf-req-grouped td:first-child { box-shadow: none; }
   .inf-req-table tr.inf-req-grouped { border-left: 3px solid var(--accent-dim); }
-  .inf-litellm-link {
+  .inf-litellm-link,
+  .inf-proxy-link {
     display: inline-flex;
     align-items: center;
     min-height: 40px;

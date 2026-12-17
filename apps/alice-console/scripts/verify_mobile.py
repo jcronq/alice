@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Playwright mobile-layout pass for the alice-console Inference tab.
 
-PRIVACY: metadata only. Every request to the LiteLLM host is aborted at
-the network layer (no LiteLLM page is ever loaded) and no inference is
+PRIVACY: metadata only. Every request to the LiteLLM host and to the
+alice-llm-proxy viewer is aborted at the network layer (neither page is
+ever loaded) and no inference is
 sent. Checks layout geometry only: horizontal overflow, request-card
 field completeness, tap-target sizes, and desktop table shape.
 
@@ -25,6 +26,8 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 LITELLM_PREFIX = "http://10.20.30.177:4000/"
+# alice-llm-proxy: its /requests/<id> viewer shows prompts — never load it.
+PROXY_PREFIX = "http://10.20.30.177:4100/"
 VIEWPORTS = [("390x844", 390, 844, True), ("360x800", 360, 800, True),
              ("1440x900", 1440, 900, False)]
 # Fields every stacked request card must carry (data-label on each td).
@@ -99,7 +102,7 @@ GEOMETRY_JS = """(fields) => {
   out.slots = slots.length;
   slots.forEach(s => out.slotCols.push(getComputedStyle(s).gridTemplateColumns));
   out.slotCols = [...new Set(out.slotCols)];
-  out.links = panel.querySelectorAll('a.inf-litellm-link').length;
+  out.links = panel.querySelectorAll('a.inf-litellm-link, a.inf-proxy-link').length;
   return out;
 }"""
 
@@ -125,6 +128,7 @@ async def main() -> int:
                 await route.abort()
 
             await ctx.route(LITELLM_PREFIX + "**", _block)
+            await ctx.route(PROXY_PREFIX + "**", _block)
             await ctx.add_cookies([{"name": "alice_console_session", "value": mint_cookie(a.auth),
                                     "domain": host, "path": "/"}])
             page = await ctx.new_page()
