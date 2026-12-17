@@ -58,6 +58,11 @@ container). One command per host; it:
 
 Only the console unit is restarted — never Alice, llama, ComfyUI, manga-ui.
 
+After deploying, run the live check (every tab, Inference data, one "ping"):
+`python3 apps/alice-console/scripts/verify_live.py --host <host> --out /tmp/shots --ping`.
+The Inference header badge says `unknown` on hosts whose llama-servers run
+elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
+
 ## Per-host config
 
 Lives at **`~/.config/alice-console/console.env`** on each host (systemd
@@ -91,6 +96,7 @@ apps/alice-console/
 ├── systemd/alice-console.service          # unit template (deploy.sh renders @ROOT@)
 ├── scripts/deploy.sh                      # one-command deploy + hash verify
 ├── scripts/verify_local_backends.py       # Playwright, both configs, all fakes
+├── scripts/verify_live.py                 # post-deploy live check (tabs, inference, one ping)
 ├── scripts/verify_*.py                    # older targeted Playwright passes
 ├── requirements.txt
 └── venv/                                  # per host, not in git
