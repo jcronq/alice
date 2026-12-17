@@ -60,9 +60,9 @@ def test_occupancy_uses_slots_and_sums_pool():
 
 def test_task_owner_match_and_compression_cause():
     main._SPENDLOG_CACHE["rows"] = [
-        {"port": 8034, "end_ts": NOW - 600, "prompt_tokens": 300_000, "requester_ip_address": "10.20.30.199",
+        {"port": 8034, "end_ts": NOW - 600, "prompt_tokens": 300_000, "requester_ip_address": "10.20.30.199", "user_agent": "OpenAI/Python 2.54.0",
          "request_id": "r-old"},
-        {"port": 8034, "end_ts": NOW - 5, "prompt_tokens": 60_000, "requester_ip_address": "10.20.30.199",
+        {"port": 8034, "end_ts": NOW - 5, "prompt_tokens": 60_000, "requester_ip_address": "10.20.30.199", "user_agent": "OpenAI/Python 2.54.0",
          "request_id": "r-new"},
     ]
     _hostinfo([{
