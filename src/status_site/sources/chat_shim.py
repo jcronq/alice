@@ -98,9 +98,11 @@ def stream_chat(
     """
     log_path = cfg.chat_log
     pos = 0
+    inode = None
     try:
         if log_path.is_file():
-            pos = log_path.stat().st_size
+            st = log_path.stat()
+            pos, inode = st.st_size, st.st_ino
     except OSError:
         pos = 0
     last_beat = time.monotonic()
@@ -108,7 +110,18 @@ def stream_chat(
     while True:
         try:
             if log_path.is_file():
-                size = log_path.stat().st_size
+                st = log_path.stat()
+                size = st.st_size
+                if inode is not None and st.st_ino != inode:
+                    # Log was replaced (chat rewind / edit / delete
+                    # rewrites it atomically): tell the client to reload
+                    # rather than replaying or mis-seeking.
+                    inode, pos = st.st_ino, size
+                    wfile.write(b'data: {"type": "chat.reset"}\n\n')
+                    wfile.flush()
+                    last_beat = time.monotonic()
+                    continue
+                inode = st.st_ino
                 if size < pos:  # truncation / rotation
                     pos = 0
                 if size > pos:

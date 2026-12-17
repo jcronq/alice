@@ -180,6 +180,9 @@ class ViewerChatTransport:
         self._history_max = 200
         self._uvicorn_server: Optional[uvicorn.Server] = None
         self._server_task: Optional[asyncio.Task] = None
+        # Chat rewind / edit / delete backend (daemon._handle_context_request).
+        # ``None`` → the context routes answer 503.
+        self._context_handler = None
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -358,6 +361,14 @@ class ViewerChatTransport:
             items = items[-limit:]
         return list(items)
 
+    def set_context_handler(self, handler) -> None:
+        """Install the async ``handler(payload) -> (status, body)`` that
+        serves ``/api/viewer-chat/context`` (chat rewind / edit / delete
+        against the daemon's real LLM session). Loopback-only like every
+        other route here; display owners (status-site, alice-console)
+        call it on Jason's behalf."""
+        self._context_handler = handler
+
     # ------------------------------------------------------------------
     # HTTP app + routes
 
@@ -382,6 +393,11 @@ class ViewerChatTransport:
                 "/api/viewer-chat/health",
                 self._http_health,
                 methods=["GET"],
+            ),
+            Route(
+                "/api/viewer-chat/context",
+                self._http_context,
+                methods=["GET", "POST"],
             ),
         ]
         return Starlette(routes=routes)
@@ -445,6 +461,21 @@ class ViewerChatTransport:
                 "messages": self.history_for(channel_id, limit=limit),
             }
         )
+
+    async def _http_context(self, request: Request) -> Response:
+        if self._context_handler is None:
+            return JSONResponse({"error": "context editing unavailable"}, status_code=503)
+        if request.method == "GET":
+            payload: object = {"action": "info"}
+        else:
+            try:
+                payload = await request.json()
+            except (json.JSONDecodeError, ValueError):
+                return JSONResponse({"error": "expected JSON body"}, status_code=400)
+        if not isinstance(payload, dict):
+            return JSONResponse({"error": "expected JSON object"}, status_code=400)
+        status, body = await self._context_handler(payload)
+        return JSONResponse(body, status_code=status)
 
     async def _http_health(self, request: Request) -> Response:
         return JSONResponse(
