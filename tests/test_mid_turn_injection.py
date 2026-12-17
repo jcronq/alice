@@ -52,11 +52,21 @@ class _StubDaemon:
     """
 
     _channel_key = staticmethod(SpeakingDaemon._channel_key)
+    # Helpers the methods under test call through ``self``.
+    _format_mid_turn_block = SpeakingDaemon._format_mid_turn_block
+    _push_pi_steer = SpeakingDaemon._push_pi_steer
+    _mid_turn_delivered = SpeakingDaemon._mid_turn_delivered
+    _on_pi_steer_delivered = SpeakingDaemon._on_pi_steer_delivered
+    _on_pi_steer_closed = SpeakingDaemon._on_pi_steer_closed
+    _open_pi_steer = SpeakingDaemon._open_pi_steer
 
     def __init__(self) -> None:
         self.events = _StubEvents()
         self._queue = _StubQueue()
-        self._mid_turn_inbox: dict[str, list[tuple[str, Any]]] = {}
+        self._mid_turn_inbox: dict[str, list[tuple[str, Any, str]]] = {}
+        self._mid_turn_store = None
+        self._pi_steer = None
+        self.cli_transport = None
         self._current_reply_channel: Optional[ChannelRef] = None
         self._current_principal_display_name: Optional[str] = None
         self._current_turn_replied: bool = False
@@ -100,7 +110,9 @@ def test_divert_returns_true_for_same_channel_in_flight() -> None:
     )
     assert diverted is True
     key = "signal:+15551234567"
-    assert stub._mid_turn_inbox[key] == [("follow-up", sentinel)]
+    [(text, event, entry_id)] = stub._mid_turn_inbox[key]
+    assert (text, event) == ("follow-up", sentinel)
+    assert entry_id
 
 
 def test_divert_returns_false_for_different_channel() -> None:
@@ -149,7 +161,7 @@ def test_divert_accumulates_multiple_messages() -> None:
     fns["divert_to_mid_turn"](_signal_channel(), "second", object())
     fns["divert_to_mid_turn"](_signal_channel(), "third", object())
     key = "signal:+15551234567"
-    assert [t for t, _ in stub._mid_turn_inbox[key]] == ["first", "second", "third"]
+    assert [t for t, _e, _i in stub._mid_turn_inbox[key]] == ["first", "second", "third"]
 
 
 def test_divert_emits_event_per_message() -> None:
@@ -185,7 +197,7 @@ def test_hook_drains_and_returns_additional_context() -> None:
     stub._current_reply_channel = _signal_channel()
     stub._current_principal_display_name = "Jason"
     stub._mid_turn_inbox["signal:+15551234567"] = [
-        ("Oh and include Y", object()),
+        ("Oh and include Y", object(), "id-635"),
     ]
     fns = _bind(stub)
     result = asyncio.run(fns["post_hook"]({"tool_name": "Bash"}, "toolu_1", None))
@@ -204,9 +216,9 @@ def test_hook_drains_multiple_messages_in_order() -> None:
     stub._current_reply_channel = _signal_channel()
     stub._current_principal_display_name = "Jason"
     stub._mid_turn_inbox["signal:+15551234567"] = [
-        ("first thought", object()),
-        ("second thought", object()),
-        ("third thought", object()),
+        ("first thought", object(), "id-6642"),
+        ("second thought", object(), "id-5014"),
+        ("third thought", object(), "id-3717"),
     ]
     fns = _bind(stub)
     result = asyncio.run(fns["post_hook"]({"tool_name": "Bash"}, "toolu_1", None))
@@ -226,7 +238,7 @@ def test_hook_skips_drain_after_send_message_replied() -> None:
     stub._current_reply_channel = _signal_channel()
     stub._current_turn_replied = True
     stub._mid_turn_inbox["signal:+15551234567"] = [
-        ("stranded message", object()),
+        ("stranded message", object(), "id-1"),
     ]
     fns = _bind(stub)
     result = asyncio.run(fns["post_hook"]({"tool_name": "Bash"}, "toolu_1", None))
@@ -248,8 +260,8 @@ def test_flush_pushes_pending_events_to_dispatcher_queue() -> None:
     sentinel_a = object()
     sentinel_b = object()
     stub._mid_turn_inbox["signal:+15551234567"] = [
-        ("a", sentinel_a),
-        ("b", sentinel_b),
+        ("a", sentinel_a, "id-5410"),
+        ("b", sentinel_b, "id-2433"),
     ]
     fns = _bind(stub)
     fns["flush"](_signal_channel())
@@ -267,8 +279,8 @@ def test_flush_with_empty_inbox_is_noop() -> None:
 def test_flush_emits_event_with_count() -> None:
     stub = _StubDaemon()
     stub._mid_turn_inbox["signal:+15551234567"] = [
-        ("a", object()),
-        ("b", object()),
+        ("a", object(), "id-5410"),
+        ("b", object(), "id-2433"),
     ]
     fns = _bind(stub)
     fns["flush"](_signal_channel())

@@ -107,6 +107,8 @@ from .transports import (
 # external callers (tests, the viewer's narrative dump) keep their
 # ``from alice_speaking.daemon import …Event`` paths working.
 from .diagnostics import ContextProbe
+from .internal.mid_turn_store import MidTurnStore, recover as recover_mid_turn
+from kernels.pi.steer import PiSteerInbox
 from .transports.a2a import A2AEvent
 from .transports.cli import CLIEvent
 from .transports.discord import DiscordEvent
@@ -334,7 +336,19 @@ class SpeakingDaemon:
         # the text is what the hook surfaces; the event is what gets
         # pushed back onto the per-transport queue at turn-end if the
         # drain didn't run (e.g., a tool-less turn).
-        self._mid_turn_inbox: dict[str, list[tuple[str, Any]]] = {}
+        #
+        # Entries are ``(text, original_event, entry_id)``. ``entry_id``
+        # keys the durable record in ``_mid_turn_store`` and the pi
+        # steering receipt.
+        self._mid_turn_inbox: dict[str, list[tuple[str, Any, str]]] = {}
+        # Durable mirror of the inbox — survives a mid-turn restart;
+        # leftovers become surfaces at startup (see mid_turn_store).
+        self._mid_turn_store: Optional[MidTurnStore] = MidTurnStore(
+            cfg.state_dir / "mid-turn-inbox"
+        )
+        # Pi turns: the open per-turn steering inbox, or None. Set by
+        # ``_open_pi_steer`` (TurnRunner's pi_steer_factory).
+        self._pi_steer: Optional[PiSteerInbox] = None
         # Drain-stopper flag — flipped True by ``_send_message`` when
         # Alice replies on the inbound channel. Once she's emitted the
         # user-visible reply, further mid-turn injections would land
@@ -684,6 +698,7 @@ class SpeakingDaemon:
                 if os.environ.get("STATUS_DIR")
                 else cfg.mind_dir / "inner" / "status"
             ),
+            pi_steer_factory=self._open_pi_steer,
             hooks={
                 "PreToolUse": [
                     HookMatcher(
@@ -905,6 +920,10 @@ class SpeakingDaemon:
             # uniform start/cancel semantics; the only thing left
             # daemon-private is the quiet-hours queue watcher (a
             # cross-cutting concern, not an event source).
+            # Follow-ups that were sitting in the mid-turn inbox when
+            # the previous process died: re-queue them as surfaces.
+            self._recover_mid_turn_inbox()
+
             ctx = _dispatch_module.DaemonContext(self)
 
             # Startup phase: best-effort one-shot tasks that prime
@@ -1326,12 +1345,16 @@ class SpeakingDaemon:
         proceed with normal queueing (start a new turn after the
         current one finishes).
 
-        Producers (Signal ``_produce``, CLI accept loop, etc.) call
+        Producers (Signal ``_produce``, CLI ``_produce``, Gmail) call
         this with the inbound's canonical channel + display text +
         the transport's original event object. The event is what we
         push back onto the per-transport queue at turn-end if the
-        drain hook didn't fire (so a tool-less turn doesn't black-hole
-        the message).
+        drain didn't deliver it (so a tool-less turn doesn't
+        black-hole the message).
+
+        Drains: Claude Code turns via the PostToolUse hook; pi turns
+        via the per-turn steer inbox (pushed here, immediately). The
+        message is also persisted so a restart can't lose it.
         """
         # No in-flight turn, no channel to inject into.
         if self._current_reply_channel is None:
@@ -1345,20 +1368,138 @@ class SpeakingDaemon:
         new_key = self._channel_key(channel)
         if cur_key != new_key:
             return False
-        self._mid_turn_inbox.setdefault(cur_key, []).append((text, original_event))
+        entry_id = uuid.uuid4().hex[:12]
+        self._mid_turn_inbox.setdefault(cur_key, []).append(
+            (text, original_event, entry_id)
+        )
+        store = getattr(self, "_mid_turn_store", None)
+        if store is not None:
+            store.add(
+                entry_id,
+                {
+                    "channel": cur_key,
+                    "transport": channel.transport,
+                    "principal": self._current_principal_display_name or "",
+                    "text": text or "",
+                    "ts": time.time(),
+                    "delivered": False,
+                },
+            )
+        steered = self._push_pi_steer(entry_id, text)
         self.events.emit(
             "mid_turn_inbound_diverted",
             channel=cur_key,
             text_chars=len(text or ""),
             pending=len(self._mid_turn_inbox[cur_key]),
+            entry_id=entry_id,
+            transport="pi-steer" if steered else "inbox",
         )
         return True
 
+    def _format_mid_turn_block(self, texts: list[str]) -> str:
+        """The user-visible block both drains inject (hook + pi steer)."""
+        principal = self._current_principal_display_name or "the user"
+        if len(texts) == 1:
+            header = (
+                f"--- {principal} sent a follow-up message while you "
+                "were working on this turn ---"
+            )
+        else:
+            header = (
+                f"--- {principal} sent {len(texts)} follow-up messages "
+                "while you were working on this turn ---"
+            )
+        body_lines = [f"{principal}: {text}" for text in texts]
+        return "\n".join([header, *body_lines])
+
+    # -- pi steering -----------------------------------------------------
+
+    def _push_pi_steer(self, entry_id: str, text: str) -> bool:
+        steer = getattr(self, "_pi_steer", None)
+        if steer is None or not steer.active or not text:
+            return False
+        return steer.push(entry_id, self._format_mid_turn_block([text]))
+
+    def _open_pi_steer(self, turn_id: str) -> PiSteerInbox:
+        """TurnRunner's ``pi_steer_factory``: open this turn's steer
+        inbox, make it the drain target, and hand it anything that was
+        diverted between turn entry and kernel launch."""
+        if self._pi_steer is not None:
+            self._pi_steer.close()
+        inbox = PiSteerInbox(
+            self.cfg.state_dir / "pi-steer" / turn_id,
+            on_delivered=self._on_pi_steer_delivered,
+            on_close=self._on_pi_steer_closed,
+        ).open()
+        self._pi_steer = inbox
+        if self._current_reply_channel is not None and not self._current_turn_replied:
+            key = self._channel_key(self._current_reply_channel)
+            for text, _evt, entry_id in self._mid_turn_inbox.get(key, []):
+                inbox.push(entry_id, self._format_mid_turn_block([text]))
+        return inbox
+
+    def _on_pi_steer_closed(self, inbox: PiSteerInbox) -> None:
+        if self._pi_steer is inbox:
+            self._pi_steer = None
+
+    def _on_pi_steer_delivered(self, entry_id: str) -> None:
+        """Pi confirmed (user ``message_end``) that a steered message
+        reached the model. Pop it so the turn-end flush doesn't replay
+        it as a new turn; tell the sender it landed."""
+        for key, pending in list(self._mid_turn_inbox.items()):
+            for idx, (_text, event, eid) in enumerate(pending):
+                if eid != entry_id:
+                    continue
+                del pending[idx]
+                if not pending:
+                    self._mid_turn_inbox.pop(key, None)
+                self._mid_turn_delivered(key, [(_text, event, eid)], "pi-steer")
+                return
+
+    def _mid_turn_delivered(
+        self, key: str, entries: list[tuple[str, Any, str]], transport: str
+    ) -> None:
+        """Shared post-delivery bookkeeping for both drains."""
+        store = getattr(self, "_mid_turn_store", None)
+        if store is not None:
+            for _text, _evt, eid in entries:
+                # Keep the record until the turn ends: if the process
+                # dies mid-turn the follow-up is still unanswered.
+                store.mark(eid, delivered=True)
+        self.events.emit(
+            "mid_turn_drained",
+            channel=key,
+            count=len(entries),
+            transport=transport,
+            entry_ids=[eid for _t, _e, eid in entries],
+        )
+        # Echo: release the sender's client with a "delivered" ack
+        # (CLI: the second alice-client connection is waiting).
+        cli = getattr(self, "cli_transport", None)
+        cur = self._current_reply_channel
+        for _text, event, _eid in entries:
+            if (
+                cli is not None
+                and isinstance(event, CLIEvent)
+                # Same connection as the running turn: its ``done``
+                # belongs to that turn — don't close it early.
+                and not (cur is not None and cur.address == event.message.origin.address)
+            ):
+                with contextlib.suppress(RuntimeError):
+                    asyncio.get_running_loop().create_task(
+                        cli.signal_steered(event.message.origin),
+                        name="cli-steered-ack",
+                    )
+
     def _flush_mid_turn_inbox(self, channel: "ChannelRef") -> None:
         """Called at turn-end. Any messages still in the mid-turn inbox
-        for this channel didn't get drained by the PostToolUse hook
-        (probably a tool-less turn) — push them back into normal
-        circulation so they become the next turn's prompt.
+        for this channel didn't get drained (tool-less Claude turn, or
+        pi finished before its last steering check) — push them back
+        into normal circulation so they become the next turn's prompt.
+
+        Also retires this channel's durable records: the turn ended, so
+        delivered ones were seen by a completed turn and undelivered
+        ones are back on the dispatcher queue.
 
         The original transport events are stashed in the inbox tuples
         for exactly this purpose; each transport knows how to handle
@@ -1366,9 +1507,16 @@ class SpeakingDaemon:
         """
         key = self._channel_key(channel)
         pending = self._mid_turn_inbox.pop(key, [])
+        store = getattr(self, "_mid_turn_store", None)
+        if store is not None:
+            store.remove(
+                r["id"] for r in store.load_all()
+                if r.get("channel") == key and r.get("id")
+            )
         if not pending:
             return
-        for _text, event in pending:
+        for entry in pending:
+            event = entry[1]
             try:
                 self._queue.put_nowait(event)
             except asyncio.QueueFull:
@@ -1381,6 +1529,30 @@ class SpeakingDaemon:
             channel=key,
             message_count=len(pending),
         )
+
+    def _recover_mid_turn_inbox(self) -> None:
+        """Startup: leftover durable records mean the previous process
+        died mid-turn. Re-queue each as a surface (durable, handled by
+        the normal surface turn path)."""
+        # Per-turn pi steer dirs from a crashed process are dead weight;
+        # their messages live in the durable store, not there.
+        import shutil
+
+        shutil.rmtree(self.cfg.state_dir / "pi-steer", ignore_errors=True)
+        store = self._mid_turn_store
+        if store is None:
+            return
+        try:
+            n = recover_mid_turn(
+                store,
+                self._surface_watcher.surface_dir,
+                emit=self.events.emit,
+            )
+        except Exception:  # noqa: BLE001 — never block boot
+            log.exception("mid-turn inbox recovery failed")
+            return
+        if n:
+            log.info("recovered %d mid-turn message(s) as surfaces", n)
 
     # ------------------------------------------------------------------
     # Native Task interception via PreToolUse hook
@@ -1511,19 +1683,9 @@ class SpeakingDaemon:
         if not pending:
             return {}
 
-        principal = self._current_principal_display_name or "the user"
-        if len(pending) == 1:
-            header = (
-                f"--- {principal} sent a follow-up message while you "
-                "were working on this turn ---"
-            )
-        else:
-            header = (
-                f"--- {principal} sent {len(pending)} follow-up messages "
-                "while you were working on this turn ---"
-            )
-        body_lines = [f"{principal}: {text}" for text, _evt in pending]
-        additional_context = "\n".join([header, *body_lines])
+        additional_context = self._format_mid_turn_block(
+            [text for text, _evt, _eid in pending]
+        )
 
         self.events.emit(
             "mid_turn_context_injected",
@@ -1531,6 +1693,7 @@ class SpeakingDaemon:
             message_count=len(pending),
             chars=len(additional_context),
         )
+        self._mid_turn_delivered(key, pending, "claude-posttooluse")
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",

@@ -51,6 +51,16 @@ is appended to ``--tools``. Discovery lives in
 independent of ``KernelSpec.mcp_servers`` (in-process SDK servers),
 which is still dropped with ``pi_spec_field_dropped``.
 
+Mid-turn steering (2026-12-16): Claude Code turns get same-channel
+follow-ups via the speaking daemon's PostToolUse hook; ``hooks`` is
+dropped here, so the daemon instead attaches a
+:class:`kernels.pi.steer.PiSteerInbox` (:meth:`PiKernel.attach_steer`).
+PiKernel loads ``extensions/steer-inbox.js``, which injects each queued
+message with ``pi.sendUserMessage(text, {deliverAs: "steer"})`` — pi
+delivers it after the running tool batch finishes, before the next LLM
+call. Delivery is confirmed from the user ``message_end`` on pi's JSON
+stream; undelivered messages fall back to the daemon's turn-end flush.
+
 Pi's auto-compaction is not configured here; grand-Alice's expected
 dialogue length (short Signal threads) keeps us well under the
 default threshold. If auto-compaction becomes a problem we can add
@@ -78,6 +88,7 @@ from core.kernel import (
 from . import mcp_bridge as _mcp_bridge
 from . import transport as _transport_mod
 from .models_staging import ensure_pi_models_json
+from .steer import STEER_DIR_ENV, PiSteerInbox
 from .transport import stream_pi_events
 from .translator import PiEventTranslator
 
@@ -303,6 +314,19 @@ class PiKernel:
         self.correlation_id = correlation_id
         self.silent = silent
         self._cap = short_cap
+        # Mid-turn steering (see :mod:`kernels.pi.steer`). Attached by
+        # the speaking TurnRunner for user-facing turns only.
+        self._steer: Optional[PiSteerInbox] = None
+
+    def attach_steer(self, inbox: Optional[PiSteerInbox]) -> None:
+        """Wire a per-turn steering inbox into the next :meth:`run`.
+
+        Loads ``extensions/steer-inbox.js`` into pi and points it at
+        ``inbox.directory``; every pi event is fed to
+        :meth:`PiSteerInbox.observe` so delivery is confirmed from pi's
+        own user ``message_end``. The close-out turn never steers.
+        """
+        self._steer = inbox
 
     def _emit(self, event: str, **fields: Any) -> None:
         if self.silent:
@@ -383,7 +407,9 @@ class PiKernel:
         ``WAKE_TIMEOUT`` is the ultimate backstop.
         """
         closeout_spec = _dc_replace(spec, max_seconds=_CLOSEOUT_MAX_SECONDS)
-        closeout_argv = self._build_argv(_CLOSEOUT_PROMPT, closeout_spec)
+        closeout_argv = self._build_argv(
+            _CLOSEOUT_PROMPT, closeout_spec, steer=False
+        )
         # Silent translator — close-out output isn't surfaced to handlers
         # or the final KernelResult; it exists only to drive the pi
         # subprocess side effects (file writes) to completion.
@@ -420,10 +446,17 @@ class PiKernel:
                 **os.environ,
                 _mcp_bridge.MCP_CONFIG_ENV: _mcp_bridge.resolve_config_path(),
             }
+        steer = self._steer if _steer_extension_path() in argv else None
+        if steer is not None:
+            env = {**(env or os.environ), STEER_DIR_ENV: str(steer.directory)}
         async for event in stream_pi_events(argv, cwd=cwd, env=env):
+            if steer is not None:
+                steer.observe(event)
             await translator.handle(event, handlers)
 
-    def _build_argv(self, prompt: str, spec: KernelSpec) -> list[str]:
+    def _build_argv(
+        self, prompt: str, spec: KernelSpec, *, steer: bool = True
+    ) -> list[str]:
         # Read PI_BIN dynamically so test fixtures + runtime env
         # changes (ALICE_PI_BIN) take effect without needing a
         # module reload of kernels.pi.kernel.
@@ -496,6 +529,8 @@ class PiKernel:
         )
         if "send_message" in translated:
             argv.extend(["--extension", _send_message_extension_path()])
+        if steer and self._steer is not None and self._steer.active:
+            argv.extend(["--extension", _steer_extension_path()])
         if bridge_names:
             argv.extend(["--extension", _mcp_bridge_extension_path()])
             if translated:
@@ -580,3 +615,7 @@ def _send_message_extension_path() -> str:
 
 def _mcp_bridge_extension_path() -> str:
     return str(resources.files("kernels.pi").joinpath("extensions", "mcp-bridge.js"))
+
+
+def _steer_extension_path() -> str:
+    return str(resources.files("kernels.pi").joinpath("extensions", "steer-inbox.js"))
