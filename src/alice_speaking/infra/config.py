@@ -25,6 +25,10 @@ from ..signal_dispatch import (
     from_mapping as _signal_dispatch_from_mapping,
 )
 from .a2a_peers import A2APeersConfig, load as _load_a2a_peers
+from .a2a_content_filter import (
+    CLASSIFIER_ENDPOINT as A2A_CLASSIFIER_ENDPOINT,
+    CLASSIFIER_MODEL as A2A_CLASSIFIER_MODEL,
+)
 
 
 DEFAULT_ALICE_ENV = pathlib.Path.home() / ".config" / "alice" / "alice.env"
@@ -301,6 +305,12 @@ class Config:
         default_factory=lambda: DEFAULT_MIND_DIR / "config" / "a2a-peers.yaml"
     )
     a2a_peers: A2APeersConfig = field(default_factory=A2APeersConfig)
+    # Inbound A2A content filter — LOCAL model only (hosted providers'
+    # terms forbid NSFW/illegal classification). Empty model → no
+    # classifier → filtered peers fail closed. See
+    # :mod:`alice_speaking.infra.a2a_content_filter`.
+    a2a_content_filter_model: str = A2A_CLASSIFIER_MODEL
+    a2a_content_filter_endpoint: str = A2A_CLASSIFIER_ENDPOINT
 
     # Behavior (from alice.config.json, falls back to SPEAKING_DEFAULTS)
     speaking: dict[str, Any] = field(default_factory=lambda: dict(SPEAKING_DEFAULTS))
@@ -574,6 +584,14 @@ def load() -> Config:
         env={**os.environ, **{k: v for k, v in env.items() if v}},
     )
 
+    a2a_content_filter_model = (
+        from_any("ALICE_A2A_CONTENT_FILTER_MODEL", A2A_CLASSIFIER_MODEL) or ""
+    ).strip()
+    a2a_content_filter_endpoint = (
+        from_any("ALICE_A2A_CONTENT_FILTER_ENDPOINT", A2A_CLASSIFIER_ENDPOINT)
+        or A2A_CLASSIFIER_ENDPOINT
+    ).strip()
+
     return Config(
         signal_api=signal_api,
         signal_account=signal_account,
@@ -620,6 +638,8 @@ def load() -> Config:
         a2a_external_url=a2a_external_url,
         a2a_peers_path=a2a_peers_path,
         a2a_peers=a2a_peers,
+        a2a_content_filter_model=a2a_content_filter_model,
+        a2a_content_filter_endpoint=a2a_content_filter_endpoint,
         cozyhem_events_url=cozyhem_events_url,
         ws_gateway_enabled=ws_gateway_enabled,
         ws_gateway_host=ws_gateway_host,
