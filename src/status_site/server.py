@@ -755,6 +755,11 @@ def handle_chat(cfg: Config, d: dict) -> dict:
         reply_to = d.get("reply_to")
         if isinstance(reply_to, str) and reply_to.strip():
             record["reply_to"] = reply_to.strip()[:MAX_MSG_AT]
+        # <alice-chat>'s per-send id: persisted so the component can fold
+        # its optimistic echo into this row (keys differ on ``at`` otherwise).
+        client_id = d.get("client_id")
+        if isinstance(client_id, str) and client_id.strip():
+            record["client_id"] = client_id.strip()[:64]
         append_chat(cfg, record)
 
         doc = render_chat_surface(

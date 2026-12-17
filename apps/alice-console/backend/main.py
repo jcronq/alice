@@ -2500,8 +2500,9 @@ async def _stage_chat_attachments(
 
 async def _parse_chat_post(
     request: Request,
-) -> tuple[str, list[dict[str, Any]], str | None]:
-    """Normalize JSON-and-multipart POST bodies into ``(text, files, reply_to)``.
+) -> tuple[str, list[dict[str, Any]], str | None, str | None]:
+    """Normalize JSON-and-multipart POST bodies into
+    ``(text, files, reply_to, client_id)``.
 
     Multipart form shape: ``text`` field + repeated ``attachments`` file
     parts. JSON shape: unchanged ``{text}`` (no attachments).
@@ -2520,11 +2521,13 @@ async def _parse_chat_post(
             if hasattr(v, "read") and getattr(v, "filename", None)
         ]
         files = await _stage_chat_attachments(uploads)
-        return text, files, reply_to
+        client_id = str(form.get("client_id") or "").strip() or None
+        return text, files, reply_to, client_id
     body = await request.json()
     text = (body.get("text") or "").strip()
     reply_to = (body.get("reply_to") or "").strip() or None
-    return text, [], reply_to
+    client_id = str(body.get("client_id") or "").strip() or None
+    return text, [], reply_to, client_id
 
 
 def _chat_sort_key(row: dict[str, Any]) -> tuple[float, int]:
@@ -2635,7 +2638,7 @@ async def chat_post(
     key = _status_key()
     if not key:
         raise HTTPException(status_code=503, detail="status-site key missing")
-    text, files, reply_to = await _parse_chat_post(request)
+    text, files, reply_to, client_id = await _parse_chat_post(request)
     if not text and not files:
         raise HTTPException(status_code=400, detail="empty message")
     c = await _chat_client()
@@ -2653,6 +2656,9 @@ async def chat_post(
         payload["files"] = [{"name": f["name"], "data": f["data_b64"]} for f in files]
     if reply_to:
         payload["reply_to"] = reply_to
+    if client_id:
+        # <alice-chat> echo identity; status-site persists it on the row.
+        payload["client_id"] = client_id
     try:
         r = await c.post("/api/chat", json=payload)
         return Response(

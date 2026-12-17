@@ -62,6 +62,14 @@ out.notNearTop = ux.isNearTop({scrollTop: 400});
 // Dedup key.
 out.rowKeyMsg = ux.chatRowKey({from: "jason", at: "t1", text: "x"});
 out.rowKeyGroup = ux.chatRowKey({variant: "working-group", turn_id: "T"});
+out.rowKeyCid = ux.chatRowKey({from: "jason", at: 5, text: "x", client_id: "C1"});
+out.cidDistinct = ux.newClientId() !== ux.newClientId();
+const pend = [{from: "jason", text: "a", client_id: "P1"}, {from: "jason", text: "b ", client_id: "P2"}];
+out.matchCid = ux.matchPendingEcho(pend, {from: "jason", text: "zzz", client_id: "P2"});
+out.matchCidMiss = ux.matchPendingEcho(pend, {from: "jason", text: "a", client_id: "OTHER"});
+out.matchText = ux.matchPendingEcho(pend, {from: "jason", text: "b", at: "2026-12-16T21:48:03Z"});
+out.matchAlice = ux.matchPendingEcho(pend, {from: "alice", text: "a"});
+out.matchSelf = ux.matchPendingEcho(pend, {from: "jason", text: "a", _pending: true});
 
 // Earliest-at cursor.
 out.earliest = ux.earliestAt([
@@ -138,6 +146,13 @@ def test_stickiness_and_load_older(result):
 def test_dedup_and_earliest(result):
     assert result["rowKeyMsg"] == "jason|t1|x"
     assert result["rowKeyGroup"] == "wg:T"
+    assert result["rowKeyCid"] == "cid:C1"
+    assert result["cidDistinct"] is True
+    assert result["matchCid"] == 1
+    assert result["matchCidMiss"] == -1
+    assert result["matchText"] == 1
+    assert result["matchAlice"] == -1
+    assert result["matchSelf"] == -1
     assert result["earliest"] == "2026-11-06T01:00:00+00:00"
     assert result["earliestNone"] is None
 

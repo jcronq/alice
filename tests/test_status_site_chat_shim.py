@@ -128,7 +128,8 @@ def test_chat_send_shim_happy_path(live_status_site):
     base, cfg = live_status_site
     status, body = _post(
         base + f"/api/chat/send?k={KEY}",
-        {"text": "hello from shared", "channel": "default", "files": []},
+        {"text": "hello from shared", "channel": "default", "files": [],
+         "client_id": "cid-abc"},
     )
     assert status == 200
     assert body == {"ok": True}
@@ -138,6 +139,8 @@ def test_chat_send_shim_happy_path(live_status_site):
     row = json.loads(lines[0])
     assert row["from"] == "jason"
     assert row["text"] == "hello from shared"
+    # <alice-chat> echo identity persisted (folds the optimistic echo).
+    assert row["client_id"] == "cid-abc"
     # And a status-chat surface was dropped.
     surfaces = list(cfg.surface_dir.glob("*-status-chat.md"))
     assert len(surfaces) == 1
