@@ -3,8 +3,8 @@
 
 PRIVACY: never loads any LiteLLM page — every request to the LiteLLM
 host:port is aborted at the network layer. Checks only link attributes
-(href / target / rel), table shape, and that a click copies the request
-id (captured by stubbing document.execCommand). Sends no inference.
+(href / target / rel) on the Recent requests table AND every slot tile,
+table shape, and that a click copies the request id (captured by stubbing document.execCommand). Sends no inference.
 
 Usage (on the console host):
   ./venv/bin/python scripts/verify_litellm_links.py \
@@ -74,7 +74,18 @@ async def main() -> int:
         id_cells = await page.eval_on_selector_all(".inf-req-table td.inf-req-id", "els => els.length")
         slot_matched = await page.eval_on_selector_all(
             ".inf-req-table td.inf-req-slot", "els => els.filter(e => e.textContent.startsWith('#')).length")
-        slot_card_links = await page.eval_on_selector_all(".inf-slots a", "els => els.length")
+        # Slot tiles: every tile with a task line (in-flight or last
+        # finished) must carry exactly one LiteLLM Logs link.
+        tiles = await page.eval_on_selector_all(
+            ".inf-slots .inf-slot",
+            "els => els.map(e => { const a = e.querySelectorAll('a.inf-litellm-link');"
+            " const r = a[0] ? a[0].getBoundingClientRect() : null;"
+            " return {attr: !!e.querySelector('.inf-slot-attr'), last: !!e.querySelector('.inf-slot-last'),"
+            " n: a.length, href: a[0] ? a[0].href : null, target: a[0] ? a[0].target : null,"
+            " rel: a[0] ? a[0].rel : null, rid: a[0] ? (a[0].dataset.requestId || null) : null,"
+            " note: (e.querySelector('.inf-slot-link-note') || {}).textContent || null,"
+            " h: r ? r.height : null}; })")
+        slot_card_links = sum(t["n"] for t in tiles)
         copied = None
         if links:
             await page.evaluate("""() => { window.__copied = null; const orig = document.execCommand.bind(document);
@@ -91,7 +102,24 @@ async def main() -> int:
                 pass
             got = await page.evaluate("() => window.__copied")
             copied = got == want
+        slot_copied = None
+        matched_tile = page.locator(".inf-slots a.inf-litellm-link[data-request-id]").first
+        if await matched_tile.count():
+            want = await matched_tile.get_attribute("data-request-id")
+            await page.evaluate("() => { window.__copied = null; }")
+            try:
+                async with ctx.expect_page(timeout=5000) as pop:
+                    await matched_tile.click()
+                await (await pop.value).close()
+            except Exception:
+                pass
+            slot_copied = (await page.evaluate("() => window.__copied")) == want
         await b.close()
+    tiles_with_task = [t for t in tiles if t["attr"]]
+    slot_tiles_ok = all(
+        t["n"] == 1 and t["href"].startswith(LITELLM_PREFIX + "ui/") and "page=logs" in t["href"]
+        and t["target"] == "_blank" and "noopener" in t["rel"] and (t["rid"] or t["note"])
+        for t in tiles_with_task) and slot_card_links == len(tiles_with_task)
     shape_ok = bool(widths) and all(w == len(headers) for w in widths)
     href_ok = bool(links) and all(l["href"].startswith(LITELLM_PREFIX + "ui/") and "page=logs" in l["href"]
                                   and l["target"] == "_blank" and "noopener" in l["rel"] for l in links)
@@ -101,10 +129,17 @@ async def main() -> int:
         "id_links": sum("inf-req-id" in l["col"] for l in links),
         "slot_links": sum("inf-req-slot" in l["col"] for l in links), "slot_matched_cells": slot_matched,
         "hrefs": sorted({l["href"] for l in links}), "href_target_ok": href_ok,
-        "slot_card_links": slot_card_links, "click_copied_request_id": copied,
+        "slot_tiles": len(tiles), "slot_tiles_with_task": len(tiles_with_task),
+        "slot_tiles_last_finished": sum(t["last"] for t in tiles),
+        "slot_card_links": slot_card_links,
+        "slot_links_with_request_id": sum(bool(t["rid"]) for t in tiles),
+        "slot_link_notes": sorted({t["note"] for t in tiles if t["note"]}),
+        "slot_link_heights": sorted({round(t["h"]) for t in tiles if t["h"]}),
+        "slot_tiles_ok": slot_tiles_ok, "slot_click_copied_request_id": slot_copied,
+        "click_copied_request_id": copied,
         "litellm_requests_blocked": sorted(set(blocked)),
     }, indent=1))
-    return 0 if (shape_ok and href_ok and copied and slot_card_links == 0) else 1
+    return 0 if (shape_ok and href_ok and copied and slot_tiles_ok and slot_copied is not False) else 1
 
 
 if __name__ == "__main__":
