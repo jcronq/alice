@@ -2899,7 +2899,7 @@ async def structured_model_yml_get(
     return _structured_model_yml()
 
 
-@app.get("/api/config/model-options")
+@app.get("/api/model-options")
 async def model_options_get(
     backend: str = "",
     current: str = "",

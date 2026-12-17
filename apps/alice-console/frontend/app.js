@@ -126,7 +126,7 @@
   // ============== MODELS (model.yml) ==============
   async function loadModelsSection() {
     // Model dropdown options are fetched per card from
-    // /api/config/model-options (keyed by backend).
+    // /api/model-options (keyed by backend).
     const [m, p] = await Promise.all([
       api("/api/config/model-yml/structured"),
       api("/api/config/pi-models/structured").catch(() => ({ providers: [] })),
@@ -284,7 +284,7 @@
     card.appendChild(formRow("Backend", backendSelect));
 
     // --- Model dropdown ---
-    // Options come from /api/config/model-options keyed by the card's
+    // Options come from /api/model-options keyed by the card's
     // backend: Claude ids + "<family>-latest" aliases for
     // subscription/api/bedrock, live /v1/models (LiteLLM + llm-proxy)
     // for pi/litellm, free text for anything else. The current value
@@ -311,7 +311,7 @@
       let r;
       try {
         const qs = new URLSearchParams({ backend: forBackend || "", current: state.model || "" });
-        r = await api(`/api/config/model-options?${qs}`);
+        r = await api(`/api/model-options?${qs}`);
       } catch (ex) {
         r = { kind: "free", options: [], errors: [ex.message] };
       }

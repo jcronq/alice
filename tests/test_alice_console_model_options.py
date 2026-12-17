@@ -1,4 +1,4 @@
-"""alice-console — /api/config/model-options (per-backend model dropdown)."""
+"""alice-console — /api/model-options (per-backend model dropdown)."""
 
 from __future__ import annotations
 
@@ -81,5 +81,19 @@ def test_missing_catalogue_degrades(monkeypatch, tmp_path) -> None:
 
 def test_frontend_fetches_options_per_backend() -> None:
     js = (_CONSOLE_DIR / "frontend" / "app.js").read_text()
-    assert "/api/config/model-options?" in js
+    assert "/api/model-options?" in js
     assert "(not in list)" in js and "Custom…" in js
+
+
+def test_http_route_is_reachable() -> None:
+    """Guard against the ``/api/config/{name}`` catch-all shadowing it."""
+    from fastapi.testclient import TestClient
+
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t"}
+    try:
+        r = TestClient(main.app).get(
+            "/api/model-options", params={"backend": "pi", "current": "litellm/qwen-local"})
+    finally:
+        main.app.dependency_overrides.clear()
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "local" and r.json()["current_in_list"]
