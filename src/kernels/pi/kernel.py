@@ -39,6 +39,18 @@ session-dir degrades to ephemeral ``--no-session`` with a
 ``pi_session_dir_unavailable`` event — never crash the turn over
 missing persistence.
 
+MCP tools (2026-12-16): pi has no MCP client, so PiKernel bridges
+streamable-HTTP MCP servers listed in ``$ALICE_PI_MCP_CONFIG`` (default
+``~/alice-mind/config/mcp-servers.json``, Claude Code ``.mcp.json``
+shape: ``{"mcpServers": {"<name>": {"type": "http", "url": ...,
+"headers": {...}}}}``) via the ``extensions/mcp-bridge.js`` pi
+extension. Each remote tool appears as ``mcp__<server>__<tool>`` and
+is appended to ``--tools``. Discovery lives in
+:mod:`kernels.pi.mcp_bridge`; events ``pi_mcp_bridge`` /
+``pi_mcp_server_unreachable``. No config file → no change. This is
+independent of ``KernelSpec.mcp_servers`` (in-process SDK servers),
+which is still dropped with ``pi_spec_field_dropped``.
+
 Pi's auto-compaction is not configured here; grand-Alice's expected
 dialogue length (short Signal threads) keeps us well under the
 default threshold. If auto-compaction becomes a problem we can add
@@ -63,6 +75,7 @@ from core.kernel import (
     ThinkingLevel,
 )
 
+from . import mcp_bridge as _mcp_bridge
 from . import transport as _transport_mod
 from .models_staging import ensure_pi_models_json
 from .transport import stream_pi_events
@@ -400,7 +413,14 @@ class PiKernel:
         handlers: list[BlockHandler],
     ) -> None:
         cwd = str(spec.cwd) if spec.cwd is not None else None
-        async for event in stream_pi_events(argv, cwd=cwd):
+        env: Optional[dict[str, str]] = None
+        if _mcp_bridge_extension_path() in argv:
+            # Point the JS bridge at the same config the kernel used.
+            env = {
+                **os.environ,
+                _mcp_bridge.MCP_CONFIG_ENV: _mcp_bridge.resolve_config_path(),
+            }
+        async for event in stream_pi_events(argv, cwd=cwd, env=env):
             await translator.handle(event, handlers)
 
     def _build_argv(self, prompt: str, spec: KernelSpec) -> list[str]:
@@ -460,7 +480,15 @@ class PiKernel:
         # equivalent so the fallback trace shows exactly which
         # capabilities were lost — the Jason-Max-exhausted fallback
         # path used to drop WebFetch/WebSearch with no event.
+        # HTTP MCP bridge: discover tools from the configured MCP
+        # servers (cached ~60s) so their ``mcp__<server>__<tool>`` names
+        # can join the --tools allowlist — pi filters extension tools
+        # against it. No config → None → zero behavior change.
+        bridge_names = self._discover_mcp_tools()
+
         def _on_tool_drop(name: str) -> None:
+            if name in bridge_names:
+                return  # served by the MCP bridge, not lost
             self._emit("pi_tool_dropped", tool=name)
 
         translated = _translate_tools(
@@ -468,6 +496,10 @@ class PiKernel:
         )
         if "send_message" in translated:
             argv.extend(["--extension", _send_message_extension_path()])
+        if bridge_names:
+            argv.extend(["--extension", _mcp_bridge_extension_path()])
+            if translated:
+                translated.extend(n for n in bridge_names if n not in translated)
         if translated:
             argv.extend(["--tools", ",".join(translated)])
 
@@ -490,6 +522,34 @@ class PiKernel:
         # :meth:`_warn_unsupported_fields` and
         # :data:`_PI_UNSUPPORTED_SPEC_FIELDS`).
         return argv
+
+    def _discover_mcp_tools(self) -> list[str]:
+        """Return bridged MCP tool names (empty when no config).
+
+        Emits ``pi_mcp_bridge`` (server → tool count) when at least one
+        server answered, and ``pi_mcp_server_unreachable`` per server
+        that didn't. Never raises.
+        """
+        try:
+            found = _mcp_bridge.discover()
+        except Exception as exc:  # noqa: BLE001 — never break a turn
+            self._emit(
+                "pi_mcp_server_unreachable",
+                server="*",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return []
+        if found is None:
+            return []
+        for server, error in found.errors.items():
+            self._emit("pi_mcp_server_unreachable", server=server, error=error)
+        if found.tools:
+            self._emit(
+                "pi_mcp_bridge",
+                config=found.config_path,
+                servers={k: len(v) for k, v in found.tools.items()},
+            )
+        return found.tool_names
 
     def _stage_session_dir(self) -> Optional[str]:
         """Ensure the session JSONL directory exists and is writable.
@@ -516,3 +576,7 @@ class PiKernel:
 
 def _send_message_extension_path() -> str:
     return str(resources.files("kernels.pi").joinpath("extensions", "send-message.js"))
+
+
+def _mcp_bridge_extension_path() -> str:
+    return str(resources.files("kernels.pi").joinpath("extensions", "mcp-bridge.js"))

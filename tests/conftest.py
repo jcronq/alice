@@ -74,6 +74,10 @@ def _isolate_pi_models_staging(tmp_path_factory, monkeypatch):
     # Dest under tmp → even if a test writes a source, output is
     # contained.
     monkeypatch.setenv("PI_AGENT_DIR", str(isolation_dir / "pi-agent"))
+    # MCP bridge config: absent → PiKernel never probes real servers.
+    monkeypatch.setenv(
+        "ALICE_PI_MCP_CONFIG", str(isolation_dir / "absent-mcp-servers.json")
+    )
     yield
 
 

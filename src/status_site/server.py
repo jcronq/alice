@@ -666,13 +666,17 @@ def ingest_attachments(cfg: Config, raw_files: object, subdir: str) -> list[dict
     for i, (name, blob) in enumerate(blobs):
         ddir = cfg.upload_dir / subdir
         ddir.mkdir(parents=True, exist_ok=True, mode=0o755)
-        try: ddir.chmod(0o755)
-        except OSError: pass
+        try:
+            ddir.chmod(0o755)
+        except OSError:
+            pass
         path = ddir / f"{stamp}-{i}-{name}"
         with open(path, "xb") as f:
             f.write(blob)
-        try: path.chmod(0o644)
-        except OSError: pass
+        try:
+            path.chmod(0o644)
+        except OSError:
+            pass
         alias = os.path.join(
             cfg.upload_dir_alias, os.path.relpath(path, cfg.upload_dir)
         )

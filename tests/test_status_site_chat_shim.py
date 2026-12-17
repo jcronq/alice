@@ -14,14 +14,11 @@ Covers:
 
 from __future__ import annotations
 
-import io
 import json
 import socket
 import threading
 import time
 import urllib.request
-from http.server import ThreadingHTTPServer
-from pathlib import Path
 
 import pytest
 
