@@ -3,6 +3,8 @@
 One file. Endpoints:
   GET /api/v1/gpu    — AMD (sysfs) then NVIDIA (nvidia-smi), fallback none.
   GET /api/v1/host   — hostname, load avg, RAM used/total from /proc.
+  GET /api/v1/llama/progress — llama-server prompt-processing progress +
+      estimated prompt total, parsed from journal metadata lines.
   GET /api/v1/litellm/recent — last N LiteLLM spend-log rows, METADATA
       COLUMNS ONLY (ids, times, model, client IP, token counts). Used by
       the console's Inference tab to attribute slots to clients.
@@ -27,12 +29,33 @@ import socket
 import subprocess
 from typing import Any
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
-APP_NAME = "alice-hostinfo"
-APP_VERSION = "0.1.0"
+from llama_progress import LlamaProgress
 
-app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None)
+APP_NAME = "alice-hostinfo"
+APP_VERSION = "0.2.0"
+
+# llama-server journal followers (see llama_progress.py). Started in the
+# app lifespan so importing main (tests) doesn't spawn journalctl.
+# Disable with ALICE_HOSTINFO_LLAMA_FOLLOW=0.
+LLAMA_PROGRESS = LlamaProgress()
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    stop = None
+    if os.environ.get("ALICE_HOSTINFO_LLAMA_FOLLOW", "1") != "0":
+        stop = LLAMA_PROGRESS.start()
+    yield
+    if stop is not None:
+        stop.set()
+
+
+app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None,
+              lifespan=_lifespan)
 
 
 # ─── sysfs helpers ───
@@ -364,6 +387,19 @@ async def litellm_recent(limit: int = 30) -> dict[str, Any]:
     except Exception as e:
         # Type name only — never echo psql stderr.
         return {"ok": False, "error": type(e).__name__, "rows": []}
+
+
+# ─── llama-server prompt-processing progress (journal metadata) ───
+#
+# Numbers parsed by strict regexes from `journalctl -u <unit> -f`; no
+# line text is stored. See llama_progress.py.
+
+
+@app.get("/api/v1/llama/progress")
+async def llama_progress() -> dict[str, Any]:
+    """Per-(port, slot, task) prompt-processing progress with an estimated
+    prompt total + ETA. Numbers only. `est_approx` = still converging."""
+    return LLAMA_PROGRESS.snapshot()
 
 
 @app.get("/healthz")
