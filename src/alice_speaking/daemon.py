@@ -406,6 +406,7 @@ class SpeakingDaemon:
         self.a2a_transport: Optional["A2ATransport"] = None
         if cfg.a2a_enabled:
             from .transports.a2a import A2ATransport
+            from .infra.a2a_content_filter import KernelContentClassifier
 
             self.a2a_transport = A2ATransport(
                 port=cfg.a2a_port,
@@ -422,6 +423,14 @@ class SpeakingDaemon:
                 peer_scopes=cfg.a2a_peers.scope_map(),
                 peer_rate_limits=cfg.a2a_peers.rate_limit_map(),
                 require_peer_token=cfg.a2a_peers.require_peer_token,
+                # Inbound content filter (NSFW / illegal → rejected before
+                # Speaking). Backend getter is lazy: _model_config is
+                # resolved further down __init__.
+                peer_content_filters=cfg.a2a_peers.content_filter_map(),
+                content_classifier=KernelContentClassifier(
+                    lambda: self._model_config.speaking
+                ),
+                events=self.events,
                 outbound_tokens=_a2a_outbound_tokens(
                     cfg.a2a_peers.outbound_token_map(), self.address_book
                 ),
