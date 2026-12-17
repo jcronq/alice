@@ -1979,7 +1979,7 @@ SPENDLOG_CLIENT_LOOKBACK_S = 15 * 60
 _SPENDLOG_KEEP = (
     "request_id", "startTime", "endTime", "completionStartTime", "model",
     "model_group", "api_base", "requester_ip_address", "prompt_tokens",
-    "completion_tokens", "status",
+    "completion_tokens", "status", "user_agent",
 )
 
 _SLOT_TASKS_ACTIVE: dict[tuple[str, int], dict[str, Any]] = {}
@@ -2013,12 +2013,20 @@ except Exception:  # pragma: no cover — tzdata missing
     _ET = timezone.utc
 
 
-def _client_name(ip: str | None) -> str:
-    """Map a requester IP to a human name. Unknown IPs pass through."""
+def _client_name(ip: str | None, user_agent: str | None = None) -> str:
+    """Map a requester IP (+ User-Agent) to a human name. Unknown IPs pass
+    through. Bazzite runs two callers from one IP — Bazzite Alice (pi, Node
+    OpenAI SDK) and Hermes (Python OpenAI SDK); mirrors the proxy's
+    config.yaml `clients:` rules for LiteLLM rows."""
     if not ip:
         return "unknown"
     if ip == "10.20.30.199":
-        return "Bazzite / Hermes"
+        ua = (user_agent or "").lower()
+        if "openai/js" in ua:
+            return "Bazzite Alice"
+        if "openai/python" in ua:
+            return "Bazzite / Hermes"
+        return "Bazzite"
     if ip.startswith("172.18."):
         return "alice container"
     if ip in ("127.0.0.1", "::1", "localhost"):
@@ -2026,6 +2034,15 @@ def _client_name(ip: str | None) -> str:
     if ip == "10.20.30.177":
         return "aimax1 host"
     return ip
+
+
+def _row_client(r: dict[str, Any]) -> str:
+    """Caller label for a request row: the proxy's own attribution when the
+    row came from alice-llm-proxy, else IP + UA (LiteLLM spend log)."""
+    px = r.get("_proxy")
+    return (px or {}).get("client_name") or r.get("client_name") or _client_name(
+        r.get("requester_ip_address"), r.get("user_agent")
+    )
 
 
 def _parse_utc(v: Any) -> float | None:
@@ -2226,7 +2243,7 @@ def _attribute_active_slot(task: dict[str, Any], rows: list[dict[str, Any]], now
             delta = n - r["prompt_tokens"]
             return {
                 "kind": "heuristic",
-                "client": _client_name(r.get("requester_ip_address")),
+                "client": _row_client(r),
                 "client_ip": r.get("requester_ip_address"),
                 "basis": (
                     f"{'estimated ' if not task.get('prompt_exact') else ''}"
@@ -2235,12 +2252,12 @@ def _attribute_active_slot(task: dict[str, Any], rows: list[dict[str, Any]], now
                 ),
                 "request_id": r.get("request_id"),
             }
-    ips = {r.get("requester_ip_address") for r in recent}
-    if len(ips) == 1:
-        ip = next(iter(ips))
+    callers = {(r.get("requester_ip_address"), _row_client(r)) for r in recent}
+    if len(callers) == 1:
+        ip, name = next(iter(callers))
         return {
             "kind": "heuristic",
-            "client": _client_name(ip),
+            "client": name,
             "client_ip": ip,
             "basis": f"only client on :{task['port']} in the last {SPENDLOG_CLIENT_LOOKBACK_S // 60} min",
             "request_id": None,
@@ -2267,7 +2284,7 @@ def _task_litellm_link(task: dict[str, Any], rows: list[dict[str, Any]], finishe
     return {
         "logs_url": LITELLM_UI_LOGS_URL,
         "request_id": row.get("request_id") if row else None,
-        "client": _client_name(row.get("requester_ip_address")) if row else None,
+        "client": _row_client(row) if row else None,
         "end_delta_s": m["end_delta_s"] if m else None,
     }
 
@@ -2347,14 +2364,15 @@ def _recent_requests_view(now: float) -> dict[str, Any]:
     groups: list[list[dict[str, Any]]] = []
     last_by_client: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
-        ip = r.get("requester_ip_address") or "?"
-        g = last_by_client.get(ip)
+        # Per caller, not per IP: one IP can host several (Bazzite).
+        key = f'{r.get("requester_ip_address") or "?"}|{_row_client(r)}'
+        g = last_by_client.get(key)
         if g is not None and r["start_ts"] - g[-1]["start_ts"] <= SPENDLOG_GROUP_GAP_S:
             g.append(r)
         else:
             g = [r]
             groups.append(g)
-            last_by_client[ip] = g
+            last_by_client[key] = g
     finished = list(_SLOT_TASKS_FINISHED)
     out: list[dict[str, Any]] = []
     for gi, g in enumerate(groups):
@@ -2392,7 +2410,7 @@ def _recent_requests_view(now: float) -> dict[str, Any]:
                 "start_et": _fmt_et(r["start_ts"]),
                 "model": r.get("model_group") or r.get("model"),
                 "port": r.get("port"),
-                "client": _client_name(r.get("requester_ip_address")),
+                "client": _row_client(r),
                 "client_ip": r.get("requester_ip_address"),
                 "prompt_tokens": r.get("prompt_tokens"),
                 "completion_tokens": r.get("completion_tokens"),

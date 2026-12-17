@@ -206,7 +206,7 @@ def _match_owner(m: ModuleType, port: int, t: dict[str, Any]) -> dict[str, Any] 
             best, best_dt = r, dt
     if best is None:
         return None
-    return {"kind": "matched", "client": m._client_name(best.get("requester_ip_address")),
+    return {"kind": "matched", "client": m._row_client(best),
             "request_id": best.get("request_id"),
             "basis": f"LiteLLM request with identical prompt tokens ended {best_dt:.0f}s from release",
             "row": best}
@@ -218,8 +218,10 @@ def _compression_cause(m: ModuleType, port: int, t: dict[str, Any], owner: dict[
     if not owner or not owner.get("row") or not t.get("total") or not t.get("started_ts"):
         return None
     ip = owner["row"].get("requester_ip_address")
+    who = m._row_client(owner["row"])
     prev = [r for r in m._SPENDLOG_CACHE.get("rows") or []
             if r.get("port") == port and r.get("requester_ip_address") == ip
+            and m._row_client(r) == who
             and r.get("end_ts") and t["started_ts"] - COMPRESSION_LOOKBACK_S <= r["end_ts"] <= t["started_ts"] + 1
             and r is not owner["row"]]
     if not prev:

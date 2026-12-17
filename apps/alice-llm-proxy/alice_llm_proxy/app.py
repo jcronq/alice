@@ -215,14 +215,24 @@ class Proxy:
                 )
 
     def note_client(self, request: Request, endpoint: str, status: int) -> None:
+        # Keyed by IP (existing consumers read clients[ip]); one IP can host
+        # several callers (Bazzite: Hermes + Bazzite Alice), so per-name
+        # endpoint counts live under "callers". client_name = latest caller.
         ip = request.client.host if request.client else "?"
-        c = self.clients_seen.setdefault(
-            ip, {"client_name": self.cfg.client_name(ip), "endpoints": {}}
+        name = self.cfg.request_client_name(
+            request.client.host if request.client else None, request.headers
         )
-        e = c["endpoints"].setdefault(endpoint, {"count": 0})
-        e["count"] += 1
-        e["last_ts"] = time.time()
-        e["last_status"] = status
+        c = self.clients_seen.setdefault(ip, {"endpoints": {}, "callers": {}})
+        c["client_name"] = name
+        now = time.time()
+        for eps in (
+            c["endpoints"],
+            c["callers"].setdefault(name, {"endpoints": {}})["endpoints"],
+        ):
+            e = eps.setdefault(endpoint, {"count": 0})
+            e["count"] += 1
+            e["last_ts"] = now
+            e["last_status"] = status
 
     # ---------- llama /slots (numeric allowlist only) ----------
     async def backend_slots(
@@ -333,7 +343,7 @@ class Proxy:
             "request_id": rid,
             "endpoint": endpoint,
             "client_ip": ip,
-            "client_name": self.cfg.client_name(ip),
+            "client_name": self.cfg.request_client_name(ip, request.headers),
             "alias": alias,
             "backend": backend.name,
             "backend_port": backend.port,

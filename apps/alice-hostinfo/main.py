@@ -331,6 +331,18 @@ SPENDLOG_COLUMNS: tuple[str, ...] = (
     "prompt_tokens",
     "completion_tokens",
     "status",
+    "user_agent",
+)
+
+# user_agent is derived in SQL from LiteLLM's auto "User-Agent: <ua>"
+# request tag, so only the UA string leaves Postgres (caller attribution:
+# Bazzite runs Hermes (OpenAI/Python) and Bazzite Alice (OpenAI/JS) from
+# one IP). Never message content.
+_SPENDLOG_UA_SQL = (
+    "(SELECT substr(max(x), 13) FROM jsonb_array_elements_text("
+    "CASE WHEN jsonb_typeof(\"request_tags\"::jsonb) = 'array' "
+    "THEN \"request_tags\"::jsonb ELSE '[]'::jsonb END) x "
+    "WHERE x LIKE 'User-Agent: %/%') AS \"user_agent\""
 )
 
 _LITELLM_DB_ENV: dict[str, str] = {}
@@ -338,7 +350,9 @@ _LITELLM_DB_ENV: dict[str, str] = {}
 
 def _spendlog_sql(limit: int) -> str:
     limit = max(1, min(200, int(limit)))
-    cols = ", ".join(f'"{c}"' for c in SPENDLOG_COLUMNS)
+    cols = ", ".join(
+        _SPENDLOG_UA_SQL if c == "user_agent" else f'"{c}"' for c in SPENDLOG_COLUMNS
+    )
     return (
         "SELECT coalesce(json_agg(t), '[]'::json) FROM ("
         f'SELECT {cols} FROM "LiteLLM_SpendLogs" '

@@ -23,8 +23,9 @@ SRV = {"name": "q4", "port": 8034, "service": "x"}
 T0 = 1_800_000_000.0
 
 
-def _row(rid, start, end, pt, ct=50, ip="10.20.30.199", port=8034):
+def _row(rid, start, end, pt, ct=50, ip="10.20.30.199", port=8034, ua="OpenAI/Python 2.54.0"):
     return {
+        "user_agent": ua,
         "request_id": rid,
         "start_ts": start,
         "end_ts": end,
@@ -47,7 +48,11 @@ def _reset():
 
 
 def test_client_name_map():
-    assert main._client_name("10.20.30.199") == "Bazzite / Hermes"
+    assert main._client_name("10.20.30.199") == "Bazzite"
+    assert main._client_name("10.20.30.199", "OpenAI/Python 2.54.0") == "Bazzite / Hermes"
+    assert main._client_name("10.20.30.199", "AsyncOpenAI/Python 2.54.0") == "Bazzite / Hermes"
+    assert main._client_name("10.20.30.199", "OpenAI/JS 6.26.0") == "Bazzite Alice"
+    assert main._client_name("10.20.30.199", "curl/8.18.0") == "Bazzite"
     assert main._client_name("172.18.0.5") == "alice container"
     assert main._client_name("127.0.0.1") == "aimax-local"
     assert main._client_name("10.9.9.9") == "10.9.9.9"
@@ -196,3 +201,37 @@ def test_finished_slot_tile_gets_request_id_once_logged():
     # Different slot / too old → no tile.
     assert main._slot_last_task_view("q4", 2, T0 + 20) is None
     assert main._slot_last_task_view("q4", 1, T0 + 10 + main.SPENDLOG_CLIENT_LOOKBACK_S + 1) is None
+
+
+def test_row_client_prefers_proxy_label_then_ua():
+    r = _row("p", T0, T0 + 1, 10, ua=None)
+    r["_proxy"] = {"client_name": "Bazzite Alice"}
+    assert main._row_client(r) == "Bazzite Alice"
+    assert main._row_client(_row("l", T0, T0 + 1, 10, ua="OpenAI/JS 6.26.0")) == "Bazzite Alice"
+    assert main._row_client(_row("h", T0, T0 + 1, 10)) == "Bazzite / Hermes"
+
+
+def test_recent_requests_splits_two_callers_on_one_ip():
+    """Hermes and Bazzite Alice share 10.20.30.199: each row keeps its own
+    label and they don't merge into one main/auxiliary group."""
+    main._SPENDLOG_CACHE["rows"] = [
+        _row("hermes", T0, T0 + 3, 200000),
+        _row("alice", T0 + 1, T0 + 4, 900, ua="OpenAI/JS 6.26.0"),
+    ]
+    v = main._recent_requests_view(T0 + 10)
+    by = {r["request_id"]: r for r in v["rows"]}
+    assert by["hermes"]["client"] == "Bazzite / Hermes"
+    assert by["alice"]["client"] == "Bazzite Alice"
+    assert by["hermes"]["group"] != by["alice"]["group"]
+    assert by["alice"]["role"] is None
+
+
+def test_only_client_on_port_counts_callers_not_ips():
+    rows = [
+        _row("hermes", T0 - 30, T0 - 20, 1000),
+        _row("alice", T0 - 30, T0 - 25, 2000, ua="OpenAI/JS 6.26.0"),
+    ]
+    a = main._attribute_active_slot({"port": 8034, "n_prompt": 0, "prompt_exact": False}, rows, T0)
+    assert a["kind"] == "unknown"
+    a = main._attribute_active_slot({"port": 8034, "n_prompt": 0, "prompt_exact": False}, rows[1:], T0)
+    assert a["client"] == "Bazzite Alice"
