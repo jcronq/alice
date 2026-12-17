@@ -636,7 +636,8 @@ export class AliceChatElement extends HTMLElement {
     // echo in place (server ``at`` / attachment URLs win) instead of
     // rendering a second bubble — echo and row are stamped by different
     // clocks, so ``from|at|text`` alone can't fold them (queued sends).
-    const pi = matchPendingEcho(this._pending, row);
+    const pi = matchPendingEcho(this._pending, row,
+      {isRendered: k => this._rendered.has(k)});
     if (pi !== -1) {
       const echo = this._pending.splice(pi, 1)[0];
       const old = this._rendered.get(echo._key);
@@ -859,6 +860,9 @@ export class AliceChatElement extends HTMLElement {
       const r = await fetch(this._endpoint, fetchInit);
       if (!r.ok) throw new Error("HTTP " + r.status);
       const data = await r.json().catch(() => ({}));
+      // Backends that return the stored user row (podman-exec) confirm
+      // the echo right away instead of waiting for the next poll.
+      if (data && data.user && typeof data.user === "object") this._renderRow(data.user);
       if (data && data.reply) inlineReply = data.reply;
     } catch (e) {
       // Restore pending attachments so the user can retry — matches

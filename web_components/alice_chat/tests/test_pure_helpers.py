@@ -70,6 +70,16 @@ out.matchCidMiss = ux.matchPendingEcho(pend, {from: "jason", text: "a", client_i
 out.matchText = ux.matchPendingEcho(pend, {from: "jason", text: "b", at: "2026-12-16T21:48:03Z"});
 out.matchAlice = ux.matchPendingEcho(pend, {from: "alice", text: "a"});
 out.matchSelf = ux.matchPendingEcho(pend, {from: "jason", text: "a", _pending: true});
+// Text fallback guards: an already-rendered or much-older identical row
+// must not claim a fresh echo; skewed-but-recent rows still do.
+const pendT = [{from: "jason", text: "hi", at: 1797000000, client_id: "T1"}];
+const old = {from: "jason", text: "hi", at: "2026-12-01T12:00:00Z"};
+out.matchRendered = ux.matchPendingEcho(pendT, {from: "jason", text: "hi", at: 1797000003},
+  {isRendered: k => k === ux.chatRowKey({from: "jason", text: "hi", at: 1797000003})});
+out.matchOld = ux.matchPendingEcho(pendT, old);
+out.matchSkew = ux.matchPendingEcho(pendT, {from: "jason", text: "hi", at: 1797000000 - 30});
+out.matchFresh = ux.matchPendingEcho(pendT, {from: "jason", text: "hi", at: 1797000002},
+  {isRendered: () => false});
 
 // Earliest-at cursor.
 out.earliest = ux.earliestAt([
@@ -153,6 +163,10 @@ def test_dedup_and_earliest(result):
     assert result["matchText"] == 1
     assert result["matchAlice"] == -1
     assert result["matchSelf"] == -1
+    assert result["matchRendered"] == -1
+    assert result["matchOld"] == -1
+    assert result["matchSkew"] == 0
+    assert result["matchFresh"] == 0
     assert result["earliest"] == "2026-11-06T01:00:00+00:00"
     assert result["earliestNone"] is None
 
