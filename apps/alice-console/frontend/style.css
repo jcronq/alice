@@ -294,6 +294,11 @@ input:focus, textarea:focus, select:focus {
 .hemi-enable input[type="checkbox"] {
   cursor: pointer;
 }
+.hemi-enable-status { font-size: 0.8rem; }
+.hemi-enable-status:empty { display: none; }
+.hemi-enable-status.pending { color: var(--text-muted); }
+.hemi-enable-status.ok { color: var(--up); }
+.hemi-enable-status.err { color: var(--err); font-weight: 600; }
 .hemi-card.hemi-card--disabled .hemi-enable span {
   color: var(--text-dim);
 }
