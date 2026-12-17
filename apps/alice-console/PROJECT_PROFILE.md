@@ -72,5 +72,10 @@ systemd user unit: `~/.config/systemd/user/alice-console.service`
 - Invariant: never select or render message/response/request-body
   columns. Both sides allowlist columns (`SPENDLOG_COLUMNS` in hostinfo,
   `_SPENDLOG_KEEP` here).
+- Every slot tile with a task links to LiteLLM Logs (new tab). In-flight
+  tasks have no request id yet (LiteLLM logs on completion); an idle slot
+  shows its last finished task (≤15 min) and, once exactly matched, the
+  link copies that request id (`task.litellm` / `last_task.litellm`).
+  `scripts/verify_litellm_links.py` checks table + tile links.
 - `scripts/verify_inference_attribution.py` — read-only Playwright pass
   (sends no inference requests).

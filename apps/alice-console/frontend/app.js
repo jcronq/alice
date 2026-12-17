@@ -1211,7 +1211,41 @@
       el("span", { class: `inf-attr-client inf-attr-${a.kind || "unknown"}`, title: `heuristic — ${a.basis || ""}`,
         text: `${clientText}` }),
       el("span", { class: "inf-attr-basis dim", text: a.basis ? `heuristic: ${a.basis}` : "" }),
+      slotLitellmLink(t.litellm, true),
     ]);
+  }
+
+  // Idle slot: its most recent finished task (≤15 min), linked to
+  // LiteLLM Logs with the exact-match request id once it's logged.
+  function renderSlotLastTask(s) {
+    const lt = s.last_task;
+    if (!lt || s.task) return null;
+    const lk = lt.litellm || {};
+    const size = lt.prompt_tokens != null ? `${lt.prompt_exact ? "" : "≥ "}${lt.prompt_tokens.toLocaleString()}` : "—";
+    return el("div", { class: "inf-slot-attr inf-slot-last" }, [
+      el("span", { class: "inf-attr-exact mono dim",
+        text: `last task ${lt.task_id} · finished ${lt.finished_et} ET · prompt ${size}` }),
+      lk.client ? el("span", { class: "inf-attr-client inf-attr-matched", title: "from the matched LiteLLM request",
+        text: `client ${lk.client}` }) : null,
+      slotLitellmLink(lk, false),
+    ].filter(Boolean));
+  }
+
+  // Slot-tile LiteLLM link: always opens Logs; copies the request id only
+  // when the task has an exact (finished-task) match.
+  function slotLitellmLink(lk, inFlight) {
+    lk = lk || {};
+    const url = lk.logs_url;
+    if (!url) return null;
+    const rid = lk.request_id ? String(lk.request_id) : null;
+    const a = rid
+      ? litellmLink(url, rid, `LiteLLM logs · …${rid.slice(-10)}`, "inf-slot-link")
+      : el("a", { class: "inf-litellm-link inf-slot-link", href: url, target: "_blank", rel: "noopener noreferrer",
+          title: "Open LiteLLM Logs (new tab). No request id yet — LiteLLM logs a request when it completes.",
+          text: "LiteLLM logs" });
+    const note = rid ? null : el("span", { class: "inf-slot-link-note dim",
+      text: inFlight ? "request ID available when it finishes" : "no exact LiteLLM match yet" });
+    return el("span", { class: "inf-slot-links" }, [a, note].filter(Boolean));
   }
 
   // Copy text without navigator.clipboard (needs a secure context; the
@@ -1263,7 +1297,7 @@
       "and Slot (finished slot task with an identical prompt-token count ending within 15s). " +
       "Concurrent = other completed requests on the same server overlapping in time (in-flight ones appear only in the slot cards above). " +
       "Request ID / matched Slot links open LiteLLM Logs in a new tab and copy the full request id — paste it into the Request ID filter (LiteLLM has no per-request URL). " +
-      "In-flight slot cards have no link: their client is only a guess." }));
+      "Slot cards link to LiteLLM Logs too: a finished task with an exact match copies its request id; an in-flight task has no id yet (LiteLLM logs on completion), and its client stays a guess." }));
     const cols = ["Time (ET)", "Model", "Client", "Prompt tok", "Completion tok", "Duration", "Role", "Concurrent", "Slot", "Request ID"];
     const table = el("table", { class: "inf-req-table" }, [
       el("thead", {}, [el("tr", {}, cols.map((c) => el("th", { text: c })))]),
@@ -1404,7 +1438,7 @@
         row.appendChild(left);
         row.appendChild(bar);
         row.appendChild(toks);
-        const attrLine = renderSlotAttribution(s);
+        const attrLine = renderSlotAttribution(s) || renderSlotLastTask(s);
         if (attrLine) row.appendChild(attrLine);
         slotsBox.appendChild(row);
       }
