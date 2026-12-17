@@ -48,14 +48,32 @@ export function newClientId() {
 // Index into ``pending`` (optimistic echoes, oldest first) of the echo the
 // server row ``row`` confirms, or -1. Matches on ``client_id`` when the
 // backend echoed it; otherwise (older backends) the oldest pending echo
-// from the same sender with identical text.
-export function matchPendingEcho(pending, row) {
+// from the same sender with identical text — but only for a row that is
+// not already rendered (``isRendered(chatRowKey(row))``) and not older
+// than the echo beyond ``skewSec`` of clock skew. Without those guards an
+// older identical message already in history swallows a fresh send.
+export function matchPendingEcho(pending, row, {isRendered = null, skewSec = 300} = {}) {
   if (!row || row._pending) return -1;
   if (row.client_id) {
     return pending.findIndex(p => p.client_id === row.client_id);
   }
-  return pending.findIndex(p =>
-    p.from === row.from && String(p.text || "").trim() === String(row.text || "").trim());
+  if (isRendered && isRendered(chatRowKey(row))) return -1;
+  const at = atSeconds(row.at);
+  return pending.findIndex(p => {
+    if (p.from !== row.from) return false;
+    if (String(p.text || "").trim() !== String(row.text || "").trim()) return false;
+    const pat = atSeconds(p.at);
+    return !at || !pat || at >= pat - skewSec;
+  });
+}
+
+function atSeconds(at) {
+  if (typeof at === "number") return at;
+  if (typeof at === "string" && at) {
+    const n = Date.parse(at);
+    if (!isNaN(n)) return n / 1000;
+  }
+  return 0;
 }
 
 // ``at`` of the earliest real (non working-group) message with a parsable
