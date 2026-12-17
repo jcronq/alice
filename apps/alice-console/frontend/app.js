@@ -97,10 +97,7 @@
 
   const configApplyResult = $("#configApplyResult");
 
-  // The two sources of model-combobox options besides pi-models and
-  // the hardcoded Claude slugs.
   let piModelsCache = null;  // last-loaded providers (structured shape)
-  let litellmModelsCache = null;  // last /v1/models list
   let modelsCache = null;  // last /api/config/model-yml/structured
   let principalsCache = null;
 
@@ -128,16 +125,14 @@
 
   // ============== MODELS (model.yml) ==============
   async function loadModelsSection() {
-    // Also pull pi-models + litellm so the model combobox knows what
-    // to offer per selected harness/backend.
-    const [m, p, lm] = await Promise.all([
+    // Model dropdown options are fetched per card from
+    // /api/model-options (keyed by backend).
+    const [m, p] = await Promise.all([
       api("/api/config/model-yml/structured"),
       api("/api/config/pi-models/structured").catch(() => ({ providers: [] })),
-      api("/api/models").catch(() => ({ litellm: { data: [] } })),
     ]);
     modelsCache = m;
     piModelsCache = p;
-    litellmModelsCache = (lm.litellm && lm.litellm.data) || [];
     if (m.error) {
       $("#modelsCards").innerHTML = `<p class="err">${m.error}</p>`;
       return;
@@ -288,25 +283,90 @@
     fillBackends();
     card.appendChild(formRow("Backend", backendSelect));
 
-    // --- Model combobox: input + datalist + "Reload options" link ---
-    const listId = `models-${name}-dl`;
+    // --- Model dropdown ---
+    // Options come from /api/model-options keyed by the card's
+    // backend: Claude ids + "<family>-latest" aliases for
+    // subscription/api/bedrock, live /v1/models (LiteLLM + llm-proxy)
+    // for pi/litellm, free text for anything else. The current value
+    // always stays selectable ("(not in list)"); "Custom…" reveals a
+    // text input. Re-fetched whenever the backend changes.
+    const CUSTOM = "__custom__";
+    const modelSelect = el("select", { class: "form-input", "data-field": "model" });
     const modelInput = el("input", {
-      class: "form-input",
+      class: "form-input model-custom",
       type: "text",
-      list: listId,
-      value: state.model,
-      placeholder: "e.g. claude-opus-4-7 or litellm/qwen-local",
-      oninput: (e) => { state.model = e.target.value; },
+      "data-field": "model-custom",
+      placeholder: "custom model id, e.g. litellm/qwen-local",
+      oninput: (e) => { state.model = e.target.value.trim(); updateValidate(); },
     });
-    const datalist = el("datalist", { id: listId });
-    function fillModels() {
-      datalist.innerHTML = "";
-      for (const opt of modelOptions(state.harness, state.backend, m)) {
-        datalist.appendChild(el("option", { value: opt }));
+    modelInput.hidden = true;
+    const modelNote = el("span", { class: "muted small-note model-note", "data-role": "model-note" });
+    let modelFetchSeq = 0;
+    async function fillModels() {
+      const seq = ++modelFetchSeq;
+      const forBackend = state.backend;
+      modelSelect.disabled = true;
+      modelSelect.innerHTML = "";
+      modelSelect.appendChild(el("option", { value: "", text: "loading…" }));
+      let r;
+      try {
+        const qs = new URLSearchParams({ backend: forBackend || "", current: state.model || "" });
+        r = await api(`/api/model-options?${qs}`);
+      } catch (ex) {
+        r = { kind: "free", options: [], errors: [ex.message] };
       }
+      if (seq !== modelFetchSeq) return;  // a newer backend switch won
+      buildModelSelect(r);
     }
-    fillModels();
-    const modelRow = formRow("Model", el("div", { class: "combo-wrap" }, [modelInput, datalist]));
+    function buildModelSelect(r) {
+      modelSelect.innerHTML = "";
+      modelSelect.disabled = false;
+      const opts = r.options || [];
+      const cur = state.model || "";
+      const groups = new Map();
+      if (cur && !opts.some(o => o.value === cur)) {
+        modelSelect.appendChild(el("option", { value: cur, text: `${cur} (not in list)` }));
+      } else if (!cur) {
+        modelSelect.appendChild(el("option", { value: "", text: opts.length ? "— choose a model —" : "(none)" }));
+      }
+      for (const o of opts) {
+        let g = groups.get(o.group);
+        if (!g) {
+          g = el("optgroup", { label: o.group || "Models" });
+          groups.set(o.group, g);
+          modelSelect.appendChild(g);
+        }
+        g.appendChild(el("option", { value: o.value, text: o.label || o.value }));
+      }
+      modelSelect.appendChild(el("option", { value: CUSTOM, text: "Custom…" }));
+      const freeText = r.kind === "free";
+      if (freeText) {
+        modelSelect.value = CUSTOM;
+        modelInput.hidden = false;
+        modelInput.value = cur;
+      } else {
+        modelSelect.value = cur;
+        modelInput.hidden = true;
+      }
+      const notes = [];
+      if (freeText) notes.push(`No model list for backend "${state.backend || "(none)"}" — type the id.`);
+      for (const e of (r.errors || [])) notes.push(e);
+      modelNote.textContent = notes.join(" · ");
+      modelNote.hidden = !notes.length;
+      updateValidate();
+    }
+    modelSelect.addEventListener("change", () => {
+      if (modelSelect.value === CUSTOM) {
+        modelInput.hidden = false;
+        modelInput.value = state.model;
+        modelInput.focus();
+      } else {
+        modelInput.hidden = true;
+        state.model = modelSelect.value;
+      }
+      updateValidate();
+    });
+    const modelRow = formRow("Model", el("div", { class: "model-pick" }, [modelSelect, modelInput, modelNote]));
     card.appendChild(modelRow);
 
     // --- Reasoning effort ---
@@ -368,7 +428,6 @@
       // Re-fill backend list & model datalist in place, without
       // nuking the user's pending field edits elsewhere on the card.
       fillBackends();
-      modelInput.value = state.model;
       fillModels();
       updateValidate();
     }
@@ -392,35 +451,13 @@
       }
     }
     updateValidate();
+    fillModels();
 
     // Keep input listeners in sync with state for validation.
     harnessSelect.addEventListener("change", updateValidate);
     backendSelect.addEventListener("change", updateValidate);
-    modelInput.addEventListener("input", updateValidate);
 
     return card;
-  }
-
-  function modelOptions(harness, backend, m) {
-    const out = new Set();
-    if (harness === "claude-code" && backend === "subscription") {
-      (m.claude_code_subscription_models || []).forEach(x => out.add(x));
-    }
-    if (harness === "pi") {
-      // Pi uses pi-models.json registry: every <provider>/<id>.
-      const providers = (piModelsCache && piModelsCache.providers) || [];
-      for (const p of providers) {
-        for (const mo of (p.models || [])) {
-          if (mo.id) out.add(`${p.name}/${mo.id}`);
-        }
-      }
-    }
-    if (harness === "hermes-agent") {
-      // Prefer live LiteLLM list — any backend of hermes-agent can
-      // front litellm / an upstream.
-      (litellmModelsCache || []).forEach(x => { if (x.id) out.add(x.id); });
-    }
-    return Array.from(out);
   }
 
   async function applyHemisphere(name, state, btn) {

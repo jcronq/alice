@@ -357,6 +357,11 @@ input:focus, textarea:focus, select:focus {
   font-size: 0.82rem;
 }
 .combo-wrap { display: flex; align-items: center; gap: 0.4rem; }
+/* Model dropdown (+ Custom… text input + note) — stacks so long
+   option labels never push the card wider than a phone screen. */
+.model-pick { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+.model-pick select, .model-pick input { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+.model-pick .model-note { overflow-wrap: anywhere; }
 .combo-wrap input { flex: 1; }
 .combo-wrap .cred-masked { font-family: var(--mono); }
 
