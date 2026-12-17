@@ -47,7 +47,7 @@ def _progress_row(**kw):
            "cache_tokens": 0, "pp_tps_recent": 800.0, "eta_s": 235.0, "n_samples": 3, "age_s": 1.0}
     row.update(kw)
     main._LLAMA_PROGRESS_CACHE["127.0.0.1"] = {
-        "rows": {(row["port"], row["slot"], row["task"]): row}, "fetched_at": NOW - 2, "error": None,
+        "rows": {(row["port"], row["slot"], row["task"]): row}, "fetched_at": time.time() - 2, "error": None,
     }
 
 
