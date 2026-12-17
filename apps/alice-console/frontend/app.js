@@ -65,6 +65,9 @@
     try {
       const me = await api("/api/me");
       $("#userChip").textContent = me.username + " · " + me.instance;
+      const opt = $("#instanceOption");
+      if (opt) opt.textContent = me.instance;
+      $("#aliceChat")?.setAttribute("instance-id", `alice-console (${me.instance})`);
     } catch (e) {}
   }
 
@@ -1231,6 +1234,67 @@
     return el("span", { class: `badge badge-${state}`, text: state.replace("_", " ") });
   }
 
+  function renderServerPills(srv) {
+    // Per-server GPU/VRAM/GTT/RAM/load — sourced from alice-hostinfo on
+    // the llama-server's host. Falls back to the local alice-console
+    // host when a server entry has no `host` field (same-host deploys).
+    const gpu = srv.gpu || {};
+    const hostInfo = srv.host_info || {};
+    const hostLabel = hostInfo.hostname || srv.host || "local";
+    const hostinfoUnreachable = srv.hostinfo_unreachable;
+    const vramPct = (gpu.vram_used_pct || 0).toFixed(1);
+    const gttPct = (gpu.gtt_used_pct || 0).toFixed(1);
+    const vramBytes = `${fmtBytes(gpu.vram_bytes_used)} / ${fmtBytes(gpu.vram_bytes_total)}`;
+    const gttBytes = `${fmtBytes(gpu.gtt_bytes_used)} / ${fmtBytes(gpu.gtt_bytes_total)}`;
+    const ramUsedGB = ((hostInfo.ram_bytes_used || 0) / (1024 ** 3)).toFixed(1);
+    const ramTotalGB = ((hostInfo.ram_bytes_total || 0) / (1024 ** 3)).toFixed(0);
+    const tempText = gpu.temp_c != null ? `${gpu.temp_c.toFixed ? gpu.temp_c.toFixed(0) : gpu.temp_c}°C` : "";
+    const powerText = gpu.power_w != null ? `${gpu.power_w.toFixed ? gpu.power_w.toFixed(0) : gpu.power_w}W` : "";
+    const gpuLabel = `${hostLabel}${gpu.name ? " · " + gpu.name : ""}`;
+    const pills = el("section", { class: "inf-card-pills" + (hostinfoUnreachable ? " inf-card-pills-unreachable" : "") }, [
+      el("div", { class: "pill pill-sm", "data-k": "gpu-host" }, [
+        el("div", { class: "pill-label", text: "GPU host" }),
+        el("div", { class: "pill-value", text: gpuLabel }),
+      ]),
+      el("div", { class: "pill pill-sm", "data-k": "gpu" }, [
+        el("div", { class: "pill-label", text: "GPU busy" }),
+        el("div", {
+          class: "pill-value",
+          text: gpu.busy_pct != null ? `${gpu.busy_pct}%` : "—",
+        }),
+        tempText || powerText ? el("div", { class: "pill-sub dim", text: [tempText, powerText].filter(Boolean).join(" · ") }) : null,
+      ].filter(Boolean)),
+      el("div", { class: "pill pill-sm", "data-k": "vram" }, [
+        el("div", { class: "pill-label", text: "VRAM" }),
+        el("div", { class: "pill-value", text: `${vramPct}%` }),
+        el("div", { class: "pill-sub dim", text: vramBytes }),
+      ]),
+      el("div", { class: "pill pill-sm", "data-k": "gtt" }, [
+        el("div", { class: "pill-label", text: "GTT" }),
+        el("div", { class: "pill-value", text: `${gttPct}%` }),
+        el("div", { class: "pill-sub dim", text: gttBytes }),
+      ]),
+      el("div", { class: "pill pill-sm", "data-k": "ram" }, [
+        el("div", { class: "pill-label", text: "Host RAM" }),
+        el("div", { class: "pill-value", text: `${ramUsedGB} / ${ramTotalGB} GB` }),
+      ]),
+      el("div", { class: "pill pill-sm", "data-k": "load" }, [
+        el("div", { class: "pill-label", text: "Load (1m)" }),
+        el("div", {
+          class: "pill-value",
+          text: hostInfo.load_avg_1m != null ? hostInfo.load_avg_1m.toFixed(2) : "—",
+        }),
+      ]),
+    ]);
+    if (hostinfoUnreachable) {
+      pills.appendChild(el("div", {
+        class: "inf-hostinfo-warn dim",
+        text: `hostinfo unreachable — ${hostinfoUnreachable}`,
+      }));
+    }
+    return pills;
+  }
+
   // "~" while the journal-based estimate is still converging.
   function promptSizeText(s, t) {
     const pe = s.prompt_estimate;
@@ -1455,12 +1519,13 @@
             class: "badge badge-" + (srv.service_status === "active" ? "active" : "inactive"),
             text: srv.service_status || "unknown",
           }),
-          el("span", { class: "dim", text: `:${srv.port}` }),
+          el("span", { class: "dim", text: `${srv.host || "local"}:${srv.port}` }),
           el("span", { class: "dim", text: `up ${fmtDuration(srv.uptime_s)}` }),
           el("span", { class: "dim", text: `ctx ${(srv.n_ctx || 0).toLocaleString()}` }),
         ]),
       ]);
       card.appendChild(hdr);
+      card.appendChild(renderServerPills(srv));
       if (!srv.reachable) {
         card.appendChild(el("div", {
           class: "inf-unreachable-msg",
@@ -1547,26 +1612,27 @@
   }
 
   function renderInferenceTop(data) {
-    const gpu = data.gpu || {};
-    const host = data.host || {};
-    $("#infGpuBusy").textContent = gpu.busy_pct != null ? `${gpu.busy_pct}%` : "—";
-    $("#infVram").textContent =
-      `${(gpu.vram_used_pct || 0).toFixed(1)}%  ${fmtBytes(gpu.vram_used_bytes)} / ${fmtBytes(gpu.vram_total_bytes)}`;
-    $("#infGtt").textContent =
-      `${(gpu.gtt_used_pct || 0).toFixed(1)}%  ${fmtBytes(gpu.gtt_used_bytes)} / ${fmtBytes(gpu.gtt_total_bytes)}`;
-    const ramUsedGB = ((host.ram_used_mb || 0) / 1024).toFixed(1);
-    const ramTotalGB = ((host.ram_total_mb || 0) / 1024).toFixed(0);
-    $("#infRam").textContent = `${ramUsedGB} / ${ramTotalGB} GB`;
-    $("#infLoad").textContent = host.load_1m != null ? host.load_1m.toFixed(2) : "—";
+    // GPU/VRAM/GTT/RAM/load pills moved into each server card header
+    // (sourced from alice-hostinfo on the llama-server's host). The
+    // top-strip element is hidden in index.html — only the last-updated
+    // timestamp here is still live.
     const ts = new Date((data.generated_at_unix || 0) * 1000);
-    $("#infGen").textContent = `· updated ${ts.toLocaleTimeString()}`;
+    const infGen = $("#infGen");
+    if (infGen) infGen.textContent = `· updated ${ts.toLocaleTimeString()}`;
 
+    // Sparkline history tracks the first server's host GPU (same
+    // numbers that show in its card pill) so the legacy sparkline
+    // SVGs still animate if the top-strip is re-enabled.
+    const firstSrv = (data.servers || [])[0];
+    const gpu = (firstSrv && firstSrv.gpu) || {};
     infSparkHistory.gpu.push(gpu.busy_pct || 0);
     infSparkHistory.vram.push(gpu.vram_used_pct || 0);
     if (infSparkHistory.gpu.length > INF_SPARK_POINTS) infSparkHistory.gpu.shift();
     if (infSparkHistory.vram.length > INF_SPARK_POINTS) infSparkHistory.vram.shift();
-    drawSpark($("#infSparkGpu"), infSparkHistory.gpu, 100);
-    drawSpark($("#infSparkVram"), infSparkHistory.vram, 100);
+    const sparkGpu = $("#infSparkGpu");
+    const sparkVram = $("#infSparkVram");
+    if (sparkGpu) drawSpark(sparkGpu, infSparkHistory.gpu, 100);
+    if (sparkVram) drawSpark(sparkVram, infSparkHistory.vram, 100);
   }
 
   async function loadInferenceOnce() {

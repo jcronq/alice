@@ -1,0 +1,7 @@
+# alice-console venv deps (apps/alice-console/venv). deploy.sh installs these.
+fastapi
+uvicorn[standard]
+httpx
+pyyaml
+ruamel.yaml
+python-multipart

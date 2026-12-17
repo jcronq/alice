@@ -2,66 +2,146 @@
 
 ## What this is
 
-A runtime configuration + chat interface for **production Alice** on
-`aimax1` (10.20.30.177). Jason uses it to inspect and tweak Alice's
-operational knobs — harness/model/endpoint selection, s6 service
-state, env credentials — plus a Chat tab that mirrors status-site's
-chat UX.
+Runtime configuration + chat UI for an Alice instance: harness/model/
+endpoint selection (structured Config tab), s6 service state, env
+credentials, live llama-server Inference tab, and a Chat tab (shared
+`<alice-chat>` web component). **One codebase, every host** — host
+differences are config only, never feature flags or forks.
+
+## Hosts
+
+| Host | Instance | Port | Unit | Install root | Chat backend |
+|------|----------|------|------|--------------|--------------|
+| **Bazzite** 10.20.30.199 (test bed) | experimental | 8189 | `alice-console-experimental` | `~/experimental-alice` (plain copy) | `podman-exec` → `experimental-alice` |
+| **aimax1** 10.20.30.177 (production) | production | 8089 | `alice-console` | `~/dev/alice/runtime` (git checkout, autopulled) | `statussite` → :8095 |
+
+grand-alice (10.200.0.2) runs no alice-console. Add a host = add a row
+to the `case` in `scripts/deploy.sh` + a `console.env` on the host.
+
+## Workflow — Bazzite is the test bed
+
+1. **Change on Bazzite first.** Edit `~/experimental-alice/apps/alice-console`
+   there (or deploy a branch to it: `scripts/deploy.sh bazzite <branch-sha>`),
+   restart `alice-console-experimental`, try it.
+2. **Commit** the change to `apps/alice-console` in jcronq/alice → PR → merge.
+   Copy edits made directly on Bazzite back into a branch; `deploy.sh` refuses
+   to overwrite uncommitted Bazzite edits (drift check) so they can't be lost.
+3. **Deploy the merge commit everywhere**, Bazzite first:
+   ```bash
+   apps/alice-console/scripts/deploy.sh bazzite <sha>
+   apps/alice-console/scripts/deploy.sh aimax1  <sha>
+   ```
+
+## Deploy — `scripts/deploy.sh <host> [<commit>]`
+
+Run from a jcronq/alice checkout where `ssh aimax1` works (e.g. the alice
+container). One command per host; it:
+
+1. **Drift check.** Hashes the host's files against the commit last deployed
+   there (`~/.config/alice-console/deployed-<unit>.commit`); git hosts use
+   `git status`. Any on-host edit aborts. `FORCE=1` overrides after tarballing
+   the drifted files to `~/backups/alice-console-drift-<host>-<ts>.tgz`.
+2. **Ships** `apps/alice-console` + `web_components` at that commit — git
+   hosts: `git merge --ff-only`; copy hosts: `git archive | tar -x` and deletes
+   files the commit dropped. `venv/`, `screenshots/` and per-host config are
+   never touched (config is outside the tree anyway).
+3. **Installs the unit** from `systemd/alice-console.service` (`@ROOT@` →
+   install root) under the host's unit name; backs up the old one.
+   `pip install -r requirements.txt` into the existing venv.
+4. **Restarts only when idle** — waits (≤`WAIT_IDLE`, default 600 s) until
+   `/healthz` reports `chat_inflight: 0` and the service has no child
+   processes (a podman-exec send is a child for the whole Alice turn).
+5. **Verifies by hash** — sha256 of every deployed file on disk, plus the
+   bytes the running service serves for `/app.js`, `/style.css`, `/login`,
+   `/inference_cache.{js,css}`, `/shared/alice-chat/alice-chat.js`, must
+   match the commit. Then writes the deployed-commit marker.
+
+Only the console unit is restarted — never Alice, llama, ComfyUI, manga-ui.
+
+After deploying, run the live check (every tab, Inference data, one "ping"):
+`python3 apps/alice-console/scripts/verify_live.py --host <host> --out /tmp/shots --ping`.
+The Inference header badge says `unknown` on hosts whose llama-servers run
+elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
+
+## Per-host config
+
+Lives at **`~/.config/alice-console/console.env`** on each host (systemd
+`EnvironmentFile=`), outside the deployed tree. Template with every knob and
+its default: `config/console.env.example`. Defaults = aimax1 production, so
+aimax1's file is comments-only. The knobs that actually differ:
+
+| Knob | aimax1 | Bazzite |
+|------|--------|---------|
+| `ALICE_CONSOLE_PORT` | 8089 (default) | 8189 |
+| `ALICE_CONSOLE_INSTANCE` | production | experimental |
+| `ALICE_CONSOLE_CHAT_MODE` | statussite | podman-exec |
+| `ALICE_CONSOLE_CONTAINER` / `_CONTAINER_RUNTIME` | alice / docker (`sudo -n`) | experimental-alice / podman |
+| `ALICE_CONSOLE_LLAMA_SERVERS` | local :8033/:8034 (default) | same servers with `"host":"10.20.30.177"` |
+| `ALICE_REPO`, `ALICE_MIND`, `ALICE_CONSOLE_ENV_FILE`, `ALICE_CONSOLE_AUTH` | defaults | `~/experimental-alice/...` paths |
+| `ALICE_CONSOLE_LITELLM_URL` | 127.0.0.1:4000 | 10.20.30.177:4000 |
+| `ALICE_CONSOLE_CHAT_ATTACH_DIR` / `_CONTAINER_DIR` | — | host dir / its in-container mount |
+| `ALICE_CONSOLE_SKIP_BOUNCE` | — | 1 (no s6 in the podman container) |
+
+The hostinfo URL is not a knob: it is `http://<llama host>:9621`, derived
+from each `ALICE_CONSOLE_LLAMA_SERVERS` entry. sudo is not a knob: docker
+⇒ `sudo -n docker`, podman ⇒ rootless.
 
 ## Layout
 
 ```
 apps/alice-console/
-├── backend/
-│   └── main.py             # FastAPI app, single file
-├── frontend/
-│   ├── index.html
-│   ├── login.html
-│   ├── app.js
-│   └── style.css
-├── scripts/
-│   ├── init_auth.py        # generate password + hash
-│   └── verify_playwright.py
-├── systemd/
-│   └── alice-console.service
-├── screenshots/            # populated by verify_playwright.py
-├── venv/                   # Python venv (not in git)
-└── PROJECT_PROFILE.md      # this file
+├── backend/main.py, inference_cache.py   # FastAPI app
+├── frontend/                              # index/login html, app.js, css
+├── config/console.env.example            # per-host knobs (copy to ~/.config/alice-console/console.env)
+├── systemd/alice-console.service          # unit template (deploy.sh renders @ROOT@)
+├── scripts/deploy.sh                      # one-command deploy + hash verify
+├── scripts/verify_local_backends.py       # Playwright, both configs, all fakes
+├── scripts/verify_live.py                 # post-deploy live check (tabs, inference, one ping)
+├── scripts/verify_*.py                    # older targeted Playwright passes
+├── requirements.txt
+└── venv/                                  # per host, not in git
 ```
 
 ## Running / testing
 
 ```bash
-# From apps/alice-console/
-./venv/bin/uvicorn backend.main:app --host 0.0.0.0 --port 8089 --reload
-
-# Playwright smoke:
-./venv/bin/python scripts/verify_playwright.py
+# Unit tests (both chat backends, config parsing, healthz):
+pytest -q tests/test_alice_console_*.py
+# Browser pass over LOCAL instances in both host configs (fakes only —
+# no live Alice, no live LLM). Screenshots of every tab per config:
+python3 apps/alice-console/scripts/verify_local_backends.py --out /tmp/console-shots
+# Dev server against this host's config:
+cd apps/alice-console && ./venv/bin/uvicorn backend.main:app --port 8089 --reload
 ```
 
-systemd user unit: `~/.config/systemd/user/alice-console.service`
-→ `systemctl --user {start,stop,restart,status} alice-console`
+Never run chat/e2e passes against a live Alice beyond one short "ping".
 
 ## Ports
 
-- **8089** — alice-console (bind 0.0.0.0, LAN-reachable)
-- 8095 — status-site (proxied by chat tab)
-- 4000 — litellm (queried by models tab, read-only)
+- **8089** aimax1 console, **8189** Bazzite console (bind 0.0.0.0)
+- 8095 — status-site (statussite chat backend)
+- 4000 — LiteLLM (Models tab, read-only); 4100 — alice-llm-proxy
+- 9621 — alice-hostinfo on each llama host (GPU pills, progress, cache, spend log)
 
-## Key host paths (aimax1)
+## Key host paths
 
-- `${HOME}/.config/alice/alice.env` — env file edited by Credentials tab
-- `${HOME}/.config/alice-console/auth.json` — scrypt hash + session key
-- `${HOME}/dev/alice/mind/config/{model.yml,pi-models.json,principals.yaml}` — editable configs
-- `${HOME}/dev/alice/mind/inner/status-server/key` — status-site shared key (read-only)
+- `~/.config/alice-console/console.env` — per-host config (outside the tree)
+- `~/.config/alice-console/deployed-<unit>.commit` — last deployed commit
+- `~/.config/alice-console/chat-podman.jsonl` — podman-exec chat log
+- auth: `ALICE_CONSOLE_AUTH` (aimax1 `~/.config/alice-console/auth.json`)
+- `${ALICE_MIND}/config/{model.yml,pi-models.json,principals.yaml}` — editable configs
+- `${ALICE_MIND}/inner/status-server/key` — status-site shared key (read-only)
 
 ## Invariants
 
+- **Same code on every host.** No `if instance == ...` branches; differences
+  go in `console.env`. Keep knobs YAGNI — one per real host difference.
 - **Never write plaintext credentials back to the UI.** Only masked values leave the server.
 - **All /api/* paths require a valid session cookie.** `/login` is the only unauthenticated POST.
 - **Diff before apply** on every config write. Parse errors block the write.
-- **sudo docker exec** must stay passwordless — the Services tab assumes it.
-- **Chat proxies to status-site** — alice-console never writes `.chat.jsonl` directly.
+- **sudo docker exec** must stay passwordless on docker hosts — the Services tab assumes it.
+- **statussite mode never writes `.chat.jsonl`** — status-site owns it.
+- **Inference tab reads metadata only** — never message/prompt content.
 
 ## Inference tab — request attribution
 
