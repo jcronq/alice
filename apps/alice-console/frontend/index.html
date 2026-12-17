@@ -13,8 +13,8 @@
     <span class="brand-dot"></span>
     <span class="brand-name">alice-console</span>
     <select class="instance-switcher" aria-label="Instance" id="instanceSwitcher">
-      <option value="production" selected>production (aimax1)</option>
-      <option value="experimental" disabled>experimental (bazzite — soon)</option>
+      <!-- Filled from /api/me (ALICE_CONSOLE_INSTANCE) — same HTML on every host. -->
+      <option id="instanceOption" selected>…</option>
     </select>
   </div>
   <nav class="tabs" id="tabs">
@@ -47,7 +47,7 @@
         history="/api/chat"
         stream="/api/chat/stream"
         channel="console"
-        instance-id="alice-console (production)">
+        instance-id="alice-console">
       </alice-chat>
     </div>
   </section>
@@ -163,7 +163,7 @@
     <div class="inference-shell">
       <header class="inference-header">
         <div>
-          <h2>Inference · aimax1 llama-servers</h2>
+          <h2>Inference · llama-servers</h2>
           <p class="muted">Metrics only — no message content is read, forwarded, or rendered. <span id="infGen" class="dim"></span></p>
         </div>
         <label class="inf-pause">
@@ -171,7 +171,13 @@
         </label>
       </header>
 
-      <section class="inf-top-strip" id="infTopStrip">
+      <!-- GPU/VRAM/GTT/RAM/load pills moved into each server card (see
+           renderServerPills in app.js). They now reflect the host of
+           whichever llama-server the card represents, not the local
+           alice-console host. The top-strip stays in the DOM (hidden)
+           so older bundles still find the sparkline SVGs without
+           throwing on null. -->
+      <section class="inf-top-strip" id="infTopStrip" hidden>
         <div class="pill" data-k="gpu">
           <div class="pill-label">GPU busy</div>
           <div class="pill-value" id="infGpuBusy">—</div>

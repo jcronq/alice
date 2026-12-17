@@ -1,22 +1,20 @@
+# Same unit on every host. scripts/deploy.sh renders @ROOT@ (the host's
+# install root, e.g. ~/dev/alice/runtime) and installs it under the
+# host's unit name. Host differences live ONLY in the EnvironmentFile,
+# which sits outside the deployed tree — deploys never touch it.
 [Unit]
-Description=alice-console — runtime config + chat for Alice (production)
-After=network-online.target docker.service
+Description=alice-console — runtime config + chat for Alice
+After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 Environment=PYTHONUNBUFFERED=1
 Environment=HOME=%h
-Environment=ALICE_REPO=%h/dev/alice/runtime
-Environment=ALICE_MIND=%h/dev/alice/mind
-Environment=ALICE_CONSOLE_ENV_FILE=%h/.config/alice/alice.env
-Environment=ALICE_CONSOLE_AUTH=%h/.config/alice-console/auth.json
-Environment=ALICE_CONSOLE_STATUS_SITE_URL=http://127.0.0.1:8095
-Environment=ALICE_CONSOLE_LITELLM_URL=http://127.0.0.1:4000
-Environment=ALICE_CONSOLE_LITELLM_MASTER_KEY=sk-alice-local
-Environment=ALICE_CONSOLE_CONTAINER=alice
-WorkingDirectory=%h/dev/alice/runtime/apps/alice-console
-ExecStart=%h/dev/alice/runtime/apps/alice-console/venv/bin/uvicorn backend.main:app --host 0.0.0.0 --port 8089 --log-level info
+Environment=ALICE_CONSOLE_PORT=8089
+EnvironmentFile=-%h/.config/alice-console/console.env
+WorkingDirectory=@ROOT@/apps/alice-console
+ExecStart=@ROOT@/apps/alice-console/venv/bin/uvicorn backend.main:app --host 0.0.0.0 --port ${ALICE_CONSOLE_PORT} --log-level info
 Restart=on-failure
 RestartSec=3
 

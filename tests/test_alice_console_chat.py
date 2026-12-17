@@ -37,8 +37,11 @@ except ImportError as e:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, tmp_path):
     forwarded = {}
+    # Stage uploads in a per-test dir — a shared /tmp default can be
+    # owned by another user on CI/dev boxes.
+    monkeypatch.setattr(main, "CHAT_ATTACH_DIR", tmp_path / "attachments")
 
     class FakeClient:
         async def post(self, path, json=None, **kw):
