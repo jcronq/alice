@@ -9,7 +9,7 @@ process, SQLite.
 | Listen | `0.0.0.0:4100` on aimax1 (`http://10.20.30.177:4100`) |
 | Service | `systemctl --user {status,restart} alice-llm-proxy` (cronqj, linger on → survives reboot) |
 | Code | `~/apps/alice-llm-proxy` on aimax1 (copied by `scripts/deploy.sh`, NOT the live runtime checkout) |
-| Config | `config.yaml` (alias map, backends, client names) |
+| Config | `config.yaml` (alias map, backends, client names — IP + optional User-Agent rules; an `X-Alice-Client` header overrides) |
 | Secrets | `~/.config/alice-llm-proxy/proxy.env` (`ALICE_LLM_PROXY_MASTER_KEY`, 0600) |
 | Viewer login | hash: `~/.config/alice-llm-proxy/auth.json`; plaintext: `~/.alice-secrets/alice-llm-proxy.yaml` (both 0600) |
 | Data | `~/.local/state/alice-llm-proxy/{meta.db,bodies.db}` (dir 0700) |

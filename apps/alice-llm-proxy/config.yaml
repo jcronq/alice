@@ -53,8 +53,19 @@ models:
     backend: embed
 
 # Requester IP → friendly name (prefix match when the key ends with '.').
+# A value may instead be a list of {name, ua_contains?}: the first entry
+# whose ua_contains substring (case-insensitive) is in the User-Agent wins,
+# else the entry without ua_contains. An explicit `X-Alice-Client: <name>`
+# request header beats all of this.
 clients:
-  "10.20.30.199": Bazzite / Hermes
+  # Bazzite runs two callers from one IP: Bazzite Alice (pi, Node OpenAI SDK)
+  # and Hermes (Python OpenAI SDK, incl. AsyncOpenAI/Python).
+  "10.20.30.199":
+    - name: Bazzite Alice
+      ua_contains: ["OpenAI/JS"]
+    - name: Bazzite / Hermes
+      ua_contains: ["OpenAI/Python"]
+    - name: Bazzite
   "10.20.30.177": aimax1 host
   "127.0.0.1": aimax-local
   "::1": aimax-local
