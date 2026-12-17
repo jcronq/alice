@@ -97,8 +97,13 @@ async def run(host: str, out: Path, ping: bool) -> list[str]:
             mine2, alice2 = await counts()
             if mine2 - mine0 != 1:
                 fails.append(f"after reload: 'ping' bubbles +{mine2 - mine0} (want +1)")
-            if alice2 != alice1:
-                fails.append(f"after reload: alice bubbles {alice1}→{alice2}")
+            # History is a sliding window (status-site serves the last ~150
+            # rows), so raw bubble totals can shrink on reload. Check the
+            # newest reply itself is shown exactly once instead.
+            last = (await chat.locator(".chat-bubble:not(.jason) .body").last.inner_text()).strip()
+            n_last = await chat.locator(".chat-bubble:not(.jason) .body", has_text=last[:60]).count()
+            if n_last != 1:
+                fails.append(f"after reload: newest reply shown {n_last}× (want 1)")
             print(f"  chat: ping +{mine1 - mine0}/+{mine2 - mine0} (before/after reload), alice +{alice1 - alice0}")
 
         for tab in TABS:
