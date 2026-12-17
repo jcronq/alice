@@ -764,6 +764,42 @@ table.channels-table select {
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 0.6rem;
 }
+/* [hidden] loses to display:grid above, which left the empty top-strip
+   visible. Force it hidden when the attribute is set — the per-card
+   pills (below) carry the real per-server GPU/VRAM/GTT numbers now. */
+.inf-top-strip[hidden] { display: none !important; }
+/* Per-server pills — mounted inside each inf-card below the header
+   so GPU/VRAM/GTT/RAM/load reflect the host of THAT llama-server,
+   not whatever host happens to run alice-console. */
+.inf-card-pills {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.4rem;
+}
+.inf-card-pills-unreachable { opacity: 0.6; }
+.inf-hostinfo-warn {
+  grid-column: 1 / -1;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  padding: 0.15rem 0.3rem;
+}
+.pill-sm {
+  padding: 0.45rem 0.6rem;
+  min-height: 60px;
+}
+.pill-sm .pill-label {
+  font-size: 0.65rem;
+  letter-spacing: 0.06em;
+}
+.pill-sm .pill-value {
+  font-size: 0.88rem;
+}
+.pill-sub {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
 .pill {
   background: var(--bg-elev);
   border: 1px solid var(--border);
