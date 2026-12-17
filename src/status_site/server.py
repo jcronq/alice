@@ -74,6 +74,7 @@ import socket
 import subprocess
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -746,6 +747,7 @@ def handle_chat(cfg: Config, d: dict) -> dict:
         prior = read_chat(cfg)[-CHAT_SURFACE_TAIL:]
         at = now_iso()
         record = {
+            "id": uuid.uuid4().hex,
             "from": "jason",
             "at": at,
             "text": text,
@@ -776,6 +778,75 @@ def handle_chat(cfg: Config, d: dict) -> dict:
             dest = cfg.surface_dir / fname.replace(".md", f"-{n}.md")
         os.rename(tmp, dest)
     return {"ok": True}
+
+
+def _history_ops():
+    """``web_components/alice_chat/history_ops.py`` — loaded by path:
+    the alice-status container only has ``src/*`` on sys.path, but the
+    bundle dir next to it is always resolvable (see
+    ``_resolve_alice_chat_bundle_dir``)."""
+    global _HISTORY_OPS
+    if _HISTORY_OPS is None:
+        import importlib.util
+
+        if _ALICE_CHAT_BUNDLE_DIR is None:
+            raise ReplyError(503, "chat history ops unavailable")
+        path = _ALICE_CHAT_BUNDLE_DIR.parent / "history_ops.py"
+        spec = importlib.util.spec_from_file_location("alice_chat_history_ops", path)
+        if spec is None or spec.loader is None:
+            raise ReplyError(503, "chat history ops unavailable")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _HISTORY_OPS = mod
+    return _HISTORY_OPS
+
+
+_HISTORY_OPS = None
+
+
+def handle_chat_history_op(cfg: Config, d: dict) -> dict:
+    """Display-log half of chat rewind / edit / delete (shared-key auth).
+
+    The model's copy of the conversation lives in the speaking daemon,
+    which this container can't reach; alice-console orchestrates:
+    ``{op: "window", target}`` → daemon mutates its session →
+    ``{op: "apply", plan, offset, index, count, text}`` (or ``{op:
+    "restore"}`` to roll the display back one step). See
+    ``web_components/alice_chat/history_ops.py``.
+    """
+    if not isinstance(d, dict):
+        raise ReplyError(400, "bad json")
+    if not hmac.compare_digest(str(d.get("key", "")).encode(), cfg.key.encode()):
+        raise ReplyError(403, "bad key")
+    ops = _history_ops()
+    display = ops.LocalDisplay(cfg.chat_log, cfg.status_dir / ".chat.jsonl.pre-mutate")
+    op = d.get("op")
+    try:
+        with cfg.lock:
+            if op == "window":
+                return {"ok": True, **display.window(d.get("target"))}
+            if op == "apply":
+                plan = d.get("plan")
+                if not isinstance(plan, dict):
+                    raise ReplyError(400, "plan must be an object")
+                text = d.get("text")
+                return {
+                    "ok": True,
+                    **display.apply(
+                        plan=plan,
+                        offset=int(d.get("offset", 0)),
+                        index=int(d.get("index", 0)),
+                        count=int(d.get("count", -1)),
+                        text=None if text is None else str(text)[:MAX_TEXT],
+                    ),
+                }
+            if op == "restore":
+                return {"ok": True, "restored": display.restore()}
+    except ops.HistoryOpError as e:
+        raise ReplyError(e.status, e.msg) from None
+    except (TypeError, ValueError):
+        raise ReplyError(400, "bad request") from None
+    raise ReplyError(400, f"unknown op {op!r}")
 
 
 _REACT_SURFACE_SEEN: dict[tuple[str, str], float] = {}
@@ -5420,6 +5491,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/page-visibility": handle_page_visibility,
             "/api/chat": handle_chat,
             "/api/chat/react": handle_chat_react,
+            "/api/chat/history-op": handle_chat_history_op,
             "/api/waiting-order": handle_waiting_order,
             "/api/review-action": handle_review_action,
             "/api/bug-action": handle_bug_action,
