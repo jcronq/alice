@@ -380,15 +380,42 @@ BACKEND_CHOICES_BY_HARNESS = {
     "codex": ["codex"],
 }
 
-# Max-OAuth-supported Claude slugs — the authoritative set for
-# claude-code + subscription.  The combobox stays editable so a new
-# slug can be typed if Anthropic releases one between redeploys.
-CLAUDE_CODE_SUBSCRIPTION_MODELS = [
-    "claude-opus-4-7",
-    "claude-sonnet-5-5",
-    "claude-haiku-5-5",
-    "claude-fable-5-2",
-]
+# Model dropdown sources. Claude ids + ``<family>-latest`` aliases come
+# from the runtime's single maintained table
+# (``$ALICE_REPO/src/core/config/model_aliases.py``, loaded by path so
+# the console keeps no copy); local models come live from LiteLLM
+# (:4000) and alice-llm-proxy (:4100) ``/v1/models``.
+CLAUDE_MODEL_BACKENDS = {"subscription", "api", "bedrock", "anthropic"}
+LOCAL_MODEL_BACKENDS = {"pi", "litellm", "hermes", "custom"}
+MODEL_ALIASES_PY = Path(
+    os.environ.get(
+        "ALICE_CONSOLE_MODEL_ALIASES_PY",
+        REPO_ROOT / "src/core/config/model_aliases.py",
+    )
+)
+_MODEL_OPTS_CACHE: dict[str, Any] = {}
+MODEL_OPTS_TTL_S = 30.0
+
+
+def _model_aliases_module() -> Any:
+    """Import model_aliases.py by path (cached). None if unavailable."""
+    mod = _MODEL_OPTS_CACHE.get("aliases_mod")
+    if mod is not None:
+        return mod
+    import importlib.util
+
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "alice_console_model_aliases", MODEL_ALIASES_PY
+        )
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:
+        return None
+    _MODEL_OPTS_CACHE["aliases_mod"] = mod
+    return mod
 
 
 def _read_config_file(name: str) -> dict[str, Any]:
@@ -602,6 +629,114 @@ async def _litellm_models() -> dict[str, Any]:
         return {"error": f"{type(e).__name__}: {e}"}
 
 
+async def _openai_model_ids(base_url: str, key: str) -> tuple[list[str], str | None]:
+    """``GET <base>/v1/models`` ids, cached MODEL_OPTS_TTL_S per URL."""
+    if not base_url:
+        return [], None
+    ck = f"ids:{base_url}"
+    hit = _MODEL_OPTS_CACHE.get(ck)
+    now = time.time()
+    if hit and now - hit[0] < MODEL_OPTS_TTL_S:
+        return hit[1], hit[2]
+    ids: list[str] = []
+    err: str | None = None
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(3.0)) as c:
+            r = await c.get(f"{base_url.rstrip('/')}/v1/models",
+                            headers={"Authorization": f"Bearer {key}"})
+            r.raise_for_status()
+            ids = [d["id"] for d in (r.json().get("data") or [])
+                   if isinstance(d, dict) and d.get("id")]
+    except Exception as e:
+        err = f"{base_url}: {type(e).__name__}: {e}"
+    _MODEL_OPTS_CACHE[ck] = (now, ids, err)
+    return ids, err
+
+
+def _pi_registered_models() -> list[str]:
+    """``<provider>/<id>`` for every model in pi-models.json."""
+    out: list[str] = []
+    try:
+        data = json.loads(PI_MODELS_JSON.read_text())
+    except Exception:
+        return out
+    for prov, body in ((data or {}).get("providers") or {}).items():
+        for mo in (body or {}).get("models") or []:
+            if isinstance(mo, dict) and mo.get("id"):
+                out.append(f"{prov}/{mo['id']}")
+    return out
+
+
+def _claude_options() -> tuple[list[dict[str, Any]], list[str], str]:
+    mod = _model_aliases_module()
+    if mod is None:
+        return [], [f"model catalogue unavailable: {MODEL_ALIASES_PY}"], "none"
+    cat = mod.claude_catalogue()
+    opts: list[dict[str, Any]] = []
+    for a in cat["aliases"]:
+        opts.append({
+            "value": a["alias"],
+            "label": f"{a['family'].title()} (latest) → {a['resolves_to']}",
+            "group": "Latest of class",
+        })
+    for mid in cat["models"]:
+        opts.append({"value": mid, "label": mid, "group": "Pinned version"})
+    errs = [] if not str(cat["source"]).startswith("unavailable") else [
+        f"Anthropic models API {cat['source']} — showing built-in list"]
+    return opts, errs, str(cat["source"])
+
+
+async def _local_options() -> tuple[list[dict[str, Any]], list[str], str]:
+    opts: list[dict[str, Any]] = []
+    errs: list[str] = []
+    seen: dict[str, dict[str, Any]] = {}
+
+    def add(value: str, group: str) -> None:
+        if value in seen:
+            seen[value].setdefault("also", []).append(group)
+            return
+        o = {"value": value, "label": value, "group": group}
+        seen[value] = o
+        opts.append(o)
+
+    lite_ids, e1 = await _openai_model_ids(LITELLM_URL, LITELLM_MASTER_KEY)
+    proxy_ids, e2 = await _openai_model_ids(LLM_PROXY_URL, LITELLM_MASTER_KEY)
+    for i in lite_ids:
+        add(f"litellm/{i}", "LiteLLM :4000 (live)")
+    for i in proxy_ids:
+        add(f"litellm/{i}", "alice-llm-proxy :4100 (live)")
+    for v in _pi_registered_models():
+        add(v, "pi-models.json")
+    for o in opts:
+        if o.get("also"):
+            o["label"] = f"{o['value']}  ·  also {', '.join(g.split(' ')[0] for g in o.pop('also'))}"
+    errs.extend(e for e in (e1,) if e)  # proxy may simply not be running
+    return opts, errs, "live"
+
+
+async def _model_options(backend: str, current: str) -> dict[str, Any]:
+    backend = (backend or "").strip()
+    current = (current or "").strip()
+    if backend in CLAUDE_MODEL_BACKENDS:
+        kind = "claude"
+        opts, errs, source = _claude_options()
+    elif backend in LOCAL_MODEL_BACKENDS:
+        kind = "local"
+        opts, errs, source = await _local_options()
+    else:
+        kind, opts, errs, source = "free", [], [], "none"
+    in_list = (not current) or any(o["value"] == current for o in opts)
+    return {
+        "backend": backend,
+        "kind": kind,
+        "options": opts,
+        "current": current,
+        "current_in_list": in_list,
+        "errors": errs,
+        "source": source,
+    }
+
+
 # ─────────────────────────────────────────────────────────────────────
 # 7. Credentials (masked env writes)
 # ─────────────────────────────────────────────────────────────────────
@@ -743,7 +878,6 @@ def _structured_model_yml() -> dict[str, Any]:
         "path": str(MODEL_YML),
         "harness_choices": HARNESS_CHOICES,
         "backend_choices_by_harness": BACKEND_CHOICES_BY_HARNESS,
-        "claude_code_subscription_models": CLAUDE_CODE_SUBSCRIPTION_MODELS,
         "hemisphere_services": HEMISPHERE_SERVICES,
     }
 
@@ -2763,6 +2897,17 @@ async def structured_model_yml_get(
     _s: dict[str, Any] = Depends(require_session),
 ) -> dict[str, Any]:
     return _structured_model_yml()
+
+
+@app.get("/api/model-options")
+async def model_options_get(
+    backend: str = "",
+    current: str = "",
+    _s: dict[str, Any] = Depends(require_session),
+) -> dict[str, Any]:
+    """Dropdown options for a hemisphere card's Model field, keyed by
+    the card's selected backend. See :func:`_model_options`."""
+    return await _model_options(backend, current)
 
 
 @app.post("/api/config/model-yml/apply-hemisphere")

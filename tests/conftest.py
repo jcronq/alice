@@ -11,6 +11,8 @@ import pytest
 # fixed set *before* modules that resolve them at import time are loaded.
 os.environ.setdefault("ALICE_FORGE_REPOS", "jcronq/cozyhem-engine,jcronq/alice")
 os.environ.setdefault("ALICE_FORGE_REPO", "jcronq/alice")
+# Never hit the Anthropic models API from tests (model.yml alias resolver).
+os.environ.setdefault("ALICE_MODEL_ALIAS_OFFLINE", "1")
 os.environ.setdefault("ALICE_BUG_FIX_REPO", "jcronq/modern-mud")
 os.environ.setdefault("ALICE_TRUSTED_AUTHORS", "jcronq")
 os.environ.setdefault("ALICE_BUG_FIX_TRUSTED_REPORTERS", "cronqj")
