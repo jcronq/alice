@@ -108,6 +108,7 @@
     configApplyResult.hidden = false;
     configApplyResult.className = ok ? "config-apply-result ok" : "config-apply-result err";
     configApplyResult.textContent = msg;
+    if (!ok) return;  // errors stay until the next result replaces them
     setTimeout(() => {
       if (configApplyResult.textContent === msg) configApplyResult.hidden = true;
     }, 6000);
@@ -186,8 +187,11 @@
 
     // --- Enable / disable toggle (sub-agent gate) ---
     // Lives at the top of the card so the on/off state reads at a
-    // glance. Toggling only mutates in-memory state; it's picked up
-    // by the same Apply button as every other field on the card.
+    // glance. Saves immediately on change with an enabled-only patch
+    // (other pending edits on the card are untouched and still need
+    // Apply). Previously the toggle only mutated in-memory state and
+    // waited for Apply, so a reload silently discarded it. On failure
+    // the checkbox reverts and the error stays visible on the card.
     function applyDisabledLook() {
       if (state.enabled) {
         card.classList.remove("hemi-card--disabled");
@@ -200,15 +204,45 @@
       "data-field": "enabled",
     });
     enabledCheckbox.checked = state.enabled;
-    enabledCheckbox.addEventListener("change", (e) => {
-      state.enabled = e.target.checked;
+    const enabledStatus = el("span", { class: "hemi-enable-status", "data-role": "enabled-status" });
+    enabledCheckbox.addEventListener("change", async (e) => {
+      const want = e.target.checked;
+      const prev = !want;
+      state.enabled = want;
       applyDisabledLook();
+      enabledCheckbox.disabled = true;
+      enabledStatus.className = "hemi-enable-status pending";
+      enabledStatus.textContent = "saving…";
+      let err = null;
+      try {
+        const r = await api("/api/config/model-yml/apply-hemisphere", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ hemisphere: name, data: { enabled: want } }),
+        });
+        if (!r || !r.ok) err = `${(r && r.stage) || "error"}: ${(r && r.error) || "unknown"}`;
+      } catch (ex) {
+        err = ex.message;
+      }
+      enabledCheckbox.disabled = false;
+      if (err) {
+        state.enabled = prev;
+        enabledCheckbox.checked = prev;
+        applyDisabledLook();
+        enabledStatus.className = "hemi-enable-status err";
+        enabledStatus.textContent = `Not saved — ${err}`;
+        flashApplyResult(false, `${titleCase(name)} ${want ? "enable" : "disable"} not saved — ${err}`);
+      } else {
+        enabledStatus.className = "hemi-enable-status ok";
+        enabledStatus.textContent = want ? "Saved: enabled" : "Saved: disabled";
+      }
     });
     const enabledLabel = el("label", { class: "hemi-enable" }, [
       enabledCheckbox,
-      el("span", { text: "Enabled — daemon honors this on (re)start" }),
+      el("span", { text: "Enabled — saves immediately; daemon honors this on (re)start" }),
     ]);
     card.appendChild(enabledLabel);
+    card.appendChild(enabledStatus);
     applyDisabledLook();
 
     // --- Harness ---

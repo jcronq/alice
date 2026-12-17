@@ -834,8 +834,14 @@ def _apply_hemisphere(hemi: str, patch: dict[str, Any]) -> dict[str, Any]:
     bak = MODEL_YML.with_suffix(
         MODEL_YML.suffix + f".bak-pre-apply-{int(time.time())}"
     )
-    bak.write_bytes(original_text.encode("utf-8"))
-    MODEL_YML.write_text(new_text)
+    # Surface write failures (permissions, read-only mount) as a
+    # structured error the UI renders, instead of a bare 500.
+    try:
+        bak.write_bytes(original_text.encode("utf-8"))
+        MODEL_YML.write_text(new_text)
+    except OSError as e:
+        return {"ok": False, "stage": "write",
+                "error": f"{type(e).__name__}: {e}"}
     diff = _diff(original_text, new_text, "model.yml")
 
     bounced: list[dict[str, Any]] = []
