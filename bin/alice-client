@@ -54,6 +54,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="One-shot prompt. If absent, run an interactive REPL.",
     )
     p.add_argument(
+        "--conversation",
+        default=os.environ.get("ALICE_CLI_CONVERSATION") or None,
+        help=(
+            "Logical conversation id spanning connections (e.g. a web chat "
+            "that runs one -p per message). A message sent while a turn "
+            "for the same conversation is running is steered into that "
+            "turn. Env: ALICE_CLI_CONVERSATION."
+        ),
+    )
+    p.add_argument(
         "--socket",
         default=os.environ.get("ALICE_CLI_SOCKET", DEFAULT_SOCKET),
         help=f"Path to alice's socket (default: {DEFAULT_SOCKET})",
@@ -107,9 +117,20 @@ def connect(path: str) -> socket.socket:
     return sock
 
 
-def send_message(sock: socket.socket, text: str) -> None:
-    payload = json.dumps({"type": "message", "text": text}) + "\n"
+def send_message(
+    sock: socket.socket, text: str, conversation: Optional[str] = None
+) -> None:
+    msg: dict = {"type": "message", "text": text}
+    if conversation:
+        msg["conversation"] = conversation
+    payload = json.dumps(msg) + "\n"
     sock.sendall(payload.encode("utf-8"))
+
+
+#: Printed (human mode) when the daemon steered this message into an
+#: already-running turn of the same conversation. Chat UIs that shell out
+#: to ``alice-client -p`` show it as the delivery echo.
+STEERED_NOTICE = "↪ Delivered to Alice's running turn — her reply will arrive with it."
 
 
 def event_stream(sock: socket.socket) -> Iterator[dict]:
@@ -161,6 +182,10 @@ def drain_one_turn(
                     "alice-client: error from alice: "
                     f"{event.get('message', 'unspecified')}\n"
                 )
+        elif etype == "steered":
+            if not json_mode:
+                sys.stdout.write(STEERED_NOTICE)
+                sys.stdout.flush()
         elif etype == "done":
             if not json_mode:
                 # Trailing newline so the prompt sits on its own line.
@@ -175,7 +200,7 @@ def drain_one_turn(
 
 
 def run_one_shot(sock: socket.socket, args: argparse.Namespace) -> int:
-    send_message(sock, args.prompt)
+    send_message(sock, args.prompt, args.conversation)
     return drain_one_turn(sock, json_mode=args.json_mode, timeout=args.timeout)
 
 
@@ -213,7 +238,7 @@ def _run_interactive_sync(sock: socket.socket, args: argparse.Namespace) -> int:
         text = line.rstrip("\n")
         if not text.strip():
             continue
-        send_message(sock, text)
+        send_message(sock, text, args.conversation)
         rc = drain_one_turn(sock, json_mode=False, timeout=args.timeout)
         if rc == 1:
             # Connection problem — exit. (Alice-reported errors continue.)
@@ -265,7 +290,7 @@ def _run_interactive_async(sock: socket.socket, args: argparse.Namespace) -> int
         if not text.strip():
             continue
         try:
-            send_message(sock, text)
+            send_message(sock, text, args.conversation)
         except (BrokenPipeError, ConnectionError, OSError):
             # Reader thread will set stop on socket close; exit cleanly.
             break

@@ -40,6 +40,7 @@ What it doesn't touch:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import pathlib
@@ -243,8 +244,12 @@ class TurnRunner:
         mind_dir: Optional[pathlib.Path] = None,
         hooks: Optional[dict] = None,
         chat_status_dir: Optional[pathlib.Path] = None,
+        pi_steer_factory: Optional[Callable[[str], Any]] = None,
     ) -> None:
         self._cfg = cfg
+        # turn_id → opened :class:`kernels.pi.steer.PiSteerInbox`. Daemon
+        # supplied; registers the inbox as the mid-turn drain target.
+        self._pi_steer_factory = pi_steer_factory
         self._events = events
         self._turns = turns
         self._mcp_servers = mcp_servers
@@ -806,53 +811,77 @@ class TurnRunner:
             short_cap=4000,
         )
 
+        # Mid-turn steering (pi only). Claude Code drains the daemon's
+        # mid-turn inbox via the PostToolUse hook; pi has no Python-side
+        # hook, so a per-turn steer inbox feeds the steer-inbox.js
+        # extension instead. Closed in ``finally`` so undelivered
+        # messages fall back to the daemon's turn-end flush.
+        steer = None
+        if (
+            not silent
+            and self._backend.harness == "pi-mono"
+            and self._pi_steer_factory is not None
+            and hasattr(kernel, "attach_steer")
+        ):
+            try:
+                steer = self._pi_steer_factory(turn_id)
+                kernel.attach_steer(steer)
+            except Exception:  # noqa: BLE001 — steering is best-effort
+                log.exception("pi steer inbox setup failed; turn runs unsteered")
+                steer = None
+
         try:
-            result = await kernel.run(final_prompt, spec, handlers=handlers)
-        except Exception as exc:  # noqa: BLE001
-            # Layer 1 failure recovery: stale resume= → drop session
-            # state, prime Layer 2, retry once with a fresh session.
-            if self.session_id and _looks_like_missing_session(exc):
-                self._events.emit(
-                    "session_resume_failed",
-                    turn_id=turn_id,
-                    session_id=self.session_id,
-                    error=f"{type(exc).__name__}: {exc}",
-                )
-                log.warning(
-                    "resume=%s failed (%s); retrying with fresh session",
-                    self.session_id,
-                    type(exc).__name__,
-                )
-                self.session_id = None
-                session_state.clear(self._session_path)
-                self.prime_bootstrap_preamble()
-                retry_prompt = self.compose_prompt(prompt)
-                retry_spec = self._build_spec()
-                # Drop any tool calls captured before the resume failure;
-                # the retry is the turn that actually runs.
-                self._tool_capture.clear()
-                retry_handlers = self._build_handlers(silent=silent)
-                result = await kernel.run(
-                    retry_prompt, retry_spec, handlers=retry_handlers
-                )
-            else:
-                # MCP bridge watchdog: a bridge-down exception (legacy
-                # "Stream closed" or the newer per-call interrupt shape
-                # bubbled as an exception) that's NOT a stale-resume hit
-                # means the in-process bridge died. Drop the reload
-                # sentinel so alice-reload-watcher recycles us before
-                # re-raising — the next turn starts on a fresh process
-                # with a fresh bridge.
-                if _is_bridge_down_text(exc):
+            try:
+                result = await kernel.run(final_prompt, spec, handlers=handlers)
+            except Exception as exc:  # noqa: BLE001
+                # Layer 1 failure recovery: stale resume= → drop session
+                # state, prime Layer 2, retry once with a fresh session.
+                if self.session_id and _looks_like_missing_session(exc):
+                    self._events.emit(
+                        "session_resume_failed",
+                        turn_id=turn_id,
+                        session_id=self.session_id,
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
                     log.warning(
-                        "watchdog: MCP bridge dropped mid-turn (%s); "
-                        "requesting hot reload",
+                        "resume=%s failed (%s); retrying with fresh session",
+                        self.session_id,
                         type(exc).__name__,
                     )
-                    _write_watchdog_sentinel(
-                        f"MCP bridge dropped mid-turn ({type(exc).__name__})"
+                    self.session_id = None
+                    session_state.clear(self._session_path)
+                    self.prime_bootstrap_preamble()
+                    retry_prompt = self.compose_prompt(prompt)
+                    retry_spec = self._build_spec()
+                    # Drop any tool calls captured before the resume failure;
+                    # the retry is the turn that actually runs.
+                    self._tool_capture.clear()
+                    retry_handlers = self._build_handlers(silent=silent)
+                    result = await kernel.run(
+                        retry_prompt, retry_spec, handlers=retry_handlers
                     )
-                raise
+                else:
+                    # MCP bridge watchdog: a bridge-down exception (legacy
+                    # "Stream closed" or the newer per-call interrupt shape
+                    # bubbled as an exception) that's NOT a stale-resume hit
+                    # means the in-process bridge died. Drop the reload
+                    # sentinel so alice-reload-watcher recycles us before
+                    # re-raising — the next turn starts on a fresh process
+                    # with a fresh bridge.
+                    if _is_bridge_down_text(exc):
+                        log.warning(
+                            "watchdog: MCP bridge dropped mid-turn (%s); "
+                            "requesting hot reload",
+                            type(exc).__name__,
+                        )
+                        _write_watchdog_sentinel(
+                            f"MCP bridge dropped mid-turn ({type(exc).__name__})"
+                        )
+                    raise
+        finally:
+            if steer is not None:
+                with contextlib.suppress(Exception):
+                    steer.close()
 
         # Snapshot the captured tool calls for this turn so callers
         # (_dispatch's turn-log writer, the correctness-eval harness)

@@ -12,7 +12,16 @@ EPERM. Container-local paths are always backed by overlayfs/tmpfs.
 Wire protocol (line-delimited JSON, UTF-8):
 
   client → server:
-    {"type": "message", "text": "..."}
+    {"type": "message", "text": "...", "conversation": "<id>"?}
+                                                    -- "conversation" (optional)
+                                                       names a logical chat that
+                                                       spans connections (one
+                                                       ``alice-client -p`` per
+                                                       message, e.g. a web chat).
+                                                       While a turn for the same
+                                                       conversation is running,
+                                                       the message is steered into
+                                                       it instead of queueing.
     {"type": "context", "include_text": true}      -- read-only RPC; "include_text"
                                                        defaults to true and controls
                                                        whether system_prompt /
@@ -25,6 +34,12 @@ Wire protocol (line-delimited JSON, UTF-8):
     {"type": "tool_use", "name": "..."}            -- (optional) trace event
     {"type": "context_snapshot", "data": {...}}    -- live context composition
     {"type": "done"}                               -- turn ended; reply complete
+    {"type": "steered"}                            -- this message was delivered
+                                                       into the conversation's
+                                                       running turn; the reply
+                                                       arrives on that turn's
+                                                       connection. Followed by
+                                                       ``done`` for this message.
     {"type": "error", "message": "..."}            -- something went wrong
 
 The connection stays open across turns; the client decides when to
@@ -299,7 +314,16 @@ class CLITransport:
 
     async def _produce(self, ctx: DaemonContext) -> None:
         async for msg in self.messages():
-            await ctx._queue.put(CLIEvent(message=msg))
+            event = CLIEvent(message=msg)
+            # Mid-turn steering: only for messages that name a
+            # conversation (opt-in). A bare per-connection message
+            # keeps the old queue-as-next-turn behavior so interactive
+            # TUIs never see a ``done`` for a turn they didn't start.
+            if msg.origin.conversation_id:
+                divert = getattr(ctx, "divert_to_mid_turn", None)
+                if divert is not None and divert(msg.origin, msg.text, event):
+                    continue
+            await ctx._queue.put(event)
 
     async def handle(self, ctx: DaemonContext, event: CLIEvent) -> None:
         """Run one turn for one CLI event. Phase 2 — declared for
@@ -319,6 +343,20 @@ class CLITransport:
         writer = self._writers.get(channel.address)
         if writer is None:
             return
+        await self._write_event(writer, {"type": "done"})
+
+    async def signal_steered(self, channel: ChannelRef) -> None:
+        """Tell a client its message was delivered into a running turn.
+
+        Sent once the drain (Claude PostToolUse hook or pi steer
+        receipt) confirms delivery. ``done`` follows so a one-shot
+        ``alice-client -p`` exits; Alice's answer lands on the running
+        turn's own connection.
+        """
+        writer = self._writers.get(channel.address)
+        if writer is None:
+            return
+        await self._write_event(writer, {"type": "steered"})
         await self._write_event(writer, {"type": "done"})
 
     async def signal_error(self, channel: ChannelRef, message: str) -> None:
@@ -459,12 +497,26 @@ class CLITransport:
                     )
                     continue
 
+                conversation = payload.get("conversation")
+                if not isinstance(conversation, str) or not conversation.strip():
+                    conversation = None
+                else:
+                    conversation = conversation.strip()[:128]
                 metadata: dict = {}
                 if acts_on_behalf_of:
                     metadata["acts_on_behalf_of"] = acts_on_behalf_of
                 inbound = InboundMessage(
                     principal=principal,
-                    origin=channel,
+                    origin=(
+                        ChannelRef(
+                            transport="cli",
+                            address=conn_id,
+                            durable=False,
+                            conversation_id=conversation,
+                        )
+                        if conversation
+                        else channel
+                    ),
                     text=text,
                     timestamp=time.time(),
                     metadata=metadata,
