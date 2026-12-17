@@ -45,6 +45,7 @@ def client(monkeypatch):
             forwarded["path"] = path
             forwarded["text"] = (json or {}).get("text")
             forwarded["files"] = (json or {}).get("files")
+            forwarded["client_id"] = (json or {}).get("client_id")
             r = MagicMock()
             r.content = b'{"ok":true}'
             r.status_code = 200
@@ -103,6 +104,18 @@ def test_json_post_still_works_without_attachments(client):
     assert r.status_code == 200
     assert client.forwarded["text"] == "hi"
     assert client.forwarded.get("files") is None
+
+
+def test_client_id_forwarded_json_and_multipart(client):
+    # <alice-chat> echo identity must reach status-site so the queued-send
+    # echo folds into the persisted row instead of rendering twice.
+    client.post("/api/chat", json={"text": "hi", "client_id": "cid-1"})
+    assert client.forwarded["client_id"] == "cid-1"
+    client.post("/api/chat", data={"text": "pic", "client_id": "cid-2"},
+                files={"attachments": ("t.png", b"x", "image/png")})
+    assert client.forwarded["client_id"] == "cid-2"
+    client.post("/api/chat", json={"text": "old client"})
+    assert client.forwarded["client_id"] is None
 
 
 def test_get_normalizes_to_chronological(client):

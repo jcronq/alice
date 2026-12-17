@@ -97,6 +97,56 @@ def test_host():
         rows.append(reply)
         return {"ok": True, "reply": reply}
 
+    # Queued-send backend (manga-ui shape): POST returns immediately with
+    # no inline reply; the server stamps ``at`` with ITS clock (skewed a few
+    # seconds from the browser's, as across machines / slow POSTs), and
+    # Alice answers later. ``/api/q/echo`` threads the client's
+    # ``client_id`` through; ``/api/q/plain`` doesn't (older backends).
+    qrows: dict[str, list[dict]] = {"echo": [], "plain": []}
+
+    def _qhist(kind):
+        return JSONResponse({"messages": qrows[kind][-50:]})
+
+    async def _qsend(kind, payload):
+        import asyncio
+        body = payload or {}
+        row = {"from": "jason", "at": int(time.time()) + 3,
+               "text": body.get("text", "")}
+        if kind == "echo" and body.get("client_id"):
+            row["client_id"] = body["client_id"]
+        qrows[kind].append(row)
+
+        async def later():
+            await asyncio.sleep(1.5)
+            qrows[kind].append({"from": "alice", "at": int(time.time()) + 4,
+                                "text": "done: " + row["text"]})
+        asyncio.get_event_loop().create_task(later())
+        return {"ok": True, "user": row}
+
+    @app.get("/api/q/echo")
+    async def qh_echo():
+        return _qhist("echo")
+
+    @app.post("/api/q/echo")
+    async def qs_echo(payload: dict = Body(...)):
+        return await _qsend("echo", payload)
+
+    @app.get("/api/q/plain")
+    async def qh_plain():
+        return _qhist("plain")
+
+    @app.post("/api/q/plain")
+    async def qs_plain(payload: dict = Body(...)):
+        return await _qsend("plain", payload)
+
+    @app.get("/q/{kind}", response_class=HTMLResponse)
+    async def qindex(kind: str):
+        return f"""<!doctype html><html><body>
+  <alice-chat id="ac" endpoint="/api/q/{kind}" history="/api/q/{kind}"
+    stream="/api/chat/stream" poll-ms="500" style="display:block;height:500px;"></alice-chat>
+  <script type="module" src="/shared/alice-chat/alice-chat.js"></script>
+</body></html>"""
+
     @app.get("/api/chat/stream")
     async def stream():
         async def gen():
@@ -248,3 +298,35 @@ def test_component_boots_sends_and_renders_reply(test_host, tmp_path):
         if "Executable doesn't exist" in str(e) or "BrowserType.launch" in str(e):
             pytest.skip(f"playwright browser unavailable: {e}")
         raise
+
+
+@pytest.mark.parametrize("kind", ["echo", "plain"])
+def test_queued_send_renders_once(test_host, kind):
+    """Regression: a message sent while Alice is busy showed up twice —
+    the optimistic echo (client clock) and the server row (server clock)
+    never shared a ``from|at|text`` key. One bubble per send, both when the
+    backend echoes ``client_id`` and when it doesn't."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+        except Exception as e:
+            pytest.skip(f"chromium unavailable: {e}")
+        page = browser.new_page()
+        page.goto(f"{test_host}/q/{kind}", wait_until="networkidle")
+        page.wait_for_function("() => document.querySelector('alice-chat')?.shadowRoot?.querySelector('.chat-log')")
+        send = """(t) => { const sr = document.querySelector('alice-chat').shadowRoot;
+            sr.querySelector('textarea').value = t; sr.querySelector('form').requestSubmit(); }"""
+        page.evaluate(send, f"first {kind}")
+        page.wait_for_timeout(300)
+        page.evaluate(send, f"queued {kind}")  # Alice still busy with the first
+        page.wait_for_function(
+            """(t) => [...document.querySelector('alice-chat').shadowRoot
+                .querySelectorAll('.chat-bubble')].some(b => b.textContent.includes(t))""",
+            arg=f"done: queued {kind}", timeout=15_000)
+        page.wait_for_timeout(1500)  # a few more history polls
+        texts = page.evaluate("""() => [...document.querySelector('alice-chat').shadowRoot
+            .querySelectorAll('.chat-bubble.jason .body')].map(b => b.textContent.trim())""")
+        browser.close()
+    assert texts == [f"first {kind}", f"queued {kind}"], texts
