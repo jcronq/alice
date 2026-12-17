@@ -644,3 +644,103 @@ def test_viewer_requires_login_and_shows_content(stack):
             },
         )
         assert evil.headers["location"] == "/requests"
+
+
+# ───────────────────────── caller attribution ─────────────────────────
+
+_BAZZITE_RULES = {
+    "10.20.30.199": [
+        {"name": "Bazzite Alice", "ua_contains": ["OpenAI/JS"]},
+        {"name": "Bazzite / Hermes", "ua_contains": ["OpenAI/Python"]},
+        {"name": "Bazzite"},
+    ],
+    "127.0.0.1": "aimax-local",
+    "172.18.": "alice container",
+}
+
+
+def _attr_cfg():
+    return config_mod.parse_config(
+        {"backends": {}, "models": [], "clients": _BAZZITE_RULES}
+    )
+
+
+def test_client_name_ua_rules_split_two_callers_on_one_ip():
+    cfg = _attr_cfg()
+    ip = "10.20.30.199"
+    assert cfg.client_name(ip, "OpenAI/JS 6.26.0") == "Bazzite Alice"
+    assert cfg.client_name(ip, "OpenAI/Python 2.54.0") == "Bazzite / Hermes"
+    assert cfg.client_name(ip, "AsyncOpenAI/Python 2.54.0") == "Bazzite / Hermes"
+    assert cfg.client_name(ip, "openai/js 7.0.0") == "Bazzite Alice"  # case-insensitive
+    assert cfg.client_name(ip, "curl/8.18.0") == "Bazzite"
+    assert cfg.client_name(ip, None) == "Bazzite"
+    assert cfg.client_name(ip) == "Bazzite"
+
+
+def test_client_name_explicit_header_wins_and_is_sanitised():
+    cfg = _attr_cfg()
+    ip = "10.20.30.199"
+    assert cfg.client_name(ip, "OpenAI/Python 2.54.0", "Bazzite Alice") == "Bazzite Alice"
+    assert cfg.client_name("10.9.9.9", None, "  probe \x00") == "probe"
+    assert cfg.client_name(ip, "OpenAI/JS 6", "   ") == "Bazzite Alice"
+    assert len(cfg.client_name(ip, None, "x" * 500)) == 60
+    assert cfg.client_name(None, None, "named") == "named"
+
+
+def test_client_name_plain_and_prefix_entries_unchanged():
+    cfg = _attr_cfg()
+    assert cfg.client_name("127.0.0.1", "OpenAI/JS 6") == "aimax-local"
+    assert cfg.client_name("172.18.0.5", "OpenAI/Python 2") == "alice container"
+    assert cfg.client_name("10.9.9.9", "OpenAI/JS 6") == "10.9.9.9"
+    assert cfg.client_name(None) == "unknown"
+
+
+def test_client_rules_without_fallback_return_ip():
+    cfg = config_mod.parse_config(
+        {"clients": {"10.0.0.2": [{"name": "Only JS", "ua_contains": "OpenAI/JS"}]}}
+    )
+    assert cfg.client_name("10.0.0.2", "OpenAI/JS 6") == "Only JS"
+    assert cfg.client_name("10.0.0.2", "OpenAI/Python 2") == "10.0.0.2"
+
+
+def test_client_rules_reject_bad_config():
+    with pytest.raises(ValueError):
+        config_mod.parse_config({"clients": {"10.0.0.2": [{"ua_contains": ["x"]}]}})
+    with pytest.raises(ValueError):
+        config_mod.parse_config({"clients": {"10.0.0.2": []}})
+
+
+def test_shipped_config_labels_bazzite_callers():
+    cfg = config_mod.load_config(str(_APP_DIR / "config.yaml"))
+    ip = "10.20.30.199"
+    assert cfg.client_name(ip, "OpenAI/JS 6.26.0") == "Bazzite Alice"
+    assert cfg.client_name(ip, "OpenAI/Python 2.54.0") == "Bazzite / Hermes"
+    assert cfg.client_name(ip, "curl/8.18.0") == "Bazzite"
+
+
+def test_request_log_and_clients_api_attribute_per_caller(stack):
+    _, base, app, _ = stack
+    app.state.proxy.cfg.clients["127.0.0.1"] = config_mod._parse_client_rules(
+        "127.0.0.1",
+        [
+            {"name": "JS caller", "ua_contains": ["OpenAI/JS"]},
+            {"name": "Py caller", "ua_contains": ["OpenAI/Python"]},
+            {"name": "local"},
+        ],
+    )
+    names = []
+    for hdrs in (
+        {"User-Agent": "OpenAI/JS 6.26.0"},
+        {"User-Agent": "OpenAI/Python 2.54.0"},
+        {"User-Agent": "OpenAI/Python 2.54.0", "X-Alice-Client": "Explicit"},
+        {"User-Agent": "curl/8"},
+    ):
+        r = httpx.post(
+            f"{base}/v1/chat/completions", json=_chat(), headers={**AUTH, **hdrs}
+        )
+        names.append(_wait_status(base, r.headers["x-request-id"], "ok")["client_name"])
+    assert names == ["JS caller", "Py caller", "Explicit", "local"]
+    seen = httpx.get(f"{base}/api/v1/clients").json()["clients"]["127.0.0.1"]
+    assert seen["endpoints"]["chat/completions"]["count"] == 4
+    assert set(seen["callers"]) == {"JS caller", "Py caller", "Explicit", "local"}
+    assert seen["callers"]["JS caller"]["endpoints"]["chat/completions"]["count"] == 1

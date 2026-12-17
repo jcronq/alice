@@ -70,3 +70,6 @@ def test_spendlog_sql_is_metadata_only() -> None:
     for forbidden in ("messages", "response", "proxy_server_request", "metadata"):
         assert f'"{forbidden}"' not in sql
     assert sql.rstrip().endswith("LIMIT 200) t")
+    # UA is derived from request_tags inside SQL; the raw tags never leave.
+    assert 'AS "user_agent"' in sql
+    assert '"request_tags", ' not in sql
