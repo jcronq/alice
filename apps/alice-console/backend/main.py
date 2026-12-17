@@ -1544,13 +1544,37 @@ def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str,
             n_prompt_total = s.get("n_prompt_tokens", 0) or 0
             n_prompt_proc = s.get("n_prompt_tokens_processed", 0) or 0
             n_cache = s.get("n_prompt_tokens_cache", 0) or 0
+            if state == "generating" and n_decoded:
+                # Once decoding starts /slots' n_prompt_tokens = prompt +
+                # n_decoded; the prompt alone is the difference.
+                n_prompt_total = max(0, n_prompt_total - int(n_decoded))
+            prompt_estimate = None
             progress = 0.0
             if state == "generating":
                 # Prompt phase is over — the bar should read full.
                 progress = 100.0
-            elif n_prompt_total > 0:
-                done = max(n_prompt_proc, n_cache)
-                progress = round(100.0 * min(done, n_prompt_total) / n_prompt_total, 1)
+            else:
+                # While the prompt is still being ingested, /slots'
+                # n_prompt_tokens only counts tokens queued so far. Prefer
+                # the hostinfo journal estimate of the real total.
+                if state == "prompt_processing":
+                    prompt_estimate = _prompt_estimate_for(
+                        server, int(slot_id), s.get("id_task"), n_prompt_proc, now
+                    )
+                if prompt_estimate is not None:
+                    n_prompt_total = prompt_estimate["total"]
+                    # The joint solve leaves a few-hundred-token residual
+                    # when nothing was cached — only show a real hit.
+                    if prompt_estimate["cache_tokens"] >= 0.01 * n_prompt_total:
+                        n_cache = max(n_cache, prompt_estimate["cache_tokens"])
+                    progress = prompt_estimate["progress_pct"]
+                    # Lets the in-flight client heuristic size-match now.
+                    cur_task = _SLOT_TASKS_ACTIVE.get((server["name"], int(slot_id)))
+                    if cur_task is not None and cur_task.get("task_id") == s.get("id_task"):
+                        cur_task["n_prompt_est"] = prompt_estimate["total"]
+                elif n_prompt_total > 0:
+                    done = max(n_prompt_proc, n_cache)
+                    progress = round(100.0 * min(done, n_prompt_total) / n_prompt_total, 1)
             n_remain_raw = nt.get("n_remain")
             n_remain = int(n_remain_raw) if isinstance(n_remain_raw, (int, float)) else None
             # Derive a generation target when llama reported a finite budget.
@@ -1572,6 +1596,8 @@ def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str,
                     "n_prompt_tokens_cache": n_cache,
                     "n_prompt_tokens_total": n_prompt_total,
                     "prompt_progress_pct": progress,
+                    "prompt_total_known": state == "generating" or prompt_estimate is not None,
+                    "prompt_estimate": prompt_estimate,
                     "n_decoded": int(n_decoded or 0),
                     "n_decoded_target": n_decoded_target,
                     "tokens_per_sec_last_3s": round(recent, 2) if recent is not None else None,
@@ -1649,6 +1675,7 @@ async def _inference_poll_once() -> None:
                     _INFERENCE_SLOT_STATE.pop(k, None)
 
     await _refresh_spendlog(now)
+    await _refresh_llama_progress(now)
 
     _INFERENCE_HISTORY.append(
         {
@@ -1678,6 +1705,92 @@ async def _inference_poll_loop() -> None:
             await asyncio.sleep(delay)
         except asyncio.CancelledError:
             raise
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 8a. Prompt-processing total estimate (alice-hostinfo journal metadata)
+# ─────────────────────────────────────────────────────────────────────
+#
+# llama.cpp's /slots can't say how big a prompt is until it's fully
+# ingested. alice-hostinfo on the llama host follows the servers' journals
+# and parses ONLY the numeric `print_timing` / `select` / `release` lines
+# (strict regexes) into a total estimate + ETA per (port, slot, task) —
+# GET http://<host>:9621/api/v1/llama/progress. We re-filter its rows to
+# a numeric allowlist. Unavailable → slots fall back to /slots numbers.
+
+LLAMA_PROGRESS_HOSTINFO_PORT = 9621
+LLAMA_PROGRESS_STALE_S = 30.0
+_LLAMA_PROGRESS_KEEP: tuple[str, ...] = (
+    "port", "slot", "task", "n_tokens", "progress", "done_tokens", "est_total",
+    "est_total_lo", "est_total_hi", "est_approx", "cache_tokens",
+    "pp_tps_recent", "eta_s", "n_samples", "age_s",
+)
+_LLAMA_PROGRESS_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _llama_progress_host(server: dict[str, Any]) -> str:
+    return str(server.get("host") or "127.0.0.1")
+
+
+async def _refresh_llama_progress(now: float) -> None:
+    for host in sorted({_llama_progress_host(s) for s in LLAMA_SERVERS}):
+        entry = _LLAMA_PROGRESS_CACHE.setdefault(host, {"rows": {}, "fetched_at": None, "error": None})
+        try:
+            client = await _get_http_client()
+            r = await client.get(
+                f"http://{host}:{LLAMA_PROGRESS_HOSTINFO_PORT}/api/v1/llama/progress", timeout=1.5
+            )
+            r.raise_for_status()
+            data = r.json()
+            rows: dict[tuple[int, int, int], dict[str, Any]] = {}
+            for raw in data.get("tasks") or []:
+                if not isinstance(raw, dict) or raw.get("phase") != "prompt":
+                    continue
+                row = {k: raw.get(k) for k in _LLAMA_PROGRESS_KEEP
+                       if isinstance(raw.get(k), (bool, int, float)) or raw.get(k) is None}
+                try:
+                    rows[(int(row["port"]), int(row["slot"]), int(row["task"]))] = row
+                except (KeyError, TypeError, ValueError):
+                    continue
+            entry.update(rows=rows, fetched_at=now, error=None)
+        except Exception as e:
+            entry.update(rows={}, error=type(e).__name__)
+
+
+def _prompt_estimate_for(
+    server: dict[str, Any], slot_id: int, task_id: Any, n_processed: int, now: float
+) -> dict[str, Any] | None:
+    """Estimated prompt total for an in-flight prompt-processing slot, or
+    None (endpoint down, task not seen in the journal yet, or no bounded
+    estimate yet)."""
+    entry = _LLAMA_PROGRESS_CACHE.get(_llama_progress_host(server))
+    if not entry or entry.get("fetched_at") is None or task_id is None:
+        return None
+    fetched_age = max(0.0, now - entry["fetched_at"])
+    if fetched_age > LLAMA_PROGRESS_STALE_S:
+        return None
+    row = entry["rows"].get((int(server["port"]), int(slot_id), int(task_id)))
+    if not row or not row.get("est_total"):
+        return None
+    total = int(row["est_total"])
+    cache = int(row.get("cache_tokens") or 0)
+    # /slots' processed count can be a chunk ahead of the last log line.
+    done = min(total, max(int(row.get("done_tokens") or 0), cache + int(n_processed or 0)))
+    eta = row.get("eta_s")
+    if eta is not None:
+        eta = max(0.0, float(eta) - fetched_age)
+    return {
+        "total": total,
+        "total_lo": row.get("est_total_lo"),
+        "total_hi": row.get("est_total_hi"),
+        "approx": bool(row.get("est_approx")),
+        "done_tokens": done,
+        "cache_tokens": cache,
+        "progress_pct": round(100.0 * done / total, 1) if total else 0.0,
+        "eta_s": round(eta, 1) if eta is not None else None,
+        "pp_tps_recent": row.get("pp_tps_recent"),
+        "source": "alice-hostinfo journal estimate",
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -1873,12 +1986,17 @@ def _match_task_to_row(task: dict[str, Any], rows: list[dict[str, Any]]) -> dict
 def _attribute_active_slot(task: dict[str, Any], rows: list[dict[str, Any]], now: float) -> dict[str, Any]:
     """Guess the client of an in-flight slot task. Always heuristic."""
     n = int(task.get("n_prompt") or 0)
+    sized = bool(task.get("prompt_exact"))
+    if not sized and task.get("n_prompt_est"):
+        # Journal-based estimate (alice-hostinfo) — within a few % of the
+        # real total, well inside the size tolerance below.
+        n, sized = int(task["n_prompt_est"]), True
     recent = [
         r for r in rows
         if r.get("port") == task["port"] and r.get("end_ts")
         and now - r["end_ts"] <= SPENDLOG_CLIENT_LOOKBACK_S
     ]
-    if n > 0 and task.get("prompt_exact"):
+    if n > 0 and sized:
         tol = max(8000, int(0.10 * n))
         cands = [r for r in recent if r.get("prompt_tokens") and abs(n - r["prompt_tokens"]) <= tol]
         if cands:
@@ -1889,6 +2007,7 @@ def _attribute_active_slot(task: dict[str, Any], rows: list[dict[str, Any]], now
                 "client": _client_name(r.get("requester_ip_address")),
                 "client_ip": r.get("requester_ip_address"),
                 "basis": (
+                    f"{'estimated ' if not task.get('prompt_exact') else ''}"
                     f"prompt size within {abs(delta):,} tokens of request "
                     f"{str(r.get('request_id') or '')[-8:]} ({int(now - r['end_ts'])}s ago)"
                 ),
@@ -1910,7 +2029,7 @@ def _attribute_active_slot(task: dict[str, Any], rows: list[dict[str, Any]], now
         "client_ip": None,
         "basis": (
             "no completed LiteLLM request of similar size yet (logged on completion)"
-            if task.get("prompt_exact") else
+            if sized else
             "prompt still loading — size unknown until generation starts; multiple clients recently"
         ),
         "request_id": None,
