@@ -147,6 +147,26 @@ __all__ = [
 ]
 
 
+def _a2a_outbound_tokens(
+    by_principal: dict[str, str], address_book: "AddressBook"
+) -> dict[str, str]:
+    """Join per-peer outbound tokens (keyed by principal id, from
+    ``a2a-peers.yaml``) with the address book's a2a URL for that
+    principal, giving the ``url → token`` map the A2A client needs."""
+    out: dict[str, str] = {}
+    for principal_id, token in by_principal.items():
+        record = address_book.lookup_by_id(principal_id)
+        channel = record.channel_for("a2a") if record else None
+        if channel is None or not channel.address:
+            log.warning(
+                "a2a: outbound token for %r but no a2a address in principals.yaml",
+                principal_id,
+            )
+            continue
+        out[channel.address] = token
+    return out
+
+
 class SpeakingDaemon:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -399,6 +419,12 @@ class SpeakingDaemon:
                 peer_tokens=cfg.a2a_peers.token_map(),
                 peer_display_names=cfg.a2a_peers.display_name_map(),
                 identity_token=cfg.a2a_peers.identity_token,
+                peer_scopes=cfg.a2a_peers.scope_map(),
+                peer_rate_limits=cfg.a2a_peers.rate_limit_map(),
+                require_peer_token=cfg.a2a_peers.require_peer_token,
+                outbound_tokens=_a2a_outbound_tokens(
+                    cfg.a2a_peers.outbound_token_map(), self.address_book
+                ),
             )
 
         # Viewer-chat transport — local HTTP loopback ingress that the

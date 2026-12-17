@@ -135,6 +135,11 @@ class A2AReply:
     status_messages: list[str] = field(default_factory=list)
 
 
+def _url_base(url: str) -> str:
+    """Normalise a peer URL for prefix matching (lowercase, no trailing /)."""
+    return (url or "").strip().rstrip("/").lower()
+
+
 def resolve_identity_token() -> Optional[str]:
     """Look up the outbound identity token from the environment.
 
@@ -186,8 +191,16 @@ class A2AClient:
         *,
         identity_token: Optional[str] = None,
         default_timeout_s: Optional[float] = None,
+        url_tokens: Optional[dict[str, str]] = None,
     ) -> None:
         self._identity_token = identity_token or resolve_identity_token()
+        # Per-peer outbound token overrides, keyed by peer base URL.
+        # A request whose URL starts with one of these bases presents
+        # that token instead of the shared identity token (so a
+        # less-trusted peer never holds a credential other peers accept).
+        self._url_tokens: dict[str, str] = {
+            _url_base(u): t for u, t in (url_tokens or {}).items() if u and t
+        }
         self._default_timeout_s = (
             default_timeout_s
             if default_timeout_s is not None
@@ -406,6 +419,21 @@ class A2AClient:
             return
         # Any other frame kinds — ignore silently.
 
+    def token_for_url(self, url: str) -> Optional[str]:
+        """Token presented to ``url``: per-peer override, else identity."""
+        target = _url_base(url)
+        for base, token in self._url_tokens.items():
+            if target == base or target.startswith(base + "/"):
+                return token
+        return self._identity_token
+
+    async def _apply_url_token(self, request: "httpx.Request") -> None:
+        token = self.token_for_url(str(request.url))
+        if token:
+            request.headers[PEER_TOKEN_HEADER] = token
+        else:
+            request.headers.pop(PEER_TOKEN_HEADER, None)
+
     async def _get_or_build_client(self, url: str):
         """Return a cached SDK client for ``url``, building on miss.
 
@@ -455,12 +483,16 @@ class A2AClient:
             headers: dict[str, str] = {}
             if self._identity_token:
                 headers[PEER_TOKEN_HEADER] = self._identity_token
+            event_hooks = (
+                {"request": [self._apply_url_token]} if self._url_tokens else None
+            )
             # httpx.AsyncClient defaults to no overall timeout; the
             # per-call asyncio.timeout above owns that. Keep the
             # connect/read defaults reasonable so a stuck peer doesn't
             # hang the pool.
             self._httpx = httpx.AsyncClient(
                 headers=headers,
+                event_hooks=event_hooks,
                 timeout=httpx.Timeout(
                     connect=5.0,
                     read=None,

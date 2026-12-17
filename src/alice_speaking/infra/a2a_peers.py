@@ -9,6 +9,10 @@ YAML shape (minimum)::
 
     # ${ALICE_MIND_DIR}/config/a2a-peers.yaml
     identity_token_env: ALICE_A2A_IDENTITY_TOKEN    # OUR outbound token
+    # Optional (default false): reject inbound tasks that don't carry a
+    # registered peer token instead of serving them as the catch-all
+    # principal. Use on instances that only talk to known peers.
+    require_peer_token: false
 
     peers:
       grand-alice:
@@ -20,6 +24,21 @@ YAML shape (minimum)::
       main-alice:
         display_name: "Main Alice (aimax1)"
         token_env: ALICE_A2A_PEER_TOKEN_MAIN_ALICE
+
+      bazzite-alice:
+        display_name: "Bazzite Alice (experimental, manga-ui)"
+        token_env: ALICE_A2A_PEER_TOKEN_BAZZITE_ALICE
+        # Optional: token WE present when posting to this peer, instead
+        # of the shared identity token. Lets a less-trusted peer hold a
+        # credential that no other peer accepts.
+        outbound_token_env: ALICE_A2A_OUTBOUND_TOKEN_BAZZITE_ALICE
+        # Optional: narrows what this peer's inbound is. When set, the
+        # turn is framed as a change request about this subject for
+        # Speaking to triage — never as a command from the operator.
+        scope: manga-ui
+        # Optional: inbound tasks accepted per rolling hour. Excess
+        # tasks fail fast without reaching Speaking.
+        rate_limit_per_hour: 12
 
 Only ``peers.<id>.token_env`` is required for each entry. The
 ``identity_token_env`` falls back to ``ALICE_A2A_IDENTITY_TOKEN``
@@ -64,6 +83,9 @@ class A2APeerEntry:
     token: Optional[str]
     display_name: Optional[str] = None
     token_env: Optional[str] = None
+    outbound_token: Optional[str] = None
+    scope: Optional[str] = None
+    rate_limit_per_hour: Optional[int] = None
 
 
 @dataclass
@@ -82,6 +104,7 @@ class A2APeersConfig:
     identity_token: Optional[str] = None
     identity_token_env: str = _DEFAULT_IDENTITY_ENV
     peers: list[A2APeerEntry] = field(default_factory=list)
+    require_peer_token: bool = False
 
     def token_map(self) -> dict[str, str]:
         """Inbound ``token → principal_id`` map for the server side.
@@ -101,6 +124,24 @@ class A2APeersConfig:
             entry.principal_id: entry.display_name
             for entry in self.peers
             if entry.display_name
+        }
+
+    def scope_map(self) -> dict[str, str]:
+        """``principal_id → scope`` for peers whose inbound is scoped."""
+        return {e.principal_id: e.scope for e in self.peers if e.scope}
+
+    def rate_limit_map(self) -> dict[str, int]:
+        """``principal_id → max inbound tasks per rolling hour``."""
+        return {
+            e.principal_id: e.rate_limit_per_hour
+            for e in self.peers
+            if e.rate_limit_per_hour
+        }
+
+    def outbound_token_map(self) -> dict[str, str]:
+        """``principal_id → token we present`` for per-peer overrides."""
+        return {
+            e.principal_id: e.outbound_token for e in self.peers if e.outbound_token
         }
 
 
@@ -169,12 +210,41 @@ def load(
                 pid,
             )
         display = body.get("display_name")
+        outbound_env = body.get("outbound_token_env")
+        outbound_token: Optional[str] = None
+        if outbound_env:
+            outbound_token = _env_lookup(environ, str(outbound_env))
+            if not outbound_token:
+                log.warning(
+                    "a2a peers: outbound_token_env=%r for peer %r is unset; "
+                    "outbound calls to %r will present the identity token",
+                    outbound_env,
+                    pid,
+                    pid,
+                )
+        rate: Optional[int] = None
+        rate_raw = body.get("rate_limit_per_hour")
+        if rate_raw is not None:
+            try:
+                rate = int(rate_raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"{yaml_path}: peer {pid!r} rate_limit_per_hour must be an int"
+                ) from exc
+            if rate <= 0:
+                raise ValueError(
+                    f"{yaml_path}: peer {pid!r} rate_limit_per_hour must be > 0"
+                )
+        scope_raw = str(body.get("scope") or "").strip()
         peers.append(
             A2APeerEntry(
                 principal_id=str(pid),
                 token=token,
                 display_name=str(display) if display else None,
                 token_env=str(token_env),
+                outbound_token=outbound_token,
+                scope=scope_raw or None,
+                rate_limit_per_hour=rate,
             )
         )
 
@@ -182,6 +252,7 @@ def load(
         identity_token=identity_token,
         identity_token_env=identity_env,
         peers=peers,
+        require_peer_token=data.get("require_peer_token") is True,
     )
 
 

@@ -78,6 +78,7 @@ host port mapping reaches the listener.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import logging
 import time
@@ -243,6 +244,10 @@ class A2ATransport:
         peer_display_names: Optional[dict[str, str]] = None,
         identity_token: Optional[str] = None,
         client_timeout_s: Optional[float] = None,
+        peer_scopes: Optional[dict[str, str]] = None,
+        peer_rate_limits: Optional[dict[str, int]] = None,
+        outbound_tokens: Optional[dict[str, str]] = None,
+        require_peer_token: bool = False,
     ) -> None:
         self._port = port
         self._host = host
@@ -273,6 +278,17 @@ class A2ATransport:
         # transport prefers it over the auto-built
         # ``{principal_id} (a2a peer)`` label.
         self._peer_display_names: dict[str, str] = dict(peer_display_names or {})
+        # Per-peer inbound scoping (``a2a-peers.yaml`` ``scope``). A
+        # scoped peer's turns are framed as change requests to triage,
+        # not as instructions — see ``turn.a2a.md.j2``.
+        self._peer_scopes: dict[str, str] = dict(peer_scopes or {})
+        # Per-peer rolling-hour inbound caps. Excess tasks FAIL at the
+        # executor without ever reaching the daemon inbox.
+        self._peer_rate_limits: dict[str, int] = dict(peer_rate_limits or {})
+        self._peer_hits: dict[str, collections.deque[float]] = {}
+        # When True, inbound without a registered peer token is rejected
+        # instead of served as the catch-all principal.
+        self._require_peer_token = require_peer_token
         # Outbound A2A client — lazy inner construction so tests that
         # don't exercise outbound can instantiate the transport without
         # touching httpx. Shared across every peer URL; the client
@@ -280,6 +296,7 @@ class A2ATransport:
         self._client = A2AClient(
             identity_token=identity_token,
             default_timeout_s=client_timeout_s,
+            url_tokens=outbound_tokens,
         )
 
     # ------------------------------------------------------------------
@@ -508,6 +525,32 @@ class A2ATransport:
                 return principal_id, display
         return self._principal_name, self._principal_display_name
 
+    def _peer_id_for_token(self, token: Optional[str]) -> Optional[str]:
+        """Registered peer id for ``token``, or None for the catch-all."""
+        if not token:
+            return None
+        return self._peer_tokens.get(token)
+
+    def _rate_limited(self, peer_id: Optional[str], *, now: Optional[float] = None) -> bool:
+        """Record one inbound for ``peer_id``; True when over its cap.
+
+        Sliding one-hour window, in-memory (single-process daemon).
+        Peers without a configured cap are never limited.
+        """
+        if not peer_id:
+            return False
+        cap = self._peer_rate_limits.get(peer_id)
+        if not cap:
+            return False
+        current = now if now is not None else time.monotonic()
+        bucket = self._peer_hits.setdefault(peer_id, collections.deque())
+        while bucket and bucket[0] <= current - 3600.0:
+            bucket.popleft()
+        if len(bucket) >= cap:
+            return True
+        bucket.append(current)
+        return False
+
     async def typing(self, channel: ChannelRef, on: bool) -> None:
         # No-op: A2A status updates fill the same role.
         return
@@ -550,6 +593,8 @@ class A2ATransport:
             signal_sender=meta.get("signal_sender") or "",
             signal_sender_name=meta.get("signal_sender_name") or "",
             dispatch_label=meta.get("dispatch_label") or "",
+            peer_id=meta.get("peer_id") or "",
+            peer_scope=meta.get("peer_scope") or "",
         )
 
     # ------------------------------------------------------------------
@@ -732,6 +777,37 @@ class _AliceExecutor(AgentExecutor):
         # label into the kernel prompt so Alice can reply via Signal to
         # the actual sender rather than back over the A2A stream.
         inbound_metadata: dict = {"a2a_context_id": ctx_id}
+        peer_id = self._t._peer_id_for_token(peer_token)
+        if peer_id is None and self._t._require_peer_token:
+            log.warning("a2a inbound without a registered peer token rejected (task %s)", task_id)
+            await event_queue.enqueue_event(
+                new_text_status_update_event(
+                    task_id=task_id,
+                    context_id=ctx_id,
+                    state=TaskState.TASK_STATE_FAILED,
+                    text="unauthorized: unknown or missing peer token",
+                )
+            )
+            return
+        if self._t._rate_limited(peer_id):
+            log.warning("a2a inbound from %s rate-limited; task %s rejected", peer_id, task_id)
+            await event_queue.enqueue_event(
+                new_text_status_update_event(
+                    task_id=task_id,
+                    context_id=ctx_id,
+                    state=TaskState.TASK_STATE_FAILED,
+                    text="rate limited: too many requests this hour; retry later",
+                )
+            )
+            return
+        if peer_id:
+            # Server-derived, set AFTER nothing else can write these keys:
+            # the caller-metadata loop below only copies an allow-list
+            # that excludes them, so a peer can't spoof its own scope.
+            inbound_metadata["peer_id"] = peer_id
+            scope = self._t._peer_scopes.get(peer_id)
+            if scope:
+                inbound_metadata["peer_scope"] = scope
         if context.message is not None and context.message.metadata:
             md = context.message.metadata
             # v0.3-compat path delivers metadata as a protobuf Struct,
