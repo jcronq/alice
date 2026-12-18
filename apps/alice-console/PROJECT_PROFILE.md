@@ -124,6 +124,8 @@ pytest -q tests/test_alice_console_*.py
 # Browser pass over LOCAL instances in both host configs (fakes only —
 # no live Alice, no live LLM). Screenshots of every tab per config:
 python3 apps/alice-console/scripts/verify_local_backends.py --out /tmp/console-shots
+# Services tab, s6 vs no-s6 container (fake runtime; Bazzite has no s6):
+python3 apps/alice-console/scripts/verify_services_no_s6.py --out /tmp/services-shots
 # Dev server against this host's config:
 cd apps/alice-console && ./venv/bin/uvicorn backend.main:app --port 8089 --reload
 ```

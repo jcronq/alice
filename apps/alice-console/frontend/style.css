@@ -615,6 +615,8 @@ table.channels-table select {
 .svc-state.up { background: rgba(120,217,196,0.12); color: var(--up); }
 .svc-state.down { background: rgba(229,115,115,0.14); color: var(--down); }
 .svc-state.missing { background: rgba(229,177,97,0.14); color: var(--warn); }
+.svc-state.unused { background: transparent; color: var(--text-muted); }
+.svc-unused td:first-child { opacity: 0.6; }
 .svc-state .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .svc-actions { display: flex; gap: 0.3rem; }
 .svc-actions button {
