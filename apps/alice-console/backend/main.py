@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import difflib
 import hashlib
 import hmac
@@ -2743,13 +2744,10 @@ def _container_attach_path(host_path: str) -> str:
     return host_path
 
 
-async def _chat_podman_send(text: str, attachments: list[dict[str, Any]] | None = None) -> str:
-    """Run ``alice-client -p`` inside ALICE_CONTAINER, return stdout.
-
-    When ``attachments`` are present, their paths (mapped into the
-    container via CHAT_ATTACH_CONTAINER_DIR) are appended to the prompt
-    as a short reference section so Alice can read them if addressed.
-    """
+def _podman_prompt(text: str, attachments: list[dict[str, Any]] | None) -> str:
+    """Prompt for ``alice-client -p``: the text, plus — when attachments
+    are present — their in-container paths (via CHAT_ATTACH_CONTAINER_DIR)
+    as a short reference section so Alice can read them if addressed."""
     prompt = text
     if attachments:
         lines = [
@@ -2759,7 +2757,11 @@ async def _chat_podman_send(text: str, attachments: list[dict[str, Any]] | None 
         ]
         suffix = "\n\nAttachments (readable paths, may be empty if not needed):\n" + "\n".join(lines)
         prompt = (text + suffix) if text else suffix.lstrip("\n")
-    cmd = [
+    return prompt
+
+
+def _podman_client_cmd(prompt: str) -> list[str]:
+    return [
         *CONTAINER_CMD,
         "exec",
         "-i",
@@ -2775,30 +2777,228 @@ async def _chat_podman_send(text: str, attachments: list[dict[str, Any]] | None 
         CHAT_PODMAN_CLIENT,
         "--socket",
         CHAT_PODMAN_SOCKET,
+        # Raw wire events (one JSON object per line): live drafts,
+        # tool steps, per-reply finals. Parsed in _podman_turn.
+        "--json",
         "-p",
         prompt,
     ]
+
+
+# ---------- live chat events (podman-exec) ----------
+#
+# POST /api/chat returns 202 as soon as the user row is stored (a POST
+# held open for a whole Alice turn got dropped by iPhone Safari →
+# "send failed: Load failed" for messages that had in fact landed). The
+# turn runs in a background task that reads ``alice-client --json`` and
+# publishes browser events on ``/api/chat/stream``:
+#
+#   {"type": "chat.turn",  "turn_id", "phase": "start"|"end"}
+#   {"type": "chat.step",  "turn_id", "tool": <name>, "phase": "start"|"end"}
+#   {"type": "chat.draft", "turn_id", "reply_index", "text"}   # whole text so far
+#   {"type": "chat.draft_cancel", "turn_id", "reply_index"}
+#   {"type": "chat.message", "row": {..., "turn_id", "reply_index"}}  # final, stored
+#
+# Metadata only: tool *names*, never tool inputs, prompts or thinking.
+# A client that misses events (dropped SSE) re-syncs from the snapshot
+# sent on reconnect (open drafts) and the ``GET /api/chat`` poll.
+
+
+class _ChatHub:
+    """In-process fan-out of chat events to SSE subscribers."""
+
+    def __init__(self) -> None:
+        self._subs: set[asyncio.Queue] = set()
+        self.drafts: dict[str, dict[str, Any]] = {}
+        self.active_turns: set[str] = set()
+
+    def subscribe(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=1024)
+        self._subs.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        self._subs.discard(q)
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "type": "snapshot",
+            "drafts": list(self.drafts.values()),
+            "working": bool(self.active_turns),
+        }
+
+    def publish(self, ev: dict[str, Any]) -> None:
+        t = ev.get("type")
+        key = f"{ev.get('turn_id')}:{ev.get('reply_index')}"
+        if t == "chat.draft":
+            self.drafts[key] = ev
+        elif t == "chat.draft_cancel":
+            self.drafts.pop(key, None)
+        elif t == "chat.message":
+            row = ev.get("row") or {}
+            self.drafts.pop(f"{row.get('turn_id')}:{row.get('reply_index')}", None)
+        elif t == "chat.turn":
+            tid = str(ev.get("turn_id") or "")
+            if ev.get("phase") == "start":
+                self.active_turns.add(tid)
+            else:
+                self.active_turns.discard(tid)
+                for k in [k for k, d in self.drafts.items() if d.get("turn_id") == ev.get("turn_id")]:
+                    self.drafts.pop(k, None)
+        for q in list(self._subs):
+            try:
+                q.put_nowait(ev)
+            except asyncio.QueueFull:
+                # Slow consumer: it re-syncs via snapshot + poll.
+                pass
+
+
+_CHAT_HUB = _ChatHub()
+_CHAT_TASKS: set[asyncio.Task] = set()
+STEERED_NOTICE = "↪ Delivered to Alice's running turn — her reply will arrive with it."
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _store_alice_row(text: str, **extra: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "id": uuid.uuid4().hex,
+        "from": "alice",
+        "text": text,
+        "at": _now_iso(),
+        "source": "podman-exec",
+    }
+    row.update({k: v for k, v in extra.items() if v is not None})
+    _chat_podman_append(row)
+    _CHAT_HUB.publish({"type": "chat.message", "row": row})
+    return row
+
+
+class _TurnState:
+    def __init__(self) -> None:
+        self.turn_id: str | None = None
+        self.replies = 0
+        self.chunks: list[str] = []
+        self.error: str | None = None
+        self.steered = False
+
+
+def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
+    """Map one alice-client wire event to stored rows / browser events."""
+    t = ev.get("type")
+    tid = ev.get("turn_id") or st.turn_id
+    if t == "turn_start":
+        st.turn_id = ev.get("turn_id") or st.turn_id
+        _CHAT_HUB.publish({"type": "chat.turn", "turn_id": st.turn_id, "phase": "start"})
+    elif t == "draft":
+        st.turn_id = st.turn_id or ev.get("turn_id")
+        _CHAT_HUB.publish({
+            "type": "chat.draft", "turn_id": tid,
+            "reply_index": ev.get("reply_index"), "text": str(ev.get("text") or ""),
+        })
+    elif t == "draft_cancel":
+        _CHAT_HUB.publish({
+            "type": "chat.draft_cancel", "turn_id": tid, "reply_index": ev.get("reply_index"),
+        })
+    elif t == "reply":
+        st.replies += 1
+        _store_alice_row(
+            str(ev.get("text") or ""), turn_id=tid, reply_index=ev.get("reply_index"),
+        )
+    elif t == "chunk":
+        # Daemons without ``reply`` events: the joined chunks are the reply.
+        if not st.replies:
+            st.chunks.append(str(ev.get("text") or ""))
+    elif t in ("tool_call_start", "tool_call_end"):
+        name = ev.get("name")
+        _CHAT_HUB.publish({
+            "type": "chat.step", "turn_id": tid,
+            "tool": str(name)[:64] if name else None,
+            "phase": "start" if t == "tool_call_start" else "end",
+        })
+    elif t == "steered":
+        st.steered = True
+    elif t == "error":
+        st.error = str(ev.get("message") or "unspecified")[:500]
+
+
+async def _podman_turn(prompt: str) -> None:
+    """Run one ``alice-client --json -p`` and store its reply rows."""
+    st = _TurnState()
+    proc = await asyncio.create_subprocess_exec(
+        *_podman_client_cmd(prompt),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        limit=16 * 1024 * 1024,
+    )
+    stderr_task = asyncio.ensure_future(proc.stderr.read())
+
+    async def pump() -> None:
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                break
+            try:
+                ev = json.loads(line.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if isinstance(ev, dict):
+                _handle_client_event(ev, st)
+        await proc.wait()
+
+    timed_out = False
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(
-            proc.communicate(), timeout=CHAT_PODMAN_TIMEOUT
-        )
+        await asyncio.wait_for(pump(), timeout=CHAT_PODMAN_TIMEOUT)
     except asyncio.TimeoutError:
-        proc.kill()
-        raise HTTPException(
-            status_code=504,
-            detail=f"alice-client timed out after {CHAT_PODMAN_TIMEOUT}s",
-        )
-    out = (stdout or b"").decode("utf-8", errors="replace").rstrip()
-    err = (stderr or b"").decode("utf-8", errors="replace").rstrip()
-    if proc.returncode != 0:
-        detail = err or out or f"alice-client exited {proc.returncode}"
-        raise HTTPException(status_code=502, detail=f"alice-client: {detail}")
-    return out or "[alice returned empty response]"
+        timed_out = True
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+    try:
+        err = (await asyncio.wait_for(stderr_task, timeout=5)).decode("utf-8", "replace").strip()
+    except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+        err = ""
+    try:
+        if st.replies:
+            return
+        text = "".join(st.chunks).strip()
+        if text:
+            _store_alice_row(text, turn_id=st.turn_id)
+        elif timed_out:
+            _store_alice_row(f"[alice-client timed out after {CHAT_PODMAN_TIMEOUT}s]", error=True)
+        elif st.error:
+            _store_alice_row(f"[alice error: {st.error}]", error=True, turn_id=st.turn_id)
+        elif st.steered:
+            _store_alice_row(STEERED_NOTICE, variant="notice")
+        elif proc.returncode:
+            _store_alice_row(
+                f"[alice-client: {err[-500:] or f'exited {proc.returncode}'}]", error=True
+            )
+        else:
+            _store_alice_row("[alice returned empty response]")
+    finally:
+        _CHAT_HUB.publish({"type": "chat.turn", "turn_id": st.turn_id, "phase": "end"})
+
+
+async def _podman_turn_task(prompt: str) -> None:
+    global _CHAT_INFLIGHT
+    _CHAT_INFLIGHT += 1
+    try:
+        await _podman_turn(prompt)
+    except Exception as e:  # noqa: BLE001
+        log.exception("podman chat turn failed")
+        with contextlib.suppress(Exception):
+            _store_alice_row(f"[alice-console: chat turn failed ({type(e).__name__})]", error=True)
+    finally:
+        _CHAT_INFLIGHT -= 1
+
+
+def _start_podman_turn(prompt: str) -> asyncio.Task:
+    task = asyncio.create_task(_podman_turn_task(prompt), name="podman-chat-turn")
+    _CHAT_TASKS.add(task)
+    task.add_done_callback(_CHAT_TASKS.discard)
+    return task
 
 
 def _ulid_ish() -> str:
@@ -3068,7 +3268,7 @@ async def chat_attachment_proxy(
     Two backends:
 
     * podman-exec — read from ``CHAT_ATTACH_DIR / <flat-basename>``. The
-      path is a single segment matching what ``_chat_podman_send`` wrote
+      path is a single segment matching what ``_chat_post`` stored
       into ``user_row['attachments'][i]['url']``.
     * status-site proxy — forward to status-site's
       ``/chat-upload/<date>/<file>?k=<key>`` with the shared key already
@@ -3131,6 +3331,20 @@ async def _chat_post(request: Request) -> Response:
         raise HTTPException(status_code=400, detail="empty message")
 
     if CHAT_MODE == "podman-exec":
+        if client_id:
+            # A retried send whose first POST did land (dropped response):
+            # don't run the turn twice.
+            dup = next(
+                (r for r in reversed(_chat_podman_read(limit=500))
+                 if r.get("from") == "jason" and r.get("client_id") == client_id),
+                None,
+            )
+            if dup is not None:
+                return JSONResponse(
+                    {"ok": True, "accepted": True, "duplicate": True,
+                     "client_id": client_id, "user": dup},
+                    status_code=202,
+                )
         now_iso = datetime.now(timezone.utc).isoformat()
         attach_meta = []
         for f in files:
@@ -3157,16 +3371,13 @@ async def _chat_post(request: Request) -> Response:
         if client_id:
             user_row["client_id"] = client_id
         _chat_podman_append(user_row)
-        reply = await _chat_podman_send(text, attachments=attach_meta)
-        reply_row = {
-            "id": uuid.uuid4().hex,
-            "from": "alice",
-            "text": reply,
-            "at": datetime.now(timezone.utc).isoformat(),
-            "source": "podman-exec",
-        }
-        _chat_podman_append(reply_row)
-        return JSONResponse({"ok": True, "user": user_row, "reply": reply_row})
+        _start_podman_turn(_podman_prompt(text, attach_meta))
+        # Accepted: replies (and live drafts) arrive on /api/chat/stream
+        # and GET /api/chat. Never hold this POST open for the turn.
+        return JSONResponse(
+            {"ok": True, "accepted": True, "client_id": client_id, "user": user_row},
+            status_code=202,
+        )
 
     key = _status_key()
     if not key:
@@ -3345,30 +3556,35 @@ async def chat_mutate(
 async def chat_stream(
     _s: dict[str, Any] = Depends(require_session),
 ) -> StreamingResponse:
-    """SSE — status-site proxy on production, heartbeat-only in podman-exec mode.
+    """SSE — status-site proxy on production; in podman-exec mode the live
+    chat events (drafts, steps, final rows) from :class:`_ChatHub`.
 
-    The frontend treats any event (even unknown ones) as a hint to refetch
-    /api/chat, so a bare heartbeat is sufficient to keep the EventSource
-    connection alive. In podman-exec mode the chat log is updated inline
-    by the POST handler before it returns, so the 3-second belt-and-braces
-    poll on the frontend picks up the alice-side row on its own.
+    The component re-fetches /api/chat on ``snapshot`` and keeps a
+    belt-and-braces poll, so a dropped stream only loses the live drafts.
     """
     if CHAT_MODE == "podman-exec":
 
-        async def hb() -> Any:
-            # Prime with a snapshot event so the frontend does its initial
-            # refetch, then emit a comment heartbeat every 20s to keep
-            # intermediaries from closing the stream.
-            yield b'data: {"type":"snapshot"}\n\n'
-            while True:
-                try:
-                    await asyncio.sleep(20)
-                except asyncio.CancelledError:
-                    break
-                yield b": keepalive\n\n"
+        async def live() -> Any:
+            # Snapshot first (open drafts + working flag; the component
+            # also refetches history on it), then live chat events, with
+            # a comment heartbeat so intermediaries keep the stream open.
+            q = _CHAT_HUB.subscribe()
+            try:
+                yield f"data: {json.dumps(_CHAT_HUB.snapshot())}\n\n".encode()
+                while True:
+                    try:
+                        ev = await asyncio.wait_for(q.get(), timeout=15)
+                    except asyncio.TimeoutError:
+                        yield b": keepalive\n\n"
+                        continue
+                    except asyncio.CancelledError:
+                        break
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode()
+            finally:
+                _CHAT_HUB.unsubscribe(q)
 
         return StreamingResponse(
-            hb(),
+            live(),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache, no-transform",

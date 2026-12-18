@@ -669,6 +669,19 @@ async def _deliver_unsent_final_text(
     return True
 
 
+async def _close_drafts(ctx: DaemonContext) -> None:
+    """Close the turn's live-draft streamer (CLI/WS) after the reply —
+    including the final-text fallback — went out. Cancels any draft that
+    never became a reply. Never raises."""
+    try:
+        runner = getattr(ctx, "turn_runner", None)
+        streamer = getattr(runner, "draft_streamer", None)
+        if streamer is not None:
+            await streamer.close()
+    except Exception:  # noqa: BLE001
+        log.exception("draft close failed")
+
+
 async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
     """Run one turn for a CLI message and signal completion to the
     client when done.
@@ -740,6 +753,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
         # signal_error (sent above) carries the failure; this just closes
         # the turn. Mirrors the error→done sequence the context-probe
         # path already uses.
+        await _close_drafts(ctx)
         with contextlib.suppress(Exception):
             await ctx.cli_transport.signal_done(msg.origin)
         # Follow-ups steered at this conversation that never reached
@@ -836,6 +850,7 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
         with contextlib.suppress(Exception):
             await ctx.ws_transport.signal_error(msg.origin, error)
     finally:
+        await _close_drafts(ctx)
         if error is None:
             with contextlib.suppress(Exception):
                 await ctx.ws_transport.signal_done(msg.origin)

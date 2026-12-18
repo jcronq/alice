@@ -29,29 +29,70 @@ except ImportError as e:  # pragma: no cover
     pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
 
 
-class _FakeProc:
-    def __init__(self, out: bytes, rc: int = 0, hang: bool = False):
-        self._out, self.returncode, self._hang = out, rc, hang
-        self.killed = False
+class _FakeStream:
+    def __init__(self, lines: list[bytes], delay: float = 0.0, hang: bool = False):
+        self._lines = list(lines)
+        self._delay = delay
+        self._hang = hang
 
-    async def communicate(self):
+    async def readline(self) -> bytes:
         if self._hang:
             await asyncio.sleep(3600)
-        return self._out, b""
+        if self._delay:
+            await asyncio.sleep(self._delay)
+        return self._lines.pop(0) if self._lines else b""
+
+    async def read(self) -> bytes:
+        return b""
+
+
+class _FakeProc:
+    """Stands in for ``podman exec … alice-client --json -p``: streams
+    the configured wire events as JSON lines."""
+
+    def __init__(self, events: list[dict], rc: int = 0, hang: bool = False, delay: float = 0.0):
+        self.stdout = _FakeStream([(json.dumps(e) + "\n").encode() for e in events], delay, hang)
+        self.stderr = _FakeStream([])
+        self.returncode = None
+        self._rc = rc
+        self.killed = False
+
+    async def wait(self):
+        self.returncode = self._rc
+        return self._rc
 
     def kill(self):
         self.killed = True
+        self.returncode = -9
+
+
+def _wire(text: str = "pong", turn_id: str = "t1") -> list[dict]:
+    """A new-daemon turn: drafts that grow, then a final reply + chunk."""
+    return [
+        {"type": "ack"},
+        {"type": "turn_start", "turn_id": turn_id},
+        {"type": "tool_call_start", "tool_use_id": "x", "name": "Read",
+         "input": {"file_path": "/secret/path"}},
+        {"type": "tool_call_end", "tool_use_id": "x", "is_error": False},
+        {"type": "thinking_chunk", "text": "private reasoning"},
+        {"type": "draft", "turn_id": turn_id, "reply_index": 0, "text": text[:2], "source": "send_message"},
+        {"type": "draft", "turn_id": turn_id, "reply_index": 0, "text": text, "source": "send_message"},
+        {"type": "reply", "turn_id": turn_id, "reply_index": 0, "text": text},
+        {"type": "chunk", "text": text},
+        {"type": "turn_end"},
+        {"type": "done"},
+    ]
 
 
 @pytest.fixture
 def podman(monkeypatch, tmp_path):
     calls: list[list[str]] = []
     procs: list[_FakeProc] = []
-    reply = {"out": b"pong", "hang": False}
+    reply = {"events": _wire(), "hang": False, "rc": 0, "delay": 0.0}
 
     async def fake_exec(*cmd, **kw):
         calls.append(list(cmd))
-        p = _FakeProc(reply["out"], hang=reply["hang"])
+        p = _FakeProc(reply["events"], rc=reply["rc"], hang=reply["hang"], delay=reply["delay"])
         procs.append(p)
         return p
 
@@ -62,12 +103,26 @@ def podman(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "CHAT_ATTACH_DIR", tmp_path / "att")
     monkeypatch.setattr(main, "CHAT_ATTACH_CONTAINER_DIR", "/state/att")
     monkeypatch.setattr(main.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(main, "_CHAT_HUB", main._ChatHub())
     # Status-site must never be touched in podman mode.
     monkeypatch.setattr(main, "_chat_client", AsyncMock(side_effect=AssertionError("status-site used")))
     main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
     try:
         with TestClient(main.app) as c:
             c.calls, c.procs, c.reply = calls, procs, reply
+
+            def settle(timeout: float = 5.0) -> None:
+                """Wait until the background turn(s) finished."""
+                import time
+
+                end = time.time() + timeout
+                while time.time() < end:
+                    if not main._CHAT_TASKS and c.get("/healthz").json()["chat_inflight"] == 0:
+                        return
+                    time.sleep(0.02)
+                raise AssertionError("background chat turn never finished")
+
+            c.settle = settle
             yield c
     finally:
         main.app.dependency_overrides.pop(main.require_session, None)
@@ -78,12 +133,15 @@ def test_container_cmd_sudo_follows_runtime():
     assert main._container_cmd("podman") == ["podman"]
 
 
-def test_podman_send_runs_alice_client_once_and_stores_once(podman):
+def test_podman_send_returns_202_immediately_then_stores_reply(podman):
+    podman.reply["delay"] = 0.05  # a slow turn must not hold the POST
     r = podman.post("/api/chat", json={"text": "ping", "client_id": "cid-1"})
-    assert r.status_code == 200, r.text
+    assert r.status_code == 202, r.text
     body = r.json()
-    assert body["reply"]["text"] == "pong"
+    assert body["accepted"] is True and body["client_id"] == "cid-1"
     assert body["user"]["client_id"] == "cid-1"
+    assert "reply" not in body
+    podman.settle()
 
     assert len(podman.calls) == 1
     cmd = podman.calls[0]
@@ -91,13 +149,60 @@ def test_podman_send_runs_alice_client_once_and_stores_once(podman):
     assert "experimental-alice" in cmd
     # Mid-turn steering (alice#966): every send shares one conversation.
     assert "ALICE_CLI_CONVERSATION=alice-console" in cmd
+    assert "--json" in cmd
     assert cmd[-2:] == ["-p", "ping"]
 
     msgs = podman.get("/api/chat").json()["messages"]
-    assert [m["text"] for m in msgs] == ["ping", "pong"]
+    assert [m["text"] for m in msgs] == ["ping", "pong"]  # reply stored once (chunk ignored)
+    assert msgs[1]["turn_id"] == "t1" and msgs[1]["reply_index"] == 0
     assert [m.get("client_id") for m in msgs if m["from"] == "jason"] == ["cid-1"]
     # A second history read (≈ page reload) returns the same rows, no dupes.
     assert podman.get("/api/chat").json()["messages"] == msgs
+
+
+def test_podman_retry_with_same_client_id_does_not_resend(podman):
+    assert podman.post("/api/chat", json={"text": "ping", "client_id": "cid-r"}).status_code == 202
+    podman.settle()
+    r = podman.post("/api/chat", json={"text": "ping", "client_id": "cid-r"})
+    assert r.status_code == 202 and r.json()["duplicate"] is True
+    podman.settle()
+    assert len(podman.calls) == 1
+    assert [m["text"] for m in podman.get("/api/chat").json()["messages"]] == ["ping", "pong"]
+
+
+def test_podman_two_replies_in_one_turn_are_two_rows(podman):
+    podman.reply["events"] = [
+        {"type": "turn_start", "turn_id": "t2"},
+        {"type": "reply", "turn_id": "t2", "reply_index": 0, "text": "first"},
+        {"type": "chunk", "text": "first"},
+        {"type": "reply", "turn_id": "t2", "reply_index": 1, "text": "second"},
+        {"type": "chunk", "text": "second"},
+        {"type": "done"},
+    ]
+    podman.post("/api/chat", json={"text": "two please"})
+    podman.settle()
+    msgs = podman.get("/api/chat").json()["messages"]
+    assert [(m["text"], m.get("reply_index")) for m in msgs[1:]] == [("first", 0), ("second", 1)]
+
+
+def test_podman_old_daemon_chunks_become_one_row(podman):
+    podman.reply["events"] = [{"type": "ack"}, {"type": "chunk", "text": "po"},
+                              {"type": "chunk", "text": "ng"}, {"type": "done"}]
+    podman.post("/api/chat", json={"text": "ping"})
+    podman.settle()
+    assert [m["text"] for m in podman.get("/api/chat").json()["messages"]] == ["ping", "pong"]
+
+
+def test_podman_error_and_steered_rows(podman):
+    podman.reply["events"] = [{"type": "ack"}, {"type": "error", "message": "boom"}, {"type": "done"}]
+    podman.post("/api/chat", json={"text": "a"})
+    podman.settle()
+    podman.reply["events"] = [{"type": "ack"}, {"type": "steered"}, {"type": "done"}]
+    podman.post("/api/chat", json={"text": "b"})
+    podman.settle()
+    texts = [m["text"] for m in podman.get("/api/chat").json()["messages"] if m["from"] == "alice"]
+    assert texts[0] == "[alice error: boom]"
+    assert texts[1] == main.STEERED_NOTICE
 
 
 def test_podman_attachment_path_mapped_into_container(podman):
@@ -106,7 +211,8 @@ def test_podman_attachment_path_mapped_into_container(podman):
         data={"text": "see file", "client_id": "cid-2"},
         files=[("attachments", ("a.txt", b"hello", "text/plain"))],
     )
-    assert r.status_code == 200, r.text
+    assert r.status_code == 202, r.text
+    podman.settle()
     prompt = podman.calls[0][-1]
     assert "/state/att/" in prompt and "a.txt" in prompt
     att = r.json()["user"]["attachments"][0]
@@ -124,16 +230,61 @@ def test_podman_timeout_kills_client(podman, monkeypatch):
     monkeypatch.setattr(main, "CHAT_PODMAN_TIMEOUT", 0.05)
     podman.reply["hang"] = True
     r = podman.post("/api/chat", json={"text": "slow"})
-    assert r.status_code == 504
+    assert r.status_code == 202
+    podman.settle()
     assert podman.procs[0].killed
     assert podman.get("/healthz").json()["chat_inflight"] == 0
+    last = podman.get("/api/chat").json()["messages"][-1]
+    assert last["from"] == "alice" and "timed out" in last["text"] and last["error"] is True
 
 
-def test_podman_stream_is_heartbeat_not_statussite(podman):
+def test_podman_inflight_counts_background_turn(podman):
+    podman.reply["delay"] = 0.2
+    podman.post("/api/chat", json={"text": "slow"})
+    assert podman.get("/healthz").json()["chat_inflight"] == 1
+    # rewind/edit is refused while the turn runs
+    assert podman.post("/api/chat/mutate", json={"action": "delete", "target": {}}).status_code == 409
+    podman.settle()
+
+
+def test_hub_relays_metadata_only_events(podman):
+    hub = main._CHAT_HUB
+    q = hub.subscribe()
+    podman.post("/api/chat", json={"text": "ping"})
+    podman.settle()
+    evs = []
+    while not q.empty():
+        evs.append(q.get_nowait())
+    types = [e["type"] for e in evs]
+    assert types[0] == "chat.turn" and types[-1] == "chat.turn"
+    assert "chat.step" in types and "chat.draft" in types and "chat.message" in types
+    blob = json.dumps(evs)
+    # Tool inputs and reasoning never leave the console.
+    assert "/secret/path" not in blob and "private reasoning" not in blob
+    step = next(e for e in evs if e["type"] == "chat.step")
+    assert set(step) == {"type", "turn_id", "tool", "phase"} and step["tool"] == "Read"
+    drafts = [e["text"] for e in evs if e["type"] == "chat.draft"]
+    assert drafts == ["po", "pong"]
+    # Drafts cleared once the turn ends.
+    assert hub.snapshot()["drafts"] == [] and hub.snapshot()["working"] is False
+
+
+def test_hub_snapshot_carries_open_drafts():
+    hub = main._ChatHub()
+    hub.publish({"type": "chat.turn", "turn_id": "t", "phase": "start"})
+    hub.publish({"type": "chat.draft", "turn_id": "t", "reply_index": 0, "text": "Hel"})
+    snap = hub.snapshot()
+    assert snap["working"] is True and [d["text"] for d in snap["drafts"]] == ["Hel"]
+    hub.publish({"type": "chat.message", "row": {"turn_id": "t", "reply_index": 0}})
+    assert hub.snapshot()["drafts"] == []
+
+
+def test_podman_stream_starts_with_snapshot(podman):
     with podman.stream("GET", "/api/chat/stream") as r:
         assert r.status_code == 200
         first = next(r.iter_lines())
-        assert json.loads(first.removeprefix("data: "))["type"] == "snapshot"
+        snap = json.loads(first.removeprefix("data: "))
+        assert snap["type"] == "snapshot" and snap["drafts"] == []
 
 
 def test_statussite_send_forwards_once_and_stores_nothing_locally(monkeypatch, tmp_path):

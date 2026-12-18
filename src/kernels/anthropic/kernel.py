@@ -71,11 +71,17 @@ from claude_agent_sdk import (
     query,
 )
 
+try:  # StreamEvent ships with include_partial_messages (SDK >= 0.1.x).
+    from claude_agent_sdk import StreamEvent
+except ImportError:  # pragma: no cover — older SDK: partial streaming off
+    StreamEvent = None  # type: ignore[assignment,misc]
+
 from core.events import EventEmitter
-from core.kernel.protocol import BlockHandler
+from core.kernel.protocol import BlockHandler, dispatch_stream_delta
 from core.kernel.types import (
     KernelResult,
     KernelSpec,
+    StreamDelta,
     SystemEvent,
     ThinkingLevel,
     TurnSummary,
@@ -212,10 +218,15 @@ class AnthropicKernel:
         iter_usages: list[dict[str, int]] = []
 
         prompt_arg: Any = prompt
+        stream_state = _StreamState()
 
         async def _drive() -> None:
             nonlocal session_id, usage_info, duration_ms, cost_usd, is_error, num_turns
             async for msg in query(prompt=prompt_arg, options=options):
+                if StreamEvent is not None and isinstance(msg, StreamEvent):
+                    if spec.stream_partial:
+                        await _fan_stream_event(msg, stream_state, handlers)
+                    continue
                 if isinstance(msg, AssistantMessage):
                     if getattr(msg, "error", None) == "rate_limit":
                         raise RuntimeError("claude rate_limit")
@@ -377,7 +388,57 @@ class AnthropicKernel:
             kwargs["hooks"] = spec.hooks
         if spec.permission_mode is not None:
             kwargs["permission_mode"] = spec.permission_mode
+        if spec.stream_partial and StreamEvent is not None:
+            kwargs["include_partial_messages"] = True
         return ClaudeAgentOptions(**kwargs)
+
+
+class _StreamState:
+    """Per-run bookkeeping for mapping SDK StreamEvents to StreamDelta."""
+
+    __slots__ = ("msg_seq",)
+
+    def __init__(self) -> None:
+        self.msg_seq = 0
+
+
+async def _fan_stream_event(msg: Any, state: _StreamState, handlers: list) -> None:
+    """Translate one raw Anthropic stream event into a :class:`StreamDelta`.
+
+    Only top-level (non-subagent) content-block events are surfaced.
+    Never raises — partial streaming is best-effort UX and must not
+    perturb the turn.
+    """
+    try:
+        if getattr(msg, "parent_tool_use_id", None):
+            return
+        ev = getattr(msg, "event", None) or {}
+        etype = ev.get("type")
+        if etype == "message_start":
+            state.msg_seq += 1
+            return
+        idx = ev.get("index")
+        key = f"a{state.msg_seq}:{idx}"
+        delta: Optional[StreamDelta] = None
+        if etype == "content_block_start":
+            block = ev.get("content_block") or {}
+            if block.get("type") in ("tool_use", "server_tool_use"):
+                delta = StreamDelta(kind="tool_start", key=key, name=block.get("name"))
+        elif etype == "content_block_delta":
+            d = ev.get("delta") or {}
+            dtype = d.get("type")
+            if dtype == "input_json_delta":
+                delta = StreamDelta(kind="tool_input", key=key, delta=d.get("partial_json") or "")
+            elif dtype == "text_delta":
+                delta = StreamDelta(kind="text", key=key, delta=d.get("text") or "")
+        elif etype == "content_block_stop":
+            delta = StreamDelta(kind="block_end", key=key)
+        if delta is not None:
+            await dispatch_stream_delta(handlers, delta)
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).debug("stream event mapping failed", exc_info=True)
 
 
 # Fields we don't surface in system events — random uuids, ambient
