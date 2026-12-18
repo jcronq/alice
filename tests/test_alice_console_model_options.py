@@ -58,9 +58,23 @@ def test_local_backend_lists_litellm_proxy_and_pi_models() -> None:
     r = _opts("pi", "litellm/qwen-local")
     assert r["kind"] == "local" and r["current_in_list"]
     vals = [o["value"] for o in r["options"]]
-    assert vals == ["litellm/swift-qwen4", "litellm/qwen-local", "litellm/proxy-only"]
-    assert r["options"][0]["label"].endswith("also alice-llm-proxy")
+    # LiteLLM ids keep the "litellm/" provider; proxy ids use the pi provider
+    # "llm-proxy/" (renamed at the 2026-12-17 cutover), so they no longer merge.
+    assert vals == ["litellm/swift-qwen4", "litellm/qwen-local",
+                    "llm-proxy/swift-qwen4", "llm-proxy/proxy-only"]
+    assert r["options"][1]["label"].endswith("also pi-models.json")
     assert r["options"][2]["group"].startswith("alice-llm-proxy")
+
+
+def test_proxy_provider_in_pi_models_dedupes_with_proxy_list(tmp_path, monkeypatch) -> None:
+    pi = tmp_path / "pi-models-proxy.json"
+    pi.write_text(json.dumps({"providers": {"llm-proxy": {"models": [{"id": "proxy-only"}]}}}))
+    monkeypatch.setattr(main, "PI_MODELS_JSON", pi)
+    main._MODEL_OPTS_CACHE.clear()
+    r = _opts("pi", "llm-proxy/proxy-only")
+    assert r["current_in_list"]
+    o = next(o for o in r["options"] if o["value"] == "llm-proxy/proxy-only")
+    assert o["group"].startswith("alice-llm-proxy") and o["label"].endswith("also pi-models.json")
 
 
 def test_current_value_not_in_list_flagged() -> None:
