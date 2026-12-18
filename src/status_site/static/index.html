@@ -1070,6 +1070,13 @@ ul.todo-list {
 .link-button:disabled { opacity: .55; cursor: not-allowed; }
 
 .form-error { margin: 8px 0 0; color: var(--color-bad); font-size: .85rem; }
+/* iOS Safari zooms the page when a focused field's font-size is < 16px.
+   Touch devices only, so the desktop look is unchanged. Pinch zoom stays on. */
+@media (pointer: coarse) {
+  textarea, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), select {
+    font-size: max(16px, 1em) !important;
+  }
+}
 </style>
 </head><body>
 <div id="root">Loading Alice…</div>
