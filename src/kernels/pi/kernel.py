@@ -376,7 +376,9 @@ class PiKernel:
 
         handlers = list(handlers or [])
         argv = self._build_argv(prompt, spec)
-        translator = PiEventTranslator(self._emit, short_cap=self._cap)
+        translator = PiEventTranslator(
+            self._emit, short_cap=self._cap, stream_partial=spec.stream_partial
+        )
 
         try:
             if spec.max_seconds and spec.max_seconds > 0:

@@ -64,6 +64,7 @@ from .pipeline.handlers import (
     SessionHandler,
     TurnLifecycleHandler,
 )
+from .pipeline.drafts import DraftStreamer, draft_channel_for
 from .retrieval import CueContext, build_cue_context
 from status_site.chat_status import ChatStatusWriter
 from .transports import ChannelRef
@@ -261,6 +262,11 @@ class TurnRunner:
         self._turn_did_send_getter = turn_did_send_getter
         self._current_reply_channel_getter = current_reply_channel_getter
         self._transport_for = transport_for
+        # Live reply drafts (CLI/WS turns only). Set per turn by
+        # :meth:`_begin_drafts`; the daemon's ``_send_message`` calls
+        # ``draft_streamer.finalize`` and the CLI/WS dispatchers close
+        # it once the turn (incl. the final-text fallback) is over.
+        self.draft_streamer: Optional[DraftStreamer] = None
         # Plan 05 Phase 3: persona system-prompt fragment, rendered
         # once by the daemon factory and threaded into every kernel
         # call via KernelSpec.append_system_prompt. None keeps today's
@@ -490,6 +496,27 @@ class TurnRunner:
     # ------------------------------------------------------------------
     # Kernel spec + handlers
 
+    def _begin_drafts(self, turn_id: str, *, silent: bool) -> None:
+        """Install a :class:`DraftStreamer` iff this turn replies on a
+        CLI/WS channel. Any failure leaves drafts off — never raises."""
+        self.draft_streamer = None
+        if silent or self._transport_for is None:
+            return
+        try:
+            channel = draft_channel_for(self._current_reply_channel_getter())
+            if channel is None:
+                return
+            transport = self._transport_for(channel.transport)
+            push = getattr(transport, "push_lifecycle_event", None)
+            if push is None:
+                return
+            self.draft_streamer = DraftStreamer(
+                push=push, channel=channel, turn_id=turn_id
+            )
+        except Exception:  # noqa: BLE001
+            log.exception("draft streamer setup failed; turn runs without drafts")
+            self.draft_streamer = None
+
     def _build_spec(self) -> KernelSpec:
         return KernelSpec(
             model=self._model or self._backend.model or self._cfg.speaking.get("model"),
@@ -525,6 +552,9 @@ class TurnRunner:
             # path (``alice_thinking/experiments/runner.py``) uses the pi
             # ``--permission-mode dontAsk`` equivalent for the same reason.
             permission_mode="bypassPermissions",
+            # Incremental deltas only when a live CLI/WS client is
+            # watching this turn (see :meth:`_begin_drafts`).
+            stream_partial=self.draft_streamer is not None,
         )
 
     def _build_handlers(self, *, silent: bool) -> list:
@@ -596,6 +626,11 @@ class TurnRunner:
             )
         if self.chat_status is not None and not silent:
             handlers.append(ChatStatusHandler(self.chat_status))
+        # Must precede PiSendMessageHandler: that one *executes* the
+        # send inside on_tool_use, and the streamer's last draft for a
+        # call has to land before the daemon finalizes it.
+        if self.draft_streamer is not None and not silent:
+            handlers.append(self.draft_streamer)
         if self._backend.harness == "pi-mono" and self._pi_send_message is not None:
             handlers.append(PiSendMessageHandler(self._pi_send_message, self._events))
         return handlers
@@ -796,6 +831,7 @@ class TurnRunner:
                     cue_ctx.text + "\n\n" + (self._pending_preamble or "")
                 )
         final_prompt = self.compose_prompt(prompt)
+        self._begin_drafts(turn_id, silent=silent)
         spec = self._build_spec()
         handlers = self._build_handlers(silent=silent)
 

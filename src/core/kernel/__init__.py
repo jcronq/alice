@@ -36,10 +36,11 @@ from .hooks_registry import (
     hooks_for,
     register_agent_hook,
 )
-from .protocol import BlockHandler, Kernel, NullHandler
+from .protocol import BlockHandler, Kernel, NullHandler, dispatch_stream_delta
 from .types import (
     KernelResult,
     KernelSpec,
+    StreamDelta,
     SystemEvent,
     ThinkingLevel,
     TurnSummary,
@@ -58,6 +59,7 @@ __all__ = [
     "LoggingReporter",
     "NullHandler",
     "Reporter",
+    "StreamDelta",
     "SystemEvent",
     "ThinkingLevel",
     "ToolResult",
@@ -65,6 +67,7 @@ __all__ = [
     "TurnResult",
     "TurnSummary",
     "UsageInfo",
+    "dispatch_stream_delta",
     "get_all_hooks",
     "hooks_for",
     "make_kernel",

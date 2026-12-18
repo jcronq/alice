@@ -29,10 +29,13 @@ from typing import Any, Callable, Optional
 from core.kernel import (
     BlockHandler,
     KernelResult,
+    StreamDelta,
     SystemEvent,
     TurnSummary,
     UsageInfo,
 )
+
+from core.kernel.protocol import dispatch_stream_delta
 
 from .usage import pi_usage_to_info
 
@@ -77,6 +80,9 @@ class _State:
     start_ms: Optional[int] = None
     # Last assistant message timestamp (ms), for duration calc.
     last_message_ms: Optional[int] = None
+    # Assistant-message counter for StreamDelta keys (contentIndex
+    # restarts at 0 in every assistant message).
+    msg_seq: int = 0
 
 
 class PiEventTranslator:
@@ -93,9 +99,11 @@ class PiEventTranslator:
         emit: Callable[..., None],
         *,
         short_cap: int = _DEFAULT_CAP,
+        stream_partial: bool = False,
     ) -> None:
         self._emit = emit
         self._cap = short_cap
+        self._stream_partial = stream_partial
         self._state = _State()
 
     @property
@@ -139,6 +147,8 @@ class PiEventTranslator:
             ts_ms = msg.get("timestamp")
             if isinstance(ts_ms, int) and self._state.start_ms is None:
                 self._state.start_ms = ts_ms
+            if msg.get("role") == "assistant":
+                self._state.msg_seq += 1
             return
 
         if kind == "message_update":
@@ -220,6 +230,8 @@ class PiEventTranslator:
     ) -> None:
         ame = event.get("assistantMessageEvent") or {}
         ame_kind = ame.get("type")
+        if self._stream_partial:
+            await self._fan_stream_delta(ame, handlers)
         if ame_kind == "text_delta":
             # Accumulate into KernelResult.text; defer event emission
             # to text_end so the trace + handlers see one
@@ -248,6 +260,36 @@ class PiEventTranslator:
         # text_start / thinking_start / thinking_delta are framing /
         # streaming markers; their content surfaces on the matching
         # _end event.
+
+    async def _fan_stream_delta(self, ame: dict, handlers: list[BlockHandler]) -> None:
+        """Surface pi's incremental text / tool-call deltas as
+        :class:`StreamDelta`. Never raises (best-effort UX)."""
+        try:
+            kind = ame.get("type")
+            idx = ame.get("contentIndex")
+            key = f"p{self._state.msg_seq}:{idx}"
+            delta: Optional[StreamDelta] = None
+            if kind == "toolcall_start":
+                name = None
+                partial = ame.get("partial") or {}
+                content = partial.get("content") if isinstance(partial, dict) else None
+                if isinstance(content, list) and isinstance(idx, int) and 0 <= idx < len(content):
+                    block = content[idx]
+                    if isinstance(block, dict):
+                        name = block.get("name")
+                delta = StreamDelta(kind="tool_start", key=key, name=name)
+            elif kind == "toolcall_delta":
+                delta = StreamDelta(kind="tool_input", key=key, delta=ame.get("delta") or "")
+            elif kind == "text_delta":
+                delta = StreamDelta(kind="text", key=key, delta=ame.get("delta") or "")
+            elif kind in ("toolcall_end", "text_end"):
+                delta = StreamDelta(kind="block_end", key=key)
+            if delta is not None:
+                await dispatch_stream_delta(handlers, delta)
+        except Exception:  # noqa: BLE001
+            import logging
+
+            logging.getLogger(__name__).debug("pi stream delta mapping failed", exc_info=True)
 
     async def _handle_message_end(
         self, event: dict, handlers: list[BlockHandler]

@@ -42,6 +42,14 @@ Wire protocol (line-delimited JSON, UTF-8):
                                                        ``done`` for this message.
     {"type": "error", "message": "..."}            -- something went wrong
 
+  live reply drafts (additive; see ``pipeline/drafts.py``):
+    {"type": "draft", "turn_id", "reply_index",    -- whole reply text so far
+     "text", "source": "send_message"|"text"}         (throttled; idempotent)
+    {"type": "draft_cancel", "turn_id",            -- drop that draft bubble
+     "reply_index"}
+    {"type": "reply", "turn_id", "reply_index",    -- final text for that draft;
+     "text"}                                          precedes the usual chunks
+
 The connection stays open across turns; the client decides when to
 disconnect. That's how interactive mode works: client loops `read line
 → send message → drain until done → next line`.
