@@ -983,17 +983,21 @@
   async function loadServices() {
     try {
       const data = await api("/api/services");
+      const noS6 = data.supervisor === "none";
       $("#servicesContainer").textContent = data.container;
+      $("#servicesSupervisor").textContent = noS6 ? "processes (no s6)" : "s6 services";
       servicesBody.innerHTML = "";
       (data.services || []).forEach(s => {
-        const stateCls = s.state === "up" ? "up" : s.state === "down" ? "down" : "missing";
-        const tr = el("tr", {}, [
+        const unused = s.state === "unused";
+        const stateCls = s.state === "up" ? "up" : s.state === "down" ? "down" : unused ? "unused" : "missing";
+        const tr = el("tr", unused ? { class: "svc-unused" } : {}, [
           el("td", { text: s.name }),
-          el("td", {}, [el("span", { class: "svc-state " + stateCls }, [el("span", { class: "dot" }), s.state])]),
+          el("td", {}, [el("span", { class: "svc-state " + stateCls }, [el("span", { class: "dot" }), unused ? "not used" : s.state])]),
           el("td", { text: s.seconds != null ? String(s.seconds) : "—" }),
           el("td", { text: s.pid != null ? String(s.pid) : "—" }),
-          el("td", {}, [actionGroup(s)]),
+          el("td", {}, noS6 ? [] : [actionGroup(s)]),
         ]);
+        if (s.raw) tr.title = s.raw;
         servicesBody.appendChild(tr);
       });
     } catch (e) {
