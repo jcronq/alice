@@ -259,6 +259,66 @@ def build_forward_payload(
 HttpPost = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
 
+# Every A2A request must carry the protocol version it speaks. The SDK's
+# server-side validator treats a missing ``A2A-Version`` header as
+# ``0.3``; the v1 ``SendMessage`` handler then rejects it with
+# JSON-RPC error -32009 inside an HTTP 200. That was the 2026-12-16..17
+# grand-alice outage: every forward "succeeded" on our side and died
+# in the peer's validator before reaching its executor.
+A2A_VERSION_HEADER = "A2A-Version"
+A2A_PROTOCOL_VERSION = "1.0"
+FORWARD_HEADERS: dict[str, str] = {
+    "Content-Type": "application/json",
+    A2A_VERSION_HEADER: A2A_PROTOCOL_VERSION,
+}
+
+
+class A2AForwardRejected(RuntimeError):
+    """The peer answered HTTP 200 but the JSON-RPC body is an error —
+    the forward never reached the peer's executor."""
+
+    def __init__(self, code: Any, message: str) -> None:
+        super().__init__(f"peer rejected forward: JSON-RPC {code}: {message}")
+        self.code = code
+        self.rpc_message = message
+
+
+def _raise_for_rpc_error(resp: Any) -> None:
+    """Raise :class:`A2AForwardRejected` when the JSON-RPC response body
+    carries an ``error`` member. A2A servers report protocol failures
+    (version mismatch, invalid params, method not found) as HTTP 200 +
+    JSON-RPC error, so ``raise_for_status`` alone can't see them."""
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001 — non-JSON body = nothing to inspect
+        return
+    if isinstance(body, dict) and body.get("error") is not None:
+        err = body["error"]
+        if isinstance(err, dict):
+            raise A2AForwardRejected(err.get("code"), str(err.get("message", "")))
+        raise A2AForwardRejected(None, str(err))
+
+
+async def post_forward(
+    client: httpx.AsyncClient, url: str, payload: dict[str, Any]
+) -> Any:
+    """POST one forward envelope on ``client`` and validate the reply.
+
+    Raises ``httpx.HTTPStatusError`` on non-2xx and
+    :class:`A2AForwardRejected` on a JSON-RPC error body. Split out of
+    :func:`_default_http_post` so tests can drive it against an
+    in-process ASGI app.
+    """
+    resp = await client.post(
+        url.rstrip("/") + "/",
+        json=payload,
+        headers=FORWARD_HEADERS,
+    )
+    resp.raise_for_status()
+    _raise_for_rpc_error(resp)
+    return resp
+
+
 async def _default_http_post(url: str, payload: dict[str, Any]) -> Any:
     """Baseline POST — 3s connect / 5s read.
 
@@ -267,19 +327,13 @@ async def _default_http_post(url: str, payload: dict[str, Any]) -> Any:
     both ``http://host:7878`` and ``http://host:7878/`` work.
 
     The 5s read budget is comfortable for the fire-and-forget
-    ``blocking=False`` path (peer returns in milliseconds once it
+    ``return_immediately`` path (peer returns in milliseconds once it
     accepts the task). A longer window would let a mis-configured
     blocking peer stall the Signal consumer.
     """
     timeout = httpx.Timeout(connect=3, read=5, write=5, pool=5)
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(
-            url.rstrip("/") + "/",
-            json=payload,
-            headers={"Content-Type": "application/json"},
-        )
-        resp.raise_for_status()
-        return resp
+        return await post_forward(client, url, payload)
 
 
 async def forward_to_a2a(
@@ -295,7 +349,8 @@ async def forward_to_a2a(
     """POST a Signal envelope to a peer Alice over A2A.
 
     Raises any transport-level exception (``httpx.HTTPError``,
-    ``httpx.HTTPStatusError``, etc.) so the caller can log it and send
+    ``httpx.HTTPStatusError``, :class:`A2AForwardRejected` for a
+    JSON-RPC error body, etc.) so the caller can log it and send
     the original sender an "unreachable" notice. Does not retry — one
     attempt, then the caller decides how to signal the failure back.
     The caller MUST NOT fall back to local handling for forwarded
@@ -327,5 +382,8 @@ __all__ = [
     "from_mapping",
     "build_forward_payload",
     "forward_to_a2a",
+    "post_forward",
+    "A2AForwardRejected",
+    "FORWARD_HEADERS",
     "HttpPost",
 ]
