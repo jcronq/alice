@@ -657,8 +657,47 @@ def _service_status(name: str) -> dict[str, Any]:
     return parsed
 
 
+# Containers without s6-overlay (Bazzite's speaking-only experimental-alice
+# runs `python -m alice_speaking` as PID 1) have no /run/service. One exec
+# answers "is s6 here?" and, if not, returns the process table. Output that
+# is neither marker (exec failed, container down) falls back to the s6 path
+# so production behaves exactly as before.
+_SUPERVISOR_PROBE = (
+    "if [ -d /run/service ]; then echo s6; "
+    "else echo no-s6; ps -eo pid=,etimes=,args=; fi"
+)
+_SPEAKING_PROC_RE = re.compile(
+    r"^\s*(?P<pid>\d+)\s+(?P<secs>\d+)\s+\S*python\S*\s+.*-m\s+alice_speaking(?:\s|$)"
+)
+
+
+def _probe_supervisor() -> tuple[str, str]:
+    """Return ("s6" | "none", ps-output)."""
+    try:
+        r = _docker_exec("sh", "-c", _SUPERVISOR_PROBE)
+    except subprocess.TimeoutExpired:
+        return "s6", ""
+    lines = (r.stdout or "").splitlines()
+    if r.returncode == 0 and lines and lines[0].strip() == "no-s6":
+        return "none", "\n".join(lines[1:])
+    return "s6", ""
+
+
+def _no_s6_status(name: str, ps_out: str) -> dict[str, Any]:
+    if name != "alice-speaking":
+        return {"name": name, "state": "unused", "pid": None, "seconds": None,
+                "raw": "not used in this container (no s6)"}
+    for line in ps_out.splitlines():
+        m = _SPEAKING_PROC_RE.match(line)
+        if m:
+            return {"name": name, "state": "up", "pid": int(m.group("pid")),
+                    "seconds": int(m.group("secs")), "raw": line.strip()}
+    return {"name": name, "state": "down", "pid": None, "seconds": None,
+            "raw": "no `python -m alice_speaking` process"}
+
+
 def _service_action(name: str, action: str) -> dict[str, Any]:
-    flag = {"start": "-u", "stop": "-Dd", "restart": "-t"}.get(action)
+    flag ={"start": "-u", "stop": "-Dd", "restart": "-t"}.get(action)
     if flag is None:
         raise HTTPException(status_code=400, detail=f"unknown action: {action}")
     if name not in SERVICE_NAMES:
@@ -3771,13 +3810,17 @@ async def structured_principals_apply(
 async def services_list(
     _s: dict[str, Any] = Depends(require_session),
 ) -> dict[str, Any]:
+    supervisor, ps_out = _probe_supervisor()
+    if supervisor == "none":
+        out = [_no_s6_status(name, ps_out) for name in SERVICE_NAMES]
+        return {"container": ALICE_CONTAINER, "supervisor": "none", "services": out}
     out = []
     for name in SERVICE_NAMES:
         try:
             out.append(_service_status(name))
         except subprocess.TimeoutExpired:
             out.append({"name": name, "state": "timeout"})
-    return {"container": ALICE_CONTAINER, "services": out}
+    return {"container": ALICE_CONTAINER, "supervisor": "s6", "services": out}
 
 
 @app.post("/api/services/{name}/{action}")
@@ -3788,6 +3831,8 @@ async def services_action(
 ) -> dict[str, Any]:
     if action not in {"start", "stop", "restart"}:
         raise HTTPException(status_code=400, detail="bad action")
+    if _probe_supervisor()[0] == "none":
+        raise HTTPException(status_code=409, detail="no s6 in this container; service actions unavailable")
     return _service_action(name, action)
 
 
