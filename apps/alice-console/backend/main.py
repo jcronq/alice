@@ -2940,12 +2940,17 @@ async def _podman_turn(prompt: str) -> None:
             line = await proc.stdout.readline()
             if not line:
                 break
+            raw = line.decode("utf-8", errors="replace")
             try:
-                ev = json.loads(line.decode("utf-8", errors="replace"))
+                ev = json.loads(raw)
             except ValueError:
-                continue
+                ev = None
             if isinstance(ev, dict):
                 _handle_client_event(ev, st)
+            elif raw.strip():
+                # Not the JSON wire (e.g. a client without --json):
+                # plain stdout is the reply text.
+                _handle_client_event({"type": "chunk", "text": raw}, st)
         await proc.wait()
 
     timed_out = False
