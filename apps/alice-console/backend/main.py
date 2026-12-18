@@ -1719,11 +1719,20 @@ def _compute_tok_per_sec(
     return (recent, cum)
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
 def _server_snapshot(server: dict[str, Any], props: dict[str, Any]) -> dict[str, Any]:
     """Build the per-server block in /api/inference/state."""
-    svc = _systemctl_status(server["service"])
     snap = _INFERENCE_SLOTS_SNAPSHOT.get(server["name"]) or {}
     unreachable = snap.get("unreachable")
+    if (server.get("host") or "127.0.0.1") in _LOOPBACK_HOSTS:
+        svc = _systemctl_status(server["service"])
+    else:
+        # The unit lives in another host's systemd — this host can't see it.
+        # The /slots probe is the only liveness signal we have.
+        status = "unknown" if not snap else ("unreachable" if unreachable else "active")
+        svc = {"status": status, "uptime_s": None}
     scrubbed_slots = snap.get("slots") or []
 
     out_slots: list[dict[str, Any]] = []
