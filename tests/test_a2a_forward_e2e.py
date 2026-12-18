@@ -1,0 +1,149 @@
+"""End-to-end: signal_dispatch forwarder → real A2A server app → executor.
+
+Regression for the 2026-12-16..17 grand-alice outage. The forwarder
+POSTed v1 ``SendMessage`` without an ``A2A-Version`` header; the SDK's
+validator read that as 0.3 and returned JSON-RPC -32009 inside an HTTP
+200. The forwarder only checked the HTTP status, so main logged
+"signal forward: ... local inbox skipped" while the peer dropped the
+message before its executor ran. Nothing on either side flagged it.
+
+These tests drive the real server app in-process (``httpx.ASGITransport``,
+no socket) so the forwarder and the server's version contract can't
+silently drift apart again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+
+import httpx
+import pytest
+
+from alice_speaking.infra import a2a_content_filter as cf
+from alice_speaking.signal_dispatch import (
+    A2AForwardRejected,
+    build_forward_payload,
+    post_forward,
+)
+from alice_speaking.transports.a2a import A2ATransport
+
+
+class _AllowAll:
+    async def classify(self, text):
+        return cf.Verdict("allow", "none", 0.0)
+
+
+class _Events:
+    def __init__(self) -> None:
+        self.emitted: list[tuple[str, dict]] = []
+
+    def emit(self, event: str, **fields) -> None:
+        self.emitted.append((event, fields))
+
+
+def _transport(events: _Events | None = None) -> A2ATransport:
+    return A2ATransport(
+        port=0,
+        host="127.0.0.1",
+        principal_name="aimax-signal-relay",
+        content_classifier=_AllowAll(),
+        events=events,
+    )
+
+
+def _payload() -> dict:
+    return build_forward_payload(
+        body="test from Alice, ignore",
+        sender="+15550000001",
+        sender_name="Test Sender",
+        timestamp_ms=1797527564699,
+        label="grandparents-home",
+    )
+
+
+def _client(t: A2ATransport) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=t.build_app()),
+        base_url="http://peer",
+        timeout=5.0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_forward_reaches_peer_executor():
+    """The forwarder's request must be accepted by the real server and
+    land on the peer's daemon inbox with the Signal sender intact."""
+    events = _Events()
+    t = _transport(events)
+    async with _client(t) as client:
+        await post_forward(client, "http://peer", _payload())
+        inbound = await asyncio.wait_for(t._inbox.get(), timeout=5.0)
+
+    assert inbound.text == "test from Alice, ignore"
+    assert inbound.metadata["signal_sender"] == "+15550000001"
+    assert inbound.metadata["dispatch_label"] == "grandparents-home"
+    assert any(name == "a2a_inbound_accepted" for name, _ in events.emitted)
+
+
+@pytest.mark.asyncio
+async def test_rpc_error_body_raises_instead_of_logging_success():
+    """HTTP 200 + JSON-RPC error must surface as a failed forward."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": "1",
+                "error": {"code": -32009, "message": "A2A version '0.3' is not supported"},
+            },
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://peer"
+    ) as client:
+        with pytest.raises(A2AForwardRejected) as ei:
+            await post_forward(client, "http://peer", _payload())
+    assert ei.value.code == -32009
+
+
+@pytest.mark.asyncio
+async def test_peer_logs_protocol_drop(caplog):
+    """A request the SDK rejects before the executor (no A2A-Version
+    header → treated as 0.3) must be logged + emitted as a drop on the
+    receiving side, with the forwarded sender for correlation."""
+    events = _Events()
+    t = _transport(events)
+    caplog.set_level(logging.INFO, logger="alice_speaking.transports.a2a")
+    async with _client(t) as client:
+        resp = await client.post(
+            "/", content=json.dumps(_payload()), headers={"Content-Type": "application/json"}
+        )
+    assert resp.status_code == 200
+    assert resp.json()["error"]["code"] == -32009
+    assert t._inbox.empty()
+
+    drops = [f for name, f in events.emitted if name == "a2a_inbound_dropped"]
+    assert len(drops) == 1
+    assert drops[0]["reason"] == "protocol_error"
+    assert drops[0]["signal_sender"] == "+15550000001"
+    assert "a2a inbound dropped: reason=protocol_error" in caplog.text
+    # Metadata only — message body never reaches the drop log.
+    assert "test from Alice, ignore" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_peer_logs_content_filter_drop():
+    events = _Events()
+    t = A2ATransport(port=0, host="127.0.0.1", content_classifier=None, events=events)
+    async with _client(t) as client:
+        await post_forward(client, "http://peer", _payload())
+        for _ in range(50):
+            if any(n == "a2a_inbound_dropped" for n, _ in events.emitted):
+                break
+            await asyncio.sleep(0.02)
+    drops = [f for name, f in events.emitted if name == "a2a_inbound_dropped"]
+    assert drops and drops[0]["reason"] == "content_blocked"
+    assert t._inbox.empty()

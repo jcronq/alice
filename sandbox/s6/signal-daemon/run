@@ -26,6 +26,16 @@ if [ -z "${SIGNAL_ACCOUNT:-}" ]; then
     : > /state/daemon/signal-disabled
     exec sleep infinity
 fi
+# SIGNAL_OUTBOUND_ONLY=1 (tenant deploys like grand-alice): Speaking sends
+# through a peer's signal-cli (SIGNAL_API) and receives via A2A forwards,
+# so the account isn't registered locally. Running signal-cli here just
+# crash-loops with "User ... is not registered". Idle instead.
+if [ "${SIGNAL_OUTBOUND_ONLY:-0}" = "1" ]; then
+    echo "[signal-daemon] SIGNAL_OUTBOUND_ONLY=1 — local signal-cli not needed, idling" >> "$LOG_FILE"
+    mkdir -p /state/daemon
+    : > /state/daemon/signal-disabled
+    exec sleep infinity
+fi
 rm -f /state/daemon/signal-disabled
 
 # Default: bind 0.0.0.0:8080 directly (published to the host).
