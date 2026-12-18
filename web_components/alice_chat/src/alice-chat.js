@@ -457,6 +457,13 @@ const STYLE = `
   font: inherit;
   resize: vertical;
 }
+/* iOS Safari zooms the page when a focused field's font-size is < 16px.
+   Touch devices only, so the desktop look is unchanged. Pinch zoom stays on. */
+@media (pointer: coarse) {
+  textarea, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), select {
+    font-size: max(16px, 1em) !important;
+  }
+}
 .offscreen {
   position: absolute;
   width: 1px;
