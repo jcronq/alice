@@ -320,7 +320,10 @@ class A2ATransport:
     # ------------------------------------------------------------------
     # Lifecycle
 
-    async def start(self) -> None:
+    def build_app(self) -> Starlette:
+        """Build the ASGI app (agent card + JSON-RPC routes + inbound
+        audit middleware). Split from :meth:`start` so tests can drive
+        it in-process via ``httpx.ASGITransport`` without a socket."""
         agent_card = self._build_agent_card()
         executor = _AliceExecutor(self)
         request_handler = DefaultRequestHandler(
@@ -339,6 +342,11 @@ class A2ATransport:
             create_jsonrpc_routes(request_handler, "/", enable_v0_3_compat=True)
         )
         app = Starlette(routes=routes)
+        app.add_middleware(_InboundAuditMiddleware, transport=self)
+        return app
+
+    async def start(self) -> None:
+        app = self.build_app()
 
         config = uvicorn.Config(
             app,
@@ -716,6 +724,103 @@ class A2ATransport:
     async def _push_inbound(self, inbound: InboundMessage) -> None:
         await self._inbox.put(inbound)
 
+    # -- inbound audit ---------------------------------------------------
+    #
+    # Every inbound A2A request ends in exactly one of: accepted (pushed
+    # to the daemon inbox) or dropped (protocol error before the
+    # executor, or an executor-side reject). Both are logged at a level
+    # that survives the default config and emitted as events so a
+    # silent drop — the 2026-12-16..17 version-mismatch outage — shows
+    # up in speaking.log next to the turns that did run. Fields are
+    # metadata only; message content is never logged here.
+
+    def _emit_audit(self, event: str, **fields: object) -> None:
+        if self._events is None:
+            return
+        try:
+            self._events.emit(event, **fields)
+        except Exception:  # noqa: BLE001 — observability only
+            log.debug("%s emit failed", event, exc_info=True)
+
+    def _note_accepted(self, *, task_id: str, peer_id: Optional[str], metadata: dict) -> None:
+        log.info(
+            "a2a inbound accepted: task=%s peer=%s signal_sender=%s label=%s",
+            task_id,
+            peer_id or self._principal_name,
+            metadata.get("signal_sender") or "-",
+            metadata.get("dispatch_label") or "-",
+        )
+        self._emit_audit(
+            "a2a_inbound_accepted",
+            task_id=task_id,
+            peer_id=peer_id or self._principal_name,
+            signal_sender=metadata.get("signal_sender"),
+            dispatch_label=metadata.get("dispatch_label"),
+        )
+
+    def _note_dropped(
+        self,
+        *,
+        reason: str,
+        task_id: Optional[str],
+        peer_id: Optional[str],
+        metadata: dict,
+        detail: str = "",
+    ) -> None:
+        log.warning(
+            "a2a inbound dropped: reason=%s task=%s peer=%s signal_sender=%s "
+            "label=%s%s",
+            reason,
+            task_id or "-",
+            peer_id or self._principal_name,
+            metadata.get("signal_sender") or "-",
+            metadata.get("dispatch_label") or "-",
+            f" detail={detail}" if detail else "",
+        )
+        self._emit_audit(
+            "a2a_inbound_dropped",
+            reason=reason,
+            task_id=task_id,
+            peer_id=peer_id or self._principal_name,
+            signal_sender=metadata.get("signal_sender"),
+            dispatch_label=metadata.get("dispatch_label"),
+            detail=detail or None,
+        )
+
+    def _audit_rpc_exchange(self, request_body: bytes, response_body: bytes) -> None:
+        """Called by :class:`_InboundAuditMiddleware` for each JSON
+        response. A JSON-RPC ``error`` here means the SDK rejected the
+        request before :class:`_AliceExecutor` ran (version mismatch,
+        bad params, unknown method) — log it as a drop."""
+        import json
+
+        try:
+            resp = json.loads(response_body or b"{}")
+        except ValueError:
+            return
+        if not isinstance(resp, dict) or resp.get("error") is None:
+            return
+        err = resp["error"] if isinstance(resp["error"], dict) else {"message": str(resp["error"])}
+        metadata: dict = {}
+        method = "-"
+        try:
+            req = json.loads(request_body or b"{}")
+            if isinstance(req, dict):
+                method = str(req.get("method") or "-")
+                params = req.get("params") or {}
+                md = (params.get("metadata") or (params.get("message") or {}).get("metadata") or {})
+                if isinstance(md, dict):
+                    metadata = md
+        except (ValueError, AttributeError):
+            pass
+        self._note_dropped(
+            reason="protocol_error",
+            task_id=None,
+            peer_id=None,
+            metadata=metadata,
+            detail=f"method={method} code={err.get('code')} message={err.get('message')}",
+        )
+
     def _make_principal(self, token: Optional[str] = None) -> Principal:
         """Build the :class:`Principal` for an inbound A2A task.
 
@@ -762,6 +867,78 @@ class A2ATransport:
                 ),
             ],
         )
+
+
+_FORWARD_METADATA_KEYS = (
+    "signal_sender",
+    "signal_sender_name",
+    "signal_timestamp",
+    "dispatch_label",
+)
+
+
+def _caller_metadata(message: object) -> dict:
+    """Caller-supplied ``Message.metadata`` as a plain dict.
+
+    v0.3-compat path delivers metadata as a protobuf Struct, v1 path as
+    a dict. Only the forward allow-list keys are returned — a peer
+    can't inject ``peer_id`` / ``peer_scope`` through this channel.
+    """
+    md = getattr(message, "metadata", None) if message is not None else None
+    if not md:
+        return {}
+    if not isinstance(md, dict):
+        try:
+            from google.protobuf.json_format import MessageToDict
+
+            md = MessageToDict(md, preserving_proto_field_name=True)
+        except Exception:  # noqa: BLE001
+            return {}
+    return {k: md[k] for k in _FORWARD_METADATA_KEYS if md.get(k) is not None}
+
+
+class _InboundAuditMiddleware:
+    """Pure-ASGI middleware that tees JSON request/response bodies for
+    POSTs into :meth:`A2ATransport._audit_rpc_exchange`. Streaming
+    (``text/event-stream``) responses pass through untouched — the
+    executor-side audit covers those."""
+
+    def __init__(self, app, transport: "A2ATransport") -> None:
+        self.app = app
+        self._t = transport
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or scope.get("method") != "POST":
+            await self.app(scope, receive, send)
+            return
+        req_chunks: list[bytes] = []
+        resp_chunks: list[bytes] = []
+        is_json = False
+
+        async def _receive():
+            msg = await receive()
+            if msg.get("type") == "http.request":
+                req_chunks.append(msg.get("body", b""))
+            return msg
+
+        async def _send(msg):
+            nonlocal is_json
+            if msg.get("type") == "http.response.start":
+                for name, value in msg.get("headers") or ():
+                    if name.lower() == b"content-type":
+                        is_json = value.lower().startswith(b"application/json")
+            elif msg.get("type") == "http.response.body" and is_json:
+                resp_chunks.append(msg.get("body", b""))
+                if not msg.get("more_body"):
+                    try:
+                        self._t._audit_rpc_exchange(
+                            b"".join(req_chunks), b"".join(resp_chunks)
+                        )
+                    except Exception:  # noqa: BLE001 — never break the response
+                        log.debug("a2a inbound audit failed", exc_info=True)
+            await send(msg)
+
+        await self.app(scope, _receive, _send)
 
 
 def _classifiable_text(text: str, message: object, metadata: dict) -> str:
@@ -827,7 +1004,11 @@ class _AliceExecutor(AgentExecutor):
         text = (
             (get_message_text(context.message) or "").strip() if context.message else ""
         )
+        caller_md = _caller_metadata(context.message)
         if not text:
+            self._t._note_dropped(
+                reason="empty_message", task_id=task_id, peer_id=None, metadata=caller_md
+            )
             await event_queue.enqueue_event(
                 new_text_status_update_event(
                     task_id=task_id,
@@ -865,6 +1046,9 @@ class _AliceExecutor(AgentExecutor):
         peer_id = self._t._peer_id_for_token(peer_token)
         if peer_id is None and self._t._require_peer_token:
             log.warning("a2a inbound without a registered peer token rejected (task %s)", task_id)
+            self._t._note_dropped(
+                reason="unauthorized", task_id=task_id, peer_id=None, metadata=caller_md
+            )
             await event_queue.enqueue_event(
                 new_text_status_update_event(
                     task_id=task_id,
@@ -876,6 +1060,9 @@ class _AliceExecutor(AgentExecutor):
             return
         if self._t._rate_limited(peer_id):
             log.warning("a2a inbound from %s rate-limited; task %s rejected", peer_id, task_id)
+            self._t._note_dropped(
+                reason="rate_limited", task_id=task_id, peer_id=peer_id, metadata=caller_md
+            )
             await event_queue.enqueue_event(
                 new_text_status_update_event(
                     task_id=task_id,
@@ -893,25 +1080,10 @@ class _AliceExecutor(AgentExecutor):
             scope = self._t._peer_scopes.get(peer_id)
             if scope:
                 inbound_metadata["peer_scope"] = scope
-        if context.message is not None and context.message.metadata:
-            md = context.message.metadata
-            # v0.3-compat path delivers metadata as a protobuf Struct,
-            # v1 path as a dict. Coerce to dict so .get() works.
-            if not isinstance(md, dict):
-                try:
-                    from google.protobuf.json_format import MessageToDict
-                    md = MessageToDict(md, preserving_proto_field_name=True)
-                except Exception:
-                    md = {}
-            for key in (
-                "signal_sender",
-                "signal_sender_name",
-                "signal_timestamp",
-                "dispatch_label",
-            ):
-                value = md.get(key)
-                if value is not None:
-                    inbound_metadata[key] = value
+        for key in _FORWARD_METADATA_KEYS:
+            value = caller_md.get(key)
+            if value is not None:
+                inbound_metadata[key] = value
 
         # Content filter — after auth + rate limit, before anything can
         # reach Speaking. Fails closed (see a2a_content_filter).
@@ -919,6 +1091,13 @@ class _AliceExecutor(AgentExecutor):
             peer_id, _classifiable_text(text, context.message, inbound_metadata), task_id
         )
         if decision.blocked:
+            self._t._note_dropped(
+                reason="content_blocked",
+                task_id=task_id,
+                peer_id=peer_id,
+                metadata=inbound_metadata,
+                detail=f"category={decision.category}",
+            )
             await event_queue.enqueue_event(
                 new_text_status_update_event(
                     task_id=task_id,
@@ -939,6 +1118,9 @@ class _AliceExecutor(AgentExecutor):
                 metadata=inbound_metadata,
             )
             await self._t._push_inbound(inbound)
+            self._t._note_accepted(
+                task_id=task_id, peer_id=peer_id, metadata=inbound_metadata
+            )
 
             # Tell the client we accepted the task. WORKING is non-final,
             # the SDK keeps the SSE stream open for subsequent updates.
