@@ -778,7 +778,7 @@ async def _local_options() -> tuple[list[dict[str, Any]], list[str], str]:
     for i in lite_ids:
         add(f"litellm/{i}", "LiteLLM :4000 (live)")
     for i in proxy_ids:
-        add(f"litellm/{i}", "alice-llm-proxy :4100 (live)")
+        add(f"{LLM_PROXY_PROVIDER}/{i}", "alice-llm-proxy :4100 (live)")
     for v in _pi_registered_models():
         add(v, "pi-models.json")
     for o in opts:
@@ -2124,6 +2124,8 @@ LLM_PROXY_PUBLIC_URL = os.environ.get(
     "ALICE_CONSOLE_LLM_PROXY_PUBLIC_URL", "http://10.20.30.177:4100"
 ).strip().rstrip("/")
 LLM_PROXY_REFRESH_S = 2.0
+# pi provider id for the proxy in pi-models.json (renamed from "litellm" at cutover, 2026-12-17).
+LLM_PROXY_PROVIDER = os.environ.get("ALICE_CONSOLE_LLM_PROXY_PROVIDER", "llm-proxy")
 _PROXY_KEEP = (
     "request_id", "client_ip", "client_name", "alias", "backend", "backend_port",
     "slot", "affinity", "stream", "start_ts", "first_token_ts", "end_ts",
