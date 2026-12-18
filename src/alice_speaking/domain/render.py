@@ -156,7 +156,9 @@ def _render_plain_token(tok: dict) -> str:
         url = tok.get("url") or ""
         return f"[image: {alt or url}]"
     if t == "softbreak":
-        return " "
+        # A single newline is a deliberate line break in a chat message
+        # (lists, status lines). Markdown would fold it into a space.
+        return "\n"
     if t == "blank_line":
         return ""
 
@@ -219,7 +221,9 @@ def _render_limited_token(tok: dict) -> str:
         url = tok.get("url") or ""
         return f"[image: {alt or url}]({url})" if url else f"[image: {alt}]"
     if t == "softbreak":
-        return " "
+        # A single newline is a deliberate line break in a chat message
+        # (lists, status lines). Markdown would fold it into a space.
+        return "\n"
     if t == "blank_line":
         return ""
 
