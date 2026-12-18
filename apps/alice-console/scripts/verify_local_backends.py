@@ -45,6 +45,11 @@ from fastapi.responses import StreamingResponse
 APP_DIR = Path(__file__).resolve().parents[1]
 TABS = ["chat", "config", "services", "inference", "models", "credentials"]
 PASSWORD = "local-test-pw"
+# aimax1 runs its llama-servers locally; Bazzite points at another host's.
+# 127.0.0.2 is still loopback, but the console treats it as remote (it's
+# not 127.0.0.1/localhost/::1), so the remote service-state path runs.
+LLAMA_HOST = {"statussite": "127.0.0.1", "podman-exec": "127.0.0.2"}
+PHONE = {"width": 390, "height": 844}
 
 
 def free_port() -> int:
@@ -53,14 +58,14 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def serve(app: FastAPI, port: int) -> bool:
+def serve(app: FastAPI, port: int, host: str = "127.0.0.1") -> bool:
     """Run a FastAPI app on a daemon thread. False if the port is taken."""
     try:
         with socket.socket() as s:
-            s.bind(("127.0.0.1", port))
+            s.bind((host, port))
     except OSError:
         return False
-    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    srv = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
     threading.Thread(target=srv.run, daemon=True).start()
     for _ in range(50):
         if srv.started:
@@ -204,7 +209,8 @@ def start_console(root: Path, mode: str, ports: dict, bindir: Path) -> tuple[sub
         "ALICE_CONSOLE_LLM_PROXY_URL": "",
         "ALICE_CONSOLE_SPENDLOG_URL": "",
         "ALICE_CONSOLE_LLAMA_SERVERS": json.dumps(
-            [{"name": "fake-qwen", "port": ports["llama"], "service": "fake-llama.service", "host": "127.0.0.1"}]
+            [{"name": "fake-qwen", "port": ports["llama"], "service": "fake-llama.service",
+              "host": LLAMA_HOST[mode]}]
         ),
         "ALICE_CONSOLE_CHAT_ATTACH_DIR": str(root / "att"),
         "ALICE_CONSOLE_SKIP_BOUNCE": "1",
@@ -297,14 +303,24 @@ async def check_instance(base: str, mode: str, out: Path, backend_sends) -> list
                         timeout=10000,
                     )
                     txt = await page.locator(".inf-card").first.inner_text()
-                    for needle in ("fake-qwen", "127.0.0.1:", "gpu busy", "77%", "gen 37 / 500"):
+                    for needle in ("fake-qwen", f"{LLAMA_HOST[mode]}:", "gpu busy", "77%", "gen 37 / 500"):
                         if needle not in txt.lower():
                             fails.append(f"{mode}: inference card missing {needle!r}")
+                    if LLAMA_HOST[mode] != "127.0.0.1":
+                        # Remote server: no local unit, so state comes from the /slots probe.
+                        badge = await page.locator(".inf-card-meta .badge").first.inner_text()
+                        if badge.strip() != "active":
+                            fails.append(f"{mode}: remote service badge {badge!r} != 'active'")
                 except Exception as e:
                     fails.append(f"{mode}: inference tab did not render ({type(e).__name__})")
             else:
                 await page.wait_for_timeout(1200)
             await page.screenshot(path=str(out / f"{mode}-{tab}.png"), full_page=True)
+        await page.set_viewport_size(PHONE)
+        for tab in ("chat", "inference"):
+            await page.click(f'.tab[data-tab="{tab}"]')
+            await page.wait_for_timeout(1500)
+            await page.screenshot(path=str(out / f"{mode}-{tab}-phone.png"), full_page=True)
         if errors:
             fails.append(f"{mode}: page errors: {errors[:3]}")
         await browser.close()
@@ -323,8 +339,11 @@ def main() -> int:
     ports = {"status": free_port(), "llama": free_port()}
     assert serve(fake_status_site(rows, sends), ports["status"])
     assert serve(fake_llama(), ports["llama"])
-    if not serve(fake_hostinfo(), 9621):
-        print("! :9621 busy — GPU pills will show the real local hostinfo or 'unreachable'")
+    for host in set(LLAMA_HOST.values()):
+        if host != "127.0.0.1":
+            assert serve(fake_llama(), ports["llama"], host)
+        if not serve(fake_hostinfo(), 9621, host):
+            print(f"! {host}:9621 busy — GPU pills will show the real hostinfo or 'unreachable'")
 
     fails: list[str] = []
     with tempfile.TemporaryDirectory() as td:
