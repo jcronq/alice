@@ -1,0 +1,506 @@
+"""Live reply drafts for streaming chat clients (CLI / WS transports).
+
+While a CLI- or WS-originated turn runs, Alice's user-visible reply is
+being *generated* as the ``message`` argument of a ``send_message`` tool
+call (or, when she never calls it, as her plain assistant text — the
+PR #973 fallback). Both arrive from the kernel as incremental deltas
+(:class:`core.kernel.StreamDelta`). :class:`DraftStreamer` turns them
+into a small additive wire vocabulary pushed through the transport's
+``push_lifecycle_event`` (same path as ``text_chunk`` / ``turn_end``):
+
+``{"type": "draft", "turn_id", "reply_index", "text", "source"}``
+    The *whole* reply text so far (not a delta — idempotent, a client
+    that drops one just renders the next). ``source`` is
+    ``"send_message"`` or ``"text"`` (fallback candidate). Throttled.
+``{"type": "draft_cancel", "turn_id", "reply_index"}``
+    Drop that draft bubble (e.g. narration text turned out not to be
+    the reply because Alice then called ``send_message``).
+``{"type": "reply", "turn_id", "reply_index", "text"}``
+    Final text for ``reply_index``; supersedes the draft. Emitted from
+    the daemon's ``_send_message`` right before the usual ``chunk``
+    events, so old clients (chunk-only) are unaffected.
+
+Scope + safety:
+
+- Installed only for non-silent turns whose reply channel is ``cli`` or
+  ``ws`` (see :func:`draft_channel_for`). Signal and every other
+  transport never see a draft and keep the missed-reply guardrail.
+- Drafts only stream for ``send_message`` calls whose ``recipient`` is
+  a self-alias (the inbound channel). A CLI turn that messages someone
+  on Signal never leaks that text to the console.
+- Fail-safe: every public entry point swallows its own exceptions; on
+  any error the streamer disables itself for the rest of the turn and
+  the turn proceeds exactly as before.
+- Metadata hygiene: nothing here logs reply text or tool inputs.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any, Callable, Optional
+
+from core.kernel import NullHandler, StreamDelta
+
+
+log = logging.getLogger(__name__)
+
+
+__all__ = [
+    "DRAFT_TRANSPORTS",
+    "DraftStreamer",
+    "draft_channel_for",
+    "extract_partial_string",
+]
+
+
+#: Reply-channel transports that get live drafts.
+DRAFT_TRANSPORTS = frozenset({"cli", "ws"})
+
+_SEND_MESSAGE_NAMES = frozenset({"send_message", "mcp__alice__send_message"})
+# Mirrors tools.messaging._SELF_ALIASES + the SELF sentinel. Kept local
+# so the hot path doesn't import the messaging module.
+_SELF_RECIPIENTS = frozenset({"self", "reply", "user", "sender", "__self__"})
+
+#: Minimum seconds between two draft pushes for the same reply.
+DEFAULT_MIN_INTERVAL_S = 0.05
+
+
+def draft_channel_for(channel: Any) -> Optional[Any]:
+    """Return ``channel`` iff its transport streams drafts, else None."""
+    if channel is None:
+        return None
+    if getattr(channel, "transport", None) in DRAFT_TRANSPORTS:
+        return channel
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Tolerant partial-JSON string extraction
+
+
+_ESCAPES = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+
+
+def _skip_ws(buf: str, i: int) -> int:
+    n = len(buf)
+    while i < n and buf[i] in " \t\r\n":
+        i += 1
+    return i
+
+
+def _read_string(buf: str, i: int) -> tuple[str, int, bool]:
+    """Decode a JSON string starting just *after* its opening quote.
+
+    Returns ``(decoded, next_index, closed)``. Tolerant of truncation:
+    a buffer cut mid-escape (``\\``, ``\\u00``) or mid surrogate pair
+    stops cleanly before the incomplete sequence instead of emitting
+    garbage. Invalid escapes are passed through literally.
+    """
+    out: list[str] = []
+    n = len(buf)
+    while i < n:
+        c = buf[i]
+        if c == '"':
+            return "".join(out), i + 1, True
+        if c != "\\":
+            # Fast path: copy a run of plain characters.
+            j = i + 1
+            while j < n and buf[j] != '"' and buf[j] != "\\":
+                j += 1
+            out.append(buf[i:j])
+            i = j
+            continue
+        if i + 1 >= n:
+            break  # truncated right after a backslash
+        e = buf[i + 1]
+        if e in _ESCAPES:
+            out.append(_ESCAPES[e])
+            i += 2
+            continue
+        if e == "u":
+            hexpart = buf[i + 2 : i + 6]
+            if len(hexpart) < 4:
+                break  # truncated \uXXXX
+            try:
+                cp = int(hexpart, 16)
+            except ValueError:
+                out.append(buf[i : i + 6])
+                i += 6
+                continue
+            if 0xD800 <= cp <= 0xDBFF:
+                # High surrogate: render only together with its low half.
+                rest = buf[i + 6 : i + 12]
+                if len(rest) < 6 and (rest == "" or rest.startswith("\\")):
+                    break  # pair may still be arriving — wait for more
+                if rest.startswith("\\u"):
+                    try:
+                        lcp = int(rest[2:6], 16)
+                    except ValueError:
+                        lcp = -1
+                    if 0xDC00 <= lcp <= 0xDFFF:
+                        out.append(
+                            chr(0x10000 + ((cp - 0xD800) << 10) + (lcp - 0xDC00))
+                        )
+                        i += 12
+                        continue
+                out.append("\ufffd")
+                i += 6
+                continue
+            if 0xDC00 <= cp <= 0xDFFF:
+                out.append("�")
+            else:
+                out.append(chr(cp))
+            i += 6
+            continue
+        # Unknown escape: keep the character, drop the backslash.
+        out.append(e)
+        i += 2
+    return "".join(out), i, False
+
+
+def _skip_value(buf: str, i: int) -> Optional[int]:
+    """Skip one complete JSON value starting at ``i``; None if truncated."""
+    n = len(buf)
+    if i >= n:
+        return None
+    c = buf[i]
+    if c == '"':
+        _s, j, closed = _read_string(buf, i + 1)
+        return j if closed else None
+    if c in "{[":
+        depth = 0
+        while i < n:
+            ch = buf[i]
+            if ch == '"':
+                _s, i, closed = _read_string(buf, i + 1)
+                if not closed:
+                    return None
+                continue
+            if ch in "{[":
+                depth += 1
+            elif ch in "}]":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+            i += 1
+        return None
+    # number / true / false / null
+    j = i
+    while j < n and buf[j] not in ",}] \t\r\n":
+        j += 1
+    return j if j < n else None
+
+
+def extract_partial_string(buf: str, key: str) -> Optional[str]:
+    """Return the (possibly incomplete) string value of top-level ``key``
+    in a partial JSON object, or ``None`` if it hasn't started yet.
+
+    ``buf`` is the concatenation of tool-input JSON deltas so far, e.g.
+    ``'{"recipient": "self", "message": "Hel'`` → ``"Hel"`` for
+    ``key="message"``. Only top-level keys are matched; nested objects
+    and non-string values are skipped. Never raises.
+    """
+    found = _extract(buf, key)
+    return None if found is None else found[0]
+
+
+def _extract(buf: str, key: str) -> Optional[tuple[str, bool]]:
+    """``(value, closed)`` for top-level string ``key``, else None."""
+    try:
+        n = len(buf)
+        i = _skip_ws(buf, 0)
+        if i >= n or buf[i] != "{":
+            return None
+        i += 1
+        while True:
+            i = _skip_ws(buf, i)
+            if i >= n:
+                return None
+            if buf[i] == ",":
+                i += 1
+                continue
+            if buf[i] == "}":
+                return None
+            if buf[i] != '"':
+                return None
+            name, i, closed = _read_string(buf, i + 1)
+            if not closed:
+                return None
+            i = _skip_ws(buf, i)
+            if i >= n:
+                return None
+            if buf[i] != ":":
+                return None
+            i = _skip_ws(buf, i + 1)
+            if i >= n:
+                return None
+            if name == key:
+                if buf[i] != '"':
+                    return None
+                value, _j, closed = _read_string(buf, i + 1)
+                return value, closed
+            nxt = _skip_value(buf, i)
+            if nxt is None:
+                return None
+            i = nxt
+    except Exception:  # noqa: BLE001 — tolerant by contract
+        return None
+
+
+# ---------------------------------------------------------------------------
+# DraftStreamer
+
+
+class _ToolBlock:
+    __slots__ = ("buf", "is_send", "reply_index", "recipient_ok", "last_text")
+
+    def __init__(self, is_send: bool) -> None:
+        self.buf: list[str] = []
+        self.is_send = is_send
+        self.reply_index: Optional[int] = None
+        # None = recipient not parsed yet; True = self; False = elsewhere.
+        self.recipient_ok: Optional[bool] = None
+        self.last_text = ""
+
+
+class DraftStreamer(NullHandler):
+    """Kernel handler that pushes live reply drafts to one CLI/WS channel.
+
+    One instance per turn. ``push`` is the transport's
+    ``push_lifecycle_event`` (async ``(channel, event) -> None``).
+    """
+
+    def __init__(
+        self,
+        *,
+        push: Callable[[Any, dict], Any],
+        channel: Any,
+        turn_id: str,
+        min_interval_s: float = DEFAULT_MIN_INTERVAL_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._push = push
+        self.channel = channel
+        self.turn_id = turn_id
+        self._min_interval = min_interval_s
+        self._clock = clock
+        self._next_index = 0
+        self._blocks: dict[str, _ToolBlock] = {}
+        # Self-addressed send_message reply indexes in call order.
+        # ``_completed``: its tool block finished (on_tool_use seen);
+        # ``_finalized``: the daemon delivered it (finalize seen). The
+        # two can arrive in either order (the SDK may run the MCP tool
+        # before the AssistantMessage reaches us).
+        self._order: list[int] = []
+        self._completed: set[int] = set()
+        # Text-fallback draft (the plain assistant text of the turn).
+        self._text_parts: list[str] = []
+        self._text_index: Optional[int] = None
+        self._text_enabled = True
+        # Last push time + last-pushed text per reply index (throttle).
+        self._last_push: dict[int, float] = {}
+        self._pushed_text: dict[int, str] = {}
+        self._unpushed: dict[int, tuple[str, str]] = {}
+        self._finalized: set[int] = set()
+        self.closed = False
+        self.failed = False
+
+    # -- helpers -------------------------------------------------------
+
+    def _alloc(self) -> int:
+        idx = self._next_index
+        self._next_index += 1
+        return idx
+
+    async def _emit(self, event: dict) -> None:
+        try:
+            await self._push(self.channel, event)
+        except Exception:  # noqa: BLE001
+            # A dead client connection is not our problem; a bug is.
+            # Either way: stop streaming, never propagate.
+            self.failed = True
+            log.debug("draft push failed; disabling drafts for turn", exc_info=True)
+
+    async def _draft(self, idx: int, text: str, source: str, *, force: bool = False) -> None:
+        if not text or self._pushed_text.get(idx) == text:
+            self._unpushed.pop(idx, None)
+            return
+        now = self._clock()
+        last = self._last_push.get(idx)
+        if not force and last is not None and now - last < self._min_interval:
+            self._unpushed[idx] = (text, source)
+            return
+        self._unpushed.pop(idx, None)
+        self._last_push[idx] = now
+        self._pushed_text[idx] = text
+        await self._emit(
+            {
+                "type": "draft",
+                "turn_id": self.turn_id,
+                "reply_index": idx,
+                "text": text,
+                "source": source,
+            }
+        )
+
+    async def _flush(self, idx: int) -> None:
+        pending = self._unpushed.get(idx)
+        if pending is not None:
+            await self._draft(idx, pending[0], pending[1], force=True)
+
+    async def _cancel(self, idx: int) -> None:
+        self._unpushed.pop(idx, None)
+        if idx in self._pushed_text and idx not in self._finalized:
+            self._pushed_text.pop(idx, None)
+            await self._emit(
+                {"type": "draft_cancel", "turn_id": self.turn_id, "reply_index": idx}
+            )
+
+    async def _disable_text(self) -> None:
+        """Alice called send_message: her plain text is narration, not
+        the reply (the fallback won't fire). Retire the text draft."""
+        self._text_enabled = False
+        if self._text_index is not None:
+            await self._cancel(self._text_index)
+
+    def _active(self) -> bool:
+        return not (self.closed or self.failed)
+
+    # -- kernel handler surface ---------------------------------------
+
+    async def on_stream_delta(self, delta: StreamDelta) -> None:
+        if not self._active():
+            return
+        try:
+            await self._on_delta(delta)
+        except Exception:  # noqa: BLE001
+            self.failed = True
+            log.exception("draft streamer failed; drafts off for this turn")
+
+    async def _on_delta(self, d: StreamDelta) -> None:
+        if d.kind == "tool_start":
+            is_send = (d.name or "") in _SEND_MESSAGE_NAMES
+            self._blocks[d.key] = _ToolBlock(is_send)
+            if is_send:
+                await self._disable_text()
+            return
+        if d.kind == "tool_input":
+            blk = self._blocks.get(d.key)
+            if blk is None or not blk.is_send or blk.recipient_ok is False:
+                return
+            blk.buf.append(d.delta)
+            raw = "".join(blk.buf)
+            if blk.recipient_ok is None:
+                found = _extract(raw, "recipient")
+                # Decide only once the recipient string is complete.
+                if found is None or not found[1]:
+                    return
+                blk.recipient_ok = found[0].strip().lower() in _SELF_RECIPIENTS
+                if not blk.recipient_ok:
+                    return
+                blk.reply_index = self._alloc()
+                self._order.append(blk.reply_index)
+            text = extract_partial_string(raw, "message")
+            if text and blk.reply_index is not None:
+                blk.last_text = text
+                await self._draft(blk.reply_index, text, "send_message")
+            return
+        if d.kind == "text":
+            if not self._text_enabled or not d.delta:
+                return
+            self._text_parts.append(d.delta)
+            if self._text_index is None:
+                self._text_index = self._alloc()
+            # Mirror the fallback's ``final_text.strip()`` so the draft
+            # and the delivered text line up.
+            await self._draft(self._text_index, "".join(self._text_parts).strip(), "text")
+            return
+        if d.kind == "block_end":
+            blk = self._blocks.get(d.key)
+            if blk is not None and blk.reply_index is not None:
+                await self._flush(blk.reply_index)
+            elif self._text_index is not None:
+                await self._flush(self._text_index)
+
+    async def on_tool_use(self, name: str, input: Any, id: str) -> None:
+        """Completed tool block. For send_message this is authoritative:
+        push the full message as the last draft (covers backends that
+        never streamed input deltas)."""
+        if not self._active() or name not in _SEND_MESSAGE_NAMES:
+            return
+        try:
+            await self._disable_text()
+            if not isinstance(input, dict):
+                return
+            rec = str(input.get("recipient") or "").strip().lower()
+            if rec not in _SELF_RECIPIENTS:
+                return
+            idx = next((c for c in self._order if c not in self._completed), None)
+            if idx is None:
+                idx = self._alloc()
+                self._order.append(idx)
+            self._completed.add(idx)
+            if idx in self._finalized:
+                return
+            msg = input.get("message")
+            if isinstance(msg, str) and msg:
+                await self._draft(idx, msg, "send_message", force=True)
+        except Exception:  # noqa: BLE001
+            self.failed = True
+            log.exception("draft streamer on_tool_use failed")
+
+    # -- daemon surface ------------------------------------------------
+
+    async def finalize(self, text: str) -> None:
+        """Called by the daemon's ``_send_message`` when a reply goes out
+        on this streamer's channel. Emits ``reply`` for the matching
+        draft (oldest pending send_message, else the text draft, else a
+        fresh index) so the client swaps the draft for the final text."""
+        if self.closed:
+            return
+        try:
+            idx = next((c for c in self._order if c not in self._finalized), None)
+            if idx is None and self._text_index is not None and self._text_index not in self._finalized:
+                idx = self._text_index
+            if idx is None:
+                idx = self._alloc()
+                self._order.append(idx)
+            self._finalized.add(idx)
+            self._unpushed.pop(idx, None)
+            if not self.failed:
+                await self._emit(
+                    {
+                        "type": "reply",
+                        "turn_id": self.turn_id,
+                        "reply_index": idx,
+                        "text": text,
+                    }
+                )
+        except Exception:  # noqa: BLE001
+            self.failed = True
+            log.exception("draft finalize failed")
+
+    async def close(self) -> None:
+        """Turn over: cancel any draft that never became a reply."""
+        if self.closed:
+            return
+        try:
+            if not self.failed:
+                for idx in sorted(self._pushed_text):
+                    if idx not in self._finalized:
+                        await self._cancel(idx)
+        except Exception:  # noqa: BLE001
+            log.exception("draft close failed")
+        finally:
+            self.closed = True
+

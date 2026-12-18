@@ -2161,6 +2161,10 @@ class SpeakingDaemon:
                     reason=reading.error,
                 )
 
+        # Live drafts (CLI/WS only): tell the streaming client this text
+        # is the final form of the draft it's been rendering. Sent
+        # before the usual chunks; a no-op for every other channel.
+        await _finalize_draft(self, channel, text)
         async with self.face.speaking():
             await self._dispatch_outbound(
                 channel,
@@ -2218,6 +2222,23 @@ class SpeakingDaemon:
     #     (the daemon facade above delegates).
     #   - Compaction execution → :class:`CompactionTrigger.run`
     #     (see ``self.compaction``).
+
+
+async def _finalize_draft(daemon: Any, channel: ChannelRef, text: str) -> None:
+    """Emit the live-draft ``reply`` event iff ``channel`` is the current
+    turn's draft channel (CLI/WS only). Never raises — drafts must never
+    block or alter a send."""
+    try:
+        runner = getattr(daemon, "turn_runner", None)
+        streamer = getattr(runner, "draft_streamer", None)
+        if streamer is None or streamer.closed:
+            return
+        sc = streamer.channel
+        if sc.transport != channel.transport or sc.address != channel.address:
+            return
+        await streamer.finalize(text)
+    except Exception:  # noqa: BLE001
+        log.exception("draft finalize failed")
 
 
 async def _amain() -> None:

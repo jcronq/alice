@@ -103,6 +103,12 @@ class KernelSpec:
     # SDK permission gate — see class docstring. Anthropic-specific;
     # PiKernel ignores (and emits a ``pi_spec_field_dropped`` event).
     permission_mode: Optional[str] = None
+    # Ask the backend for incremental stream deltas (text + tool-input
+    # JSON) and surface them via ``on_stream_delta``. Off by default:
+    # only turns with a live streaming client (CLI / WS) turn it on.
+    # AnthropicKernel maps it to ``include_partial_messages``; PiKernel
+    # always streams, so it only gates delta fan-out there.
+    stream_partial: bool = False
 
 
 @dataclass
@@ -153,3 +159,30 @@ class SystemEvent:
 
     subtype: str
     data: dict
+
+
+@dataclass(frozen=True)
+class StreamDelta:
+    """One incremental piece of an in-progress assistant block.
+
+    Backend-agnostic view of Anthropic ``StreamEvent`` content-block
+    events and pi ``message_update`` events. Delivered to handlers that
+    define ``on_stream_delta`` (see :func:`core.kernel.protocol.
+    dispatch_stream_delta`). Never authoritative: the completed block
+    still arrives via ``on_text`` / ``on_tool_use``.
+
+    ``kind``:
+      - ``"tool_start"`` — a tool_use block opened; ``name`` set.
+      - ``"tool_input"`` — ``delta`` is the next raw JSON fragment of
+        that tool's input (concatenate in order).
+      - ``"text"`` — ``delta`` is the next piece of assistant text.
+      - ``"block_end"`` — the block identified by ``key`` closed.
+
+    ``key`` identifies the block within the turn (stable across its
+    deltas, unique across assistant messages).
+    """
+
+    kind: str
+    key: str
+    name: Optional[str] = None
+    delta: str = ""

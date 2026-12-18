@@ -12,12 +12,15 @@ The :class:`BlockHandler` Protocol takes only normalized types
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional, Protocol, runtime_checkable
 
-from .types import KernelResult, KernelSpec, SystemEvent, TurnSummary
+from .types import KernelResult, KernelSpec, StreamDelta, SystemEvent, TurnSummary
 
 
-__all__ = ["BlockHandler", "Kernel", "NullHandler"]
+_log = logging.getLogger(__name__)
+
+__all__ = ["BlockHandler", "Kernel", "NullHandler", "dispatch_stream_delta"]
 
 
 @runtime_checkable
@@ -55,6 +58,26 @@ class NullHandler:
     async def on_user_message(self, content: Any) -> None: ...
     async def on_result(self, summary: TurnSummary) -> None: ...
     async def on_system(self, event: SystemEvent) -> None: ...
+    # Optional, NOT part of the BlockHandler Protocol (that stays
+    # runtime-checkable for existing handlers): incremental deltas,
+    # delivered only when ``KernelSpec.stream_partial`` is set.
+    async def on_stream_delta(self, delta: StreamDelta) -> None: ...
+
+
+async def dispatch_stream_delta(handlers: list, delta: StreamDelta) -> None:
+    """Fan ``delta`` out to every handler that defines ``on_stream_delta``.
+
+    Fail-safe: a raising handler is logged and skipped — stream deltas
+    are UX gravy and must never break the kernel loop.
+    """
+    for h in handlers:
+        fn = getattr(h, "on_stream_delta", None)
+        if fn is None:
+            continue
+        try:
+            await fn(delta)
+        except Exception:  # noqa: BLE001
+            _log.exception("on_stream_delta handler failed")
 
 
 @runtime_checkable

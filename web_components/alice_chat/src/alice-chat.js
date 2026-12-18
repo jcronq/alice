@@ -31,6 +31,21 @@
 //   alice-chat-reply  detail: {row}
 //   alice-chat-error  detail: {phase, error}
 //
+// Live replies (optional, backend-driven): SSE events
+//   {type:"chat.draft", turn_id, reply_index, text}   whole reply text so far
+//   {type:"chat.draft_cancel", turn_id, reply_index}
+//   {type:"chat.step", turn_id, tool, phase}          "working…" label
+//   {type:"chat.turn", turn_id, phase:"start"|"end"}
+//   {type:"snapshot", drafts?:[chat.draft…], working?}
+// render a streaming bubble that updates in place (one repaint per
+// animation frame) and is replaced by the stored row carrying the same
+// ``turn_id`` + ``reply_index``. Backends without them are unaffected.
+//
+// Send: a 2xx (incl. 202 Accepted) means the message landed; the reply
+// arrives over SSE / the poll. On a network error the component checks
+// server history for its ``client_id`` before declaring failure, and a
+// failed bubble offers "Retry" with the same ``client_id`` (idempotent).
+//
 // No globals. Component is independent per instance.
 
 import {
@@ -77,7 +92,7 @@ const HTML = `
   <div class="chat-log" part="log" role="log" aria-live="polite" aria-relevant="additions"></div>
   <div class="chat-working" part="working" hidden>
     <span class="working-dot" aria-hidden="true"></span>
-    <span>Alice is working…</span>
+    <span class="working-label">Alice is working…</span>
   </div>
   <form class="chat-composer" part="composer" autocomplete="off">
     <div class="attachments" part="attachments" hidden></div>
@@ -384,6 +399,27 @@ const STYLE = `
 }
 .chat-bubble.pressing { filter: brightness(1.25); transition: filter 0.2s; }
 .chat-bubble.selected { outline: 2px solid var(--ac-primary); }
+.chat-bubble.draft .ts::after {
+  content: "typing…"; font-style: italic;
+}
+.chat-bubble.draft .body > :last-child::after,
+.chat-bubble.draft .body:empty::after {
+  content: "▍"; margin-left: 1px; opacity: 0.7;
+  animation: ac-caret 1s steps(2, start) infinite;
+}
+@keyframes ac-caret { to { visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-bubble.draft .body > :last-child::after { animation: none; }
+}
+.chat-bubble.failed { opacity: 0.75; border-style: dashed; }
+.chat-bubble .send-failed {
+  display: flex; gap: 8px; align-items: center; justify-content: flex-end;
+  margin-top: 4px; font-size: 0.75rem; color: #e57373;
+}
+.chat-bubble .send-failed button {
+  font: inherit; color: inherit; background: none; cursor: pointer;
+  border: 1px solid currentColor; border-radius: 4px; padding: 1px 8px;
+}
 .chat-bubble .edited { color: var(--ac-muted); font-size: 0.7rem; margin-left: 6px; }
 .msg-sheet-backdrop {
   position: fixed;
@@ -583,6 +619,9 @@ export class AliceChatElement extends HTMLElement {
     this._loadingOlder = false;
     this._attachments = [];
     this._working = false;
+    this._drafts = new Map();      // "turn:idx" -> {el, body, text, dirty}
+    this._doneDrafts = new Set();  // draft keys whose final row rendered
+    this._draftRaf = 0;
     this._ready = false;
     this._marked = null;
     this._press = null;         // in-flight long-press {timer, x, y, el}
@@ -601,6 +640,7 @@ export class AliceChatElement extends HTMLElement {
     if (log) log.innerHTML = "";
     this._rendered.clear();
     this._pending = [];
+    this._drafts.clear();
   }
   async sendText(text, opts = {}) { return this._doSend(text, opts); }
 
@@ -613,6 +653,7 @@ export class AliceChatElement extends HTMLElement {
     this._backend = r.querySelector(".backend");
     this._instance = r.querySelector(".instance");
     this._working_el = r.querySelector(".chat-working");
+    this._working_label = r.querySelector(".working-label");
     this._form = r.querySelector(".chat-composer");
     this._textarea = r.querySelector("textarea");
     this._attBox = r.querySelector(".attachments");
@@ -653,6 +694,7 @@ export class AliceChatElement extends HTMLElement {
   disconnectedCallback() {
     if (this._es) { try { this._es.close(); } catch {} this._es = null; }
     if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = null; }
+    if (this._draftRaf) { cancelAnimationFrame(this._draftRaf); this._draftRaf = 0; }
   }
 
   attributeChangedCallback(name) {
@@ -662,6 +704,7 @@ export class AliceChatElement extends HTMLElement {
       if (this._es) { try { this._es.close(); } catch {} this._es = null; }
       this._rendered.clear();
       this._pending = [];
+      this._drafts.clear();
       if (this._log) this._log.innerHTML = "";
       this._loadHistory().then(() => this._startStream());
     }
@@ -743,6 +786,10 @@ export class AliceChatElement extends HTMLElement {
       es.addEventListener("error", () => {
         this._backend.textContent = "reconnecting…";
       });
+      es.addEventListener("open", () => {
+        this._backend.textContent = "live";
+        this._backend.classList.remove("err");
+      });
     } catch {
       this._backend.textContent = "no-SSE (polling)";
     }
@@ -759,6 +806,37 @@ export class AliceChatElement extends HTMLElement {
 
   _applyEvent(payload) {
     if (!payload) return;
+    if (payload.type === "chat.draft") { this._onDraft(payload); return; }
+    if (payload.type === "chat.draft_cancel") {
+      this._dropDraft(draftKey(payload));
+      return;
+    }
+    if (payload.type === "chat.step") {
+      const tool = payload.phase === "start" && payload.tool ? String(payload.tool) : "";
+      this._working_label.textContent = tool ? `Alice is working… (${tool})` : "Alice is working…";
+      this.setWorking(true);
+      return;
+    }
+    if (payload.type === "chat.turn") {
+      if (payload.phase === "start") {
+        this.setWorking(true);
+      } else {
+        for (const [k, d] of this._drafts) {
+          if (d.turnId === String(payload.turn_id)) this._dropDraft(k);
+        }
+        this.setWorking(false);
+      }
+      return;
+    }
+    if (payload.type === "snapshot" && Array.isArray(payload.drafts)) {
+      // Reconnected: the server's open drafts are the truth.
+      const live = new Set(payload.drafts.map(draftKey));
+      for (const k of Array.from(this._drafts.keys())) {
+        if (!live.has(k)) this._dropDraft(k);
+      }
+      payload.drafts.forEach(d => this._onDraft(d));
+      if (payload.working) this.setWorking(true);
+    }
     if (payload.type === "chat.message" && payload.row) {
       this._renderRow(payload.row);
       return;
@@ -799,6 +877,22 @@ export class AliceChatElement extends HTMLElement {
       else this._log.appendChild(el);
       return;
     }
+    const dk = draftKeyOf(row);
+    if (dk) this._doneDrafts.add(dk);
+    const draft = dk ? this._drafts.get(dk) : null;
+    if (draft) {
+      // Final text supersedes the streaming bubble, in place.
+      this._drafts.delete(dk);
+      if (this._rendered.has(key)) { draft.el.remove(); return; }
+      const el = this._makeRowElement(row);
+      el._row = row;
+      this._rendered.set(key, el);
+      draft.el.replaceWith(el);
+      if (this._stickToBottom) this._log.scrollTop = this._log.scrollHeight;
+      this.setWorking(false);
+      this._emit("alice-chat-reply", {row});
+      return;
+    }
     if (this._rendered.has(key)) return;
     const at = parseAt(row.at);
     if (at && this._cutoff && at < this._cutoff) return;
@@ -819,6 +913,55 @@ export class AliceChatElement extends HTMLElement {
       this.setWorking(false);
       this._emit("alice-chat-reply", {row});
     }
+  }
+
+  // ── live drafts ──
+  _onDraft(p) {
+    const k = draftKey(p);
+    if (!k || this._doneDrafts.has(k)) return;
+    const text = String(p.text || "");
+    let d = this._drafts.get(k);
+    if (!d) {
+      const el = document.createElement("div");
+      el.className = "chat-bubble alice draft";
+      el.setAttribute("part", "draft");
+      el.setAttribute("aria-busy", "true");
+      const body = document.createElement("div");
+      body.className = "body";
+      const ts = document.createElement("span");
+      ts.className = "ts";
+      el.appendChild(body);
+      el.appendChild(ts);
+      this._log.appendChild(el);
+      d = {el, body, text: "", dirty: false, turnId: String(p.turn_id)};
+      this._drafts.set(k, d);
+    }
+    if (d.text === text) return;
+    d.text = text;
+    d.dirty = true;
+    this._scheduleDraftPaint();
+  }
+
+  _scheduleDraftPaint() {
+    if (this._draftRaf) return;
+    this._draftRaf = requestAnimationFrame(() => {
+      this._draftRaf = 0;
+      // Decide stickiness before the repaint grows the log.
+      const stick = this._stickToBottom || isNearBottom(this._log, STICK_THRESHOLD_PX);
+      for (const d of this._drafts.values()) {
+        if (!d.dirty) continue;
+        d.dirty = false;
+        d.body.innerHTML = renderBody(d.text, this._marked);
+      }
+      if (stick) this._log.scrollTop = this._log.scrollHeight;
+    });
+  }
+
+  _dropDraft(k) {
+    const d = this._drafts.get(k);
+    if (!d) return;
+    this._drafts.delete(k);
+    d.el.remove();
   }
 
   _makeRowElement(row) {
@@ -950,7 +1093,7 @@ export class AliceChatElement extends HTMLElement {
     await this._doSend(text, {files});
   }
 
-  async _doSend(text, {files = [], replyTo = null} = {}) {
+  async _doSend(text, {files = [], replyTo = null, clientId: retryId = null} = {}) {
     // optimistic echo — include a blob-URL preview per attachment so the
     // user sees the thumbnail immediately. These blob URLs are gone on
     // reload (they're per-document), but a fresh history fetch will
@@ -972,7 +1115,7 @@ export class AliceChatElement extends HTMLElement {
     // ``client_id`` travels with the POST; backends persist it on the
     // row so the echo and the stored row share one identity (see
     // chatRowKey / matchPendingEcho).
-    const clientId = newClientId();
+    const clientId = retryId || newClientId();
     this._renderRow({
       from: "jason", text, at: now,
       attachments: liveAtts,
@@ -1023,28 +1166,34 @@ export class AliceChatElement extends HTMLElement {
     let inlineReply = null;
     try {
       const r = await fetch(this._endpoint, fetchInit);
-      if (!r.ok) throw new Error("HTTP " + r.status);
+      if (!r.ok) {
+        const err = new Error("HTTP " + r.status);
+        err.status = r.status;
+        throw err;
+      }
       const data = await r.json().catch(() => ({}));
       // Backends that return the stored user row (podman-exec) confirm
       // the echo right away instead of waiting for the next poll.
       if (data && data.user && typeof data.user === "object") this._renderRow(data.user);
       if (data && data.reply) inlineReply = data.reply;
     } catch (e) {
-      // Restore pending attachments so the user can retry — matches
-      // the clear-on-dispatch (not clear-on-success) UX contract.
-      if (files.length) {
-        this._attachments = files.slice();
-        this._renderAttachments();
+      // A dropped connection (iOS Safari "Load failed", flaky Wi-Fi) or a
+      // gateway error says nothing about whether the message landed.
+      // Ask the server before showing a failure.
+      const ambiguous = !e.status || e.status >= 500;
+      const landed = ambiguous ? await this._sendLanded(clientId) : false;
+      if (!landed) {
+        // Restore pending attachments so the user can retry — matches
+        // the clear-on-dispatch (not clear-on-success) UX contract.
+        if (files.length) {
+          this._attachments = files.slice();
+          this._renderAttachments();
+        }
+        this._markSendFailed(clientId, {text, files, replyTo}, e);
+        this.setWorking(false);
+        this._emit("alice-chat-error", {phase: "send", error: String(e)});
+        return;
       }
-      this._renderRow({
-        from: "alice",
-        text: "[alice-chat] send failed: " + (e.message || e),
-        at: Math.floor(Date.now() / 1000),
-        _local: true,
-      });
-      this.setWorking(false);
-      this._emit("alice-chat-error", {phase: "send", error: String(e)});
-      return;
     }
 
     // If the backend returned an inline reply (podman-exec mode), render
@@ -1081,9 +1230,65 @@ export class AliceChatElement extends HTMLElement {
     setTimeout(tick, 1500);
   }
 
+  // True when the server's history holds our ``client_id`` — the POST
+  // landed even though its response didn't make it back.
+  async _sendLanded(clientId) {
+    for (const waitMs of [0, 1200, 2500, 4000]) {
+      if (waitMs) await new Promise(res => setTimeout(res, waitMs));
+      try {
+        const r = await fetch(this._historyUrl, {credentials: "same-origin"});
+        if (!r.ok) continue;
+        const data = await r.json();
+        const rows = data.messages || data.rows || [];
+        const hit = rows.find(m => m && m.client_id === clientId);
+        if (hit) {
+          rows.forEach(m => this._renderRow(m));
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  }
+
+  _markSendFailed(clientId, {text, files, replyTo}, err) {
+    const el = this._rendered.get("cid:" + clientId);
+    if (!el) {
+      this._renderRow({
+        from: "alice",
+        text: "[alice-chat] send failed: " + (err.message || err),
+        at: Math.floor(Date.now() / 1000),
+        _local: true,
+      });
+      return;
+    }
+    el.classList.add("failed");
+    el.querySelector(".send-failed")?.remove();
+    const bar = document.createElement("div");
+    bar.className = "send-failed";
+    bar.setAttribute("part", "send-failed");
+    const msg = document.createElement("span");
+    msg.textContent = "Not sent";
+    msg.title = String(err.message || err);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "Retry";
+    btn.addEventListener("click", () => {
+      // Same client_id: a backend that did get the first try dedupes it.
+      this._pending = this._pending.filter(p => p.client_id !== clientId);
+      this._rendered.delete("cid:" + clientId);
+      el.remove();
+      if (files.length) { this._attachments = []; this._renderAttachments(); }
+      this._doSend(text, {files, replyTo, clientId});
+    });
+    bar.appendChild(msg);
+    bar.appendChild(btn);
+    el.appendChild(bar);
+  }
+
   setWorking(on) {
     this._working = !!on;
     this._working_el.hidden = !on;
+    if (!on && this._working_label) this._working_label.textContent = "Alice is working…";
   }
 
   // ── attachments ──
@@ -1398,6 +1603,7 @@ export class AliceChatElement extends HTMLElement {
   async _reloadAll() {
     this._rendered.clear();
     this._pending = [];
+    this._drafts.clear();
     if (this._log) this._log.innerHTML = "";
     this._stickToBottom = true;
     await this._loadHistory();
@@ -1409,6 +1615,15 @@ export class AliceChatElement extends HTMLElement {
       detail, bubbles: true, composed: true,
     }));
   }
+}
+
+function draftKey(p) {
+  if (!p || p.turn_id == null || p.reply_index == null) return "";
+  return String(p.turn_id) + ":" + String(p.reply_index);
+}
+
+function draftKeyOf(row) {
+  return row && row.from === "alice" ? draftKey(row) : "";
 }
 
 function _esc(s) {
