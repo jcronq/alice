@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocket
 
 _CONSOLE_DIR = Path(__file__).resolve().parents[1] / "apps" / "alice-console"
 sys.path.insert(0, str(_CONSOLE_DIR))
@@ -508,3 +509,129 @@ def test_passkey_delete(auth):
     assert c.post(f"/api/account/passkeys/{pid}/delete").status_code == 200
     assert c.get("/api/account/passkeys").json()["passkeys"] == []
     assert c.post(f"/api/account/passkeys/{pid}/delete").status_code == 404
+
+
+# ─── 8. audit fixes (2026-12-19) ─────────────────────────────────────
+
+
+def test_public_body_cap_declared_and_chunked(auth):
+    c = _client(LAN)
+    big = "x" * (sec.PUBLIC_MAX_BODY + 10)
+    r = c.post("/login", data={"username": "jason", "password": big})
+    assert r.status_code == 413
+    # No Content-Length (chunked): the streamed count still trips.
+    def gen():
+        for _ in range(3):
+            yield b'{"pad":"' + b"y" * sec.PUBLIC_MAX_BODY + b'"}'
+    r = c.post("/login/passkey/verify", content=gen(), headers={"Content-Type": "application/json"})
+    assert r.status_code in (400, 413)
+    assert r.status_code != 500
+
+
+def test_dns_rebinding_host_refused(auth):
+    evil = _client(LAN, base="http://rebind.attacker.example:8089")
+    assert evil.get("/login").status_code == 421
+    assert _login(evil).status_code == 421
+    for ok in ("http://10.20.30.177:8089", "http://aimax1:8089", "http://localhost:8089",
+               "https://console.jcronq.com", "https://console-home.jcronq.com", "http://[::1]:8089"):
+        assert _client(LAN, base=ok).get("/login").status_code == 200, ok
+
+
+def test_websocket_scope_gated(auth):
+    from starlette.websockets import WebSocketDisconnect
+
+    @main.app.websocket("/api/_ws_probe")
+    async def _probe(ws: WebSocket):  # pragma: no cover — must never be reached unauthenticated
+        await ws.accept()
+        await ws.send_text("in")
+        await ws.close()
+
+    try:
+        c = _client(LAN)
+        with pytest.raises(WebSocketDisconnect):
+            with c.websocket_connect("/api/_ws_probe") as ws:
+                ws.receive_text()
+        _login(c)
+        with c.websocket_connect("/api/_ws_probe") as ws:
+            assert ws.receive_text() == "in"
+        with pytest.raises(WebSocketDisconnect):
+            with c.websocket_connect("/api/_ws_probe", headers={"Origin": "https://evil.example"}) as ws:
+                ws.receive_text()
+    finally:
+        main.app.router.routes[:] = [r for r in main.app.router.routes if getattr(r, "path", "") != "/api/_ws_probe"]
+
+
+def test_pi_models_api_key_never_leaves_server(auth, tmp_path, monkeypatch):
+    secret = "sk-" + secrets.token_hex(12)
+    f = tmp_path / "pi-models.json"
+    f.write_text(json.dumps({"providers": {"litellm": {"baseUrl": "http://x", "apiKey": secret, "models": []}}}, indent=2))
+    monkeypatch.setitem(main.CONFIG_FILES, "pi-models.json",
+                        {**main.CONFIG_FILES["pi-models.json"], "path": f, "services_to_bounce": []})
+    c = _client(LAN)
+    _login(c)
+    got = c.get("/api/config/pi-models.json")
+    assert got.status_code == 200 and secret not in got.text
+    text = got.json()["text"]
+    assert "__redacted_apiKey_0__" in text
+    edited = text.replace('"http://x"', '"http://y"')
+    d = c.post("/api/config/pi-models.json/diff", json={"text": edited}).json()
+    assert d["changed"] and d["parse_error"] is None and secret not in json.dumps(d)
+    r = c.post("/api/config/pi-models.json/apply", json={"text": edited, "bounce": False})
+    assert r.json()["ok"], r.text
+    on_disk = json.loads(f.read_text())["providers"]["litellm"]
+    assert on_disk == {"baseUrl": "http://y", "apiKey": secret, "models": []}
+    bad = c.post("/api/config/pi-models.json/apply", json={"text": text.replace("_0__", "_7__"), "bounce": False})
+    assert bad.status_code == 400
+
+
+def test_attachment_active_types_neutralised(auth, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "CHAT_MODE", "podman-exec")
+    monkeypatch.setattr(main, "CHAT_ATTACH_DIR", tmp_path)
+    (tmp_path / "0123456789ab-evil.js").write_text("alert(1)")
+    (tmp_path / "0123456789ab-page.html").write_text("<script>alert(1)</script>")
+    (tmp_path / "0123456789ab-pic.png").write_bytes(b"\x89PNG\r\n")
+    c = _client(LAN)
+    _login(c)
+    for name in ("0123456789ab-evil.js", "0123456789ab-page.html"):
+        r = c.get(f"/api/chat/attachments/{name}")
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("application/octet-stream"), name
+        assert r.headers["content-disposition"].startswith("attachment")
+        assert "sandbox" in r.headers["content-security-policy"]
+    r = c.get("/api/chat/attachments/0123456789ab-pic.png")
+    assert r.headers["content-type"] == "image/png"
+
+
+def test_statussite_attachment_path_rejects_encoded_tricks(auth, monkeypatch):
+    monkeypatch.setattr(main, "CHAT_MODE", "statussite")
+    c = _client(LAN)
+    _login(c)
+    for p in ("2026-12-19/%252e%252e%252fkey", "2026-12-19/a%3Fk=x", "2026-12-19/a%5C..%5Ckey"):
+        assert c.get(f"/api/chat/attachments/{p}").status_code == 404, p
+
+
+def test_sessions_revoke_kills_other_cookies(auth):
+    a, b = _client(LAN), _client(("10.20.30.60", 1))
+    _login(a), _login(b)
+    assert b.get("/api/me").status_code == 200
+    assert a.post("/api/account/sessions/revoke").status_code == 200
+    assert a.get("/api/me").status_code == 200
+    assert b.get("/api/me").status_code == 401
+
+
+def test_passkeys_only_on_tunnel_hostname_over_https(auth):
+    # LAN https name, and the tunnel name over plain http (spoofed Host).
+    for base in ("https://console-home.jcronq.com", "http://console.jcronq.com"):
+        c = _client(LAN, base=base)
+        _login(c)
+        assert c.post("/api/account/passkeys/register/options").status_code == 400, base
+        assert c.post("/login/passkey/options").status_code == 400, base
+
+
+def test_password_spray_does_not_lock_out_passkey_login(auth, monkeypatch):
+    monkeypatch.setattr(sec.LIMITER, "global_max", 3)
+    for i in range(3):
+        _login(_client((f"10.9.0.{i}", 1)), "wrong")
+    assert _login(_client(("10.9.1.1", 1))).status_code == 429
+    # Passkey ceremony is per-IP only: reaches the handler (404 = no passkey yet), not 429.
+    assert _local_client().post("/login/passkey/options").status_code in (404, 503)
