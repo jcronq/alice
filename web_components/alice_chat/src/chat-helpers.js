@@ -398,3 +398,25 @@ export function describeMutation(action, row, preview) {
   }
   return parts.join(" ");
 }
+
+// ── working indicator ──
+// "4m 12s", "1h 3m", "9s" — elapsed time of a running Alice turn.
+export function fmtElapsed(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (s < 60) return s + "s";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + "m " + (s % 60) + "s";
+  return Math.floor(m / 60) + "h " + (m % 60) + "m";
+}
+
+// Label for the working bar. Metadata only: an activity word
+// ("thinking"/"writing") or a tool *name* — never thinking text.
+export function workingLabel({activity = "", step = "", elapsed = null, lost = false} = {}) {
+  let head;
+  if (lost) head = "Connection to Alice lost — reconnecting…";
+  else if (step) head = "Alice is working… (" + String(step).slice(0, 64) + ")";
+  else if (activity === "thinking") head = "Alice is thinking…";
+  else if (activity === "writing") head = "Alice is writing…";
+  else head = "Alice is working…";
+  return elapsed == null ? head : head + " · " + fmtElapsed(elapsed);
+}

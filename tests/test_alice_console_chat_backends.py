@@ -226,16 +226,93 @@ def test_podman_attachment_route_rejects_traversal(podman):
     assert podman.get("/api/chat/attachments/2026-01-01/x.png").status_code == 404
 
 
-def test_podman_timeout_kills_client(podman, monkeypatch):
-    monkeypatch.setattr(main, "CHAT_PODMAN_TIMEOUT", 0.05)
-    podman.reply["hang"] = True
+def test_podman_turn_has_no_timeout():
+    # Jason 2026-12-18: chat turns run as long as the daemon needs.
+    assert not hasattr(main, "CHAT_PODMAN_TIMEOUT")
+
+
+def test_podman_slow_turn_is_never_killed_and_reply_lands(podman):
+    """A turn far slower than its old budget still lands its reply; the
+    client is never killed and the hub reports working + start time."""
+    podman.reply["delay"] = 0.05  # per wire line: ~0.5 s for the turn
     r = podman.post("/api/chat", json={"text": "slow"})
     assert r.status_code == 202
+    import time as _t
+
+    _t.sleep(0.15)
+    snap = main._CHAT_HUB.snapshot()
+    assert snap["working"] is True and isinstance(snap.get("since"), float)
     podman.settle()
-    assert podman.procs[0].killed
-    assert podman.get("/healthz").json()["chat_inflight"] == 0
+    assert not podman.procs[0].killed
     last = podman.get("/api/chat").json()["messages"][-1]
-    assert last["from"] == "alice" and "timed out" in last["text"] and last["error"] is True
+    assert last["from"] == "alice" and last["text"] == "pong" and not last.get("error")
+    assert main._CHAT_HUB.snapshot()["working"] is False
+
+
+def test_podman_lost_connection_keeps_partial_and_says_so(podman):
+    """alice-client exits without ``done`` (daemon/container died): the
+    streamed draft is stored as a partial row and a clear notice follows."""
+    hub = main._CHAT_HUB
+    q = hub.subscribe()
+    podman.reply["events"] = [
+        {"type": "ack"},
+        {"type": "turn_start", "turn_id": "t9"},
+        {"type": "draft", "turn_id": "t9", "reply_index": 0, "text": "Half a rep", "source": "send_message"},
+        {"type": "draft", "turn_id": "t9", "reply_index": 0, "text": "Half a reply", "source": "send_message"},
+    ]
+    podman.reply["rc"] = 1
+    podman.post("/api/chat", json={"text": "x"})
+    podman.settle()
+    rows = [m for m in podman.get("/api/chat").json()["messages"] if m["from"] == "alice"]
+    assert rows[-2]["text"] == "Half a reply" and rows[-2]["partial"] is True
+    assert (rows[-2]["turn_id"], rows[-2]["reply_index"]) == ("t9", 0)
+    assert "connection to Alice lost" in rows[-1]["text"] and rows[-1]["error"] is True
+    evs = []
+    while not q.empty():
+        evs.append(q.get_nowait())
+    # Nothing ever cancels the draft; the partial row supersedes it, then the turn ends "lost".
+    assert not any(e["type"] == "chat.draft_cancel" for e in evs)
+    end = evs[-1]
+    assert end["type"] == "chat.turn" and end["phase"] == "end" and end["outcome"] == "lost"
+
+
+def test_podman_error_keeps_partial_reply(podman):
+    podman.reply["events"] = [
+        {"type": "ack"},
+        {"type": "turn_start", "turn_id": "t8"},
+        {"type": "draft", "turn_id": "t8", "reply_index": 0, "text": "Streamed so far", "source": "send_message"},
+        {"type": "error", "message": "TimeoutError: kernel"},
+        {"type": "done"},
+    ]
+    podman.post("/api/chat", json={"text": "x"})
+    podman.settle()
+    texts = [m["text"] for m in podman.get("/api/chat").json()["messages"] if m["from"] == "alice"]
+    assert texts[-2:] == ["Streamed so far", "[alice error: TimeoutError: kernel]"]
+
+
+def test_podman_activity_is_metadata_only(podman):
+    hub = main._CHAT_HUB
+    q = hub.subscribe()
+    podman.reply["events"] = [
+        {"type": "ack"},
+        {"type": "turn_start", "turn_id": "t7"},
+        {"type": "activity", "turn_id": "t7", "state": "thinking"},
+        {"type": "thinking_start"},
+        {"type": "thinking_chunk", "text": "secret chain of thought"},
+        {"type": "activity", "turn_id": "t7", "state": "bogus"},
+        {"type": "activity", "turn_id": "t7", "state": "writing"},
+        {"type": "reply", "turn_id": "t7", "reply_index": 0, "text": "ok"},
+        {"type": "done"},
+    ]
+    podman.post("/api/chat", json={"text": "x"})
+    podman.settle()
+    evs = []
+    while not q.empty():
+        evs.append(q.get_nowait())
+    acts = [e for e in evs if e["type"] == "chat.activity"]
+    assert [a["state"] for a in acts] == ["thinking", "writing"]
+    assert all(set(a) == {"type", "turn_id", "state"} for a in acts)
+    assert "secret chain of thought" not in json.dumps(evs)
 
 
 def test_podman_inflight_counts_background_turn(podman):
@@ -267,6 +344,22 @@ def test_hub_relays_metadata_only_events(podman):
     assert drafts == ["po", "pong"]
     # Drafts cleared once the turn ends.
     assert hub.snapshot()["drafts"] == [] and hub.snapshot()["working"] is False
+
+
+def test_hub_snapshot_working_state_survives_reload():
+    hub = main._ChatHub()
+    hub.begin_run("r1", 100.0)
+    snap = hub.snapshot()
+    assert snap["working"] is True and snap["since"] == 100.0  # queued, no turn yet
+    hub.publish({"type": "chat.turn", "turn_id": "t", "phase": "start", "since": 101.0})
+    hub.publish({"type": "chat.activity", "turn_id": "t", "state": "thinking"})
+    assert hub.snapshot()["activity"] == "thinking"
+    hub.publish({"type": "chat.step", "turn_id": "t", "tool": "Read", "phase": "start"})
+    snap = hub.snapshot()
+    assert snap["step"] == "Read" and "activity" not in snap
+    hub.publish({"type": "chat.turn", "turn_id": "t", "phase": "end", "outcome": "done"})
+    hub.end_run("r1")
+    assert hub.snapshot() == {"type": "snapshot", "drafts": [], "working": False}
 
 
 def test_hub_snapshot_carries_open_drafts():

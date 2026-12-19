@@ -928,6 +928,9 @@ class TurnRunner:
             # Kernel returned an error result (timeout, etc.). Callers
             # see an empty / partial text; the kernel already emitted
             # the specific error event.
+            # Keep whatever reply text already streamed to the client.
+            if self.draft_streamer is not None:
+                self.draft_streamer.turn_failed = True
             # MCP bridge watchdog: a bridge-down marker on the error
             # result is the post-hoc form of the same bridge death we
             # catch in the except branch above.

@@ -176,6 +176,9 @@ class StreamDelta:
       - ``"tool_input"`` — ``delta`` is the next raw JSON fragment of
         that tool's input (concatenate in order).
       - ``"text"`` — ``delta`` is the next piece of assistant text.
+      - ``"thinking_start"`` — a reasoning block opened. Metadata only:
+        ``delta`` is always empty; thinking text never rides a
+        StreamDelta (it must not leave the daemon).
       - ``"block_end"`` — the block identified by ``key`` closed.
 
     ``key`` identifies the block within the turn (stable across its
