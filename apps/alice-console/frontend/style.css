@@ -151,6 +151,10 @@ input:focus, textarea:focus, select:focus {
 .app-page {
   display: flex; flex-direction: column;
   min-height: 100vh;
+  /* viewport-fit=cover: keep content clear of the notch / rounded
+     corners (all zero on desktop and in portrait Safari). */
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+           0 env(safe-area-inset-left, 0px);
 }
 .app-header {
   display: grid;
@@ -213,11 +217,54 @@ input:focus, textarea:focus, select:focus {
  */
 .chat-shell-shared {
   display: block;
-  height: calc(100vh - 130px);
+  height: calc(100vh - 130px);   /* fallback until <alice-chat> boots */
 }
 .chat-shell-shared alice-chat {
   display: block;
   height: 100%;
+}
+
+/* App-like Chat tab (every screen size). <alice-chat fit-viewport> puts
+ * .ac-fit-viewport on <html> only while the Chat tab is showing, plus
+ * --ac-vvh / --ac-vv-top = the visual viewport (shrinks above the iOS
+ * keyboard). The page is pinned to exactly that box and never scrolls:
+ * header + tabs on top, the chat column fills the rest, and inside it only
+ * the message log scrolls. Other tabs keep normal page scrolling. */
+html.ac-fit-viewport,
+html.ac-fit-viewport body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+html.ac-fit-viewport body.app-page {
+  position: fixed;
+  left: 0; right: 0;
+  top: var(--ac-vv-top, 0px);
+  height: 100vh;
+  height: 100dvh;
+  height: var(--ac-vvh, 100dvh);
+  min-height: 0;
+}
+html.ac-fit-viewport .app-header { flex: none; }
+html.ac-fit-viewport .app-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+/* Keyboard up: the home indicator is under the keyboard, so its inset
+ * would just be a gap between the composer and the keys. */
+html.ac-fit-viewport.ac-keyboard-open .app-main { padding-bottom: 0.4rem; }
+html.ac-fit-viewport .tab-panel.active[data-panel="chat"] {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+html.ac-fit-viewport .chat-shell-shared {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
 }
 
 

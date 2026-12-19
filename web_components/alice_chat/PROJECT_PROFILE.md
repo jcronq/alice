@@ -21,6 +21,13 @@ pytest -q web_components/alice_chat/tests/
   flow on every browser that can launch (Chromium desktop, WebKit with an
   iPhone profile), against `tests/fake_backend.py` (LOCAL fake — never a
   live console / live Alice). Backend side: `tests/test_chat_video_attachments.py`.
+- `test_fixed_layout_playwright.py` — `fit-viewport` app layout on BOTH hosts
+  (real console frontend + fake chat routes; real status-site on a temp dir):
+  document never scrolls, only the log does, header/composer pinned, no
+  overlap, simulated keyboard (viewport shrink) keeps the composer on the keys
+  and the log pinned; iPhone / iPad / desktop WebKit + desktop Chromium.
+  `ALICE_CHAT_SHOTS=<dir>` saves light/dark/keyboard screenshots. Status-site
+  import needs `ALICE_FORGE_REPOS=jcronq/alice` in the Playwright container.
 
 WebKit needs system libs the alice container lacks. Run it (and the
 iPhone / iPad / desktop screenshot pass) in the Playwright image on aimax1:
