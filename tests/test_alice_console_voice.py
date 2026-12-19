@@ -167,3 +167,87 @@ def test_fake_engines_are_deterministic(tmp_path):
 def test_index_wires_voice_url():
     html = (_CONSOLE_DIR / "frontend" / "index.html").read_text()
     assert 'voice-url="/api/voice"' in html
+
+
+# ─── STT accuracy fixes (clip prep, transcript cleanup, engine choice) ─────
+
+
+def test_clean_transcript_drops_non_english_noise():
+    assert voice.clean_transcript("  Hello.  ") == "Hello."
+    assert voice.clean_transcript(" . ") == ""
+    assert voice.clean_transcript("Лав.") == ""          # Parakeet v3 on a clipped "hello"
+    assert voice.clean_transcript("") == ""
+    assert voice.clean_transcript("turn on\nthe lights") == "turn on the lights"
+
+
+def test_prepare_clip_pads_speech_and_rejects_silence():
+    np = pytest.importorskip("numpy")
+    rate = voice.STT_RATE
+    tone = (0.2 * np.sin(2 * np.pi * 300 * np.arange(rate // 2) / rate)).astype("float32")
+    out = voice.prepare_clip(tone)
+    pad = int(voice.PAD_S * rate)
+    assert len(out) == len(tone) + 2 * pad
+    assert not out[:pad].any() and not out[-pad:].any()
+    assert voice.prepare_clip(np.zeros(rate, dtype="float32")) is None
+    assert voice.prepare_clip(np.full(rate, 1e-4, dtype="float32")) is None   # room hiss
+    assert voice.prepare_clip(np.zeros(0, dtype="float32")) is None
+
+
+def test_silent_clip_never_reaches_the_model(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    for cls in (voice.ParakeetSTT, voice.FasterWhisperSTT):
+        stt = cls()
+        monkeypatch.setattr(voice, "load_clip", lambda p: np.zeros(16000, dtype="float32"))
+        monkeypatch.setattr(stt, "_load", lambda: (_ for _ in ()).throw(AssertionError("model ran")))
+        assert stt.transcribe(tmp_path / "x.wav") == ""
+
+
+def test_parakeet_gets_padded_16k_audio(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    seen = {}
+
+    class Model:
+        def recognize(self, x, sample_rate):
+            seen.update(n=len(x), rate=sample_rate)
+            return " Hello. "
+
+    clip = np.full(8000, 0.1, dtype="float32")
+    monkeypatch.setattr(voice, "load_clip", lambda p: clip)
+    stt = voice.ParakeetSTT()
+    monkeypatch.setattr(stt, "_load", lambda: Model())
+    assert stt.transcribe(tmp_path / "x.wav") == "Hello."
+    assert seen == {"n": 8000 + 2 * int(voice.PAD_S * voice.STT_RATE), "rate": 16000}
+
+
+def test_whisper_decodes_without_vad_and_drops_no_speech(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    from types import SimpleNamespace as NS
+    kw = {}
+
+    class Model:
+        def transcribe(self, x, **k):
+            kw.update(k)
+            return iter([NS(text=" Hello.", no_speech_prob=0.1, avg_logprob=-0.2),
+                         NS(text=" Thank you.", no_speech_prob=0.9, avg_logprob=-1.5)]), None
+
+    monkeypatch.setattr(voice, "load_clip", lambda p: np.full(8000, 0.1, dtype="float32"))
+    stt = voice.FasterWhisperSTT()
+    monkeypatch.setattr(stt, "_load", lambda: Model())
+    assert stt.transcribe(tmp_path / "x.wav") == "Hello."
+    assert kw["vad_filter"] is False and kw["beam_size"] == 5
+    assert kw["condition_on_previous_text"] is False and kw["language"] == "en"
+
+
+@pytest.mark.parametrize("env,cls", [("parakeet", "ParakeetSTT"), ("whisper", "FasterWhisperSTT")])
+def test_stt_engine_knob(monkeypatch, env, cls):
+    monkeypatch.setattr(voice, "VOICE_BACKEND", "local")
+    monkeypatch.setattr(voice, "STT_ENGINE", env)
+    monkeypatch.setattr(voice, "_ENGINES", {})
+    stt, _ = voice.engines()          # constructors are lazy: no model load
+    assert type(stt).__name__ == cls
+
+
+def test_default_stt_is_parakeet():
+    assert voice.PARAKEET_MODEL == "nemo-parakeet-tdt-0.6b-v3"
+    src = (_CONSOLE_DIR / "backend" / "voice.py").read_text()
+    assert 'os.environ.get("ALICE_CONSOLE_STT", "parakeet")' in src

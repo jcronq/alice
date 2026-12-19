@@ -550,29 +550,76 @@ export function pttReleaseAction(heldMs, {holdMs = PTT_HOLD_MS} = {}) {
   return Number(heldMs) >= holdMs ? "send" : "latch";
 }
 
-// First recorder mime the browser supports. Safari → audio/mp4, Chrome /
-// Firefox → webm/opus. "" = let the browser pick.
-const _REC_MIMES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
-export function pickRecorderMime(isTypeSupported) {
-  if (typeof isTypeSupported !== "function") return "";
-  for (const m of _REC_MIMES) {
-    try { if (isTypeSupported(m)) return m; } catch {}
-  }
-  return "";
+// Mic capture is raw PCM (Web Audio), not MediaRecorder: the stream stays
+// warm between presses and a short ring buffer of audio from *before* the
+// press is kept, so a word said as the finger lands ("he-llo") is not lost.
+// The clip goes up as a 16 kHz mono 16-bit WAV — same bytes on every
+// browser, no iOS mp4/aac decode path.
+export const PTT_PREROLL_MS = 500;      // audio kept from before the press
+export const MIC_WARM_MS = 120000;      // idle mic is released after this
+export const STT_UPLOAD_RATE = 16000;
+export const MIC_TAIL_MS = 200;        // keep capturing after release
+
+// Keep only the newest ``maxSamples`` worth of Float32Array chunks.
+export function trimPreroll(chunks, maxSamples) {
+  let total = 0;
+  let i = chunks.length;
+  while (i > 0 && total < maxSamples) total += chunks[--i].length;
+  const kept = chunks.slice(i);
+  if (total > maxSamples && kept.length) kept[0] = kept[0].subarray(total - maxSamples);
+  return kept;
 }
 
-export function audioFileExt(mime) {
-  const m = String(mime || "").toLowerCase();
-  if (m.includes("mp4") || m.includes("aac")) return ".m4a";
-  if (m.includes("ogg")) return ".ogg";
-  if (m.includes("wav")) return ".wav";
-  return ".webm";
+export function concatF32(chunks) {
+  const n = chunks.reduce((a, c) => a + c.length, 0);
+  const out = new Float32Array(n);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  return out;
+}
+
+// Box-filter + linear-index resample (speech band only; fine for STT).
+export function resampleTo(x, inRate, outRate = STT_UPLOAD_RATE) {
+  if (!inRate || inRate === outRate) return Float32Array.from(x);
+  const ratio = inRate / outRate;
+  const w = Math.max(1, Math.round(ratio));
+  const n = Math.floor(x.length / ratio);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const c = Math.floor(i * ratio);
+    let s = 0, k = 0;
+    for (let j = c; j < c + w && j < x.length; j++) { s += x[j]; k++; }
+    out[i] = k ? s / k : 0;
+  }
+  return out;
+}
+
+export function encodeWav16(x, rate) {
+  const buf = new ArrayBuffer(44 + x.length * 2);
+  const v = new DataView(buf);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + x.length * 2, true); str(8, "WAVE");
+  str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, x.length * 2, true);
+  for (let i = 0; i < x.length; i++) {
+    const s = Math.max(-1, Math.min(1, x[i]));
+    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Uint8Array(buf);
+}
+
+// A freshly opened mic delivers exact zeros until the hardware is live
+// (iOS especially). Any non-zero sample = real audio is flowing.
+export function hasSignal(chunk) {
+  for (let i = 0; i < chunk.length; i++) if (chunk[i] !== 0) return true;
+  return false;
 }
 
 // Why the mic can't start, or "" when it can.
-export function micUnavailableReason({secure, hasGetUserMedia, hasRecorder}) {
+export function micUnavailableReason({secure, hasGetUserMedia, hasAudioContext}) {
   if (!secure) return "Voice needs a secure (https) page. Open the console over https.";
-  if (!hasGetUserMedia || !hasRecorder) return "This browser can't record audio.";
+  if (!hasGetUserMedia || !hasAudioContext) return "This browser can't record audio.";
   return "";
 }
 
