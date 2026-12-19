@@ -132,6 +132,12 @@ New services on aimax1 must avoid these — see
 - Sub-agent dispatch (bg-task flow) —
   `src/alice_speaking/daemon.py::_dispatch_subagent` +
   `src/alice_speaking/_dispatch.py::handle_background_task_complete`
+- Bg-worker steering inbox — `src/alice_speaking/internal/bg_inbox.py`
+  (state at `/state/worker/bg-inbox/<handle>/`), MCP tools
+  `steer_worker` / `list_workers` in `src/alice_speaking/tools/workers.py`.
+  Dispatch-log rows: `steerable: true, steer_kind: "inbox",
+  session_name: null` — NOT Remote-Control targets; the orphan reaper
+  uses the inbox `heartbeat` mtime for their liveness.
 - SM v2 code-worker lane — `src/alice_forge/dispatcher/spawn.py`,
   rules in `src/core/agent_library/agents.py`
 - Speaking's own operating manual — top-level `CLAUDE.md`
