@@ -15,10 +15,15 @@ into a small additive wire vocabulary pushed through the transport's
 ``{"type": "draft_cancel", "turn_id", "reply_index"}``
     Drop that draft bubble (e.g. narration text turned out not to be
     the reply because Alice then called ``send_message``).
-``{"type": "reply", "turn_id", "reply_index", "text"}``
+``{"type": "reply", "turn_id", "reply_index", "text", "attachments"?}``
     Final text for ``reply_index``; supersedes the draft. Emitted from
     the daemon's ``_send_message`` right before the usual ``chunk``
-    events, so old clients (chunk-only) are unaffected.
+    events, so old clients (chunk-only) are unaffected. ``attachments``
+    (only when ``send_message`` carried files) is
+    ``[{path, name, bytes, content_type}]``; ``path`` is a durable copy
+    under ``<outbox>/chat/`` (see :func:`persist_reply_attachments`) that
+    the client copies out — the tool's own staged copy is deleted as
+    soon as the send returns.
 ``{"type": "activity", "turn_id", "state": "thinking"|"writing"}``
     What the model is doing right now — metadata only, never text.
     ``thinking`` when a reasoning block opens (local models think for
@@ -67,7 +72,13 @@ Scope + safety:
 from __future__ import annotations
 
 import logging
+import mimetypes
+import os
+import pathlib
+import re
+import shutil
 import time
+import uuid
 from typing import Any, Callable, Optional
 
 from core.kernel import NullHandler, StreamDelta
@@ -84,7 +95,78 @@ __all__ = [
     "DraftStreamer",
     "draft_channel_for",
     "extract_partial_string",
+    "persist_reply_attachments",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Reply attachments (CLI / WS)
+
+#: Durable copies older than this are swept on the next persist call.
+REPLY_ATTACHMENT_TTL_S = 2 * 24 * 3600
+
+# tools.messaging stages files as ``<uuid4 hex>-<original name>``.
+_STAGED_PREFIX = re.compile(r"^[0-9a-f]{32}-")
+
+
+def _sweep(dest_dir: pathlib.Path, now: float) -> None:
+    try:
+        entries = list(dest_dir.iterdir())
+    except OSError:
+        return
+    for p in entries:
+        try:
+            if p.is_file() and now - p.stat().st_mtime > REPLY_ATTACHMENT_TTL_S:
+                p.unlink()
+        except OSError:
+            pass
+
+
+def persist_reply_attachments(
+    paths: Optional[list[str]], dest_dir: pathlib.Path
+) -> list[dict]:
+    """Copy each outbound attachment into ``dest_dir`` and describe it.
+
+    The ``send_message`` tool deletes its staged copy the moment the
+    send returns, but a streaming chat client (alice-console) only
+    copies the file after it reads the ``reply`` event — so the event
+    must point at a copy that outlives the send. Copies are world-
+    readable (the console may read them as another uid) and swept after
+    :data:`REPLY_ATTACHMENT_TTL_S`.
+
+    Returns ``[{path, name, bytes, content_type}]``; a file that can't
+    be copied is skipped with a warning (never raises — attachments
+    must not break the text reply).
+    """
+    if not paths:
+        return []
+    out: list[dict] = []
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(dest_dir, 0o755)
+    except OSError as exc:
+        log.warning("reply attachments: cannot create %s: %s", dest_dir, exc)
+        return []
+    _sweep(dest_dir, time.time())
+    for raw in paths:
+        try:
+            src = pathlib.Path(raw)
+            name = _STAGED_PREFIX.sub("", src.name) or "attachment"
+            dest = dest_dir / f"{uuid.uuid4().hex[:12]}-{name}"
+            shutil.copyfile(src, dest)
+            os.chmod(dest, 0o644)
+            out.append(
+                {
+                    "path": str(dest),
+                    "name": name,
+                    "bytes": dest.stat().st_size,
+                    "content_type": mimetypes.guess_type(name)[0]
+                    or "application/octet-stream",
+                }
+            )
+        except OSError as exc:
+            log.warning("reply attachment skipped (%s): %s", type(exc).__name__, exc)
+    return out
 
 
 #: Reply-channel transports that get live drafts.
@@ -679,11 +761,18 @@ class DraftStreamer(NullHandler):
 
     # -- daemon surface ------------------------------------------------
 
-    async def finalize(self, text: str) -> None:
+    async def finalize(
+        self, text: str, attachments: Optional[list[dict]] = None
+    ) -> None:
         """Called by the daemon's ``_send_message`` when a reply goes out
         on this streamer's channel. Emits ``reply`` for the matching
         draft (oldest pending send_message, else the text draft, else a
-        fresh index) so the client swaps the draft for the final text."""
+        fresh index) so the client swaps the draft for the final text.
+
+        ``attachments`` — ``[{path, name, bytes, content_type}]`` for the
+        files riding this reply (see :func:`persist_reply_attachments`).
+        The key is omitted when there are none, so old clients see the
+        exact same event."""
         if self.closed:
             return
         try:
@@ -696,14 +785,15 @@ class DraftStreamer(NullHandler):
             self._finalized.add(idx)
             self._unpushed.pop(idx, None)
             if not self.failed:
-                await self._emit(
-                    {
-                        "type": "reply",
-                        "turn_id": self.turn_id,
-                        "reply_index": idx,
-                        "text": text,
-                    }
-                )
+                event: dict[str, Any] = {
+                    "type": "reply",
+                    "turn_id": self.turn_id,
+                    "reply_index": idx,
+                    "text": text,
+                }
+                if attachments:
+                    event["attachments"] = list(attachments)
+                await self._emit(event)
         except Exception:  # noqa: BLE001
             self.failed = True
             log.exception("draft finalize failed")

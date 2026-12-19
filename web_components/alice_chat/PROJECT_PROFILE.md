@@ -61,6 +61,26 @@ docker run --rm -v /tmp/x:/work -w /work/repo -e PATH=/work/ffbin:/usr/bin:/bin 
   - **alice-console podman-exec mode** (Bazzite host): host `/usr/bin/ffmpeg`.
   Missing ffmpeg → the video still lands; Speaking is told frames are unavailable.
 
+## Alice's attachments + download buttons
+
+- Alice's replies carry ``attachments`` in the same shape as Jason's uploads
+  and render with the same code (images inline, video player, file chips).
+  Paths in: Bazzite / podman-exec — ``send_message(attachments=[...])`` →
+  daemon copies to ``<outbox>/chat/`` → CLI ``reply`` event → console copies
+  out with ``<runtime> cp`` into ``CHAT_ATTACH_DIR``. aimax1 / statussite —
+  ``status-chat "text" --attach PATH`` → ``status-uploads/alice/<date>/`` →
+  ``/chat-upload/alice/<date>/<file>``.
+- Every attachment (both sides) gets an always-visible ≥44px download button
+  → ``<url>?download=1`` → ``Content-Disposition: attachment`` under the
+  original filename (console ``/api/chat/attachments`` and status-site
+  ``/chat-upload``). Script-capable types (html, svg, unknown) are always
+  served as downloads. Tapping an image opens a full-size lightbox (download
+  + close; long-press = native Save Image on iOS).
+- Browser pass (real console backend, fakes only):
+  ``test_attachment_download_playwright.py`` — run it in the Playwright image
+  (above) for the iPhone/WebKit profile; ``ALICE_CHAT_SHOTS=<dir>`` saves
+  full-page shots.
+
 To actually run the Playwright test you need Chromium installed via
 `playwright install chromium`. The test spins up its own FastAPI
 server and drives a headless browser against it; it does not need

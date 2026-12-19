@@ -290,8 +290,10 @@ CHAT_SPEAKING_FOOTER = (
     "For Speaking: this came from Jason via the status site's Chat tab ({url}?p=chat, "
     "key-authenticated). No thread or item context — just a message. REPLY ON THE CHAT, "
     'not on Signal: run `status-chat "<your answer>"` (alice-tools/bin), which appends to '
-    "the chat log and shows up on his screen within seconds. Use send_message only if it's "
-    "urgent or needs him away from the page."
+    "the chat log and shows up on his screen within seconds. To show him a file (image, "
+    'video, PDF, anything) add `--attach /path/to/file` (repeatable, up to 5) — it renders '
+    "inline in your bubble with a download button; don't paste file paths as text. Use "
+    "send_message only if it's urgent or needs him away from the page."
 )
 
 REVIEW_SLUG_MAX = 60
@@ -630,14 +632,16 @@ def read_chat(
     # so the client can build /chat-upload/<date>/<filename>. The stored
     # path may be any absolute host prefix (alias) ending in
     # ``.../chat/<date>/<filename>``; we don't care about the prefix.
-    chat_suffix = re.compile(r"/chat/(\d{4}-\d{2}-\d{2}/[^/]+)$")
+    # Alice's own files (``status-chat --attach``) live under
+    # ``.../alice/<date>/<filename>`` → ``/chat-upload/alice/<date>/<file>``.
+    chat_suffix = re.compile(r"/(?:chat|(alice))/(\d{4}-\d{2}-\d{2}/[^/]+)$")
     for m in msgs:
         for att in m.get("attachments") or []:
             raw = att.get("path") or ""
             if raw:
                 match = chat_suffix.search(raw)
                 if match:
-                    att["url"] = "/chat-upload/" + match.group(1)
+                    att["url"] = "/chat-upload/" + _upload_rel(match)
             # Video attachments: the first extracted frame doubles as the
             # inline player's poster (frames sit flat next to the video).
             video = att.get("video")
@@ -646,7 +650,7 @@ def read_chat(
                 fp = frames[0].get("path") if frames and isinstance(frames[0], dict) else ""
                 match = chat_suffix.search(fp or "")
                 if match:
-                    att["poster_url"] = "/chat-upload/" + match.group(1)
+                    att["poster_url"] = "/chat-upload/" + _upload_rel(match)
             # Derive content_type from filename (stored attachments
             # don't carry MIME metadata in the JSONL — mime-guess from
             # the suffix is good enough for the client to decide
@@ -657,6 +661,43 @@ def read_chat(
                 if guess:
                     att["content_type"] = guess
     return merge_reactions(msgs, cfg.chat_reactions_log)
+
+
+def _upload_rel(match: re.Match) -> str:
+    """``<date>/<file>`` (Jason's uploads) or ``alice/<date>/<file>``."""
+    return (match.group(1) + "/" if match.group(1) else "") + match.group(2)
+
+
+# Types a browser may render inline from the status-site origin. Anything
+# else (html, svg, js, unknown) is always served as a download so a file
+# Alice or Jason attached can never run script on this origin.
+_INLINE_SAFE_PREFIXES = ("image/", "video/", "audio/")
+_INLINE_SAFE_TYPES = ("application/pdf", "text/plain")
+_STORED_NAME_PREFIX = re.compile(
+    r"^(?:\d{8}-\d{6}-\d+-|\d{13}-[0-9a-f]{6}-|[0-9a-f]{12}-)"
+)
+
+
+def inline_safe(ctype: str) -> bool:
+    ctype = (ctype or "").split(";")[0].strip().lower()
+    if ctype == "image/svg+xml":
+        return False
+    return ctype.startswith(_INLINE_SAFE_PREFIXES) or ctype in _INLINE_SAFE_TYPES
+
+
+def original_filename(stored: str) -> str:
+    """Strip the ``<stamp>-<i>-`` (status-site / status-chat),
+    ``<ms>-<hex6>-`` (alice-console) or ``<hex12>-`` (speaking outbox)
+    prefix a stored attachment carries, recovering the uploaded name."""
+    return _STORED_NAME_PREFIX.sub("", stored, count=1) or stored
+
+
+def content_disposition(kind: str, filename: str) -> str:
+    """RFC 6266 header value: ASCII fallback + UTF-8 ``filename*``."""
+    from urllib.parse import quote
+
+    ascii_name = re.sub(r'[^A-Za-z0-9._ -]', "_", filename) or "download"
+    return f"{kind}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
 
 
 def append_chat(cfg: Config, message: dict) -> None:
@@ -5231,7 +5272,9 @@ class Handler(BaseHTTPRequestHandler):
         except ReplyError as e:
             return self._json(e.code, {"error": e.msg})
 
-    def _send_file(self, fpath: Path, ctype: str, head: bool = False) -> None:
+    def _send_file(
+        self, fpath: Path, ctype: str, head: bool = False, disposition: str = ""
+    ) -> None:
         """Serve a file with single-range ``Range`` support, streamed.
 
         Browsers' ``<video>`` (iOS Safari in particular) refuse to play a
@@ -5265,6 +5308,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.send_header("Cache-Control", "private, max-age=3600")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if disposition:
+            self.send_header("Content-Disposition", disposition)
         self.send_header("Last-Modified", formatdate(st.st_mtime, usegmt=True))
         self.end_headers()
         if head or not length:
@@ -5587,6 +5632,11 @@ class Handler(BaseHTTPRequestHandler):
             # anything with '..' or '/' in the filename part.
             rel = unquote(path[len("/chat-upload/"):])
             parts = rel.split("/")
+            # ``alice/<date>/<file>`` — Alice's own files (status-chat --attach).
+            sub = "chat"
+            if len(parts) == 3 and parts[0] == "alice":
+                sub = "alice"
+                parts = parts[1:]
             if len(parts) != 2 or ".." in parts or not parts[0] or not parts[1]:
                 return self._json(404, {"error": "not found"}, head=head)
             date_part, fname = parts
@@ -5594,8 +5644,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "not found"}, head=head)
             if "/" in fname or fname.startswith(".") or "\0" in fname:
                 return self._json(404, {"error": "not found"}, head=head)
-            fpath = (self.cfg.upload_dir / "chat" / date_part / fname).resolve()
-            uploads_root = (self.cfg.upload_dir / "chat").resolve()
+            fpath = (self.cfg.upload_dir / sub / date_part / fname).resolve()
+            uploads_root = (self.cfg.upload_dir / sub).resolve()
             try:
                 fpath.relative_to(uploads_root)
             except ValueError:
@@ -5603,7 +5653,13 @@ class Handler(BaseHTTPRequestHandler):
             if not fpath.is_file():
                 return self._json(404, {"error": "not found"}, head=head)
             ctype = mimetypes.guess_type(str(fpath))[0] or "application/octet-stream"
-            return self._send_file(fpath, ctype, head=head)
+            # ``?download=1`` → save under the original filename (the
+            # download button; iOS Safari → Save to Files). Unsafe types
+            # are always a download.
+            want_dl = (q.get("download") or [""])[0] not in ("", "0")
+            kind = "attachment" if want_dl or not inline_safe(ctype) else "inline"
+            disp = content_disposition(kind, original_filename(fname))
+            return self._send_file(fpath, ctype, head=head, disposition=disp)
         if path == "/bugs.md":
             body, mtime = render_bugs_md(self.cfg.status_dir)
             return self._send(

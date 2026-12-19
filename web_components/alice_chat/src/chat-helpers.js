@@ -38,6 +38,22 @@ export function isVideoAttachment(a) {
 }
 
 // "812 KB", "4.2 MB", "1.1 GB".
+// URL for an attachment's explicit download button. Server URLs get
+// ``download=1`` (→ ``Content-Disposition: attachment`` under the original
+// filename, which is what iOS Safari / the home-screen app needs to offer
+// Save to Files); blob:/data: previews (the optimistic echo) are used
+// as-is with the ``download`` attribute. A server-supplied
+// ``download_url`` wins. Fragments (``#t=0.1``) are dropped.
+export function attachmentDownloadHref(a, href) {
+  if (a && typeof a.download_url === "string" && a.download_url) return a.download_url;
+  const url = String(href || "");
+  if (!url) return "";
+  if (/^(blob|data):/i.test(url)) return url;
+  const base = url.split("#")[0];
+  if (/[?&]download=1(&|$)/.test(base)) return base;
+  return base + (base.includes("?") ? "&" : "?") + "download=1";
+}
+
 export function formatBytes(n) {
   n = Number(n) || 0;
   if (n < 1024 * 1024) return Math.max(1, Math.ceil(n / 1024)) + " KB";
