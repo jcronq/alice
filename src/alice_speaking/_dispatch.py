@@ -683,6 +683,15 @@ async def _close_drafts(ctx: DaemonContext, *, failed: bool = False) -> None:
         log.exception("draft close failed")
 
 
+def _set_trace_requested(ctx: DaemonContext, on: bool) -> None:
+    """Arm (or clear) the owner-console thinking/tool trace for the CLI
+    turn about to run. Never raises."""
+    runner = getattr(ctx, "turn_runner", None)
+    if runner is not None:
+        with contextlib.suppress(Exception):
+            runner.trace_requested = on
+
+
 async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
     """Run one turn for a CLI message and signal completion to the
     client when done.
@@ -715,6 +724,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
     ctx._current_reply_channel = msg.origin
     ctx._current_principal_display_name = msg.principal.display_name
     ctx._current_turn_replied = False
+    _set_trace_requested(ctx, bool(msg.metadata.get("trace")))
     error: Optional[str] = None
     try:
         # Lifecycle: notify the client the turn has been dispatched.
@@ -755,6 +765,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
         # the turn. Mirrors the error→done sequence the context-probe
         # path already uses.
         await _close_drafts(ctx, failed=error is not None)
+        _set_trace_requested(ctx, False)
         with contextlib.suppress(Exception):
             await ctx.cli_transport.signal_done(msg.origin)
         # Follow-ups steered at this conversation that never reached

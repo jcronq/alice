@@ -64,7 +64,7 @@ from .pipeline.handlers import (
     SessionHandler,
     TurnLifecycleHandler,
 )
-from .pipeline.drafts import DraftStreamer, draft_channel_for
+from .pipeline.drafts import TRACE_TRANSPORTS, DraftStreamer, draft_channel_for
 from .retrieval import CueContext, build_cue_context
 from status_site.chat_status import ChatStatusWriter
 from .transports import ChannelRef
@@ -293,6 +293,10 @@ class TurnRunner:
         # ``draft_streamer.finalize`` and the CLI/WS dispatchers close
         # it once the turn (incl. the final-text fallback) is over.
         self.draft_streamer: Optional[DraftStreamer] = None
+        # Set by ``handle_cli`` for the duration of one turn when the CLI
+        # client asked for a thinking/tool trace (owner console opt-in).
+        # Honoured only on TRACE_TRANSPORTS; see pipeline/drafts.py.
+        self.trace_requested = False
         # Plan 05 Phase 3: persona system-prompt fragment, rendered
         # once by the daemon factory and threaded into every kernel
         # call via KernelSpec.append_system_prompt. None keeps today's
@@ -536,8 +540,9 @@ class TurnRunner:
             push = getattr(transport, "push_lifecycle_event", None)
             if push is None:
                 return
+            trace = bool(self.trace_requested) and channel.transport in TRACE_TRANSPORTS
             self.draft_streamer = DraftStreamer(
-                push=push, channel=channel, turn_id=turn_id
+                push=push, channel=channel, turn_id=turn_id, trace=trace
             )
         except Exception:  # noqa: BLE001
             log.exception("draft streamer setup failed; turn runs without drafts")
@@ -606,6 +611,10 @@ class TurnRunner:
             # Incremental deltas only when a live CLI/WS client is
             # watching this turn (see :meth:`_begin_drafts`).
             stream_partial=self.draft_streamer is not None,
+            # Reasoning text deltas only for an opted-in trace turn.
+            stream_thinking=bool(
+                self.draft_streamer is not None and self.draft_streamer.trace
+            ),
         )
 
     def _build_handlers(self, *, silent: bool) -> list:
