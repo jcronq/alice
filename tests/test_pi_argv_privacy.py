@@ -29,6 +29,12 @@ _FAKE_PI = r'''
 import json, os, pathlib, sys, time
 
 rec = pathlib.Path(os.environ["FAKE_PI_RECORD"])
+
+def atomic_write(path, text):
+    # The test polls for the file; never let it see a partial write.
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
 mode = os.environ.get("FAKE_PI_MODE", "ok")
 args = sys.argv[1:]
 out = {
@@ -45,11 +51,11 @@ if "--append-system-prompt" in args:
     out["append_dir_mode"] = os.stat(os.path.dirname(path)).st_mode & 0o777
     out["append_bytes"] = open(path, "rb").read().hex()
 if mode == "hang_before_stdin":
-    rec.write_text(json.dumps(out))
+    atomic_write(rec, json.dumps(out))
     time.sleep(60)
 data = sys.stdin.buffer.read()
 out["stdin"] = data.hex()
-rec.write_text(json.dumps(out))
+atomic_write(rec, json.dumps(out))
 if mode == "hang_before_event":
     time.sleep(60)
 print(json.dumps({"type": "session", "version": 3, "id": "sess-fake", "cwd": "/tmp"}), flush=True)
@@ -57,7 +63,7 @@ if mode == "hang_after_event":
     # Startup done: kernel should have deleted the prompt dir by now.
     rec2 = rec.with_suffix(".after")
     time.sleep(0.5)
-    rec2.write_text(json.dumps({"append_exists": os.path.exists(out.get("append_path", ""))}))
+    atomic_write(rec2, json.dumps({"append_exists": os.path.exists(out.get("append_path", ""))}))
     time.sleep(60)
 if mode == "error":
     sys.stderr.write("boom\n")
