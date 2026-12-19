@@ -50,6 +50,15 @@ SESSION_LIVE_WINDOW_SECONDS = 10 * 60
 # — the session is in flight and the agent may legitimately still be running
 # past the 2h orphan threshold.
 _CLAUDE_AGENTS_BIN = "claude"
+
+# Inbox-steered in-process workers (``steer_kind: "inbox"``, written by the
+# speaking daemon's ``_dispatch_subagent``) have no Claude Code session file
+# and no Remote Control name. Their liveness signal is the per-handle inbox
+# under ``BG_INBOX_DIR``: ``meta.json`` with ``status: running`` plus a
+# ``heartbeat`` file the daemon touches every ~60 s while the worker runs.
+# Mirrors ``alice_speaking.internal.bg_inbox`` (not imported — stdlib-only).
+BG_INBOX_DIR = Path("/state/worker/bg-inbox")
+INBOX_STEER_KIND = "inbox"
 _CLAUDE_AGENTS_TIMEOUT_S = 5.0
 
 
@@ -173,6 +182,8 @@ class ReaperConfig:
     live_session_names: LiveSessionNameProbe = field(
         default=_default_live_session_names
     )
+    # Root of the per-handle inbox dirs for ``steer_kind: "inbox"`` rows.
+    bg_inbox_dir: Path = BG_INBOX_DIR
 
 
 def _session_is_live(cfg: ReaperConfig, session_id: str, now: float) -> bool:
@@ -201,6 +212,27 @@ def _session_is_live(cfg: ReaperConfig, session_id: str, now: float) -> bool:
         # File exists but is stale → treat as not-live.
         return False
     return False
+
+
+def _inbox_worker_is_live(cfg: ReaperConfig, handle: str, now: float) -> bool:
+    """Is the in-process worker ``handle`` still running?
+
+    Live = its inbox ``meta.json`` says ``running`` AND the ``heartbeat``
+    file was touched within ``SESSION_LIVE_WINDOW_SECONDS``. A daemon that
+    died stops heartbeating, so its workers age out and get reaped — the
+    same contract as a stale session file. Missing / unreadable → not live.
+    """
+    if not handle or "/" in handle or handle.startswith("."):
+        return False
+    d = cfg.bg_inbox_dir / handle
+    try:
+        meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+        hb_mtime = (d / "heartbeat").stat().st_mtime
+    except (OSError, ValueError):
+        return False
+    if not isinstance(meta, dict) or meta.get("status") != "running":
+        return False
+    return (now - hb_mtime) <= SESSION_LIVE_WINDOW_SECONDS
 
 
 def _session_file_exists(cfg: ReaperConfig, session_id: str) -> bool:
@@ -298,6 +330,12 @@ def compute_reap_rows(cfg: ReaperConfig) -> list[dict]:
             # be past the 2h threshold. If the session_name is live,
             # skip reaping.
             if is_steerable and session_name and session_name in _live_names():
+                continue
+            # Inbox-steered in-process workers: no session file, no RC
+            # name — liveness comes from the daemon's inbox heartbeat.
+            if row.get("steer_kind") == INBOX_STEER_KIND and _inbox_worker_is_live(
+                cfg, str(row.get("handle") or tcid), now
+            ):
                 continue
             if _session_is_live(cfg, session_id, now):
                 continue

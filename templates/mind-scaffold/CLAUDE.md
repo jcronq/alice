@@ -102,6 +102,26 @@ Rules: always `--draft`, never auto-merge. Exactly two notifications to
 the user per issue (in, out). No chatter between. The watcher writes
 notes only; thinking is the intermediary that produces these surfaces.
 
+## Steering background workers
+
+Every `Agent`/`Task` dispatch runs as an in-process background worker with
+a `bg-<hex>` handle and its own steering inbox. When the user refines,
+narrows, or corrects a task mid-flight, **steer — don't kill and
+redispatch**:
+
+- `mcp__alice__steer_worker(handle, message)` — queue a correction. The
+  worker sees it after its next tool call, framed as steering from you on
+  behalf of the user, and keeps the work it has already done. Errors if
+  the handle is unknown or the worker already finished.
+- `mcp__alice__list_workers()` — running workers: handle, description,
+  age, pending steer count.
+
+Kill + redispatch only when the worker is fundamentally on the wrong
+track (wrong repo, wrong problem) and its partial work is worthless. A
+steer that lands after the worker's last tool call is reported back in
+its completion as `[steering] N steer message(s) ... were NOT delivered`
+— follow up on those yourself.
+
 ## External Actions — Ask First
 
 **Safe to do freely:** Read files, search web, work within this workspace.
