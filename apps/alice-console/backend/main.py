@@ -165,6 +165,19 @@ CHAT_TRACE_LOG = CHAT_PODMAN_LOG.with_name("chat-podman.trace.jsonl")
 CHAT_TRACE_MAX_STEPS = 200
 CHAT_TRACE_FIELD_CAPS = {"text": 24_000, "input": 2_400, "result": 2_000, "name": 80}
 CHAT_TRACE_KEEP = 300  # turns kept in the sidecar
+# statussite mode: chat turns are status-chat surface turns, so there is
+# no CLI socket to carry the trace. The speaking daemon (with
+# ``speaking.status_chat_trace`` on) appends the same redacted steps to
+# ``.chat-trace.jsonl`` next to status-site's chat log; this console tails
+# that file directly — status-site never reads or serves it, so the trace
+# only ever reaches this (owner's) console. Format:
+# src/status_site/chat_trace.py.
+CHAT_STATUS_DIR = Path(
+    os.environ.get("ALICE_CONSOLE_STATUS_DIR") or ALICE_MIND / "inner/status"
+)
+CHAT_STATUS_TRACE_LOG = CHAT_STATUS_DIR / ".chat-trace.jsonl"
+CHAT_STATUS_TRACE_POLL_S = 0.3
+CHAT_STATUS_TRACE_STALE_S = 3600  # unfinished turn older than this → interrupted
 # No turn timeout: a chat turn runs until the daemon finishes it (local
 # models routinely think for many minutes). Liveness comes from the
 # alice-client process itself — it exits when the daemon's socket
@@ -3249,6 +3262,210 @@ def _store_trace(st: "_TurnState", outcome: str) -> None:
     _CHAT_HUB.publish({"type": "chat.message", "row": row})
 
 
+# ---------- statussite-mode trace (status-chat surface turns) ----------
+
+
+def _status_trace_fold(rows: list[dict[str, Any]], turns: dict[str, dict[str, Any]]) -> set[str]:
+    """Fold ``.chat-trace.jsonl`` rows into ``turns`` (in place); returns
+    the turn ids touched. Mirrors status_site.chat_trace.fold."""
+    touched: set[str] = set()
+    for r in rows:
+        if not isinstance(r, dict) or not r.get("turn_id"):
+            continue
+        tid = str(r["turn_id"])[:80]
+        touched.add(tid)
+        t = turns.setdefault(tid, {
+            "turn_id": tid, "at": str(r.get("at") or ""), "message_at": "",
+            "steps": {}, "done": False, "outcome": None, "ended_at": None,
+        })
+        kind = r.get("kind")
+        if kind == "begin":
+            t["at"] = str(r.get("at") or t["at"])
+            t["message_at"] = str(r.get("message_at") or "")
+        elif kind == "step":
+            step = r.get("step")
+            if isinstance(step, dict) and step.get("id"):
+                steps = t["steps"]
+                if str(step["id"]) in steps or len(steps) < CHAT_TRACE_MAX_STEPS:
+                    steps[str(step["id"])] = dict(step)
+        elif kind == "append":
+            step = t["steps"].get(str(r.get("id")))
+            if step is not None:
+                text = str(step.get("text") or "") + str(r.get("text") or "")
+                cap = CHAT_TRACE_FIELD_CAPS["text"] * 2
+                step["text"] = text[:cap] if len(text) > cap else text
+        elif kind == "end":
+            t["done"] = True
+            t["outcome"] = str(r.get("outcome") or "ok")
+            t["ended_at"] = r.get("at")
+    return touched
+
+
+def _status_trace_read() -> dict[str, dict[str, Any]]:
+    turns: dict[str, dict[str, Any]] = {}
+    try:
+        text = CHAT_STATUS_TRACE_LOG.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return turns
+    _status_trace_fold([_json_or_none(ln) for ln in text.splitlines()], turns)
+    return turns
+
+
+def _json_or_none(line: str) -> Any:
+    try:
+        return json.loads(line)
+    except ValueError:
+        return None
+
+
+def _status_trace_finished(t: dict[str, Any], now: float | None = None) -> bool:
+    if t.get("done"):
+        return True
+    now = time.time() if now is None else now
+    stamps = [s.get("ended") or s.get("started") for s in t["steps"].values()]
+    stamps = [x for x in stamps if isinstance(x, (int, float))]
+    began = _parse_iso_ts(t.get("at"))
+    last = max(stamps + ([began] if began is not None else []), default=None)
+    return last is not None and now - last > CHAT_STATUS_TRACE_STALE_S
+
+
+def _parse_iso_ts(s: Any) -> float | None:
+    try:
+        return datetime.fromisoformat(str(s)).timestamp()
+    except ValueError:
+        return None
+
+
+def _status_trace_steps(t: dict[str, Any]) -> list[dict[str, Any]]:
+    return [c for c in (_clean_trace_step(s) for s in t["steps"].values()) if c is not None]
+
+
+def _status_trace_row(t: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+    """Final ``variant: "trace"`` row (same shape as podman-mode's stored
+    rows) plus ``after_at`` — the Chat-tab message the turn answered,
+    which the component anchors the block under."""
+    steps = _status_trace_steps(t)
+    outcome = t.get("outcome") or ("interrupted" if not t.get("done") else "ok")
+    for s in steps:
+        if s.get("state") == "running":
+            s["state"] = "done" if s.get("kind") == "thinking" else "interrupted"
+    row: dict[str, Any] = {
+        "id": f"trace:{t['turn_id']}",
+        "from": "alice",
+        "variant": "trace",
+        "turn_id": t["turn_id"],
+        "at": t.get("at") or "",
+        "after_at": t.get("message_at") or "",
+        "steps": steps,
+        "outcome": outcome,
+    }
+    if t.get("ended_at"):
+        row["ended_at"] = t["ended_at"]
+    starts = [s["started"] for s in steps if isinstance(s.get("started"), float)]
+    ends = [s.get("ended") or s.get("started") for s in steps]
+    ends = [x for x in ends if isinstance(x, float)]
+    end_ts = _parse_iso_ts(t.get("ended_at")) or (max(ends) if ends else None)
+    if starts and end_ts is not None:
+        row["duration_s"] = round(max(0.0, end_ts - min(starts)), 1)
+    return row
+
+
+def _merge_status_traces(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Insert each finished trace right below the Chat-tab message its
+    turn answered. A trace whose message isn't in this window (rewound
+    away, deleted, paged out) is not shown — it never floats."""
+    turns = _status_trace_read()
+    if not turns:
+        return msgs
+    now = time.time()
+    by_msg: dict[str, list[dict[str, Any]]] = {}
+    for t in turns.values():
+        if t.get("message_at") and t["steps"] and _status_trace_finished(t, now):
+            by_msg.setdefault(t["message_at"], []).append(_status_trace_row(t, now))
+    if not by_msg:
+        return msgs
+    out: list[dict[str, Any]] = []
+    for m in msgs:
+        out.append(m)
+        if str(m.get("from") or "").lower() in ("jason", "user"):
+            out.extend(by_msg.pop(str(m.get("at") or ""), ()))
+    return out
+
+
+class _StatusTraceTail:
+    """Tails ``.chat-trace.jsonl`` for one SSE connection and turns new
+    rows into the podman-mode wire events: ``chat.trace`` per changed
+    step of a running turn, then one final ``chat.message`` trace row
+    when the turn ends. Survives the daemon's atomic compaction (new
+    inode → re-fold, re-emit only what changed)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.inode: int | None = None
+        self.offset = 0
+        self.partial = b""
+        self.turns: dict[str, dict[str, Any]] = {}
+        self.sent: dict[str, dict[str, Any]] = {}   # tid -> {sid: cleaned step}
+        self.finals: set[str] = set()
+        self.primed = False
+
+    def poll(self, now: float | None = None) -> list[dict[str, Any]]:
+        now = time.time() if now is None else now
+        try:
+            st = self.path.stat()
+        except OSError:
+            self.primed = True  # no file yet: every turn from now on is new
+            return []
+        touched: set[str] = set()
+        if st.st_ino != self.inode or st.st_size < self.offset:
+            self.inode, self.offset, self.partial = st.st_ino, 0, b""
+            self.turns = {}
+            touched = None  # type: ignore[assignment]  # everything
+        if st.st_size > self.offset:
+            try:
+                with self.path.open("rb") as fh:
+                    fh.seek(self.offset)
+                    chunk = fh.read(st.st_size - self.offset)
+            except OSError:
+                return []
+            self.offset += len(chunk)
+            data = self.partial + chunk
+            lines = data.split(b"\n")
+            self.partial = lines.pop()
+            rows = [_json_or_none(ln.decode("utf-8", "replace")) for ln in lines if ln.strip()]
+            t2 = _status_trace_fold(rows, self.turns)
+            if touched is not None:
+                touched |= t2
+        ids = list(self.turns) if touched is None else list(touched)
+        # Live turns also need a re-check for staleness.
+        ids += [tid for tid in self.turns if tid not in self.finals and tid not in ids]
+        events: list[dict[str, Any]] = []
+        for tid in ids:
+            t = self.turns.get(tid)
+            if t is None or tid in self.finals:
+                continue
+            if _status_trace_finished(t, now):
+                self.finals.add(tid)
+                self.sent.pop(tid, None)
+                if self.primed and t["steps"]:
+                    events.append({"type": "chat.message", "row": _status_trace_row(t, now)})
+                continue
+            sent = self.sent.setdefault(tid, {})
+            for step in _status_trace_steps(t):
+                if sent.get(step["id"]) != step:
+                    sent[step["id"]] = step
+                    events.append({
+                        "type": "chat.trace", "turn_id": tid,
+                        "after_at": t.get("message_at") or "", "step": step,
+                    })
+        self.primed = True
+        return events
+
+
+def _sse_frame(ev: dict[str, Any]) -> bytes:
+    return f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode()
+
+
 _CHAT_HUB = _ChatHub()
 _CHAT_TASKS: set[asyncio.Task] = set()
 STEERED_NOTICE = "↪ Delivered to Alice's running turn — her reply will arrive with it."
@@ -3895,6 +4112,9 @@ async def chat_get(
         return {"messages": [], "error": f"status-site unreachable: {e}"}
     msgs = _sort_messages_chrono(data.get("messages") or [])
     data["messages"] = _rewrite_statussite_attachment_urls(msgs)
+    if CHAT_TRACE:
+        with contextlib.suppress(Exception):
+            data["messages"] = _merge_status_traces(data["messages"])
     return data
 
 
@@ -4389,13 +4609,57 @@ async def chat_stream(
                     yield chunk
 
     return StreamingResponse(
-        gen(),
+        _with_status_trace(gen()) if CHAT_TRACE else gen(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",
         },
     )
+
+
+async def _with_status_trace(upstream: Any, path: Path | None = None) -> Any:
+    """Interleave status-site's SSE with this console's trace events
+    (statussite mode + CHAT_TRACE). Upstream bytes are re-framed on SSE
+    event boundaries so an injected frame never splits one of theirs."""
+    q: asyncio.Queue = asyncio.Queue()
+    done = object()
+
+    async def pump() -> None:
+        buf = b""
+        try:
+            async for chunk in upstream:
+                buf += chunk
+                while b"\n\n" in buf:
+                    frame, buf = buf.split(b"\n\n", 1)
+                    await q.put(frame + b"\n\n")
+        except Exception:  # noqa: BLE001 — upstream dropped; client reconnects
+            pass
+        finally:
+            await q.put(done)
+
+    async def tail() -> None:
+        tailer = _StatusTraceTail(path or CHAT_STATUS_TRACE_LOG)
+        while True:
+            try:
+                for ev in tailer.poll():
+                    await q.put(_sse_frame(ev))
+            except Exception:  # noqa: BLE001
+                log.debug("status trace tail failed", exc_info=True)
+            await asyncio.sleep(CHAT_STATUS_TRACE_POLL_S)
+
+    tasks = [asyncio.create_task(pump()), asyncio.create_task(tail())]
+    try:
+        while True:
+            item = await q.get()
+            if item is done:
+                break
+            yield item
+    finally:
+        for t in tasks:
+            t.cancel()
+        with contextlib.suppress(Exception):
+            await upstream.aclose()
 
 
 # ---------- config editor ----------

@@ -1364,10 +1364,10 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     try:
         ctx._current_turn_is_status_chat = is_chat_turn
         if is_chat_turn:
-            ctx.turn_runner.begin_chat_status(turn_id)
             m = re.search(
                 r"^message_at:\s*(\S+)\s*$", body.split("\n---", 1)[0], re.M
             )
+            ctx.turn_runner.begin_chat_status(turn_id, m.group(1) if m else "")
             if m and ctx.turn_runner.chat_status is not None:
                 ctx.turn_runner.chat_status.read(m.group(1))
         # Surface turns don't have a single inbound recipient; the
@@ -1381,6 +1381,10 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         ctx._current_turn_kind = prev_kind
         ctx._current_turn_is_status_chat = prev_is_chat
         if is_chat_turn:
+            # Owner trace (status_chat_trace): flush + close the sidecar
+            # streamer before the trace's ``end`` row lands.
+            if getattr(ctx.turn_runner, "chat_trace", None) is not None:
+                await _close_drafts(ctx, failed=error is not None)
             ctx.turn_runner.end_chat_status(error)
         if path.is_file():
             try:
