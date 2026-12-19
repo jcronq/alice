@@ -1,0 +1,29 @@
+"""Browser pass for console voice mode (fake STT/TTS, fake mic, local only).
+
+Wraps ``apps/alice-console/scripts/verify_voice.py``. Skips when
+playwright/chromium or the console's deps are missing.
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("playwright.async_api")
+pytest.importorskip("ruamel.yaml")
+pytest.importorskip("uvicorn")
+
+SCRIPT = Path(__file__).resolve().parents[1] / "apps/alice-console/scripts/verify_voice.py"
+
+
+def test_voice_mode_in_browser(tmp_path):
+    r = subprocess.run([sys.executable, str(SCRIPT), "--out", str(tmp_path)],
+                       capture_output=True, text=True, timeout=300)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]
+    shots = {p.name for p in tmp_path.glob("*.png")}
+    assert {"voice-recording.png", "voice-speaking.png", "voice-desktop.png", "voice-phone.png"} <= shots

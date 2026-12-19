@@ -5061,3 +5061,13 @@ import sys as _sys_ic  # noqa: E402
 from . import inference_cache as _inference_cache  # noqa: E402
 
 _inference_cache.register(app, _sys_ic.modules[__name__], require_session, FRONTEND_DIR)
+
+
+# ---------- voice mode (backend/voice.py) ----------
+#
+# Push-to-talk STT + spoken replies. Session-gated at the router level so
+# no voice route can be registered without auth.
+from . import voice as _voice  # noqa: E402
+
+app.include_router(_voice.router, dependencies=[Depends(require_session)])
+app.on_event("startup")(_voice.start_warmup)

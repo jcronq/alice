@@ -114,7 +114,24 @@ import {
   traceStepMeta,
   loadOpenTraces,
   saveOpenTraces,
+  PTT_MAX_MS,
+  PTT_MIN_MS,
+  SPEAK_PREF_KEY,
+  pttReleaseAction,
+  pickRecorderMime,
+  audioFileExt,
+  micUnavailableReason,
+  shouldSpeakRow,
+  spokenKey,
 } from "./chat-helpers.js";
+
+// Voice-mode icons (static markup; no emoji font needed).
+const MIC_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>';
+const SPEAKER_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M19 5a10 10 0 0 1 0 14"/><path class="mute" d="M22 9l-6 6M16 9l6 6"/></svg>';
+const STOP_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>';
+// 10 ms of silence: played inside a user gesture so iOS lets the same
+// <audio> element auto-play Alice's replies later.
+const SILENT_WAV = "data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 const HTML = `
 <section class="chat-shell" part="shell">
@@ -160,6 +177,17 @@ const HTML = `
         <input type="file" multiple hidden accept="${ACCEPT}">
         Attach
       </label>
+      <span class="voice-ctl" part="voice" hidden>
+        <button type="button" class="voice-btn mic" part="btn-mic"
+                aria-label="Talk to Alice (hold, or tap to start and tap to send)"
+                title="Hold to talk · tap to start, tap again to send">${MIC_SVG}</button>
+        <button type="button" class="voice-btn speaker" part="btn-speaker"
+                aria-pressed="false" aria-label="Speak Alice's replies"
+                title="Speak Alice's replies to voice messages">${SPEAKER_SVG}</button>
+        <button type="button" class="voice-btn stop" part="btn-stop-audio"
+                aria-label="Stop speaking" title="Stop speaking" hidden>${STOP_SVG}</button>
+        <span class="voice-status" part="voice-status" aria-live="polite"></span>
+      </span>
       <span class="send-wrap">
         <button type="submit" class="btn-primary" part="btn-send">Send</button>
         <span class="send-hint" part="send-hint" id="ac-send-hint" role="tooltip">Enter to send · Shift+Enter for newline</span>
@@ -692,6 +720,32 @@ const STYLE = `
   align-items: center;
   gap: 8px;
 }
+/* Voice mode: mic (push-to-talk), speaker toggle, stop. ≥44px targets. */
+.voice-ctl { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.voice-ctl[hidden] { display: none; }
+.voice-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; min-height: 44px; padding: 0;
+  border-radius: 999px; border: 1px solid var(--ac-border, rgba(127,127,127,0.35));
+  background: transparent; color: var(--ac-muted); cursor: pointer;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+}
+.voice-btn:hover { color: var(--ac-fg); }
+.voice-btn[hidden] { display: none; }
+.voice-btn.mic.recording {
+  background: #d93a3a; border-color: #d93a3a; color: #fff;
+  animation: ac-rec-pulse 1.2s ease-in-out infinite;
+}
+.voice-btn.mic.busy { opacity: 0.6; cursor: progress; }
+.voice-btn.speaker .mute { display: none; }
+.voice-btn.speaker[aria-pressed="false"] .wave { display: none; }
+.voice-btn.speaker[aria-pressed="false"] .mute { display: inline; }
+.voice-btn.speaker[aria-pressed="true"] { color: var(--ac-primary); border-color: var(--ac-primary); }
+.voice-btn.stop { color: #d93a3a; border-color: #d93a3a; }
+.voice-status { color: var(--ac-muted); font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes ac-rec-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(217,58,58,0.55); } 50% { box-shadow: 0 0 0 8px rgba(217,58,58,0); } }
+@media (prefers-reduced-motion: reduce) { .voice-btn.mic.recording { animation: none; } }
 /* Attach left, Send right. The keyboard hint is a tooltip on the Send
    button — desktop only (fine pointer + hover). Touch devices never see
    it: no hover there, and Enter's meaning is moot on a soft keyboard. */
@@ -1005,7 +1059,7 @@ export class AliceChatElement extends HTMLElement {
     return [
       "endpoint", "history", "stream", "react-url",
       "instance-id", "channel", "max-files", "poll-ms", "mutate-url",
-      "fit-viewport",
+      "fit-viewport", "voice-url",
     ];
   }
 
@@ -1169,6 +1223,7 @@ export class AliceChatElement extends HTMLElement {
     });
 
     this._wireMessageActions();
+    this._wireVoice(r);
 
     _loadMarked(import.meta.url).then((m) => { this._marked = m; });
 
@@ -1201,6 +1256,8 @@ export class AliceChatElement extends HTMLElement {
 
   disconnectedCallback() {
     _fitUnregister(this);
+    this._micAbort();
+    this._stopSpeaking();
     if (this._es) { try { this._es.close(); } catch {} this._es = null; }
     if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = null; }
     if (this._draftRaf) { cancelAnimationFrame(this._draftRaf); this._draftRaf = 0; }
@@ -1222,6 +1279,9 @@ export class AliceChatElement extends HTMLElement {
       if (this._log) this._log.innerHTML = "";
       this._loadHistory().then(() => this._startStream());
     }
+    if (name === "voice-url" && this._voiceCtl) {
+      this._voiceCtl.hidden = !this._voiceUrl;
+    }
     if (name === "mutate-url" && this._log) {
       this._log.classList.toggle("actions-on", !!this._mutateUrl);
     }
@@ -1236,6 +1296,7 @@ export class AliceChatElement extends HTMLElement {
   get _streamUrl() { return this.getAttribute("stream") || "/api/chat/stream"; }
   get _reactUrl() { return this.getAttribute("react-url") || "/api/chat/react"; }
   get _mutateUrl() { return this.getAttribute("mutate-url") || ""; }
+  get _voiceUrl() { return (this.getAttribute("voice-url") || "").replace(/\/+$/, ""); }
   get _channel() { return this.getAttribute("channel") || "default"; }
   get _maxFiles() {
     const n = parseInt(this.getAttribute("max-files") || "", 10);
@@ -1986,6 +2047,7 @@ export class AliceChatElement extends HTMLElement {
     this._attachments = [];
     if (this._fileInput) this._fileInput.value = "";
     this._renderAttachments();
+    this._voiceSentAt = 0;  // typing ends voice conversation mode
     await this._doSend(text, {files});
   }
 
@@ -2682,6 +2744,270 @@ export class AliceChatElement extends HTMLElement {
     await this._loadHistory();
     if (this._log) this._log.scrollTop = this._log.scrollHeight;
     this._updateJump();
+  }
+
+  // ── voice mode ──
+  // Push-to-talk: hold the mic and release to send, or tap to start and
+  // tap again to send. The clip goes to `${voice-url}/transcribe`, and the
+  // transcript is sent through _doSend exactly like typed text. Replies
+  // to a voice message are spoken via `${voice-url}/speak` while the
+  // speaker toggle is on.
+  _wireVoice(r) {
+    this._voiceCtl = r.querySelector(".voice-ctl");
+    this._micBtn = r.querySelector(".voice-btn.mic");
+    this._spkBtn = r.querySelector(".voice-btn.speaker");
+    this._stopBtn = r.querySelector(".voice-btn.stop");
+    this._voiceStatus = r.querySelector(".voice-status");
+    this._rec = null;           // {t0, latched, wantStop, mr, stream, chunks, timer}
+    this._voiceBusy = false;    // transcribing
+    this._voiceSentAt = 0;      // epoch s of this tab's last voice send (0 = typed)
+    this._spoken = new Set();
+    this._speakQ = [];
+    this._speakGen = 0;         // bumped by stop; stale fetches drop out
+    this._speakingNow = false;
+    this._audio = null;
+    let pref = "1";
+    try { pref = globalThis.localStorage?.getItem(SPEAK_PREF_KEY) ?? "1"; } catch {}
+    this._speakOn = pref !== "0";
+    this._paintSpeaker();
+    this._voiceCtl.hidden = !this._voiceUrl;
+
+    const mic = this._micBtn;
+    mic.addEventListener("pointerdown", (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      try { mic.setPointerCapture(e.pointerId); } catch {}
+      this._micPress();
+    });
+    mic.addEventListener("pointerup", (e) => { e.preventDefault(); this._micRelease(); });
+    mic.addEventListener("pointercancel", () => this._micRelease());
+    mic.addEventListener("contextmenu", (e) => e.preventDefault());
+    // Keyboard (Enter / Space): click with detail 0 = tap semantics.
+    mic.addEventListener("click", (e) => {
+      if (e.detail !== 0) return;
+      this._micPress();
+      if (this._rec) this._rec.latched = true;
+    });
+    this._spkBtn.addEventListener("click", () => {
+      this._speakOn = !this._speakOn;
+      try { globalThis.localStorage?.setItem(SPEAK_PREF_KEY, this._speakOn ? "1" : "0"); } catch {}
+      this._paintSpeaker();
+      if (this._speakOn) this._unlockAudio(); else this._stopSpeaking();
+    });
+    this._stopBtn.addEventListener("click", () => this._stopSpeaking());
+    this.addEventListener("alice-chat-reply", (e) => this._maybeSpeak(e.detail && e.detail.row));
+  }
+
+  _paintSpeaker() {
+    if (!this._spkBtn) return;
+    this._spkBtn.setAttribute("aria-pressed", this._speakOn ? "true" : "false");
+  }
+
+  _setVoiceStatus(text) {
+    if (this._voiceStatus) this._voiceStatus.textContent = text || "";
+  }
+
+  _paintMic() {
+    const m = this._micBtn;
+    if (!m) return;
+    const rec = !!(this._rec && this._rec.mr);
+    m.classList.toggle("recording", rec);
+    m.classList.toggle("busy", this._voiceBusy);
+    m.setAttribute("aria-pressed", rec ? "true" : "false");
+    if (this._voiceBusy) this._setVoiceStatus("Transcribing…");
+    else if (rec) this._setVoiceStatus(this._rec.latched ? "Listening… tap to send" : "Listening… release to send");
+    else if (!this._rec) this._setVoiceStatus("");
+  }
+
+  // Inside the user gesture: lets iOS auto-play replies later.
+  _unlockAudio() {
+    if (!this._audio) {
+      this._audio = new Audio();
+      this._audio.preload = "auto";
+    }
+    if (this._speakingNow) return;
+    try {
+      this._audio.src = SILENT_WAV;
+      const p = this._audio.play();
+      if (p && p.catch) p.catch(() => {});
+    } catch {}
+  }
+
+  _micPress() {
+    if (this._voiceBusy) return;
+    if (this._rec) {            // second tap of a latched recording → send
+      if (this._rec.latched) this._micStop(true);
+      return;
+    }
+    const why = micUnavailableReason({
+      secure: globalThis.isSecureContext !== false,
+      hasGetUserMedia: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+      hasRecorder: typeof MediaRecorder === "function",
+    });
+    if (why) { this._showComposerError(why); return; }
+    this._stopSpeaking();       // barge-in
+    this._unlockAudio();
+    const rec = {t0: Date.now(), latched: false, wantStop: false, mr: null, stream: null, chunks: []};
+    this._rec = rec;
+    this._setVoiceStatus("Starting mic…");
+    navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}})
+      .then((stream) => {
+        if (this._rec !== rec) { stream.getTracks().forEach(t => t.stop()); return; }
+        const mime = pickRecorderMime((t) => MediaRecorder.isTypeSupported(t));
+        const mr = new MediaRecorder(stream, mime ? {mimeType: mime} : undefined);
+        rec.stream = stream;
+        rec.mr = mr;
+        rec.tRec = Date.now();
+        mr.addEventListener("dataavailable", (ev) => { if (ev.data && ev.data.size) rec.chunks.push(ev.data); });
+        mr.addEventListener("stop", () => this._micFinished(rec));
+        mr.start();
+        rec.timer = setTimeout(() => { if (this._rec === rec) this._micStop(true); }, PTT_MAX_MS);
+        this._paintMic();
+        if (rec.wantStop) this._micStop(rec.wantStop === "send");
+      })
+      .catch((err) => {
+        if (this._rec === rec) this._rec = null;
+        this._paintMic();
+        const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
+        this._showComposerError(denied
+          ? "Microphone permission denied. Allow it for this site to talk to Alice."
+          : `Couldn't start the microphone (${(err && err.name) || "error"}).`);
+      });
+  }
+
+  _micRelease() {
+    const rec = this._rec;
+    if (!rec || rec.latched) return;
+    if (pttReleaseAction(Date.now() - rec.t0) === "latch") {
+      rec.latched = true;
+      this._paintMic();
+      return;
+    }
+    this._micStop(true);
+  }
+
+  _micStop(send) {
+    const rec = this._rec;
+    if (!rec) return;
+    rec.send = !!send;
+    if (!rec.mr) { rec.wantStop = send ? "send" : "drop"; return; }  // still starting
+    clearTimeout(rec.timer);
+    try { if (rec.mr.state !== "inactive") rec.mr.stop(); } catch { this._micFinished(rec); }
+  }
+
+  _micAbort() {
+    if (this._rec) this._micStop(false);
+  }
+
+  async _micFinished(rec) {
+    if (rec.done) return;
+    rec.done = true;
+    try { rec.stream && rec.stream.getTracks().forEach(t => t.stop()); } catch {}
+    if (this._rec === rec) this._rec = null;
+    const dur = Date.now() - (rec.tRec || rec.t0);
+    const blob = new Blob(rec.chunks, {type: (rec.mr && rec.mr.mimeType) || "audio/webm"});
+    if (!rec.send) { this._paintMic(); return; }
+    if (dur < PTT_MIN_MS || !blob.size) {
+      this._paintMic();
+      this._showComposerError("Too short. Hold the mic while you talk, or tap once to start.");
+      return;
+    }
+    this._voiceBusy = true;
+    this._paintMic();
+    let text = "";
+    try {
+      const fd = new FormData();
+      fd.append("audio", blob, "voice" + audioFileExt(blob.type));
+      const r = await fetch(this._voiceUrl + "/transcribe", {method: "POST", body: fd, credentials: "same-origin"});
+      let data = {};
+      try { data = await r.json(); } catch {}
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+      text = String(data.text || "").trim();
+    } catch (err) {
+      this._voiceBusy = false;
+      this._paintMic();
+      this._showComposerError(`Transcription failed: ${err.message || err}`);
+      return;
+    }
+    this._voiceBusy = false;
+    this._paintMic();
+    if (!text) { this._showComposerError("Didn't catch that. Try again."); return; }
+    this._voiceSentAt = Date.now() / 1000;
+    this._emit("alice-chat-voice", {text});
+    await this._doSend(text);
+  }
+
+  _maybeSpeak(row) {
+    if (!this._voiceUrl || !row) return;
+    if (!shouldSpeakRow(row, {speakOn: this._speakOn, voiceSentAt: this._voiceSentAt, spoken: this._spoken})) return;
+    this._spoken.add(spokenKey(row));
+    this._speakQ.push(String(row.text));
+    if (!this._speakingNow) this._drainSpeech();
+  }
+
+  async _drainSpeech() {
+    const gen = this._speakGen;
+    this._speakingNow = true;
+    this._stopBtn.hidden = false;
+    while (this._speakQ.length && gen === this._speakGen) {
+      const text = this._speakQ.shift();
+      let url = "";
+      try {
+        this._setVoiceStatus(this._rec ? this._voiceStatus.textContent : "Alice is speaking…");
+        const r = await fetch(this._voiceUrl + "/speak", {
+          method: "POST", credentials: "same-origin",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({text}),
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const blob = await r.blob();
+        if (gen !== this._speakGen) break;
+        url = URL.createObjectURL(blob);
+        if (!this._audio) { this._audio = new Audio(); }
+        const a = this._audio;
+        await new Promise((resolve) => {
+          const done = () => {
+            a.removeEventListener("ended", done);
+            a.removeEventListener("error", done);
+            a.removeEventListener("ac-stop", done);
+            resolve();
+          };
+          a.addEventListener("ended", done);
+          a.addEventListener("error", done);
+          a.addEventListener("ac-stop", done);
+          a.src = url;
+          const p = a.play();
+          if (p && p.catch) p.catch((err) => {
+            if (err && err.name === "NotAllowedError") {
+              this._showComposerError("Tap the speaker button once so the browser lets Alice talk.");
+            }
+            done();
+          });
+        });
+      } catch (err) {
+        if (gen === this._speakGen) this._showComposerError(`Couldn't speak the reply (${err.message || err}).`);
+      } finally {
+        if (url) URL.revokeObjectURL(url);
+      }
+    }
+    if (gen === this._speakGen) {
+      this._speakingNow = false;
+      if (this._stopBtn) this._stopBtn.hidden = true;
+      if (!this._rec && !this._voiceBusy) this._setVoiceStatus("");
+    }
+  }
+
+  _stopSpeaking() {
+    this._speakGen += 1;
+    this._speakQ = [];
+    const a = this._audio;
+    if (a) {
+      try { a.pause(); } catch {}
+      a.dispatchEvent(new Event("ac-stop"));
+    }
+    this._speakingNow = false;
+    if (this._stopBtn) this._stopBtn.hidden = true;
+    if (this._voiceStatus && !this._rec && !this._voiceBusy) this._setVoiceStatus("");
   }
 
   _emit(name, detail) {
