@@ -9,13 +9,27 @@
 // (pi filters extension tools against that allowlist); see
 // src/kernels/pi/mcp_bridge.py. A server that is down is skipped with a
 // stderr warning — it never breaks pi startup.
+//
+// Progress (2026-12-19): every tools/call carries `_meta.progressToken`.
+// A server that answers with `text/event-stream` may interleave MCP
+// `notifications/progress` before the response; each one is forwarded
+// to pi as an `onUpdate` partial result whose `details.alice_progress`
+// = {progress, total, message}. Pi emits that as `tool_execution_update`
+// (the kernel's stall watchdog counts it as activity; the console shows
+// `message`, e.g. "waiting on ComfyUI · position 7"). Servers that reply
+// with plain JSON are unaffected. Per-call budget:
+// $ALICE_PI_MCP_CALL_TIMEOUT_MS (default 600000).
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const PROTOCOL_VERSION = "2025-06-18";
 const LIST_TIMEOUT_MS = 5_000;
-const CALL_TIMEOUT_MS = 600_000;
+const CALL_TIMEOUT_MS = (() => {
+	const v = Number(process.env.ALICE_PI_MCP_CALL_TIMEOUT_MS);
+	return Number.isFinite(v) && v > 0 ? v : 600_000;
+})();
+const PROGRESS_MESSAGE_CAP = 120;
 
 function warn(msg) {
 	process.stderr.write(`[alice-mcp-bridge] ${msg}\n`);
@@ -78,7 +92,7 @@ class McpHttpClient {
 		});
 	}
 
-	async request(method, params, { timeoutMs, signal } = {}) {
+	async request(method, params, { timeoutMs, signal, onNotification } = {}) {
 		const id = this.nextId++;
 		const res = await this._post(
 			{ jsonrpc: "2.0", id, method, params: params ?? {} },
@@ -93,20 +107,54 @@ class McpHttpClient {
 		const sid = res.headers.get("mcp-session-id");
 		if (sid) this.sessionId = sid;
 		const ctype = res.headers.get("content-type") || "";
-		const text = await res.text();
 		let messages = [];
 		if (ctype.includes("text/event-stream")) {
-			for (const line of text.split(/\r?\n/)) {
-				if (!line.startsWith("data:")) continue;
-				const payload = line.slice(5).trim();
-				if (!payload) continue;
+			// Read the stream incrementally so progress notifications
+			// reach pi while the call is still running.
+			const handle = (payload) => {
+				let m;
 				try {
-					messages.push(JSON.parse(payload));
+					m = JSON.parse(payload);
 				} catch {
-					// ignore non-JSON SSE data
+					return; // ignore non-JSON SSE data
 				}
+				if (m && m.id === undefined && typeof m.method === "string") {
+					if (onNotification) {
+						try {
+							onNotification(m);
+						} catch (err) {
+							warn(`${this.name}: notification handler failed: ${err.message}`);
+						}
+					}
+					return;
+				}
+				messages.push(m);
+			};
+			let buf = "";
+			let data = [];
+			const flushEvent = () => {
+				if (data.length) handle(data.join("\n"));
+				data = [];
+			};
+			const decoder = new TextDecoder();
+			for await (const chunk of res.body) {
+				buf += decoder.decode(chunk, { stream: true });
+				let nl;
+				while ((nl = buf.search(/\r?\n/)) >= 0) {
+					const line = buf.slice(0, nl);
+					buf = buf.slice(buf[nl] === "\r" ? nl + 2 : nl + 1);
+					if (line === "") flushEvent();
+					else if (line.startsWith("data:")) data.push(line.slice(5).trim());
+				}
+				if (messages.some((m) => m && m.id === id)) break;
 			}
+			buf += decoder.decode();
+			for (const line of buf.split(/\r?\n/)) {
+				if (line.startsWith("data:")) data.push(line.slice(5).trim());
+			}
+			flushEvent();
 		} else {
+			const text = await res.text();
 			const parsed = JSON.parse(text);
 			messages = Array.isArray(parsed) ? parsed : [parsed];
 		}
@@ -156,20 +204,42 @@ class McpHttpClient {
 		return tools;
 	}
 
-	async callTool(name, args, signal) {
-		const opts = { timeoutMs: CALL_TIMEOUT_MS, signal };
+	async callTool(name, args, signal, onProgress) {
+		const token = `alice-${process.pid}-${this.nextId}`;
+		const params = { name, arguments: args ?? {}, _meta: { progressToken: token } };
+		const onNotification = (m) => {
+			if (m.method !== "notifications/progress" || !onProgress) return;
+			const p = m.params || {};
+			if (p.progressToken !== undefined && p.progressToken !== token) return;
+			onProgress(p);
+		};
+		const opts = { timeoutMs: CALL_TIMEOUT_MS, signal, onNotification };
 		try {
-			return await this.request("tools/call", { name, arguments: args ?? {} }, opts);
+			return await this.request("tools/call", params, opts);
 		} catch (err) {
 			// 404 on a session-bearing request = session expired
 			// (server restart). Re-handshake once and retry.
 			if (err.status === 404 && this.sessionId) {
 				await this.initialize();
-				return await this.request("tools/call", { name, arguments: args ?? {} }, opts);
+				return await this.request("tools/call", params, opts);
 			}
 			throw err;
 		}
 	}
+}
+
+// Metadata-only progress line for pi's onUpdate (see header comment).
+function progressUpdate(p) {
+	let message = typeof p.message === "string" ? p.message.replace(/\s+/g, " ").trim() : "";
+	if (message.length > PROGRESS_MESSAGE_CAP) message = `${message.slice(0, PROGRESS_MESSAGE_CAP - 1)}…`;
+	const prog = {};
+	if (typeof p.progress === "number") prog.progress = p.progress;
+	if (typeof p.total === "number") prog.total = p.total;
+	if (message) prog.message = message;
+	return {
+		content: [{ type: "text", text: message || "working…" }],
+		details: { alice_progress: prog },
+	};
 }
 
 // MCP inputSchema is plain JSON Schema. pi-ai validates tool arguments
@@ -230,8 +300,9 @@ async function bridgeServer(pi, name, cfg) {
 			description,
 			promptSnippet: firstLine(description),
 			parameters: toParameters(tool.inputSchema),
-			async execute(_toolCallId, params, signal) {
-				const result = await client.callTool(tool.name, params, signal);
+			async execute(_toolCallId, params, signal, onUpdate) {
+				const onProgress = onUpdate ? (p) => onUpdate(progressUpdate(p)) : undefined;
+				const result = await client.callTool(tool.name, params, signal, onProgress);
 				const content = toPiContent(result);
 				if (result.isError) {
 					const msg = content

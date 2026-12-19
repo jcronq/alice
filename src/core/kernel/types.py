@@ -109,6 +109,18 @@ class KernelSpec:
     # AnthropicKernel maps it to ``include_partial_messages``; PiKernel
     # always streams, so it only gates delta fan-out there.
     stream_partial: bool = False
+    # Inactivity watchdog (PiKernel only; other kernels ignore it).
+    # ``stall_seconds`` > 0 aborts the run when the backend produced no
+    # event at all (no delta, no tool start/end/progress, no message)
+    # for that long. While a tool call is open the window is
+    # ``tool_stall_seconds`` instead (a tool may legitimately run
+    # silently; progress updates reset the clock). 0 = no watchdog.
+    stall_seconds: int = 0
+    tool_stall_seconds: int = 0
+    # Run the wake close-out turn after a ``max_seconds`` timeout
+    # (PiKernel). Thinking wakes want it; user-facing speaking turns
+    # don't (its prompt writes wake/thread state files).
+    closeout_on_timeout: bool = True
 
 
 @dataclass

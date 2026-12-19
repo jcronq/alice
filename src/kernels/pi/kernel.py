@@ -72,6 +72,17 @@ as soon as pi's first event arrives, and in ``finally`` on success,
 error, timeout or cancel. Env vars carry paths only. Note pi trims
 leading/trailing whitespace of stdin input.
 
+Inactivity watchdog (2026-12-19): ``KernelSpec.stall_seconds`` /
+``tool_stall_seconds`` bound how long pi may go without emitting ANY
+JSON event (deltas, tool start/end/progress, messages). The window is
+the tool one while a tool call is open; ``tool_execution_update``
+(e.g. MCP progress forwarded by the bridge) resets it. On expiry the
+pending read is cancelled, the transport kills pi (#987's early-exit
+path), ``turn_stalled`` is emitted and the result is
+``error="stalled"``. No close-out turn for stalls; for ``max_seconds``
+timeouts the close-out runs only when ``closeout_on_timeout`` (thinking
+wakes; speaking turns opt out).
+
 Pi's auto-compaction is not configured here; grand-Alice's expected
 dialogue length (short Signal threads) keeps us well under the
 default threshold. If auto-compaction becomes a problem we can add
@@ -85,6 +96,7 @@ import asyncio
 import contextlib
 import os
 import pathlib
+import time
 from dataclasses import replace as _dc_replace
 from importlib import resources
 from typing import Any, Callable, Optional
@@ -106,7 +118,69 @@ from .transport import stream_pi_events
 from .translator import PiEventTranslator
 
 
-__all__ = ["PiKernel"]
+__all__ = ["PiKernel", "PiTurnStalled"]
+
+
+class PiTurnStalled(Exception):
+    """Raised inside :meth:`PiKernel._drive` when the inactivity
+    watchdog fires (see :class:`_StallWatch`). Metadata only."""
+
+    def __init__(self, *, idle_seconds: float, window_seconds: int, tool: Optional[str]):
+        super().__init__(
+            f"pi produced no events for {int(idle_seconds)}s"
+            + (f" (inside tool {tool})" if tool else "")
+        )
+        self.idle_seconds = idle_seconds
+        self.window_seconds = window_seconds
+        self.tool = tool
+
+
+class _StallWatch:
+    """Inactivity clock for one pi run.
+
+    Every pi JSON event resets it. While a tool call is open (between
+    ``tool_execution_start`` and ``tool_execution_end``) the allowed
+    silence is ``tool_window`` (a tool may legitimately run quietly;
+    ``tool_execution_update`` progress resets the clock like any other
+    event); otherwise it's ``window``. Both 0 → no watchdog.
+
+    The deadline only moves when an event arrives, so a wait that times
+    out at :meth:`timeout` really is a stall.
+    """
+
+    def __init__(self, window: int, tool_window: int, clock: Callable[[], float]) -> None:
+        self.window = max(0, int(window or 0))
+        self.tool_window = max(0, int(tool_window or 0)) or self.window
+        self._clock = clock
+        self.last = clock()
+        self._open: dict[str, str] = {}
+
+    @property
+    def open_tool(self) -> Optional[str]:
+        return next(reversed(self._open.values()), None) if self._open else None
+
+    def current_window(self) -> int:
+        return self.tool_window if self._open else self.window
+
+    def observe(self, event: Any) -> None:
+        self.last = self._clock()
+        if not isinstance(event, dict):
+            return
+        kind = event.get("type")
+        tcid = str(event.get("toolCallId") or "")
+        if kind == "tool_execution_start":
+            self._open[tcid] = str(event.get("toolName") or "unknown")[:64]
+        elif kind == "tool_execution_end":
+            self._open.pop(tcid, None)
+        elif kind == "agent_end":
+            self._open.clear()
+
+    def timeout(self) -> Optional[float]:
+        """Seconds until the current window expires; None = unbounded."""
+        window = self.current_window()
+        if window <= 0:
+            return None
+        return max(0.0, self.last + window - self._clock())
 
 
 # Close-out budget — when the main wake trips its max_seconds, fire ONE
@@ -398,14 +472,28 @@ class PiKernel:
                     await self._launch(prompt, spec, translator, handlers)
             else:
                 await self._launch(prompt, spec, translator, handlers)
+        except PiTurnStalled as exc:
+            # Inactivity watchdog: pi was already killed by the
+            # transport's early-exit path. No close-out turn — a stall
+            # usually means a wedged tool/backend, and another pi run
+            # would just hit it again.
+            self._emit(
+                "turn_stalled",
+                idle_seconds=int(exc.idle_seconds),
+                window_seconds=exc.window_seconds,
+                tool=exc.tool,
+            )
+            return translator.to_kernel_result(error="stalled", is_error=True)
         except asyncio.TimeoutError:
             self._emit("timeout", max_seconds=spec.max_seconds)
             # Convert the hard kill into a graceful handoff: fire ONE
             # short turn so the model can persist Step-5 + active-thread
             # state before the process exits. The main translator's
             # partial state is preserved — the close-out writes files
-            # only, no kernel-result contamination.
-            await self._run_closeout(spec)
+            # only, no kernel-result contamination. User-facing turns
+            # opt out (``closeout_on_timeout=False``).
+            if spec.closeout_on_timeout:
+                await self._run_closeout(spec)
             return translator.to_kernel_result(error="timeout", is_error=True)
 
         return translator.to_kernel_result()
@@ -503,8 +591,28 @@ class PiKernel:
         events = stream_pi_events(
             argv, cwd=cwd, env=env, stdin_data=prompt.encode("utf-8")
         )
+        watch = _StallWatch(
+            spec.stall_seconds, spec.tool_stall_seconds, time.monotonic
+        )
         async with contextlib.aclosing(events):
-            async for event in events:
+            while True:
+                wait = watch.timeout()
+                try:
+                    if wait is None:
+                        event = await anext(events)
+                    else:
+                        # Timing out cancels the pending read; the
+                        # transport's finally then kills pi (#987).
+                        event = await asyncio.wait_for(anext(events), wait)
+                except StopAsyncIteration:
+                    break
+                except TimeoutError:
+                    raise PiTurnStalled(
+                        idle_seconds=time.monotonic() - watch.last,
+                        window_seconds=watch.current_window(),
+                        tool=watch.open_tool,
+                    ) from None
+                watch.observe(event)
                 if on_first_event is not None:
                     # Pi has finished startup (system prompt files read,
                     # stdin consumed) before it emits anything.

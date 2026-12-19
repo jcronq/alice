@@ -13,6 +13,8 @@ Event vocabulary mapping (see ``docs/refactor/09-spike-pi-coding-agent.md``):
 | ``message_update`` thinking    | ``on_thinking(text)``                        |
 | ``tool_execution_start``       | emit ``tool_use`` + ``on_tool_use(...)``     |
 | ``tool_execution_end``         | emit ``tool_result`` + ``on_tool_result(...)``|
+| ``tool_execution_update``      | ``tool_progress`` (metadata) + handlers'     |
+|                                | optional ``on_tool_progress(...)``           |
 | ``message_end`` (assistant)    | capture usage + cost from ``message.usage``  |
 | ``turn_end``                   | last seen turn → fed to KernelResult         |
 | ``agent_end``                  | terminal; build KernelResult                 |
@@ -40,7 +42,41 @@ from core.kernel.protocol import dispatch_stream_delta
 from .usage import pi_usage_to_info
 
 
-__all__ = ["PiEventTranslator"]
+__all__ = ["PiEventTranslator", "PROGRESS_DETAIL_KEY", "progress_message"]
+
+
+#: ``details`` key Alice's MCP bridge (extensions/mcp-bridge.js) sets on
+#: ``onUpdate`` partial results carrying an MCP ``notifications/progress``
+#: message. Only this field is ever forwarded off-box: other tools'
+#: partial results (bash output, file text) are content and stay put.
+PROGRESS_DETAIL_KEY = "alice_progress"
+
+#: Cap on a forwarded progress message (it's a status line, not content).
+_PROGRESS_MESSAGE_CAP = 120
+
+#: Minimum seconds between two ``tool_progress`` emissions per tool call
+#: without a message change (bash can stream an update per output line).
+_PROGRESS_EMIT_INTERVAL_S = 5.0
+
+
+def progress_message(partial: Any) -> Optional[str]:
+    """Extract the bridge's metadata-only progress line from a pi
+    ``tool_execution_update`` ``partialResult``; None for anything else."""
+    if not isinstance(partial, dict):
+        return None
+    details = partial.get("details")
+    if not isinstance(details, dict):
+        return None
+    prog = details.get(PROGRESS_DETAIL_KEY)
+    if not isinstance(prog, dict):
+        return None
+    msg = prog.get("message")
+    if not isinstance(msg, str) or not msg.strip():
+        return None
+    msg = " ".join(msg.split())
+    if len(msg) > _PROGRESS_MESSAGE_CAP:
+        msg = msg[: _PROGRESS_MESSAGE_CAP - 1] + "…"
+    return msg
 
 
 # Truncation cap propagated from PiKernel.
@@ -83,6 +119,8 @@ class _State:
     # Assistant-message counter for StreamDelta keys (contentIndex
     # restarts at 0 in every assistant message).
     msg_seq: int = 0
+    # toolCallId -> (last progress message, monotonic time emitted).
+    progress: dict = field(default_factory=dict)
 
 
 class PiEventTranslator:
@@ -187,6 +225,10 @@ class PiEventTranslator:
                 await h.on_tool_result(tcid, result, is_error)
             return
 
+        if kind == "tool_execution_update":
+            await self._handle_tool_update(event, handlers)
+            return
+
         if kind == "turn_end":
             self._state.num_turns += 1
             return
@@ -224,6 +266,35 @@ class PiEventTranslator:
         self._emit(
             "system", subtype=f"pi.{kind}", data={"raw": _short(event, self._cap)}
         )
+
+    async def _handle_tool_update(
+        self, event: dict, handlers: list[BlockHandler]
+    ) -> None:
+        """A running tool reported progress. Metadata only: the tool
+        name and (bridge-tagged tools only) a short status line such as
+        ``waiting on ComfyUI · position 7`` — never ``partialResult``
+        content. Throttled per tool call."""
+        import time as _time
+
+        tcid = str(event.get("toolCallId") or "")
+        name = str(event.get("toolName") or "unknown")[:64]
+        message = progress_message(event.get("partialResult"))
+        now = _time.monotonic()
+        last = self._state.progress.get(tcid)
+        if last is not None and last[0] == message and now - last[1] < _PROGRESS_EMIT_INTERVAL_S:
+            return
+        self._state.progress[tcid] = (message, now)
+        self._emit("tool_progress", id=tcid, name=name, message=message)
+        for h in handlers:
+            fn = getattr(h, "on_tool_progress", None)
+            if fn is None:
+                continue
+            try:
+                await fn(tcid, name, message)
+            except Exception:  # noqa: BLE001 — progress is UX gravy
+                import logging
+
+                logging.getLogger(__name__).debug("on_tool_progress failed", exc_info=True)
 
     async def _handle_message_update(
         self, event: dict, handlers: list[BlockHandler]

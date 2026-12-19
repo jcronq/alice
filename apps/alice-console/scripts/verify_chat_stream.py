@@ -30,6 +30,15 @@ Per browser (desktop Chromium, WebKit with the iPhone 13 profile):
   5. lost:     alice-client dies mid-reply (no ``done``): the streamed text
                stays (stored as a partial row) and "connection to Alice
                lost" is shown — never a wipe.
+  6. async:    (Dec 18 "she looks dead" fix) the REAL ``PiKernel`` drives a
+               fake ``pi`` binary through a long manga-ui tool call that
+               reports MCP progress; the REAL ``TurnLifecycleHandler``
+               turns it into the wire. Checks: the working bar shows
+               "waiting on ComfyUI · position N"; a follow-up sent mid-turn
+               shows "queued for Alice's running turn" at once (not
+               nothing); a second turn whose tool hangs is stopped by the
+               inactivity watchdog, fake pi is killed, and the stall notice
+               lands as Alice's reply.
 
   python3 scripts/verify_chat_stream.py --out /tmp/chat-stream-shots [--browsers chromium,webkit]
 
@@ -117,6 +126,47 @@ FAKE_PODMAN = textwrap.dedent('''\
 
         asyncio.run(run())
 
+    def pi_turn(tid, out, mode, reply):
+        """REAL PiKernel + TurnLifecycleHandler over a fake pi binary."""
+        import importlib.util
+        src = os.path.join(os.environ["ALICE_REPO"], "src")
+        sys.path.insert(0, src)
+        from core.events import CapturingEmitter
+        from core.kernel import KernelSpec
+        from kernels.pi import kernel as pk
+        from alice_speaking.pipeline.handlers import TurnLifecycleHandler
+        from alice_speaking.turn_runner import TURN_STALLED_NOTICE
+        pk.ensure_pi_models_json = lambda emit=None: None
+        pk.PiKernel._discover_mcp_tools = lambda self: []
+        os.environ["ALICE_PI_BIN"] = os.environ["FAKE_PI_BIN"]
+        os.environ["FAKE_PI_MODE"] = mode
+        os.environ.setdefault("ALICE_PI_SESSION_DIR", os.path.join(os.environ["FAKE_PI_DIR"], "sessions"))
+
+        class T:
+            class caps:
+                lifecycle_events = True
+            async def push_lifecycle_event(self, _ch, ev):
+                out(ev)
+
+        async def run():
+            out({"type": "ack"})
+            out({"type": "turn_start", "turn_id": tid})
+            h = TurnLifecycleHandler(transport_for=lambda _n: T(), get_channel=lambda: object())
+            res = await pk.PiKernel(CapturingEmitter()).run(
+                "turn content stays on stdin",
+                KernelSpec(model="fake/m", stall_seconds=2, tool_stall_seconds=3, max_seconds=60,
+                           closeout_on_timeout=False),
+                handlers=[h])
+            text = reply
+            if res.error == "stalled":  # what TurnRunner._notify_turn_aborted sends
+                text = TURN_STALLED_NOTICE.format(detail="no progress for over 2 seconds")
+            out({"type": "reply", "turn_id": tid, "reply_index": 0, "text": text})
+            out({"type": "chunk", "text": text})
+            out({"type": "turn_end"})
+            out({"type": "done"})
+
+        asyncio.run(run())
+
     argv = sys.argv[1:]
     if not os.environ.get("FAKE_REEXEC"):
         with open(os.environ["FAKE_PODMAN_LOG"], "a") as fh:
@@ -136,6 +186,26 @@ FAKE_PODMAN = textwrap.dedent('''\
             os.environ["FAKE_PROMPT"] = prompt
             os.execv(py, [py, __file__, *argv])
         long_turn(tid, out); sys.exit(0)
+    if "queue an edit" in prompt or "stall please" in prompt:
+        py = os.environ.get("FAKE_DAEMON_PY")
+        if py and os.path.realpath(sys.executable) != os.path.realpath(py):
+            os.environ["FAKE_REEXEC"] = "1"
+            os.environ["FAKE_PROMPT"] = prompt
+            os.execv(py, [py, __file__, *argv])
+        if "queue an edit" in prompt:
+            pi_turn(tid, out, "progress", "It's queued on ComfyUI — I'll show you the edit when it's done.")
+        else:
+            pi_turn(tid, out, "hang", "")
+        sys.exit(0)
+    if "are you there" in prompt:
+        # Daemon diverts a same-conversation follow-up into the running
+        # turn: "queued" now, "steered" + "done" once pi delivers it.
+        out({"type": "ack"})
+        out({"type": "queued"})
+        time.sleep(1.0)
+        out({"type": "steered"})
+        out({"type": "done"})
+        sys.exit(0)
     if "lose connection" in prompt:
         out({"type": "ack"})
         out({"type": "turn_start", "turn_id": tid})
@@ -158,6 +228,34 @@ FAKE_PODMAN = textwrap.dedent('''\
     out({"type": "chunk", "text": final})
     out({"type": "turn_end"})
     out({"type": "done"})
+''')
+
+
+FAKE_PI = textwrap.dedent('''\
+    import json, os, sys, time
+    sys.stdin.buffer.read()
+    d = os.environ["FAKE_PI_DIR"]
+    mode = os.environ.get("FAKE_PI_MODE", "progress")
+    with open(os.path.join(d, mode + ".pid"), "w") as fh:
+        fh.write(str(os.getpid()))
+    with open(os.path.join(d, mode + ".cmdline"), "wb") as fh:
+        fh.write(open("/proc/self/cmdline", "rb").read())
+    def emit(ev):
+        print(json.dumps(ev), flush=True)
+    emit({"type": "session", "version": 3, "id": "s-" + mode, "cwd": "/tmp"})
+    emit({"type": "agent_start"})
+    name = "mcp__manga__manga_instruction_edit"
+    emit({"type": "tool_execution_start", "toolCallId": "tc", "toolName": name, "args": {}})
+    if mode == "hang":
+        time.sleep(300)
+    for pos in (7, 6, 5, 4, 3):
+        emit({"type": "tool_execution_update", "toolCallId": "tc", "toolName": name, "args": {},
+              "partialResult": {"content": [], "details": {"alice_progress": {
+                  "message": "waiting on ComfyUI \u00b7 position %d" % pos}}}})
+        time.sleep(1.2)
+    emit({"type": "tool_execution_end", "toolCallId": "tc", "toolName": name,
+          "result": {"content": []}, "isError": False})
+    emit({"type": "agent_end", "messages": []})
 ''')
 
 
@@ -309,6 +407,7 @@ async def run_browser(kind: str, base: str, out: Path, sends) -> list[str]:
         await page.close()
 
         fails += await long_turn_checks(kind, browser, p, base, out, sends)
+        fails += await async_turn_checks(kind, browser, p, base, out)
         await browser.close()
     return fails
 
@@ -465,6 +564,89 @@ async def long_turn_checks(kind, browser, p, base, out: Path, sends) -> list[str
     return fails
 
 
+async def async_turn_checks(kind, browser, p, base, out: Path) -> list[str]:
+    import os
+    import re as _re
+
+    fails: list[str] = []
+    tag = kind + "-async"
+    pidir = Path(os.environ["FAKE_PI_DIR"])
+    if kind == "webkit":
+        ctx = await browser.new_context(**p.devices["iPhone 13"])
+    else:
+        ctx = await browser.new_context(viewport={"width": 1280, "height": 900})
+    page = await ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    await login(page, base)
+    c = chat(page)
+    label = c.locator(".working-label")
+
+    # ── 6a. long tool with progress + a follow-up mid-turn ───────────
+    await send(page, f"queue an edit ({tag})")
+    positions: set[str] = set()
+    sent_follow_up = False
+    for _ in range(150):
+        if await label.is_visible():
+            lt = await label.inner_text()
+            m = _re.search(r"waiting on ComfyUI · position (\d)", lt)
+            if m:
+                positions.add(m.group(1))
+                if not sent_follow_up:
+                    await page.screenshot(path=str(out / f"{tag}-1-waiting.png"))
+                    sent_follow_up = True
+                    await send(page, f"are you there ({tag})")
+        if await c.locator(".chat-bubble.alice:not(.draft)", has_text="queued on ComfyUI").count():
+            break
+        await page.wait_for_timeout(100)
+    print(f"{tag}: working bar showed positions {sorted(positions)}")
+    if len(positions) < 2:
+        fails.append(f"{tag}: working bar never showed changing ComfyUI queue positions ({positions})")
+    queued = c.locator(".chat-bubble", has_text="queued for Alice's running turn")
+    try:
+        await queued.first.wait_for(timeout=5000)
+    except Exception:
+        fails.append(f"{tag}: follow-up sent mid-turn showed no 'queued' notice")
+    await scroll_log_to_end(page)
+    await page.screenshot(path=str(out / f"{tag}-2-queued.png"))
+    try:
+        await c.locator(".chat-bubble.alice:not(.draft)", has_text="queued on ComfyUI").first.wait_for(timeout=20000)
+    except Exception:
+        fails.append(f"{tag}: the 'it's queued' reply never landed")
+    await page.wait_for_timeout(2000)
+    if (n := await queued.count()) != 1:
+        fails.append(f"{tag}: {n} queued notices (want 1, no extra 'delivered' row)")
+
+    # ── 6b. hanging tool → watchdog stop + notice ─────────────────────
+    await send(page, f"stall please ({tag})")
+    notice = c.locator(".chat-bubble.alice:not(.draft)", has_text="stopped that turn")
+    try:
+        await notice.first.wait_for(timeout=30000)
+    except Exception:
+        fails.append(f"{tag}: no stall notice after a hanging tool")
+    await page.wait_for_timeout(1500)
+    if await label.is_visible():
+        fails.append(f"{tag}: working bar still up after the watchdog stopped the turn")
+    pid_file = pidir / "hang.pid"
+    if pid_file.exists():
+        pid = int(pid_file.read_text())
+        alive = Path(f"/proc/{pid}").exists() and Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
+        if alive:
+            fails.append(f"{tag}: fake pi {pid} still alive after the stall")
+        cmd = (pidir / "hang.cmdline").read_bytes()
+        if b"turn content" in cmd:
+            fails.append(f"{tag}: turn content in pi argv")
+        pid_file.unlink()
+    else:
+        fails.append(f"{tag}: fake pi never ran for the stall turn")
+    await scroll_log_to_end(page)
+    await page.screenshot(path=str(out / f"{tag}-3-stalled.png"))
+    if errors:
+        fails.append(f"{tag}: page errors {errors[:3]}")
+    await ctx.close()
+    return fails
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="/tmp/chat-stream-shots")
@@ -482,6 +664,13 @@ def main() -> int:
         (bindir / "podman").write_text(FAKE_PODMAN)
         (bindir / "podman").chmod(0o755)
         import os
+
+        pidir = Path(td) / "fake-pi"
+        pidir.mkdir()
+        (pidir / "pi").write_text(f"#!{sys.executable}\n" + FAKE_PI)
+        (pidir / "pi").chmod(0o755)
+        os.environ["FAKE_PI_BIN"] = str(pidir / "pi")
+        os.environ["FAKE_PI_DIR"] = str(pidir)
 
         os.environ["FAKE_FINAL"] = FINAL
         os.environ["FAKE_LONG_FINAL"] = LONG_FINAL

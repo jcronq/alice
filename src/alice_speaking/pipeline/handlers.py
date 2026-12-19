@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import pathlib
-from typing import Callable
+from typing import Callable, Optional
 
 from core.kernel import NullHandler, TurnSummary
 from core import session as session_state
@@ -333,6 +333,17 @@ class TurnLifecycleHandler(NullHandler):
                 "is_error": is_error,
             }
         )
+
+    async def on_tool_progress(
+        self, tool_use_id: str, name: str, message: Optional[str]
+    ) -> None:
+        """A running tool reported progress (pi ``tool_execution_update``).
+        Metadata only: tool name + the bridge's short status line (e.g.
+        ``waiting on ComfyUI · position 7``), never tool output."""
+        event: dict = {"type": "tool_progress", "tool_use_id": tool_use_id, "name": name}
+        if message:
+            event["message"] = message
+        await self._push(event)
 
     async def on_thinking(self, text: str) -> None:
         if not text:
