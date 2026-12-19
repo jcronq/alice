@@ -150,7 +150,10 @@ while :; do
 try: print(json.load(sys.stdin).get("chat_inflight", 0))
 except Exception: print(0)')
   pid=\$(systemctl --user show -p MainPID --value $UNIT)
-  kids=0; [ "\$pid" != 0 ] && kids=\$(pgrep -c -P "\$pid" || true)
+  # A child is a podman-exec send for the whole Alice turn. Python's
+  # multiprocessing resource_tracker (started when the voice models load)
+  # lives as long as the service and is not work in flight.
+  kids=0; [ "\$pid" != 0 ] && kids=\$(pgrep -a -P "\$pid" | grep -vc 'multiprocessing.resource_tracker' || true)
   [ "\$inflight" = 0 ] && [ "\$kids" = 0 ] && break
   [ \$(date +%s) -ge \$deadline ] && { echo "✗ chat still in flight after ${WAIT_IDLE}s — not restarting"; exit 1; }
   echo "  waiting: chat_inflight=\$inflight children=\$kids"; sleep 5
