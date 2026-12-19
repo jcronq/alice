@@ -9,6 +9,9 @@ to stdout until she signals ``done``.
 Three modes:
 
     alice-client -p "what's on today?"   # one-shot prompt — print and exit
+    alice-client -p - < prompt.txt        # one-shot, prompt read from stdin
+                                          # (keeps message text out of argv
+                                          # / ps / /proc/<pid>/cmdline)
     alice-client                          # interactive — REPL over the
                                           # same socket; one connection,
                                           # many turns
@@ -42,16 +45,27 @@ from typing import Iterator, Optional
 
 DEFAULT_SOCKET = "/tmp/alice.sock"
 
+#: ``-p`` value meaning "read the prompt from stdin". Advertised in
+#: ``--help`` (via :data:`STDIN_PROMPT_FEATURE`) so callers can feature-
+#: detect before switching off argv.
+STDIN_PROMPT = "-"
+STDIN_PROMPT_FEATURE = "prompt-stdin"
+
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="alice-client",
         description="Talk to Alice over the local CLI transport socket.",
+        epilog=f"features: {STDIN_PROMPT_FEATURE}",
     )
     p.add_argument(
         "-p",
         "--prompt",
-        help="One-shot prompt. If absent, run an interactive REPL.",
+        help=(
+            "One-shot prompt. ``-p -`` reads the whole prompt from stdin "
+            "until EOF (preferred for programmatic callers: message text "
+            "never appears in argv / ps). If absent, run an interactive REPL."
+        ),
     )
     p.add_argument(
         "--conversation",
@@ -197,6 +211,19 @@ def drain_one_turn(
     if not json_mode:
         sys.stderr.write("\nalice-client: connection closed before turn ended\n")
     return 1
+
+
+def read_stdin_prompt(stream=None) -> str:
+    """Read the whole one-shot prompt from stdin (UTF-8, until EOF).
+
+    Exactly the bytes the caller wrote — no newline stripping — so
+    ``-p -`` sends the same request as ``-p "<text>"``.
+    """
+    stream = stream if stream is not None else sys.stdin
+    buf = getattr(stream, "buffer", None)
+    if buf is not None:
+        return buf.read().decode("utf-8", errors="replace")
+    return stream.read()
 
 
 def run_one_shot(sock: socket.socket, args: argparse.Namespace) -> int:
@@ -385,6 +412,10 @@ def _print_context_snapshot(snap: dict) -> None:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv if argv is not None else sys.argv[1:])
+    if args.prompt == STDIN_PROMPT and not args.context:
+        # Read before connecting: a caller that never closes stdin
+        # shouldn't hold a daemon connection open.
+        args.prompt = read_stdin_prompt()
     sock = connect(args.socket)
     try:
         if args.context:

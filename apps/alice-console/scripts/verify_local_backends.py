@@ -148,10 +148,15 @@ def fake_hostinfo() -> FastAPI:
 
 FAKE_PODMAN = textwrap.dedent('''\
     #!/usr/bin/env python3
-    # Fake `podman exec ... alice-client --socket S [--json] -p PROMPT` — logs the call.
+    # Fake `podman exec -i ... alice-client --socket S [--json] -p -` — logs the
+    # call. The prompt arrives on stdin (never argv); reading to EOF proves
+    # the console closes stdin (a missing close would hang the turn).
     import json, os, sys
+    prompt = sys.stdin.read() if sys.argv[-2:] == ["-p", "-"] else None
     with open(os.environ["FAKE_PODMAN_LOG"], "a") as f:
         f.write(json.dumps(sys.argv[1:]) + "\\n")
+    if prompt is not None and any(prompt.strip() and prompt.strip() in a for a in sys.argv):
+        sys.exit("prompt leaked into argv")
     if "-p" in sys.argv and "--json" in sys.argv:
         for ev in ({"type": "ack"}, {"type": "chunk", "text": "pong (podman-exec)"}, {"type": "done"}):
             print(json.dumps(ev), flush=True)
