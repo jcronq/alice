@@ -24,6 +24,7 @@
     <button class="tab" data-tab="inference">Inference</button>
     <button class="tab" data-tab="models">Models</button>
     <button class="tab" data-tab="credentials">Credentials</button>
+    <button class="tab" data-tab="account">Account</button>
   </nav>
   <div class="header-right">
     <span class="user-chip" id="userChip">—</span>
@@ -252,6 +253,37 @@
       </div>
     </div>
   </section>
+
+  <!-- ACCOUNT TAB — account.js -->
+  <section class="tab-panel" data-panel="account">
+    <div class="account-shell">
+      <section>
+        <h2>Change password</h2>
+        <p class="muted">Signs out every other browser and device.</p>
+        <form id="pwForm" class="account-form" method="post" action="/api/account/password">
+          <!-- Hidden username so password managers know whose password changed. -->
+          <input type="text" name="username" id="pwUsername" autocomplete="username" value="jason" hidden>
+          <label for="pwCurrent">Current password</label>
+          <input type="password" id="pwCurrent" name="current-password" autocomplete="current-password" required>
+          <label for="pwNew">New password</label>
+          <input type="password" id="pwNew" name="new-password" autocomplete="new-password" minlength="12" required>
+          <label for="pwConfirm">Confirm new password</label>
+          <input type="password" id="pwConfirm" name="confirm-password" autocomplete="new-password" minlength="12" required>
+          <button type="submit" class="btn-primary">Change password</button>
+          <p id="pwMsg" class="account-msg" hidden></p>
+        </form>
+      </section>
+      <section>
+        <h2>Passkeys</h2>
+        <p class="muted" id="passkeyNote">Sign in with Face ID / fingerprint. Works on the https address only — plain-http LAN access is password-only.</p>
+        <ul class="passkey-list" id="passkeyList"></ul>
+        <div class="account-actions">
+          <button class="btn-primary" id="passkeyAddBtn" hidden>Add a passkey on this device</button>
+        </div>
+        <p id="passkeyMsg" class="account-msg" hidden></p>
+      </section>
+    </div>
+  </section>
 </main>
 
 <!-- modals -->
@@ -284,6 +316,8 @@
 <script src="/pi_models_form.js"></script>
 <script src="/app.js"></script>
 <script src="/inference_cache.js"></script>
+<script src="/passkey.js"></script>
+<script src="/account.js"></script>
 <!-- Shared <alice-chat> web component — mounted at /shared/alice-chat
      by the backend (see web_components/alice_chat/mount.py). Loaded
      as an ESM module so the custom element upgrades in-place on the
