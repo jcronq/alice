@@ -112,6 +112,8 @@ from .internal.mid_turn_store import MidTurnStore, recover as recover_mid_turn
 from .internal.inbound_journal import (
     InboundJournal,
     JournaledQueue,
+    event_ts,
+    original_ts as inbound_original_ts,
     recover as recover_inbound,
     write_cut_off_surface,
 )
@@ -1336,6 +1338,9 @@ class SpeakingDaemon:
                 source = self._registry.lookup(type(event))
                 if source is None:
                     log.warning("no handler for event type: %s", type(event).__name__)
+                    # Retire its journal record too, or it is replayed as
+                    # a "cut-off request" on every later restart.
+                    self._queue.finish([event])
                     continue
                 async with self._turn_lock:
                     self.face.set_state("thinking")
@@ -1499,6 +1504,9 @@ class SpeakingDaemon:
                     "principal": self._current_principal_display_name or "",
                     "text": text or "",
                     "ts": time.time(),
+                    # Original receive time — what the recovered surface
+                    # shows, and what the recovery age filter checks.
+                    "msg_ts": event_ts(original_event),
                     "delivered": False,
                 },
             )
@@ -1701,7 +1709,11 @@ class SpeakingDaemon:
         if not recovered:
             return
         log.info("recovered %d cut-off request(s) from the inbound journal", len(recovered))
-        self.turn_runner.note_interrupted(recovered)
+        # Overflow records (over the per-restart cap) are summarised in
+        # the surface only — not re-logged, not pushed into the prompt.
+        self.turn_runner.note_interrupted(
+            [r for r in recovered if not r.get("overflow")]
+        )
         try:
             write_cut_off_surface(self._surface_watcher.surface_dir, recovered)
         except Exception:  # noqa: BLE001
@@ -1714,8 +1726,9 @@ class SpeakingDaemon:
             inbound=str(record.get("text") or ""),
             interrupted=reason,
         )
-        if record.get("ts"):
-            turn.ts = float(record["ts"])
+        ts = inbound_original_ts(record)
+        if ts:
+            turn.ts = ts
         self.turns.append(turn)
 
     def _recover_mid_turn_inbox(self) -> None:

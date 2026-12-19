@@ -7,12 +7,21 @@ is a cheap defense against replay.
 
 Kept small and bounded: last N timestamps in memory, mirrored to disk so dedup
 survives restarts.
+
+Replay floor: once the window is full, anything OLDER than the oldest
+remembered timestamp is also treated as seen. Without it, a full re-read
+of signal-daemon.log (the receiver resets its byte offset to 0 when the
+log shrinks) replays every envelope older than the window as brand-new
+inbound — the 2026-12-19 restart flood (~3500 historical messages).
 """
 
 from __future__ import annotations
 
+import logging
 import pathlib
 from collections import deque
+
+log = logging.getLogger(__name__)
 
 
 class DedupStore:
@@ -21,10 +30,30 @@ class DedupStore:
         self.capacity = capacity
         self._seen: set[int] = set()
         self._order: deque[int] = deque(maxlen=capacity)
+        self.replays_dropped = 0
         self._load()
 
+    def _floor(self) -> int | None:
+        if len(self._order) < self.capacity:
+            return None
+        return min(self._order)
+
     def seen(self, timestamp: int) -> bool:
-        return timestamp in self._seen
+        if timestamp in self._seen:
+            return True
+        floor = self._floor()
+        if floor is not None and timestamp < floor:
+            self.replays_dropped += 1
+            if self.replays_dropped == 1 or self.replays_dropped % 500 == 0:
+                log.warning(
+                    "dedup: dropping replayed envelope ts=%d older than the "
+                    "dedup window floor %d (%d dropped so far)",
+                    timestamp,
+                    floor,
+                    self.replays_dropped,
+                )
+            return True
+        return False
 
     def mark(self, timestamp: int) -> None:
         if timestamp in self._seen:

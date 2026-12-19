@@ -31,6 +31,7 @@ import json
 import pathlib
 import stat
 import sys
+import time
 import types
 from typing import Any
 
@@ -282,7 +283,7 @@ def _cli_event(text: str, name: str = "Jason") -> CLIEvent:
 
 
 def _signal_event(body: str, source: str = "+1435") -> SignalEvent:
-    env = types.SimpleNamespace(source=source, body=body, timestamp=1)
+    env = types.SimpleNamespace(source=source, body=body, timestamp=int(time.time() * 1000))
     return SignalEvent(envelope=env, sender_name="Jason")  # type: ignore[arg-type]
 
 
@@ -305,6 +306,7 @@ def test_render_keeps_cut_off_turns() -> None:
 def test_describe_event_covers_chat_and_signal_only() -> None:
     assert describe_event(_cli_event("hi"))["text"] == "hi"
     sig = describe_event(_signal_event("yo"))
+    assert sig is not None and abs(sig.pop("msg_ts") - time.time()) < 60
     assert sig == {"sender_number": "+1435", "sender_name": "Jason", "text": "yo", "transport": "signal"}
     assert describe_event(types.SimpleNamespace(path="surface.md")) is None
 
