@@ -17,6 +17,19 @@ Per browser (desktop Chromium, WebKit with the iPhone 13 profile):
                and its reply appear exactly once, one backend send.
   3. no-land:  POST aborted before reaching the server: "Not sent" +
                Retry; Retry delivers exactly once.
+  4. long:     a turn far past the old 180 s limit (browser clock runs
+               30x, so ~13 s real = ~6 min on the page; pass
+               ``--long-scale`` to stretch it). The fake runs the REAL
+               daemon pieces — pi's ``PiEventTranslator`` feeding
+               ``DraftStreamer`` — over fake pi events: reasoning deltas
+               (secret text), then slow ``send_message`` argument deltas.
+               Checks: "thinking…" + elapsed time ≥ 3 min shown, no
+               reasoning text in the page, the reply bubble grows, a
+               dropped stream (offline blip) and a page reload mid-turn
+               lose nothing, and the late reply lands exactly once.
+  5. lost:     alice-client dies mid-reply (no ``done``): the streamed text
+               stays (stored as a partial row) and "connection to Alice
+               lost" is shown — never a wipe.
 
   python3 scripts/verify_chat_stream.py --out /tmp/chat-stream-shots [--browsers chromium,webkit]
 
@@ -40,17 +53,95 @@ FINAL = (
     "then naps in the sun while the cursor keeps blinking along."
 )
 
+LONG_FINAL = (
+    "Long-turn reply, written slowly by a local model: first a paragraph about "
+    "the plan, then the details, then a closing line so the bubble keeps growing "
+    "well past the old three-minute cut-off."
+)
+SECRET = "SECRET-REASONING-do-not-leak"
+
 FAKE_PODMAN = textwrap.dedent('''\
     #!/usr/bin/env python3
-    import json, os, sys, time
+    import asyncio, json, os, sys, time
+
+    def long_turn(tid, out):
+        """Drive the REAL daemon pieces (pi translator -> DraftStreamer)
+        with fake pi events, printing the CLI wire they produce."""
+        import importlib.util
+        src = os.path.join(os.environ["ALICE_REPO"], "src")
+        sys.path.insert(0, src)
+        # drafts.py by path: the alice_speaking package __init__ pulls in
+        # the whole daemon (SDKs) — not needed to run the streamer.
+        spec = importlib.util.spec_from_file_location(
+            "alice_drafts", os.path.join(src, "alice_speaking", "pipeline", "drafts.py"))
+        drafts = importlib.util.module_from_spec(spec); spec.loader.exec_module(drafts)
+        DraftStreamer = drafts.DraftStreamer
+        from kernels.pi.translator import PiEventTranslator
+        scale = float(os.environ.get("FAKE_LONG_SCALE", "1"))
+        secret, final = os.environ["FAKE_SECRET"], os.environ["FAKE_LONG_FINAL"]
+
+        async def push(_ch, ev):
+            out(ev)
+
+        async def run():
+            st = DraftStreamer(push=push, channel=None, turn_id=tid)
+            tr = PiEventTranslator(lambda *a, **k: None, stream_partial=True)
+            async def pi(ame):
+                await tr.handle({"type": "message_update", "assistantMessageEvent": ame}, [st])
+            out({"type": "ack"})
+            out({"type": "turn_start", "turn_id": tid})
+            await tr.handle({"type": "message_start", "message": {"role": "assistant"}}, [st])
+            await pi({"type": "thinking_start", "contentIndex": 0})
+            for i in range(8):  # ~4 s of reasoning
+                await pi({"type": "thinking_delta", "contentIndex": 0, "delta": secret + str(i)})
+                time.sleep(0.5 * scale)
+            await pi({"type": "thinking_end", "contentIndex": 0, "content": secret})
+            # The daemon's lifecycle handler also puts thinking text on the
+            # CLI wire; the console must never relay it.
+            out({"type": "thinking_start"})
+            out({"type": "thinking_chunk", "text": secret})
+            partial = {"content": [{"type": "thinking"}, {"type": "toolCall", "name": "mcp__alice__send_message"}]}
+            await pi({"type": "toolcall_start", "contentIndex": 1, "partial": partial})
+            args = json.dumps({"recipient": "self", "message": final})
+            pieces = [args[i:i + 6] for i in range(0, len(args), 6)]
+            for piece in pieces:  # ~9 s of slow argument deltas
+                await pi({"type": "toolcall_delta", "contentIndex": 1, "delta": piece})
+                time.sleep(9.0 * scale / len(pieces))
+            await pi({"type": "toolcall_end", "contentIndex": 1})
+            await st.on_tool_use("mcp__alice__send_message", {"recipient": "self", "message": final}, "c1")
+            await st.finalize(final)  # what the daemon's _send_message does
+            out({"type": "chunk", "text": final})
+            await st.close()
+            out({"type": "turn_end"})
+            out({"type": "done"})
+
+        asyncio.run(run())
+
     argv = sys.argv[1:]
-    with open(os.environ["FAKE_PODMAN_LOG"], "a") as fh:
-        fh.write(json.dumps(argv) + "\\n")
+    if not os.environ.get("FAKE_REEXEC"):
+        with open(os.environ["FAKE_PODMAN_LOG"], "a") as fh:
+            fh.write(json.dumps(argv) + "\\n")
     prompt = argv[argv.index("-p") + 1] if "-p" in argv else ""
     final = os.environ["FAKE_FINAL"]
     tid = "t" + str(int(time.time() * 1000))
     def out(ev):
         sys.stdout.write(json.dumps(ev) + "\\n"); sys.stdout.flush()
+    if "long turn" in prompt:
+        py = os.environ.get("FAKE_DAEMON_PY")
+        if py and os.path.realpath(sys.executable) != os.path.realpath(py):
+            # The daemon pieces need the daemon's deps (core.kernel imports
+            # the Claude SDK); re-run this fake under an interpreter that has them.
+            os.environ["FAKE_REEXEC"] = "1"
+            os.execv(py, [py, __file__, *argv])
+        long_turn(tid, out); sys.exit(0)
+    if "lose connection" in prompt:
+        out({"type": "ack"})
+        out({"type": "turn_start", "turn_id": tid})
+        for cut in (12, 30, 55):
+            out({"type": "draft", "turn_id": tid, "reply_index": 0, "text": final[:cut], "source": "send_message"})
+            time.sleep(0.2)
+        sys.stderr.write("Error: OCI runtime error: container exited\\n")
+        sys.exit(137)  # podman exec dies: no "done"
     out({"type": "ack"})
     out({"type": "turn_start", "turn_id": tid})
     out({"type": "tool_call_start", "tool_use_id": "x", "name": "Read", "input": {"file_path": "/secret"}})
@@ -213,7 +304,162 @@ async def run_browser(kind: str, base: str, out: Path, sends) -> list[str]:
         await page.screenshot(path=str(out / f"{tag}-5-retried.png"), full_page=True)
         if errors:
             fails.append(f"{tag}: page errors {errors[:3]}")
+        await page.close()
+
+        fails += await long_turn_checks(kind, browser, p, base, out, sends)
         await browser.close()
+    return fails
+
+
+async def scroll_log_to_end(page) -> None:
+    await chat(page).evaluate(
+        "el => { const l = el.shadowRoot.querySelector('.chat-log'); l.scrollTop = l.scrollHeight; }")
+    await page.wait_for_timeout(300)
+
+
+# Page clock at 30x: the old component gave up after 180 s of *page* time.
+FAST_CLOCK = """
+(() => {
+  const realNow = Date.now.bind(Date), t0 = realNow();
+  Date.now = () => t0 + (realNow() - t0) * 30;
+})();
+"""
+
+
+async def long_turn_checks(kind, browser, p, base, out: Path, sends) -> list[str]:
+    fails: list[str] = []
+    tag = kind + "-long"
+    if kind == "webkit":
+        ctx = await browser.new_context(**p.devices["iPhone 13"])
+    else:
+        ctx = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await ctx.add_init_script(FAST_CLOCK)
+    page = await ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    await login(page, base)
+    c = chat(page)
+    label = c.locator(".working-label")
+    draft = c.locator(".chat-bubble.draft .body")
+    final_sel = c.locator(".chat-bubble.alice:not(.draft)", has_text="Long-turn reply")
+
+    # ── 4. long turn ──────────────────────────────────────────────────
+    n0 = sends()
+    await send(page, f"long turn please ({tag})")
+    saw_thinking = False
+    for _ in range(60):
+        t = await label.inner_text() if await label.is_visible() else ""
+        if "thinking" in t:
+            saw_thinking = True
+            await page.screenshot(path=str(out / f"{tag}-1-thinking.png"))
+            break
+        await page.wait_for_timeout(100)
+    if not saw_thinking:
+        fails.append(f"{tag}: never showed 'thinking…' during reasoning")
+
+    samples: list[str] = []
+    blipped = reloaded = False
+    max_minutes = 0
+    for _ in range(400):  # ≤ ~40 s real
+        if await final_sel.count():
+            break
+        if await label.is_visible():
+            lt = await label.inner_text()
+            import re as _re
+            m = _re.search(r"(\d+)m ", lt)
+            if m:
+                max_minutes = max(max_minutes, int(m.group(1)))
+        if await draft.count():
+            try:
+                t = (await draft.first.inner_text(timeout=500)).replace("▍", "").strip()
+            except Exception:
+                t = ""
+            if t and (not samples or samples[-1] != t):
+                if samples and len(t) < len(samples[-1]):
+                    fails.append(f"{tag}: draft shrank {len(samples[-1])}→{len(t)}")
+                samples.append(t)
+            if len(samples) == 4 and not blipped:
+                # Drop the live stream for ~2.5 s (Wi-Fi blip): nothing may vanish.
+                blipped = True
+                before = samples[-1]
+                await ctx.set_offline(True)
+                await page.wait_for_timeout(2500)
+                still = (await draft.first.inner_text()).replace("▍", "").strip() if await draft.count() else ""
+                if not still.startswith(before[:-1]):
+                    fails.append(f"{tag}: draft lost during dropped stream ({still[:30]!r})")
+                await page.screenshot(path=str(out / f"{tag}-2-offline.png"))
+                await ctx.set_offline(False)
+            elif len(samples) >= 7 and blipped and not reloaded:
+                reloaded = True
+                await page.reload()
+                await c.locator("textarea").wait_for(timeout=10000)
+                try:
+                    await draft.first.wait_for(timeout=8000)
+                except Exception:
+                    if not await final_sel.count():
+                        fails.append(f"{tag}: draft not restored after reload mid-turn")
+                if not await label.is_visible() and not await final_sel.count():
+                    fails.append(f"{tag}: working bar gone after reload mid-turn")
+                await scroll_log_to_end(page)
+                await page.screenshot(path=str(out / f"{tag}-3-after-reload.png"))
+        await page.wait_for_timeout(100)
+    print(f"{tag}: {len(samples)} draft samples, max elapsed shown {max_minutes}m, blip={blipped} reload={reloaded}")
+    if len(samples) < 6:
+        fails.append(f"{tag}: reply did not stream progressively ({len(samples)} samples)")
+    if not (blipped and reloaded):
+        fails.append(f"{tag}: blip/reload steps did not run (blip={blipped} reload={reloaded})")
+    if max_minutes < 3:
+        fails.append(f"{tag}: elapsed never passed the old 3-minute limit on the page clock ({max_minutes}m)")
+    try:
+        await final_sel.first.wait_for(timeout=30000)
+    except Exception:
+        fails.append(f"{tag}: late reply never landed")
+    await page.wait_for_timeout(3500)
+    if (n := await final_sel.count()) != 1:
+        fails.append(f"{tag}: {n} final long-turn bubbles (want 1)")
+    if (n := await c.locator(".chat-bubble.draft").count()) != 0:
+        fails.append(f"{tag}: {n} draft bubbles left after the reply landed")
+    if await label.is_visible():
+        fails.append(f"{tag}: working bar still up after the turn ended")
+    body = await c.locator(".chat-log").inner_text()
+    for bad in ("timed out", "connection to Alice lost", "alice error"):
+        if bad in body:
+            fails.append(f"{tag}: unexpected {bad!r} in chat")
+    html = await page.content() + await c.evaluate("el => el.shadowRoot.innerHTML")
+    if SECRET in html:
+        fails.append(f"{tag}: reasoning text reached the browser")
+    if sends() - n0 != 1:
+        fails.append(f"{tag}: {sends() - n0} backend sends for one message")
+    await page.screenshot(path=str(out / f"{tag}-4-landed.png"))
+
+    # ── 5. connection to Alice lost mid-reply ─────────────────────────
+    await send(page, f"lose connection ({tag})")
+    lost_sel = c.locator(".chat-bubble.alice.error", has_text="connection to Alice lost")
+    try:
+        await lost_sel.first.wait_for(timeout=15000)
+    except Exception:
+        fails.append(f"{tag}: no 'connection to Alice lost' notice")
+    partial = c.locator(".chat-bubble.alice.partial")
+    if not await partial.count():
+        fails.append(f"{tag}: partial reply not kept after lost connection")
+    else:
+        pt = await partial.last.inner_text()
+        if "Here is a" not in pt:
+            fails.append(f"{tag}: partial text wrong {pt[:40]!r}")
+    if await c.locator(".chat-bubble.draft").count():
+        fails.append(f"{tag}: draft left after lost connection (want stored partial)")
+    if await label.is_visible():
+        fails.append(f"{tag}: working bar stuck after lost connection")
+    await scroll_log_to_end(page)
+    await page.screenshot(path=str(out / f"{tag}-5-lost.png"))
+    await page.reload()
+    await c.locator("textarea").wait_for(timeout=10000)
+    await page.wait_for_timeout(2000)
+    if not await c.locator(".chat-bubble.alice.partial").count():
+        fails.append(f"{tag}: partial reply gone after reload")
+    if errors:
+        fails.append(f"{tag}: page errors {errors[:3]}")
+    await ctx.close()
     return fails
 
 
@@ -221,6 +467,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="/tmp/chat-stream-shots")
     ap.add_argument("--browsers", default="chromium,webkit")
+    ap.add_argument("--long-scale", default="1", help="stretch the long fake turn (1 ≈ 13 s real)")
+    ap.add_argument("--daemon-python", default="",
+                    help="python with the daemon's deps for the long-turn fake (default: python3 on PATH)")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -233,6 +482,11 @@ def main() -> int:
         import os
 
         os.environ["FAKE_FINAL"] = FINAL
+        os.environ["FAKE_LONG_FINAL"] = LONG_FINAL
+        os.environ["FAKE_SECRET"] = SECRET
+        os.environ["FAKE_LONG_SCALE"] = args.long_scale
+        if args.daemon_python:
+            os.environ["FAKE_DAEMON_PY"] = args.daemon_python
         for kind in args.browsers.split(","):
             root = Path(td) / kind
             root.mkdir()
@@ -246,7 +500,7 @@ def main() -> int:
                 proc.terminate()
                 proc.wait(timeout=10)
             console_log = (root / "console.log").read_text()
-            for needle in ("/secret", "Traceback"):
+            for needle in ("/secret", "Traceback", SECRET):
                 if needle in console_log:
                     fails.append(f"{kind}: console log contains {needle!r}")
     for f in fails:

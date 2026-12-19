@@ -122,6 +122,16 @@ out.descEditJasonAtt = ux.describeMutation("edit", {from: "jason", attachments: 
   pv(1, {resend: true, target_turn: "t"}));
 out.descDeleteUnseen = ux.describeMutation("delete", {from: "jason"}, pv(1, {target_turn: null}));
 
+// Working bar (no turn timeout; elapsed time + metadata-only label).
+out.el9 = ux.fmtElapsed(9.7);
+out.el252 = ux.fmtElapsed(252);
+out.elHour = ux.fmtElapsed(3780);
+out.elNeg = ux.fmtElapsed(-5);
+out.lblThink = ux.workingLabel({activity: "thinking", elapsed: 252});
+out.lblStep = ux.workingLabel({activity: "thinking", step: "Read", elapsed: 3});
+out.lblLost = ux.workingLabel({lost: true, step: "Read", elapsed: 61});
+out.lblPlain = ux.workingLabel({});
+
 console.log(JSON.stringify(out));
 """
 
@@ -232,3 +242,13 @@ def test_describe_mutation(result):
     assert result["descEditJasonAtt"].startswith("Sends your edited message")
     assert result["descEditJasonAtt"].endswith("Attachments aren't re-sent.")
     assert result["descDeleteUnseen"].endswith("(Alice never saw this message.)")
+
+
+def test_working_bar_elapsed_and_labels(result):
+    assert [result["el9"], result["el252"], result["elHour"], result["elNeg"]] == [
+        "9s", "4m 12s", "1h 3m", "0s",
+    ]
+    assert result["lblThink"] == "Alice is thinking… · 4m 12s"
+    assert result["lblStep"] == "Alice is working… (Read) · 3s"
+    assert result["lblLost"] == "Connection to Alice lost — reconnecting… · 1m 1s"
+    assert result["lblPlain"] == "Alice is working…"

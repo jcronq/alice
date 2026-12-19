@@ -147,7 +147,11 @@ CHAT_PODMAN_SOCKET = "/state/alice.sock"
 CHAT_PODMAN_CLIENT = "/home/alice/alice/bin/alice-client"
 CHAT_PODMAN_USER = "alice"
 CHAT_PODMAN_LOG = HOME / ".config/alice-console/chat-podman.jsonl"
-CHAT_PODMAN_TIMEOUT = 180
+# No turn timeout: a chat turn runs until the daemon finishes it (local
+# models routinely think for many minutes). Liveness comes from the
+# alice-client process itself — it exits when the daemon's socket
+# closes, which the turn task reports as "connection to Alice lost".
+# The daemon keeps its own wedge guard (speaking.turn_max_seconds).
 
 # Chat attachments — paste / file-picker uploads from the composer are
 # staged on disk here, then handed to the backing chat path (status-site
@@ -2973,15 +2977,22 @@ def _podman_client_cmd(prompt: str) -> list[str]:
 # turn runs in a background task that reads ``alice-client --json`` and
 # publishes browser events on ``/api/chat/stream``:
 #
-#   {"type": "chat.turn",  "turn_id", "phase": "start"|"end"}
+#   {"type": "chat.turn",  "turn_id", "phase": "start", "since"}
+#   {"type": "chat.turn",  "turn_id", "phase": "end", "outcome": "done"|"error"|"lost"}
 #   {"type": "chat.step",  "turn_id", "tool": <name>, "phase": "start"|"end"}
+#   {"type": "chat.activity", "turn_id", "state": "thinking"|"writing"}
 #   {"type": "chat.draft", "turn_id", "reply_index", "text"}   # whole text so far
 #   {"type": "chat.draft_cancel", "turn_id", "reply_index"}
 #   {"type": "chat.message", "row": {..., "turn_id", "reply_index"}}  # final, stored
 #
-# Metadata only: tool *names*, never tool inputs, prompts or thinking.
-# A client that misses events (dropped SSE) re-syncs from the snapshot
-# sent on reconnect (open drafts) and the ``GET /api/chat`` poll.
+# Metadata only: tool *names* and an activity word, never tool inputs,
+# prompts or thinking text. A client that misses events (dropped SSE)
+# re-syncs from the snapshot sent on reconnect (open drafts, working
+# state + start time) and the ``GET /api/chat`` poll.
+#
+# No timeout anywhere on this path. Partial reply text is never thrown
+# away: a draft still open when the turn ends (error, lost connection)
+# is stored as a ``partial`` row in place of the bubble.
 
 
 class _ChatHub:
@@ -2991,6 +3002,23 @@ class _ChatHub:
         self._subs: set[asyncio.Queue] = set()
         self.drafts: dict[str, dict[str, Any]] = {}
         self.active_turns: set[str] = set()
+        # run id -> epoch seconds the console started that send's
+        # alice-client (covers a message queued behind another turn).
+        self.runs: dict[str, float] = {}
+        self.activity: str | None = None
+        self.step: str | None = None
+
+    def begin_run(self, run_id: str, since: float) -> None:
+        self.runs[run_id] = since
+
+    def end_run(self, run_id: str) -> None:
+        self.runs.pop(run_id, None)
+        if not self.runs and not self.active_turns:
+            self.activity = None
+            self.step = None
+
+    def open_drafts(self, turn_id: str | None) -> list[dict[str, Any]]:
+        return [d for d in self.drafts.values() if d.get("turn_id") == turn_id]
 
     def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=1024)
@@ -3001,11 +3029,20 @@ class _ChatHub:
         self._subs.discard(q)
 
     def snapshot(self) -> dict[str, Any]:
-        return {
+        working = bool(self.active_turns or self.runs)
+        snap: dict[str, Any] = {
             "type": "snapshot",
             "drafts": list(self.drafts.values()),
-            "working": bool(self.active_turns),
+            "working": working,
         }
+        if working:
+            if self.runs:
+                snap["since"] = min(self.runs.values())
+            if self.activity:
+                snap["activity"] = self.activity
+            if self.step:
+                snap["step"] = self.step
+        return snap
 
     def publish(self, ev: dict[str, Any]) -> None:
         t = ev.get("type")
@@ -3017,12 +3054,23 @@ class _ChatHub:
         elif t == "chat.message":
             row = ev.get("row") or {}
             self.drafts.pop(f"{row.get('turn_id')}:{row.get('reply_index')}", None)
+        elif t == "chat.activity":
+            self.activity = ev.get("state")
+            if self.activity == "thinking":
+                self.step = None
+        elif t == "chat.step":
+            self.step = ev.get("tool") if ev.get("phase") == "start" else None
+            self.activity = None
         elif t == "chat.turn":
             tid = str(ev.get("turn_id") or "")
             if ev.get("phase") == "start":
                 self.active_turns.add(tid)
             else:
                 self.active_turns.discard(tid)
+                self.activity = None
+                self.step = None
+                # Open drafts were persisted as partial rows by the turn
+                # task before this event; nothing is lost by dropping them.
                 for k in [k for k, d in self.drafts.items() if d.get("turn_id") == ev.get("turn_id")]:
                     self.drafts.pop(k, None)
         for q in list(self._subs):
@@ -3063,6 +3111,7 @@ class _TurnState:
         self.chunks: list[str] = []
         self.error: str | None = None
         self.steered = False
+        self.done = False  # saw the daemon's "done" (vs. connection lost)
 
 
 def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
@@ -3071,7 +3120,16 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
     tid = ev.get("turn_id") or st.turn_id
     if t == "turn_start":
         st.turn_id = ev.get("turn_id") or st.turn_id
-        _CHAT_HUB.publish({"type": "chat.turn", "turn_id": st.turn_id, "phase": "start"})
+        _CHAT_HUB.publish({
+            "type": "chat.turn", "turn_id": st.turn_id, "phase": "start", "since": time.time(),
+        })
+    elif t == "activity":
+        # Metadata only ("thinking" / "writing") — never thinking text.
+        state = ev.get("state")
+        if state in ("thinking", "writing"):
+            _CHAT_HUB.publish({"type": "chat.activity", "turn_id": tid, "state": state})
+    elif t == "done":
+        st.done = True
     elif t == "draft":
         st.turn_id = st.turn_id or ev.get("turn_id")
         _CHAT_HUB.publish({
@@ -3105,17 +3163,28 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
 
 
 async def _podman_turn(prompt: str) -> None:
-    """Run one ``alice-client --json -p`` and store its reply rows."""
-    st = _TurnState()
-    proc = await asyncio.create_subprocess_exec(
-        *_podman_client_cmd(prompt),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        limit=16 * 1024 * 1024,
-    )
-    stderr_task = asyncio.ensure_future(proc.stderr.read())
+    """Run one ``alice-client --json -p`` and store its reply rows.
 
-    async def pump() -> None:
+    Runs until alice-client exits — no deadline. The daemon ends the
+    turn (``done``) or the socket closes (daemon/container died): the
+    latter is reported as a lost connection. Either way any reply text
+    that already streamed is kept (stored as a ``partial`` row).
+    """
+    st = _TurnState()
+    run_id = uuid.uuid4().hex
+    _CHAT_HUB.begin_run(run_id, time.time())
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *_podman_client_cmd(prompt),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=16 * 1024 * 1024,
+        )
+    except BaseException:
+        _CHAT_HUB.end_run(run_id)
+        raise
+    stderr_task = asyncio.ensure_future(proc.stderr.read())
+    try:
         while True:
             line = await proc.stdout.readline()
             if not line:
@@ -3132,38 +3201,70 @@ async def _podman_turn(prompt: str) -> None:
                 # plain stdout is the reply text.
                 _handle_client_event({"type": "chunk", "text": raw}, st)
         await proc.wait()
+        try:
+            err = (await asyncio.wait_for(stderr_task, timeout=5)).decode("utf-8", "replace").strip()
+        except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+            err = ""
+        _finish_turn(st, proc.returncode, err)
+    finally:
+        _CHAT_HUB.end_run(run_id)
+        if proc.returncode is None:
+            # The console itself is going down mid-turn: leave the daemon's
+            # turn alone, just stop reading.
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
 
-    timed_out = False
+
+def _keep_partial_drafts(st: _TurnState) -> int:
+    """Store every still-open draft of this turn as a ``partial`` row (it
+    replaces the bubble in place, keyed by turn_id + reply_index)."""
+    kept = 0
+    for d in sorted(_CHAT_HUB.open_drafts(st.turn_id), key=lambda d: d.get("reply_index") or 0):
+        text = str(d.get("text") or "").strip()
+        if not text:
+            continue
+        _store_alice_row(
+            text, turn_id=st.turn_id, reply_index=d.get("reply_index"), partial=True,
+        )
+        kept += 1
+    return kept
+
+
+def _finish_turn(st: _TurnState, returncode: int | None, err: str) -> None:
+    lost = not st.done and not st.steered
+    outcome = "lost" if lost else ("error" if st.error else "done")
     try:
-        await asyncio.wait_for(pump(), timeout=CHAT_PODMAN_TIMEOUT)
-    except asyncio.TimeoutError:
-        timed_out = True
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-    try:
-        err = (await asyncio.wait_for(stderr_task, timeout=5)).decode("utf-8", "replace").strip()
-    except (asyncio.TimeoutError, Exception):  # noqa: BLE001
-        err = ""
-    try:
-        if st.replies:
-            return
-        text = "".join(st.chunks).strip()
-        if text:
-            _store_alice_row(text, turn_id=st.turn_id)
-        elif timed_out:
-            _store_alice_row(f"[alice-client timed out after {CHAT_PODMAN_TIMEOUT}s]", error=True)
+        kept = _keep_partial_drafts(st)
+        if st.replies or kept:
+            pass
+        else:
+            text = "".join(st.chunks).strip()
+            if text:
+                _store_alice_row(text, turn_id=st.turn_id)
+            elif lost or st.error:
+                pass  # notice below
+            elif st.steered:
+                _store_alice_row(STEERED_NOTICE, variant="notice")
+            elif returncode:
+                _store_alice_row(
+                    f"[alice-client: {err[-500:] or f'exited {returncode}'}]", error=True
+                )
+            else:
+                _store_alice_row("[alice returned empty response]")
+        if lost:
+            detail = f" ({err[-200:]})" if err else ""
+            _store_alice_row(
+                "[connection to Alice lost before her turn finished"
+                + (" — the partial reply above is kept" if kept else "")
+                + f"]{detail}",
+                error=True, turn_id=st.turn_id, lost=True,
+            )
         elif st.error:
             _store_alice_row(f"[alice error: {st.error}]", error=True, turn_id=st.turn_id)
-        elif st.steered:
-            _store_alice_row(STEERED_NOTICE, variant="notice")
-        elif proc.returncode:
-            _store_alice_row(
-                f"[alice-client: {err[-500:] or f'exited {proc.returncode}'}]", error=True
-            )
-        else:
-            _store_alice_row("[alice returned empty response]")
     finally:
-        _CHAT_HUB.publish({"type": "chat.turn", "turn_id": st.turn_id, "phase": "end"})
+        _CHAT_HUB.publish({
+            "type": "chat.turn", "turn_id": st.turn_id, "phase": "end", "outcome": outcome,
+        })
 
 
 async def _podman_turn_task(prompt: str) -> None:
