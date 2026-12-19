@@ -61,6 +61,17 @@ delivers it after the running tool batch finishes, before the next LLM
 call. Delivery is confirmed from the user ``message_end`` on pi's JSON
 stream; undelivered messages fall back to the daemon's turn-end flush.
 
+Prompt privacy (2026-12-18): nothing the turn carries goes into pi's
+argv or environment — ``ps`` and ``/proc/<pid>/cmdline`` would expose
+it for the whole turn. The prompt is written to pi's stdin (pi reads
+piped stdin to EOF as the initial message). ``append_system_prompt``
+goes into a mode-0600 file in a mode-0700 per-turn temp dir and pi gets
+only the path (``--append-system-prompt`` accepts "text or file"; pi
+reads it at startup, before its first JSON event). The dir is removed
+as soon as pi's first event arrives, and in ``finally`` on success,
+error, timeout or cancel. Env vars carry paths only. Note pi trims
+leading/trailing whitespace of stdin input.
+
 Pi's auto-compaction is not configured here; grand-Alice's expected
 dialogue length (short Signal threads) keeps us well under the
 default threshold. If auto-compaction becomes a problem we can add
@@ -71,13 +82,15 @@ Alice-side cap on transcript length.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import pathlib
 from dataclasses import replace as _dc_replace
 from importlib import resources
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from core.events import EventEmitter
+from core.private_prompt import private_prompt_dir as _private_prompt_dir
 from core.kernel import (
     BlockHandler,
     KernelResult,
@@ -375,7 +388,6 @@ class PiKernel:
         ensure_pi_models_json(emit=self._emit)
 
         handlers = list(handlers or [])
-        argv = self._build_argv(prompt, spec)
         translator = PiEventTranslator(
             self._emit, short_cap=self._cap, stream_partial=spec.stream_partial
         )
@@ -383,9 +395,9 @@ class PiKernel:
         try:
             if spec.max_seconds and spec.max_seconds > 0:
                 async with asyncio.timeout(spec.max_seconds):
-                    await self._drive(argv, spec, translator, handlers)
+                    await self._launch(prompt, spec, translator, handlers)
             else:
-                await self._drive(argv, spec, translator, handlers)
+                await self._launch(prompt, spec, translator, handlers)
         except asyncio.TimeoutError:
             self._emit("timeout", max_seconds=spec.max_seconds)
             # Convert the hard kill into a graceful handoff: fire ONE
@@ -409,9 +421,6 @@ class PiKernel:
         ``WAKE_TIMEOUT`` is the ultimate backstop.
         """
         closeout_spec = _dc_replace(spec, max_seconds=_CLOSEOUT_MAX_SECONDS)
-        closeout_argv = self._build_argv(
-            _CLOSEOUT_PROMPT, closeout_spec, steer=False
-        )
         # Silent translator — close-out output isn't surfaced to handlers
         # or the final KernelResult; it exists only to drive the pi
         # subprocess side effects (file writes) to completion.
@@ -420,8 +429,12 @@ class PiKernel:
         )
         try:
             async with asyncio.timeout(_CLOSEOUT_MAX_SECONDS):
-                await self._drive(
-                    closeout_argv, closeout_spec, closeout_translator, []
+                await self._launch(
+                    _CLOSEOUT_PROMPT,
+                    closeout_spec,
+                    closeout_translator,
+                    [],
+                    steer=False,
                 )
             self._emit("closeout_ok", max_seconds=_CLOSEOUT_MAX_SECONDS)
         except asyncio.TimeoutError:
@@ -433,12 +446,48 @@ class PiKernel:
                 message=str(exc),
             )
 
+    async def _launch(
+        self,
+        prompt: str,
+        spec: KernelSpec,
+        translator: PiEventTranslator,
+        handlers: list[BlockHandler],
+        *,
+        steer: bool = True,
+    ) -> None:
+        """Build argv (no content) and run pi with ``prompt`` on stdin.
+
+        Any file-backed content (the appended system prompt) lives in a
+        private per-turn dir that is removed on pi's first event and,
+        unconditionally, when this returns / raises / is cancelled.
+        """
+        with _private_prompt_dir() as private:
+            append_path: Optional[str] = None
+            if spec.append_system_prompt:
+                append_path = private.write(
+                    "append-system-prompt.md", spec.append_system_prompt
+                )
+            argv = self._build_argv(
+                spec, steer=steer, append_system_prompt_path=append_path
+            )
+            await self._drive(
+                argv,
+                spec,
+                translator,
+                handlers,
+                prompt=prompt,
+                on_first_event=private.cleanup,
+            )
+
     async def _drive(
         self,
         argv: list[str],
         spec: KernelSpec,
         translator: PiEventTranslator,
         handlers: list[BlockHandler],
+        *,
+        prompt: str,
+        on_first_event: Optional[Callable[[], None]] = None,
     ) -> None:
         cwd = str(spec.cwd) if spec.cwd is not None else None
         env: Optional[dict[str, str]] = None
@@ -451,14 +500,33 @@ class PiKernel:
         steer = self._steer if _steer_extension_path() in argv else None
         if steer is not None:
             env = {**(env or os.environ), STEER_DIR_ENV: str(steer.directory)}
-        async for event in stream_pi_events(argv, cwd=cwd, env=env):
-            if steer is not None:
-                steer.observe(event)
-            await translator.handle(event, handlers)
+        events = stream_pi_events(
+            argv, cwd=cwd, env=env, stdin_data=prompt.encode("utf-8")
+        )
+        async with contextlib.aclosing(events):
+            async for event in events:
+                if on_first_event is not None:
+                    # Pi has finished startup (system prompt files read,
+                    # stdin consumed) before it emits anything.
+                    on_first_event()
+                    on_first_event = None
+                if steer is not None:
+                    steer.observe(event)
+                await translator.handle(event, handlers)
 
     def _build_argv(
-        self, prompt: str, spec: KernelSpec, *, steer: bool = True
+        self,
+        spec: KernelSpec,
+        *,
+        steer: bool = True,
+        append_system_prompt_path: Optional[str] = None,
     ) -> list[str]:
+        """Flags, ids and paths only — NEVER prompt or user content.
+
+        The prompt goes to pi on stdin and the appended system prompt
+        as a private file path (see :meth:`_launch`); argv is readable
+        by anyone who can list processes.
+        """
         # Read PI_BIN dynamically so test fixtures + runtime env
         # changes (ALICE_PI_BIN) take effect without needing a
         # module reload of kernels.pi.kernel.
@@ -466,8 +534,7 @@ class PiKernel:
             _transport_mod.pi_bin(),
             "--mode",
             "json",
-            "-p",
-            prompt,
+            "-p",  # print mode; the prompt itself arrives on stdin
             "--no-skills",  # disable directory-based discovery
         ]
         # Session persistence + resume. Pi natively stores one JSONL
@@ -543,8 +610,9 @@ class PiKernel:
         argv.extend(["--model", _normalize_pi_model(spec.model)])
         argv.extend(["--thinking", _thinking_to_pi_arg(spec.thinking)])
 
-        if spec.append_system_prompt:
-            argv.extend(["--append-system-prompt", spec.append_system_prompt])
+        if append_system_prompt_path:
+            # pi resolves an existing path to its file contents.
+            argv.extend(["--append-system-prompt", append_system_prompt_path])
 
         # add_dirs: silently ignored. Anthropic's claude_agent_sdk
         # uses ``add_dirs`` to grant the agent extra read access

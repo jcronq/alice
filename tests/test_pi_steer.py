@@ -214,16 +214,16 @@ async def test_pi_kernel_delivers_steer_pushed_mid_run(fake_pi, tmp_path) -> Non
 
 
 def test_pi_kernel_argv_has_no_steer_extension_without_inbox() -> None:
-    argv = PiKernel(CapturingEmitter())._build_argv("hi", KernelSpec(model="m"))
+    argv = PiKernel(CapturingEmitter())._build_argv(KernelSpec(model="m"))
     assert pi_kernel_mod._steer_extension_path() not in argv
 
 
 def test_pi_kernel_closeout_argv_never_steers(tmp_path) -> None:
     k = PiKernel(CapturingEmitter())
     k.attach_steer(PiSteerInbox(tmp_path / "s").open())
-    assert pi_kernel_mod._steer_extension_path() in k._build_argv("hi", KernelSpec(model="m"))
+    assert pi_kernel_mod._steer_extension_path() in k._build_argv(KernelSpec(model="m"))
     assert pi_kernel_mod._steer_extension_path() not in k._build_argv(
-        "hi", KernelSpec(model="m"), steer=False
+        KernelSpec(model="m"), steer=False
     )
 
 

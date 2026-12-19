@@ -63,6 +63,7 @@ import json
 import pathlib
 import re
 import subprocess
+import tempfile
 import sys
 import time
 from dataclasses import dataclass, field
@@ -661,20 +662,24 @@ def _spawn_claude_detached(
     try:
         stdout_f = open(stdout_path, "wb")
         stderr_f = open(stderr_path, "wb")
+        # Unlinked temp file as the detached child's stdin: holds the
+        # whole prompt (no pipe-buffer limit, no writer to keep alive).
+        prompt_f = tempfile.TemporaryFile()
+        prompt_f.write(prompt.encode("utf-8"))
+        prompt_f.seek(0)
     except OSError:
         return None
     try:
         proc = subprocess.Popen(
             [
                 "claude",
-                "-p",
-                prompt,
+                "-p",  # prompt on stdin — never in argv (ps-visible)
                 "--output-format",
                 "json",
                 "--permission-mode",
                 "acceptEdits",
             ],
-            stdin=subprocess.DEVNULL,
+            stdin=prompt_f,
             stdout=stdout_f,
             stderr=stderr_f,
             start_new_session=True,
@@ -684,12 +689,14 @@ def _spawn_claude_detached(
     except OSError:
         stdout_f.close()
         stderr_f.close()
+        prompt_f.close()
         return None
     finally:
         # The child inherits the fds; the parent can close its copies.
         try:
             stdout_f.close()
             stderr_f.close()
+            prompt_f.close()
         except OSError:
             pass
 

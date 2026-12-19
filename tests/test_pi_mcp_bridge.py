@@ -159,7 +159,7 @@ def test_argv_includes_bridge_and_tool_names(tmp_path, monkeypatch, stub_server,
     url = stub_server(sse=sse)
     _write_config(tmp_path, monkeypatch, {"manga-ui": {"type": "http", "url": url}})
     kernel, emitter = _kernel()
-    argv = kernel._build_argv("hi", KernelSpec(model="m", allowed_tools=["Bash"]))
+    argv = kernel._build_argv(KernelSpec(model="m", allowed_tools=["Bash"]))
 
     assert _mcp_bridge_extension_path() in argv
     assert argv[argv.index(_mcp_bridge_extension_path()) - 1] == "--extension"
@@ -187,7 +187,6 @@ def test_allowed_mcp_tool_not_reported_dropped(tmp_path, monkeypatch, stub_serve
     _write_config(tmp_path, monkeypatch, {"manga-ui": {"type": "http", "url": url}})
     kernel, emitter = _kernel()
     argv = kernel._build_argv(
-        "hi",
         KernelSpec(
             model="m",
             allowed_tools=["Read", "mcp__manga-ui__generate_page", "mcp__other__x"],
@@ -202,7 +201,7 @@ def test_no_tools_list_still_loads_bridge(tmp_path, monkeypatch, stub_server):
     url = stub_server()
     _write_config(tmp_path, monkeypatch, {"manga-ui": {"type": "http", "url": url}})
     kernel, _ = _kernel()
-    argv = kernel._build_argv("hi", KernelSpec(model="m"))
+    argv = kernel._build_argv(KernelSpec(model="m"))
     assert _mcp_bridge_extension_path() in argv
     assert "--tools" not in argv
 
@@ -210,7 +209,7 @@ def test_no_tools_list_still_loads_bridge(tmp_path, monkeypatch, stub_server):
 def test_no_config_is_unchanged(monkeypatch, tmp_path):
     monkeypatch.setenv("ALICE_PI_MCP_CONFIG", str(tmp_path / "missing.json"))
     kernel, emitter = _kernel()
-    argv = kernel._build_argv("hi", KernelSpec(model="m", allowed_tools=["Bash"]))
+    argv = kernel._build_argv(KernelSpec(model="m", allowed_tools=["Bash"]))
     assert _mcp_bridge_extension_path() not in argv
     assert _tools_arg(argv) == ["bash"]
     assert not [e for e in emitter.events if e["event"].startswith("pi_mcp")]
@@ -219,7 +218,7 @@ def test_no_config_is_unchanged(monkeypatch, tmp_path):
 def test_non_http_servers_ignored(tmp_path, monkeypatch):
     _write_config(tmp_path, monkeypatch, {"local": {"type": "stdio", "command": "x"}})
     kernel, emitter = _kernel()
-    argv = kernel._build_argv("hi", KernelSpec(model="m", allowed_tools=["Bash"]))
+    argv = kernel._build_argv(KernelSpec(model="m", allowed_tools=["Bash"]))
     assert _mcp_bridge_extension_path() not in argv
     assert not [e for e in emitter.events if e["event"].startswith("pi_mcp")]
 
@@ -235,7 +234,7 @@ def test_unreachable_server_skipped(tmp_path, monkeypatch, stub_server):
         },
     )
     kernel, emitter = _kernel()
-    argv = kernel._build_argv("hi", KernelSpec(model="m", allowed_tools=["Bash"]))
+    argv = kernel._build_argv(KernelSpec(model="m", allowed_tools=["Bash"]))
     assert _tools_arg(argv) == ["bash", *EXPECTED]
     unreachable = [
         e for e in emitter.events if e["event"] == "pi_mcp_server_unreachable"
@@ -250,7 +249,7 @@ def test_all_servers_unreachable_no_bridge(tmp_path, monkeypatch):
         {"down": {"type": "http", "url": "http://127.0.0.1:1/mcp"}},
     )
     kernel, emitter = _kernel()
-    argv = kernel._build_argv("hi", KernelSpec(model="m", allowed_tools=["Bash"]))
+    argv = kernel._build_argv(KernelSpec(model="m", allowed_tools=["Bash"]))
     assert _mcp_bridge_extension_path() not in argv
     assert _tools_arg(argv) == ["bash"]
     assert [e["event"] for e in emitter.events if e["event"].startswith("pi_mcp")] == [
@@ -281,7 +280,7 @@ async def test_drive_passes_config_env_when_bridged(tmp_path, monkeypatch, stub_
     path = _write_config(tmp_path, monkeypatch, {"s": {"type": "http", "url": url}})
     seen: dict = {}
 
-    async def fake_stream(argv, *, cwd=None, env=None):
+    async def fake_stream(argv, *, cwd=None, env=None, stdin_data=None):
         seen["env"] = env
         if False:
             yield {}
@@ -289,12 +288,12 @@ async def test_drive_passes_config_env_when_bridged(tmp_path, monkeypatch, stub_
     monkeypatch.setattr(pi_kernel_mod, "stream_pi_events", fake_stream)
     kernel, _ = _kernel()
     spec = KernelSpec(model="m", allowed_tools=["Bash"])
-    argv = kernel._build_argv("hi", spec)
-    await kernel._drive(argv, spec, None, [])  # type: ignore[arg-type]
+    argv = kernel._build_argv(spec)
+    await kernel._drive(argv, spec, None, [], prompt="hi")  # type: ignore[arg-type]
     assert seen["env"]["ALICE_PI_MCP_CONFIG"] == path
 
     argv_plain = [a for a in argv if a != _mcp_bridge_extension_path()]
-    await kernel._drive(argv_plain, spec, None, [])  # type: ignore[arg-type]
+    await kernel._drive(argv_plain, spec, None, [], prompt="hi")  # type: ignore[arg-type]
     assert seen["env"] is None
 
 

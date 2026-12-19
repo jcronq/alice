@@ -193,22 +193,22 @@ def test_pi_kernel_argv_normalizes_model_and_threads_thinking() -> None:
     cap = CapturingEmitter()
     kernel = PiKernel(cap)
 
-    bare = kernel._build_argv("hi", KernelSpec(model="gpt-5.3-codex"))
+    bare = kernel._build_argv(KernelSpec(model="gpt-5.3-codex"))
     assert "openai-codex/gpt-5.3-codex" in bare
 
-    explicit = kernel._build_argv("hi", KernelSpec(model="openai-codex/gpt-5.3-codex"))
+    explicit = kernel._build_argv(KernelSpec(model="openai-codex/gpt-5.3-codex"))
     # Already prefixed — leave untouched.
     assert "openai-codex/gpt-5.3-codex" in explicit
     assert "openai-codex/openai-codex/gpt-5.3-codex" not in explicit
 
     with_thinking = kernel._build_argv(
-        "hi", KernelSpec(model="gpt-5.3-codex", thinking="medium")
+        KernelSpec(model="gpt-5.3-codex", thinking="medium")
     )
     assert "--thinking" in with_thinking
     idx = with_thinking.index("--thinking")
     assert with_thinking[idx + 1] == "medium"
 
-    no_thinking = kernel._build_argv("hi", KernelSpec(model="gpt-5.3-codex"))
+    no_thinking = kernel._build_argv(KernelSpec(model="gpt-5.3-codex"))
     assert "--thinking" in no_thinking
     idx = no_thinking.index("--thinking")
     assert no_thinking[idx + 1] == "off"
@@ -226,7 +226,7 @@ def test_pi_kernel_argv_silently_drops_add_dirs() -> None:
         model="gpt-5.3-codex",
         add_dirs=[pathlib.Path("/home/alice/alice-mind"), pathlib.Path("/extra")],
     )
-    argv = kernel._build_argv("hi", spec)
+    argv = kernel._build_argv(spec)
     assert "--add-dir" not in argv
 
 
@@ -238,7 +238,7 @@ def test_pi_kernel_argv_passes_skill_path_when_cwd_has_skills(tmp_path) -> None:
     (skills / "SKILL.md").write_text("---\nname: log-meal\ndescription: x\n---\n")
 
     spec = KernelSpec(model="gpt-5.3-codex", cwd=tmp_path)
-    argv = kernel._build_argv("hi", spec)
+    argv = kernel._build_argv(spec)
     assert "--skill" in argv
     idx = argv.index("--skill")
     assert argv[idx + 1] == str(tmp_path / ".claude" / "skills")
@@ -259,7 +259,7 @@ def test_pi_kernel_argv_translates_tool_names_to_lowercase() -> None:
         model="gpt-5.3-codex",
         allowed_tools=["Bash", "Read", "Write", "Edit", "Glob", "Grep"],
     )
-    argv = kernel._build_argv("hi", spec)
+    argv = kernel._build_argv(spec)
     idx = argv.index("--tools")
     tools = argv[idx + 1].split(",")
     # Glob → find; everything else lowercases.
@@ -273,7 +273,7 @@ def test_pi_kernel_argv_maps_send_message_mcp_tool_to_extension() -> None:
         model="gpt-5.3-codex",
         allowed_tools=["Bash", "mcp__alice__send_message", "mcp__alice__read_memory"],
     )
-    argv = kernel._build_argv("hi", spec)
+    argv = kernel._build_argv(spec)
     idx = argv.index("--tools")
     assert argv[idx + 1] == "bash,send_message"
     assert "--extension" in argv
@@ -437,8 +437,12 @@ async def test_pi_kernel_timeout_fires_closeout_turn(
 
     import asyncio as _asyncio
 
-    async def fake_drive(self, argv, spec, translator, handlers):
-        calls.append({"prompt_argv": argv, "max_seconds": spec.max_seconds})
+    async def fake_drive(
+        self, argv, spec, translator, handlers, *, prompt, on_first_event=None
+    ):
+        calls.append(
+            {"argv": argv, "prompt": prompt, "max_seconds": spec.max_seconds}
+        )
         if len(calls) == 1:
             # First call is the main wake — hang so the outer
             # asyncio.timeout fires.
@@ -464,10 +468,13 @@ async def test_pi_kernel_timeout_fires_closeout_turn(
     assert len(calls) == 2
     # Close-out budget is bounded (~120s per module constant).
     assert calls[1]["max_seconds"] == _pi_kernel._CLOSEOUT_MAX_SECONDS
-    # Prompt argv for the close-out carries the handoff instructions.
-    joined = " ".join(str(x) for x in calls[1]["prompt_argv"])
-    assert "close-out" in joined
-    assert "active-thread.md" in joined
+    # The close-out prompt carries the handoff instructions — on stdin,
+    # never in argv.
+    assert "close-out" in calls[1]["prompt"]
+    assert "active-thread.md" in calls[1]["prompt"]
+    joined = " ".join(str(x) for x in calls[1]["argv"])
+    assert "close-out" not in joined
+    assert "main prompt" not in " ".join(str(x) for x in calls[0]["argv"])
     # Timeout + closeout_ok events both surfaced; result still signals
     # the main-wake timeout so the caller can log + propagate.
     event_names = [e["event"] for e in cap.events]
@@ -487,7 +494,7 @@ async def test_pi_kernel_closeout_timeout_still_returns_timeout_result(
     from kernels.pi import kernel as _pi_kernel
     import asyncio as _asyncio
 
-    async def hanging_drive(self, argv, spec, translator, handlers):
+    async def hanging_drive(self, argv, spec, translator, handlers, **_kw):
         # Both main AND close-out hang.
         await _asyncio.sleep(10)
 
@@ -522,14 +529,14 @@ def test_pi_kernel_argv_drops_tools_without_pi_equivalent() -> None:
         model="gpt-5.3-codex",
         allowed_tools=["WebFetch", "WebSearch"],
     )
-    argv = kernel._build_argv("hi", spec)
+    argv = kernel._build_argv(spec)
     assert "--tools" not in argv
 
     spec_mixed = KernelSpec(
         model="gpt-5.3-codex",
         allowed_tools=["Bash", "WebFetch", "Read"],
     )
-    argv_mixed = kernel._build_argv("hi", spec_mixed)
+    argv_mixed = kernel._build_argv(spec_mixed)
     idx = argv_mixed.index("--tools")
     assert argv_mixed[idx + 1] == "bash,read"
 
@@ -547,7 +554,7 @@ def test_pi_kernel_emits_pi_tool_dropped_event_per_lost_tool() -> None:
         model="gpt-5.3-codex",
         allowed_tools=["Bash", "WebFetch", "WebSearch", "mcp__alice__some_rpc"],
     )
-    kernel._build_argv("hi", spec)
+    kernel._build_argv(spec)
     dropped = [e for e in cap.events if e["event"] == "pi_tool_dropped"]
     tool_names = sorted(e["tool"] for e in dropped)
     assert tool_names == ["WebFetch", "WebSearch", "mcp__alice__some_rpc"]
@@ -572,7 +579,7 @@ def test_pi_kernel_argv_sets_session_dir_when_resume_absent(
     kernel = PiKernel(cap)
 
     spec = KernelSpec(model="gpt-5.3-codex")
-    argv = kernel._build_argv("hi", spec)
+    argv = kernel._build_argv(spec)
 
     assert "--no-session" not in argv
     assert "--session-dir" in argv
@@ -598,7 +605,7 @@ def test_pi_kernel_argv_passes_session_id_when_resume_file_exists(
     cap = CapturingEmitter()
     kernel = PiKernel(cap)
     spec = KernelSpec(model="gpt-5.3-codex", resume=session_id)
-    argv = kernel._build_argv("hi", spec)
+    argv = kernel._build_argv(spec)
 
     assert "--session-dir" in argv
     assert "--session" in argv
@@ -620,7 +627,7 @@ def test_pi_kernel_argv_resume_file_missing_emits_event_and_omits_session(
     cap = CapturingEmitter()
     kernel = PiKernel(cap, correlation_id="turn-xyz")
     spec = KernelSpec(model="gpt-5.3-codex", resume="99999999-no-file-here")
-    argv = kernel._build_argv("hi", spec)
+    argv = kernel._build_argv(spec)
 
     # Dir still passed (so this turn persists for future resume).
     assert "--session-dir" in argv
@@ -650,7 +657,7 @@ def test_pi_kernel_argv_session_dir_unavailable_falls_back_to_no_session(
     cap = CapturingEmitter()
     kernel = PiKernel(cap)
     spec = KernelSpec(model="gpt-5.3-codex", resume="any-id")
-    argv = kernel._build_argv("hi", spec)
+    argv = kernel._build_argv(spec)
 
     assert "--no-session" in argv
     assert "--session-dir" not in argv
@@ -672,7 +679,7 @@ def test_pi_kernel_argv_empty_resume_string_is_treated_as_none(
     cap = CapturingEmitter()
     kernel = PiKernel(cap)
     spec = KernelSpec(model="gpt-5.3-codex", resume="")
-    argv = kernel._build_argv("hi", spec)
+    argv = kernel._build_argv(spec)
     assert "--session" not in argv
     # Empty resume isn't a "missing file" — don't noise the event log.
     missing = [e for e in cap.events if e["event"] == "pi_resume_file_missing"]

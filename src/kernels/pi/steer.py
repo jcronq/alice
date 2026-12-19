@@ -82,7 +82,9 @@ class PiSteerInbox:
         # A leftover dir from a crashed run with the same turn id would
         # replay stale messages; start clean.
         shutil.rmtree(self.directory, ignore_errors=True)
-        self.directory.mkdir(parents=True, exist_ok=True)
+        # Steering text is Jason's message: daemon-user-only dir + files.
+        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(self.directory, 0o700)
         self._active = True
         return self
 
@@ -97,7 +99,9 @@ class PiSteerInbox:
         # time_ns prefix → the extension's lexical sort is arrival order.
         dest = self.directory / f"{time.time_ns():020d}-{entry_id}.json"
         try:
-            tmp.write_text(payload, encoding="utf-8")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
             os.replace(tmp, dest)
         except OSError as exc:
             log.warning("pi steer push failed (%s): %s", entry_id, exc)

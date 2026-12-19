@@ -285,7 +285,7 @@ async def test_pi_kernel_run_invokes_models_staging_once(
 
     # Stub out the actual subprocess driver so we don't need a fake
     # pi binary — we only care that staging fires.
-    async def _fake_drive(self, argv, spec, translator, handlers):
+    async def _fake_drive(self, argv, spec, translator, handlers, **_kw):
         return None
 
     monkeypatch.setattr(PiKernel, "_drive", _fake_drive)
@@ -326,7 +326,7 @@ async def test_pi_kernel_run_does_not_raise_on_staging_failure(
 
     monkeypatch.setattr(kernel_mod, "ensure_pi_models_json", _boom)
 
-    async def _fake_drive(self, argv, spec, translator, handlers):
+    async def _fake_drive(self, argv, spec, translator, handlers, **_kw):
         return None
 
     monkeypatch.setattr(PiKernel, "_drive", _fake_drive)
