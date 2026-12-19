@@ -457,6 +457,24 @@ async def _maybe_dispatch_slash(
     return True
 
 
+
+def _retire_mid_turn(ctx: DaemonContext) -> None:
+    """Turn-end bookkeeping for the channel this turn owned.
+
+    Requeues follow-ups diverted into the mid-turn inbox that no drain
+    delivered, and retires the channel's durable mid-turn-store records.
+    Every handler that sets ``_current_reply_channel`` must call this
+    before restoring the previous channel, on every exit path (success,
+    error, cancellation) — otherwise the records outlive the turn and a
+    later restart replays them as "lost" messages.
+    """
+    channel = getattr(ctx, "_current_reply_channel", None)
+    flush = getattr(ctx, "_flush_mid_turn_inbox", None)
+    if channel is None or flush is None:
+        return
+    with contextlib.suppress(Exception):
+        flush(channel)
+
 async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     """Process a batch of one or more SignalEvents from the same sender.
 
@@ -607,9 +625,8 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         # Drain any messages that arrived for this channel mid-turn
         # but didn't get injected (tool-less turn). They go back onto
         # the dispatcher queue so they become the next turn's prompt.
-        with contextlib.suppress(Exception):
-            ctx._flush_mid_turn_inbox(channel)
         ctx._current_turn_kind = prev_kind
+        _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         for ev in batch:
@@ -802,9 +819,8 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
             await ctx.cli_transport.signal_done(msg.origin)
         # Follow-ups steered at this conversation that never reached
         # the model roll over as the next turn (mirrors handle_signal).
-        with contextlib.suppress(Exception):
-            ctx._flush_mid_turn_inbox(msg.origin)
         ctx._current_turn_kind = prev_kind
+        _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
@@ -903,6 +919,7 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
             with contextlib.suppress(Exception):
                 await ctx.ws_transport.signal_done(msg.origin)
         ctx._current_turn_kind = prev_kind
+        _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
@@ -994,6 +1011,7 @@ async def handle_discord(ctx: DaemonContext, event: "DiscordEvent") -> None:
             )
     finally:
         ctx._current_turn_kind = prev_kind
+        _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
@@ -1080,9 +1098,8 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
                 )
             )
     finally:
-        with contextlib.suppress(Exception):
-            ctx._flush_mid_turn_inbox(msg.origin)
         ctx._current_turn_kind = prev_kind
+        _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
@@ -1186,9 +1203,8 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
                 await ctx.viewer_chat_transport.signal_done(msg.origin)
         # Mid-turn flush mirrors the signal handler: drained-but-unused
         # messages roll over as the next turn's prompt.
-        with contextlib.suppress(Exception):
-            ctx._flush_mid_turn_inbox(msg.origin)
         ctx._current_turn_kind = prev_kind
+        _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
@@ -1279,6 +1295,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
             with contextlib.suppress(Exception):
                 await ctx.a2a_transport.signal_done(msg.origin)
         ctx._current_turn_kind = prev_kind
+        _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
@@ -1499,6 +1516,7 @@ async def handle_emergency(ctx: DaemonContext, event: "EmergencyEvent") -> None:
     finally:
         ctx._emergency_bypass = was_emergency
         ctx._current_turn_kind = prev_kind
+        _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         if path.is_file():
             ctx._emergency_watcher.archive(path, verdict=verdict, action=action)
@@ -1717,6 +1735,10 @@ async def handle_background_task_complete(
         error = f"{type(exc).__name__}: {exc}"
     finally:
         ctx._current_turn_kind = prev_kind
+        # Only when this turn took over a channel; otherwise the current
+        # channel (if any) belongs to someone else.
+        if event.channel is not None:
+            _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         ctx.events.emit(
