@@ -74,6 +74,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 # ─────────────────────────────────────────────────────────────────────
 # 1. Config
@@ -162,15 +163,29 @@ CHAT_ATTACH_DIR = Path(
 # Empty = same path on both sides.
 CHAT_ATTACH_CONTAINER_DIR = os.environ.get("ALICE_CONSOLE_CHAT_ATTACH_CONTAINER_DIR", "").strip()
 CHAT_MAX_FILES = int(os.environ.get("ALICE_CONSOLE_CHAT_MAX_FILES", "5"))
+# 500 MB per file: a few minutes of iPhone 4K/HEVC. Uploads stream to
+# disk end to end (browser → here → status-site), never held in memory.
 CHAT_MAX_FILE_BYTES = int(
-    os.environ.get("ALICE_CONSOLE_CHAT_MAX_FILE_BYTES", str(100 * 1024 * 1024))
+    os.environ.get("ALICE_CONSOLE_CHAT_MAX_FILE_BYTES", str(500 * 1024 * 1024))
 )
-# MIME allowlist — images, PDFs, plain text; kept narrow by default,
-# override with ``ALICE_CONSOLE_CHAT_MIME_ALLOW`` (comma-separated).
+# MIME allowlist — must cover everything <alice-chat>'s ``accept`` offers
+# (web_components/alice_chat/src/chat-helpers.js ACCEPT). Checked against
+# the browser's declared type OR the type guessed from the filename (iOS
+# and some desktops send ``application/octet-stream`` for archives).
+# Override with ``ALICE_CONSOLE_CHAT_MIME_ALLOW`` (comma-separated).
 _DEFAULT_CHAT_MIME_ALLOW = (
     "image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,"
-    "application/pdf,text/plain,text/markdown,application/json"
+    "image/heic,image/heif,"
+    "application/pdf,text/plain,text/markdown,application/json,"
+    "application/zip,application/x-zip-compressed,application/x-tar,"
+    "application/gzip,application/x-gzip,application/x-compressed-tar,"
+    "video/mp4,video/quicktime,video/webm,video/x-m4v"
 )
+for _ext, _mime in (
+    (".mov", "video/quicktime"), (".m4v", "video/x-m4v"), (".webm", "video/webm"),
+    (".heic", "image/heic"), (".heif", "image/heif"),
+):
+    mimetypes.add_type(_mime, _ext)
 CHAT_MIME_ALLOW = set(
     m.strip()
     for m in os.environ.get(
@@ -2911,11 +2926,15 @@ def _podman_prompt(text: str, attachments: list[dict[str, Any]] | None) -> str:
     as a short reference section so Alice can read them if addressed."""
     prompt = text
     if attachments:
-        lines = [
-            f"- {_container_attach_path(a['path'])} "
-            f"({a.get('name') or Path(a['path']).name}, {a.get('bytes', 0)} bytes)"
-            for a in attachments
-        ]
+        vf = _video_frames_mod()
+        lines = []
+        for a in attachments:
+            lines.append(
+                f"- {_container_attach_path(a['path'])} "
+                f"({a.get('name') or Path(a['path']).name}, {a.get('bytes', 0)} bytes)"
+            )
+            if a.get("video") is not None and vf is not None:
+                lines.extend(vf.describe_for_prompt(a, _container_attach_path))
         suffix = "\n\nAttachments (readable paths, may be empty if not needed):\n" + "\n".join(lines)
         prompt = (text + suffix) if text else suffix.lstrip("\n")
     return prompt
@@ -3195,16 +3214,51 @@ def _safe_filename(raw: str) -> str:
     return name
 
 
+def _chat_mime(name: str, declared: str | None) -> str | None:
+    """The allowed MIME type for an upload, or ``None`` if not allowed.
+
+    Accepts the browser's declared type or, failing that, the type the
+    filename implies — iOS / desktop browsers often declare
+    ``application/octet-stream`` (or nothing) for archives and HEIC.
+    """
+    ctype = (declared or "").split(";")[0].strip().lower()
+    guess, enc = mimetypes.guess_type(name)
+    if guess is None and enc in ("gzip", "x-gzip"):  # bare .gz is an "encoding"
+        guess = "application/gzip"
+    if not CHAT_MIME_ALLOW or ctype in CHAT_MIME_ALLOW:
+        return ctype or guess or "application/octet-stream"
+    if guess and guess in CHAT_MIME_ALLOW:
+        return guess
+    return None
+
+
+def _too_big_detail(name: str) -> str:
+    return f"{name} is over the {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB limit"
+
+
+_STAGE_CHUNK = 1024 * 1024
+
+
+def _video_frames_mod() -> Any:
+    """The shared frame extractor (web_components/alice_chat/video_frames.py),
+    or ``None`` if the bundle isn't importable."""
+    try:
+        from web_components.alice_chat import video_frames
+
+        return video_frames
+    except Exception:  # pragma: no cover — bundle stripped
+        return None
+
+
 async def _stage_chat_attachments(
     uploads: list[UploadFile],
 ) -> list[dict[str, Any]]:
-    """Stream uploads to ``CHAT_ATTACH_DIR`` with per-file validation.
+    """Copy uploads to ``CHAT_ATTACH_DIR`` in 1 MB chunks, validating each.
 
-    Returns ``[{name, path, bytes, content_type, data_b64}]`` for each
-    staged file. Callers forward ``data_b64`` to status-site (which
-    expects base64 in its ``files`` array) or pass ``path`` to
-    alice-client in podman-exec mode. Raises HTTPException on client
-    errors.
+    Starlette has already spooled each part to a temp file, so nothing
+    here holds a whole file in memory. Returns ``[{name, path, bytes,
+    content_type}]``. Validates every file before writing any; on error
+    removes whatever was staged. Raises HTTPException on client errors.
     """
     if not uploads:
         return []
@@ -3212,33 +3266,59 @@ async def _stage_chat_attachments(
         raise HTTPException(
             status_code=413, detail=f"at most {CHAT_MAX_FILES} attachments"
         )
-    CHAT_ATTACH_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    staged: list[dict[str, Any]] = []
+    checked: list[tuple[UploadFile, str, str]] = []
     for up in uploads:
         name = _safe_filename(up.filename or "attachment")
-        ctype = (up.content_type or "application/octet-stream").split(";")[0].strip()
-        if CHAT_MIME_ALLOW and ctype not in CHAT_MIME_ALLOW:
+        ctype = _chat_mime(name, up.content_type)
+        if ctype is None:
             raise HTTPException(
-                status_code=415, detail=f"{name}: content type not allowed ({ctype})"
+                status_code=415,
+                detail=f"{name}: file type not allowed ({up.content_type or 'unknown'})",
             )
-        data = await up.read()
-        if len(data) > CHAT_MAX_FILE_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"{name} over {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB",
-            )
-        path = CHAT_ATTACH_DIR / f"{_ulid_ish()}-{name}"
-        path.write_bytes(data)
-        staged.append(
-            {
-                "name": name,
-                "path": str(path),
-                "bytes": len(data),
-                "content_type": ctype,
-                "data_b64": base64.b64encode(data).decode("ascii"),
-            }
-        )
+        size = getattr(up, "size", None)
+        if size is not None and size > CHAT_MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail=_too_big_detail(name))
+        checked.append((up, name, ctype))
+    CHAT_ATTACH_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    staged: list[dict[str, Any]] = []
+    try:
+        for up, name, ctype in checked:
+            path = CHAT_ATTACH_DIR / f"{_ulid_ish()}-{name}"
+            n = 0
+            with open(path, "wb") as out:
+                staged.append(
+                    {"name": name, "path": str(path), "bytes": 0, "content_type": ctype}
+                )
+                while True:
+                    chunk = await up.read(_STAGE_CHUNK)
+                    if not chunk:
+                        break
+                    n += len(chunk)
+                    if n > CHAT_MAX_FILE_BYTES:
+                        raise HTTPException(status_code=413, detail=_too_big_detail(name))
+                    out.write(chunk)
+            staged[-1]["bytes"] = n
+    except BaseException:
+        _discard_staged(staged)
+        raise
     return staged
+
+
+def _discard_staged(staged: list[dict[str, Any]]) -> None:
+    for f in staged:
+        with contextlib.suppress(OSError):
+            Path(f["path"]).unlink()
+
+
+def _annotate_podman_videos(staged: list[dict[str, Any]]) -> None:
+    """podman-exec mode: extract frames next to each staged video with the
+    host's ffmpeg (Alice's container has none). Frames land in
+    ``CHAT_ATTACH_DIR`` so the container sees them via the same mount."""
+    vf = _video_frames_mod()
+    for f in staged:
+        if vf is None or not vf.is_video(f["name"], f.get("content_type")):
+            continue
+        f["video"] = vf.process_video(f["path"])
 
 
 async def _parse_chat_post(
@@ -3255,7 +3335,17 @@ async def _parse_chat_post(
     """
     ctype = (request.headers.get("content-type") or "").lower()
     if ctype.startswith("multipart/"):
-        form = await request.form()
+        # Refuse an oversized body before spooling a byte of it.
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        if declared > CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000:
+            raise HTTPException(
+                status_code=413,
+                detail=f"upload too large (limit {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB per file)",
+            )
+        form = await request.form(max_files=CHAT_MAX_FILES + 1)
         text = str(form.get("text") or "").strip()
         reply_to = str(form.get("reply_to") or "").strip() or None
         client_id = str(form.get("client_id") or "").strip()[:64] or None
@@ -3320,9 +3410,10 @@ def _rewrite_statussite_attachment_urls(
         for att in m.get("attachments") or []:
             if not isinstance(att, dict):
                 continue
-            url = att.get("url")
-            if isinstance(url, str) and url.startswith(_CHAT_UPLOAD_PREFIX):
-                att["url"] = _CHAT_ATTACHMENT_PROXY_PREFIX + url[len(_CHAT_UPLOAD_PREFIX):]
+            for field_ in ("url", "poster_url"):
+                url = att.get(field_)
+                if isinstance(url, str) and url.startswith(_CHAT_UPLOAD_PREFIX):
+                    att[field_] = _CHAT_ATTACHMENT_PROXY_PREFIX + url[len(_CHAT_UPLOAD_PREFIX):]
     return msgs
 
 
@@ -3427,7 +3518,7 @@ def _podman_attachment_path(name: str) -> Path | None:
 
 @app.get("/api/chat/attachments/{path:path}")
 async def chat_attachment_proxy(
-    path: str, _s: dict[str, Any] = Depends(require_session)
+    path: str, request: Request, _s: dict[str, Any] = Depends(require_session)
 ) -> Response:
     """Session-gated route for attachment bytes.
 
@@ -3451,10 +3542,9 @@ async def chat_attachment_proxy(
         if fpath is None:
             raise HTTPException(status_code=404, detail="not found")
         ctype, _ = mimetypes.guess_type(fpath.name)
-        return Response(
-            content=fpath.read_bytes(),
-            media_type=ctype or "application/octet-stream",
-        )
+        # FileResponse streams and answers Range with 206 — <video> on
+        # iOS Safari won't play without it.
+        return FileResponse(fpath, media_type=ctype or "application/octet-stream")
 
     m = _CHAT_ATTACHMENT_DATED_RE.match(path)
     if not m or m.group("fname").startswith("."):
@@ -3463,14 +3553,33 @@ async def chat_attachment_proxy(
     if not key:
         raise HTTPException(status_code=503, detail="status-site key missing")
     c = await _chat_client()
+    # Stream the bytes through and pass Range both ways: videos are big
+    # and iOS Safari's <video> only plays sources that answer 206.
+    fwd = {"Range": request.headers["range"]} if request.headers.get("range") else {}
     try:
-        r = await c.get(f"/chat-upload/{path}", params={"k": key})
+        req = c.build_request("GET", f"/chat-upload/{path}", params={"k": key}, headers=fwd)
+        r = await c.send(req, stream=True)
     except httpx.HTTPError as e:
         raise HTTPException(status_code=502, detail=f"status-site: {e}")
-    if r.status_code != 200:
-        raise HTTPException(status_code=r.status_code, detail="not found")
-    media_type = r.headers.get("content-type") or "application/octet-stream"
-    return Response(content=r.content, media_type=media_type)
+    if r.status_code not in (200, 206):
+        code = r.status_code
+        await r.aclose()
+        if code == 416:
+            raise HTTPException(status_code=416, detail="range not satisfiable")
+        raise HTTPException(status_code=code, detail="not found")
+    headers = {
+        k: r.headers[k]
+        for k in ("content-length", "content-range", "accept-ranges", "last-modified")
+        if k in r.headers
+    }
+    headers["cache-control"] = "private, max-age=3600"
+    return StreamingResponse(
+        r.aiter_raw(),
+        status_code=r.status_code,
+        media_type=r.headers.get("content-type") or "application/octet-stream",
+        headers=headers,
+        background=BackgroundTask(r.aclose),
+    )
 
 
 # Chat POSTs currently being handled. /healthz exposes it so the deploy
@@ -3512,6 +3621,8 @@ async def _chat_post(request: Request) -> Response:
                     status_code=202,
                 )
         now_iso = datetime.now(timezone.utc).isoformat()
+        # Frame extraction (ffmpeg) is blocking; keep the event loop free.
+        await asyncio.to_thread(_annotate_podman_videos, files)
         attach_meta = []
         for f in files:
             stored_name = Path(f["path"]).name
@@ -3524,6 +3635,11 @@ async def _chat_post(request: Request) -> Response:
             ctype = f.get("content_type")
             if ctype:
                 att["content_type"] = ctype
+            if f.get("video") is not None:
+                att["video"] = f["video"]
+                frames = f["video"].get("frames") or []
+                if frames:
+                    att["poster_url"] = _CHAT_ATTACHMENT_PROXY_PREFIX + Path(frames[0]["path"]).name
             attach_meta.append(att)
         user_row = {
             "id": uuid.uuid4().hex,
@@ -3547,8 +3663,13 @@ async def _chat_post(request: Request) -> Response:
 
     key = _status_key()
     if not key:
+        _discard_staged(files)
         raise HTTPException(status_code=503, detail="status-site key missing")
     c = await _chat_client()
+    if files:
+        return await _forward_multipart_to_statussite(
+            c, key, files, text=text, reply_to=reply_to, client_id=client_id
+        )
     # status-site's handle_chat expects the shared key in the BODY
     # (not the ?k= query param — that's for SSE/reads only), plus
     # ``text`` and an optional ``files`` array of ``{name, data (b64)}``.
@@ -3557,8 +3678,6 @@ async def _chat_post(request: Request) -> Response:
         "text": text,
         "source": "alice-console",
     }
-    if files:
-        payload["files"] = [{"name": f["name"], "data": f["data_b64"]} for f in files]
     if reply_to:
         payload["reply_to"] = reply_to
     if client_id:
@@ -3571,6 +3690,52 @@ async def _chat_post(request: Request) -> Response:
         )
     except httpx.HTTPError as e:
         raise HTTPException(status_code=502, detail=f"status-site: {e}")
+
+
+async def _forward_multipart_to_statussite(
+    c: httpx.AsyncClient,
+    key: str,
+    files: list[dict[str, Any]],
+    *,
+    text: str,
+    reply_to: str | None,
+    client_id: str | None,
+) -> Response:
+    """Stream staged files to status-site as ``multipart/form-data``.
+
+    httpx reads each file object in chunks, so a 500 MB clip never sits
+    in memory. status-site stores it, extracts video frames, writes the
+    Speaking surface. The staged copies here are deleted afterwards —
+    status-site owns the durable copy (statussite mode only).
+    """
+    data: dict[str, str] = {"text": text}
+    if reply_to:
+        data["reply_to"] = reply_to
+    if client_id:
+        data["client_id"] = client_id
+    handles = []
+    try:
+        parts = []
+        for f in files:
+            fh = open(f["path"], "rb")
+            handles.append(fh)
+            parts.append(("attachments", (f["name"], fh, f.get("content_type") or "application/octet-stream")))
+        r = await c.post(
+            "/api/chat",
+            params={"k": key},
+            data=data,
+            files=parts,
+            # Upload + frame extraction on a long clip can take a while.
+            timeout=httpx.Timeout(30.0, read=300.0, write=300.0),
+        )
+        return Response(content=r.content, status_code=r.status_code, media_type="application/json")
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"status-site: {e}")
+    finally:
+        for fh in handles:
+            with contextlib.suppress(OSError):
+                fh.close()
+        _discard_staged(files)
 
 
 # ---------- chat rewind / edit / delete ----------

@@ -1,7 +1,7 @@
 """Smoke tests for the alice-console chat POST + GET.
 
 Covers the three features added together:
-  * multipart POST with ``attachments[]`` → forwarded as base64 ``files``
+  * multipart POST with ``attachments[]`` → streamed to status-site as multipart
   * JSON POST backwards compatibility (no attachments)
   * GET /api/chat normalizes to chronological order
   * attachment limits — ``CHAT_MAX_FILES`` (413) and MIME allowlist (415)
@@ -12,7 +12,6 @@ status-site forwarder + auth so no external services are needed.
 """
 from __future__ import annotations
 
-import base64
 import importlib
 import sys
 from pathlib import Path
@@ -44,11 +43,18 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "CHAT_ATTACH_DIR", tmp_path / "attachments")
 
     class FakeClient:
-        async def post(self, path, json=None, **kw):
+        async def post(self, path, json=None, data=None, files=None, params=None, **kw):
+            body = json if json is not None else (data or {})
             forwarded["path"] = path
-            forwarded["text"] = (json or {}).get("text")
+            forwarded["params"] = params
+            forwarded["text"] = body.get("text")
             forwarded["files"] = (json or {}).get("files")
-            forwarded["client_id"] = (json or {}).get("client_id")
+            forwarded["client_id"] = body.get("client_id")
+            # Multipart forward: read the streamed file handles now (the
+            # console closes + deletes its staged copies afterwards).
+            forwarded["parts"] = [
+                (field, (name, fh.read(), ctype)) for field, (name, fh, ctype) in (files or [])
+            ]
             r = MagicMock()
             r.content = b'{"ok":true}'
             r.status_code = 200
@@ -90,7 +96,9 @@ def test_chat_sort_key_orders_mixed_timestamps():
     assert k_int < k_iso < k_missing
 
 
-def test_multipart_post_forwards_base64(client):
+def test_multipart_post_forwards_multipart(client):
+    # Attachments are streamed on to status-site as multipart (key in
+    # ``?k=``), never base64'd into a JSON body held in memory.
     r = client.post(
         "/api/chat",
         data={"text": "hello pic"},
@@ -98,8 +106,13 @@ def test_multipart_post_forwards_base64(client):
     )
     assert r.status_code == 200
     assert client.forwarded["text"] == "hello pic"
-    assert client.forwarded["files"][0]["name"] == "test.png"
-    assert base64.b64decode(client.forwarded["files"][0]["data"]) == b"dummybytes123"
+    assert client.forwarded["params"] == {"k": b"test-key"}
+    assert client.forwarded["files"] is None
+    assert client.forwarded["parts"] == [
+        ("attachments", ("test.png", b"dummybytes123", "image/png"))
+    ]
+    # statussite mode: status-site owns the durable copy; staging is cleared.
+    assert not any(main.CHAT_ATTACH_DIR.iterdir())
 
 
 def test_json_post_still_works_without_attachments(client):
@@ -204,15 +217,26 @@ def test_chat_attachment_proxy_forwards_bytes(monkeypatch):
     """
     seen: dict = {}
 
+    class FakeResp:
+        status_code = 200
+        headers = {"content-type": "image/png", "content-length": "9"}
+
+        async def aiter_raw(self):
+            yield b"PNG-"
+            yield b"BYTES"
+
+        async def aclose(self):
+            seen["closed"] = True
+
     class FakeClient:
-        async def get(self, path, params=None, **kw):
+        def build_request(self, method, path, params=None, headers=None, **kw):
             seen["path"] = path
             seen["params"] = params
-            r = MagicMock()
-            r.status_code = 200
-            r.content = b"PNG-BYTES"
-            r.headers = {"content-type": "image/png"}
-            return r
+            return (method, path)
+
+        async def send(self, req, stream=False):
+            seen["stream"] = stream
+            return FakeResp()
 
     monkeypatch.setattr(main, "_chat_client", AsyncMock(return_value=FakeClient()))
     monkeypatch.setattr(main, "_status_key", lambda: b"test-key")
@@ -225,6 +249,7 @@ def test_chat_attachment_proxy_forwards_bytes(monkeypatch):
             assert r.headers["content-type"].startswith("image/png")
             assert seen["path"] == "/chat-upload/2026-12-15/shot.png"
             assert seen["params"] == {"k": b"test-key"}
+            assert seen["stream"] is True and seen["closed"] is True
     finally:
         main.app.dependency_overrides.pop(main.require_session, None)
 

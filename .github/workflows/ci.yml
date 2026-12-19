@@ -45,6 +45,11 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      # Chat video attachments: frame-extraction tests make a tiny clip
+      # with ffmpeg and skip without it — install so they actually run.
+      - name: Install ffmpeg
+        run: command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+
       - name: pytest
         run: uv run --python ${{ matrix.python-version }} pytest
 
