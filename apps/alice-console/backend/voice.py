@@ -9,7 +9,7 @@ normal ``POST /api/chat`` path, so a voice message is byte-for-byte a
 typed one.
 
 Engines run in-process on the CPU (``ALICE_CONSOLE_VOICE``):
-  * ``local`` (default) — faster-whisper ``small.en`` int8 for STT,
+  * ``local`` (default) — Parakeet TDT 0.6B v3 (onnx-asr int8) for STT (``ALICE_CONSOLE_STT=whisper`` → faster-whisper ``small.en``),
     kokoro-onnx for TTS. CPU only: the hosts' GPUs are the live LLM
     resource. Models load lazily on first use; Kokoro's two model files
     download once into ``ALICE_CONSOLE_VOICE_DIR``.
@@ -38,7 +38,14 @@ VOICE_BACKEND = os.environ.get("ALICE_CONSOLE_VOICE", "local").strip().lower() o
 VOICE_DIR = Path(
     os.environ.get("ALICE_CONSOLE_VOICE_DIR", str(Path.home() / ".cache/alice-console/voice"))
 ).expanduser()
-STT_MODEL = "small.en"
+# STT engine: ``parakeet`` (default) or ``whisper``. See scripts/stt_eval.py
+# for the numbers behind the default.
+STT_ENGINE = os.environ.get("ALICE_CONSOLE_STT", "parakeet").strip().lower() or "parakeet"
+PARAKEET_MODEL = "nemo-parakeet-tdt-0.6b-v3"
+WHISPER_MODEL = "small.en"
+STT_RATE = 16000
+PAD_S = 0.5             # silence added on each side of a clip
+SILENCE_RMS = 0.003     # loudest 30 ms window below this = no speech (~-50 dBFS)
 TTS_VOICE = "af_sarah"
 CPU_THREADS = 8                     # leave the rest of the box alone
 MAX_AUDIO_BYTES = 20 * 1024 * 1024  # ~10 min of opus; PTT clips are seconds
@@ -110,8 +117,46 @@ def wav_bytes(samples: Any, rate: int) -> bytes:
 # ─── engines ─────────────────────────────────────────────────────────────
 
 
+def load_clip(path: Path):
+    """Any browser clip (webm/opus, mp4/aac, wav) → 16 kHz mono float32."""
+    from faster_whisper.audio import decode_audio  # PyAV under the hood
+
+    return decode_audio(str(path), sampling_rate=STT_RATE)
+
+
+def prepare_clip(x):
+    """Pad a push-to-talk clip for the recogniser; None when it holds no speech.
+
+    PTT clips start and stop right on the words, and both model families
+    misread a word that touches the clip edge ("hello" → "below."), so
+    PAD_S of silence goes on each side. A clip whose loudest 30 ms window
+    is below SILENCE_RMS is silence: nothing is run, so the model can't
+    invent a "Thank you." for it.
+    """
+    import numpy as np
+
+    x = np.asarray(x, dtype="float32")
+    f = STT_RATE * 30 // 1000
+    n = len(x) // f
+    if n == 0 or float(np.sqrt((x[: n * f].reshape(n, f) ** 2).mean(axis=1)).max()) < SILENCE_RMS:
+        return None
+    pad = np.zeros(int(PAD_S * STT_RATE), dtype="float32")
+    return np.concatenate([pad, x, pad])
+
+
+_LATIN = re.compile(r"[A-Za-z0-9]")
+
+
+def clean_transcript(text: str) -> str:
+    """Collapse whitespace; "" for output with no English letters or digits
+    (a lone "." on noise, or Parakeet v3 — multilingual — answering a
+    clipped "hello" in Cyrillic)."""
+    text = " ".join((text or "").split())
+    return text if _LATIN.search(text) else ""
+
+
 class FasterWhisperSTT:
-    def __init__(self, model: str = STT_MODEL) -> None:
+    def __init__(self, model: str = WHISPER_MODEL) -> None:
         self._name = model
         self._model = None
         self._lock = threading.Lock()
@@ -128,10 +173,48 @@ class FasterWhisperSTT:
         return self._model
 
     def transcribe(self, path: Path) -> str:
+        x = prepare_clip(load_clip(path))
+        if x is None:
+            return ""
+        # No vad_filter: the user already delimited speech with the button,
+        # and Silero drops a clipped first word outright.
         segments, _info = self._load().transcribe(
-            str(path), language="en", beam_size=1, vad_filter=True,
+            x, language="en", beam_size=5, vad_filter=False,
+            condition_on_previous_text=False, without_timestamps=True,
         )
-        return " ".join(s.text.strip() for s in segments).strip()
+        kept = [s.text.strip() for s in segments
+                if not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)]
+        return clean_transcript(" ".join(kept))
+
+
+class ParakeetSTT:
+    """NVIDIA Parakeet TDT 0.6B (onnx-asr, int8 ONNX, CPU)."""
+
+    def __init__(self, model: str = PARAKEET_MODEL) -> None:
+        self._name = model
+        self._model = None
+        self._lock = threading.Lock()
+
+    def _load(self):
+        with self._lock:
+            if self._model is None:
+                import onnx_asr
+                import onnxruntime as rt
+
+                so = rt.SessionOptions()
+                so.intra_op_num_threads = CPU_THREADS
+                so.inter_op_num_threads = 1
+                self._model = onnx_asr.load_model(
+                    self._name, str(VOICE_DIR / "parakeet" / self._name), quantization="int8",
+                    sess_options=so, providers=["CPUExecutionProvider"],
+                )
+        return self._model
+
+    def transcribe(self, path: Path) -> str:
+        x = prepare_clip(load_clip(path))
+        if x is None:
+            return ""
+        return clean_transcript(self._load().recognize(x, sample_rate=STT_RATE))
 
 
 def _fetch(url: str, dest: Path) -> None:
@@ -203,7 +286,8 @@ def engines() -> tuple[STT, TTS] | None:
         if VOICE_BACKEND == "fake":
             _ENGINES.update(stt=FakeSTT(), tts=FakeTTS())
         else:
-            _ENGINES.update(stt=FasterWhisperSTT(), tts=KokoroTTS())
+            stt = FasterWhisperSTT() if STT_ENGINE == "whisper" else ParakeetSTT()
+            _ENGINES.update(stt=stt, tts=KokoroTTS())
     return _ENGINES["stt"], _ENGINES["tts"]
 
 

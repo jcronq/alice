@@ -81,18 +81,29 @@ fake session, no live Alice):
 
 The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat voice-url="/api/voice">`.
 - **Talk:** hold the mic and release to send, or tap to start and tap again to send (2 min cap).
-  The browser records with MediaRecorder (webm/opus on Chrome, mp4/aac on Safari) and posts
-  to `/api/voice/transcribe`. The transcript then goes through the normal `POST /api/chat`,
+  The browser captures raw PCM with Web Audio and posts a 16 kHz mono WAV to
+  `/api/voice/transcribe` (no MediaRecorder, so no per-browser codec). After the first press the
+  mic stays **warm** (released after 2 min idle, when the tab hides, and on WebKit before a reply
+  plays, because an open mic moves iOS playback to the earpiece). While warm it keeps a 500 ms
+  **pre-roll**, so a word said as the finger lands is not cut. The mic turns red only once real
+  audio is flowing ("Starting mic…" until then), and capture runs 200 ms past release. The transcript then goes through the normal `POST /api/chat`,
   so it is identical to typed text and shows as Jason's bubble.
 - **Listen:** Alice's replies to a voice message are read aloud via `/api/voice/speak` (WAV)
   while the speaker toggle is on (the default, kept in localStorage). Typing a message ends
   conversation mode, so replies to typed messages stay silent. Pressing the mic interrupts
   playback.
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
-  live LLM resource: faster-whisper `small.en` int8 (8 threads) and kokoro-onnx `af_sarah`.
-  Models load in a background thread at startup. Kokoro's model files (~340 MB) download once
-  into `~/.cache/alice-console/voice/`. Warm latency on aimax1 is about 0.4 s STT and 0.3 s TTS
-  for a short sentence. One job of each kind runs at a time. `ALICE_CONSOLE_VOICE=fake|off`.
+  live LLM resource. STT is NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via onnx-asr, 8 threads,
+  CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to faster-whisper `small.en`. Clips
+  are padded with 0.5 s of silence, a silent clip never reaches the model, and output with no
+  English letters is dropped. TTS is kokoro-onnx `af_sarah`. Models load in a background thread
+  at startup and download once into `~/.cache/alice-console/voice/` (Parakeet ~650 MB, Kokoro
+  ~340 MB). Warm latency on aimax1 is about 0.1 s STT for a 1-3 s clip and 0.3 s TTS for a short
+  sentence. One job of each kind runs at a time. `ALICE_CONSOLE_VOICE=fake|off`.
+- **STT eval:** `scripts/stt_eval.py gen --out /tmp/clips` renders Kokoro clips (12 utterances × 4
+  voices × clean / tight / onset-chopped 150 and 300 ms / AAC-mp4 / Opus-webm), and
+  `scripts/stt_eval.py run --clips /tmp/clips --engine parakeet|whisper|whisper-old` reports word
+  accuracy per variant and latency. CPU only.
 - **Secure context:** browsers only grant the mic on https (or localhost). Plain
   `http://10.20.30.177:8089` shows "Voice needs a secure (https) page".
   - **LAN:** `https://console-home.jcronq.com`. A real Let's Encrypt cert via Cloudflare DNS-01,

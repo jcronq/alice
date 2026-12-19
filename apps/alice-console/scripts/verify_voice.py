@@ -97,6 +97,19 @@ async def run(base: str, out: Path, sends: list[dict]) -> list[str]:
         ctx = await browser.new_context(viewport={"width": 1280, "height": 860})
         await ctx.grant_permissions(["microphone"], origin=base)
         await ctx.add_init_script(INIT_JS)
+        # Keep each /transcribe upload's audio bytes (Playwright doesn't expose
+        # multipart blob bodies on the request).
+        await ctx.add_init_script("""
+          window.__uploads = [];
+          const _f = window.fetch;
+          window.fetch = function (url, opts) {
+            if (String(url).endsWith('/transcribe') && opts && opts.body instanceof FormData) {
+              const b = opts.body.get('audio');
+              if (b) b.arrayBuffer().then(a => window.__uploads.push(Array.from(new Uint8Array(a))));
+            }
+            return _f.apply(this, arguments);
+          };
+        """)
         page = await ctx.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -200,9 +213,26 @@ async def run(base: str, out: Path, sends: list[dict]) -> list[str]:
         if n4 != 2:
             fails.append(f"typed message reply was spoken (blob plays={n4})")
 
+        # 5. Warm mic (no reply was spoken since step 3): the press starts
+        #    with pre-roll from before it, so the clip is longer than the hold.
+        if not await page.evaluate("!!document.querySelector('alice-chat')._mic"):
+            fails.append("mic not kept warm between presses")
+        await page.wait_for_timeout(800)
+        await mic.hover()
+        await page.mouse.down()
+        await page.wait_for_timeout(600)
+        await page.mouse.up()
+        await chat.locator(".chat-bubble", has_text="Reply 5").first.wait_for(timeout=15000)
+        clips = [_wav_info(bytes(u)) for u in await page.evaluate("window.__uploads")]
+        if len(clips) != 4 or not all(c and c["rate"] == 16000 and c["peak"] > 500 for c in clips):
+            fails.append(f"uploads are not 16 kHz WAV with audio: {clips!r}")
+        elif clips[-1]["secs"] < 1.0:
+            fails.append(f"warm press has no pre-roll: {clips[-1]['secs']:.2f}s for a 0.6s hold")
+        print("uploads:", clips)
+
         n_voice = await chat.locator(".chat-bubble.jason", has_text=FAKE_TEXT).count()
-        if n_voice != 3:
-            fails.append(f"voice bubbles={n_voice} (want 3)")
+        if n_voice != 4:
+            fails.append(f"voice bubbles={n_voice} (want 4)")
         await page.screenshot(path=str(out / "voice-desktop.png"), full_page=True)
         await page.set_viewport_size(vlb.PHONE)
         await page.wait_for_timeout(800)
@@ -213,6 +243,19 @@ async def run(base: str, out: Path, sends: list[dict]) -> list[str]:
             print("browser console:", *console[-15:], sep="\n  ")
         await browser.close()
     return fails
+
+
+def _wav_info(body: bytes) -> dict | None:
+    """The multipart upload's WAV part → rate / seconds / int16 peak."""
+    import struct
+
+    i = body.find(b"RIFF")
+    if i < 0 or body[i + 8:i + 12] != b"WAVE":
+        return None
+    rate = struct.unpack_from("<I", body, i + 24)[0]
+    n = struct.unpack_from("<I", body, i + 40)[0]
+    pcm = struct.unpack_from(f"<{n // 2}h", body, i + 44)
+    return {"rate": rate, "secs": round(n / 2 / rate, 2), "peak": max(map(abs, pcm), default=0)}
 
 
 def main() -> int:
