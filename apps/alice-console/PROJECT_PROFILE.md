@@ -215,13 +215,14 @@ its own. `backend/security.py`:
   `localhost`, `*.local/.lan/.home.arpa/.localdomain/.internal`, `*.jcronq.com`.
   Anything else → 421.
 - **Body caps** — public routes 64 KiB (login form, passkey JSON);
-  authenticated routes the chat-upload ceiling. Enforced on `Content-Length`
-  and on streamed (chunked) bytes → 413.
+  authenticated routes the chat-upload ceiling, `/api/voice/*` one 20 MB clip.
+  Enforced on `Content-Length` and on streamed (chunked) bytes → 413.
 - **WebSockets** — none today; the middleware closes any WebSocket that is
   cross-origin, on an unknown host, or without a session.
 - **Attachments** — never served with an executable/document type (js, html,
-  svg, xml, css → `application/octet-stream` + `attachment`), and get their
-  own `sandbox` CSP. The status-site proxy path refuses `% ? # \`.
+  svg, any `*/xml` / `*+xml`, css → `application/octet-stream` + `attachment`),
+  and get their own `sandbox` CSP. An upload whose filename implies an active
+  type that isn't on the allowlist (`x.html` declared `image/png`) → 415. The status-site proxy path refuses `% ? # \`.
 - **Raw config routes** — `pi-models.json` `apiKey` values go out as
   `__redacted_apiKey_<n>__` tokens and are restored on diff/apply.
 - **Sign out everywhere** — Account tab → `POST /api/account/sessions/revoke`
