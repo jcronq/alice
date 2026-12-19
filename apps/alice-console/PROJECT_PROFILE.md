@@ -181,11 +181,47 @@ Never run chat/e2e passes against a live Alice beyond one short "ping".
 - **Same code on every host.** No `if instance == ...` branches; differences
   go in `console.env`. Keep knobs YAGNI — one per real host difference.
 - **Never write plaintext credentials back to the UI.** Only masked values leave the server.
-- **All /api/* paths require a valid session cookie.** `/login` is the only unauthenticated POST.
+- **Every path requires a valid session cookie** except the explicit allowlist
+  `backend/security.py:PUBLIC_PATHS` (login page + assets, `/logout`, `/healthz`,
+  passkey login ceremony, static code bundles). Enforced by middleware, so a
+  route that forgets `Depends(require_session)` is still gated. Adding to the
+  allowlist is a security decision — `tests/test_alice_console_security.py`
+  pins it.
 - **Diff before apply** on every config write. Parse errors block the write.
 - **sudo docker exec** must stay passwordless on docker hosts — the Services tab assumes it.
 - **statussite mode never writes `.chat.jsonl`** — status-site owns it.
 - **Inference tab reads metadata only** — never message/prompt content.
+
+## Security (internet exposure via Cloudflare Tunnel)
+
+Cloudflare Access is the first gate; the console's own login must stand on
+its own. `backend/security.py`:
+
+- **Session gate** — deny-by-default middleware (above). `/docs`, `/redoc`,
+  `/openapi.json` are disabled. `/healthz` returns only `ok` + `chat_inflight`
+  (config is on `/api/me`).
+- **Cookie** — HttpOnly, SameSite=Strict, 30 days; `Secure` only when the
+  browser is on https. cloudflared reaches the console on 127.0.0.1 with
+  `X-Forwarded-Proto: https`; uvicorn `--proxy-headers
+  --forwarded-allow-ips=127.0.0.1` (in the unit) trusts that from loopback
+  only, so a LAN client can't spoof it.
+- **CSRF** — unsafe methods with a cross-origin (or `null`) `Origin`/`Referer`
+  get 403. No Origin and no Referer = non-browser client, allowed.
+- **Brute force** — in-memory, 5 failures / 15 min per client IP, 30 / 15 min
+  globally → 429. Client IP is `CF-Connecting-IP` only from a loopback peer.
+- **Headers** — strict CSP (`script-src 'self'`, no inline scripts — keep JS in
+  files), `frame-ancestors 'none'`, nosniff, `Referrer-Policy: same-origin`,
+  `Permissions-Policy: microphone=(self)`, HSTS on https. Chat markdown escapes
+  raw HTML (Alice's replies can carry prompt-injected markup).
+- **Account tab** — change password (≥12 chars; rotates `session_key`, so every
+  other session dies) and passkeys (WebAuthn, py_webauthn). Passkeys live in
+  `passkeys.json` next to the auth file (mode 600). They need a secure
+  context: rpId = the hostname when it is `*.jcronq.com` (https), or
+  `localhost` from a loopback peer (browser tests). **Plain-http LAN access
+  (http://10.20.30.177:8089) is password-only.** A passkey registered on the
+  tunnel hostname only works on that hostname.
+- Browser pass (fakes, virtual authenticator):
+  `python3 apps/alice-console/scripts/verify_account_security.py --out /tmp/account-shots`
 
 ## Inference tab — request attribution
 

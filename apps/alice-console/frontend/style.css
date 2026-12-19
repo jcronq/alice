@@ -1393,3 +1393,27 @@ table.channels-table select {
   .pm-label { min-height: 44px; }
   .pm-check input { width: 22px; height: 22px; }
 }
+
+/* ─── passkeys + account ─── */
+.login-form .passkey-btn { margin-top: 0.5rem; border-color: var(--border); }
+.account-shell {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1rem 1.2rem;
+  max-width: 560px;
+  display: flex; flex-direction: column; gap: 1.4rem;
+}
+.account-form { display: flex; flex-direction: column; gap: 0.4rem; }
+.account-form label {
+  font-size: 0.8rem; color: var(--text-muted);
+  text-transform: uppercase; letter-spacing: 0.08em; margin-top: 0.3rem;
+}
+.account-form button, .account-actions { margin-top: 0.6rem; }
+.account-msg.ok { color: var(--accent); }
+.account-msg.err { color: var(--err); }
+.passkey-list { list-style: none; padding: 0; margin: 0.4rem 0; }
+.passkey-list li {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 0.4rem 0; border-bottom: 1px solid var(--border-soft);
+}

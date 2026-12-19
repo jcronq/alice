@@ -14,7 +14,10 @@ Environment=HOME=%h
 Environment=ALICE_CONSOLE_PORT=8089
 EnvironmentFile=-%h/.config/alice-console/console.env
 WorkingDirectory=@ROOT@/apps/alice-console
-ExecStart=@ROOT@/apps/alice-console/venv/bin/uvicorn backend.main:app --host 0.0.0.0 --port ${ALICE_CONSOLE_PORT} --log-level info
+# --proxy-headers trusts X-Forwarded-Proto/-For ONLY from 127.0.0.1
+# (cloudflared): tunnel requests get Secure cookies + the real client IP
+# for login rate limiting; a LAN client can't spoof either.
+ExecStart=@ROOT@/apps/alice-console/venv/bin/uvicorn backend.main:app --host 0.0.0.0 --port ${ALICE_CONSOLE_PORT} --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-server-header --log-level info
 Restart=on-failure
 RestartSec=3
 

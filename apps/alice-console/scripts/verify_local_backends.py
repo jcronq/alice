@@ -43,7 +43,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
 APP_DIR = Path(__file__).resolve().parents[1]
-TABS = ["chat", "config", "services", "inference", "models", "credentials"]
+TABS = ["chat", "config", "services", "inference", "models", "credentials", "account"]
 PASSWORD = "local-test-pw"
 # aimax1 runs its llama-servers locally; Bazzite points at another host's.
 # 127.0.0.2 is still loopback, but the console treats it as remote (it's
@@ -261,6 +261,9 @@ async def check_instance(base: str, mode: str, out: Path, backend_sends) -> list
         page = await (await browser.new_context(viewport={"width": 1400, "height": 900})).new_page()
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
+        # The console sends a strict CSP; any violation means the UI broke.
+        csp: list[str] = []
+        page.on("console", lambda m: csp.append(m.text) if "Content Security Policy" in m.text else None)
 
         await page.goto(f"{base}/login")
         await page.fill("#username", "jason")
@@ -328,6 +331,8 @@ async def check_instance(base: str, mode: str, out: Path, backend_sends) -> list
             await page.screenshot(path=str(out / f"{mode}-{tab}-phone.png"), full_page=True)
         if errors:
             fails.append(f"{mode}: page errors: {errors[:3]}")
+        if csp:
+            fails.append(f"{mode}: CSP violations: {csp[:3]}")
         await browser.close()
     return fails
 

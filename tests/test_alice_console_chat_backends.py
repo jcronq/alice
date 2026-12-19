@@ -433,11 +433,17 @@ def test_statussite_send_forwards_once_and_stores_nothing_locally(monkeypatch, t
     assert not log.exists()
 
 
-def test_healthz_reports_config_and_inflight():
+def test_healthz_reports_inflight_only_config_behind_session():
     with TestClient(main.app) as c:
         h = c.get("/healthz").json()
-    assert h["ok"] and h["chat_inflight"] == 0
-    assert h["chat_mode"] == main.CHAT_MODE and h["instance"] == main.ALICE_CONSOLE_INSTANCE
+        # Unauthenticated: liveness + the deploy idle-wait counter, no config.
+        assert h == {"ok": True, "chat_inflight": 0}
+        main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+        try:
+            me = c.get("/api/me").json()
+        finally:
+            main.app.dependency_overrides.pop(main.require_session, None)
+    assert me["chat_mode"] == main.CHAT_MODE and me["instance"] == main.ALICE_CONSOLE_INSTANCE
 
 
 @pytest.mark.parametrize(
