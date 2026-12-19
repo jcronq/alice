@@ -123,8 +123,10 @@ const HTML = `
         <input type="file" multiple hidden accept="${ACCEPT}">
         Attach
       </label>
-      <span class="composer-hint muted">Enter to send · Shift+Enter for newline</span>
-      <button type="submit" class="btn-primary" part="btn-send">Send</button>
+      <span class="send-wrap">
+        <button type="submit" class="btn-primary" part="btn-send">Send</button>
+        <span class="send-hint" part="send-hint" id="ac-send-hint" role="tooltip">Enter to send · Shift+Enter for newline</span>
+      </span>
     </div>
   </form>
 </section>
@@ -451,10 +453,56 @@ const STYLE = `
   align-items: center;
   gap: 8px;
 }
-.chat-composer .composer-hint {
-  flex: 1;
-  color: var(--ac-muted);
-  font-size: 0.75rem;
+/* Attach left, Send right. The keyboard hint is a tooltip on the Send
+   button — desktop only (fine pointer + hover). Touch devices never see
+   it: no hover there, and Enter's meaning is moot on a soft keyboard. */
+.chat-composer .send-wrap {
+  position: relative;
+  margin-left: auto;
+  display: inline-flex;
+}
+.send-hint { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .send-hint {
+    display: block;
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+    z-index: 5;
+    white-space: nowrap;
+    pointer-events: none;
+    padding: 5px 9px;
+    border-radius: 6px;
+    background: var(--ac-fg);
+    color: var(--ac-bg);
+    font-size: 0.75rem;
+    line-height: 1.3;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.28);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(3px);
+    transition: opacity 0.12s, transform 0.12s, visibility 0s linear 0.12s;
+  }
+  .send-hint::after {
+    content: "";
+    position: absolute;
+    top: 100%;
+    right: 28px;
+    border: 5px solid transparent;
+    border-top-color: var(--ac-fg);
+  }
+  .btn-primary:hover + .send-hint,
+  .btn-primary:focus-visible + .send-hint {
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+    transition-delay: 0.25s, 0.25s, 0s;
+  }
+  .btn-primary:focus-visible + .send-hint { transition-delay: 0s; }
+  .send-wrap.hint-dismissed .send-hint { opacity: 0; visibility: hidden; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .send-hint { transition: none !important; transform: none !important; }
 }
 .attachments {
   display: flex;
@@ -804,6 +852,7 @@ export class AliceChatElement extends HTMLElement {
     this._jumpBtn = r.querySelector(".jump-latest");
     this._jumpLabel = r.querySelector(".jump-label");
     this._composerErr = r.querySelector(".composer-error");
+    this._wireSendHint(r);
 
     // Instance label
     const inst = this.getAttribute("instance-id") || "";
@@ -850,6 +899,29 @@ export class AliceChatElement extends HTMLElement {
 
     // Boot
     this._loadHistory().then(() => this._startStream());
+  }
+
+  // Send-button tooltip: only described (aria-describedby) where it can
+  // actually show — fine pointer + hover. Escape dismisses it (WCAG 1.4.13)
+  // until the pointer / focus leaves the button.
+  _wireSendHint(r) {
+    const btn = r.querySelector(".send-wrap .btn-primary");
+    const wrap = r.querySelector(".send-wrap");
+    if (!btn || !wrap) return;
+    const mq = typeof matchMedia === "function"
+      ? matchMedia("(hover: hover) and (pointer: fine)") : null;
+    const sync = () => {
+      if (mq && mq.matches) btn.setAttribute("aria-describedby", "ac-send-hint");
+      else btn.removeAttribute("aria-describedby");
+    };
+    sync();
+    if (mq && mq.addEventListener) mq.addEventListener("change", sync);
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") wrap.classList.add("hint-dismissed");
+    });
+    const reset = () => wrap.classList.remove("hint-dismissed");
+    btn.addEventListener("blur", reset);
+    btn.addEventListener("mouseleave", reset);
   }
 
   disconnectedCallback() {
