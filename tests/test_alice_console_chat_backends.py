@@ -46,11 +46,30 @@ class _FakeStream:
         return b""
 
 
+class _FakeStdin:
+    """Captures what the console writes to alice-client's stdin."""
+
+    def __init__(self) -> None:
+        self.data = b""
+        self.closed = False
+
+    def write(self, b: bytes) -> None:
+        assert not self.closed, "write after close"
+        self.data += b
+
+    async def drain(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
 class _FakeProc:
-    """Stands in for ``podman exec … alice-client --json -p``: streams
-    the configured wire events as JSON lines."""
+    """Stands in for ``podman exec … alice-client --json -p -``: takes the
+    prompt on stdin, streams the configured wire events as JSON lines."""
 
     def __init__(self, events: list[dict], rc: int = 0, hang: bool = False, delay: float = 0.0):
+        self.stdin = _FakeStdin()
         self.stdout = _FakeStream([(json.dumps(e) + "\n").encode() for e in events], delay, hang)
         self.stderr = _FakeStream([])
         self.returncode = None
@@ -91,6 +110,7 @@ def podman(monkeypatch, tmp_path):
     reply = {"events": _wire(), "hang": False, "rc": 0, "delay": 0.0}
 
     async def fake_exec(*cmd, **kw):
+        assert kw.get("stdin") == asyncio.subprocess.PIPE, "prompt must go via stdin"
         calls.append(list(cmd))
         p = _FakeProc(reply["events"], rc=reply["rc"], hang=reply["hang"], delay=reply["delay"])
         procs.append(p)
@@ -150,7 +170,11 @@ def test_podman_send_returns_202_immediately_then_stores_reply(podman):
     # Mid-turn steering (alice#966): every send shares one conversation.
     assert "ALICE_CLI_CONVERSATION=alice-console" in cmd
     assert "--json" in cmd
-    assert cmd[-2:] == ["-p", "ping"]
+    # Privacy: message text never in argv — it goes on stdin, then EOF.
+    assert cmd[-2:] == ["-p", "-"]
+    assert not any("ping" in a for a in cmd)
+    assert podman.procs[0].stdin.data == b"ping"
+    assert podman.procs[0].stdin.closed
 
     msgs = podman.get("/api/chat").json()["messages"]
     assert [m["text"] for m in msgs] == ["ping", "pong"]  # reply stored once (chunk ignored)
@@ -213,8 +237,11 @@ def test_podman_attachment_path_mapped_into_container(podman):
     )
     assert r.status_code == 202, r.text
     podman.settle()
-    prompt = podman.calls[0][-1]
-    assert "/state/att/" in prompt and "a.txt" in prompt
+    prompt = podman.procs[0].stdin.data.decode()
+    assert "/state/att/" in prompt and "a.txt" in prompt and prompt.startswith("see file")
+    # Neither the text nor the attachment path/name leaks into argv.
+    argv = " ".join(podman.calls[0])
+    assert "see file" not in argv and "/state/att" not in argv and "a.txt" not in argv
     att = r.json()["user"]["attachments"][0]
     assert att["url"].startswith("/api/chat/attachments/")
     got = podman.get(att["url"])
@@ -432,3 +459,23 @@ def test_hostinfo_url_follows_llama_host():
     assert gpu == "http://10.0.0.5:9621/api/v1/gpu"
     assert host == "http://10.0.0.5:9621/api/v1/host"
     assert main._resolve_hostinfo_urls({"port": 1})[0].startswith("http://127.0.0.1:9621/")
+
+
+def test_podman_secret_message_never_in_argv(podman):
+    """Regression for the Dec 18 privacy bug: ``ps -o args`` / /proc cmdline
+    showed chat text for the whole turn. Multi-line + unicode text must
+    arrive byte-exact on stdin and nowhere in argv."""
+    secret = "SECRET-7f3a line one\nline two — ünïcode"
+    assert podman.post("/api/chat", json={"text": secret}).status_code == 202
+    podman.settle()
+    argv = podman.calls[0]
+    assert all("SECRET-7f3a" not in a and "line two" not in a for a in argv)
+    assert podman.procs[0].stdin.data.decode("utf-8") == secret
+    assert podman.procs[0].stdin.closed
+
+
+def test_podman_client_cmd_has_no_prompt_param():
+    import inspect
+
+    assert not inspect.signature(main._podman_client_cmd).parameters
+    assert main._podman_client_cmd()[-3:] == ["--json", "-p", "-"]

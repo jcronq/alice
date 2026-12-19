@@ -3,7 +3,7 @@
 
 Everything is LOCAL and FAKE (no live Alice, no live LLM, no live console):
 a fresh alice-console in ``podman-exec`` mode with a fake ``podman`` on
-PATH that answers like ``alice-client --json -p`` — it streams a reply as
+PATH that answers like ``alice-client --json -p -`` — it streams a reply as
 growing ``draft`` events (~100 ms apart), then ``reply`` + ``chunk`` +
 ``done``, exactly the wire the speaking daemon emits.
 
@@ -121,7 +121,8 @@ FAKE_PODMAN = textwrap.dedent('''\
     if not os.environ.get("FAKE_REEXEC"):
         with open(os.environ["FAKE_PODMAN_LOG"], "a") as fh:
             fh.write(json.dumps(argv) + "\\n")
-    prompt = argv[argv.index("-p") + 1] if "-p" in argv else ""
+    # `-p -`: prompt on stdin, EOF-terminated (a re-exec gets it via env).
+    prompt = os.environ["FAKE_PROMPT"] if os.environ.get("FAKE_REEXEC") else sys.stdin.read()
     final = os.environ["FAKE_FINAL"]
     tid = "t" + str(int(time.time() * 1000))
     def out(ev):
@@ -132,6 +133,7 @@ FAKE_PODMAN = textwrap.dedent('''\
             # The daemon pieces need the daemon's deps (core.kernel imports
             # the Claude SDK); re-run this fake under an interpreter that has them.
             os.environ["FAKE_REEXEC"] = "1"
+            os.environ["FAKE_PROMPT"] = prompt
             os.execv(py, [py, __file__, *argv])
         long_turn(tid, out); sys.exit(0)
     if "lose connection" in prompt:
