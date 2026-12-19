@@ -1892,5 +1892,5 @@
   // ─── bootstrap ───
   loadMe();
   const initial = (location.hash || "#chat").slice(1);
-  activateTab(["chat","config","services","inference","models","credentials"].includes(initial) ? initial : "chat");
+  activateTab(["chat","config","services","inference","models","credentials","account"].includes(initial) ? initial : "chat");
 })();

@@ -939,7 +939,16 @@ async function _loadMarked(baseUrl) {
       const src = new URL("./marked.min.js", baseUrl).href;
       await import(/* @vite-ignore */ src);
       // marked exposes a global; tolerate either shape.
-      return (globalThis.marked || null);
+      const m = globalThis.marked || null;
+      // Raw HTML in a message renders as text, never as markup: Alice's
+      // replies can carry prompt-injected HTML, and a console that drives
+      // Alice must not run it. (The host CSP is the second layer.)
+      if (m && typeof m.use === "function") {
+        const esc = (s) => String(s).replace(/[&<>"']/g, (c) => (
+          {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+        m.use({renderer: {html: (html) => esc(typeof html === "string" ? html : (html && html.text) || "")}});
+      }
+      return m;
     } catch {
       return null;
     }

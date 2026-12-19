@@ -77,6 +77,8 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
+from . import security as _security
+
 # ─────────────────────────────────────────────────────────────────────
 # 1. Config
 # ─────────────────────────────────────────────────────────────────────
@@ -359,8 +361,8 @@ def _load_auth() -> dict[str, Any]:
     return json.loads(AUTH_FILE.read_text())
 
 
-def _scrypt_verify(password: str, salt: bytes, expected: bytes) -> bool:
-    actual = hashlib.scrypt(
+def _scrypt(password: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(
         password.encode("utf-8"),
         salt=salt,
         n=SCRYPT_N,
@@ -368,7 +370,50 @@ def _scrypt_verify(password: str, salt: bytes, expected: bytes) -> bool:
         p=SCRYPT_P,
         dklen=SCRYPT_KEY_LEN,
     )
-    return hmac.compare_digest(actual, expected)
+
+
+def _scrypt_verify(password: str, salt: bytes, expected: bytes) -> bool:
+    return hmac.compare_digest(_scrypt(password, salt), expected)
+
+
+def _password_ok(auth: dict[str, Any], password: str) -> bool:
+    return _scrypt_verify(password, _b64d(auth["salt"]), _b64d(auth["hash"]))
+
+
+def _b64e(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def _session_ok(cookie: str | None) -> bool:
+    """Valid, unexpired session cookie signed with the current key."""
+    if not cookie:
+        return False
+    try:
+        return _verify_session(_b64d(_load_auth()["session_key"]), cookie) is not None
+    except Exception:
+        return False
+
+
+def _issue_session(request: Request, resp: Response, auth: dict[str, Any]) -> None:
+    """Sign a fresh session and set the cookie. ``Secure`` only when the
+    browser is on https (the tunnel) — plain-http LAN access must keep
+    working, and a Secure cookie would never be sent back over http."""
+    now = int(time.time())
+    payload = {
+        "u": auth["username"],
+        "iat": now,
+        "exp": now + SESSION_TTL_SECONDS,
+        "nonce": secrets.token_urlsafe(8),
+    }
+    resp.set_cookie(
+        SESSION_COOKIE,
+        _sign_session(_b64d(auth["session_key"]), payload),
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="strict",
+        secure=_security.is_https(request),
+        path="/",
+    )
 
 
 def _sign_session(session_key: bytes, payload: dict[str, Any]) -> str:
@@ -974,8 +1019,15 @@ def _write_env_file(updates: dict[str, str]) -> None:
     # Backup with a timestamp (for parity with config writes).
     bak = ENV_FILE.with_suffix(ENV_FILE.suffix + f".bak-{int(time.time())}")
     if ENV_FILE.exists():
-        bak.write_bytes(ENV_FILE.read_bytes())
-    ENV_FILE.write_text(new_text)
+        # Backups hold every secret too — owner-only, like the env file.
+        fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(ENV_FILE.read_bytes())
+        ENV_FILE.write_text(new_text)
+    else:
+        fd = os.open(ENV_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(new_text)
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -2780,7 +2832,21 @@ def _recent_requests_view(now: float) -> dict[str, Any]:
 # ─────────────────────────────────────────────────────────────────────
 
 
-app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None)
+# No /docs, /redoc or /openapi.json: the schema is a map of every
+# privileged endpoint and nothing here consumes it.
+app = FastAPI(
+    title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None, openapi_url=None
+)
+# Deny-by-default session gate + CSRF origin check + security headers
+# (backend/security.py). Every route not on security.PUBLIC_PATHS needs a
+# session even if it forgets Depends(require_session). Tests that
+# override require_session bypass the gate the same way.
+app.add_middleware(
+    _security.SecurityMiddleware,
+    session_ok=_session_ok,
+    cookie_name=SESSION_COOKIE,
+    bypass=lambda: require_session in app.dependency_overrides,
+)
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -2815,14 +2881,7 @@ async def index(
 ) -> Response:
     # If no session cookie, redirect to /login so Jason lands on the
     # form; the SPA otherwise 401s every /api call and shows nothing.
-    if session is None:
-        return RedirectResponse(url="/login", status_code=302)
-    try:
-        auth = _load_auth()
-        key = _b64d(auth["session_key"])
-        if _verify_session(key, session) is None:
-            return RedirectResponse(url="/login", status_code=302)
-    except Exception:
+    if not _session_ok(session):
         return RedirectResponse(url="/login", status_code=302)
     return FileResponse(FRONTEND_DIR / "index.html")
 
@@ -2863,41 +2922,32 @@ async def favicon() -> Response:
 
 @app.post("/login")
 async def login_post(
-    response: Response,
+    request: Request,
     username: str = Form(...),
     password: str = Form(...),
 ) -> Response:
+    ip = _security.LIMITER.guard(request)
     auth = _load_auth()
-    if username != auth["username"]:
+    # Always pay the scrypt cost, so a wrong username isn't faster.
+    user_ok = hmac.compare_digest(username.encode(), auth["username"].encode())
+    pw_ok = _password_ok(auth, password)
+    if not (user_ok and pw_ok):
+        _security.LIMITER.fail(ip)
+        log.warning("login failed from %s", ip)
         raise HTTPException(status_code=401, detail="bad credentials")
-    salt = _b64d(auth["salt"])
-    expected = _b64d(auth["hash"])
-    if not _scrypt_verify(password, salt, expected):
-        raise HTTPException(status_code=401, detail="bad credentials")
-    key = _b64d(auth["session_key"])
-    payload = {
-        "u": username,
-        "iat": int(time.time()),
-        "exp": int(time.time()) + SESSION_TTL_SECONDS,
-        "nonce": secrets.token_urlsafe(8),
-    }
-    cookie = _sign_session(key, payload)
+    _security.LIMITER.success(ip)
     resp = JSONResponse({"ok": True, "redirect": "/"})
-    resp.set_cookie(
-        SESSION_COOKIE,
-        cookie,
-        max_age=SESSION_TTL_SECONDS,
-        httponly=True,
-        samesite="strict",
-        path="/",
-    )
+    _issue_session(request, resp, auth)
     return resp
 
 
 @app.post("/logout")
-async def logout() -> Response:
+async def logout(request: Request) -> Response:
     resp = JSONResponse({"ok": True})
-    resp.delete_cookie(SESSION_COOKIE, path="/")
+    resp.delete_cookie(
+        SESSION_COOKIE, path="/", httponly=True, samesite="strict",
+        secure=_security.is_https(request),
+    )
     return resp
 
 
@@ -2909,6 +2959,8 @@ async def me(session: dict[str, Any] = Depends(require_session)) -> dict[str, An
         "app": APP_NAME,
         "version": APP_VERSION,
         "instance": ALICE_CONSOLE_INSTANCE,
+        "chat_mode": CHAT_MODE,
+        "chat_trace": CHAT_TRACE,
     }
 
 
@@ -4897,6 +4949,9 @@ async def credentials_set(
     value = body.get("value", "")
     if not isinstance(value, str) or not value:
         raise HTTPException(status_code=400, detail="value required")
+    # A newline would smuggle extra KEY=value lines into the env file.
+    if re.search(r"[\x00-\x1f\x7f]", value):
+        raise HTTPException(status_code=400, detail="value must not contain control characters")
     if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key):
         raise HTTPException(status_code=400, detail="bad key")
     _write_env_file({key: value})
@@ -5044,15 +5099,9 @@ async def _inference_shutdown() -> None:
 
 @app.get("/healthz")
 async def healthz() -> dict[str, Any]:
-    return {
-        "ok": True,
-        "app": APP_NAME,
-        "version": APP_VERSION,
-        "instance": ALICE_CONSOLE_INSTANCE,
-        "chat_mode": CHAT_MODE,
-        "chat_trace": CHAT_TRACE,
-        "chat_inflight": _CHAT_INFLIGHT,
-    }
+    # Unauthenticated: liveness + what deploy.sh's idle-wait needs, nothing
+    # about the host's config (that's on /api/me behind the session).
+    return {"ok": True, "chat_inflight": _CHAT_INFLIGHT}
 
 
 # ---------- inference cache panel (backend/inference_cache.py) ----------
@@ -5061,3 +5110,6 @@ import sys as _sys_ic  # noqa: E402
 from . import inference_cache as _inference_cache  # noqa: E402
 
 _inference_cache.register(app, _sys_ic.modules[__name__], require_session, FRONTEND_DIR)
+
+# ---------- account: change password + passkeys (backend/security.py) ----------
+_security.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
