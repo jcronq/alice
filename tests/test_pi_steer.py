@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from typing import Any, Optional
 
 import pytest
@@ -402,7 +403,7 @@ async def test_same_connection_divert_does_not_send_done(tmp_path) -> None:
 
 def test_recover_turns_leftovers_into_surfaces(tmp_path) -> None:
     store = MidTurnStore(tmp_path / "store")
-    store.add("abc", {"channel": "cli:chat", "principal": "Jason", "text": "did you see this?", "ts": 1.0, "delivered": True})
+    store.add("abc", {"channel": "cli:chat", "principal": "Jason", "text": "did you see this?", "ts": time.time(), "delivered": True})
     events = _Events()
     surface_dir = tmp_path / "surface"
     assert recover(store, surface_dir, emit=events.emit) == 1

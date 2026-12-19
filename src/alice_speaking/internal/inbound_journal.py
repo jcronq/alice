@@ -42,11 +42,15 @@ from typing import Any, Callable, Iterable, Optional
 
 
 __all__ = [
+    "MAX_RECORD_AGE_S",
+    "MAX_RECOVERED_PER_RESTART",
     "InboundJournal",
     "JournaledQueue",
     "REASON_RESTART_QUEUED",
     "REASON_RESTART_RUNNING",
     "describe_event",
+    "event_ts",
+    "original_ts",
     "recover",
     "write_cut_off_surface",
 ]
@@ -57,6 +61,50 @@ log = logging.getLogger(__name__)
 REASON_RESTART_RUNNING = "restart_mid_turn"
 REASON_RESTART_QUEUED = "restart_queued"
 
+# Recovery guards (constants on purpose, not config knobs). A journal
+# record whose message is older than this was not "cut off by a
+# restart" — it is replayed history or a leak; re-logging it as an
+# interrupted turn would hand Alice months-old requests.
+MAX_RECORD_AGE_S = 6 * 3600
+# At most this many recovered requests become interrupted turn-log
+# entries / cut-off-surface items per restart; any older ones are
+# summarised in a single line.
+MAX_RECOVERED_PER_RESTART = 20
+
+
+def original_ts(record: dict[str, Any]) -> Optional[float]:
+    """The request's original receive time: the earlier of ``msg_ts``
+    (transport timestamp) and ``ts`` (journal write time)."""
+    vals: list[float] = []
+    for key in ("msg_ts", "ts"):
+        try:
+            v = float(record.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+        if v > 0:
+            vals.append(v)
+    return min(vals) if vals else None
+
+
+def event_ts(event: Any) -> Optional[float]:
+    """Transport receive time of an inbound event, in Unix seconds.
+
+    Signal envelopes carry milliseconds; ``InboundMessage.timestamp`` is
+    seconds."""
+    env = getattr(event, "envelope", None)
+    raw = getattr(env, "timestamp", None) if env is not None else None
+    if raw is not None:
+        try:
+            return float(raw) / 1000.0
+        except (TypeError, ValueError):
+            return None
+    msg = getattr(event, "message", None)
+    raw = getattr(msg, "timestamp", None) if msg is not None else None
+    try:
+        return float(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
 
 def describe_event(event: Any) -> Optional[dict[str, Any]]:
     """Return ``{sender_number, sender_name, text, transport}`` for an
@@ -66,7 +114,19 @@ def describe_event(event: Any) -> Optional[dict[str, Any]]:
 
     Every chat transport wraps an ``InboundMessage`` as ``event.message``;
     Signal carries ``event.envelope`` + ``event.sender_name``.
+
+    When the transport timestamp is known it is added as ``msg_ts``
+    (Unix seconds) — the message's original receive time.
     """
+    record = _describe(event)
+    if record is not None:
+        ts = event_ts(event)
+        if ts:
+            record["msg_ts"] = ts
+    return record
+
+
+def _describe(event: Any) -> Optional[dict[str, Any]]:
     env = getattr(event, "envelope", None)
     if env is not None and hasattr(env, "body"):
         return {
@@ -214,19 +274,51 @@ def recover(
     append_turn: Callable[[dict[str, Any], str], None],
     *,
     emit: Optional[Callable[..., None]] = None,
+    now: Optional[float] = None,
 ) -> list[dict[str, Any]]:
-    """Turn every leftover record into an interrupted turn-log entry.
+    """Turn leftover records into interrupted turn-log entries.
 
     ``append_turn(record, reason)`` writes the turn. Records are removed
     only after their turn is written, so a crash mid-recovery re-runs on
     the next boot instead of losing the request. Returns the recovered
     records (each with a ``reason`` key), oldest first.
+
+    Guards: records whose original message is older than
+    :data:`MAX_RECORD_AGE_S` are dropped (count logged). Of the rest only
+    the newest :data:`MAX_RECOVERED_PER_RESTART` get a turn-log entry;
+    older ones are returned with ``overflow=True`` (no turn written) so
+    the cut-off surface can summarise them in one line.
     """
+    records = [r for r in journal.load_all() if r.get("id")]
+    cutoff = (time.time() if now is None else now) - MAX_RECORD_AGE_S
+    stale = [r for r in records if (t := original_ts(r)) is not None and t < cutoff]
+    if stale:
+        journal.remove(str(r["id"]) for r in stale)
+        log.warning(
+            "inbound journal: dropped %d record(s) older than %dh",
+            len(stale),
+            MAX_RECORD_AGE_S // 3600,
+        )
+        if emit is not None:
+            emit("inbound_recover_stale_dropped", count=len(stale))
+    stale_ids = {r["id"] for r in stale}
+    fresh = [r for r in records if r["id"] not in stale_ids]
+    fresh.sort(key=lambda r: original_ts(r) or 0)
+    n_over = max(0, len(fresh) - MAX_RECOVERED_PER_RESTART)
     recovered: list[dict[str, Any]] = []
-    for record in journal.load_all():
-        entry_id = str(record.get("id") or "")
-        if not entry_id:
-            continue
+    for record in fresh[:n_over]:
+        journal.remove([str(record["id"])])
+        recovered.append({**record, "reason": REASON_RESTART_QUEUED, "overflow": True})
+    if n_over:
+        log.warning(
+            "inbound journal: %d record(s) over the per-restart cap; "
+            "summarised, not re-logged",
+            n_over,
+        )
+        if emit is not None:
+            emit("inbound_recover_overflow", count=n_over)
+    for record in fresh[n_over:]:
+        entry_id = str(record["id"])
         reason = (
             REASON_RESTART_RUNNING
             if record.get("state") == "running"
@@ -249,21 +341,24 @@ def recover(
     return recovered
 
 
+def _fmt_ts(ts: Optional[float]) -> str:
+    if not ts:
+        return "unknown time"
+    return datetime.datetime.fromtimestamp(float(ts)).astimezone().strftime(
+        "%Y-%m-%d %H:%M %Z"
+    )
+
+
 def render_cut_off_surface(records: list[dict[str, Any]]) -> str:
     """One action surface listing every recovered request, so a restart
     wakes Alice instead of waiting for the next inbound message."""
     from ..domain.turn_log import describe_interruption
 
     items: list[str] = []
+    overflow = [r for r in records if r.get("overflow")]
+    records = [r for r in records if not r.get("overflow")]
     for r in records:
-        ts = r.get("ts")
-        when = (
-            datetime.datetime.fromtimestamp(float(ts)).astimezone().strftime(
-                "%Y-%m-%d %H:%M %Z"
-            )
-            if ts
-            else "unknown time"
-        )
+        when = _fmt_ts(original_ts(r))
         who = r.get("sender_name") or r.get("sender_number") or "someone"
         via = r.get("transport") or "unknown channel"
         text = str(r.get("text") or "").strip() or "(empty)"
@@ -273,6 +368,19 @@ def render_cut_off_surface(records: list[dict[str, Any]]) -> str:
             f"({describe_interruption(r.get('reason'))}). "
             f"This request was cut off:\n{quoted}"
         )
+    if overflow:
+        times = [t for t in (original_ts(r) for r in overflow) if t]
+        span = (
+            f" sent between {_fmt_ts(min(times))} and {_fmt_ts(max(times))}"
+            if times
+            else ""
+        )
+        items.append(
+            f"- …plus {len(overflow)} older request(s){span}, not listed "
+            f"individually (over the {MAX_RECOVERED_PER_RESTART}-per-restart "
+            "cap) and not re-logged in the turn log."
+        )
+    total = len(records) + len(overflow)
     body = "\n".join(items)
     return f"""---
 priority: action
@@ -282,7 +390,7 @@ created: {time.strftime("%Y-%m-%d")}
 source: speaking
 ---
 
-# {len(records)} request(s) cut off by a restart
+# {total} request(s) cut off by a restart
 
 The speaking daemon restarted before finishing these. They are also in
 the turn log marked as cut off.

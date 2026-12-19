@@ -277,6 +277,9 @@ class ModernMudTransport:
             log.exception("modern-mud turn failed")
             error = f"{type(exc).__name__}: {exc}"
         finally:
+            from .._dispatch import _retire_mid_turn
+
+            _retire_mid_turn(ctx)
             ctx._current_turn_kind, ctx._current_reply_channel, ctx._current_principal_display_name = prev
             await self.finish_turn(turn_id, error)
 
