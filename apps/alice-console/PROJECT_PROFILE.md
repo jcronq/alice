@@ -77,6 +77,33 @@ flight. One-deep undo: `{"action": "restore"}`. Browser pass (temp root,
 fake session, no live Alice):
 `python3 apps/alice-console/scripts/verify_chat_rewind.py --out /tmp/rewind-shots`.
 
+## Voice mode (push-to-talk + spoken replies)
+
+The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat voice-url="/api/voice">`.
+- **Talk:** hold the mic and release to send, or tap to start and tap again to send (2 min cap).
+  The browser records with MediaRecorder (webm/opus on Chrome, mp4/aac on Safari) and posts
+  to `/api/voice/transcribe`. The transcript then goes through the normal `POST /api/chat`,
+  so it is identical to typed text and shows as Jason's bubble.
+- **Listen:** Alice's replies to a voice message are read aloud via `/api/voice/speak` (WAV)
+  while the speaker toggle is on (the default, kept in localStorage). Typing a message ends
+  conversation mode, so replies to typed messages stay silent. Pressing the mic interrupts
+  playback.
+- **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
+  live LLM resource: faster-whisper `small.en` int8 (8 threads) and kokoro-onnx `af_sarah`.
+  Models load in a background thread at startup. Kokoro's model files (~340 MB) download once
+  into `~/.cache/alice-console/voice/`. Warm latency on aimax1 is about 0.4 s STT and 0.3 s TTS
+  for a short sentence. One job of each kind runs at a time. `ALICE_CONSOLE_VOICE=fake|off`.
+- **Secure context:** browsers only grant the mic on https (or localhost). Plain
+  `http://10.20.30.177:8089` shows "Voice needs a secure (https) page".
+  - **LAN:** `https://console-home.jcronq.com`. A real Let's Encrypt cert via Cloudflare DNS-01,
+    served by Caddy (`tls/`) on aimax1 :443 → :8089. The A record is the LAN IP, so it is not
+    internet-reachable, and devices need no setup. See `tls/README.md`.
+  - **Internet:** `tunnel/` (Cloudflare Tunnel behind Cloudflare Access). Not live yet; see
+    `tunnel/README.md`.
+- Tests: `pytest -q tests/test_alice_console_voice*.py web_components/alice_chat/tests/test_voice_helpers.py`.
+  Browser pass (fake mic + fake engines, local temp root):
+  `python3 apps/alice-console/scripts/verify_voice.py --out /tmp/voice-shots`.
+
 ## Per-host config
 
 Lives at **`~/.config/alice-console/console.env`** on each host (systemd
@@ -135,6 +162,7 @@ Never run chat/e2e passes against a live Alice beyond one short "ping".
 ## Ports
 
 - **8089** aimax1 console, **8189** Bazzite console (bind 0.0.0.0)
+- **443 / 80** aimax1 — `alice-console-tls` Caddy (https://console-home.jcronq.com → :8089; 80 only redirects)
 - 8095 — status-site (statussite chat backend)
 - 4000 — LiteLLM (Models tab, read-only); 4100 — alice-llm-proxy
 - 9621 — alice-hostinfo on each llama host (GPU pills, progress, cache, spend log)
