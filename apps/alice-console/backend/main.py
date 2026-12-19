@@ -2925,7 +2925,7 @@ def _container_attach_path(host_path: str) -> str:
 
 
 def _podman_prompt(text: str, attachments: list[dict[str, Any]] | None) -> str:
-    """Prompt for ``alice-client -p``: the text, plus — when attachments
+    """Prompt for alice-client (sent on stdin): the text, plus — when attachments
     are present — their in-container paths (via CHAT_ATTACH_CONTAINER_DIR)
     as a short reference section so Alice can read them if addressed."""
     prompt = text
@@ -2944,7 +2944,12 @@ def _podman_prompt(text: str, attachments: list[dict[str, Any]] | None) -> str:
     return prompt
 
 
-def _podman_client_cmd(prompt: str) -> list[str]:
+def _podman_client_cmd() -> list[str]:
+    """argv for one podman-exec chat turn. Carries NO message content:
+    the prompt (text + attachment paths) goes to alice-client on stdin
+    via ``-p -`` (see _podman_turn), so it never shows up in ``ps`` /
+    ``/proc/<pid>/cmdline`` on the host or inside the container.
+    Requires an alice-client with the ``prompt-stdin`` feature."""
     return [
         *CONTAINER_CMD,
         "exec",
@@ -2965,7 +2970,7 @@ def _podman_client_cmd(prompt: str) -> list[str]:
         # tool steps, per-reply finals. Parsed in _podman_turn.
         "--json",
         "-p",
-        prompt,
+        "-",
     ]
 
 
@@ -3163,7 +3168,10 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
 
 
 async def _podman_turn(prompt: str) -> None:
-    """Run one ``alice-client --json -p`` and store its reply rows.
+    """Run one ``alice-client --json -p -`` and store its reply rows.
+
+    The prompt is written to the client's stdin, then stdin is closed
+    (EOF ends the prompt) — it is never passed in argv.
 
     Runs until alice-client exits — no deadline. The daemon ends the
     turn (``done``) or the socket closes (daemon/container died): the
@@ -3175,7 +3183,8 @@ async def _podman_turn(prompt: str) -> None:
     _CHAT_HUB.begin_run(run_id, time.time())
     try:
         proc = await asyncio.create_subprocess_exec(
-            *_podman_client_cmd(prompt),
+            *_podman_client_cmd(),
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=16 * 1024 * 1024,
@@ -3183,6 +3192,14 @@ async def _podman_turn(prompt: str) -> None:
     except BaseException:
         _CHAT_HUB.end_run(run_id)
         raise
+    try:
+        proc.stdin.write(prompt.encode("utf-8"))
+        await proc.stdin.drain()
+    except (BrokenPipeError, ConnectionResetError):
+        # Client died before reading; its exit code/stderr is reported below.
+        pass
+    finally:
+        proc.stdin.close()
     stderr_task = asyncio.ensure_future(proc.stderr.read())
     try:
         while True:
