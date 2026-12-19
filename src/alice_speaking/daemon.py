@@ -84,6 +84,7 @@ from .internal import (
 )
 from .pipeline import compaction as compaction_module
 from .pipeline.dedup import DedupStore
+from .pipeline.drafts import persist_reply_attachments
 from .pipeline.outbox import OutboxRouter
 from .pipeline.quiet_hours import QuietQueue, is_quiet_hours
 from .pipeline.quiet_queue_runner import QuietQueueRunner
@@ -2539,7 +2540,9 @@ class SpeakingDaemon:
         # Live drafts (CLI/WS only): tell the streaming client this text
         # is the final form of the draft it's been rendering. Sent
         # before the usual chunks; a no-op for every other channel.
-        await _finalize_draft(self, channel, text)
+        # Attachments ride that ``reply`` event (CLI/WS have no other
+        # file path — the outbox drops them for those transports).
+        await _finalize_draft(self, channel, text, attachments)
         async with self.face.speaking():
             await self._dispatch_outbound(
                 channel,
@@ -2599,10 +2602,19 @@ class SpeakingDaemon:
     #     (see ``self.compaction``).
 
 
-async def _finalize_draft(daemon: Any, channel: ChannelRef, text: str) -> None:
+async def _finalize_draft(
+    daemon: Any,
+    channel: ChannelRef,
+    text: str,
+    attachments: Optional[list[str]] = None,
+) -> None:
     """Emit the live-draft ``reply`` event iff ``channel`` is the current
     turn's draft channel (CLI/WS only). Never raises — drafts must never
-    block or alter a send."""
+    block or alter a send.
+
+    ``attachments`` (staged paths from ``send_message``) are copied to
+    ``<outbox>/chat/`` first — the staged copies are deleted as soon as
+    the send returns, before a client could read them."""
     try:
         runner = getattr(daemon, "turn_runner", None)
         streamer = getattr(runner, "draft_streamer", None)
@@ -2611,7 +2623,14 @@ async def _finalize_draft(daemon: Any, channel: ChannelRef, text: str) -> None:
         sc = streamer.channel
         if sc.transport != channel.transport or sc.address != channel.address:
             return
-        await streamer.finalize(text)
+        described = None
+        if attachments:
+            described = await asyncio.to_thread(
+                persist_reply_attachments,
+                list(attachments),
+                tools_module.messaging.DEFAULT_OUTBOX_DIR / "chat",
+            )
+        await streamer.finalize(text, attachments=described)
     except Exception:  # noqa: BLE001
         log.exception("draft finalize failed")
 

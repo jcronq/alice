@@ -5,9 +5,10 @@
 renders under the matching item on the status site. THREAD_ID is the item's
 slug (the lowercased bold title), the same id the status-reply surface names.
 
-``status-chat "text"`` appends to the general chat log at
+``status-chat "text" [--attach PATH]...`` appends to the general chat log at
 ``$STATUS_DIR/.chat.jsonl`` and renders on the status site's Chat tab, which
-has no item or thread context.
+has no item or thread context. Attached files are copied under
+``status-uploads/alice/<date>/`` and render inline / with a download button.
 
 ``waiting-ask "text"`` / ``waiting-ask --resolve ID`` / ``waiting-ask --list``
 manages structured asks on the Waiting-on-you section, writing to
@@ -64,27 +65,135 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+CHAT_USAGE = """status-chat "text" [--attach PATH]... — post a reply into the Chat tab.
+
+  --attach PATH / -a PATH   attach a file (repeatable, up to 5): images and
+                            videos render inline in the bubble, every file
+                            gets a download button. Text may be omitted
+                            when at least one file is attached.
+"""
+
+
+def upload_dir() -> Path:
+    """Where Alice's chat attachments are stored: ``$STATUS_UPLOAD_DIR``,
+    else ``status-uploads`` next to the status dir (the dir status-site
+    mounts as ``UPLOAD_DIR``)."""
+    env = os.environ.get("STATUS_UPLOAD_DIR")
+    if env:
+        return Path(env)
+    return status_dir().parent / "status-uploads"
+
+
+def _parse_chat_args(args: list[str]) -> tuple[str, list[str]] | None:
+    """``[text] [--attach P]...`` in any order; ``--`` ends options.
+    Hand-rolled (not argparse) so a reply that starts with ``-`` (a
+    markdown bullet) still posts as text. ``None`` = usage error."""
+    texts: list[str] = []
+    attach: list[str] = []
+    i = 0
+    opts = True
+    while i < len(args):
+        a = args[i]
+        if opts and a == "--":
+            opts = False
+        elif opts and a in ("--attach", "-a"):
+            if i + 1 >= len(args):
+                return None
+            attach.append(args[i + 1])
+            i += 1
+        elif opts and a.startswith("--attach="):
+            attach.append(a.split("=", 1)[1])
+        else:
+            texts.append(a)
+        i += 1
+    if len(texts) > 1:
+        return None
+    text = texts[0].strip() if texts else ""
+    if not text and not attach:
+        return None
+    return text, attach
+
+
+def store_chat_attachments(paths: list[str], root: Path) -> list[dict]:
+    """Copy Alice's files to ``<root>/alice/<YYYY-MM-DD>/<stamp>-<i>-<name>``.
+
+    A separate ``alice/`` tree because ``chat/`` is created by the
+    status-site container (root on aimax1) and isn't writable from
+    ``alice``. Dirs 0755 / files 0644 so status-site can serve them
+    whichever uid it runs as (the PR #948 lesson). Returns the same
+    ``[{name, path, bytes, content_type}]`` shape as Jason's uploads;
+    ``read_chat`` turns ``path`` into a ``/chat-upload/alice/...`` url.
+    Raises ``ValueError`` on bad input — nothing is written then.
+    """
+    import shutil
+    import time
+
+    from status_site.server import MAX_FILES, MAX_PER_FILE, guess_mime, safe_filename
+
+    if len(paths) > MAX_FILES:
+        raise ValueError(f"at most {MAX_FILES} attachments")
+    srcs = []
+    for raw in paths:
+        src = Path(raw).expanduser()
+        if not src.is_file():
+            raise ValueError(f"not a file: {raw}")
+        size = src.stat().st_size
+        if size > MAX_PER_FILE:
+            raise ValueError(f"{raw}: over {MAX_PER_FILE // (1024 * 1024)} MB")
+        srcs.append(src)
+    ddir = root / "alice" / time.strftime("%Y-%m-%d")
+    for d in (root / "alice", ddir):
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o755)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out = []
+    for i, src in enumerate(srcs):
+        name = safe_filename(src.name)
+        dest = ddir / f"{stamp}-{i}-{name}"
+        n = 1
+        while dest.exists():
+            n += 1
+            dest = ddir / f"{stamp}-{i}{n}-{name}"
+        shutil.copyfile(src, dest)
+        os.chmod(dest, 0o644)
+        out.append(
+            {
+                "name": name,
+                "path": str(dest),
+                "bytes": dest.stat().st_size,
+                "content_type": guess_mime(name) or "application/octet-stream",
+            }
+        )
+    return out
+
+
 def main_chat(argv: list[str] | None = None) -> int:
-    """status-chat "text" — post Alice's reply into the general Chat tab log."""
-    args = sys.argv[1:] if argv is None else argv
-    if len(args) != 1 or not args[0].strip():
-        print(main_chat.__doc__, file=sys.stderr)
+    """status-chat "text" [--attach PATH]... — post Alice's reply into the Chat tab."""
+    parsed = _parse_chat_args(sys.argv[1:] if argv is None else argv)
+    if parsed is None:
+        print(CHAT_USAGE, file=sys.stderr)
         return 2
+    text, attach = parsed
+    record: dict = {
+        "id": uuid.uuid4().hex,
+        "from": "alice",
+        "at": now_iso(),
+        "text": text,
+    }
+    if attach:
+        try:
+            files = store_chat_attachments(attach, upload_dir())
+        except (ValueError, OSError) as exc:
+            print(f"status-chat: {exc}", file=sys.stderr)
+            return 2
+        record["files"] = [f["name"] for f in files]
+        record["attachments"] = files
     d = status_dir()
     d.mkdir(parents=True, exist_ok=True)
     with open(d / ".chat.jsonl", "a") as f:
-        f.write(
-            json.dumps(
-                {
-                    "id": uuid.uuid4().hex,
-                    "from": "alice",
-                    "at": now_iso(),
-                    "text": args[0].strip(),
-                }
-            )
-            + "\n"
-        )
-    print("posted to chat")
+        f.write(json.dumps(record) + "\n")
+    n = len(record.get("attachments") or [])
+    print("posted to chat" + (f" (+{n} attachment{'s' if n != 1 else ''})" if n else ""))
     return 0
 
 
