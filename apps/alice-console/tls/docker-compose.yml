@@ -1,0 +1,16 @@
+# On aimax1:  cd apps/alice-console/tls && docker compose up -d --build
+# Secrets: ~/.config/alice-console/tls.env  (CF_API_TOKEN=..., mode 600)
+services:
+  console-tls:
+    build: .
+    image: alice-console-tls:local
+    container_name: alice-console-tls
+    network_mode: host          # binds :443 + :80 (redirect); proxies 127.0.0.1:8089
+    restart: unless-stopped
+    env_file: ${HOME}/.config/alice-console/tls.env
+    volumes:
+      - console-tls-data:/data    # certs + ACME account (survives rebuilds)
+      - console-tls-config:/config
+volumes:
+  console-tls-data:
+  console-tls-config:

@@ -77,6 +77,8 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
+from . import security as _security
+
 # ─────────────────────────────────────────────────────────────────────
 # 1. Config
 # ─────────────────────────────────────────────────────────────────────
@@ -359,8 +361,8 @@ def _load_auth() -> dict[str, Any]:
     return json.loads(AUTH_FILE.read_text())
 
 
-def _scrypt_verify(password: str, salt: bytes, expected: bytes) -> bool:
-    actual = hashlib.scrypt(
+def _scrypt(password: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(
         password.encode("utf-8"),
         salt=salt,
         n=SCRYPT_N,
@@ -368,7 +370,50 @@ def _scrypt_verify(password: str, salt: bytes, expected: bytes) -> bool:
         p=SCRYPT_P,
         dklen=SCRYPT_KEY_LEN,
     )
-    return hmac.compare_digest(actual, expected)
+
+
+def _scrypt_verify(password: str, salt: bytes, expected: bytes) -> bool:
+    return hmac.compare_digest(_scrypt(password, salt), expected)
+
+
+def _password_ok(auth: dict[str, Any], password: str) -> bool:
+    return _scrypt_verify(password, _b64d(auth["salt"]), _b64d(auth["hash"]))
+
+
+def _b64e(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def _session_ok(cookie: str | None) -> bool:
+    """Valid, unexpired session cookie signed with the current key."""
+    if not cookie:
+        return False
+    try:
+        return _verify_session(_b64d(_load_auth()["session_key"]), cookie) is not None
+    except Exception:
+        return False
+
+
+def _issue_session(request: Request, resp: Response, auth: dict[str, Any]) -> None:
+    """Sign a fresh session and set the cookie. ``Secure`` only when the
+    browser is on https (the tunnel) — plain-http LAN access must keep
+    working, and a Secure cookie would never be sent back over http."""
+    now = int(time.time())
+    payload = {
+        "u": auth["username"],
+        "iat": now,
+        "exp": now + SESSION_TTL_SECONDS,
+        "nonce": secrets.token_urlsafe(8),
+    }
+    resp.set_cookie(
+        SESSION_COOKIE,
+        _sign_session(_b64d(auth["session_key"]), payload),
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="strict",
+        secure=_security.is_https(request),
+        path="/",
+    )
 
 
 def _sign_session(session_key: bytes, payload: dict[str, Any]) -> str:
@@ -543,6 +588,35 @@ def _model_aliases_module() -> Any:
     return mod
 
 
+# pi-models.json carries provider ``apiKey`` values in plaintext. The raw
+# config routes hand out a token per key instead (n = occurrence order)
+# and put the real value back on diff/apply, so the browser never sees it.
+_APIKEY_RE = re.compile(r'("apiKey"\s*:\s*)"((?:[^"\\]|\\.)*)"')
+_APIKEY_TOKEN_RE = re.compile(r"__redacted_apiKey_(\d+)__")
+
+
+def _redact_config_text(name: str, text: str) -> str:
+    if name != "pi-models.json":
+        return text
+    n = iter(range(1_000_000))
+    return _APIKEY_RE.sub(lambda m: f'{m.group(1)}"__redacted_apiKey_{next(n)}__"', text)
+
+
+def _unredact_config_text(name: str, proposed: str) -> str:
+    if name != "pi-models.json":
+        return proposed
+    path = CONFIG_FILES[name]["path"]
+    current = [m.group(2) for m in _APIKEY_RE.finditer(path.read_text())] if path.exists() else []
+
+    def put_back(m: re.Match[str]) -> str:
+        i = int(m.group(1))
+        if i >= len(current):
+            raise HTTPException(status_code=400, detail="unknown redacted apiKey token")
+        return current[i]
+
+    return _APIKEY_TOKEN_RE.sub(put_back, proposed)
+
+
 def _read_config_file(name: str) -> dict[str, Any]:
     entry = CONFIG_FILES.get(name)
     if not entry:
@@ -550,7 +624,8 @@ def _read_config_file(name: str) -> dict[str, Any]:
     path = entry["path"]
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"missing: {path}")
-    text = path.read_text()
+    raw = path.read_text()
+    text = _redact_config_text(name, raw)
     parsed: Any | None = None
     parse_err: str | None = None
     try:
@@ -567,7 +642,7 @@ def _read_config_file(name: str) -> dict[str, Any]:
         "text": text,
         "parsed": parsed,
         "parse_error": parse_err,
-        "size_bytes": len(text.encode("utf-8")),
+        "size_bytes": len(raw.encode("utf-8")),
         "mtime": path.stat().st_mtime,
     }
 
@@ -974,8 +1049,15 @@ def _write_env_file(updates: dict[str, str]) -> None:
     # Backup with a timestamp (for parity with config writes).
     bak = ENV_FILE.with_suffix(ENV_FILE.suffix + f".bak-{int(time.time())}")
     if ENV_FILE.exists():
-        bak.write_bytes(ENV_FILE.read_bytes())
-    ENV_FILE.write_text(new_text)
+        # Backups hold every secret too — owner-only, like the env file.
+        fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(ENV_FILE.read_bytes())
+        ENV_FILE.write_text(new_text)
+    else:
+        fd = os.open(ENV_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(new_text)
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -2780,7 +2862,24 @@ def _recent_requests_view(now: float) -> dict[str, Any]:
 # ─────────────────────────────────────────────────────────────────────
 
 
-app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None)
+# No /docs, /redoc or /openapi.json: the schema is a map of every
+# privileged endpoint and nothing here consumes it.
+app = FastAPI(
+    title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None, openapi_url=None
+)
+# Deny-by-default session gate + CSRF origin check + security headers
+# (backend/security.py). Every route not on security.PUBLIC_PATHS needs a
+# session even if it forgets Depends(require_session). Tests that
+# override require_session bypass the gate the same way.
+app.add_middleware(
+    _security.SecurityMiddleware,
+    session_ok=_session_ok,
+    cookie_name=SESSION_COOKIE,
+    bypass=lambda: require_session in app.dependency_overrides,
+    # Same ceiling _parse_chat_post enforces for the biggest legit body.
+    max_body=CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000,
+    too_large_detail=f"upload too large (limit {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB per file)",
+)
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -2815,14 +2914,7 @@ async def index(
 ) -> Response:
     # If no session cookie, redirect to /login so Jason lands on the
     # form; the SPA otherwise 401s every /api call and shows nothing.
-    if session is None:
-        return RedirectResponse(url="/login", status_code=302)
-    try:
-        auth = _load_auth()
-        key = _b64d(auth["session_key"])
-        if _verify_session(key, session) is None:
-            return RedirectResponse(url="/login", status_code=302)
-    except Exception:
+    if not _session_ok(session):
         return RedirectResponse(url="/login", status_code=302)
     return FileResponse(FRONTEND_DIR / "index.html")
 
@@ -2863,41 +2955,32 @@ async def favicon() -> Response:
 
 @app.post("/login")
 async def login_post(
-    response: Response,
+    request: Request,
     username: str = Form(...),
     password: str = Form(...),
 ) -> Response:
+    ip = _security.LIMITER.guard(request)
     auth = _load_auth()
-    if username != auth["username"]:
+    # Always pay the scrypt cost, so a wrong username isn't faster.
+    user_ok = hmac.compare_digest(username.encode(), auth["username"].encode())
+    pw_ok = _password_ok(auth, password)
+    if not (user_ok and pw_ok):
+        _security.LIMITER.fail(ip)
+        log.warning("login failed from %s", ip)
         raise HTTPException(status_code=401, detail="bad credentials")
-    salt = _b64d(auth["salt"])
-    expected = _b64d(auth["hash"])
-    if not _scrypt_verify(password, salt, expected):
-        raise HTTPException(status_code=401, detail="bad credentials")
-    key = _b64d(auth["session_key"])
-    payload = {
-        "u": username,
-        "iat": int(time.time()),
-        "exp": int(time.time()) + SESSION_TTL_SECONDS,
-        "nonce": secrets.token_urlsafe(8),
-    }
-    cookie = _sign_session(key, payload)
+    _security.LIMITER.success(ip)
     resp = JSONResponse({"ok": True, "redirect": "/"})
-    resp.set_cookie(
-        SESSION_COOKIE,
-        cookie,
-        max_age=SESSION_TTL_SECONDS,
-        httponly=True,
-        samesite="strict",
-        path="/",
-    )
+    _issue_session(request, resp, auth)
     return resp
 
 
 @app.post("/logout")
-async def logout() -> Response:
+async def logout(request: Request) -> Response:
     resp = JSONResponse({"ok": True})
-    resp.delete_cookie(SESSION_COOKIE, path="/")
+    resp.delete_cookie(
+        SESSION_COOKIE, path="/", httponly=True, samesite="strict",
+        secure=_security.is_https(request),
+    )
     return resp
 
 
@@ -2909,6 +2992,8 @@ async def me(session: dict[str, Any] = Depends(require_session)) -> dict[str, An
         "app": APP_NAME,
         "version": APP_VERSION,
         "instance": ALICE_CONSOLE_INSTANCE,
+        "chat_mode": CHAT_MODE,
+        "chat_trace": CHAT_TRACE,
     }
 
 
@@ -4153,6 +4238,23 @@ def _original_filename(stored: str) -> str:
     return _STORED_NAME_PREFIX.sub("", stored, count=1) or stored
 
 
+# Types a browser would execute or render as a document. Attachments never
+# go out with one of these: a same-origin .js would satisfy the console's
+# ``script-src 'self'``, an .html would render on our origin.
+_ACTIVE_TYPES = {
+    "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml",
+    "text/javascript", "application/javascript", "application/x-javascript",
+    "application/ecmascript", "text/ecmascript", "module", "text/css",
+}
+
+
+def _served_ctype(ctype: str | None) -> str:
+    base = (ctype or "").split(";")[0].strip().lower()
+    if not base or base in _ACTIVE_TYPES or "javascript" in base or "html" in base:
+        return "application/octet-stream"
+    return ctype or "application/octet-stream"
+
+
 def _content_disposition(download: bool, ctype: str, stored_name: str) -> str:
     from urllib.parse import quote
 
@@ -4211,7 +4313,7 @@ async def chat_attachment_proxy(
         fpath = _podman_attachment_path(path)
         if fpath is None:
             raise HTTPException(status_code=404, detail="not found")
-        ctype = mimetypes.guess_type(fpath.name)[0] or "application/octet-stream"
+        ctype = _served_ctype(mimetypes.guess_type(fpath.name)[0])
         # FileResponse streams and answers Range with 206 — <video> on
         # iOS Safari won't play without it.
         return FileResponse(
@@ -4224,7 +4326,9 @@ async def chat_attachment_proxy(
         )
 
     m = _CHAT_ATTACHMENT_DATED_RE.match(path)
-    if not m or m.group("fname").startswith("."):
+    # %, ?, #, \ would survive into the status-site URL and be decoded
+    # (or re-parsed) there: a double-encoded ``%2e%2e`` is a traversal.
+    if not m or m.group("fname").startswith(".") or re.search(r"[%?#\\\x00-\x1f]", path):
         raise HTTPException(status_code=404, detail="not found")
     key = _status_key()
     if not key:
@@ -4250,13 +4354,13 @@ async def chat_attachment_proxy(
         if k in r.headers
     }
     headers["cache-control"] = "private, max-age=3600"
-    ctype = r.headers.get("content-type") or "application/octet-stream"
+    ctype = _served_ctype(r.headers.get("content-type"))
     headers["content-disposition"] = _content_disposition(want_dl, ctype, m.group("fname"))
     headers["x-content-type-options"] = "nosniff"
     return StreamingResponse(
         r.aiter_raw(),
         status_code=r.status_code,
-        media_type=r.headers.get("content-type") or "application/octet-stream",
+        media_type=ctype,
         headers=headers,
         background=BackgroundTask(r.aclose),
     )
@@ -4701,8 +4805,8 @@ async def config_diff(
 ) -> dict[str, Any]:
     body = await request.json()
     proposed = body.get("text") or ""
-    current = _read_config_file(name)
-    err = _validate_proposed(name, proposed)
+    current = _read_config_file(name)  # redacted; diff stays redacted too
+    err = _validate_proposed(name, _unredact_config_text(name, proposed))
     d = _diff(current["text"], proposed, name)
     return {
         "name": name,
@@ -4724,7 +4828,7 @@ async def config_apply(
     if name not in CONFIG_FILES:
         raise HTTPException(status_code=404, detail=f"unknown config: {name}")
     body = await request.json()
-    proposed = body.get("text") or ""
+    proposed = _unredact_config_text(name, body.get("text") or "")
     bounce = bool(body.get("bounce", True))
     err = _validate_proposed(name, proposed)
     if err:
@@ -4897,6 +5001,9 @@ async def credentials_set(
     value = body.get("value", "")
     if not isinstance(value, str) or not value:
         raise HTTPException(status_code=400, detail="value required")
+    # A newline would smuggle extra KEY=value lines into the env file.
+    if re.search(r"[\x00-\x1f\x7f]", value):
+        raise HTTPException(status_code=400, detail="value must not contain control characters")
     if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key):
         raise HTTPException(status_code=400, detail="bad key")
     _write_env_file({key: value})
@@ -5044,15 +5151,9 @@ async def _inference_shutdown() -> None:
 
 @app.get("/healthz")
 async def healthz() -> dict[str, Any]:
-    return {
-        "ok": True,
-        "app": APP_NAME,
-        "version": APP_VERSION,
-        "instance": ALICE_CONSOLE_INSTANCE,
-        "chat_mode": CHAT_MODE,
-        "chat_trace": CHAT_TRACE,
-        "chat_inflight": _CHAT_INFLIGHT,
-    }
+    # Unauthenticated: liveness + what deploy.sh's idle-wait needs, nothing
+    # about the host's config (that's on /api/me behind the session).
+    return {"ok": True, "chat_inflight": _CHAT_INFLIGHT}
 
 
 # ---------- inference cache panel (backend/inference_cache.py) ----------
@@ -5061,3 +5162,15 @@ import sys as _sys_ic  # noqa: E402
 from . import inference_cache as _inference_cache  # noqa: E402
 
 _inference_cache.register(app, _sys_ic.modules[__name__], require_session, FRONTEND_DIR)
+
+# ---------- account: change password + passkeys (backend/security.py) ----------
+_security.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+
+# ---------- voice mode (backend/voice.py) ----------
+#
+# Push-to-talk STT + spoken replies. Session-gated at the router level so
+# no voice route can be registered without auth.
+from . import voice as _voice  # noqa: E402
+
+app.include_router(_voice.router, dependencies=[Depends(require_session)])
+app.on_event("startup")(_voice.start_warmup)

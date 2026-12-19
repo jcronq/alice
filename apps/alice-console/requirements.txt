@@ -5,3 +5,7 @@ httpx
 pyyaml
 ruamel.yaml
 python-multipart
+webauthn
+# voice mode (backend/voice.py): local CPU STT + TTS
+faster-whisper
+kokoro-onnx

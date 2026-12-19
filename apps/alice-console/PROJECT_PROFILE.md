@@ -77,6 +77,33 @@ flight. One-deep undo: `{"action": "restore"}`. Browser pass (temp root,
 fake session, no live Alice):
 `python3 apps/alice-console/scripts/verify_chat_rewind.py --out /tmp/rewind-shots`.
 
+## Voice mode (push-to-talk + spoken replies)
+
+The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat voice-url="/api/voice">`.
+- **Talk:** hold the mic and release to send, or tap to start and tap again to send (2 min cap).
+  The browser records with MediaRecorder (webm/opus on Chrome, mp4/aac on Safari) and posts
+  to `/api/voice/transcribe`. The transcript then goes through the normal `POST /api/chat`,
+  so it is identical to typed text and shows as Jason's bubble.
+- **Listen:** Alice's replies to a voice message are read aloud via `/api/voice/speak` (WAV)
+  while the speaker toggle is on (the default, kept in localStorage). Typing a message ends
+  conversation mode, so replies to typed messages stay silent. Pressing the mic interrupts
+  playback.
+- **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
+  live LLM resource: faster-whisper `small.en` int8 (8 threads) and kokoro-onnx `af_sarah`.
+  Models load in a background thread at startup. Kokoro's model files (~340 MB) download once
+  into `~/.cache/alice-console/voice/`. Warm latency on aimax1 is about 0.4 s STT and 0.3 s TTS
+  for a short sentence. One job of each kind runs at a time. `ALICE_CONSOLE_VOICE=fake|off`.
+- **Secure context:** browsers only grant the mic on https (or localhost). Plain
+  `http://10.20.30.177:8089` shows "Voice needs a secure (https) page".
+  - **LAN:** `https://console-home.jcronq.com`. A real Let's Encrypt cert via Cloudflare DNS-01,
+    served by Caddy (`tls/`) on aimax1 :443 → :8089. The A record is the LAN IP, so it is not
+    internet-reachable, and devices need no setup. See `tls/README.md`.
+  - **Internet:** `tunnel/` (Cloudflare Tunnel behind Cloudflare Access). Not live yet; see
+    `tunnel/README.md`.
+- Tests: `pytest -q tests/test_alice_console_voice*.py web_components/alice_chat/tests/test_voice_helpers.py`.
+  Browser pass (fake mic + fake engines, local temp root):
+  `python3 apps/alice-console/scripts/verify_voice.py --out /tmp/voice-shots`.
+
 ## Per-host config
 
 Lives at **`~/.config/alice-console/console.env`** on each host (systemd
@@ -135,6 +162,7 @@ Never run chat/e2e passes against a live Alice beyond one short "ping".
 ## Ports
 
 - **8089** aimax1 console, **8189** Bazzite console (bind 0.0.0.0)
+- **443 / 80** aimax1 — `alice-console-tls` Caddy (https://console-home.jcronq.com → :8089; 80 only redirects)
 - 8095 — status-site (statussite chat backend)
 - 4000 — LiteLLM (Models tab, read-only); 4100 — alice-llm-proxy
 - 9621 — alice-hostinfo on each llama host (GPU pills, progress, cache, spend log)
@@ -153,11 +181,66 @@ Never run chat/e2e passes against a live Alice beyond one short "ping".
 - **Same code on every host.** No `if instance == ...` branches; differences
   go in `console.env`. Keep knobs YAGNI — one per real host difference.
 - **Never write plaintext credentials back to the UI.** Only masked values leave the server.
-- **All /api/* paths require a valid session cookie.** `/login` is the only unauthenticated POST.
+- **Every path requires a valid session cookie** except the explicit allowlist
+  `backend/security.py:PUBLIC_PATHS` (login page + assets, `/logout`, `/healthz`,
+  passkey login ceremony, static code bundles). Enforced by middleware, so a
+  route that forgets `Depends(require_session)` is still gated. Adding to the
+  allowlist is a security decision — `tests/test_alice_console_security.py`
+  pins it.
 - **Diff before apply** on every config write. Parse errors block the write.
 - **sudo docker exec** must stay passwordless on docker hosts — the Services tab assumes it.
 - **statussite mode never writes `.chat.jsonl`** — status-site owns it.
 - **Inference tab reads metadata only** — never message/prompt content.
+
+## Security (internet exposure via Cloudflare Tunnel)
+
+Cloudflare Access is the first gate; the console's own login must stand on
+its own. `backend/security.py`:
+
+- **Session gate** — deny-by-default middleware (above). `/docs`, `/redoc`,
+  `/openapi.json` are disabled. `/healthz` returns only `ok` + `chat_inflight`
+  (config is on `/api/me`).
+- **Cookie** — HttpOnly, SameSite=Strict, 30 days; `Secure` only when the
+  browser is on https. cloudflared reaches the console on 127.0.0.1 with
+  `X-Forwarded-Proto: https`; uvicorn `--proxy-headers
+  --forwarded-allow-ips=127.0.0.1` (in the unit) trusts that from loopback
+  only, so a LAN client can't spoof it.
+- **CSRF** — unsafe methods with a cross-origin (or `null`) `Origin`/`Referer`
+  get 403. No Origin and no Referer = non-browser client, allowed.
+- **Brute force** — in-memory, 5 failures / 15 min per client IP, 30 / 15 min
+  globally → 429. Client IP is `CF-Connecting-IP` only from a loopback peer.
+  Passkey routes are per-IP only, so a password spray that trips the global
+  cap can't lock out passkey login.
+- **Host allowlist (DNS rebinding)** — IP literals, single-label names,
+  `localhost`, `*.local/.lan/.home.arpa/.localdomain/.internal`, `*.jcronq.com`.
+  Anything else → 421.
+- **Body caps** — public routes 64 KiB (login form, passkey JSON);
+  authenticated routes the chat-upload ceiling. Enforced on `Content-Length`
+  and on streamed (chunked) bytes → 413.
+- **WebSockets** — none today; the middleware closes any WebSocket that is
+  cross-origin, on an unknown host, or without a session.
+- **Attachments** — never served with an executable/document type (js, html,
+  svg, xml, css → `application/octet-stream` + `attachment`), and get their
+  own `sandbox` CSP. The status-site proxy path refuses `% ? # \`.
+- **Raw config routes** — `pi-models.json` `apiKey` values go out as
+  `__redacted_apiKey_<n>__` tokens and are restored on diff/apply.
+- **Sign out everywhere** — Account tab → `POST /api/account/sessions/revoke`
+  rotates `session_key` (kills stolen cookies without a password change).
+- **Headers** — strict CSP (`script-src 'self'`, no inline scripts — keep JS in
+  files), `frame-ancestors 'none'`, nosniff, `Referrer-Policy: same-origin`,
+  `Permissions-Policy: microphone=(self)`, HSTS on https. Chat markdown escapes
+  raw HTML (Alice's replies can carry prompt-injected markup).
+- **Account tab** — change password (≥12 chars; rotates `session_key`, so every
+  other session dies) and passkeys (WebAuthn, py_webauthn). Passkeys live in
+  `passkeys.json` next to the auth file (mode 600). rpId is exactly
+  `console.jcronq.com` (`security.PASSKEY_RP_ID`, the tunnel hostname) over
+  https, or `localhost` from a loopback peer (browser tests). **Every LAN URL
+  (http://10.20.30.177:8089, https://console-home.jcronq.com) is
+  password-only.**
+- Red-team plan for after go-live: `security/RED_TEAM.md` +
+  `scripts/redteam_probe.py` (polite, own-hostname only).
+- Browser pass (fakes, virtual authenticator):
+  `python3 apps/alice-console/scripts/verify_account_security.py --out /tmp/account-shots`
 
 ## Inference tab — request attribution
 
