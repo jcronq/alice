@@ -1123,6 +1123,107 @@ def _apply_hemisphere(hemi: str, patch: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "diff": diff, "bounced": bounced, "backup": str(bak)}
 
 
+# pi-coding-agent's own defaults for an absent model field
+# (core/model-registry.js parseModels, pinned 0.71.0). An Apply that
+# leaves such a field at its default keeps it absent on disk.
+_PI_DEFAULT_CONTEXT = 128000
+_PI_DEFAULT_MAX_TOKENS = 16384
+_PI_INPUT_KINDS = ("text", "image")
+_PI_MODEL_FIELDS = {"id", "name", "reasoning", "input", "contextWindow",
+                    "maxTokens", "cost"}
+# structured key → pi ``cost`` key ($ per 1M tokens).
+_PI_COST_KEYS = (("input_cost", "input"), ("output_cost", "output"),
+                 ("cache_read_cost", "cacheRead"),
+                 ("cache_write_cost", "cacheWrite"))
+
+
+def _pi_positive_int(v: Any) -> int | None:
+    """Accept 262144 / "262144" / "262,144" / "262 144"; else None."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v if v > 0 else None
+    if isinstance(v, float):
+        return int(v) if v > 0 and v.is_integer() else None
+    if isinstance(v, str):
+        s = re.sub(r"[,\s_']", "", v)
+        if s.isdigit() and int(s) > 0:
+            return int(s)
+    return None
+
+
+def _pi_cost(v: Any) -> float | None:
+    if v is None or v == "":
+        return 0.0
+    if isinstance(v, bool):
+        return None
+    try:
+        f = float(str(v).replace(",", "").strip()) if isinstance(v, str) else float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f >= 0 and f == f and f != float("inf") else None
+
+
+def _pi_model_entry(m: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """Structured model (UI shape) → pi-models.json entry.
+
+    Overlays the edited fields onto ``_raw`` (the on-disk entry) so an
+    untouched model serialises byte-for-byte as it was. Returns
+    ``(None, None)`` for an id-less row (dropped, as before) and
+    ``(None, error)`` on a validation failure.
+    """
+    mid = str(m.get("id") or "").strip()
+    if not mid:
+        return None, None
+    raw = m.get("_raw") if isinstance(m.get("_raw"), dict) else None
+    entry: dict[str, Any] = json.loads(json.dumps(raw)) if raw else {}
+
+    def put(key: str, value: Any, default: Any) -> None:
+        # Absent on disk + still pi's default → leave absent.
+        if raw is not None and key not in raw and value == default:
+            entry.pop(key, None)
+            return
+        entry[key] = value
+
+    entry["id"] = mid
+    put("name", str(m.get("name") or "").strip() or mid, mid)
+    put("reasoning", bool(m.get("reasoning", False)), False)
+
+    inp = m.get("input", ["text"])
+    if not isinstance(inp, list) or any(i not in _PI_INPUT_KINDS for i in inp):
+        return None, f"model {mid}: input must be a list of {list(_PI_INPUT_KINDS)}"
+    put("input", list(dict.fromkeys(inp)), ["text"])
+
+    for key, default in (("contextWindow", _PI_DEFAULT_CONTEXT),
+                         ("maxTokens", _PI_DEFAULT_MAX_TOKENS)):
+        n = _pi_positive_int(m.get(key, default))
+        if n is None:
+            return None, f"model {mid}: {key} must be a positive whole number"
+        put(key, n, default)
+
+    costs: dict[str, float] = {}
+    for skey, ckey in _PI_COST_KEYS:
+        c = _pi_cost(m.get(skey, 0))
+        if c is None:
+            return None, f"model {mid}: {ckey} cost must be a number ≥ 0"
+        costs[ckey] = int(c) if c.is_integer() else c
+    old_cost = entry.get("cost")
+    if isinstance(old_cost, dict):
+        # Overlay; unknown keys inside cost survive. Keep the on-disk
+        # literal when numerically equal (0 vs 0.0 is not a change).
+        for ckey, c in costs.items():
+            if old_cost.get(ckey) != c:
+                old_cost[ckey] = c
+    elif raw is None or any(costs.values()):
+        # pi's schema needs all four cost keys when ``cost`` is present.
+        entry["cost"] = costs
+
+    if raw is None:  # legacy payloads without _raw: keep their extras
+        for k, v in (m.get("_extras") or {}).items():
+            entry.setdefault(k, v)
+    return entry, None
+
+
 def _structured_pi_models() -> dict[str, Any]:
     if not PI_MODELS_JSON.exists():
         return {"error": f"missing: {PI_MODELS_JSON}"}
@@ -1146,19 +1247,26 @@ def _structured_pi_models() -> dict[str, Any]:
             cost = m.get("cost") or {}
             if not isinstance(cost, dict):
                 cost = {}
+            inp = m.get("input")
             models_list.append({
                 "id": m.get("id", ""),
                 "name": m.get("name", ""),
-                "contextWindow": m.get("contextWindow"),
-                "maxTokens": m.get("maxTokens"),
+                "contextWindow": m.get("contextWindow", _PI_DEFAULT_CONTEXT),
+                "maxTokens": m.get("maxTokens", _PI_DEFAULT_MAX_TOKENS),
+                "input": list(inp) if isinstance(inp, list) else ["text"],
                 "input_cost": cost.get("input", 0),
                 "output_cost": cost.get("output", 0),
+                "cache_read_cost": cost.get("cacheRead", 0),
+                "cache_write_cost": cost.get("cacheWrite", 0),
                 "reasoning": m.get("reasoning", False),
                 "_extras": {
-                    k: v for k, v in m.items()
-                    if k not in {"id", "name", "contextWindow",
-                                 "maxTokens", "cost", "reasoning"}
+                    k: v for k, v in m.items() if k not in _PI_MODEL_FIELDS
                 },
+                # The model entry exactly as on disk (models carry no
+                # secrets). Apply overlays the edited fields onto it so key
+                # order, unknown keys (incl. inside ``cost``) and absent
+                # pi-default fields survive an unchanged round trip.
+                "_raw": m,
             })
         out_providers.append({
             "name": name,
@@ -1170,6 +1278,8 @@ def _structured_pi_models() -> dict[str, Any]:
                 k: v for k, v in cfg.items()
                 if k not in {"baseUrl", "api", "apiKey", "models"}
             },
+            # Key names only — never values (apiKey lives here).
+            "_key_order": list(cfg.keys()),
         })
     return {
         "providers": out_providers,
@@ -1204,46 +1314,42 @@ def _apply_pi_models(payload: dict[str, Any]) -> dict[str, Any]:
         name = (p.get("name") or "").strip()
         if not name:
             continue
-        api_key = p.get("apiKey") or ""
-        if not api_key:
-            # Preserve existing apiKey when the UI passed empty string.
-            old_p = existing_providers.get(name) or {}
-            if isinstance(old_p, dict):
-                api_key = old_p.get("apiKey", "")
+        old_p = existing_providers.get(name) or {}
+        if not isinstance(old_p, dict):
+            old_p = {}
+        # Preserve the existing apiKey when the UI passed an empty string.
+        api_key = p.get("apiKey") or old_p.get("apiKey", "")
         model_list: list[dict[str, Any]] = []
         for m in p.get("models") or []:
             if not isinstance(m, dict):
                 continue
-            mid = (m.get("id") or "").strip()
-            if not mid:
-                continue
-            model_entry: dict[str, Any] = {
-                "id": mid,
-                "name": m.get("name") or mid,
-                "reasoning": bool(m.get("reasoning", False)),
-                "input": ["text"],
-                "contextWindow": int(m.get("contextWindow") or 0) or 32768,
-                "maxTokens": int(m.get("maxTokens") or 0) or 4096,
-                "cost": {
-                    "input": float(m.get("input_cost") or 0),
-                    "output": float(m.get("output_cost") or 0),
-                    "cacheRead": 0,
-                    "cacheWrite": 0,
-                },
-            }
-            for k, v in (m.get("_extras") or {}).items():
-                if k not in model_entry:
-                    model_entry[k] = v
-            model_list.append(model_entry)
-        provider_entry: dict[str, Any] = {
-            "baseUrl": p.get("baseUrl") or "",
-            "api": p.get("api") or "openai-completions",
-            "apiKey": api_key,
-            "models": model_list,
-        }
+            model_entry, err = _pi_model_entry(m)
+            if err:
+                return {"ok": False, "stage": "validate",
+                        "error": f"provider {name}: {err}"}
+            if model_entry is not None:
+                model_list.append(model_entry)
+        key_order = p.get("_key_order")
+        known = key_order if isinstance(key_order, list) else None
+        provider_entry: dict[str, Any] = {}
+        base_url = p.get("baseUrl") or ""
+        if base_url or (known is not None and "baseUrl" in known):
+            provider_entry["baseUrl"] = base_url
+        api = p.get("api") or "openai-completions"
+        if known is None or "api" in known or api != "openai-completions":
+            provider_entry["api"] = api
+        if api_key:  # pi's schema rejects an empty apiKey
+            provider_entry["apiKey"] = api_key
+        provider_entry["models"] = model_list
         for k, v in (p.get("_extras") or {}).items():
             if k not in provider_entry:
                 provider_entry[k] = v
+        if known is not None:
+            rank = {k: i for i, k in enumerate(known)}
+            provider_entry = dict(sorted(
+                provider_entry.items(),
+                key=lambda kv: rank.get(kv[0], len(rank)),
+            ))
         new_providers[name] = provider_entry
 
     new_doc: dict[str, Any] = {}
@@ -2684,6 +2790,11 @@ async def app_js() -> Response:
     return FileResponse(FRONTEND_DIR / "app.js", media_type="application/javascript")
 
 
+@app.get("/pi_models_form.js", include_in_schema=False)
+async def pi_models_form_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "pi_models_form.js", media_type="application/javascript")
+
+
 @app.get("/style.css", include_in_schema=False)
 async def style_css() -> Response:
     return FileResponse(FRONTEND_DIR / "style.css", media_type="text/css")
@@ -3712,12 +3823,17 @@ async def config_diff(
     }
 
 
-@app.post("/api/config/{name}/apply")
+# Registered below the structured routes (see after
+# structured_principals_apply): ``{name}`` also matches "pi-models" /
+# "principals", and Starlette picks the first match, so declaring it
+# here made every Providers / Principals Apply a 500 (KeyError).
 async def config_apply(
     name: str,
     request: Request,
     _s: dict[str, Any] = Depends(require_session),
 ) -> dict[str, Any]:
+    if name not in CONFIG_FILES:
+        raise HTTPException(status_code=404, detail=f"unknown config: {name}")
     body = await request.json()
     proposed = body.get("text") or ""
     bounce = bool(body.get("bounce", True))
@@ -3801,6 +3917,11 @@ async def structured_principals_apply(
 ) -> dict[str, Any]:
     body = await request.json()
     return _apply_principals(body)
+
+
+# Raw-file apply (CONFIG_FILES names: model.yml, pi-models.json, …).
+# Must stay after the structured ``/api/config/<kind>/apply`` routes.
+app.add_api_route("/api/config/{name}/apply", config_apply, methods=["POST"])
 
 
 # ---------- services ----------
