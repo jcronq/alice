@@ -28,8 +28,10 @@ signal-cli and the MCP tool (``send_message``) both run inside the single
 speaking process. Same container, same filesystem, same paths. Outbox
 flow uses two host bind mounts that matter:
 
-- ``${HOME}:/host-home:ro`` — read-only view of the host home, including
-  ``alice-mind/``. signal-cli sees the same path.
+- ``~/alice-mind/`` and ``~/.local/share/signal-cli/`` are bind-mounted at
+  the same paths under the container's ``$HOME`` (inbound attachments land
+  in ``~/.local/share/signal-cli/attachments`` — see
+  ``signal_rpc.DEFAULT_ATTACHMENTS_DIR``). signal-cli sees the same paths.
 - both containers mount ``${HOME}/.local/state/alice:/state:rw``. ``/state``
   is the only filesystem location that is (a) writable from the worker
   and (b) visible at the same path inside the daemon.
