@@ -9,7 +9,7 @@ import time
 import pytest
 
 from status_site.server import (
-    MAX_PER_FILE,
+    MAX_PER_FILE_JSON,
     Config,
     ReplyError,
     handle_chat,
@@ -69,15 +69,13 @@ def test_ingest_empty_and_none(cfg):
 
 
 def test_ingest_rejects_over_max_per_file(cfg):
-    # Make cfg.max_upload comfortably above MAX_PER_FILE so the module-
-    # level cap is the binding constraint (what this test is asserting
-    # about).
-    cfg.max_upload = MAX_PER_FILE * 2
-    big = b64(b"x" * (MAX_PER_FILE + 1))
+    # The base64-in-JSON path is buffered in memory, so it keeps its own
+    # 100 MB cap even though cfg.max_upload (multipart) is larger.
+    big = b64(b"x" * (MAX_PER_FILE_JSON + 1))
     with pytest.raises(ReplyError) as e:
         ingest_attachments(cfg, [{"name": "a.png", "data": big}], "s")
     assert e.value.code == 413
-    ok = b64(b"x" * MAX_PER_FILE)
+    ok = b64(b"x" * MAX_PER_FILE_JSON)
     assert len(ingest_attachments(cfg, [{"name": "a.png", "data": ok}], "s")) == 1
 
 
@@ -88,7 +86,7 @@ def test_ingest_rejects_too_many(cfg):
     assert e.value.code == 413
 
 
-@pytest.mark.parametrize("name", ["evil.exe", "movie.mp4", "noext", "weird.zzzq"])
+@pytest.mark.parametrize("name", ["evil.exe", "movie.avi", "noext", "weird.zzzq"])
 def test_ingest_rejects_disallowed_mime(cfg, name):
     with pytest.raises(ReplyError) as e:
         ingest_attachments(cfg, [{"name": name, "data": "eA=="}], "s")
