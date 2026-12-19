@@ -658,6 +658,9 @@ def test_kernel_spec_includes_personae_system_prompt(cfg, monkeypatch) -> None:
 
     async def capturing_query(*, prompt, options):
         captured["options"] = options
+        captured["append"] = open(
+            options.extra_args["append-system-prompt-file"], encoding="utf-8"
+        ).read()
         for m in (
             _assistant("ok"),
             _result("session-x"),
@@ -671,11 +674,10 @@ def test_kernel_spec_includes_personae_system_prompt(cfg, monkeypatch) -> None:
     asyncio.run(d._run_turn("hi", turn_id="t1", outbound_recipient="+15555550100"))
 
     sp = captured["options"].system_prompt
-    # The kernel wraps our string in the SDK's append-preset shape.
-    assert sp["type"] == "preset"
-    assert sp["preset"] == "claude_code"
-    assert "Alice" in sp["append"]
-    assert "the operator" in sp["append"]
+    # Default preset kept; persona arrives via a private file, not argv.
+    assert sp == {"type": "preset", "preset": "claude_code"}
+    assert "Alice" in captured["append"]
+    assert "the operator" in captured["append"]
 
 
 # ---------------------------------------------------------------------------
