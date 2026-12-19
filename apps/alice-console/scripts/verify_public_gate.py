@@ -12,17 +12,20 @@ through unauthenticated, is a FAIL.
     python3 apps/alice-console/scripts/verify_public_gate.py https://console.jcronq.com
 
 Run from OUTSIDE the LAN for the real check. Exit 0 = gated.
+Polite: one request at a time, at most RPS (2/s) — RED_TEAM.md rule 2.
 """
 from __future__ import annotations
 
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 import httpx
 
 APP_DIR = Path(__file__).resolve().parents[1]
+RPS = 2.0  # RED_TEAM.md caps every probe at 5 req/s
 EXTRA = ["/docs", "/openapi.json", "/redoc", "/.env", "/../../etc/passwd",
          "/shared/alice-chat/alice-chat.js", "/api/does-not-exist"]
 
@@ -61,9 +64,12 @@ def main() -> int:
     base = sys.argv[1].rstrip("/")
     paths = console_paths()
     fails = []
+    last = 0.0
     with httpx.Client(follow_redirects=False, timeout=15) as c:
         for p in paths:
             for method in ("GET", "POST"):
+                time.sleep(max(0.0, last + 1 / RPS - time.monotonic()))
+                last = time.monotonic()
                 try:
                     r = c.request(method, base + p)
                 except httpx.HTTPError as e:

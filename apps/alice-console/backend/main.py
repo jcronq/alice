@@ -2862,6 +2862,11 @@ def _recent_requests_view(now: float) -> dict[str, Any]:
 # ─────────────────────────────────────────────────────────────────────
 
 
+from .voice import MAX_AUDIO_BYTES as _VOICE_MAX_AUDIO  # noqa: E402
+
+# One clip plus multipart framing.
+_VOICE_MAX_BODY = _VOICE_MAX_AUDIO + 64 * 1024
+
 # No /docs, /redoc or /openapi.json: the schema is a map of every
 # privileged endpoint and nothing here consumes it.
 app = FastAPI(
@@ -2879,6 +2884,9 @@ app.add_middleware(
     # Same ceiling _parse_chat_post enforces for the biggest legit body.
     max_body=CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000,
     too_large_detail=f"upload too large (limit {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB per file)",
+    # Voice clips: the 20 MB cap in voice.py only runs after the whole
+    # multipart body is on disk, so refuse bigger bodies up front.
+    prefix_caps=(("/api/voice/", _VOICE_MAX_BODY),),
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -3939,6 +3947,13 @@ def _chat_mime(name: str, declared: str | None) -> str | None:
     guess, enc = mimetypes.guess_type(name)
     if guess is None and enc in ("gzip", "x-gzip"):  # bare .gz is an "encoding"
         guess = "application/gzip"
+    # The stored name keeps its extension, and status-site serves by
+    # extension: ``x.html`` declared ``image/png`` would be stored as
+    # HTML. Serving neutralises it anyway; refuse it up front too (an
+    # explicitly allowed active type, e.g. SVG, still goes through and is
+    # served as a download).
+    if guess and _is_active_type(guess) and guess not in CHAT_MIME_ALLOW:
+        return None
     if not CHAT_MIME_ALLOW or ctype in CHAT_MIME_ALLOW:
         return ctype or guess or "application/octet-stream"
     if guess and guess in CHAT_MIME_ALLOW:
@@ -4248,9 +4263,21 @@ _ACTIVE_TYPES = {
 }
 
 
+def _is_active_type(ctype: str | None) -> bool:
+    """A type a browser would run or render as a document. Any XML type
+    counts (``*/xml``, ``*+xml``): an XML document can carry XHTML script."""
+    base = (ctype or "").split(";")[0].strip().lower()
+    return (
+        base in _ACTIVE_TYPES
+        or "javascript" in base
+        or "html" in base
+        or base.endswith(("/xml", "+xml"))
+    )
+
+
 def _served_ctype(ctype: str | None) -> str:
     base = (ctype or "").split(";")[0].strip().lower()
-    if not base or base in _ACTIVE_TYPES or "javascript" in base or "html" in base:
+    if not base or _is_active_type(base):
         return "application/octet-stream"
     return ctype or "application/octet-stream"
 

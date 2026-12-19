@@ -635,3 +635,54 @@ def test_password_spray_does_not_lock_out_passkey_login(auth, monkeypatch):
     assert _login(_client(("10.9.1.1", 1))).status_code == 429
     # Passkey ceremony is per-IP only: reaches the handler (404 = no passkey yet), not 429.
     assert _local_client().post("/login/passkey/options").status_code in (404, 503)
+
+
+# ─── red-team pass 2026-12-19 ────────────────────────────────────────
+
+
+def test_voice_body_over_cap_refused_before_spooling(auth):
+    """voice.py's 20 MB check runs after Starlette spooled the whole
+    multipart body; the middleware must refuse a bigger body up front."""
+    c = _client(LAN)
+    _login(c)
+    cap = main._VOICE_MAX_BODY
+    big = b"x" * (cap + 1)
+    r = c.post("/api/voice/transcribe", content=big,
+               headers={"Content-Type": "multipart/form-data; boundary=x"})
+    assert r.status_code == 413
+    # Chunked (no Content-Length): the streamed count trips too.
+    def gen():
+        for _ in range(3):
+            yield b"y" * (cap // 2)
+    r = c.post("/api/voice/transcribe", content=gen(),
+               headers={"Content-Type": "multipart/form-data; boundary=x"})
+    # FastAPI's form parser turns the mid-stream refusal into a 400.
+    assert r.status_code in (400, 413)
+    # Other authenticated routes keep the chat-upload ceiling.
+    r = c.post("/api/chat/mutate", content=big, headers={"Content-Type": "application/json"})
+    assert r.status_code != 413
+
+
+def test_any_xml_type_served_as_download():
+    for t in ("application/rss+xml", "application/xslt+xml", "text/xml; charset=utf-8",
+              "application/atom+xml", "image/svg+xml", "TEXT/HTML"):
+        assert main._served_ctype(t) == "application/octet-stream", t
+    for t in ("image/png", "video/mp4", "application/pdf", "text/plain"):
+        assert main._served_ctype(t) == t
+
+
+def test_upload_with_active_extension_refused_whatever_its_declared_type(auth, tmp_path, monkeypatch):
+    assert main._chat_mime("page.html", "image/png") is None
+    assert main._chat_mime("evil.xhtml", "image/png") is None
+    assert main._chat_mime("evil.js", "text/plain") is None
+    assert main._chat_mime("pic.svg", "image/svg+xml") == "image/svg+xml"  # allowed; served as download
+    assert main._chat_mime("pic.png", "image/png") == "image/png"
+    monkeypatch.setattr(main, "CHAT_MODE", "podman-exec")
+    store = tmp_path / "attach"
+    monkeypatch.setattr(main, "CHAT_ATTACH_DIR", store)
+    c = _client(LAN)
+    _login(c)
+    r = c.post("/api/chat", data={"text": ""},
+               files={"attachments": ("polyglot.html", b"<script>1</script>", "image/png")})
+    assert r.status_code == 415
+    assert not store.exists() or list(store.iterdir()) == []

@@ -263,6 +263,7 @@ class SecurityMiddleware:
         bypass: Callable[[], bool] = lambda: False,
         max_body: int = 0,
         too_large_detail: str = "request body too large",
+        prefix_caps: tuple[tuple[str, int], ...] = (),
     ) -> None:
         self.app = app
         self.session_ok = session_ok
@@ -271,6 +272,10 @@ class SecurityMiddleware:
         # PUBLIC_MAX_BODY.
         self.max_body = max_body
         self.too_large_detail = too_large_detail
+        # Tighter caps for authenticated path prefixes (e.g. voice clips):
+        # refused on the header before Starlette spools the multipart body
+        # to disk, which happens before any handler-level size check.
+        self.prefix_caps = prefix_caps
         # Tests that override require_session also bypass the gate here.
         self.bypass = bypass
 
@@ -324,6 +329,9 @@ class SecurityMiddleware:
 
         public = path_is_public(path)
         limit = PUBLIC_MAX_BODY if public else self.max_body
+        for prefix, cap in self.prefix_caps:
+            if path.startswith(prefix):
+                limit = min(limit, cap) if limit else cap
         try:
             declared = int(request.headers.get("content-length") or 0)
         except ValueError:
