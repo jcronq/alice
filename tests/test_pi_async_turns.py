@@ -500,6 +500,8 @@ def console(monkeypatch, tmp_path):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "apps" / "alice-console"))
     try:
         from backend import main as console_main  # type: ignore
+    except ImportError as e:  # CI installs no alice-console deps
+        pytest.skip(f"alice-console deps missing: {e}")
     finally:
         sys.path.pop(0)
     rows: list[dict] = []
