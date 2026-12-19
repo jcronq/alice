@@ -138,10 +138,13 @@ class PiEventTranslator:
         *,
         short_cap: int = _DEFAULT_CAP,
         stream_partial: bool = False,
+        stream_thinking: bool = False,
     ) -> None:
         self._emit = emit
         self._cap = short_cap
         self._stream_partial = stream_partial
+        # Forward thinking_delta text (owner console trace only).
+        self._stream_thinking = stream_thinking
         self._state = _State()
 
     @property
@@ -358,7 +361,11 @@ class PiEventTranslator:
                 # Qwen-class local models think for minutes before the
                 # reply starts; clients show "thinking…" meanwhile.
                 delta = StreamDelta(kind="thinking_start", key=key)
-            elif kind in ("toolcall_end", "text_end"):
+            elif kind == "thinking_delta" and self._stream_thinking:
+                text = ame.get("delta") or ""
+                if text:
+                    delta = StreamDelta(kind="thinking", key=key, delta=text)
+            elif kind in ("toolcall_end", "text_end", "thinking_end"):
                 delta = StreamDelta(kind="block_end", key=key)
             if delta is not None:
                 await dispatch_stream_delta(handlers, delta)

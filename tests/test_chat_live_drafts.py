@@ -485,8 +485,9 @@ async def test_pi_thinking_maps_to_metadata_only_delta() -> None:
         {"type": "thinking_end", "contentIndex": 0, "content": secret, "partial": partial},
     ):
         await tr.handle({"type": "message_update", "assistantMessageEvent": ame}, [h])
-    assert [d.kind for d in h.deltas] == ["thinking_start"]
-    assert h.deltas[0].delta == "" and h.deltas[0].name is None
+    # thinking_end closes the block (same as Anthropic's content_block_stop).
+    assert [d.kind for d in h.deltas] == ["thinking_start", "block_end"]
+    assert all(d.delta == "" and d.name is None for d in h.deltas)
 
 
 @pytest.mark.asyncio

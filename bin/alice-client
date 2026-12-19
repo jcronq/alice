@@ -131,12 +131,23 @@ def connect(path: str) -> socket.socket:
     return sock
 
 
+def _trace_wanted() -> bool:
+    """``ALICE_CLI_TRACE=1``: ask the daemon for a redacted thinking /
+    tool-call trace (``trace`` events) for this message's turn. An env
+    var, not a flag, so callers can set it unconditionally — clients and
+    daemons that predate it just ignore it. Used by the owner's
+    alice-console (``ALICE_CONSOLE_CHAT_TRACE``)."""
+    return os.environ.get("ALICE_CLI_TRACE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def send_message(
     sock: socket.socket, text: str, conversation: Optional[str] = None
 ) -> None:
     msg: dict = {"type": "message", "text": text}
     if conversation:
         msg["conversation"] = conversation
+    if _trace_wanted():
+        msg["trace"] = True
     payload = json.dumps(msg) + "\n"
     sock.sendall(payload.encode("utf-8"))
 
