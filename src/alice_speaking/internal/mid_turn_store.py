@@ -31,9 +31,49 @@ import time
 from typing import Any, Callable, Iterable, Optional
 
 
-__all__ = ["MidTurnStore", "recover", "render_recovered_surface"]
+__all__ = [
+    "MAX_RECORD_AGE_S",
+    "MAX_SURFACES_PER_RESTART",
+    "MidTurnStore",
+    "original_ts",
+    "recover",
+    "render_recovered_surface",
+]
 
 log = logging.getLogger(__name__)
+
+# Recovery guards (constants on purpose, not config knobs). A record
+# whose message is older than this is not "lost to a restart" — it is
+# replayed history or a leak, and surfacing it would ask Alice to
+# answer months-old messages.
+MAX_RECORD_AGE_S = 6 * 3600
+# Beyond this many surviving records, the rest collapse into a single
+# summary surface instead of one action surface each.
+MAX_SURFACES_PER_RESTART = 20
+
+
+def original_ts(record: dict[str, Any]) -> Optional[float]:
+    """The message's original receive time: ``msg_ts`` (transport
+    timestamp) when known, else the store write time ``ts``. Taking the
+    earlier of the two means a replayed old message can't masquerade as
+    fresh just because it was written to the store recently."""
+    vals: list[float] = []
+    for key in ("msg_ts", "ts"):
+        try:
+            v = float(record.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+        if v > 0:
+            vals.append(v)
+    return min(vals) if vals else None
+
+
+def _fmt_ts(ts: Optional[float]) -> str:
+    if not ts:
+        return "unknown time"
+    return datetime.datetime.fromtimestamp(float(ts)).astimezone().strftime(
+        "%Y-%m-%d %H:%M %Z"
+    )
 
 
 class MidTurnStore:
@@ -94,14 +134,7 @@ class MidTurnStore:
 def render_recovered_surface(record: dict[str, Any]) -> str:
     principal = record.get("principal") or "the user"
     channel = record.get("channel") or "unknown channel"
-    ts = record.get("ts")
-    when = (
-        datetime.datetime.fromtimestamp(float(ts)).astimezone().strftime(
-            "%Y-%m-%d %H:%M %Z"
-        )
-        if ts
-        else "unknown time"
-    )
+    when = _fmt_ts(original_ts(record))
     delivered = (
         "It had already been delivered into that turn, but the turn never "
         "finished, so assume it is unanswered."
@@ -133,34 +166,91 @@ channel, or acknowledge in your next reply on that channel.
 """
 
 
+def render_overflow_surface(records: list[dict[str, Any]]) -> str:
+    times = [t for t in (original_ts(r) for r in records) if t]
+    span = (
+        f"between {_fmt_ts(min(times))} and {_fmt_ts(max(times))}"
+        if times
+        else "at unknown times"
+    )
+    channels = sorted({str(r.get("channel") or "unknown") for r in records})
+    return f"""---
+priority: action
+type: mid-turn-recovered-summary
+reply_expected: false
+created: {time.strftime("%Y-%m-%d")}
+source: speaking
+---
+
+# {len(records)} more recovered mid-turn message(s) not shown individually
+
+{len(records)} additional follow-up message(s) on {", ".join(f"`{c}`" for c in channels)}, sent {span}, were left over from a restart. Only the {MAX_SURFACES_PER_RESTART} most recent got their own surface; check the speaking log if one of these matters.
+"""
+
+
+def _write_surface(surface_dir: pathlib.Path, name: str, body: str) -> Optional[pathlib.Path]:
+    dest = surface_dir / name
+    tmp = surface_dir / f".tmp-{name}"
+    try:
+        tmp.write_text(body, encoding="utf-8")
+        os.replace(tmp, dest)
+    except OSError as exc:
+        log.warning("mid-turn recover: write failed for %s: %s", name, exc)
+        return None
+    return dest
+
+
 def recover(
     store: MidTurnStore,
     surface_dir: pathlib.Path,
     *,
     emit: Optional[Callable[..., None]] = None,
+    now: Optional[float] = None,
 ) -> int:
-    """Move every leftover record into a surface file. Returns the count."""
-    records = store.load_all()
+    """Move leftover records into surface files. Returns how many records
+    were surfaced (individually or in the overflow summary).
+
+    Records whose original message is older than :data:`MAX_RECORD_AGE_S`
+    are dropped (logged with a count). Of the rest, the newest
+    :data:`MAX_SURFACES_PER_RESTART` get one surface each; any older
+    ones collapse into a single summary surface.
+    """
+    records = [r for r in store.load_all() if r.get("id")]
     if not records:
         return 0
-    moved = 0
     try:
         surface_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         log.warning("mid-turn recover: surface dir unavailable: %s", exc)
         return 0
-    stamp = time.strftime("%Y-%m-%dT%H-%M-%S")
+    cutoff = (time.time() if now is None else now) - MAX_RECORD_AGE_S
+    fresh: list[dict[str, Any]] = []
+    stale: list[dict[str, Any]] = []
     for record in records:
-        entry_id = str(record.get("id") or "")
-        if not entry_id:
-            continue
-        dest = surface_dir / f"{stamp}-mid-turn-recovered-{entry_id}.md"
-        tmp = surface_dir / f".tmp-mid-turn-{entry_id}"
-        try:
-            tmp.write_text(render_recovered_surface(record), encoding="utf-8")
-            os.replace(tmp, dest)
-        except OSError as exc:
-            log.warning("mid-turn recover: write failed for %s: %s", entry_id, exc)
+        t = original_ts(record)
+        (stale if t is not None and t < cutoff else fresh).append(record)
+    if stale:
+        store.remove(str(r["id"]) for r in stale)
+        log.warning(
+            "mid-turn recover: dropped %d record(s) older than %dh",
+            len(stale),
+            MAX_RECORD_AGE_S // 3600,
+        )
+        if emit is not None:
+            emit("mid_turn_recover_stale_dropped", count=len(stale))
+    fresh.sort(key=lambda r: original_ts(r) or 0)
+    overflow = fresh[:-MAX_SURFACES_PER_RESTART] if len(fresh) > MAX_SURFACES_PER_RESTART else []
+    individual = fresh[len(overflow):]
+    stamp = time.strftime("%Y-%m-%dT%H-%M-%S")
+    moved = 0
+    for record in individual:
+        entry_id = str(record["id"])
+        dest = _write_surface(
+            surface_dir,
+            f"{stamp}-mid-turn-recovered-{entry_id}.md",
+            render_recovered_surface(record),
+        )
+        if dest is None:
             continue
         store.remove([entry_id])
         moved += 1
@@ -172,4 +262,25 @@ def recover(
                 delivered=bool(record.get("delivered")),
                 surface=dest.name,
             )
+    if overflow:
+        dest = _write_surface(
+            surface_dir,
+            f"{stamp}-mid-turn-recovered-summary.md",
+            render_overflow_surface(overflow),
+        )
+        if dest is not None:
+            store.remove(str(r["id"]) for r in overflow)
+            moved += len(overflow)
+            log.warning(
+                "mid-turn recover: %d record(s) over the per-restart cap "
+                "batched into %s",
+                len(overflow),
+                dest.name,
+            )
+            if emit is not None:
+                emit(
+                    "mid_turn_recover_overflow",
+                    count=len(overflow),
+                    surface=dest.name,
+                )
     return moved
