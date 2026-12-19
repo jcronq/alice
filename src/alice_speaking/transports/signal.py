@@ -41,7 +41,7 @@ from typing import Any, AsyncIterator, Optional
 
 from ..infra.signal_rpc import SignalEnvelope
 from ..internal.inbound_journal import JournaledQueue
-from ..signal_dispatch import forward_to_a2a
+from ..signal_dispatch import forward_to_a2a, forward_token
 from .base import (
     SIGNAL_CAPS,
     Capabilities,
@@ -390,6 +390,7 @@ class SignalTransport:
                         sender_name=sender_name,
                         timestamp_ms=env.timestamp,
                         attachments=env.attachments,
+                        token=forward_token(getattr(ctx, "cfg", None)),
                     )
                     log.info(
                         "signal forward: ts=%d from=%s -> %s (%s); "

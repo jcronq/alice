@@ -41,6 +41,7 @@ from __future__ import annotations
 import base64
 import logging
 import mimetypes
+import os
 import pathlib
 import uuid
 from dataclasses import dataclass
@@ -272,6 +273,32 @@ FORWARD_HEADERS: dict[str, str] = {
     A2A_VERSION_HEADER: A2A_PROTOCOL_VERSION,
 }
 
+# Same header the A2A server resolves to a registered peer
+# (``transports.a2a_client.PEER_TOKEN_HEADER``; kept local so this module
+# doesn't import the a2a SDK). Without it every forward lands on the
+# peer's unauthenticated catch-all, which the content filter always
+# screens at the fail-closed default — the peer can't opt a trusted
+# relay out of screening without exempting every anonymous caller.
+PEER_TOKEN_HEADER = "x-alice-peer-token"
+
+
+def forward_headers(token: Optional[str] = None) -> dict[str, str]:
+    """Forward request headers, plus our peer token when we have one."""
+    headers = dict(FORWARD_HEADERS)
+    if token:
+        headers[PEER_TOKEN_HEADER] = token
+    return headers
+
+
+def forward_token(cfg: Any = None) -> Optional[str]:
+    """Outbound identity token for forwards: the parsed ``a2a-peers``
+    identity token, else ``ALICE_A2A_IDENTITY_TOKEN`` from the env."""
+    peers = getattr(cfg, "a2a_peers", None)
+    tok = getattr(peers, "identity_token", None) or os.environ.get(
+        "ALICE_A2A_IDENTITY_TOKEN"
+    )
+    return (tok or "").strip() or None
+
 
 class A2AForwardRejected(RuntimeError):
     """The peer answered HTTP 200 but the JSON-RPC body is an error —
@@ -300,7 +327,11 @@ def _raise_for_rpc_error(resp: Any) -> None:
 
 
 async def post_forward(
-    client: httpx.AsyncClient, url: str, payload: dict[str, Any]
+    client: httpx.AsyncClient,
+    url: str,
+    payload: dict[str, Any],
+    *,
+    token: Optional[str] = None,
 ) -> Any:
     """POST one forward envelope on ``client`` and validate the reply.
 
@@ -312,14 +343,16 @@ async def post_forward(
     resp = await client.post(
         url.rstrip("/") + "/",
         json=payload,
-        headers=FORWARD_HEADERS,
+        headers=forward_headers(token),
     )
     resp.raise_for_status()
     _raise_for_rpc_error(resp)
     return resp
 
 
-async def _default_http_post(url: str, payload: dict[str, Any]) -> Any:
+async def _default_http_post(
+    url: str, payload: dict[str, Any], *, token: Optional[str] = None
+) -> Any:
     """Baseline POST — 3s connect / 5s read.
 
     A2A JSON-RPC lives at the root of the target URL (``/``). Caller
@@ -333,7 +366,7 @@ async def _default_http_post(url: str, payload: dict[str, Any]) -> Any:
     """
     timeout = httpx.Timeout(connect=3, read=5, write=5, pool=5)
     async with httpx.AsyncClient(timeout=timeout) as client:
-        return await post_forward(client, url, payload)
+        return await post_forward(client, url, payload, token=token)
 
 
 async def forward_to_a2a(
@@ -345,6 +378,7 @@ async def forward_to_a2a(
     timestamp_ms: int,
     attachments: Sequence[Any] | None = None,
     http_post: HttpPost | None = None,
+    token: Optional[str] = None,
 ) -> None:
     """POST a Signal envelope to a peer Alice over A2A.
 
@@ -362,6 +396,10 @@ async def forward_to_a2a(
     ``filename``). Each becomes a ``FilePart`` on the A2A message
     alongside the text body. ``None`` or an empty iterable sends
     text-only.
+
+    ``token`` — our peer token, sent as ``X-Alice-Peer-Token`` on the
+    default poster so the peer resolves the forward to a registered
+    peer (and its ``content_filter``) instead of the catch-all.
     """
     payload = build_forward_payload(
         body=body,
@@ -371,12 +409,17 @@ async def forward_to_a2a(
         label=rule.label,
         attachments=attachments,
     )
-    poster = http_post or _default_http_post
-    await poster(rule.target, payload)
+    if http_post is not None:
+        await http_post(rule.target, payload)
+    else:
+        await _default_http_post(rule.target, payload, token=token)
 
 
 __all__ = [
     "ForwardRule",
+    "PEER_TOKEN_HEADER",
+    "forward_headers",
+    "forward_token",
     "SignalDispatchConfig",
     "SignalDispatchConfigError",
     "from_mapping",
