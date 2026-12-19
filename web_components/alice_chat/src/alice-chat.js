@@ -1253,6 +1253,7 @@ export class AliceChatElement extends HTMLElement {
       if (!r.ok) throw new Error("HTTP " + r.status);
       const data = await r.json();
       (data.messages || data.rows || []).forEach(m => this._renderRow(m));
+      this._placeLiveTraces();
       this._backend.textContent = "live";
       this._backend.classList.remove("err");
     } catch (e) {
@@ -1376,7 +1377,7 @@ export class AliceChatElement extends HTMLElement {
       const liveTraces = Array.isArray(payload.traces) ? payload.traces : [];
       const liveIds = new Set(liveTraces.map(t => String(t.turn_id)));
       for (const [tid, t] of this._traces) if (t.live && !liveIds.has(tid)) this._endTrace(tid);
-      liveTraces.forEach(t => this._upsertTrace(t, {live: true}));
+      liveTraces.forEach(t => this._placeLiveTrace(this._upsertTrace(t, {live: true}), String(t.turn_id)));
       this._turnLive = !!payload.working;
       if (payload.working) {
         this._activity = String(payload.activity || "");
@@ -1553,7 +1554,26 @@ export class AliceChatElement extends HTMLElement {
     }
     t.row.steps = mergeTraceStep(t.row.steps, p.step);
     t.live = true;
+    this._placeLiveTrace(t, tid);
     this._markTrace(tid);
+  }
+
+  // A live block follows the turn's newest activity: right above its open
+  // draft, else at the bottom of the log. Anchoring it above the turn's
+  // FIRST reply buried it on long multi-reply turns (Alice replies, Jason
+  // steers, she keeps working — the block sat screens above).
+  _placeLiveTrace(t, tid) {
+    if (!t || !t.el || !this._log) return;
+    const draft = Array.from(this._log.children).find(c => c !== t.el && c._draftTurn === tid);
+    if (draft) {
+      if (t.el.nextSibling !== draft) this._log.insertBefore(t.el, draft);
+    } else if (this._log.lastChild !== t.el) {
+      this._log.appendChild(t.el);
+    }
+  }
+
+  _placeLiveTraces() {
+    for (const [tid, t] of this._traces) if (t.live) this._placeLiveTrace(t, tid);
   }
 
   _upsertTrace(row, {prepend = false, live = null} = {}) {

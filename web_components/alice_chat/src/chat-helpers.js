@@ -457,12 +457,17 @@ export function traceKey(turnId) {
 }
 
 // Upsert ``step`` by id, keeping first-seen order. Returns a new array.
-export function mergeTraceStep(steps, step) {
+// Steps a trace block keeps — the NEWEST ones, matching the daemon's and
+// console's sliding window (keeping the first N froze long turns).
+export const TRACE_MAX_STEPS = 200;
+
+export function mergeTraceStep(steps, step, max = TRACE_MAX_STEPS) {
   const out = Array.isArray(steps) ? steps.slice() : [];
   if (!step || step.id == null) return out;
   const i = out.findIndex(s => s && s.id === step.id);
   if (i === -1) out.push({...step});
   else out[i] = {...out[i], ...step};
+  if (max > 0 && out.length > max) out.splice(0, out.length - max);
   return out;
 }
 
