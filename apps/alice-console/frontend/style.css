@@ -1188,3 +1188,161 @@ table.channels-table select {
   .inf-slot-links { align-items: center; }
   .inf-slot-link { min-width: 40px; }
 }
+
+/* Tablet portrait (721–900px): the one-row header (brand | 6 tabs | user)
+   is wider than an iPad in portrait — stack it like the phone header. */
+@media (min-width: 721px) and (max-width: 900px) {
+  .app-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "left right" "tabs tabs";
+    gap: 0.4rem 0.6rem;
+  }
+  .header-left { grid-area: left; min-width: 0; }
+  .header-right { grid-area: right; }
+  .tabs { grid-area: tabs; overflow-x: auto; scrollbar-width: none; }
+}
+
+/* ─── Providers → Models (pi-models.json) ───
+   One DOM per model (app.js renderModel). Default = labelled stacked
+   card (also the fallback where container queries are unsupported);
+   2-column card on mid widths (incl. iPad); table row once the card is
+   ≥ 1150px wide (desktop); single-column full-width card ≤700px. */
+.pm-models { container: pm / inline-size; display: flex; flex-direction: column; gap: 0.6rem; }
+.pm-rows { display: flex; flex-direction: column; gap: 0.6rem; }
+.pm-head { display: none; }
+.pm-model {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas:
+    "id id" "name name" "ctx max" "reason input" "cost cost" "warn warn" "actions actions";
+  gap: 0.6rem 0.8rem;
+  padding: 0.75rem;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+}
+.pm-f { min-width: 0; display: flex; flex-direction: column; gap: 0.2rem; }
+.pm-f-id { grid-area: id; }
+.pm-f-name { grid-area: name; }
+.pm-f-contextWindow { grid-area: ctx; }
+.pm-f-maxTokens { grid-area: max; }
+.pm-f-reasoning { grid-area: reason; }
+.pm-f-input { grid-area: input; }
+.pm-f-costgroup { grid-area: cost; flex-direction: row; align-items: flex-start; gap: 0.2rem; }
+.pm-f-actions { grid-area: actions; flex-direction: row; justify-content: flex-end; }
+.pm-warn { grid-area: warn; }
+.pm-warn[hidden] { display: none; }
+.pm-label { display: flex; align-items: center; gap: 0.15rem; min-height: 22px; }
+.pm-label-text { color: var(--text-muted); font-size: 0.8rem; }
+.pm-input { min-height: 40px; min-width: 0; }
+.pm-num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pm-input[aria-invalid="true"] { border-color: var(--err); }
+.pm-kinds { display: flex; gap: 0.2rem 0.7rem; flex-wrap: wrap; }
+.pm-check { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 40px; cursor: pointer; }
+.pm-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.pm-check input:disabled + span { color: var(--text-dim); }
+.pm-cost { flex: 1; min-width: 0; }
+.pm-cost > summary {
+  cursor: pointer; min-height: 40px; display: flex; align-items: center; gap: 0.2rem;
+  color: var(--text-muted); font-size: 0.85rem; list-style-position: inside;
+}
+.pm-cost > summary::before { content: "▸"; margin-right: 0.35rem; }
+.pm-cost[open] > summary::before { content: "▾"; }
+.pm-cost > summary::-webkit-details-marker { display: none; }
+.pm-cost-title { color: var(--text); }
+.pm-cost-note { font-family: var(--mono); font-size: 0.8rem; }
+.pm-cost-help { min-height: 40px; display: flex; align-items: center; }
+.pm-cost-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(7rem, 1fr));
+  gap: 0.5rem 0.8rem; padding: 0.3rem 0 0.2rem;
+}
+.pm-remove { min-height: 40px; }
+.pm-remove-x { display: none; }
+.pm-add { align-self: flex-start; min-height: 40px; }
+
+/* ⓘ field help */
+.help-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; flex: 0 0 auto;
+  border-radius: 50%; color: var(--text-dim);
+}
+/* Drawn "ⓘ" (the U+24D8 glyph is missing from many fonts). */
+.help-i {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 15px; height: 15px; border: 1.5px solid currentColor; border-radius: 50%;
+  font: italic 600 10px/1 Georgia, "Times New Roman", serif; text-transform: none;
+}
+.help-btn:hover, .help-btn[aria-expanded="true"] { color: var(--accent); }
+.help-btn:hover .help-i, .help-btn[aria-expanded="true"] .help-i { background: var(--accent-soft); }
+.help-btn:focus-visible { outline: 2px solid var(--accent-dim); outline-offset: 1px; }
+.help-pop {
+  position: fixed; z-index: 1000;
+  max-width: min(22rem, calc(100vw - 16px));
+  padding: 0.6rem 0.75rem;
+  background: var(--bg-elev-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  font-size: 0.85rem; line-height: 1.45;
+}
+.help-pop[hidden] { display: none; }
+
+/* Wide card → table: header row + one grid row per model. */
+@container pm (min-width: 1150px) {
+  .pm-head, .pm-model {
+    grid-template-columns:
+      minmax(10rem, 1fr) minmax(10rem, 1fr) 8rem 8rem 7rem 9.5rem 3rem;
+    column-gap: 0.5rem;
+  }
+  .pm-head {
+    display: grid;
+    padding: 0 0.5rem 0.3rem;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .pm-h {
+    display: flex; align-items: center; gap: 0.1rem; min-width: 0;
+    color: var(--text-muted); font-size: 0.72rem; font-weight: 500;
+    text-transform: uppercase; letter-spacing: 0.06em;
+  }
+  .pm-rows { gap: 0; }
+  .pm-model {
+    grid-template-areas:
+      "id name ctx max reason input actions"
+      "cost cost cost cost cost cost cost"
+      "warn warn warn warn warn warn warn";
+    row-gap: 0.15rem;
+    padding: 0.4rem 0.5rem;
+    background: none; border: none; border-radius: 0;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .pm-f:not(.pm-f-cost) > .pm-label { display: none; }
+  .pm-remove { min-width: 40px; padding: 0.3rem; }
+  .pm-remove-x { display: inline; }
+  .pm-remove-text { display: none; }
+  .pm-f-actions { align-items: center; }
+  .pm-kinds { flex-wrap: nowrap; }
+  .pm-input { min-height: 34px; }
+  .pm-check, .pm-cost > summary, .pm-cost-help, .pm-remove { min-height: 34px; }
+}
+
+/* Phone: single column, every field full width. */
+@media (max-width: 700px) {
+  .pm-model {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "id" "name" "ctx" "max" "reason" "input" "cost" "warn" "actions";
+    padding: 0.7rem;
+  }
+  .pm-cost-grid { grid-template-columns: minmax(0, 1fr); }
+  .pm-f-actions { justify-content: stretch; }
+  .pm-remove { flex: 1; border: 1px solid var(--border); }
+}
+
+/* Touch: ≥44px targets (inputs, checks, ⓘ, summary, buttons). The 16px
+   input font rule above (pointer: coarse) stops iOS focus-zoom. */
+@media (pointer: coarse) {
+  .pm-input, .pm-check, .pm-cost > summary, .pm-cost-help, .pm-remove, .pm-add,
+  .pm-models ~ .pm-apply { min-height: 44px !important; }
+  .help-btn { width: 44px; height: 44px; margin: 0 -8px 0 -6px; }
+  .pm-remove { min-width: 44px; }
+  .pm-label { min-height: 44px; }
+  .pm-check input { width: 22px; height: 22px; }
+}
