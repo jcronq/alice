@@ -147,6 +147,23 @@ CHAT_PODMAN_SOCKET = "/state/alice.sock"
 CHAT_PODMAN_CLIENT = "/home/alice/alice/bin/alice-client"
 CHAT_PODMAN_USER = "alice"
 CHAT_PODMAN_LOG = HOME / ".config/alice-console/chat-podman.jsonl"
+# Thinking + tool-call trace block (podman-exec mode). OFF unless this
+# console's owner turns it on: the console then asks the daemon for a
+# redacted trace of each turn (``ALICE_CLI_TRACE=1`` → ``trace`` events),
+# relays it as ``chat.trace`` and keeps one row per turn in a sidecar
+# next to the chat log (never in the log itself: rewind/edit maps the
+# log onto the model's context). jcronq/alice#976 kept thinking and
+# tool inputs inside the console; this knob is the owner's opt-out of
+# that rule for HIS consoles only — leave it unset anywhere else.
+CHAT_TRACE = os.environ.get("ALICE_CONSOLE_CHAT_TRACE", "").strip().lower() in (
+    "1", "true", "yes", "on",
+)
+CHAT_TRACE_LOG = CHAT_PODMAN_LOG.with_name("chat-podman.trace.jsonl")
+# Console-side caps (the daemon already redacts + truncates; these only
+# bound what one misbehaving daemon could make us store / relay).
+CHAT_TRACE_MAX_STEPS = 200
+CHAT_TRACE_FIELD_CAPS = {"text": 24_000, "input": 2_400, "result": 2_000, "name": 80}
+CHAT_TRACE_KEEP = 300  # turns kept in the sidecar
 # No turn timeout: a chat turn runs until the daemon finishes it (local
 # models routinely think for many minutes). Liveness comes from the
 # alice-client process itself — it exits when the daemon's socket
@@ -2962,6 +2979,8 @@ def _podman_client_cmd() -> list[str]:
         # Mid-turn steering (jcronq/alice#966): a message sent while a
         # chat turn runs is injected into it instead of queueing.
         "ALICE_CLI_CONVERSATION=alice-console",
+        # Owner opt-in: redacted thinking/tool trace (see CHAT_TRACE).
+        *(["-e", "ALICE_CLI_TRACE=1"] if CHAT_TRACE else []),
         ALICE_CONTAINER,
         CHAT_PODMAN_CLIENT,
         "--socket",
@@ -2990,9 +3009,12 @@ def _podman_client_cmd() -> list[str]:
 #   {"type": "chat.draft", "turn_id", "reply_index", "text"}   # whole text so far
 #   {"type": "chat.draft_cancel", "turn_id", "reply_index"}
 #   {"type": "chat.message", "row": {..., "turn_id", "reply_index"}}  # final, stored
+#   {"type": "chat.trace", "turn_id", "step": {id, kind, ...}}   # CHAT_TRACE only
 #
 # Metadata only: tool *names* and an activity word, never tool inputs,
-# prompts or thinking text. A client that misses events (dropped SSE)
+# prompts or thinking text — unless CHAT_TRACE is on, in which case
+# ``chat.trace`` carries the daemon's redacted thinking / tool-call steps
+# and the turn's final trace is stored as a ``variant: "trace"`` row. A client that misses events (dropped SSE)
 # re-syncs from the snapshot sent on reconnect (open drafts, working
 # state + start time) and the ``GET /api/chat`` poll.
 #
@@ -3014,6 +3036,11 @@ class _ChatHub:
         self.activity: str | None = None
         self.step: str | None = None
         self.detail: str | None = None
+        # turn_id -> live trace row (CHAT_TRACE only), steps upserted by id.
+        self.traces: dict[str, dict[str, Any]] = {}
+
+    def trace_row(self, turn_id: str | None) -> dict[str, Any] | None:
+        return self.traces.get(str(turn_id or ""))
 
     def begin_run(self, run_id: str, since: float) -> None:
         self.runs[run_id] = since
@@ -3043,6 +3070,8 @@ class _ChatHub:
             "drafts": list(self.drafts.values()),
             "working": working,
         }
+        if self.traces:
+            snap["traces"] = [_trace_public(t) for t in self.traces.values()]
         if working:
             if self.runs:
                 snap["since"] = min(self.runs.values())
@@ -3074,6 +3103,13 @@ class _ChatHub:
             self.step = ev.get("tool") if live else None
             self.detail = ev.get("detail") if live and ev.get("phase") == "progress" else None
             self.activity = None
+        elif t == "chat.trace":
+            tid = str(ev.get("turn_id") or "")
+            step = ev.get("step") or {}
+            tr = self.traces.setdefault(tid, _new_trace_row(tid))
+            steps = tr["_steps"]
+            if step.get("id") in steps or len(steps) < CHAT_TRACE_MAX_STEPS:
+                steps[step["id"]] = step
         elif t == "chat.turn":
             tid = str(ev.get("turn_id") or "")
             if ev.get("phase") == "start":
@@ -3083,6 +3119,8 @@ class _ChatHub:
                 self.activity = None
                 self.step = None
                 self.detail = None
+                # The final trace row was stored by the turn task first.
+                self.traces.pop(tid, None)
                 # Open drafts were persisted as partial rows by the turn
                 # task before this event; nothing is lost by dropping them.
                 for k in [k for k, d in self.drafts.items() if d.get("turn_id") == ev.get("turn_id")]:
@@ -3093,6 +3131,121 @@ class _ChatHub:
             except asyncio.QueueFull:
                 # Slow consumer: it re-syncs via snapshot + poll.
                 pass
+
+
+def _new_trace_row(turn_id: str) -> dict[str, Any]:
+    return {
+        "id": f"trace:{turn_id}",
+        "from": "alice",
+        "variant": "trace",
+        "turn_id": turn_id,
+        "at": _now_iso(),
+        "_steps": {},
+    }
+
+
+def _trace_public(tr: dict[str, Any]) -> dict[str, Any]:
+    """Wire/storage shape of a hub trace row (ordered ``steps`` list)."""
+    out = {k: v for k, v in tr.items() if not k.startswith("_")}
+    out["steps"] = list(tr.get("_steps", {}).values())
+    return out
+
+
+_TRACE_STEP_KINDS = ("thinking", "tool")
+_TRACE_STEP_STATES = ("running", "done", "error")
+
+
+def _clean_trace_step(step: Any) -> dict[str, Any] | None:
+    """Allowlist + cap one daemon trace step. None if malformed."""
+    if not isinstance(step, dict) or step.get("kind") not in _TRACE_STEP_KINDS:
+        return None
+    sid = str(step.get("id") or "")[:80]
+    if not sid:
+        return None
+    out: dict[str, Any] = {"id": sid, "kind": step["kind"]}
+    state = step.get("state")
+    out["state"] = state if state in _TRACE_STEP_STATES else "done"
+    for k in ("started", "ended"):
+        v = step.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[k] = float(v)
+    for k, cap in CHAT_TRACE_FIELD_CAPS.items():
+        v = step.get(k)
+        if v is None:
+            continue
+        v = str(v)
+        out[k] = v if len(v) <= cap else v[:cap] + "\n… [truncated]"
+    return out
+
+
+def _trace_append(row: dict[str, Any]) -> None:
+    """Append a finished turn's trace to the sidecar; keep the newest
+    CHAT_TRACE_KEEP turns."""
+    CHAT_TRACE_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with CHAT_TRACE_LOG.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    try:
+        lines = CHAT_TRACE_LOG.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    if len(lines) > CHAT_TRACE_KEEP * 1.2:
+        tmp = CHAT_TRACE_LOG.with_name(CHAT_TRACE_LOG.name + ".tmp")
+        tmp.write_text("\n".join(lines[-CHAT_TRACE_KEEP:]) + "\n", encoding="utf-8")
+        tmp.replace(CHAT_TRACE_LOG)
+
+
+def _trace_read() -> dict[str, dict[str, Any]]:
+    """turn_id -> stored trace row (newest wins)."""
+    out: dict[str, dict[str, Any]] = {}
+    if not CHAT_TRACE_LOG.exists():
+        return out
+    with CHAT_TRACE_LOG.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("turn_id"):
+                out[str(row["turn_id"])] = row
+    return out
+
+
+def _merge_traces(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Insert each stored trace row just before the first message of its
+    turn. A trace whose turn has no row left in this window (rewound
+    away, or paged out) is not shown."""
+    traces = _trace_read()
+    if not traces:
+        return msgs
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for m in msgs:
+        tid = str(m.get("turn_id") or "")
+        if tid and tid not in seen and tid in traces:
+            seen.add(tid)
+            out.append(traces[tid])
+        out.append(m)
+    return out
+
+
+def _store_trace(st: "_TurnState", outcome: str) -> None:
+    """Persist the turn's trace (if any) and publish it as a final row,
+    which replaces the live block in place (same ``trace:<turn>`` id)."""
+    tr = _CHAT_HUB.trace_row(st.turn_id)
+    if not tr or not tr.get("_steps"):
+        return
+    row = _trace_public(tr)
+    starts = [s["started"] for s in row["steps"] if isinstance(s.get("started"), float)]
+    now = time.time()
+    row["ended_at"] = _now_iso()
+    if starts:
+        row["duration_s"] = round(max(0.0, now - min(starts)), 1)
+    row["outcome"] = outcome
+    for s in row["steps"]:
+        if s.get("state") == "running":
+            s["state"] = "done" if s.get("kind") == "thinking" else "interrupted"
+    _trace_append(row)
+    _CHAT_HUB.publish({"type": "chat.message", "row": row})
 
 
 _CHAT_HUB = _ChatHub()
@@ -3183,6 +3336,14 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
             "tool": str(name)[:64] if name else None,
             "phase": "progress", "detail": detail or None,
         })
+    elif t == "trace":
+        # Owner opt-in only (CHAT_TRACE): a redacted thinking / tool step.
+        # Without the knob a stray trace event is dropped like the
+        # lifecycle ``thinking_chunk`` / ``tool_use`` events are.
+        if CHAT_TRACE and tid:
+            step = _clean_trace_step(ev.get("step"))
+            if step is not None:
+                _CHAT_HUB.publish({"type": "chat.trace", "turn_id": tid, "step": step})
     elif t == "queued":
         # This message was diverted into Alice's running turn (pi steer
         # inbox); ``steered`` follows once it actually reached her.
@@ -3296,7 +3457,7 @@ def _finish_turn(st: _TurnState, returncode: int | None, err: str) -> None:
                     f"[alice-client: {err[-500:] or f'exited {returncode}'}]", error=True
                 )
             else:
-                _store_alice_row("[alice returned empty response]")
+                _store_alice_row("[alice returned empty response]", turn_id=st.turn_id)
         if lost:
             detail = f" ({err[-200:]})" if err else ""
             _store_alice_row(
@@ -3307,6 +3468,8 @@ def _finish_turn(st: _TurnState, returncode: int | None, err: str) -> None:
             )
         elif st.error:
             _store_alice_row(f"[alice error: {st.error}]", error=True, turn_id=st.turn_id)
+        with contextlib.suppress(Exception):
+            _store_trace(st, outcome)
     finally:
         _CHAT_HUB.publish({
             "type": "chat.turn", "turn_id": st.turn_id, "phase": "end", "outcome": outcome,
@@ -3619,7 +3782,10 @@ async def chat_get(
 ) -> dict[str, Any]:
     if CHAT_MODE == "podman-exec":
         msgs = _sort_messages_chrono(_chat_podman_read(limit=limit if limit and limit > 0 else 200))
-        return {"messages": _decorate_podman_attachments(msgs)}
+        msgs = _decorate_podman_attachments(msgs)
+        if CHAT_TRACE:
+            msgs = _merge_traces(msgs)
+        return {"messages": msgs}
     c = await _chat_client()
     params: dict[str, Any] = {"limit": limit if limit and limit > 0 else 200}
     if before:
@@ -4473,6 +4639,7 @@ async def healthz() -> dict[str, Any]:
         "version": APP_VERSION,
         "instance": ALICE_CONSOLE_INSTANCE,
         "chat_mode": CHAT_MODE,
+        "chat_trace": CHAT_TRACE,
         "chat_inflight": _CHAT_INFLIGHT,
     }
 

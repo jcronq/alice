@@ -57,6 +57,11 @@ Wire protocol (line-delimited JSON, UTF-8):
      "reply_index"}
     {"type": "reply", "turn_id", "reply_index",    -- final text for that draft;
      "text"}                                          precedes the usual chunks
+    {"type": "trace", "turn_id", "step"}           -- ONLY when the message
+                                                       carried ``"trace": true``:
+                                                       one redacted thinking /
+                                                       tool-call step (upsert by
+                                                       step.id)
 
 The connection stays open across turns; the client decides when to
 disconnect. That's how interactive mode works: client loops `read line
@@ -530,6 +535,10 @@ class CLITransport:
                 metadata: dict = {}
                 if acts_on_behalf_of:
                     metadata["acts_on_behalf_of"] = acts_on_behalf_of
+                if payload.get("trace") is True:
+                    # Client opt-in: stream a redacted thinking/tool trace
+                    # for this message's turn (owner console only).
+                    metadata["trace"] = True
                 inbound = InboundMessage(
                     principal=principal,
                     origin=(

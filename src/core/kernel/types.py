@@ -109,6 +109,12 @@ class KernelSpec:
     # AnthropicKernel maps it to ``include_partial_messages``; PiKernel
     # always streams, so it only gates delta fan-out there.
     stream_partial: bool = False
+    # Also stream reasoning text as ``StreamDelta(kind="thinking")``.
+    # Off by default and only meaningful with ``stream_partial``: the
+    # owner's alice-console opts in per message (``trace``) to render a
+    # collapsible thinking + tool-call block. Every other turn keeps
+    # thinking text inside the daemon.
+    stream_thinking: bool = False
     # Inactivity watchdog (PiKernel only; other kernels ignore it).
     # ``stall_seconds`` > 0 aborts the run when the backend produced no
     # event at all (no delta, no tool start/end/progress, no message)
@@ -189,8 +195,11 @@ class StreamDelta:
         that tool's input (concatenate in order).
       - ``"text"`` — ``delta`` is the next piece of assistant text.
       - ``"thinking_start"`` — a reasoning block opened. Metadata only:
-        ``delta`` is always empty; thinking text never rides a
-        StreamDelta (it must not leave the daemon).
+        ``delta`` is always empty.
+      - ``"thinking"`` — ``delta`` is the next piece of reasoning text.
+        Emitted ONLY when ``KernelSpec.stream_thinking`` is set (the
+        owner's console asked for a trace); otherwise thinking text
+        never rides a StreamDelta.
       - ``"block_end"`` — the block identified by ``key`` closed.
 
     ``key`` identifies the block within the turn (stable across its

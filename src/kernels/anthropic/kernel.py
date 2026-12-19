@@ -245,7 +245,9 @@ class AnthropicKernel:
             async for msg in query(prompt=prompt_arg, options=options):
                 if StreamEvent is not None and isinstance(msg, StreamEvent):
                     if spec.stream_partial:
-                        await _fan_stream_event(msg, stream_state, handlers)
+                        await _fan_stream_event(
+                            msg, stream_state, handlers, thinking=spec.stream_thinking
+                        )
                     continue
                 if isinstance(msg, AssistantMessage):
                     if getattr(msg, "error", None) == "rate_limit":
@@ -430,10 +432,14 @@ class _StreamState:
         self.msg_seq = 0
 
 
-async def _fan_stream_event(msg: Any, state: _StreamState, handlers: list) -> None:
+async def _fan_stream_event(
+    msg: Any, state: _StreamState, handlers: list, *, thinking: bool = False
+) -> None:
     """Translate one raw Anthropic stream event into a :class:`StreamDelta`.
 
     Only top-level (non-subagent) content-block events are surfaced.
+    ``thinking`` (``KernelSpec.stream_thinking``) additionally forwards
+    ``thinking_delta`` text; without it reasoning stays metadata-only.
     Never raises — partial streaming is best-effort UX and must not
     perturb the turn.
     """
@@ -463,6 +469,10 @@ async def _fan_stream_event(msg: Any, state: _StreamState, handlers: list) -> No
                 delta = StreamDelta(kind="tool_input", key=key, delta=d.get("partial_json") or "")
             elif dtype == "text_delta":
                 delta = StreamDelta(kind="text", key=key, delta=d.get("text") or "")
+            elif dtype == "thinking_delta" and thinking:
+                text = d.get("thinking") or ""
+                if text:
+                    delta = StreamDelta(kind="thinking", key=key, delta=text)
         elif etype == "content_block_stop":
             delta = StreamDelta(kind="block_end", key=key)
         if delta is not None:
