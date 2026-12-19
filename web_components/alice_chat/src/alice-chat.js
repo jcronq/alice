@@ -2208,8 +2208,12 @@ function _looksLikeImageName(name) {
 const FIT_CLASS = "ac-fit-viewport";
 const KB_CLASS = "ac-keyboard-open";
 const KB_MIN_PX = 120;  // smaller visual-viewport losses are browser chrome
+// iOS animates the keyboard for ~250-500ms after focusout / the first
+// visualViewport resize and often sends no final "settled" event, so
+// re-measure a few times after each one to catch the end of the animation.
+const FIT_SETTLE_MS = [100, 350, 700];
 const _fit = {els: new Set(), ro: null, on: false, timer: 0, listening: false,
-              w: 0, fullH: 0};
+              w: 0, fullH: 0, settle: [], kb: false};
 
 function _fitRegister(el) {
   if (typeof document === "undefined") return;
@@ -2235,6 +2239,19 @@ function _fitSchedule() {
   _fit.timer = setTimeout(() => { _fit.timer = 0; _fitSync(); }, 0);
 }
 
+function _fitSettleClear() {
+  for (const t of _fit.settle) clearTimeout(t);
+  _fit.settle = [];
+}
+
+// focusout / visualViewport resize: measure now, then again while the
+// keyboard animation settles (each new event restarts the series).
+function _fitSettle() {
+  _fitSchedule();
+  _fitSettleClear();
+  _fit.settle = FIT_SETTLE_MS.map((ms) => setTimeout(_fitSync, ms));
+}
+
 function _fitWanted() {
   for (const el of _fit.els) {
     if (el.isConnected && el.hasAttribute("fit-viewport")
@@ -2248,12 +2265,13 @@ function _fitListen(on) {
   _fit.listening = on;
   const m = on ? "addEventListener" : "removeEventListener";
   const vv = window.visualViewport;
-  if (vv) { vv[m]("resize", _fitSchedule); vv[m]("scroll", _fitSchedule); }
+  if (vv) { vv[m]("resize", _fitSettle); vv[m]("scroll", _fitSchedule); }
   window[m]("resize", _fitSchedule);
   window[m]("orientationchange", _fitSchedule);
   window[m]("scroll", _fitSchedule, {passive: true});
   document[m]("focusin", _fitSchedule);
-  document[m]("focusout", _fitSchedule);
+  document[m]("focusout", _fitSettle);
+  if (!on) _fitSettleClear();
 }
 
 // A soft keyboard is up when a text field inside one of our chats has
@@ -2277,6 +2295,7 @@ function _fitSync() {
     root.classList.toggle(FIT_CLASS, want);
     _fitListen(want);
     if (!want) {
+      _fit.kb = false;
       root.classList.remove(KB_CLASS);
       for (const el of _fit.els) el.removeAttribute("keyboard-open");
       root.style.removeProperty("--ac-vvh");
@@ -2291,14 +2310,25 @@ function _fitMeasure(root) {
   // Pinch-zoomed: the visual viewport is a magnifier, not free space —
   // keep the last layout instead of shrinking the page to the zoom box.
   const zoomed = vv && Math.abs((vv.scale || 1) - 1) > 0.01;
-  if (zoomed && root.style.getPropertyValue("--ac-vvh")) return;
-  const h = vv && !zoomed ? vv.height : window.innerHeight;
-  const top = vv && !zoomed ? Math.max(0, vv.offsetTop) : 0;
+  const typing = _fitTyping();
+  // ...unless that last layout was the keyboard-up one and the keyboard is
+  // gone: then the page must come back to full height regardless.
+  if (zoomed && root.style.getPropertyValue("--ac-vvh")
+      && !(_fit.kb && !typing)) return;
+  if (_fit.w !== window.innerWidth) { _fit.w = window.innerWidth; _fit.fullH = 0; }
+  // No chat field focused → no keyboard, so the visual viewport is not
+  // trusted: on iOS it is still mid-close-animation (shrunk + offset) at
+  // focusout and may never report the settled size. innerHeight is the
+  // full layout height on iOS (and the already-resized one on Android).
+  const useVV = vv && !zoomed && typing;
+  const h = useVV ? vv.height
+    : (zoomed && _fit.fullH) || window.innerHeight;  // zoomed: innerHeight = zoom box
+  const top = useVV ? Math.max(0, vv.offsetTop) : 0;
   root.style.setProperty("--ac-vvh", Math.round(h) + "px");
   root.style.setProperty("--ac-vv-top", Math.round(top) + "px");
-  if (_fit.w !== window.innerWidth) { _fit.w = window.innerWidth; _fit.fullH = 0; }
   _fit.fullH = Math.max(_fit.fullH, window.innerHeight, h);
-  const kb = _fitTyping() && _fit.fullH - h > KB_MIN_PX;
+  const kb = typing && _fit.fullH - h > KB_MIN_PX;
+  _fit.kb = kb;
   root.classList.toggle(KB_CLASS, kb);
   for (const el of _fit.els) el.toggleAttribute("keyboard-open", kb);
   // The layout is exactly one screen tall, so any document scroll (iOS

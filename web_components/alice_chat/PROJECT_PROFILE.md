@@ -28,6 +28,10 @@ pytest -q web_components/alice_chat/tests/
   and the log pinned; iPhone / iPad / desktop WebKit + desktop Chromium.
   `ALICE_CHAT_SHOTS=<dir>` saves light/dark/keyboard screenshots. Status-site
   import needs `ALICE_FORGE_REPOS=jcronq/alice` in the Playwright container.
+- `test_fit_viewport_vv_playwright.py` — the fit-viewport manager against a
+  FAKE `window.visualViewport` (iOS event order real browsers can't produce):
+  keyboard closes with vv still shrunk/offset and no settled event → full
+  height + top 0; settle re-measures; pinch-zoom guard; Android resize.
 
 WebKit needs system libs the alice container lacks. Run it (and the
 iPhone / iPad / desktop screenshot pass) in the Playwright image on aimax1:
