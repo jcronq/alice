@@ -40,15 +40,28 @@ _SELF_SENT_TEXT_WINDOW_S = 120.0   # how long an outbound text counts as "ours"
 _SELF_RATE_LIMIT = 5               # max accepted self-notes ...
 _SELF_RATE_WINDOW_S = 60.0         # ... per this many seconds (circuit breaker)
 
-# Where signal-cli stores attachment files. Inside the worker container
-# the host's signal-cli data dir is bind-mounted at /host-home/.local/share/...
-# Override via SIGNAL_ATTACHMENTS_DIR for non-default deployments.
-DEFAULT_ATTACHMENTS_DIR = pathlib.Path(
-    os.environ.get(
-        "SIGNAL_ATTACHMENTS_DIR",
-        "/host-home/.local/share/signal-cli/attachments",
-    )
+# Where signal-cli stores attachment files. Resolution order:
+#   1. SIGNAL_ATTACHMENTS_DIR env var (explicit override).
+#   2. ~/.local/share/signal-cli/attachments — the single ``alice`` container
+#      bind-mounts the host's signal-cli data dir at the same path under $HOME.
+#   3. /host-home/.local/share/signal-cli/attachments — legacy 3-service
+#      layout, kept as the last-resort fallback.
+_LEGACY_ATTACHMENTS_DIR = pathlib.Path(
+    "/host-home/.local/share/signal-cli/attachments"
 )
+
+
+def _resolve_attachments_dir() -> pathlib.Path:
+    override = os.environ.get("SIGNAL_ATTACHMENTS_DIR")
+    if override:
+        return pathlib.Path(override)
+    home_dir = pathlib.Path.home() / ".local/share/signal-cli/attachments"
+    if home_dir.is_dir():
+        return home_dir
+    return _LEGACY_ATTACHMENTS_DIR
+
+
+DEFAULT_ATTACHMENTS_DIR = _resolve_attachments_dir()
 
 
 @dataclass
