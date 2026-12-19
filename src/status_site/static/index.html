@@ -146,6 +146,44 @@ html[data-width="wide"] main:has(.a2ui-chat-page) { max-width: min(1200px, 95vw)
 @media (max-width: 600px) {
   main:has(.a2ui-chat-page) { padding: .5rem .5rem .75rem; }
 }
+/* Chat page (shared <alice-chat fit-viewport>). Fallback height until the
+ * component boots; then .ac-fit-viewport on <html> (present only while the
+ * chat route is mounted) pins the page to the visual viewport — the app
+ * bar stays on top, the chat fills the rest, only its message log
+ * scrolls, and --ac-vvh shrinks above the iOS keyboard. Every screen size. */
+main > alice-chat { display: block; height: calc(100vh - 14rem); min-height: 320px; }
+html.ac-fit-viewport,
+html.ac-fit-viewport body { overflow: hidden; overscroll-behavior: none; }
+html.ac-fit-viewport body {
+  position: fixed;
+  left: 0; right: 0;
+  top: var(--ac-vv-top, 0px);
+  height: 100vh;
+  height: 100dvh;
+  height: var(--ac-vvh, 100dvh);
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+           0 env(safe-area-inset-left, 0px);
+}
+html.ac-fit-viewport #root {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+html.ac-fit-viewport header.app-bar { flex: none; position: static; }
+html.ac-fit-viewport main {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: .75rem 1rem max(.75rem, env(safe-area-inset-bottom, 0px));
+}
+html.ac-fit-viewport.ac-keyboard-open main { padding-bottom: .4rem; }
+@media (max-width: 600px) {
+  html.ac-fit-viewport main { padding-left: .5rem; padding-right: .5rem; padding-top: .5rem; }
+}
+html.ac-fit-viewport main > * { flex: none; }
+html.ac-fit-viewport main > alice-chat { flex: 1 1 auto; min-height: 0; height: auto; }
 h1 { font-size: 1.5rem; margin: .6rem 0; }
 h2.sec-heading {
   font-size: 1.15rem; margin: 1.6rem 0 .5rem;
@@ -4854,6 +4892,9 @@ function App() {
       stream: "/api/chat/stream?k=" + kq,
       "instance-id": "status-site",
       "poll-ms": "4000",
+      // App-like page: header pinned, composer pinned, only the log
+      // scrolls (see the html.ac-fit-viewport rules in <style>).
+      "fit-viewport": "",
       // Design-token hand-off: the shared component reads
       // --surface/--text/--muted/--border/--primary/--primary-fg +
       // --bubble-alice/--bubble-jason. status-site already defines
@@ -4862,9 +4903,6 @@ function App() {
       // on a custom element becomes :host scope, which the
       // component picks up through its var() fallbacks.
       style: {
-        display: "block",
-        height: "calc(100vh - 14rem)",
-        minHeight: "320px",
         "--bubble-alice": "var(--claude-bubble, var(--surface))",
         "--bubble-jason": "var(--user-bubble, var(--accent))",
         "--primary": "var(--accent)",
