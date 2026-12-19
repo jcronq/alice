@@ -530,9 +530,22 @@ class DraftStreamer(NullHandler):
 
     # -- trace helpers (trace mode only) -------------------------------
 
+    def _evict_oldest_step(self) -> None:
+        """Make room for a new step: drop the oldest finished step (else
+        the oldest). The trace is a sliding window over the NEWEST steps —
+        keeping the first ``TRACE_MAX_STEPS`` froze the live block on long
+        turns while Alice kept working. Clients apply the same window."""
+        victim = next((k for k, v in self._steps.items() if v.get("state") != "running"), None)
+        if victim is None:
+            victim = next(iter(self._steps))
+        self._steps.pop(victim, None)
+        self._thinking_raw.pop(victim, None)
+        self._step_last_push.pop(victim, None)
+        self._step_dirty.discard(victim)
+
     def _new_step(self, kind: str, sid: Optional[str] = None, **fields: Any) -> Optional[dict]:
-        if len(self._steps) >= TRACE_MAX_STEPS:
-            return None
+        while self._steps and len(self._steps) >= TRACE_MAX_STEPS:
+            self._evict_oldest_step()
         self._step_seq += 1
         sid = sid or f"s{self._step_seq}"
         step = {"id": sid, "kind": kind, "state": "running", "started": round(self._wall(), 3)}
@@ -572,11 +585,13 @@ class DraftStreamer(NullHandler):
         sid = self._thinking_by_key.get(key)
         if sid is None or not text:
             return
-        buf = self._thinking_raw[sid]
+        buf = self._thinking_raw.get(sid)
+        step = self._steps.get(sid)
+        if buf is None or step is None:
+            return  # evicted from the trace window
         if sum(len(x) for x in buf) > TRACE_THINKING_CAP * 2:
             return  # already far past the cap; stop growing
         buf.append(text)
-        step = self._steps[sid]
         step["text"] = self._thinking_text(sid)
         await self._push_step(step, force=False)
 

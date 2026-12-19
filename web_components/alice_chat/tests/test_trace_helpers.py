@@ -26,6 +26,9 @@ out.merge = ux.mergeTraceStep(steps.slice(0, 1), {id: "s1", state: "running", te
   .concat(ux.mergeTraceStep([], {id: "n", kind: "tool"}));
 out.mergeOrder = ux.mergeTraceStep(steps, {id: "s1", text: "x"}).map(s => s.id);
 out.mergeNoId = ux.mergeTraceStep(steps, {kind: "tool"}).length;
+// Sliding window: past the cap the NEWEST steps survive (long turns).
+out.window = ux.mergeTraceStep(steps, {id: "new", kind: "tool"}, 2).map(s => s.id);
+out.maxSteps = ux.TRACE_MAX_STEPS;
 out.doneSummary = ux.traceSummary({steps: steps.slice(0, 2), duration_s: 42});
 out.computed = ux.traceSummary({steps: steps.slice(0, 2)});
 out.live = ux.traceSummary({steps}, {nowSec: 142, live: true});
@@ -56,6 +59,8 @@ def _run() -> dict:
 
 def test_trace_helpers() -> None:
     out = _run()
+    assert out["window"] == ["tc:b", "new"]
+    assert out["maxSteps"] == 200
     assert out["key"] == "tr:t1"
     assert out["merge"][0] == {"id": "s1", "kind": "thinking", "state": "running", "started": 100,
                                "ended": 104, "text": "more"}
