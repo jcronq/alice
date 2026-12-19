@@ -27,7 +27,6 @@ import pytest
 
 from alice_speaking import daemon as daemon_module
 from alice_speaking.daemon import SpeakingDaemon
-from alice_speaking.internal import bg_inbox as bg_inbox_module
 from alice_speaking.internal import steerable_dispatch as sd
 from alice_speaking.internal.bg_inbox import BgInboxStore, format_steer_block
 from alice_speaking.tools import workers as workers_tools
@@ -218,7 +217,7 @@ def _install_kernel(monkeypatch, kernel):
 
 
 def _read_jsonl(path: pathlib.Path) -> list[dict]:
-    return [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
+    return [json.loads(ln) for ln in path.read_text().splitlines() if ln.strip()]
 
 
 # ---------------------------------------------------------------------------
