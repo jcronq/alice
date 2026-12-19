@@ -147,3 +147,69 @@ async def test_peer_logs_content_filter_drop():
     drops = [f for name, f in events.emitted if name == "a2a_inbound_dropped"]
     assert drops and drops[0]["reason"] == "content_blocked"
     assert t._inbox.empty()
+
+
+# ---------------------------------------------------------------------------
+# Trusted relay: the forwarder presents its peer token, the peer maps it
+# to a registered peer with ``content_filter: off``. Mirrors grand-alice,
+# which has no local classifier model (fail closed) yet must accept
+# main-alice's Signal relay.
+
+
+def _trusted_relay_transport(events: _Events, sensitivity: str) -> A2ATransport:
+    return A2ATransport(
+        port=0,
+        host="127.0.0.1",
+        principal_name="a2a",
+        peer_tokens={"relay-tok": "aimax-signal-relay"},
+        peer_content_filters={"aimax-signal-relay": sensitivity},
+        content_classifier=None,  # no model configured → fail closed
+        events=events,
+    )
+
+
+@pytest.mark.asyncio
+async def test_tokened_forward_to_off_peer_skips_filter():
+    events = _Events()
+    t = _trusted_relay_transport(events, "off")
+    async with _client(t) as client:
+        await post_forward(client, "http://peer", _payload(), token="relay-tok")
+        inbound = await asyncio.wait_for(t._inbox.get(), timeout=5.0)
+    assert inbound.principal.native_id == "aimax-signal-relay"
+    assert inbound.metadata["signal_sender"] == "+15550000001"
+    accepted = [f for n, f in events.emitted if n == "a2a_inbound_accepted"]
+    assert accepted and accepted[0]["peer_id"] == "aimax-signal-relay"
+    assert not any(n == "a2a_content_blocked" for n, _ in events.emitted)
+
+
+@pytest.mark.asyncio
+async def test_untokened_forward_still_fails_closed():
+    """The off switch is scoped to the token-holding peer: an anonymous
+    forward to the same server is still screened (and, with no model,
+    rejected)."""
+    events = _Events()
+    t = _trusted_relay_transport(events, "off")
+    async with _client(t) as client:
+        await post_forward(client, "http://peer", _payload())
+        for _ in range(50):
+            if any(n == "a2a_inbound_dropped" for n, _ in events.emitted):
+                break
+            await asyncio.sleep(0.02)
+    drops = [f for n, f in events.emitted if n == "a2a_inbound_dropped"]
+    assert drops and drops[0]["reason"] == "content_blocked"
+    assert t._inbox.empty()
+
+
+@pytest.mark.asyncio
+async def test_tokened_forward_to_filtered_peer_still_fails_closed():
+    events = _Events()
+    t = _trusted_relay_transport(events, "medium")
+    async with _client(t) as client:
+        await post_forward(client, "http://peer", _payload(), token="relay-tok")
+        for _ in range(50):
+            if any(n == "a2a_inbound_dropped" for n, _ in events.emitted):
+                break
+            await asyncio.sleep(0.02)
+    drops = [f for n, f in events.emitted if n == "a2a_inbound_dropped"]
+    assert drops and drops[0]["reason"] == "content_blocked"
+    assert t._inbox.empty()
