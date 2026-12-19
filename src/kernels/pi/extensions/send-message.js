@@ -12,6 +12,7 @@ const sendMessageTool = defineTool({
 		"Use send_message for inbound replies.",
 		"Use recipient='self' or recipient='reply' to answer on the current channel.",
 		"Do not rely on final assistant text being delivered to the user.",
+		"To show the user a file (image, video, PDF, anything) pass its path in attachments; don't paste the path as text.",
 	],
 	parameters: Type.Object({
 		recipient: Type.String({
@@ -21,7 +22,8 @@ const sendMessageTool = defineTool({
 		message: Type.String({ description: "Text to deliver." }),
 		attachments: Type.Optional(
 			Type.Array(Type.String(), {
-				description: "Optional filesystem paths to send as attachments.",
+				description:
+					"Optional filesystem paths to attach (images, videos, PDFs, any file). In console chat (recipient='self') images/videos show inline in your reply and every file gets a download button.",
 			}),
 		),
 	}),

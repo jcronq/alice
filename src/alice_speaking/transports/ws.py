@@ -37,6 +37,11 @@ Wire protocol (text frames; one JSON object per frame):
     {"type": "done"}                             -- turn ended; reply complete
     {"type": "error", "message": "..."}          -- something went wrong
 
+  plus the CLI transport's live-draft events (``draft`` / ``draft_cancel``
+  / ``reply`` — see ``transports/cli.py``). ``reply.attachments`` carries
+  in-container paths: only a client that can read the container's
+  filesystem (alice-console's podman-exec mode) can fetch the bytes.
+
 Auth
 ====
 

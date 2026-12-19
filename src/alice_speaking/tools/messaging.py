@@ -317,11 +317,14 @@ _SEND_MESSAGE_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {"type": "string"},
             "description": (
-                "Optional list of filesystem paths to send as Signal "
-                "attachments (images, PDFs, etc.). Paths are resolved "
-                "from the worker's filesystem; the tool copies each "
-                "into a shared spool dir so the daemon can see them. "
-                "Omit or pass [] if you have no attachments."
+                "Optional list of filesystem paths to attach (images, "
+                "videos, PDFs, any file). Delivered on Signal and in the "
+                "alice-console chat (recipient='self' on a CLI turn: "
+                "images and videos render inline in your bubble, every "
+                "file gets a download button). Paths are resolved from "
+                "your filesystem; the tool copies each into a shared "
+                "spool dir so the daemon can see them. Omit or pass [] "
+                "if you have no attachments."
             ),
         },
     },
@@ -389,9 +392,10 @@ def build(
             "on the same transport the inbound came from (Signal, the local "
             "CLI, etc.); a principal id from the address book or an E.164 "
             "phone number sends via Signal specifically. `attachments` is "
-            "an optional list of filesystem paths (images, PDFs) — Signal-"
-            "only today. Use this for both inbound replies AND surface-"
-            "triggered voicings."
+            "an optional list of filesystem paths (images, videos, PDFs, "
+            "files) — delivered on Signal and in console chat (CLI turns, "
+            "recipient='self'). Use this for both inbound replies AND "
+            "surface-triggered voicings."
         ),
         input_schema=_SEND_MESSAGE_SCHEMA,
     )

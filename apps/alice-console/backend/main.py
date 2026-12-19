@@ -42,6 +42,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import time
 import uuid
@@ -3313,8 +3314,12 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
         })
     elif t == "reply":
         st.replies += 1
+        # ``_imported`` = Alice's attachments, already copied into
+        # CHAT_ATTACH_DIR by _podman_turn (see _import_reply_attachments).
+        atts = ev.get("_imported") or None
         _store_alice_row(
             str(ev.get("text") or ""), turn_id=tid, reply_index=ev.get("reply_index"),
+            attachments=atts, files=[a["name"] for a in atts] if atts else None,
         )
     elif t == "chunk":
         # Daemons without ``reply`` events: the joined chunks are the reply.
@@ -3354,6 +3359,94 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
         st.steered = True
     elif t == "error":
         st.error = str(ev.get("message") or "unspecified")[:500]
+
+
+# Alice's outbound files: the daemon's ``reply`` event names durable
+# in-container copies (speaking ``<outbox>/chat/``). Copy each out into
+# CHAT_ATTACH_DIR so the reply row serves it like an upload.
+_REPLY_ATTACH_CP_TIMEOUT_S = 120
+
+
+async def _copy_out_of_container(src: str, dest: Path) -> bool:
+    """``<runtime> cp <container>:<src> <dest>`` — or a plain copy when
+    ``src`` is under the CHAT_ATTACH_DIR mount."""
+    if CHAT_ATTACH_CONTAINER_DIR:
+        try:
+            rel = Path(src).relative_to(CHAT_ATTACH_CONTAINER_DIR)
+        except ValueError:
+            rel = None
+        if rel is not None and ".." not in rel.parts:
+            host = CHAT_ATTACH_DIR / rel
+            if host.is_file():
+                await asyncio.to_thread(shutil.copyfile, host, dest)
+                return True
+    proc = await asyncio.create_subprocess_exec(
+        *CONTAINER_CMD, "cp", f"{ALICE_CONTAINER}:{src}", str(dest),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=_REPLY_ATTACH_CP_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        log.warning("reply attachment copy timed out")
+        return False
+    if proc.returncode != 0:
+        log.warning("reply attachment copy failed: %s", err.decode("utf-8", "replace")[-200:])
+        return False
+    return dest.is_file()
+
+
+async def _import_reply_attachments(items: Any) -> list[dict[str, Any]]:
+    """Copy Alice's reply attachments into CHAT_ATTACH_DIR.
+
+    Returns attachment entries in the same shape as Jason's uploads
+    (``name, path, bytes, content_type, url`` + ``video`` / ``poster_url``)
+    so <alice-chat> renders them with the same code. A file that can't
+    be copied (gone, too big) is skipped — the text reply still lands.
+    """
+    if not isinstance(items, list):
+        return []
+    CHAT_ATTACH_DIR.mkdir(parents=True, exist_ok=True, mode=0o755)
+    out: list[dict[str, Any]] = []
+    for it in items[:CHAT_MAX_FILES]:
+        if not isinstance(it, dict) or not isinstance(it.get("path"), str):
+            continue
+        src = it["path"]
+        name = _safe_filename(str(it.get("name") or Path(src).name))
+        dest = CHAT_ATTACH_DIR / f"{_ulid_ish()}-{name}"
+        try:
+            ok = await _copy_out_of_container(src, dest)
+        except OSError as e:
+            log.warning("reply attachment copy failed: %s", e)
+            ok = False
+        if not ok:
+            continue
+        size = dest.stat().st_size
+        if size > CHAT_MAX_FILE_BYTES:
+            log.warning("reply attachment over the size limit; skipped")
+            with contextlib.suppress(OSError):
+                dest.unlink()
+            continue
+        with contextlib.suppress(OSError):
+            os.chmod(dest, 0o644)
+        ctype = it.get("content_type") or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        att: dict[str, Any] = {
+            "name": name,
+            "path": str(dest),
+            "bytes": size,
+            "content_type": ctype,
+            "url": _CHAT_ATTACHMENT_PROXY_PREFIX + dest.name,
+        }
+        staged = [{"name": name, "path": str(dest), "content_type": ctype}]
+        await asyncio.to_thread(_annotate_podman_videos, staged)
+        if staged[0].get("video") is not None:
+            att["video"] = staged[0]["video"]
+            frames = att["video"].get("frames") or []
+            if frames:
+                att["poster_url"] = _CHAT_ATTACHMENT_PROXY_PREFIX + Path(frames[0]["path"]).name
+        out.append(att)
+    return out
 
 
 async def _podman_turn(prompt: str) -> None:
@@ -3401,6 +3494,8 @@ async def _podman_turn(prompt: str) -> None:
             except ValueError:
                 ev = None
             if isinstance(ev, dict):
+                if ev.get("type") == "reply" and ev.get("attachments"):
+                    ev["_imported"] = await _import_reply_attachments(ev["attachments"])
                 _handle_client_event(ev, st)
             elif raw.strip():
                 # Not the JSON wire (e.g. a client without --json):
@@ -3589,7 +3684,9 @@ async def _stage_chat_attachments(
         if size is not None and size > CHAT_MAX_FILE_BYTES:
             raise HTTPException(status_code=413, detail=_too_big_detail(name))
         checked.append((up, name, ctype))
-    CHAT_ATTACH_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # 0o755: in podman-exec mode the container's alice user (another uid)
+    # reads these through the bind mount (the PR #948 lesson).
+    CHAT_ATTACH_DIR.mkdir(parents=True, exist_ok=True, mode=0o755)
     staged: list[dict[str, Any]] = []
     try:
         for up, name, ctype in checked:
@@ -3805,8 +3902,37 @@ async def chat_get(
 # its ``/chat-upload/<date>/<file>`` handler — one date segment and one
 # filename segment, no traversal, no leading dot on the filename.
 _CHAT_ATTACHMENT_DATED_RE = re.compile(
-    r"^(?P<date>\d{4}-\d{2}-\d{2})/(?P<fname>[^/\x00][^/]*)$"
+    r"^(?:alice/)?(?P<date>\d{4}-\d{2}-\d{2})/(?P<fname>[^/\x00][^/]*)$"
 )
+# ``alice/<date>/<file>`` = Alice's own files (status-chat --attach).
+
+# Download button + safe inline serving. Same rules as status-site's
+# /chat-upload: ``?download=1`` → attachment under the original name;
+# anything a browser could run as script on this origin is always a
+# download.
+_INLINE_SAFE_PREFIXES = ("image/", "video/", "audio/")
+_INLINE_SAFE_TYPES = ("application/pdf", "text/plain")
+_STORED_NAME_PREFIX = re.compile(r"^(?:\d{8}-\d{6}-\d+-|\d{13}-[0-9a-f]{6}-|[0-9a-f]{12}-)")
+
+
+def _inline_safe(ctype: str) -> bool:
+    ctype = (ctype or "").split(";")[0].strip().lower()
+    if ctype == "image/svg+xml":
+        return False
+    return ctype.startswith(_INLINE_SAFE_PREFIXES) or ctype in _INLINE_SAFE_TYPES
+
+
+def _original_filename(stored: str) -> str:
+    return _STORED_NAME_PREFIX.sub("", stored, count=1) or stored
+
+
+def _content_disposition(download: bool, ctype: str, stored_name: str) -> str:
+    from urllib.parse import quote
+
+    kind = "attachment" if download or not _inline_safe(ctype) else "inline"
+    name = _original_filename(stored_name)
+    ascii_name = re.sub(r"[^A-Za-z0-9._ -]", "_", name) or "download"
+    return f"{kind}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
 # Podman-mode attachments are a flat ``<ulid>-<safe-name>`` in ``CHAT_ATTACH_DIR``.
 _CHAT_ATTACHMENT_FLAT_RE = re.compile(r"^(?!\.)[^/\x00]+$")
 
@@ -3831,7 +3957,10 @@ def _podman_attachment_path(name: str) -> Path | None:
 
 @app.get("/api/chat/attachments/{path:path}")
 async def chat_attachment_proxy(
-    path: str, request: Request, _s: dict[str, Any] = Depends(require_session)
+    path: str,
+    request: Request,
+    download: str | None = None,
+    _s: dict[str, Any] = Depends(require_session),
 ) -> Response:
     """Session-gated route for attachment bytes.
 
@@ -3847,6 +3976,7 @@ async def chat_attachment_proxy(
     """
     if ".." in path.split("/"):
         raise HTTPException(status_code=404, detail="not found")
+    want_dl = bool(download) and download != "0"
 
     if CHAT_MODE == "podman-exec":
         if "/" in path:
@@ -3854,10 +3984,17 @@ async def chat_attachment_proxy(
         fpath = _podman_attachment_path(path)
         if fpath is None:
             raise HTTPException(status_code=404, detail="not found")
-        ctype, _ = mimetypes.guess_type(fpath.name)
+        ctype = mimetypes.guess_type(fpath.name)[0] or "application/octet-stream"
         # FileResponse streams and answers Range with 206 — <video> on
         # iOS Safari won't play without it.
-        return FileResponse(fpath, media_type=ctype or "application/octet-stream")
+        return FileResponse(
+            fpath,
+            media_type=ctype,
+            headers={
+                "Content-Disposition": _content_disposition(want_dl, ctype, fpath.name),
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     m = _CHAT_ATTACHMENT_DATED_RE.match(path)
     if not m or m.group("fname").startswith("."):
@@ -3886,6 +4023,9 @@ async def chat_attachment_proxy(
         if k in r.headers
     }
     headers["cache-control"] = "private, max-age=3600"
+    ctype = r.headers.get("content-type") or "application/octet-stream"
+    headers["content-disposition"] = _content_disposition(want_dl, ctype, m.group("fname"))
+    headers["x-content-type-options"] = "nosniff"
     return StreamingResponse(
         r.aiter_raw(),
         status_code=r.status_code,
