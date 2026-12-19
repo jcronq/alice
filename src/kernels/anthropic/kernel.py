@@ -77,6 +77,7 @@ except ImportError:  # pragma: no cover — older SDK: partial streaming off
     StreamEvent = None  # type: ignore[assignment,misc]
 
 from core.events import EventEmitter
+from core.private_prompt import private_prompt_dir
 from core.kernel.protocol import BlockHandler, dispatch_stream_delta
 from core.kernel.types import (
     KernelResult,
@@ -200,7 +201,26 @@ class AnthropicKernel:
         handlers: Optional[list[BlockHandler]] = None,
     ) -> KernelResult:
         handlers = list(handlers or [])
-        options = self._build_options(spec)
+        # Persona / system-prompt fragment goes to the claude CLI as a
+        # private 0600 file, never as argv text (see core.private_prompt).
+        with private_prompt_dir() as private:
+            append_path: Optional[str] = None
+            if spec.append_system_prompt:
+                append_path = private.write(
+                    "append-system-prompt.md", spec.append_system_prompt
+                )
+            options = self._build_options(
+                spec, append_system_prompt_path=append_path
+            )
+            return await self._run_with_options(prompt, spec, handlers, options)
+
+    async def _run_with_options(
+        self,
+        prompt: str,
+        spec: KernelSpec,
+        handlers: list[BlockHandler],
+        options: ClaudeAgentOptions,
+    ) -> KernelResult:
 
         parts: list[str] = []
         session_id: Optional[str] = None
@@ -351,7 +371,12 @@ class AnthropicKernel:
             for h in handlers:
                 await h.on_thinking(block.thinking)
 
-    def _build_options(self, spec: KernelSpec) -> ClaudeAgentOptions:
+    def _build_options(
+        self,
+        spec: KernelSpec,
+        *,
+        append_system_prompt_path: Optional[str] = None,
+    ) -> ClaudeAgentOptions:
         kwargs: dict[str, Any] = {
             "model": spec.model,
             "allowed_tools": spec.allowed_tools,
@@ -372,17 +397,20 @@ class AnthropicKernel:
         if spec.add_dirs:
             kwargs["add_dirs"] = [str(p) for p in spec.add_dirs]
         if spec.append_system_prompt:
-            # The SDK exposes append-to-default via the
-            # ``system_prompt`` preset shape:
-            # ``{type: preset, preset: claude_code, append: <str>}``
-            # — there is no top-level ``append_system_prompt`` kwarg.
-            # Using the preset keeps the Claude Code CLI's default
-            # system prompt (tools, MCP servers, etc.) intact and
-            # adds our personae fragment after it.
-            kwargs["system_prompt"] = {
-                "type": "preset",
-                "preset": "claude_code",
-                "append": spec.append_system_prompt,
+            # Keep the Claude Code default system prompt (preset, no
+            # ``append`` key → the SDK adds no flag) and append our
+            # personae fragment from a private file. The SDK's
+            # ``append: <str>`` shape would put the persona — including
+            # the user's personal notes — into the CLI's argv, readable
+            # via ``ps`` for the whole turn.
+            if append_system_prompt_path is None:
+                raise ValueError(
+                    "append_system_prompt requires a private file path; "
+                    "never pass it through argv"
+                )
+            kwargs["system_prompt"] = {"type": "preset", "preset": "claude_code"}
+            kwargs["extra_args"] = {
+                "append-system-prompt-file": append_system_prompt_path
             }
         if spec.hooks is not None:
             kwargs["hooks"] = spec.hooks
