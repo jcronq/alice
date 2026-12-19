@@ -19,6 +19,21 @@ into a small additive wire vocabulary pushed through the transport's
     Final text for ``reply_index``; supersedes the draft. Emitted from
     the daemon's ``_send_message`` right before the usual ``chunk``
     events, so old clients (chunk-only) are unaffected.
+``{"type": "activity", "turn_id", "state": "thinking"|"writing"}``
+    What the model is doing right now — metadata only, never text.
+    ``thinking`` when a reasoning block opens (local models think for
+    minutes before the reply starts), ``writing`` when reply text
+    starts. Emitted on transitions only.
+
+Partial content is never retracted on failure: when the turn ended in
+an error (kernel timeout, crash, failed send) :meth:`DraftStreamer.close`
+leaves its open drafts in place instead of cancelling them, so a client
+can keep what was already streamed. On a clean turn the
+plain-text draft (narration that never became the reply) is cancelled,
+as is any unfinished draft once another reply was delivered (a
+superseded send attempt); an unfinished ``send_message`` draft on a
+turn that delivered nothing is the only reply text there is and is
+left for the client to keep.
 
 Scope + safety:
 
@@ -312,6 +327,11 @@ class DraftStreamer(NullHandler):
         self._pushed_text: dict[int, str] = {}
         self._unpushed: dict[int, tuple[str, str]] = {}
         self._finalized: set[int] = set()
+        # Draft indexes that came from the plain-text fallback.
+        self._text_indexes: set[int] = set()
+        self._activity: Optional[str] = None
+        # Set by the daemon when the turn errored: keep partial drafts.
+        self.turn_failed = False
         self.closed = False
         self.failed = False
 
@@ -376,6 +396,12 @@ class DraftStreamer(NullHandler):
     def _active(self) -> bool:
         return not (self.closed or self.failed)
 
+    async def _set_activity(self, state: str) -> None:
+        if self._activity == state:
+            return
+        self._activity = state
+        await self._emit({"type": "activity", "turn_id": self.turn_id, "state": state})
+
     # -- kernel handler surface ---------------------------------------
 
     async def on_stream_delta(self, delta: StreamDelta) -> None:
@@ -388,7 +414,13 @@ class DraftStreamer(NullHandler):
             log.exception("draft streamer failed; drafts off for this turn")
 
     async def _on_delta(self, d: StreamDelta) -> None:
+        if d.kind == "thinking_start":
+            # Never forward thinking text — just the fact.
+            await self._set_activity("thinking")
+            return
         if d.kind == "tool_start":
+            # A new tool block ends any thinking phase.
+            self._activity = None
             is_send = (d.name or "") in _SEND_MESSAGE_NAMES
             self._blocks[d.key] = _ToolBlock(is_send)
             if is_send:
@@ -413,6 +445,7 @@ class DraftStreamer(NullHandler):
             text = extract_partial_string(raw, "message")
             if text and blk.reply_index is not None:
                 blk.last_text = text
+                await self._set_activity("writing")
                 await self._draft(blk.reply_index, text, "send_message")
             return
         if d.kind == "text":
@@ -421,6 +454,8 @@ class DraftStreamer(NullHandler):
             self._text_parts.append(d.delta)
             if self._text_index is None:
                 self._text_index = self._alloc()
+                self._text_indexes.add(self._text_index)
+            await self._set_activity("writing")
             # Mirror the fallback's ``final_text.strip()`` so the draft
             # and the delivered text line up.
             await self._draft(self._text_index, "".join(self._text_parts).strip(), "text")
@@ -490,14 +525,23 @@ class DraftStreamer(NullHandler):
             self.failed = True
             log.exception("draft finalize failed")
 
-    async def close(self) -> None:
-        """Turn over: cancel any draft that never became a reply."""
+    async def close(self, *, failed: bool = False) -> None:
+        """Turn over. Never retract partial reply content: a failed turn
+        (``failed`` / :attr:`turn_failed`) cancels nothing. A clean turn
+        cancels the narration text draft, and — only if some reply was
+        delivered — any other unfinished draft (a superseded attempt)."""
         if self.closed:
             return
         try:
-            if not self.failed:
+            keep_all = failed or self.turn_failed
+            if not self.failed and not keep_all:
+                # A clean turn that delivered a reply: any other open
+                # draft was narration or a superseded send attempt.
+                delivered = bool(self._finalized)
                 for idx in sorted(self._pushed_text):
-                    if idx not in self._finalized:
+                    if idx in self._finalized:
+                        continue
+                    if delivered or idx in self._text_indexes:
                         await self._cancel(idx)
         except Exception:  # noqa: BLE001
             log.exception("draft close failed")

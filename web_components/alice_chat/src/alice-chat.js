@@ -35,8 +35,14 @@
 //   {type:"chat.draft", turn_id, reply_index, text}   whole reply text so far
 //   {type:"chat.draft_cancel", turn_id, reply_index}
 //   {type:"chat.step", turn_id, tool, phase}          "working…" label
-//   {type:"chat.turn", turn_id, phase:"start"|"end"}
-//   {type:"snapshot", drafts?:[chat.draft…], working?}
+//   {type:"chat.activity", turn_id, state}            "thinking…" / "writing…"
+//   {type:"chat.turn", turn_id, phase:"start"|"end", since?, outcome?}
+//   {type:"snapshot", drafts?:[chat.draft…], working?, since?, activity?, step?}
+//
+// No turn timeout: the working bar (with elapsed time) stays up until the
+// backend says the turn ended or Alice's reply lands. Streamed draft text
+// is never dropped on an error or a reconnect — an unfinished draft stays
+// on screen (marked interrupted) until a stored row supersedes it.
 // render a streaming bubble that updates in place (one repaint per
 // animation frame) and is replaced by the stored row carrying the same
 // ``turn_id`` + ``reply_index``. Backends without them are unaffected.
@@ -77,6 +83,7 @@ import {
   sendErrorMessage,
   jumpButtonState,
   distanceFromBottom,
+  workingLabel,
 } from "./chat-helpers.js";
 
 const HTML = `
@@ -528,6 +535,12 @@ const STYLE = `
   .chat-bubble .upload-progress .bar > span { transition: none; }
 }
 .chat-bubble.failed { opacity: 0.75; border-style: dashed; }
+.chat-bubble.draft.interrupted .ts::after { content: "interrupted"; }
+.chat-bubble.draft.interrupted .body > :last-child::after,
+.chat-bubble.draft.interrupted .body:empty::after { content: none; }
+.chat-bubble.partial .ts::after { content: "partial"; font-style: italic; margin-left: 6px; }
+.chat-bubble.error { border-color: rgba(220, 80, 80, 0.6); }
+.chat-working.lost .working-dot { background: #d9534f; animation: none; }
 .chat-bubble .send-failed {
   display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap;
   margin-top: 4px; font-size: 0.75rem; color: #e57373;
@@ -735,6 +748,13 @@ export class AliceChatElement extends HTMLElement {
     this._loadingOlder = false;
     this._attachments = [];
     this._working = false;
+    this._workingSince = 0;        // epoch ms the running turn started
+    this._activity = "";           // "thinking" | "writing" | ""
+    this._step = "";               // running tool name
+    this._lost = false;            // live stream dropped while working
+    this._workTimer = null;
+    this._turnLive = false;        // backend reported a running turn
+    this._sending = 0;             // POSTs in flight
     this._drafts = new Map();      // "turn:idx" -> {el, body, text, dirty}
     this._doneDrafts = new Set();  // draft keys whose final row rendered
     this._draftRaf = 0;
@@ -856,6 +876,7 @@ export class AliceChatElement extends HTMLElement {
     if (this._es) { try { this._es.close(); } catch {} this._es = null; }
     if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = null; }
     if (this._draftRaf) { cancelAnimationFrame(this._draftRaf); this._draftRaf = 0; }
+    if (this._workTimer) { clearInterval(this._workTimer); this._workTimer = null; }
   }
 
   attributeChangedCallback(name) {
@@ -946,10 +967,14 @@ export class AliceChatElement extends HTMLElement {
       });
       es.addEventListener("error", () => {
         this._backend.textContent = "reconnecting…";
+        // Keep everything on screen; the reconnect snapshot + history
+        // fetch reconcile whatever happened meanwhile.
+        if (this._working) { this._lost = true; this._paintWorking(); }
       });
       es.addEventListener("open", () => {
         this._backend.textContent = "live";
         this._backend.classList.remove("err");
+        if (this._lost) { this._lost = false; this._paintWorking(); }
       });
     } catch {
       this._backend.textContent = "no-SSE (polling)";
@@ -973,30 +998,49 @@ export class AliceChatElement extends HTMLElement {
       return;
     }
     if (payload.type === "chat.step") {
-      const tool = payload.phase === "start" && payload.tool ? String(payload.tool) : "";
-      this._working_label.textContent = tool ? `Alice is working… (${tool})` : "Alice is working…";
+      this._step = payload.phase === "start" && payload.tool ? String(payload.tool) : "";
+      this._activity = "";
+      this.setWorking(true);
+      return;
+    }
+    if (payload.type === "chat.activity") {
+      this._activity = String(payload.state || "");
+      this._step = "";
       this.setWorking(true);
       return;
     }
     if (payload.type === "chat.turn") {
       if (payload.phase === "start") {
-        this.setWorking(true);
+        this._turnLive = true;
+        this.setWorking(true, {since: payload.since});
       } else {
+        this._turnLive = false;
+        // Never wipe: a draft still open here had no stored row (the
+        // backend stores partials before "end"); keep it, marked.
         for (const [k, d] of this._drafts) {
-          if (d.turnId === String(payload.turn_id)) this._dropDraft(k);
+          if (d.turnId === String(payload.turn_id)) this._interruptDraft(k);
         }
         this.setWorking(false);
       }
       return;
     }
     if (payload.type === "snapshot" && Array.isArray(payload.drafts)) {
-      // Reconnected: the server's open drafts are the truth.
+      // Reconnected: the server's open drafts update ours. A draft the
+      // server no longer has is kept (marked interrupted) — the history
+      // fetch below replaces it in place if its stored row exists.
       const live = new Set(payload.drafts.map(draftKey));
       for (const k of Array.from(this._drafts.keys())) {
-        if (!live.has(k)) this._dropDraft(k);
+        if (!live.has(k)) this._interruptDraft(k);
       }
       payload.drafts.forEach(d => this._onDraft(d));
-      if (payload.working) this.setWorking(true);
+      this._turnLive = !!payload.working;
+      if (payload.working) {
+        this._activity = String(payload.activity || "");
+        this._step = String(payload.step || "");
+        this.setWorking(true, {since: payload.since});
+      } else if (!this._sending) {
+        this.setWorking(false);
+      }
     }
     if (payload.type === "chat.message" && payload.row) {
       this._renderRow(payload.row);
@@ -1051,7 +1095,8 @@ export class AliceChatElement extends HTMLElement {
       this._rendered.set(key, el);
       draft.el.replaceWith(el);
       this._repin();  // already counted when the draft bubble appeared
-      this.setWorking(false);
+      // A reply mid-turn (Alice can send several) doesn't end the turn.
+      if (!this._turnLive) this.setWorking(false);
       this._emit("alice-chat-reply", {row});
       return;
     }
@@ -1072,7 +1117,7 @@ export class AliceChatElement extends HTMLElement {
       this._afterAppend({count: !row._pending && !row._local});
     }
     if (row.from === "alice") {
-      this.setWorking(false);
+      if (!this._turnLive) this.setWorking(false);
       this._emit("alice-chat-reply", {row});
     }
   }
@@ -1099,10 +1144,26 @@ export class AliceChatElement extends HTMLElement {
       this._drafts.set(k, d);
       this._afterAppend();
     }
+    if (d.interrupted) {
+      d.interrupted = false;
+      d.el.classList.remove("interrupted");
+      d.el.setAttribute("aria-busy", "true");
+    }
     if (d.text === text) return;
     d.text = text;
     d.dirty = true;
     this._scheduleDraftPaint();
+  }
+
+  // Turn ended / stream reconciled without a stored row for this draft:
+  // keep the streamed text, drop the "typing" affordance.
+  _interruptDraft(k) {
+    const d = this._drafts.get(k);
+    if (!d || d.interrupted) return;
+    if (!d.text) { this._dropDraft(k); return; }  // nothing to keep
+    d.interrupted = true;
+    d.el.classList.add("interrupted");
+    d.el.removeAttribute("aria-busy");
   }
 
   _scheduleDraftPaint() {
@@ -1149,6 +1210,8 @@ export class AliceChatElement extends HTMLElement {
     }
     const el = document.createElement("div");
     el.className = `chat-bubble ${row.from}`;
+    if (row.error) el.classList.add("error");
+    if (row.partial) el.classList.add("partial");
     const body = document.createElement("div");
     body.className = "body";
     body.innerHTML = renderBody(row.text, this._marked);
@@ -1327,6 +1390,7 @@ export class AliceChatElement extends HTMLElement {
       _pending: true,
     });
     this.setWorking(true);
+    this._sending = (this._sending || 0) + 1;
     this._emit("alice-chat-send", {text, files, replyTo});
 
     // start-time BEFORE the POST so the polling check compares against
@@ -1408,6 +1472,7 @@ export class AliceChatElement extends HTMLElement {
           this._renderAttachments();
         }
         if (e.status === 413 || e.status === 415) this._showComposerError(e.message);
+        this._sending = Math.max(0, this._sending - 1);
         this._markSendFailed(clientId, {text, files, replyTo}, e);
         this.setWorking(false);
         this._emit("alice-chat-error", {phase: "send", error: String(e)});
@@ -1416,6 +1481,8 @@ export class AliceChatElement extends HTMLElement {
     }
 
     this._clearProgress(clientId);
+    this._sending = Math.max(0, this._sending - 1);
+
     // If the backend returned an inline reply (podman-exec mode), render
     // it now and clear the indicator — no polling needed.
     if (inlineReply) {
@@ -1424,10 +1491,13 @@ export class AliceChatElement extends HTMLElement {
       return;
     }
 
-    // Otherwise poll /history for up to 3 min until an alice row newer
-    // than ``start`` arrives (SSE will usually beat this).
-    const deadline = start + 180;
+    // Otherwise poll /history until an alice row newer than ``start``
+    // arrives (SSE will usually beat this). No deadline: Alice's turns can
+    // run for many minutes; the loop ends when the reply lands or the
+    // backend reports the turn over (working off), backing off to 5 s.
+    let delay = 1500;
     const tick = async () => {
+      if (!this._working || !this.isConnected) return;
       try {
         const r = await fetch(this._historyUrl, {credentials: "same-origin"});
         if (r.ok) {
@@ -1438,16 +1508,13 @@ export class AliceChatElement extends HTMLElement {
             const nr = normalizeRow(m);
             return nr.from === "alice" && parseAt(nr.at) >= start;
           });
-          if (found) { this.setWorking(false); return; }
+          if (found) { if (!this._turnLive) this.setWorking(false); return; }
         }
       } catch {}
-      if (Math.floor(Date.now() / 1000) < deadline) {
-        setTimeout(tick, 1500);
-      } else {
-        this.setWorking(false);
-      }
+      delay = Math.min(5000, delay * 1.5);
+      setTimeout(tick, delay);
     };
-    setTimeout(tick, 1500);
+    setTimeout(tick, delay);
   }
 
   // multipart POST via XHR with an in-bubble progress bar. Resolves
@@ -1573,10 +1640,40 @@ export class AliceChatElement extends HTMLElement {
     el.appendChild(bar);
   }
 
-  setWorking(on) {
+  setWorking(on, {since = null} = {}) {
+    const was = this._working;
     this._working = !!on;
     this._working_el.hidden = !on;
-    if (!on && this._working_label) this._working_label.textContent = "Alice is working…";
+    // Showing/hiding the bar resizes the log: stay pinned to the latest.
+    if (was !== this._working) this._repin();
+    if (on) {
+      const s = Number(since);
+      if (Number.isFinite(s) && s > 0) {
+        // Server start time wins (survives a reload), unless it's ahead
+        // of the local clock (skew) — never show negative elapsed time.
+        this._workingSince = Math.min(s * 1000, Date.now());
+      } else if (!was || !this._workingSince) {
+        this._workingSince = Date.now();
+      }
+      if (!this._workTimer) this._workTimer = setInterval(() => this._paintWorking(), 1000);
+    } else {
+      this._workingSince = 0;
+      this._activity = "";
+      this._step = "";
+      this._lost = false;
+      if (this._workTimer) { clearInterval(this._workTimer); this._workTimer = null; }
+    }
+    this._paintWorking();
+  }
+
+  _paintWorking() {
+    if (!this._working_label) return;
+    const elapsed = this._working && this._workingSince
+      ? (Date.now() - this._workingSince) / 1000 : null;
+    this._working_label.textContent = workingLabel({
+      activity: this._activity, step: this._step, elapsed, lost: this._lost,
+    });
+    this._working_el.classList.toggle("lost", !!this._lost);
   }
 
   // ── jump-to-latest ──

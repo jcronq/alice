@@ -424,6 +424,10 @@ async def _fan_stream_event(msg: Any, state: _StreamState, handlers: list) -> No
             block = ev.get("content_block") or {}
             if block.get("type") in ("tool_use", "server_tool_use"):
                 delta = StreamDelta(kind="tool_start", key=key, name=block.get("name"))
+            elif block.get("type") in ("thinking", "redacted_thinking"):
+                # Metadata only: the thinking text itself is never put
+                # on a StreamDelta (it must not leave the daemon).
+                delta = StreamDelta(kind="thinking_start", key=key)
         elif etype == "content_block_delta":
             d = ev.get("delta") or {}
             dtype = d.get("type")

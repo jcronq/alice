@@ -282,6 +282,11 @@ class PiEventTranslator:
                 delta = StreamDelta(kind="tool_input", key=key, delta=ame.get("delta") or "")
             elif kind == "text_delta":
                 delta = StreamDelta(kind="text", key=key, delta=ame.get("delta") or "")
+            elif kind == "thinking_start":
+                # Metadata only (no text): a reasoning block opened.
+                # Qwen-class local models think for minutes before the
+                # reply starts; clients show "thinking…" meanwhile.
+                delta = StreamDelta(kind="thinking_start", key=key)
             elif kind in ("toolcall_end", "text_end"):
                 delta = StreamDelta(kind="block_end", key=key)
             if delta is not None:
