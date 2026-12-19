@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from typing import Any, AsyncIterator, Optional
 
 from ..infra.signal_rpc import SignalEnvelope
+from ..internal.inbound_journal import JournaledQueue
 from ..signal_dispatch import forward_to_a2a
 from .base import (
     SIGNAL_CAPS,
@@ -176,7 +177,9 @@ class SignalTransport:
     caps: Capabilities = SIGNAL_CAPS
     event_type = SignalEvent
 
-    def __init__(self, *, signal_client, inbox_size: int = 64) -> None:
+    def __init__(
+        self, *, signal_client, inbox_size: int = 64, inbound_journal=None
+    ) -> None:
         # Delayed import-style annotation: SignalClient lives in a sibling
         # module and importing it eagerly would create a cycle through
         # alice_speaking.daemon. Type-checkers can still see it via
@@ -185,7 +188,12 @@ class SignalTransport:
         # Per-transport inbox for inbound SignalEvents (Phase 2a of plan
         # 01). Keeps Signal's same-sender batching from reaching into
         # the daemon's shared queue.
-        self._inbox: asyncio.Queue[SignalEvent] = asyncio.Queue(maxsize=inbox_size)
+        # Journaled so a hard kill mid-turn (or with messages still
+        # queued) leaves a record the next process turns into a
+        # "this request was cut off" turn-log entry.
+        self._inbox: JournaledQueue = JournaledQueue(
+            inbound_journal, maxsize=inbox_size
+        )
         # Tracked so the daemon can drain Signal independently from the
         # rest of shutdown: cancel _produce_task to stop ingesting from
         # signal-cli, then await _inbox.join() to let _consume_task
@@ -471,6 +479,7 @@ class SignalTransport:
 
         while True:
             head = await self._inbox.get()
+            batch = [head]
             try:
                 batch = self._drain_batch(head)
                 async with ctx._turn_lock:
@@ -481,12 +490,19 @@ class SignalTransport:
                     # to inspect.
                     ctx.face.set_state("thinking")
                     try:
+                        self._inbox.begin(batch)
                         await ctx._pre_turn(head)
                         await handle_signal(ctx, batch)
                     finally:
                         ctx.face.set_idle()
+                # Only on a turn that ran to completion (handle_signal
+                # wrote its turn-log entries). A cancelled turn keeps
+                # its journal records for the next process.
+                self._inbox.finish(batch)
             except Exception:  # noqa: BLE001
                 log.exception("signal consume error")
+                with contextlib.suppress(Exception):
+                    self._inbox.finish(batch)
             finally:
                 self._inbox.task_done()
 

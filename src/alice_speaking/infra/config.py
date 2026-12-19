@@ -62,11 +62,11 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
     # bootstrap preamble when Layer 1 (session_id resume) fails or is missing.
     # See design-unified-context-compaction.md.
     "context_bootstrap_turns": 20,
-    # Pi-mono has no SDK session to resume (``pi -p ... --no-session`` is
-    # one-shot), so turn N+1 can't lean on Layer 1. TurnRunner rebuilds the
-    # bootstrap preamble from the turn_log tail on EVERY turn when the
-    # backend is pi-mono; this sets how many turns back to rebuild from.
-    # Default 10 balances continuity against prompt bloat. Hot-reloadable.
+    # Pi-mono resumes its persisted session (``--session <id>``) when the
+    # transcript is on disk. When it isn't (cold start, compaction roll,
+    # purged / rejected transcript, unwritable session dir) TurnRunner
+    # starts a fresh pi session primed with the turn_log tail; this sets
+    # how many turns back. Default 10. Hot-reloadable.
     "pi_mono_preamble_turns": 10,
     # When the post-turn context size (= last internal API call's prompt
     # size, read from ``usage.iterations[-1]``) exceeds this value, flag

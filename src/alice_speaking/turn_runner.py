@@ -52,9 +52,10 @@ from core.kernel import KernelSpec, NullHandler, make_kernel
 from core.sdk_compat import (
     looks_like_missing_session as _looks_like_missing_session,
 )
+from kernels.pi.kernel import pi_session_exists
 
 from .domain import session_state
-from .domain.turn_log import TurnLog
+from .domain.turn_log import TurnLog, describe_interruption
 from .infra.config import Config
 from .infra.events import EventLogger
 from .pipeline import compaction as compaction_module
@@ -336,6 +337,15 @@ class TurnRunner:
         self.chat_status: Optional[ChatStatusWriter] = None
         self.session_id: Optional[str] = None
         self._pending_preamble: Optional[str] = None
+        # Cut-off requests the NEXT real turn should be told about (one
+        # shot): turns the stall watchdog / ceiling stopped, and inbound
+        # requests a restart killed or left queued (recovered from the
+        # inbound journal at startup). See :meth:`note_interrupted`.
+        self._pending_interruptions: list[dict[str, Any]] = []
+        # ``"stalled"`` / ``"timeout"`` when the last real turn was cut
+        # off by the pi watchdog / hard ceiling, else ``None``. Read by
+        # ``_dispatch`` to tag the turn-log entry.
+        self.last_interrupted: Optional[str] = None
         # Most recent cue-runner packet (verbatim text injected at the
         # top of the turn's prompt). Reset to ``None`` at the start of
         # each non-silent turn and set after :meth:`_build_cue_packet`
@@ -444,16 +454,86 @@ class TurnRunner:
         self._pending_preamble = None
         return composed
 
-    def _prime_pi_mono_preamble(self) -> None:
-        """Rebuild the preamble from the turn_log tail on EVERY pi-mono turn.
+    # ------------------------------------------------------------------
+    # Cut-off requests
 
-        Pi-mono's kernel invokes ``pi -p <prompt> --no-session`` — the
-        subprocess is one-shot by construction, ignores
-        :attr:`KernelSpec.resume`, and leaves no session JSONL for a
-        resume to replay. That makes Layer 1 (SDK session resume)
-        structurally unavailable for this backend: turn 2+ of a pi-mono
-        conversation would see only the latest user prompt with no
-        history unless we rebuild Layer 2 every turn.
+    def note_interrupted(self, records: list[dict[str, Any]]) -> None:
+        """Queue cut-off requests for the next real turn's prompt.
+
+        Each record: ``sender_name``, ``text``, ``reason`` (a
+        :attr:`Turn.interrupted` value), optional ``ts``.
+        """
+        self._pending_interruptions.extend(r for r in records if r.get("text"))
+
+    def _take_interruption_notice(self) -> str:
+        if not self._pending_interruptions:
+            return ""
+        records, self._pending_interruptions = self._pending_interruptions, []
+        lines = [
+            "[Cut-off requests] These requests were cut off before you "
+            "finished them:"
+        ]
+        for r in records:
+            text = " ".join(str(r.get("text") or "").split())
+            if len(text) > 600:
+                text = text[:599].rstrip() + "…"
+            who = r.get("sender_name") or "someone"
+            lines.append(
+                f"- from {who} ({describe_interruption(r.get('reason'))}) — "
+                f"this request was cut off: {text}"
+            )
+        lines.append(
+            "Pick them back up if they are still unanswered; skip any you "
+            "have already handled."
+        )
+        self._events.emit("interruption_notice", count=len(records))
+        return "\n".join(lines)
+
+    def _append_to_preamble(self, block: str) -> None:
+        if block:
+            self._pending_preamble = (
+                f"{self._pending_preamble}\n\n{block}"
+                if self._pending_preamble
+                else block
+            )
+
+    # ------------------------------------------------------------------
+    # Pi session resume
+
+    def _prepare_pi_session(self, *, silent: bool) -> None:
+        """Resume the real pi session when it is on disk; otherwise
+        start fresh with the turn_log preamble.
+
+        Pi persists every turn's transcript under ``--session-dir`` and
+        ``resume=<id>`` replays it (see :mod:`kernels.pi.kernel`), so a
+        live session needs no preamble — rebuilding one every turn just
+        duplicated history. When the id is missing (cold start,
+        compaction roll) or stale (transcript purged), drop it and fall
+        back to the bootstrap preamble. A rejected id (pi exits with "No
+        session found") is caught by the Layer 1 retry in
+        :meth:`run_turn`.
+        """
+        sid = self.session_id
+        if sid and pi_session_exists(sid):
+            if not silent:
+                # A preamble primed at daemon start is redundant now.
+                self._pending_preamble = None
+                self._events.emit("pi_session_resume", session_id=sid)
+            return
+        if sid:
+            self._events.emit("pi_session_stale", session_id=sid)
+            log.warning("pi session %s has no transcript on disk; starting fresh", sid)
+            self.session_id = None
+            session_state.clear(self._session_path)
+        if not silent:
+            self._prime_pi_mono_preamble()
+
+    def _prime_pi_mono_preamble(self) -> None:
+        """Build the preamble from the turn_log tail for a pi-mono turn
+        that starts a FRESH pi session (no resumable transcript — see
+        :meth:`_prepare_pi_session`). Pi falls back to ``--no-session``
+        when its session dir is unwritable, in which case every turn is
+        fresh and this runs every turn.
 
         Policy (mirrors :meth:`prime_bootstrap_preamble` but without the
         ``session_id is None`` early return):
@@ -865,14 +945,17 @@ class TurnRunner:
         # pattern as ``_tool_capture`` so a resume retry's rebuilt handler
         # keeps writing to the same list.
         self._bridge_interrupt.clear()
-        # Pi-mono has no working SDK resume (see
-        # :meth:`_prime_pi_mono_preamble`). Rebuild the bootstrap
-        # preamble on every real turn so the model sees prior
-        # conversation history. This runs BEFORE the cue runner so the
-        # vault-context block stacks on top of the turn-log tail (same
-        # order as the daemon-start bootstrap path).
-        if not silent and self._backend.harness == "pi-mono":
-            self._prime_pi_mono_preamble()
+        if not silent:
+            self.last_interrupted = None
+        # Pi-mono: resume the persisted pi session when its transcript
+        # is on disk, else rebuild the bootstrap preamble (see
+        # :meth:`_prepare_pi_session`). Runs BEFORE the cue runner so
+        # the vault-context block stacks on top of the turn-log tail
+        # (same order as the daemon-start bootstrap path).
+        if self._backend.harness == "pi-mono":
+            self._prepare_pi_session(silent=silent)
+        notice = "" if silent else self._take_interruption_notice()
+        self._append_to_preamble(notice)
         if not silent:
             cue_ctx = await self._build_cue_packet(prompt)
             if cue_ctx.text:
@@ -938,6 +1021,8 @@ class TurnRunner:
                     self.session_id = None
                     session_state.clear(self._session_path)
                     self.prime_bootstrap_preamble()
+                    # The rejected attempt consumed the notice.
+                    self._append_to_preamble(notice)
                     retry_prompt = self.compose_prompt(prompt)
                     retry_spec = self._build_spec()
                     # Drop any tool calls captured before the resume failure;
@@ -983,6 +1068,7 @@ class TurnRunner:
             if self.draft_streamer is not None:
                 self.draft_streamer.turn_failed = True
             if result.error in ("stalled", "timeout") and not silent:
+                self.last_interrupted = str(result.error)
                 await self._notify_turn_aborted(turn_id, str(result.error), spec)
             # MCP bridge watchdog: a bridge-down marker on the error
             # result is the post-hoc form of the same bridge death we

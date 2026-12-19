@@ -13,8 +13,9 @@ replayed on ``resume=``:
   newest leaf.
 * **pi-mono** (Bazzite experimental) — pi session at
   ``<session-dir>/<iso>_<session_id>.jsonl``: a ``{"type":"session"}``
-  header, then entries with ``id`` / ``parentId``. Pi also gets a
-  turn_log preamble every turn (see ``TurnRunner._prime_pi_mono_preamble``).
+  header, then entries with ``id`` / ``parentId``. Pi resumes this
+  transcript like Claude does; only a fresh pi session gets the turn_log
+  preamble (see ``TurnRunner._prepare_pi_session``).
 
 Both are one context shared by every transport (Signal, status-chat
 surfaces, CLI, …), so a rewind cuts *that* context. Mutations never
