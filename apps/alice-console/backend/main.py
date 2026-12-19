@@ -2984,7 +2984,8 @@ def _podman_client_cmd() -> list[str]:
 #
 #   {"type": "chat.turn",  "turn_id", "phase": "start", "since"}
 #   {"type": "chat.turn",  "turn_id", "phase": "end", "outcome": "done"|"error"|"lost"}
-#   {"type": "chat.step",  "turn_id", "tool": <name>, "phase": "start"|"end"}
+#   {"type": "chat.step",  "turn_id", "tool": <name>, "phase": "start"|"end"|"progress",
+#    "detail"?: <tool status line, e.g. "waiting on ComfyUI · position 7">}
 #   {"type": "chat.activity", "turn_id", "state": "thinking"|"writing"}
 #   {"type": "chat.draft", "turn_id", "reply_index", "text"}   # whole text so far
 #   {"type": "chat.draft_cancel", "turn_id", "reply_index"}
@@ -3012,6 +3013,7 @@ class _ChatHub:
         self.runs: dict[str, float] = {}
         self.activity: str | None = None
         self.step: str | None = None
+        self.detail: str | None = None
 
     def begin_run(self, run_id: str, since: float) -> None:
         self.runs[run_id] = since
@@ -3021,6 +3023,7 @@ class _ChatHub:
         if not self.runs and not self.active_turns:
             self.activity = None
             self.step = None
+            self.detail = None
 
     def open_drafts(self, turn_id: str | None) -> list[dict[str, Any]]:
         return [d for d in self.drafts.values() if d.get("turn_id") == turn_id]
@@ -3047,6 +3050,8 @@ class _ChatHub:
                 snap["activity"] = self.activity
             if self.step:
                 snap["step"] = self.step
+            if self.detail:
+                snap["detail"] = self.detail
         return snap
 
     def publish(self, ev: dict[str, Any]) -> None:
@@ -3063,8 +3068,11 @@ class _ChatHub:
             self.activity = ev.get("state")
             if self.activity == "thinking":
                 self.step = None
+                self.detail = None
         elif t == "chat.step":
-            self.step = ev.get("tool") if ev.get("phase") == "start" else None
+            live = ev.get("phase") in ("start", "progress")
+            self.step = ev.get("tool") if live else None
+            self.detail = ev.get("detail") if live and ev.get("phase") == "progress" else None
             self.activity = None
         elif t == "chat.turn":
             tid = str(ev.get("turn_id") or "")
@@ -3074,6 +3082,7 @@ class _ChatHub:
                 self.active_turns.discard(tid)
                 self.activity = None
                 self.step = None
+                self.detail = None
                 # Open drafts were persisted as partial rows by the turn
                 # task before this event; nothing is lost by dropping them.
                 for k in [k for k, d in self.drafts.items() if d.get("turn_id") == ev.get("turn_id")]:
@@ -3089,6 +3098,9 @@ class _ChatHub:
 _CHAT_HUB = _ChatHub()
 _CHAT_TASKS: set[asyncio.Task] = set()
 STEERED_NOTICE = "↪ Delivered to Alice's running turn — her reply will arrive with it."
+QUEUED_NOTICE = (
+    "↪ Delivered — queued for Alice's running turn. She'll read it after her current step."
+)
 
 
 def _now_iso() -> str:
@@ -3116,6 +3128,7 @@ class _TurnState:
         self.chunks: list[str] = []
         self.error: str | None = None
         self.steered = False
+        self.queued = False  # daemon diverted it into the running turn
         self.done = False  # saw the daemon's "done" (vs. connection lost)
 
 
@@ -3161,6 +3174,21 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
             "tool": str(name)[:64] if name else None,
             "phase": "start" if t == "tool_call_start" else "end",
         })
+    elif t == "tool_progress":
+        # Metadata only: tool name + the tool's own short status line.
+        name = ev.get("name")
+        detail = " ".join(str(ev.get("message") or "").split())[:120]
+        _CHAT_HUB.publish({
+            "type": "chat.step", "turn_id": tid,
+            "tool": str(name)[:64] if name else None,
+            "phase": "progress", "detail": detail or None,
+        })
+    elif t == "queued":
+        # This message was diverted into Alice's running turn (pi steer
+        # inbox); ``steered`` follows once it actually reached her.
+        if not st.queued:
+            st.queued = True
+            _store_alice_row(QUEUED_NOTICE, variant="notice", queued=True)
     elif t == "steered":
         st.steered = True
     elif t == "error":
@@ -3261,7 +3289,8 @@ def _finish_turn(st: _TurnState, returncode: int | None, err: str) -> None:
             elif lost or st.error:
                 pass  # notice below
             elif st.steered:
-                _store_alice_row(STEERED_NOTICE, variant="notice")
+                if not st.queued:  # the queued notice already said so
+                    _store_alice_row(STEERED_NOTICE, variant="notice")
             elif returncode:
                 _store_alice_row(
                     f"[alice-client: {err[-500:] or f'exited {returncode}'}]", error=True

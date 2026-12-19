@@ -34,6 +34,14 @@ Wire protocol (line-delimited JSON, UTF-8):
     {"type": "tool_use", "name": "..."}            -- (optional) trace event
     {"type": "context_snapshot", "data": {...}}    -- live context composition
     {"type": "done"}                               -- turn ended; reply complete
+    {"type": "queued"}                             -- this message was diverted into
+                                                       the conversation's running
+                                                       turn (pi steer inbox); it
+                                                       reaches Alice at her next
+                                                       step. ``steered`` follows
+                                                       on delivery (not terminal).
+    {"type": "tool_progress", "tool_use_id",       -- a running tool's status line
+     "name", "message"?}                              (metadata only)
     {"type": "steered"}                            -- this message was delivered
                                                        into the conversation's
                                                        running turn; the reply
@@ -366,6 +374,15 @@ class CLITransport:
             return
         await self._write_event(writer, {"type": "steered"})
         await self._write_event(writer, {"type": "done"})
+
+    async def signal_queued(self, channel: ChannelRef) -> None:
+        """Tell a client its message was diverted into the running turn
+        (not terminal: ``steered`` + ``done`` follow on delivery, or the
+        turn-end flush runs it as the next turn on this connection)."""
+        writer = self._writers.get(channel.address)
+        if writer is None:
+            return
+        await self._write_event(writer, {"type": "queued"})
 
     async def signal_error(self, channel: ChannelRef, message: str) -> None:
         writer = self._writers.get(channel.address)

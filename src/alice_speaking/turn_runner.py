@@ -93,6 +93,27 @@ SUMMARY_TAIL_TURNS = 5
 # old behaviour).
 DEFAULT_TURN_MAX_SECONDS = 1200
 
+# Pi (local-model) speaking turns: a generous hard ceiling — a local
+# Qwen turn that views/edits images legitimately runs well past 20 min —
+# paired with an inactivity watchdog that catches the real failure mode
+# (a wedged tool or backend: no pi event at all). Dec 18 2026: one
+# blocking manga-ui ComfyUI call held Bazzite Alice's turn for 1.5h+
+# while every later message queued behind it. Config (alice.config.json
+# ``speaking``): ``turn_max_seconds``, ``turn_stall_seconds``,
+# ``turn_tool_stall_seconds`` (0 disables the respective guard).
+DEFAULT_PI_TURN_MAX_SECONDS = 3600
+DEFAULT_PI_TURN_STALL_SECONDS = 600
+# Longer than the MCP bridge's own per-call budget (600 s,
+# ``ALICE_PI_MCP_CALL_TIMEOUT_MS``) so a slow MCP call fails with its
+# own error first and the model can react; tool progress resets it.
+DEFAULT_PI_TURN_TOOL_STALL_SECONDS = 720
+
+#: Sent to the user when the watchdog / hard ceiling stops a turn.
+TURN_STALLED_NOTICE = (
+    "Sorry, I got stuck ({detail}) and stopped that turn so I can keep "
+    "answering. Ask again (or ask for a smaller step) and I'll pick it back up."
+)
+
 
 # MCP bridge watchdog — Component 1 (Component 2 = send_message idempotency
 # guard, shipped in PR #513). The in-process MCP server <-> claude CLI
@@ -246,8 +267,13 @@ class TurnRunner:
         hooks: Optional[dict] = None,
         chat_status_dir: Optional[pathlib.Path] = None,
         pi_steer_factory: Optional[Callable[[str], Any]] = None,
+        turn_aborted_notifier: Optional[Callable[[str], Awaitable[Any]]] = None,
     ) -> None:
         self._cfg = cfg
+        # Sends a short notice on the current turn's reply channel when
+        # the pi watchdog / hard ceiling stopped the turn. Daemon
+        # supplied (``_send_message(SELF_RECIPIENT, text)``).
+        self._turn_aborted_notifier = turn_aborted_notifier
         # turn_id → opened :class:`kernels.pi.steer.PiSteerInbox`. Daemon
         # supplied; registers the inbox as the mid-turn drain target.
         self._pi_steer_factory = pi_steer_factory
@@ -517,7 +543,29 @@ class TurnRunner:
             log.exception("draft streamer setup failed; turn runs without drafts")
             self.draft_streamer = None
 
+    def _turn_budget(self) -> tuple[int, int, int]:
+        """``(max_seconds, stall_seconds, tool_stall_seconds)`` for a
+        user-facing turn. Claude turns keep the old 20-min ceiling and
+        no watchdog (their kernel has none); pi turns get the generous
+        ceiling + inactivity watchdog (see DEFAULT_PI_*)."""
+        sp = self._cfg.speaking
+        is_pi = self._backend.harness == "pi-mono"
+        max_s = int(
+            sp.get(
+                "turn_max_seconds",
+                DEFAULT_PI_TURN_MAX_SECONDS if is_pi else DEFAULT_TURN_MAX_SECONDS,
+            )
+        )
+        if not is_pi:
+            return max_s, 0, 0
+        stall = int(sp.get("turn_stall_seconds", DEFAULT_PI_TURN_STALL_SECONDS))
+        tool_stall = int(
+            sp.get("turn_tool_stall_seconds", DEFAULT_PI_TURN_TOOL_STALL_SECONDS)
+        )
+        return max_s, stall, tool_stall
+
     def _build_spec(self) -> KernelSpec:
+        max_seconds, stall_seconds, tool_stall_seconds = self._turn_budget()
         return KernelSpec(
             model=self._model or self._backend.model or self._cfg.speaking.get("model"),
             allowed_tools=BUILTIN_TOOLS + self._custom_tool_names,
@@ -528,11 +576,14 @@ class TurnRunner:
             # Bound the turn so a wedged SDK stream can't hold the
             # daemon's _turn_lock forever and deafen every transport.
             # See DEFAULT_TURN_MAX_SECONDS.
-            max_seconds=int(
-                self._cfg.speaking.get(
-                    "turn_max_seconds", DEFAULT_TURN_MAX_SECONDS
-                )
-            ),
+            max_seconds=max_seconds,
+            # Pi only: abort a turn whose backend went silent (no event
+            # for stall_seconds; tool_stall_seconds inside a tool call).
+            stall_seconds=stall_seconds,
+            tool_stall_seconds=tool_stall_seconds,
+            # The wake close-out prompt is for thinking; a user-facing
+            # turn that hit its ceiling just ends (+ user notice).
+            closeout_on_timeout=False,
             # Adaptive thinking with summarized display so
             # ThinkingBlocks come back with non-empty text. Without
             # display='summarized' the SDK omits thinking text
@@ -931,6 +982,8 @@ class TurnRunner:
             # Keep whatever reply text already streamed to the client.
             if self.draft_streamer is not None:
                 self.draft_streamer.turn_failed = True
+            if result.error in ("stalled", "timeout") and not silent:
+                await self._notify_turn_aborted(turn_id, str(result.error), spec)
             # MCP bridge watchdog: a bridge-down marker on the error
             # result is the post-hoc form of the same bridge death we
             # catch in the except branch above.
@@ -979,6 +1032,38 @@ class TurnRunner:
             )
 
         return result.text
+
+    async def _notify_turn_aborted(
+        self, turn_id: str, reason: str, spec: KernelSpec
+    ) -> None:
+        """Tell the user the turn was stopped (watchdog / ceiling) so a
+        stuck turn never looks like a dead Alice. Pi only — the Claude
+        path keeps its existing timeout behaviour. Never raises."""
+        if self._backend.harness != "pi-mono" or self._turn_aborted_notifier is None:
+            return
+        if reason == "stalled":
+            windows = [w for w in (spec.stall_seconds, spec.tool_stall_seconds) if w > 0]
+            detail = "no progress for over " + _fmt_minutes(min(windows or [0]))
+        else:
+            minutes = max(1, round(int(spec.max_seconds or 0) / 60))
+            detail = f"it ran past the {minutes}-minute limit"
+        text = TURN_STALLED_NOTICE.format(detail=detail)
+        try:
+            await self._turn_aborted_notifier(text)
+            self._events.emit("turn_aborted_notice", turn_id=turn_id, reason=reason)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("turn-aborted notice failed: %s", type(exc).__name__)
+            self._events.emit(
+                "turn_aborted_notice_failed",
+                turn_id=turn_id,
+                reason=reason,
+                error=type(exc).__name__,
+            )
+
+
+def _fmt_minutes(seconds: int) -> str:
+    minutes = max(1, round(int(seconds or 0) / 60))
+    return f"{minutes} minute" + ("" if minutes == 1 else "s")
 
 
 __all__ = [
