@@ -79,11 +79,14 @@ FAKE_PODMAN = textwrap.dedent('''\
         import importlib.util
         src = os.path.join(os.environ["ALICE_REPO"], "src")
         sys.path.insert(0, src)
-        # drafts.py by path: the alice_speaking package __init__ pulls in
-        # the whole daemon (SDKs) — not needed to run the streamer.
-        spec = importlib.util.spec_from_file_location(
-            "alice_drafts", os.path.join(src, "alice_speaking", "pipeline", "drafts.py"))
-        drafts = importlib.util.module_from_spec(spec); spec.loader.exec_module(drafts)
+        # pipeline/ as a bare package: the alice_speaking package __init__
+        # pulls in the whole daemon (SDKs) — not needed to run the
+        # streamer (drafts.py's relative ``.trace_redact`` import resolves).
+        import types
+        pkg = types.ModuleType("alice_pipeline")
+        pkg.__path__ = [os.path.join(src, "alice_speaking", "pipeline")]
+        sys.modules["alice_pipeline"] = pkg
+        drafts = importlib.import_module("alice_pipeline.drafts")
         DraftStreamer = drafts.DraftStreamer
         from kernels.pi.translator import PiEventTranslator
         scale = float(os.environ.get("FAKE_LONG_SCALE", "1"))

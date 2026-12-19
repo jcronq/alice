@@ -48,7 +48,18 @@
 //                       (phase "progress": detail = tool status line)
 //   {type:"chat.activity", turn_id, state}            "thinking…" / "writing…"
 //   {type:"chat.turn", turn_id, phase:"start"|"end", since?, outcome?}
-//   {type:"snapshot", drafts?:[chat.draft…], working?, since?, activity?, step?, detail?}
+//   {type:"snapshot", drafts?:[chat.draft…], working?, since?, activity?, step?, detail?,
+//                     traces?:[trace row…]}
+//   {type:"chat.trace", turn_id, step}               one thinking / tool-call step
+//
+// Thinking + tool-call block (optional, backend-driven — alice-console
+// with ALICE_CONSOLE_CHAT_TRACE): ``chat.trace`` steps and stored rows
+// with ``variant: "trace"`` ({turn_id, steps, duration_s?}) render as ONE
+// collapsible block per turn, not a message bubble: muted monospace,
+// "Thinking · 3 steps · 42s" summary, collapsed by default. Expanded it
+// lists each step — thinking text, tool name + input + short result (all
+// already redacted/truncated server-side; rendered as text, never HTML).
+// Expansion is remembered per turn in localStorage.
 //
 // No turn timeout: the working bar (with elapsed time) stays up until the
 // backend says the turn ended or Alice's reply lands. Streamed draft text
@@ -95,6 +106,11 @@ import {
   jumpButtonState,
   distanceFromBottom,
   workingLabel,
+  mergeTraceStep,
+  traceSummary,
+  traceStepMeta,
+  loadOpenTraces,
+  saveOpenTraces,
 } from "./chat-helpers.js";
 
 const HTML = `
@@ -434,6 +450,76 @@ const STYLE = `
 }
 .working-group .steps { display: flex; flex-direction: column; gap: 2px; padding: 6px 0 0 8px; }
 .working-group .step { font-family: var(--ac-mono); font-size: 0.75rem; }
+.trace {
+  align-self: flex-start;
+  box-sizing: border-box;
+  max-width: min(92%, 760px);
+  min-width: 0;
+  font-family: var(--ac-mono);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--ac-muted);
+  border: 1px dashed var(--ac-border);
+  border-left: 3px solid color-mix(in srgb, var(--ac-muted) 55%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ac-fg) 4%, transparent);
+}
+.trace details { min-width: 0; }
+.trace summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 10px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.trace summary::-webkit-details-marker { display: none; }
+.trace summary:focus-visible { outline: 2px solid var(--ac-primary); outline-offset: 1px; border-radius: 6px; }
+.trace-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 13px; }
+.trace-icon svg { width: 13px; height: 13px; display: block; opacity: 0.85; }
+.trace.live .trace-icon svg { display: none; }
+.trace.live .trace-icon {
+  width: 9px; height: 9px; margin: 0 2px;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+  animation: ac-trace-spin 0.9s linear infinite;
+}
+@keyframes ac-trace-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .trace.live .trace-icon { animation: none; } }
+.trace-chev { margin-left: auto; padding-left: 6px; transition: transform 0.15s; }
+.trace details[open] .trace-chev { transform: rotate(90deg); }
+.trace-steps {
+  border-top: 1px dashed var(--ac-border);
+  padding: 6px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 60vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.trace-step-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.trace-step-name { color: var(--ac-fg); opacity: 0.85; font-weight: 600; overflow-wrap: anywhere; }
+.trace-step-meta { color: var(--ac-muted); }
+.trace-step.st-error .trace-step-meta { color: #e5737c; }
+.trace-k { font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.05em; margin-top: 4px; }
+.trace pre {
+  margin: 3px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font: inherit;
+  color: var(--ac-fg);
+  opacity: 0.8;
+  background: color-mix(in srgb, var(--ac-fg) 6%, transparent);
+}
+.trace-empty { font-style: italic; }
 .chat-working {
   display: flex;
   align-items: center;
@@ -828,6 +914,11 @@ export class AliceChatElement extends HTMLElement {
     this._drafts = new Map();      // "turn:idx" -> {el, body, text, dirty}
     this._doneDrafts = new Set();  // draft keys whose final row rendered
     this._draftRaf = 0;
+    this._traces = new Map();      // turn_id -> {el, det, row, live}
+    this._traceDirty = new Set();  // turn ids awaiting a repaint
+    this._traceRaf = 0;
+    this._traceTick = 0;           // 1 s summary timer while a trace is live
+    this._openTraces = loadOpenTraces(globalThis.localStorage);
     this._ready = false;
     this._marked = null;
     this._press = null;         // in-flight long-press {timer, x, y, el}
@@ -851,6 +942,7 @@ export class AliceChatElement extends HTMLElement {
     this._rendered.clear();
     this._pending = [];
     this._drafts.clear();
+    this._traces.clear();
     this._unread = 0;
     this._updateJump();
   }
@@ -987,6 +1079,8 @@ export class AliceChatElement extends HTMLElement {
     if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = null; }
     if (this._draftRaf) { cancelAnimationFrame(this._draftRaf); this._draftRaf = 0; }
     if (this._workTimer) { clearInterval(this._workTimer); this._workTimer = null; }
+    if (this._traceRaf) { cancelAnimationFrame(this._traceRaf); this._traceRaf = 0; }
+    if (this._traceTick) { clearInterval(this._traceTick); this._traceTick = 0; }
   }
 
   attributeChangedCallback(name) {
@@ -998,6 +1092,7 @@ export class AliceChatElement extends HTMLElement {
       this._rendered.clear();
       this._pending = [];
       this._drafts.clear();
+      this._traces.clear();
       if (this._log) this._log.innerHTML = "";
       this._loadHistory().then(() => this._startStream());
     }
@@ -1104,6 +1199,7 @@ export class AliceChatElement extends HTMLElement {
   _applyEvent(payload) {
     if (!payload) return;
     if (payload.type === "chat.draft") { this._onDraft(payload); return; }
+    if (payload.type === "chat.trace") { this._onTraceStep(payload); return; }
     if (payload.type === "chat.draft_cancel") {
       this._dropDraft(draftKey(payload));
       return;
@@ -1135,6 +1231,7 @@ export class AliceChatElement extends HTMLElement {
         for (const [k, d] of this._drafts) {
           if (d.turnId === String(payload.turn_id)) this._interruptDraft(k);
         }
+        this._endTrace(String(payload.turn_id));
         this.setWorking(false);
       }
       return;
@@ -1148,6 +1245,12 @@ export class AliceChatElement extends HTMLElement {
         if (!live.has(k)) this._interruptDraft(k);
       }
       payload.drafts.forEach(d => this._onDraft(d));
+      // Live trace blocks of the running turn (reload mid-turn); a block
+      // the server no longer reports live just stops ticking.
+      const liveTraces = Array.isArray(payload.traces) ? payload.traces : [];
+      const liveIds = new Set(liveTraces.map(t => String(t.turn_id)));
+      for (const [tid, t] of this._traces) if (t.live && !liveIds.has(tid)) this._endTrace(tid);
+      liveTraces.forEach(t => this._upsertTrace(t, {live: true}));
       this._turnLive = !!payload.working;
       if (payload.working) {
         this._activity = String(payload.activity || "");
@@ -1179,6 +1282,12 @@ export class AliceChatElement extends HTMLElement {
   // ── rendering ──
   _renderRow(raw, {prepend = false} = {}) {
     const row = normalizeRow(raw);
+    if (row.variant === "trace") {
+      const at = parseAt(row.at);
+      if (at && this._cutoff && at < this._cutoff) return;
+      this._upsertTrace(row, {prepend, live: false});
+      return;
+    }
     const key = chatRowKey(row);
     // The server row confirming one of our optimistic echoes replaces the
     // echo in place (server ``at`` / attachment URLs win) instead of
@@ -1256,6 +1365,7 @@ export class AliceChatElement extends HTMLElement {
       el.appendChild(body);
       el.appendChild(ts);
       this._log.appendChild(el);
+      el._draftTurn = String(p.turn_id);
       d = {el, body, text: "", dirty: false, turnId: String(p.turn_id)};
       this._drafts.set(k, d);
       this._afterAppend();
@@ -1303,6 +1413,184 @@ export class AliceChatElement extends HTMLElement {
     if (!d) return;
     this._drafts.delete(k);
     d.el.remove();
+  }
+
+  // ── thinking + tool-call block ──
+  _onTraceStep(p) {
+    const tid = String(p.turn_id || "");
+    if (!tid || !p.step) return;
+    let t = this._traces.get(tid);
+    if (!t) {
+      t = this._upsertTrace({id: "trace:" + tid, variant: "trace", turn_id: tid, steps: []},
+        {live: true});
+      if (!t) return;
+    }
+    t.row.steps = mergeTraceStep(t.row.steps, p.step);
+    t.live = true;
+    this._markTrace(tid);
+  }
+
+  _upsertTrace(row, {prepend = false, live = null} = {}) {
+    const tid = String(row.turn_id || "");
+    if (!tid || !this._log) return null;
+    let t = this._traces.get(tid);
+    const steps = Array.isArray(row.steps) ? row.steps.slice() : null;
+    if (!t) {
+      t = {row: {...row, steps: steps || []}, live: !!live, ...this._makeTraceElement(tid)};
+      this._traces.set(tid, t);
+      if (prepend) {
+        this._log.insertBefore(t.el, this._log.firstChild);
+      } else {
+        // Sits above the turn's reply (or its streaming draft).
+        const anchor = Array.from(this._log.children).find(
+          c => c !== t.el && ((c._row && String(c._row.turn_id || "") === tid) || c._draftTurn === tid));
+        if (anchor) this._log.insertBefore(t.el, anchor);
+        else { this._log.appendChild(t.el); this._afterAppend({count: false}); }
+      }
+    } else if (steps) {
+      // A stored row supersedes live state; an older history poll that
+      // knows fewer steps never shrinks a block mid-turn.
+      if (!t.live || live === false || steps.length >= t.row.steps.length) {
+        t.row = {...t.row, ...row, steps};
+      }
+    }
+    if (live !== null) t.live = live;
+    this._markTrace(tid);
+    return t;
+  }
+
+  _endTrace(tid) {
+    const t = this._traces.get(tid);
+    if (!t || !t.live) return;
+    t.live = false;
+    this._markTrace(tid);
+  }
+
+  _makeTraceElement(tid) {
+    const el = document.createElement("div");
+    el.className = "trace";
+    el.setAttribute("part", "trace");
+    el.dataset.turn = tid;
+    const det = document.createElement("details");
+    const sum = document.createElement("summary");
+    const icon = document.createElement("span");
+    icon.className = "trace-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = TRACE_ICON_SVG;
+    const label = document.createElement("span");
+    label.className = "trace-sum";
+    const chev = document.createElement("span");
+    chev.className = "trace-chev";
+    chev.setAttribute("aria-hidden", "true");
+    chev.textContent = "›";
+    sum.append(icon, label, chev);
+    const body = document.createElement("div");
+    body.className = "trace-steps";
+    det.append(sum, body);
+    el.appendChild(det);
+    det.open = this._openTraces.has(tid);
+    det.addEventListener("toggle", () => {
+      if (det.open) this._openTraces.add(tid); else this._openTraces.delete(tid);
+      saveOpenTraces(globalThis.localStorage, this._openTraces);
+      if (det.open) this._markTrace(tid);
+    });
+    return {el, det, label, body};
+  }
+
+  _markTrace(tid) {
+    this._traceDirty.add(tid);
+    if (!this._traceRaf) {
+      this._traceRaf = requestAnimationFrame(() => {
+        this._traceRaf = 0;
+        const stick = this._stickToBottom || isNearBottom(this._log, STICK_THRESHOLD_PX);
+        for (const id of this._traceDirty) {
+          const t = this._traces.get(id);
+          if (t) this._paintTrace(t);
+        }
+        this._traceDirty.clear();
+        if (stick) this._log.scrollTop = this._log.scrollHeight;
+        this._updateJump();
+      });
+    }
+    this._syncTraceTick();
+  }
+
+  _syncTraceTick() {
+    const anyLive = Array.from(this._traces.values()).some(t => t.live);
+    if (anyLive && !this._traceTick) {
+      this._traceTick = setInterval(() => {
+        const nowSec = Date.now() / 1000;
+        for (const t of this._traces.values()) {
+          if (t.live) t.label.textContent = traceSummary(t.row, {nowSec, live: true});
+        }
+      }, 1000);
+    } else if (!anyLive && this._traceTick) {
+      clearInterval(this._traceTick);
+      this._traceTick = 0;
+    }
+  }
+
+  _paintTrace(t) {
+    const nowSec = Date.now() / 1000;
+    t.el.classList.toggle("live", t.live);
+    t.label.textContent = traceSummary(t.row, {nowSec, live: t.live});
+    t.det.setAttribute("aria-busy", t.live ? "true" : "false");
+    if (!t.det.open) { t.body.replaceChildren(); return; }  // built lazily
+    const prevScroll = t.body.scrollTop;
+    const frag = document.createDocumentFragment();
+    for (const step of t.row.steps || []) frag.appendChild(this._traceStepElement(step, nowSec));
+    if (!(t.row.steps || []).length) {
+      const e = document.createElement("div");
+      e.className = "trace-empty";
+      e.textContent = "No steps yet.";
+      frag.appendChild(e);
+    }
+    t.body.replaceChildren(frag);
+    t.body.scrollTop = prevScroll;
+  }
+
+  _traceStepElement(step, nowSec) {
+    const el = document.createElement("div");
+    const kind = step.kind === "tool" ? "tool" : "thinking";
+    el.className = `trace-step ${kind} st-${String(step.state || "done").replace(/[^a-z]/g, "")}`;
+    const head = document.createElement("div");
+    head.className = "trace-step-head";
+    const icon = document.createElement("span");
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = kind === "tool" ? "▸" : "∴";
+    const {title, meta} = traceStepMeta(step, {nowSec});
+    const name = document.createElement("span");
+    name.className = "trace-step-name";
+    name.textContent = title;
+    const m = document.createElement("span");
+    m.className = "trace-step-meta";
+    m.textContent = meta;
+    head.append(icon, name, m);
+    el.appendChild(head);
+    const block = (label, text) => {
+      if (label) {
+        const k = document.createElement("div");
+        k.className = "trace-k";
+        k.textContent = label;
+        el.appendChild(k);
+      }
+      const pre = document.createElement("pre");
+      pre.textContent = text;
+      el.appendChild(pre);
+    };
+    if (kind === "thinking") {
+      if (step.text) block("", String(step.text));
+      else {
+        const e = document.createElement("div");
+        e.className = "trace-empty";
+        e.textContent = step.state === "running" ? "thinking…" : "(no visible reasoning)";
+        el.appendChild(e);
+      }
+    } else {
+      if (step.input) block("input", String(step.input));
+      if (step.result) block(step.state === "error" ? "error" : "result", String(step.result));
+    }
+    return el;
   }
 
   _makeRowElement(row) {
@@ -2158,6 +2446,7 @@ export class AliceChatElement extends HTMLElement {
     this._rendered.clear();
     this._pending = [];
     this._drafts.clear();
+    this._traces.clear();
     if (this._log) this._log.innerHTML = "";
     this._stickToBottom = true;
     this._unread = 0;
@@ -2173,6 +2462,12 @@ export class AliceChatElement extends HTMLElement {
     }));
   }
 }
+
+// Thought-bubble glyph (static markup; no emoji font needed).
+const TRACE_ICON_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+  + 'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M4.5 10.5a3.25 3.25 0 0 1-.4-6.47A3.6 3.6 0 0 1 10.9 3a3 3 0 0 1 1.1 5.8 2.6 2.6 0 0 1-2.9 1.7H4.5z"/>'
+  + '<circle cx="4.2" cy="13" r="1"/><circle cx="1.9" cy="14.9" r="0.5"/></svg>';
 
 function draftKey(p) {
   if (!p || p.turn_id == null || p.reply_index == null) return "";

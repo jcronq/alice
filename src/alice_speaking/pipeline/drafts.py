@@ -24,6 +24,14 @@ into a small additive wire vocabulary pushed through the transport's
     ``thinking`` when a reasoning block opens (local models think for
     minutes before the reply starts), ``writing`` when reply text
     starts. Emitted on transitions only.
+``{"type": "trace", "turn_id", "step": {...}}``
+    **Trace mode only** (``DraftStreamer(trace=True)``): the whole
+    current state of one thinking / tool-call step, upserted by
+    ``step.id`` (idempotent, like ``draft``). Thinking steps carry the
+    reasoning text so far; tool steps carry ``name``, a redacted +
+    truncated ``input`` preview and, once finished, a redacted +
+    truncated ``result`` preview. See :data:`TRACE_*` caps and
+    :mod:`pipeline.trace_redact`.
 
 Partial content is never retracted on failure: when the turn ended in
 an error (kernel timeout, crash, failed send) :meth:`DraftStreamer.close`
@@ -47,6 +55,13 @@ Scope + safety:
   any error the streamer disables itself for the rest of the turn and
   the turn proceeds exactly as before.
 - Metadata hygiene: nothing here logs reply text or tool inputs.
+- Trace mode (thinking text + tool inputs/results) is a deliberate,
+  narrow exception to "thinking/tool inputs never leave the daemon"
+  (jcronq/alice#976): only when the CLI client explicitly asked for it
+  on that message (``trace: true`` — the owner's alice-console with
+  ``ALICE_CONSOLE_CHAT_TRACE`` on), only on the ``cli`` transport, and
+  always redacted (:func:`pipeline.trace_redact.preview`). Signal and
+  every other transport never construct a streamer at all.
 """
 
 from __future__ import annotations
@@ -57,12 +72,15 @@ from typing import Any, Callable, Optional
 
 from core.kernel import NullHandler, StreamDelta
 
+from .trace_redact import preview, redact_text, truncate
+
 
 log = logging.getLogger(__name__)
 
 
 __all__ = [
     "DRAFT_TRANSPORTS",
+    "TRACE_TRANSPORTS",
     "DraftStreamer",
     "draft_channel_for",
     "extract_partial_string",
@@ -71,6 +89,17 @@ __all__ = [
 
 #: Reply-channel transports that get live drafts.
 DRAFT_TRANSPORTS = frozenset({"cli", "ws"})
+#: Reply-channel transports that may get a trace (client opt-in only).
+TRACE_TRANSPORTS = frozenset({"cli"})
+
+#: Trace caps — the console block is a summary, not a log viewer.
+TRACE_MAX_STEPS = 200
+TRACE_THINKING_CAP = 20_000
+TRACE_INPUT_CAP = 2_000
+TRACE_RESULT_CAP = 1_500
+TRACE_NAME_CAP = 80
+#: Minimum seconds between two pushes of the same thinking step.
+TRACE_MIN_INTERVAL_S = 0.25
 
 _SEND_MESSAGE_NAMES = frozenset({"send_message", "mcp__alice__send_message"})
 # Mirrors tools.messaging._SELF_ALIASES + the SELF sentinel. Kept local
@@ -303,6 +332,9 @@ class DraftStreamer(NullHandler):
         turn_id: str,
         min_interval_s: float = DEFAULT_MIN_INTERVAL_S,
         clock: Callable[[], float] = time.monotonic,
+        trace: bool = False,
+        wall: Callable[[], float] = time.time,
+        trace_interval_s: float = TRACE_MIN_INTERVAL_S,
     ) -> None:
         self._push = push
         self.channel = channel
@@ -334,6 +366,18 @@ class DraftStreamer(NullHandler):
         self.turn_failed = False
         self.closed = False
         self.failed = False
+        # Trace mode (owner console opt-in): thinking + tool-call steps.
+        self.trace = bool(trace)
+        self._wall = wall
+        self._trace_interval = trace_interval_s
+        self._steps: dict[str, dict] = {}
+        self._thinking_by_key: dict[str, str] = {}
+        self._thinking_raw: dict[str, list[str]] = {}
+        self._thinking_order: list[str] = []
+        self._thinking_synced = 0
+        self._step_seq = 0
+        self._step_last_push: dict[str, float] = {}
+        self._step_dirty: set[str] = set()
 
     # -- helpers -------------------------------------------------------
 
@@ -402,6 +446,99 @@ class DraftStreamer(NullHandler):
         self._activity = state
         await self._emit({"type": "activity", "turn_id": self.turn_id, "state": state})
 
+    # -- trace helpers (trace mode only) -------------------------------
+
+    def _new_step(self, kind: str, sid: Optional[str] = None, **fields: Any) -> Optional[dict]:
+        if len(self._steps) >= TRACE_MAX_STEPS:
+            return None
+        self._step_seq += 1
+        sid = sid or f"s{self._step_seq}"
+        step = {"id": sid, "kind": kind, "state": "running", "started": round(self._wall(), 3)}
+        step.update(fields)
+        self._steps[sid] = step
+        return step
+
+    async def _push_step(self, step: dict, *, force: bool = True) -> None:
+        sid = step["id"]
+        now = self._clock()
+        last = self._step_last_push.get(sid)
+        if not force and last is not None and now - last < self._trace_interval:
+            self._step_dirty.add(sid)
+            return
+        self._step_dirty.discard(sid)
+        self._step_last_push[sid] = now
+        await self._emit({"type": "trace", "turn_id": self.turn_id, "step": dict(step)})
+
+    def _thinking_text(self, sid: str) -> str:
+        raw = "".join(self._thinking_raw.get(sid, ()))
+        return truncate(redact_text(raw), TRACE_THINKING_CAP)
+
+    async def _thinking_open(self, key: str) -> None:
+        if key in self._thinking_by_key:
+            return
+        step = self._new_step("thinking", text="")
+        if step is None:
+            return
+        self._thinking_by_key[key] = step["id"]
+        self._thinking_raw[step["id"]] = []
+        self._thinking_order.append(step["id"])
+        await self._push_step(step)
+
+    async def _thinking_delta(self, key: str, text: str) -> None:
+        if key not in self._thinking_by_key:
+            await self._thinking_open(key)
+        sid = self._thinking_by_key.get(key)
+        if sid is None or not text:
+            return
+        buf = self._thinking_raw[sid]
+        if sum(len(x) for x in buf) > TRACE_THINKING_CAP * 2:
+            return  # already far past the cap; stop growing
+        buf.append(text)
+        step = self._steps[sid]
+        step["text"] = self._thinking_text(sid)
+        await self._push_step(step, force=False)
+
+    async def _thinking_close(self, sid: str, full: Optional[str] = None) -> None:
+        step = self._steps.get(sid)
+        if step is None:
+            return
+        if full is not None:
+            self._thinking_raw[sid] = [full]
+            step["text"] = self._thinking_text(sid)
+        if step["state"] == "running":
+            step["state"] = "done"
+            step["ended"] = round(self._wall(), 3)
+        await self._push_step(step)
+
+    async def _trace_tool_use(self, name: str, input: Any, id: str) -> None:
+        sid = f"tc:{id}" if id else None
+        if sid is not None and sid in self._steps:
+            return
+        step = self._new_step(
+            "tool",
+            sid,
+            name=str(name or "tool")[:TRACE_NAME_CAP],
+            input=preview(input, TRACE_INPUT_CAP),
+        )
+        if step is not None:
+            await self._push_step(step)
+
+    async def _trace_tool_result(self, tool_use_id: str, content: Any, is_error: bool) -> None:
+        step = self._steps.get(f"tc:{tool_use_id}")
+        if step is None:
+            return
+        step["result"] = preview(content, TRACE_RESULT_CAP)
+        step["state"] = "error" if is_error else "done"
+        step["ended"] = round(self._wall(), 3)
+        await self._push_step(step)
+
+    async def _trace_flush(self) -> None:
+        for sid in list(self._step_dirty):
+            step = self._steps.get(sid)
+            if step is not None:
+                await self._push_step(step)
+        self._step_dirty.clear()
+
     # -- kernel handler surface ---------------------------------------
 
     async def on_stream_delta(self, delta: StreamDelta) -> None:
@@ -415,8 +552,15 @@ class DraftStreamer(NullHandler):
 
     async def _on_delta(self, d: StreamDelta) -> None:
         if d.kind == "thinking_start":
-            # Never forward thinking text — just the fact.
+            # Drafts never carry thinking text — just the fact. Trace
+            # mode opens a (redacted) thinking step for the block.
             await self._set_activity("thinking")
+            if self.trace:
+                await self._thinking_open(d.key)
+            return
+        if d.kind == "thinking":
+            if self.trace:
+                await self._thinking_delta(d.key, d.delta)
             return
         if d.kind == "tool_start":
             # A new tool block ends any thinking phase.
@@ -461,6 +605,9 @@ class DraftStreamer(NullHandler):
             await self._draft(self._text_index, "".join(self._text_parts).strip(), "text")
             return
         if d.kind == "block_end":
+            if self.trace and d.key in self._thinking_by_key:
+                await self._thinking_close(self._thinking_by_key[d.key])
+                return
             blk = self._blocks.get(d.key)
             if blk is not None and blk.reply_index is not None:
                 await self._flush(blk.reply_index)
@@ -470,8 +617,16 @@ class DraftStreamer(NullHandler):
     async def on_tool_use(self, name: str, input: Any, id: str) -> None:
         """Completed tool block. For send_message this is authoritative:
         push the full message as the last draft (covers backends that
-        never streamed input deltas)."""
-        if not self._active() or name not in _SEND_MESSAGE_NAMES:
+        never streamed input deltas). Trace mode also records every
+        completed tool call as a step."""
+        if not self._active():
+            return
+        if self.trace:
+            try:
+                await self._trace_tool_use(name, input, id)
+            except Exception:  # noqa: BLE001
+                log.debug("trace tool_use failed", exc_info=True)
+        if name not in _SEND_MESSAGE_NAMES:
             return
         try:
             await self._disable_text()
@@ -493,6 +648,34 @@ class DraftStreamer(NullHandler):
         except Exception:  # noqa: BLE001
             self.failed = True
             log.exception("draft streamer on_tool_use failed")
+
+    async def on_tool_result(self, tool_use_id: str, content: Any, is_error: bool) -> None:
+        if not self.trace or not self._active():
+            return
+        try:
+            await self._trace_tool_result(tool_use_id, content, is_error)
+        except Exception:  # noqa: BLE001
+            log.debug("trace tool_result failed", exc_info=True)
+
+    async def on_thinking(self, text: str) -> None:
+        """Completed reasoning block (authoritative text). Syncs the
+        oldest streamed thinking step, or adds one for backends that
+        never streamed thinking deltas."""
+        if not self.trace or not self._active() or not text:
+            return
+        try:
+            if self._thinking_synced < len(self._thinking_order):
+                sid = self._thinking_order[self._thinking_synced]
+            else:
+                step = self._new_step("thinking", text="")
+                if step is None:
+                    return
+                sid = step["id"]
+                self._thinking_order.append(sid)
+            self._thinking_synced += 1
+            await self._thinking_close(sid, full=text)
+        except Exception:  # noqa: BLE001
+            log.debug("trace on_thinking failed", exc_info=True)
 
     # -- daemon surface ------------------------------------------------
 
@@ -532,6 +715,14 @@ class DraftStreamer(NullHandler):
         delivered — any other unfinished draft (a superseded attempt)."""
         if self.closed:
             return
+        try:
+            if self.trace and not self.failed:
+                await self._trace_flush()
+                for sid in self._thinking_order:
+                    if self._steps.get(sid, {}).get("state") == "running":
+                        await self._thinking_close(sid)
+        except Exception:  # noqa: BLE001
+            log.debug("trace close failed", exc_info=True)
         try:
             keep_all = failed or self.turn_failed
             if not self.failed and not keep_all:

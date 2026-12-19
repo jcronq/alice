@@ -118,6 +118,7 @@ export function isNearTop(el, threshold = LOAD_OLDER_THRESHOLD_PX) {
 // the persisted row share one key regardless of whose clock stamped ``at``.
 export function chatRowKey(m) {
   if (m.variant === "working-group") return "wg:" + m.turn_id;
+  if (m.variant === "trace") return traceKey(m.turn_id);
   if (m.client_id) return "cid:" + m.client_id;
   return (m.from || "") + "|" + (m.at || "") + "|" + (m.text || "");
 }
@@ -424,4 +425,93 @@ export function workingLabel({activity = "", step = "", detail = "", elapsed = n
   else if (activity === "writing") head = "Alice is writing…";
   else head = "Alice is working…";
   return elapsed == null ? head : head + " · " + fmtElapsed(elapsed);
+}
+
+
+// ── thinking + tool-call trace block ─────────────────────────────────
+// One collapsible block per turn (``variant: "trace"`` rows and live
+// ``chat.trace`` steps). Steps: {id, kind: "thinking"|"tool", state,
+// started?, ended?, text? | name?, input?, result?}.
+
+export const TRACE_OPEN_KEY = "alice-chat:trace-open";
+export const TRACE_OPEN_MAX = 100;
+
+export function traceKey(turnId) {
+  return "tr:" + String(turnId == null ? "" : turnId);
+}
+
+// Upsert ``step`` by id, keeping first-seen order. Returns a new array.
+export function mergeTraceStep(steps, step) {
+  const out = Array.isArray(steps) ? steps.slice() : [];
+  if (!step || step.id == null) return out;
+  const i = out.findIndex(s => s && s.id === step.id);
+  if (i === -1) out.push({...step});
+  else out[i] = {...out[i], ...step};
+  return out;
+}
+
+function _num(v) { return typeof v === "number" && Number.isFinite(v) ? v : null; }
+
+// Seconds the trace spans: stored ``duration_s`` once finished, else
+// first step start → last step end (or ``nowSec`` while live).
+export function traceDurationSec(row, {nowSec = Date.now() / 1000, live = false} = {}) {
+  if (!live && _num(row && row.duration_s) !== null) return row.duration_s;
+  const steps = (row && Array.isArray(row.steps)) ? row.steps : [];
+  const starts = steps.map(s => _num(s.started)).filter(v => v !== null);
+  if (!starts.length) return null;
+  let end;
+  if (live) end = nowSec;
+  else {
+    const ends = steps.map(s => _num(s.ended) ?? _num(s.started)).filter(v => v !== null);
+    end = Math.max(...ends);
+  }
+  return Math.max(0, end - Math.min(...starts));
+}
+
+export function formatTraceDuration(sec) {
+  if (sec == null || !Number.isFinite(sec)) return "";
+  if (sec < 1) return "<1s";
+  const s = Math.round(sec);
+  if (s < 60) return s + "s";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + "m " + String(s % 60).padStart(2, "0") + "s";
+  return Math.floor(m / 60) + "h " + String(m % 60).padStart(2, "0") + "m";
+}
+
+// "Thinking · 3 steps · 42s" (live: "Thinking… · 3 steps · 12s").
+export function traceSummary(row, {nowSec = Date.now() / 1000, live = false} = {}) {
+  const steps = (row && Array.isArray(row.steps)) ? row.steps : [];
+  const n = steps.length;
+  const parts = [live ? "Thinking…" : "Thinking", n + (n === 1 ? " step" : " steps")];
+  const d = formatTraceDuration(traceDurationSec(row, {nowSec, live}));
+  if (d) parts.push(d);
+  return parts.join(" · ");
+}
+
+// Head line of one step: {title, meta} — meta = duration + state mark.
+export function traceStepMeta(step, {nowSec = Date.now() / 1000} = {}) {
+  const st = String(step && step.state || "done");
+  const t0 = _num(step && step.started);
+  const t1 = _num(step && step.ended) ?? (st === "running" ? nowSec : null);
+  const d = t0 !== null && t1 !== null ? formatTraceDuration(Math.max(0, t1 - t0)) : "";
+  const mark = {running: "…", done: "✓", error: "✗ error", interrupted: "⨯ interrupted"}[st] || "";
+  const title = step && step.kind === "tool" ? String(step.name || "tool") : "Thinking";
+  return {title, meta: [d, mark].filter(Boolean).join(" ")};
+}
+
+// Expanded-block memory (turn ids), persisted across reloads.
+export function loadOpenTraces(storage) {
+  try {
+    const raw = storage && storage.getItem(TRACE_OPEN_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr.map(String) : []);
+  } catch { return new Set(); }
+}
+
+export function saveOpenTraces(storage, set) {
+  try {
+    const arr = Array.from(set || []).slice(-TRACE_OPEN_MAX);
+    if (storage) storage.setItem(TRACE_OPEN_KEY, JSON.stringify(arr));
+    return arr;
+  } catch { return []; }
 }
