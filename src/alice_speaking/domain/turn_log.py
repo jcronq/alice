@@ -67,6 +67,27 @@ class Turn:
     # lines without the field still parse cleanly via the
     # unknown-key/missing-key tolerance in :meth:`TurnLog.tail`.
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    # Set when the turn was cut off before Alice finished it: the stall
+    # watchdog / hard ceiling stopped it (``"stalled"`` / ``"timeout"``),
+    # or the daemon died mid-turn / with the message still queued
+    # (``"restart_mid_turn"`` / ``"restart_queued"``, written at the next
+    # startup by :mod:`alice_speaking.internal.inbound_journal`).
+    # :func:`render_for_prompt` keeps these turns so the bootstrap
+    # preamble says "this request was cut off: <message>".
+    interrupted: Optional[str] = None
+
+
+# Human wording for :attr:`Turn.interrupted` reasons.
+INTERRUPTED_REASONS: dict[str, str] = {
+    "stalled": "the turn stalled and the watchdog stopped it",
+    "timeout": "the turn hit its time limit",
+    "restart_mid_turn": "the daemon restarted mid-turn",
+    "restart_queued": "the daemon restarted before getting to it",
+}
+
+
+def describe_interruption(reason: Optional[str]) -> str:
+    return INTERRUPTED_REASONS.get(reason or "", reason or "interrupted")
 
 
 class TurnLog:
@@ -175,6 +196,7 @@ def new_turn(
     vault_context: Optional[str] = None,
     vault_candidates: Optional[list[dict[str, Any]]] = None,
     tool_calls: Optional[list[dict[str, Any]]] = None,
+    interrupted: Optional[str] = None,
 ) -> Turn:
     return Turn(
         ts=time.time(),
@@ -186,14 +208,27 @@ def new_turn(
         vault_context=vault_context,
         vault_candidates=vault_candidates,
         tool_calls=list(tool_calls) if tool_calls else [],
+        interrupted=interrupted,
     )
 
 
 def render_for_prompt(turns: Iterable[Turn]) -> str:
     """Format a sequence of turns as a short transcript suitable for injection
-    into a system prompt. Excludes errors; truncates long bodies."""
+    into a system prompt. Excludes errors and unanswered turns —
+    except cut-off ones (:attr:`Turn.interrupted`), which are kept with
+    a marker so a restarted Alice can pick them back up. Truncates long
+    bodies."""
     lines: list[str] = []
     for t in turns:
+        if t.interrupted:
+            lines.append(f"[{t.sender_name}] {_truncate(t.inbound, 400)}")
+            if t.outbound:
+                lines.append(f"[alice] {_truncate(t.outbound, 400)}")
+            lines.append(
+                f"[system] this request was cut off "
+                f"({describe_interruption(t.interrupted)}) before it was finished"
+            )
+            continue
         if t.error or not t.outbound:
             continue
         lines.append(f"[{t.sender_name}] {_truncate(t.inbound, 400)}")
