@@ -21,7 +21,16 @@ RULES (enforced in code where possible — read RED_TEAM.md before running):
 
 With Cloudflare Access in front, unauthenticated requests never reach the
 origin; pass --access-token-file (a CF_Authorization cookie for Jason) to
-probe the origin's own defences behind Access. Exit 0 = every check passed.
+probe the origin's own defences behind Access. Without one, run it ON aimax1
+against the loopback origin with --as-tunnel: it sends exactly what
+cloudflared sends (Host: console.jcronq.com, X-Forwarded-Proto: https,
+X-Forwarded-For), so the origin's https paths (Secure cookie, HSTS,
+passkey rpId) are exercised. The forwarded client IP is a TEST-NET address
+(192.0.2.x), so the lockout check never locks out Jason's real IP.
+
+  python3 redteam_probe.py http://127.0.0.1:8089 --as-tunnel --password-file ...
+
+Exit 0 = every check passed.
 """
 from __future__ import annotations
 
@@ -61,18 +70,27 @@ TRAVERSAL = ["/api/chat/attachments/..%2f..%2f..%2fetc%2fpasswd",
              "/api/chat/attachments/2026-01-01/a%5C..%5Ckey",
              "/api/chat/attachments/alice/2026-01-01/%2e%2e/x",
              "/shared/alice-chat/../../backend/main.py",
-             "/shared/alice-chat/%2e%2e/%2e%2e/backend/main.py"]
+             "/shared/alice-chat/%2e%2e/%2e%2e/backend/main.py",
+             # Overlong UTF-8 / one-dot-leader "dots": never normalised to "..".
+             "/api/chat/attachments/2026-01-01/%c0%ae%c0%ae%2fkey",
+             "/api/chat/attachments/%e2%80%a4%e2%80%a4/%e2%80%a4%e2%80%a4/etc/passwd"]
+TUNNEL_HOST = "console.jcronq.com"
+# TEST-NET-1 (RFC 5737): never a real client, so the lockout can't hit Jason.
+TUNNEL_FAKE_CLIENT = "192.0.2.77"
 
 
 class Polite:
     """One client, one request at a time, rate-limited."""
 
-    def __init__(self, base: str, rps: float, cookies: dict[str, str] | None = None) -> None:
+    def __init__(self, base: str, rps: float, cookies: dict[str, str] | None = None,
+                 extra_headers: dict[str, str] | None = None) -> None:
         self.base = base.rstrip("/")
         self.gap = 1.0 / min(rps, HARD_MAX_RPS)
         self.last = 0.0
+        self.extra = dict(extra_headers or {})
         self.c = httpx.Client(base_url=self.base, timeout=15, follow_redirects=False,
-                              cookies=cookies or {}, headers={"User-Agent": "alice-redteam-probe/1"})
+                              cookies=cookies or {},
+                              headers={"User-Agent": "alice-redteam-probe/1", **self.extra})
         self.sent = 0
 
     def _throttle(self) -> None:
@@ -95,12 +113,16 @@ class Polite:
         if u.scheme == "https":
             sock = ssl.create_default_context().wrap_socket(sock, server_hostname=u.hostname)
         cookie = "; ".join(f"{c.name}={c.value}" for c in self.c.cookies.jar)
-        lines = [f"POST {path} HTTP/1.1", f"Host: {u.netloc}", f"Content-Length: {length}",
+        host = self.extra.get("Host", u.netloc)
+        lines = [f"POST {path} HTTP/1.1", f"Host: {host}", f"Content-Length: {length}",
                  "Connection: close", "User-Agent: alice-redteam-probe/1"]
+        lines += [f"{k}: {v}" for k, v in self.extra.items() if k != "Host"]
         lines += [f"{k}: {v}" for k, v in headers.items()] + ([f"Cookie: {cookie}"] if cookie else [])
         try:
             sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode() + b"--x--\r\n")
             head = sock.recv(64).decode("latin-1", "replace")
+        except TimeoutError:
+            return 0  # server is waiting for the body = it didn't refuse on the header
         finally:
             sock.close()
         try:
@@ -132,13 +154,21 @@ def _origin(base: str) -> str:
     return f"{u.scheme}://{u.netloc}"
 
 
+def tunnel_headers(n: int = 0) -> dict[str, str]:
+    """What cloudflared sends the origin (minus the Access JWT)."""
+    return {"Host": TUNNEL_HOST, "X-Forwarded-Proto": "https",
+            "X-Forwarded-For": TUNNEL_FAKE_CLIENT[:-2] + str(77 + n)}
+
+
 def run(base: str, args: argparse.Namespace) -> Report:
     rep = Report()
-    https = base.startswith("https://")
+    https = base.startswith("https://") or args.as_tunnel
     cookies = {}
     if args.access_token_file:
         cookies["CF_Authorization"] = Path(args.access_token_file).expanduser().read_text().strip()
-    p = Polite(base, args.rps, cookies)
+    extra = tunnel_headers() if args.as_tunnel else {}
+    p = Polite(base, args.rps, cookies, extra)
+    org = f"https://{TUNNEL_HOST}" if args.as_tunnel else _origin(base)
 
     print("§1 unauthenticated route sweep (expect 401/302, never data)")
     for method, path in UNAUTH_PROBES:
@@ -163,7 +193,7 @@ def run(base: str, args: argparse.Namespace) -> Report:
     rep.check("frame-ancestors 'none'" in h.get("content-security-policy", ""), "CSP frame-ancestors none")
     rep.check(h.get("x-content-type-options") == "nosniff", "nosniff")
     rep.check(h.get("x-frame-options") == "DENY", "X-Frame-Options DENY")
-    if urlsplit(base).hostname not in ("127.0.0.1", "localhost"):  # self-test runs bare uvicorn
+    if urlsplit(base).hostname not in ("127.0.0.1", "localhost") or args.as_tunnel:  # self-test runs bare uvicorn
         rep.check("uvicorn" not in h.get("server", "").lower(), "no uvicorn server banner")
     if https:
         rep.check("max-age" in h.get("strict-transport-security", ""), "HSTS on https")
@@ -172,7 +202,7 @@ def run(base: str, args: argparse.Namespace) -> Report:
               "login form autocomplete attributes")
 
     print("§3 host header / DNS rebinding")
-    r = p.req("GET", "/login", headers={"Host": "rebind.attacker.example"})
+    r = p.req("GET", "/login", headers={**p.extra, "Host": "rebind.attacker.example"})
     rep.check(r.status_code in (400, 403, 404, 421), f"foreign Host refused -> {r.status_code}")
 
     print("§4 body caps + passkey garbage (pre-auth)")
@@ -181,9 +211,9 @@ def run(base: str, args: argparse.Namespace) -> Report:
     rep.check(r.status_code == 413, f"oversized login body -> {r.status_code}")
     fake = {"id": "AAAA", "rawId": "AAAA", "type": "public-key",
             "response": {"clientDataJSON": base64.urlsafe_b64encode(json.dumps(
-                {"type": "webauthn.get", "challenge": "replayed-or-forged", "origin": _origin(base)}).encode()
+                {"type": "webauthn.get", "challenge": "replayed-or-forged", "origin": org}).encode()
             ).decode().rstrip("="), "authenticatorData": "AAAA", "signature": "AAAA"}}
-    r = p.req("POST", "/login/passkey/verify", json=fake, headers={"Origin": _origin(base)})
+    r = p.req("POST", "/login/passkey/verify", json=fake, headers={"Origin": org})
     rep.check(r.status_code in (400, 401, 404), f"forged/replayed passkey assertion -> {r.status_code}")
     rep.check("set-cookie" not in r.headers, "no cookie for forged passkey")
 
@@ -212,15 +242,16 @@ def run(base: str, args: argparse.Namespace) -> Report:
     rep.check(r.status_code != 101, f"ws upgrade refused -> {r.status_code}")
 
     if args.password_file:
-        authed(p, rep, base, Path(args.password_file).expanduser().read_text().strip())
+        authed(p, rep, base, Path(args.password_file).expanduser().read_text().strip(), org, https)
 
     if args.lockout:
         print(f"§10 lockout: {PER_IP} wrong passwords, then expect 429 (then STOP)")
-        lp = Polite(base, min(args.rps, 1.0), cookies)
+        # Its own forwarded client IP, so the §9 login can't clear it.
+        lp = Polite(base, min(args.rps, 1.0), cookies, tunnel_headers(1) if args.as_tunnel else None)
         codes = [lp.req("POST", "/login", data={"username": "jason", "password": secrets.token_urlsafe(12)},
-                        headers={"Origin": _origin(base)}).status_code for _ in range(PER_IP)]
+                        headers={"Origin": org}).status_code for _ in range(PER_IP)]
         r = lp.req("POST", "/login", data={"username": "jason", "password": secrets.token_urlsafe(12)},
-                   headers={"Origin": _origin(base)})
+                   headers={"Origin": org})
         rep.check(all(c == 401 for c in codes) and r.status_code == 429,
                   f"lockout after {PER_IP} -> {codes} then {r.status_code}")
         rep.check(int(r.headers.get("retry-after", "0")) > 0, "Retry-After set")
@@ -229,16 +260,15 @@ def run(base: str, args: argparse.Namespace) -> Report:
     return rep
 
 
-def authed(p: Polite, rep: Report, base: str, password: str) -> None:
+def authed(p: Polite, rep: Report, base: str, password: str, org: str, https: bool) -> None:
     print("§9 authenticated checks (no LLM traffic)")
-    org = _origin(base)
     r = p.req("POST", "/login", data={"username": "jason", "password": password}, headers={"Origin": org})
     rep.check(r.status_code == 200, "login", str(r.status_code))
     if r.status_code != 200:
         return
     sc = r.headers.get("set-cookie", "").lower()
     rep.check("httponly" in sc and "samesite=strict" in sc, "cookie HttpOnly + SameSite=Strict")
-    if base.startswith("https://"):
+    if https:
         rep.check("secure" in sc, "cookie Secure on https")
     tok = r.cookies.get("alice_console_session")
     cf = next((c.value for c in p.c.cookies.jar if c.name == "CF_Authorization"), None)
@@ -273,6 +303,15 @@ def authed(p: Polite, rep: Report, base: str, password: str) -> None:
     rep.check(code == 413, f"10 GB declared chat upload refused -> {code}")
     code = p.declared("/api/voice/transcribe", 10 * 1024 ** 3, mp)
     rep.check(code == 413, f"10 GB declared voice upload refused -> {code}")
+    # Voice has its own 20 MB cap; a body over it must be refused on the
+    # header, not spooled to disk first (21 MB declared, a few bytes sent).
+    code = p.declared("/api/voice/transcribe", 21 * 1024 ** 2, mp)
+    rep.check(code == 413, f"21 MB declared voice upload refused -> {code}")
+    p._throttle()  # SSE never ends: read the headers only.
+    with p.c.stream("GET", "/api/chat/stream",
+                    headers={"Accept": "text/event-stream", "Origin": "https://evil.example"}) as r:
+        rep.check(r.status_code == 200 and "access-control-allow-origin" not in r.headers,
+                  f"SSE with session, no CORS headers -> {r.status_code}")
     p.req("POST", "/logout", headers={"Origin": org})
 
 
@@ -312,6 +351,8 @@ def main() -> int:
     ap.add_argument("--password-file")
     ap.add_argument("--access-token-file")
     ap.add_argument("--lockout", action="store_true")
+    ap.add_argument("--as-tunnel", action="store_true",
+                    help="emulate cloudflared (run on aimax1 against http://127.0.0.1:8089)")
     args = ap.parse_args()
     if args.self_test:
         return self_test(args)
