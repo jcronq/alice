@@ -1,6 +1,7 @@
 """Async subprocess + JSONL line reader for pi-coding-agent.
 
-Spawns ``pi`` (or ``$ALICE_PI_BIN``) with the constructed argv,
+Spawns ``pi`` (or ``$ALICE_PI_BIN``) with the constructed argv (flags
+and paths only — the prompt goes over stdin, never argv),
 streams stdout line-by-line, and yields parsed JSON objects. Pi
 emits one JSON object per newline in ``--mode json``.
 
@@ -44,20 +45,52 @@ def pi_bin() -> str:
 PI_BIN = pi_bin()
 
 
+async def _feed_stdin(writer: asyncio.StreamWriter, data: bytes) -> None:
+    """Write the whole prompt to pi's stdin, then close it (EOF).
+
+    Runs as its own task so a prompt larger than the pipe buffer can't
+    deadlock against pi's stdout. A pi that exits before reading
+    everything surfaces through the exit-code path, not here.
+    """
+    try:
+        writer.write(data)
+        await writer.drain()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    finally:
+        try:
+            writer.close()
+        except (BrokenPipeError, ConnectionResetError):  # pragma: no cover
+            pass
+
+
 async def stream_pi_events(
     argv: Sequence[str],
     *,
     cwd: Optional[str] = None,
     env: Optional[dict] = None,
+    stdin_data: Optional[bytes] = None,
 ) -> AsyncIterator[dict]:
     """Spawn pi; yield parsed JSONL events from stdout.
 
+    ``stdin_data`` is the turn prompt. Pi (print / json mode) reads piped
+    stdin to EOF and uses it as the initial message, so the prompt never
+    has to sit in argv where ``ps`` / ``/proc/<pid>/cmdline`` expose it.
+    ``None`` → stdin is ``/dev/null`` (never the daemon's own stdin).
+
     Caller is responsible for cancellation (wrap in asyncio.timeout).
-    Non-zero exit is surfaced as RuntimeError after the stream
-    drains, with stderr captured for diagnostics.
+    If iteration stops early (cancel, timeout, consumer error) pi is
+    killed rather than awaited, so callers' cleanup runs promptly.
+    Non-zero exit after a full drain is surfaced as RuntimeError, with
+    stderr captured for diagnostics.
     """
     proc = await asyncio.create_subprocess_exec(
         *argv,
+        stdin=(
+            asyncio.subprocess.PIPE
+            if stdin_data is not None
+            else asyncio.subprocess.DEVNULL
+        ),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
@@ -65,7 +98,12 @@ async def stream_pi_events(
         limit=_PI_STDOUT_BUFFER_LIMIT,
     )
     assert proc.stdout is not None and proc.stderr is not None
+    feeder: Optional[asyncio.Task] = None
+    if stdin_data is not None:
+        assert proc.stdin is not None
+        feeder = asyncio.create_task(_feed_stdin(proc.stdin, stdin_data))
 
+    drained = False
     try:
         async for raw in proc.stdout:
             line = raw.strip()
@@ -77,9 +115,24 @@ async def stream_pi_events(
                 # Pi writes a "Shell cwd was reset to ..." line
                 # post-exit; skip non-JSON noise.
                 continue
+        drained = True
     finally:
+        if feeder is not None and not feeder.done():
+            feeder.cancel()
+        if not drained and proc.returncode is None:
+            # Cancelled / timed out / consumer bailed: don't wait for pi
+            # to finish the turn on its own.
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
         rc = await proc.wait()
-        if rc != 0:
+        if feeder is not None:
+            try:
+                await feeder
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        if drained and rc != 0:
             stderr_bytes = await proc.stderr.read()
             stderr = stderr_bytes.decode("utf-8", errors="replace")
             raise RuntimeError(f"pi exited {rc}: {stderr[:1000]}")

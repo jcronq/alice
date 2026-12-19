@@ -7,6 +7,8 @@ paths — without hitting the real Claude subprocess.
 
 from __future__ import annotations
 
+import pathlib
+
 import asyncio
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -330,6 +332,11 @@ async def test_kernel_passes_append_system_prompt_to_options(patched_sdk, monkey
 
     async def capturing_query(*, prompt, options):
         captured["options"] = options
+        path = options.extra_args["append-system-prompt-file"]
+        captured["path"] = path
+        captured["content"] = pathlib.Path(path).read_text(encoding="utf-8")
+        captured["mode"] = pathlib.Path(path).stat().st_mode & 0o777
+        captured["dir_mode"] = pathlib.Path(path).parent.stat().st_mode & 0o777
         yield _FakeResultMessage(session_id="s")
 
     import kernels.anthropic.kernel as k
@@ -342,19 +349,75 @@ async def test_kernel_passes_append_system_prompt_to_options(patched_sdk, monkey
         "prompt",
         KernelSpec(
             model="m",
-            append_system_prompt="You are Alice. Talk to Friend.",
+            append_system_prompt="You are Alice. Talk to Friend. ✓ 🦙",
         ),
     )
 
     opts = captured["options"]
-    # SDK exposes append-to-default via the system_prompt preset shape;
-    # the kernel wraps the persona string accordingly so the Claude
-    # Code default system prompt stays in front of our addition.
-    assert opts.system_prompt == {
-        "type": "preset",
-        "preset": "claude_code",
-        "append": "You are Alice. Talk to Friend.",
-    }
+    # Default Claude Code prompt kept (preset with no ``append`` → the
+    # SDK adds no argv flag); persona appended from a private file so it
+    # never sits in the CLI's argv.
+    assert opts.system_prompt == {"type": "preset", "preset": "claude_code"}
+    assert captured["content"] == "You are Alice. Talk to Friend. ✓ 🦙"
+    assert captured["mode"] == 0o600 and captured["dir_mode"] == 0o700
+    # Removed once the turn is over.
+    assert not pathlib.Path(captured["path"]).parent.exists()
+
+
+@pytest.mark.asyncio
+async def test_kernel_append_prompt_file_removed_on_error(patched_sdk, monkeypatch):
+    captured: dict[str, Any] = {}
+
+    async def failing_query(*, prompt, options):
+        captured["path"] = options.extra_args["append-system-prompt-file"]
+        raise RuntimeError("cli died")
+        yield  # pragma: no cover
+
+    import kernels.anthropic.kernel as k
+
+    monkeypatch.setattr(k, "query", failing_query)
+    with pytest.raises(RuntimeError, match="cli died"):
+        await AnthropicKernel(CapturingEmitter()).run(
+            "prompt", KernelSpec(model="m", append_system_prompt="persona")
+        )
+    assert not pathlib.Path(captured["path"]).parent.exists()
+
+
+def test_real_sdk_cli_argv_has_no_persona_text(tmp_path) -> None:
+    """Build the actual claude CLI command line with the real SDK
+    transport: the persona must appear only as a file path."""
+    from claude_agent_sdk._internal.transport.subprocess_cli import (
+        SubprocessCLITransport,
+    )
+
+    persona = "PERSONA-SECRET-4411 user.about: private notes"
+    f = tmp_path / "p.md"
+    f.write_text(persona)
+    opts = AnthropicKernel(CapturingEmitter())._build_options(
+        KernelSpec(model="m", append_system_prompt=persona),
+        append_system_prompt_path=str(f),
+    )
+    import dataclasses
+
+    opts = dataclasses.replace(opts, cli_path="/usr/bin/true")
+    t = SubprocessCLITransport(prompt="hi", options=opts)
+    if getattr(t, "_cli_path", "x") is None:
+        t._cli_path = "/usr/bin/true"
+    try:
+        cmd = t._build_command()
+    except Exception as exc:  # noqa: BLE001 — CLI binary lookup etc.
+        pytest.skip(f"SDK transport unavailable: {exc}")
+    assert not any("PERSONA-SECRET-4411" in c for c in cmd)
+    assert "--append-system-prompt" not in cmd
+    i = cmd.index("--append-system-prompt-file")
+    assert cmd[i + 1] == str(f)
+
+
+def test_build_options_refuses_inline_append_prompt() -> None:
+    with pytest.raises(ValueError):
+        AnthropicKernel(CapturingEmitter())._build_options(
+            KernelSpec(model="m", append_system_prompt="persona")
+        )
 
 
 @pytest.mark.asyncio
