@@ -529,8 +529,9 @@
       api: prov.api || "openai-completions",
       apiKey: "",  // empty = preserve existing
       apiKey_set: !!prov.apiKey_set,
-      models: (prov.models || []).map(m => ({ ...m })),
+      models: (prov.models || []).map(m => PMF.toEditState(m)),
       _extras: prov._extras || {},
+      _key_order: prov._key_order,
     };
 
     const card = el("div", { class: "provider-card" });
@@ -585,83 +586,273 @@
     ]);
     card.appendChild(apiKeyRow);
 
-    // Models table.
-    card.appendChild(el("h4", { class: "section-sub-h", text: "Models" }));
-    const table = el("table", { class: "models-table" });
-    const thead = el("thead", {}, [el("tr", {}, [
-      el("th", { text: "id" }),
-      el("th", { text: "display name" }),
-      el("th", { text: "ctx" }),
-      el("th", { text: "max out" }),
-      el("th", { text: "in $/tok" }),
-      el("th", { text: "out $/tok" }),
-      el("th", { text: "" }),
-    ])]);
-    const tbody = el("tbody");
-    table.appendChild(thead); table.appendChild(tbody);
-    function renderRows() {
-      tbody.innerHTML = "";
-      state.models.forEach((m, i) => tbody.appendChild(renderModelRow(m, i)));
-    }
-    function renderModelRow(m, i) {
-      return el("tr", {}, [
-        cellInput(m, "id", "e.g. qwen-local"),
-        cellInput(m, "name", "Display name"),
-        cellInputNum(m, "contextWindow"),
-        cellInputNum(m, "maxTokens"),
-        cellInputNum(m, "input_cost"),
-        cellInputNum(m, "output_cost"),
-        el("td", {}, [el("button", {
-          class: "btn-danger btn-link",
-          text: "Remove",
-          onclick: () => {
-            state.models.splice(i, 1);
-            renderRows();
-          },
-        })]),
-      ]);
-    }
-    function cellInput(obj, key, placeholder) {
-      return el("td", {}, [el("input", {
-        class: "form-input mini", type: "text",
-        value: obj[key] == null ? "" : obj[key],
-        placeholder: placeholder || "",
-        oninput: (e) => { obj[key] = e.target.value; },
-      })]);
-    }
-    function cellInputNum(obj, key) {
-      return el("td", {}, [el("input", {
-        class: "form-input mini", type: "number",
-        value: obj[key] == null ? "" : obj[key],
-        oninput: (e) => {
-          const v = e.target.value;
-          obj[key] = v === "" ? null : Number(v);
-        },
-      })]);
-    }
-    renderRows();
-    card.appendChild(table);
-
-    const addModelBtn = el("button", {
-      class: "btn-link",
-      text: "+ Add model",
-      onclick: () => {
-        state.models.push({
-          id: "", name: "", contextWindow: 32768, maxTokens: 4096,
-          input_cost: 0, output_cost: 0, reasoning: false, _extras: {},
-        });
-        renderRows();
-      },
-    });
-    card.appendChild(addModelBtn);
-
     const applyBtn = el("button", {
-      class: "btn-primary", text: "Apply provider",
+      class: "btn-primary pm-apply", text: "Apply provider",
       onclick: () => applyProvider(state, applyBtn),
     });
+
+    // Models: one DOM per model. CSS lays it out as a table row on wide
+    // cards (container query) and as a labelled stacked card on phones.
+    card.appendChild(el("h4", { class: "section-sub-h", text: "Models" }));
+    const list = el("div", { class: "pm-models" });
+    const pmHead = el("div", { class: "pm-head" }, [
+      pmHeadCell("ID", "id"),
+      pmHeadCell("Display name", "name"),
+      pmHeadCell("Context window", "contextWindow"),
+      pmHeadCell("Max output", "maxTokens"),
+      pmHeadCell("Reasoning", "reasoning"),
+      pmHeadCell("Input", "input"),
+      el("span", { class: "pm-h" }),
+    ]);
+    const rowsBox = el("div", { class: "pm-rows" });
+    list.appendChild(pmHead);
+    list.appendChild(rowsBox);
+    const applyValidity = el("p", { class: "validate-warn", hidden: "" });
+
+    function renderRows() {
+      rowsBox.innerHTML = "";
+      state.models.forEach((m, i) => rowsBox.appendChild(renderModel(m, i)));
+      if (!state.models.length) {
+        rowsBox.appendChild(el("p", { class: "muted", text: "No models. Click + Add model." }));
+      }
+      updateValidity();
+    }
+
+    function renderModel(m, i) {
+      const row = el("div", { class: "pm-model", "data-model-index": String(i) });
+      const warn = el("p", { class: "validate-warn pm-warn", hidden: "" });
+      const refresh = () => {
+        const errs = PMF.validateModel(m);
+        warn.hidden = !errs.length;
+        warn.textContent = errs.join(" · ");
+        updateValidity();
+      };
+
+      row.appendChild(pmField("id", "ID", pmText(m, "id", "e.g. qwen-local", refresh)));
+      row.appendChild(pmField("name", "Display name", pmText(m, "name", "(uses ID)", refresh)));
+      row.appendChild(pmField("contextWindow", "Context window", pmInt(m, "contextWindow", refresh)));
+      row.appendChild(pmField("maxTokens", "Max output", pmInt(m, "maxTokens", refresh)));
+
+      const reasonBox = el("input", { type: "checkbox", role: "switch", "data-field": "reasoning" });
+      reasonBox.checked = !!m.reasoning;
+      reasonBox.addEventListener("change", () => { m.reasoning = reasonBox.checked; refresh(); });
+      row.appendChild(pmField("reasoning", "Reasoning",
+        el("label", { class: "pm-check" }, [reasonBox, el("span", { text: "thinking" })]), true));
+
+      const kinds = el("div", { class: "pm-kinds" });
+      for (const kind of ["text", "image"]) {
+        const cb = el("input", { type: "checkbox", "data-field": `input-${kind}` });
+        cb.checked = (m.input || []).includes(kind);
+        if (kind === "text") cb.disabled = true;  // pi always sends text
+        cb.addEventListener("change", () => {
+          m.input = PMF.setInputKind(m.input, kind, cb.checked);
+          refresh();
+        });
+        kinds.appendChild(el("label", { class: "pm-check" }, [cb, el("span", { text: kind })]));
+      }
+      row.appendChild(pmField("input", "Input", kinds, true));
+
+      row.appendChild(el("div", { class: "pm-f pm-f-actions" }, [el("button", {
+        class: "btn-danger btn-link pm-remove",
+        title: "Remove model",
+        html: '<span class="pm-remove-x" aria-hidden="true">✕</span><span class="pm-remove-text">Remove model</span>',
+        "aria-label": `Remove model ${m.id || i + 1}`,
+        onclick: () => { state.models.splice(i, 1); renderRows(); },
+      })]));
+
+      // Cost: collapsed — accounting only, 0 for local models.
+      const costSummaryNote = el("span", { class: "muted pm-cost-note" });
+      const costNote = () => {
+        const vals = [m.input_cost, m.output_cost, m.cache_read_cost, m.cache_write_cost];
+        costSummaryNote.textContent = vals.every(v => v === 0)
+          ? "all 0" : vals.map(v => (Number.isFinite(v) ? v : "?")).join(" / ");
+      };
+      const costRefresh = () => { costNote(); refresh(); };
+      const cost = el("details", { class: "pm-cost" }, [
+        el("summary", {}, [
+          el("span", { class: "pm-cost-title", text: "Cost" }),
+          el("span", { class: "muted", text: " $ / 1M tokens · " }),
+          costSummaryNote,
+        ]),
+        el("div", { class: "pm-cost-grid" }, [
+          pmField("cost", "Input", pmCost(m, "input_cost", costRefresh), false, true),
+          pmField("cost", "Output", pmCost(m, "output_cost", costRefresh), false, true),
+          pmField("cost", "Cache read", pmCost(m, "cache_read_cost", costRefresh), false, true),
+          pmField("cost", "Cache write", pmCost(m, "cache_write_cost", costRefresh), false, true),
+        ]),
+      ]);
+      // The ⓘ sits beside the <summary>, not inside it (a button in a
+      // summary would also toggle the group).
+      row.appendChild(el("div", { class: "pm-f pm-f-costgroup" }, [
+        cost,
+        el("div", { class: "pm-cost-help" }, [helpButton("cost", "Cost")]),
+      ]));
+      costNote();
+      row.appendChild(warn);
+      refresh();
+      return row;
+    }
+
+    function updateValidity() {
+      const bad = state.models.filter(m => PMF.validateModel(m).length).length;
+      applyValidity.hidden = !bad;
+      applyValidity.textContent = bad ? `Fix ${bad} model(s) before applying.` : "";
+      applyBtn.disabled = !!bad;
+    }
+
+    renderRows();
+    card.appendChild(list);
+    card.appendChild(el("button", {
+      class: "btn-link pm-add",
+      text: "+ Add model",
+      onclick: () => {
+        state.models.push(PMF.newModel());
+        renderRows();
+        const last = rowsBox.querySelector('.pm-model:last-child input[data-field="id"]');
+        if (last) last.focus();
+      },
+    }));
+    card.appendChild(applyValidity);
     card.appendChild(applyBtn);
     return card;
   }
+
+  // ---- pi model field builders (Providers editor) ----
+  const PMF = window.PiModelsForm;
+  let pmUid = 0;
+
+  function pmHeadCell(label, helpKey) {
+    return el("span", { class: "pm-h" }, [
+      el("span", { text: label }), helpButton(helpKey, label),
+    ]);
+  }
+
+  // A labelled field. ``group`` fields (checkbox sets) get a plain
+  // caption; single inputs get <label for>. Labels are hidden in the
+  // wide table layout (the header row carries them + the ⓘ there).
+  function pmField(helpKey, label, control, group = false, noHelp = false) {
+    const cls = `pm-f pm-f-${helpKey === "cost" ? "cost" : helpKey}`;
+    let cap;
+    if (group) {
+      cap = el("span", { class: "pm-label-text" , text: label });
+    } else {
+      const input = control.matches("input") ? control : control.querySelector("input");
+      const id = `pm-${++pmUid}`;
+      if (input) { input.id = id; input.setAttribute("aria-label", label); }
+      cap = el("label", { class: "pm-label-text", for: id, text: label });
+    }
+    const labelRow = el("div", { class: "pm-label" }, [cap]);
+    if (!noHelp) labelRow.appendChild(helpButton(helpKey, label));
+    const box = el("div", { class: cls }, [labelRow, control]);
+    if (group) { box.setAttribute("role", "group"); box.setAttribute("aria-label", label); }
+    return box;
+  }
+
+  function pmText(m, key, placeholder, refresh) {
+    return el("input", {
+      class: "form-input pm-input", type: "text",
+      value: m[key] == null ? "" : String(m[key]),
+      placeholder, autocomplete: "off", autocapitalize: "off",
+      spellcheck: "false", "data-field": key,
+      oninput: (e) => { m[key] = e.target.value; refresh(); },
+    });
+  }
+
+  // Whole-number field: shows "262,144", accepts plain digits (commas
+  // and spaces are ignored), re-formats on blur.
+  function pmInt(m, key, refresh) {
+    const input = el("input", {
+      class: "form-input pm-input pm-num", type: "text",
+      inputmode: "numeric", autocomplete: "off", "data-field": key,
+      value: PMF.formatInt(m[key]),
+    });
+    input.addEventListener("input", () => {
+      const n = PMF.parseIntInput(input.value);
+      m[key] = n;
+      input.setAttribute("aria-invalid", String(!(Number.isInteger(n) && n > 0)));
+      refresh();
+    });
+    input.addEventListener("blur", () => {
+      if (Number.isInteger(m[key]) && m[key] > 0) input.value = PMF.formatInt(m[key]);
+    });
+    return input;
+  }
+
+  function pmCost(m, key, refresh) {
+    const input = el("input", {
+      class: "form-input pm-input pm-num", type: "text",
+      inputmode: "decimal", autocomplete: "off", "data-field": key,
+      value: String(m[key] ?? 0),
+    });
+    input.addEventListener("input", () => {
+      const n = PMF.parseCostInput(input.value);
+      m[key] = n;
+      input.setAttribute("aria-invalid", String(!Number.isFinite(n)));
+      refresh();
+    });
+    return input;
+  }
+
+  // ---- ⓘ field help: hover tooltip on desktop, tap-to-toggle on touch ----
+  // One shared popover, position: fixed and clamped to the viewport.
+  const helpPop = el("div", { class: "help-pop", role: "tooltip", id: "helpPop", hidden: "" });
+  document.body.appendChild(helpPop);
+  let helpOwner = null;      // button the popover belongs to
+  let helpPinned = false;    // opened by click/tap (stays until dismissed)
+  const canHover = window.matchMedia("(hover: hover) and (pointer: fine)");
+
+  function placeHelp() {
+    if (!helpOwner) return;
+    const r = helpOwner.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    const w = helpPop.offsetWidth, h = helpPop.offsetHeight;
+    let left = Math.min(Math.max(8, r.left - 12), vw - w - 8);
+    let top = r.bottom + 6;
+    if (top + h > vh - 8 && r.top - h - 6 > 8) top = r.top - h - 6;
+    helpPop.style.left = `${Math.max(8, left)}px`;
+    helpPop.style.top = `${top}px`;
+  }
+  function showHelp(btn, pinned) {
+    if (helpOwner && helpOwner !== btn) helpOwner.setAttribute("aria-expanded", "false");
+    helpOwner = btn;
+    helpPinned = pinned;
+    helpPop.textContent = PMF.HELP[btn.dataset.help] || "";
+    helpPop.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    btn.setAttribute("aria-describedby", "helpPop");
+    placeHelp();
+  }
+  function hideHelp() {
+    if (helpOwner) {
+      helpOwner.setAttribute("aria-expanded", "false");
+      helpOwner.removeAttribute("aria-describedby");
+    }
+    helpOwner = null;
+    helpPinned = false;
+    helpPop.hidden = true;
+  }
+  function helpButton(key, label) {
+    const btn = el("button", {
+      type: "button", class: "help-btn", "data-help": key,
+      "aria-label": `What ${label} does`, "aria-expanded": "false",
+      html: '<span class="help-i" aria-hidden="true">i</span>',
+    });
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (helpOwner === btn && helpPinned) hideHelp();
+      else showHelp(btn, true);
+    });
+    btn.addEventListener("mouseenter", () => { if (canHover.matches && !helpPinned) showHelp(btn, false); });
+    btn.addEventListener("mouseleave", () => { if (canHover.matches && !helpPinned && helpOwner === btn) hideHelp(); });
+    return btn;
+  }
+  document.addEventListener("click", (e) => {
+    if (helpOwner && !helpPop.contains(e.target)) hideHelp();
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideHelp(); });
+  window.addEventListener("scroll", placeHelp, { passive: true, capture: true });
+  window.addEventListener("resize", placeHelp);
 
   async function removeProvider(name) {
     if (!piModelsCache) return;
@@ -721,7 +912,7 @@
     if (!piModelsCache) return;
     // Build full providers list with our updated one swapped in.
     const providers = piModelsCache.providers.map(p => (
-      p.name === state.name ? state : p
+      p.name === state.name ? { ...state, models: state.models.map(PMF.toPayload) } : p
     ));
     btn.disabled = true;
     try {
