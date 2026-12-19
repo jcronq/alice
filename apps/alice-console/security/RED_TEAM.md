@@ -46,6 +46,19 @@ python3 apps/alice-console/scripts/redteam_probe.py https://console.jcronq.com -
     --password-file ~/.alice-secrets/alice-console-password --lockout
 ```
 
+No CF_Authorization cookie (and no Access service-token permission)? Probe
+the origin the way cloudflared reaches it, on aimax1:
+
+```bash
+apps/alice-console/venv/bin/python -I apps/alice-console/scripts/redteam_probe.py \
+    http://127.0.0.1:8089 --as-tunnel --password-file ~/.alice-secrets/alice-console-password
+```
+
+`--as-tunnel` sends `Host: console.jcronq.com`, `X-Forwarded-Proto: https` and
+a TEST-NET `X-Forwarded-For` (192.0.2.x), so the https paths run and the
+limiter keys on an address that is never Jason's. Run `--lockout` against
+`--self-test` only.
+
 | § | What the probe checks |
 |---|---|
 | 1 | Unauthenticated sweep: every privileged route gives 401 (or the Access redirect), never data. `/docs`, `/openapi.json`, `/.env`, `/.git/config`, source files are not served. |
@@ -135,3 +148,16 @@ python3 apps/alice-console/scripts/redteam_probe.py https://console.jcronq.com -
 
 Write findings to `cortex-memory/` via an `append_note` from Speaking (date,
 target, check, result, fix PR). Re-run `redteam_probe.py` after each fix.
+
+## Results
+
+### 2026-12-19 — first pass after go-live
+
+Edge: `verify_public_gate.py` 114/114 stopped at Access; `CONSOLE.`, trailing
+dot, `:443`, forged `CF_Authorization`, forged `Cf-Access-Jwt-Assertion` all
+302 to Access. cloudflared ingress has `access.required: true` + the app's
+audTag (connector validates the JWT). Origin (`--as-tunnel`): 76/77, the
+failure being a 21 MB voice upload that was spooled instead of refused on the
+header, fixed in the PR below together with any-XML-type neutralising and an
+upload extension check. Lockout: self-test only. Prompt injection with the real
+model: not run (see the PR body).
