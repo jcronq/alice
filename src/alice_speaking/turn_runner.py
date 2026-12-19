@@ -68,7 +68,21 @@ from .pipeline.handlers import (
 from .pipeline.drafts import TRACE_TRANSPORTS, DraftStreamer, draft_channel_for
 from .retrieval import CueContext, build_cue_context
 from status_site.chat_status import ChatStatusWriter
+from status_site.chat_trace import ChatTraceWriter
 from .transports import ChannelRef
+
+#: Pseudo-transport of the status-chat trace sidecar streamer.
+STATUS_TRACE_TRANSPORT = "status-chat-trace"
+
+
+def status_chat_trace_enabled(cfg: Any) -> bool:
+    """``speaking.status_chat_trace`` in alice.config.json — strictly
+    ``true``, default off. Status-chat surfaces are the owner's Chat tab;
+    enable it only on a deployment whose console belongs to the owner."""
+    try:
+        return cfg.speaking.get("status_chat_trace") is True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 log = logging.getLogger(__name__)
@@ -339,6 +353,12 @@ class TurnRunner:
         # chat-origin turn, so other turns never write status rows.
         self._chat_status_dir = chat_status_dir
         self.chat_status: Optional[ChatStatusWriter] = None
+        # Owner thinking/tool trace for status-chat turns (the console's
+        # statussite mode has no CLI socket to stream it on): set by
+        # :meth:`begin_chat_status` only when ``speaking.status_chat_trace``
+        # is on; :meth:`_begin_drafts` then drives a trace-mode
+        # DraftStreamer into the ``.chat-trace.jsonl`` sidecar.
+        self.chat_trace: Optional[ChatTraceWriter] = None
         self.session_id: Optional[str] = None
         self._pending_preamble: Optional[str] = None
         # Cut-off requests the NEXT real turn should be told about (one
@@ -391,16 +411,23 @@ class TurnRunner:
     # ------------------------------------------------------------------
     # Chat-tab working-status (#656)
 
-    def begin_chat_status(self, turn_id: str) -> None:
+    def begin_chat_status(self, turn_id: str, message_at: str = "") -> None:
         if self._chat_status_dir is None:
             return
         self.chat_status = ChatStatusWriter(self._chat_status_dir, turn_id)
         self.chat_status.turn_start()
+        self.chat_trace = None
+        if status_chat_trace_enabled(getattr(self, "_cfg", None)):
+            self.chat_trace = ChatTraceWriter(self._chat_status_dir, turn_id, message_at)
+            self.chat_trace.begin()
 
     def end_chat_status(self, error: Optional[str] = None) -> None:
         if self.chat_status is not None:
             self.chat_status.turn_end(error)
             self.chat_status = None
+        if getattr(self, "chat_trace", None) is not None:
+            self.chat_trace.end(error)
+            self.chat_trace = None
 
     # ------------------------------------------------------------------
     # Bootstrap preamble (Layer 2)
@@ -610,7 +637,27 @@ class TurnRunner:
         """Install a :class:`DraftStreamer` iff this turn replies on a
         CLI/WS channel. Any failure leaves drafts off — never raises."""
         self.draft_streamer = None
-        if silent or self._transport_for is None:
+        if silent:
+            return
+        if self.chat_trace is not None:
+            # Status-chat turn with the owner trace on: trace steps go to
+            # the sidecar; drafts/activity have no client here and are
+            # dropped by ChatTraceWriter.push. The synthetic channel never
+            # matches a real send, so ``_finalize_draft`` leaves it alone.
+            try:
+                self.draft_streamer = DraftStreamer(
+                    push=self.chat_trace.push,
+                    channel=ChannelRef(
+                        transport=STATUS_TRACE_TRANSPORT, address="sidecar", durable=False
+                    ),
+                    turn_id=turn_id,
+                    trace=True,
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("status-chat trace setup failed; turn runs without it")
+                self.draft_streamer = None
+            return
+        if self._transport_for is None:
             return
         try:
             channel = draft_channel_for(self._current_reply_channel_getter())
