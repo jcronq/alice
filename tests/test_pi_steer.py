@@ -263,9 +263,13 @@ class _Cfg:
 class _FakeCLI:
     def __init__(self) -> None:
         self.steered: list[ChannelRef] = []
+        self.queued: list[ChannelRef] = []
 
     async def signal_steered(self, channel: ChannelRef) -> None:
         self.steered.append(channel)
+
+    async def signal_queued(self, channel: ChannelRef) -> None:
+        self.queued.append(channel)
 
 
 class _Stub:
@@ -279,6 +283,7 @@ class _Stub:
     _mid_turn_delivered = SpeakingDaemon._mid_turn_delivered
     _flush_mid_turn_inbox = SpeakingDaemon._flush_mid_turn_inbox
     _posttooluse_hook = SpeakingDaemon._posttooluse_hook
+    _ack_mid_turn_queued = SpeakingDaemon._ack_mid_turn_queued
 
     def __init__(self, tmp: pathlib.Path) -> None:
         self.cfg = _Cfg(tmp / "state")

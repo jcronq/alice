@@ -59,6 +59,7 @@ class _StubDaemon:
     _on_pi_steer_delivered = SpeakingDaemon._on_pi_steer_delivered
     _on_pi_steer_closed = SpeakingDaemon._on_pi_steer_closed
     _open_pi_steer = SpeakingDaemon._open_pi_steer
+    _ack_mid_turn_queued = SpeakingDaemon._ack_mid_turn_queued
 
     def __init__(self) -> None:
         self.events = _StubEvents()

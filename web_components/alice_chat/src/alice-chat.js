@@ -34,10 +34,11 @@
 // Live replies (optional, backend-driven): SSE events
 //   {type:"chat.draft", turn_id, reply_index, text}   whole reply text so far
 //   {type:"chat.draft_cancel", turn_id, reply_index}
-//   {type:"chat.step", turn_id, tool, phase}          "working…" label
+//   {type:"chat.step", turn_id, tool, phase, detail?}  "working…" label
+//                       (phase "progress": detail = tool status line)
 //   {type:"chat.activity", turn_id, state}            "thinking…" / "writing…"
 //   {type:"chat.turn", turn_id, phase:"start"|"end", since?, outcome?}
-//   {type:"snapshot", drafts?:[chat.draft…], working?, since?, activity?, step?}
+//   {type:"snapshot", drafts?:[chat.draft…], working?, since?, activity?, step?, detail?}
 //
 // No turn timeout: the working bar (with elapsed time) stays up until the
 // backend says the turn ended or Alice's reply lands. Streamed draft text
@@ -799,6 +800,7 @@ export class AliceChatElement extends HTMLElement {
     this._workingSince = 0;        // epoch ms the running turn started
     this._activity = "";           // "thinking" | "writing" | ""
     this._step = "";               // running tool name
+    this._detail = "";             // running tool's progress line (metadata)
     this._lost = false;            // live stream dropped while working
     this._workTimer = null;
     this._turnLive = false;        // backend reported a running turn
@@ -1070,7 +1072,10 @@ export class AliceChatElement extends HTMLElement {
       return;
     }
     if (payload.type === "chat.step") {
-      this._step = payload.phase === "start" && payload.tool ? String(payload.tool) : "";
+      const live = (payload.phase === "start" || payload.phase === "progress") && payload.tool;
+      this._step = live ? String(payload.tool) : "";
+      // "progress": the running tool's short status ("waiting on ComfyUI · position 7").
+      this._detail = live && payload.phase === "progress" ? String(payload.detail || "") : "";
       this._activity = "";
       this.setWorking(true);
       return;
@@ -1078,6 +1083,7 @@ export class AliceChatElement extends HTMLElement {
     if (payload.type === "chat.activity") {
       this._activity = String(payload.state || "");
       this._step = "";
+      this._detail = "";
       this.setWorking(true);
       return;
     }
@@ -1109,6 +1115,7 @@ export class AliceChatElement extends HTMLElement {
       if (payload.working) {
         this._activity = String(payload.activity || "");
         this._step = String(payload.step || "");
+        this._detail = String(payload.detail || "");
         this.setWorking(true, {since: payload.since});
       } else if (!this._sending) {
         this.setWorking(false);
@@ -1732,6 +1739,7 @@ export class AliceChatElement extends HTMLElement {
       this._workingSince = 0;
       this._activity = "";
       this._step = "";
+      this._detail = "";
       this._lost = false;
       if (this._workTimer) { clearInterval(this._workTimer); this._workTimer = null; }
     }
@@ -1743,7 +1751,7 @@ export class AliceChatElement extends HTMLElement {
     const elapsed = this._working && this._workingSince
       ? (Date.now() - this._workingSince) / 1000 : null;
     this._working_label.textContent = workingLabel({
-      activity: this._activity, step: this._step, elapsed, lost: this._lost,
+      activity: this._activity, step: this._step, detail: this._detail, elapsed, lost: this._lost,
     });
     this._working_el.classList.toggle("lost", !!this._lost);
   }
