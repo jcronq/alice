@@ -13,6 +13,10 @@ pytest -q web_components/alice_chat/tests/
 - `test_mount.py`        — FastAPI StaticFiles wiring
 - `test_component_playwright.py` — browser smoke test (skips when
   Playwright's node driver can't run — e.g. missing libatomic)
+- `test_send_hint_playwright.py` — "Enter to send" hint is a tooltip on
+  Send (hover + keyboard focus, `aria-describedby`) on fine-pointer
+  desktops only; touch devices get no hint. Screenshots:
+  `scripts/shoot_send_hint.py --out <dir>`.
 - `test_jump_video_playwright.py` — jump-to-latest button + video attach
   flow on every browser that can launch (Chromium desktop, WebKit with an
   iPhone profile), against `tests/fake_backend.py` (LOCAL fake — never a
