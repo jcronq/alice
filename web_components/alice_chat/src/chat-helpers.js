@@ -2,9 +2,96 @@
 // access at module load, so node can import this file directly in tests.
 
 export const MAX_FILES = 5;
-export const MAX_PER_FILE = 100 * 1024 * 1024;
-export const ACCEPT = "image/*,application/pdf,text/plain,application/zip,application/x-tar,application/gzip,application/x-gzip,.tar,.tar.gz,.tgz,.gz";
+// Must match the server caps (alice-console CHAT_MAX_FILE_BYTES,
+// status-site MAX_PER_FILE). Sized for a few minutes of phone video.
+export const MAX_PER_FILE = 500 * 1024 * 1024;
+// File-picker filter. Notes for iOS Safari:
+//  * ``image/*`` + ``video/*`` are what make the picker offer Photo
+//    Library / Take Photo or Video next to Choose File. iOS converts HEIC
+//    photos to JPEG for ``image/*`` (good: the model can't read HEIC), so
+//    image/heic is deliberately NOT listed.
+//  * Explicit video types + extensions cover iPhone .MOV (HEVC or H.264,
+//    video/quicktime), .mp4, .m4v and .webm on desktops whose OS type
+//    database doesn't map them under video/*.
+//  * No multi-dot extensions (".tar.gz"): iOS maps accept entries to UTIs
+//    by the last extension only, and an unmappable entry can grey out
+//    files in the Files picker. ".gz" / ".tgz" / application/gzip cover
+//    tarballs.
+export const ACCEPT = [
+  "image/*", "video/*",
+  "video/mp4", "video/quicktime", "video/webm", "video/x-m4v",
+  ".mov", ".mp4", ".m4v", ".webm",
+  "application/pdf", "text/plain",
+  "application/zip", "application/x-tar", "application/gzip", "application/x-gzip",
+  ".tar", ".tgz", ".gz",
+].join(",");
 export const STICK_THRESHOLD_PX = 40;
+
+const VIDEO_EXT_RE = /\.(mp4|m4v|mov|webm)$/i;
+
+// True for a video attachment (``File`` or attachment row object).
+export function isVideoAttachment(a) {
+  if (!a) return false;
+  const type = String(a.content_type || a.type || "").toLowerCase();
+  if (type.startsWith("video/")) return true;
+  return !type && VIDEO_EXT_RE.test(String(a.name || ""));
+}
+
+// "812 KB", "4.2 MB", "1.1 GB".
+export function formatBytes(n) {
+  n = Number(n) || 0;
+  if (n < 1024 * 1024) return Math.max(1, Math.ceil(n / 1024)) + " KB";
+  if (n < 1024 * 1024 * 1024) {
+    const mb = n / (1024 * 1024);
+    return (mb < 10 ? mb.toFixed(1) : Math.round(mb)) + " MB";
+  }
+  return (n / (1024 * 1024 * 1024)).toFixed(1) + " GB";
+}
+
+// Label for the in-bubble upload bar. ``loaded === total`` means the
+// bytes are up and the server is storing / extracting video frames.
+export function uploadProgressLabel(loaded, total) {
+  if (!total) return "Uploading…";
+  if (loaded >= total) return "Processing…";
+  const pct = Math.min(99, Math.floor((loaded / total) * 100));
+  return "Uploading " + pct + "% · " + formatBytes(loaded) + " / " + formatBytes(total);
+}
+
+// Human message for a failed send. ``status`` is the HTTP code (0 for a
+// network error); ``body`` the parsed JSON error body, if any.
+export function sendErrorMessage(status, body) {
+  const detail = body && (body.detail || body.error);
+  if (status === 413) {
+    return typeof detail === "string" && detail
+      ? detail : "Too big — the limit is " + formatBytes(MAX_PER_FILE) + " per file.";
+  }
+  if (status === 415) return typeof detail === "string" && detail ? detail : "That file type isn't allowed.";
+  if (typeof detail === "string" && detail) return detail;
+  return status ? "HTTP " + status : "Network error";
+}
+
+// ── jump-to-latest button ─────────────────────────────────────────────
+
+// Same threshold as stick-to-bottom: inside it new messages auto-scroll,
+// so the button would be noise; outside it they don't, so it must show.
+export const JUMP_THRESHOLD_PX = STICK_THRESHOLD_PX;
+
+// Visibility + label for the floating "jump to latest" chip.
+//   distance — px between the viewport bottom and the end of the log
+//   unread   — messages that arrived while scrolled away from the bottom
+//   jumping  — a jump's smooth scroll is in flight (keep it hidden)
+export function jumpButtonState({distance = 0, unread = 0, jumping = false,
+                                 threshold = JUMP_THRESHOLD_PX} = {}) {
+  const visible = !jumping && distance > threshold;
+  let label = "";
+  if (visible && unread > 0) label = (unread > 99 ? "99+" : String(unread)) + " new";
+  return {visible, label, unread: visible ? unread : 0};
+}
+
+// px from the viewport bottom to the end of the scroll container.
+export function distanceFromBottom(el) {
+  return Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+}
 
 const IMAGE_EXT = {
   "image/png": "png",
@@ -130,7 +217,8 @@ export function attachmentName(file, index = 0, now = new Date()) {
 export function validateAttachment(file, currentCount) {
   if (currentCount >= MAX_FILES) return "At most " + MAX_FILES + " attachments.";
   if (file.size > MAX_PER_FILE) {
-    return file.name + " is over " + MAX_PER_FILE / (1024 * 1024) + " MB.";
+    return file.name + " is too big to send (" + formatBytes(file.size)
+      + ") — it's over the " + formatBytes(MAX_PER_FILE) + " per-file limit.";
   }
   return "";
 }

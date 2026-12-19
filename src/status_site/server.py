@@ -126,6 +126,7 @@ from status_site.sources import (
     review as _review_page,
 )
 from status_site.sources import chat_shim as _chat_shim
+from status_site import multipart_stream as _multipart
 from status_site.sources.bugs import (
     format_pricing_segment as _format_pricing_segment,
     format_usd_local as _format_usd_local,
@@ -223,7 +224,11 @@ CONTENT_TYPES = {
 }
 
 MAX_FILES = 5
-MAX_PER_FILE = 100 * 1024 * 1024
+# Per-file cap for streamed (multipart) uploads — sized for phone video.
+MAX_PER_FILE = 500 * 1024 * 1024
+# Per-file cap for the legacy base64-in-JSON path; that body is buffered
+# in memory, so it keeps the old ceiling. Big files go multipart.
+MAX_PER_FILE_JSON = 100 * 1024 * 1024
 MIME_ALLOWLIST = (
     "image/*",
     "text/*",
@@ -233,7 +238,31 @@ MIME_ALLOWLIST = (
     "application/x-tar",
     "application/gzip",
     "application/x-gzip",
+    "video/mp4",
+    "video/quicktime",
+    "video/webm",
+    "video/x-m4v",
 )
+# python:3.12-alpine ships no /etc/mime.types: teach mimetypes the
+# attachment suffixes it would otherwise guess as None (→ 415).
+for _ext, _mime in (
+    (".mov", "video/quicktime"),
+    (".mp4", "video/mp4"),
+    (".m4v", "video/x-m4v"),
+    (".webm", "video/webm"),
+    (".heic", "image/heic"),
+    (".heif", "image/heif"),
+):
+    mimetypes.add_type(_mime, _ext)
+
+
+def guess_mime(name: str) -> str | None:
+    """``mimetypes.guess_type`` that also types bare ``.gz`` files —
+    mimetypes treats ``.gz`` as an *encoding* and returns ``(None, "gzip")``."""
+    mime, enc = mimetypes.guess_type(name)
+    if mime is None and enc in ("gzip", "x-gzip"):
+        return "application/gzip"
+    return mime
 MAX_TEXT = 8000
 MAX_ITEM = 500
 # How many chat messages /api/chat returns, newest-at-end.
@@ -439,7 +468,7 @@ class Config:
     # Upload dir as seen by Speaking (the surface lists paths she can Read).
     upload_dir_alias: str = ""
     public_url: str = "http://10.20.30.177:8095"
-    max_upload: int = 100 * 1024 * 1024
+    max_upload: int = MAX_PER_FILE
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # Set at boot by ``main()`` after ``make_server``. Holds the
     # background TTL-cache + pollers for the expensive overview
@@ -495,8 +524,20 @@ class Config:
 
     @property
     def max_body(self) -> int:
-        # base64 inflates by 4/3; leave headroom for the JSON envelope + text.
-        return self.max_upload * 4 // 3 + 50_000
+        # JSON bodies (base64 attachments) are buffered in memory, so they
+        # keep the old 100 MB ceiling; base64 inflates by 4/3, plus headroom
+        # for the envelope + text. Multipart uploads use ``max_multipart_body``.
+        return min(self.max_upload, MAX_PER_FILE_JSON) * 4 // 3 + 50_000
+
+    @property
+    def max_multipart_body(self) -> int:
+        # Streamed to disk, so this only bounds disk use per request.
+        return MAX_FILES * self.max_upload + 1_000_000
+
+    @property
+    def spool_dir(self) -> Path:
+        # Same filesystem as the final upload dir so the move is a rename.
+        return self.upload_dir / ".incoming"
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -597,6 +638,15 @@ def read_chat(
                 match = chat_suffix.search(raw)
                 if match:
                     att["url"] = "/chat-upload/" + match.group(1)
+            # Video attachments: the first extracted frame doubles as the
+            # inline player's poster (frames sit flat next to the video).
+            video = att.get("video")
+            if isinstance(video, dict):
+                frames = video.get("frames") or []
+                fp = frames[0].get("path") if frames and isinstance(frames[0], dict) else ""
+                match = chat_suffix.search(fp or "")
+                if match:
+                    att["poster_url"] = "/chat-upload/" + match.group(1)
             # Derive content_type from filename (stored attachments
             # don't carry MIME metadata in the JSONL — mime-guess from
             # the suffix is good enough for the client to decide
@@ -624,7 +674,7 @@ class ReplyError(Exception):
 
 
 def mime_allowed(name: str) -> bool:
-    mime = mimetypes.guess_type(name)[0]
+    mime = guess_mime(name)
     if not mime:
         return False
     return any(
@@ -646,7 +696,7 @@ def ingest_attachments(cfg: Config, raw_files: object, subdir: str) -> list[dict
         raise ReplyError(400, "bad attachment")
     if len(raw_files) > MAX_FILES:
         raise ReplyError(413, f"at most {MAX_FILES} attachments")
-    cap = min(MAX_PER_FILE, cfg.max_upload)
+    cap = min(MAX_PER_FILE_JSON, cfg.max_upload)
     blobs = []
     for a in raw_files:
         if not isinstance(a, dict):
@@ -682,7 +732,117 @@ def ingest_attachments(cfg: Config, raw_files: object, subdir: str) -> list[dict
             cfg.upload_dir_alias, os.path.relpath(path, cfg.upload_dir)
         )
         files.append({"name": name, "path": alias, "bytes": len(blob)})
+    _annotate_videos(cfg, files)
     return files
+
+
+def _alias_of(cfg: Config, path: Path) -> str:
+    return os.path.join(cfg.upload_dir_alias, os.path.relpath(path, cfg.upload_dir))
+
+
+def _real_of(cfg: Config, alias: str) -> Path:
+    rel = os.path.relpath(alias, cfg.upload_dir_alias)
+    return cfg.upload_dir / rel
+
+
+_VIDEO_FRAMES = None
+
+
+def _video_frames():
+    """``web_components/alice_chat/video_frames.py`` loaded by path (same
+    reason as :func:`_history_ops`); ``None`` when the bundle isn't
+    mounted — videos are then stored without frames."""
+    global _VIDEO_FRAMES
+    if _VIDEO_FRAMES is None and _ALICE_CHAT_BUNDLE_DIR is not None:
+        import importlib.util
+
+        path = _ALICE_CHAT_BUNDLE_DIR.parent / "video_frames.py"
+        spec = importlib.util.spec_from_file_location("alice_chat_video_frames", path)
+        if spec is not None and spec.loader is not None and path.is_file():
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _VIDEO_FRAMES = mod
+    return _VIDEO_FRAMES
+
+
+def _is_video_name(name: str) -> bool:
+    return (mimetypes.guess_type(name)[0] or "").startswith("video/")
+
+
+def _annotate_videos(cfg: Config, files: list[dict]) -> None:
+    """For each stored video: extract frames + metadata next to it (via
+    ffmpeg) and record them on the attachment as ``video``. Frame paths
+    use the Speaking-visible alias, like ``path``. Never raises."""
+    for f in files:
+        if not _is_video_name(f.get("name", "")):
+            continue
+        f["content_type"] = mimetypes.guess_type(f["name"])[0]
+        vf = _video_frames()
+        if vf is None:
+            f["video"] = {"error": "frame extractor not installed here", "frames": []}
+            continue
+        meta = vf.process_video(_real_of(cfg, f["path"]))
+        for fr in meta.get("frames") or []:
+            fr["path"] = _alias_of(cfg, Path(fr["path"]))
+        f["video"] = meta
+
+
+def ingest_uploads(cfg: Config, uploads: list, subdir: str) -> list[dict]:
+    """Move streamed multipart uploads (``multipart_stream.Upload``) into
+    ``UPLOAD_DIR/<subdir>`` and annotate videos. Same return shape as
+    :func:`ingest_attachments`. Validates every file before moving any;
+    spooled files are removed on error. Does not need ``cfg.lock`` (each
+    file gets a unique name), so slow frame extraction never blocks
+    other writers."""
+    try:
+        if len(uploads) > MAX_FILES:
+            raise ReplyError(413, f"at most {MAX_FILES} attachments")
+        for up in uploads:
+            name = safe_filename(up.filename)
+            if up.size > cfg.max_upload:
+                raise ReplyError(413, f"{name} is over {cfg.max_upload // (1024 * 1024)} MB")
+            if not mime_allowed(name):
+                raise ReplyError(415, f"{name}: file type not allowed")
+        ddir = cfg.upload_dir / subdir
+        ddir.mkdir(parents=True, exist_ok=True, mode=0o755)
+        try:
+            ddir.chmod(0o755)
+        except OSError:
+            pass
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        files = []
+        for i, up in enumerate(uploads):
+            name = safe_filename(up.filename)
+            path = ddir / f"{stamp}-{i}-{name}"
+            n = 1
+            while path.exists():
+                n += 1
+                path = ddir / f"{stamp}-{i}-{n}-{name}"
+            os.replace(up.path, path)
+            try:
+                path.chmod(0o644)
+            except OSError:
+                pass
+            files.append({"name": name, "path": _alias_of(cfg, path), "bytes": up.size})
+    except BaseException:
+        _multipart.cleanup(uploads)
+        raise
+    _annotate_videos(cfg, files)
+    return files
+
+
+def attachment_lines(files: list[dict] | None) -> str:
+    """Surface listing: one ``path (bytes)`` line per attachment, plus —
+    for videos — metadata and the extracted frame paths to Read."""
+    lines: list[str] = []
+    vf = None
+    for x in files or []:
+        lines.append(f"  {x['path']} ({x['bytes']} bytes)")
+        if x.get("video") is not None:
+            vf = vf or _video_frames()
+            if vf is not None:
+                lines.extend(vf.describe_for_prompt(x))
+    return "\n".join(lines)
 
 
 def render_chat_surface(
@@ -700,7 +860,7 @@ def render_chat_surface(
     """
     message_line = f"message_at: {message_at}\n" if message_at else ""
     tail = "\n".join(f"  {m.get('from')}: {m.get('text')}" for m in prior)
-    attached = "\n".join(f"  {x['path']} ({x['bytes']} bytes)" for x in files or [])
+    attached = attachment_lines(files)
     return f"""---
 priority: action
 type: status-chat
@@ -726,24 +886,35 @@ Recent chat (for context, last {CHAT_SURFACE_TAIL} lines before this message):
 """
 
 
-def handle_chat(cfg: Config, d: dict) -> dict:
+def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
     """Validate + persist one chat message. Raises ReplyError on client errors.
 
     Mirrors ``handle_reply`` but with no thread or item: the Chat
     tab is a single running log Jason uses when there's no todo item to anchor
     the conversation to.
-    """
-    if not isinstance(d, dict):
-        raise ReplyError(400, "bad json")
-    if not hmac.compare_digest(str(d.get("key", "")).encode(), cfg.key.encode()):
-        raise ReplyError(403, "bad key")
-    text = str(d.get("text", "")).strip()[:MAX_TEXT]
-    raw_files = d.get("files") or []
-    if not text and not raw_files:
-        raise ReplyError(400, "empty message")
 
+    ``uploads`` — files already streamed to disk by the multipart path
+    (``multipart_stream.Upload``); otherwise ``d["files"]`` carries base64.
+    """
+    try:
+        if not isinstance(d, dict):
+            raise ReplyError(400, "bad json")
+        if not hmac.compare_digest(str(d.get("key", "")).encode(), cfg.key.encode()):
+            raise ReplyError(403, "bad key")
+        text = str(d.get("text", "")).strip()[:MAX_TEXT]
+        raw_files = d.get("files") or []
+        if not text and not raw_files and not uploads:
+            raise ReplyError(400, "empty message")
+    except ReplyError:
+        _multipart.cleanup(uploads or [])
+        raise
+
+    subdir = f"chat/{time.strftime('%Y-%m-%d')}"
+    # Streamed files: moved + frame-extracted outside the lock (unique
+    # names, and ffmpeg can take seconds on a long clip).
+    streamed = ingest_uploads(cfg, uploads, subdir) if uploads else None
     with cfg.lock:
-        files = ingest_attachments(cfg, raw_files, f"chat/{time.strftime('%Y-%m-%d')}")
+        files = streamed if streamed is not None else ingest_attachments(cfg, raw_files, subdir)
         prior = read_chat(cfg)[-CHAT_SURFACE_TAIL:]
         at = now_iso()
         record = {
@@ -962,7 +1133,7 @@ def render_surface(
 ) -> str:
     slug = slugify(item, 40) or "item"
     history = "\n".join(f"  {m.get('from')}: {m.get('text')}" for m in prior)
-    attached = "\n".join(f"  {x['path']} ({x['bytes']} bytes)" for x in files)
+    attached = attachment_lines(files)
     # Slice-effort: when Jason has picked an explicit effort level for
     # this item, prepend an ``effort=<level>`` header line as the very
     # first body line so Alice sees it before any other content. Her
@@ -5011,6 +5182,105 @@ def handle_todo_reopen(
 
 class Handler(BaseHTTPRequestHandler):
     cfg: Config  # set by make_server
+
+    def _is_multipart(self) -> bool:
+        return (self.headers.get("Content-Type") or "").lower().startswith(
+            "multipart/form-data"
+        )
+
+    def _chat_multipart(self, key: str) -> None:
+        """Chat send with files streamed to disk (``multipart/form-data``).
+
+        Fields: ``text``, ``reply_to``, ``client_id`` (``channel`` is
+        ignored) + repeated ``attachments`` file parts. The caller has
+        already authenticated ``key`` (``?k=``) — the body is only read
+        after that, so an unauthenticated client can't fill the disk.
+        """
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._json(400, {"error": "bad length"})
+        if n <= 0:
+            return self._json(400, {"error": "bad multipart"})
+        if n > self.cfg.max_multipart_body:
+            self.close_connection = True
+            mb = self.cfg.max_upload // (1024 * 1024)
+            return self._json(413, {"error": f"upload too large (max {mb} MB per file)"})
+        try:
+            fields, uploads = _multipart.parse(
+                self.rfile,
+                self.headers.get("Content-Type", ""),
+                n,
+                self.cfg.spool_dir,
+                max_file_bytes=self.cfg.max_upload,
+                max_files=MAX_FILES,
+            )
+        except _multipart.MultipartError as e:
+            # The rest of the body is unread — don't reuse the socket.
+            self.close_connection = True
+            return self._json(e.code, {"error": e.msg})
+        uploads = [u for u in uploads if u.field == "attachments" and u.filename]
+        body = {
+            "key": key,
+            "text": fields.get("text", ""),
+            "reply_to": fields.get("reply_to", ""),
+            "client_id": fields.get("client_id", ""),
+        }
+        try:
+            return self._json(200, handle_chat(self.cfg, body, uploads=uploads))
+        except ReplyError as e:
+            return self._json(e.code, {"error": e.msg})
+
+    def _send_file(self, fpath: Path, ctype: str, head: bool = False) -> None:
+        """Serve a file with single-range ``Range`` support, streamed.
+
+        Browsers' ``<video>`` (iOS Safari in particular) refuse to play a
+        source that doesn't answer byte-range requests with 206.
+        """
+        st = fpath.stat()
+        size = st.st_size
+        start, end = 0, size - 1
+        code = 200
+        rng = self.headers.get("Range") or ""
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng.strip())
+        if m and size > 0 and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+            else:  # suffix range: last N bytes
+                start = max(0, size - int(m.group(2)))
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            code = 206
+        length = end - start + 1 if size else 0
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Last-Modified", formatdate(st.st_mtime, usegmt=True))
+        self.end_headers()
+        if head or not length:
+            return
+        try:
+            with open(fpath, "rb") as f:
+                f.seek(start)
+                left = length
+                while left > 0:
+                    chunk = f.read(min(256 * 1024, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
     server_version = "StatusSite/1.0"
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002 (stdlib signature)
@@ -5118,7 +5388,10 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(urlsplit(self.path).query)
         key = (q.get("k") or [""])[0]
         if not _sse_check_key(self.cfg.key, key):
+            self.close_connection = True  # body left unread
             return self._json(403, {"error": "bad key"})
+        if self._is_multipart():
+            return self._chat_multipart(key)
         try:
             n = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -5330,10 +5603,7 @@ class Handler(BaseHTTPRequestHandler):
             if not fpath.is_file():
                 return self._json(404, {"error": "not found"}, head=head)
             ctype = mimetypes.guess_type(str(fpath))[0] or "application/octet-stream"
-            return self._send(
-                200, fpath.read_bytes(), ctype,
-                mtime=fpath.stat().st_mtime, head=head,
-            )
+            return self._send_file(fpath, ctype, head=head)
         if path == "/bugs.md":
             body, mtime = render_bugs_md(self.cfg.status_dir)
             return self._send(
@@ -5486,6 +5756,15 @@ class Handler(BaseHTTPRequestHandler):
         # shape and hand off to ``handle_chat``.
         if route == "/api/chat/send":
             return self._chat_send_shim()
+        # Streamed attachments (alice-console forwards phone videos this
+        # way): key in ``?k=`` so it's checked before the body is read.
+        if route == "/api/chat" and self._is_multipart():
+            q = parse_qs(urlsplit(self.path).query)
+            key = (q.get("k") or [""])[0]
+            if not _sse_check_key(self.cfg.key, key):
+                self.close_connection = True
+                return self._json(403, {"error": "bad key"})
+            return self._chat_multipart(key)
         handlers = {
             "/api/reply": handle_reply,
             "/api/page-visibility": handle_page_visibility,

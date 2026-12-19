@@ -13,6 +13,38 @@ pytest -q web_components/alice_chat/tests/
 - `test_mount.py`        — FastAPI StaticFiles wiring
 - `test_component_playwright.py` — browser smoke test (skips when
   Playwright's node driver can't run — e.g. missing libatomic)
+- `test_jump_video_playwright.py` — jump-to-latest button + video attach
+  flow on every browser that can launch (Chromium desktop, WebKit with an
+  iPhone profile), against `tests/fake_backend.py` (LOCAL fake — never a
+  live console / live Alice). Backend side: `tests/test_chat_video_attachments.py`.
+
+WebKit needs system libs the alice container lacks. Run it (and the
+iPhone / iPad / desktop screenshot pass) in the Playwright image on aimax1:
+
+```
+# copy the tree + a static ffmpeg to aimax1:/tmp/x/{repo,ffbin}, then
+docker run --rm -v /tmp/x:/work -w /work/repo -e PATH=/work/ffbin:/usr/bin:/bin \
+  mcr.microsoft.com/playwright/python:v1.64.1-noble bash -c \
+  "pip install -q --break-system-packages playwright==1.64.1 pytest fastapi uvicorn httpx python-multipart pyyaml &&
+   python3 -m pytest -q web_components/alice_chat/tests/test_jump_video_playwright.py &&
+   python3 web_components/alice_chat/scripts/shoot_video_jump.py --out /work/shots"
+```
+
+## Video attachments
+
+- Allowed everywhere: mp4, mov (iPhone HEVC/H.264), m4v, webm; HEIC photos
+  (iOS converts to JPEG for `image/*`). Limit **500 MB per file, 5 files**
+  (`chat-helpers.js MAX_PER_FILE`, console `CHAT_MAX_FILE_BYTES`,
+  status-site `MAX_PER_FILE`). Uploads stream to disk at every hop.
+- `video_frames.py` (stdlib) extracts 8 evenly spaced JPEG frames
+  (`<video>.frame-NN.jpg`, next to the original) + duration / size / fps,
+  and formats the lines Speaking receives (video path, metadata, frame
+  paths to Read). Needs `ffmpeg` + `ffprobe` where it runs:
+  - **status-site** (`alice-status` container, aimax1 → console statussite
+    mode and the status-site chat page): `apk add ffmpeg` in the container
+    boot command (host-local `sandbox/docker-compose.override.yml`).
+  - **alice-console podman-exec mode** (Bazzite host): host `/usr/bin/ffmpeg`.
+  Missing ffmpeg → the video still lands; Speaking is told frames are unavailable.
 
 To actually run the Playwright test you need Chromium installed via
 `playwright install chromium`. The test spins up its own FastAPI
