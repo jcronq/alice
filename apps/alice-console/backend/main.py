@@ -2878,6 +2878,7 @@ app.add_middleware(
     bypass=lambda: require_session in app.dependency_overrides,
     # Same ceiling _parse_chat_post enforces for the biggest legit body.
     max_body=CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000,
+    too_large_detail=f"upload too large (limit {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB per file)",
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"

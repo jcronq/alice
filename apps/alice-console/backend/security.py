@@ -262,6 +262,7 @@ class SecurityMiddleware:
         cookie_name: str,
         bypass: Callable[[], bool] = lambda: False,
         max_body: int = 0,
+        too_large_detail: str = "request body too large",
     ) -> None:
         self.app = app
         self.session_ok = session_ok
@@ -269,6 +270,7 @@ class SecurityMiddleware:
         # Cap for authenticated requests (0 = none); public ones get
         # PUBLIC_MAX_BODY.
         self.max_body = max_body
+        self.too_large_detail = too_large_detail
         # Tests that override require_session also bypass the gate here.
         self.bypass = bypass
 
@@ -335,8 +337,9 @@ class SecurityMiddleware:
             cookie = request.cookies.get(self.cookie_name)
             if not self.session_ok(cookie):
                 deny = JSONResponse({"detail": "no session"}, status_code=401)
+        too_large = {"detail": "request body too large" if public else self.too_large_detail}
         if deny is None and limit and declared > limit:
-            deny = JSONResponse({"detail": "request body too large"}, status_code=413)
+            deny = JSONResponse(too_large, status_code=413)
         if deny is not None:
             await deny(scope, receive, send_wrapped)
             return
@@ -359,7 +362,7 @@ class SecurityMiddleware:
         except _BodyTooLarge:
             if started:
                 raise
-            await JSONResponse({"detail": "request body too large"}, status_code=413)(
+            await JSONResponse(too_large, status_code=413)(
                 scope, receive, send_wrapped
             )
 
