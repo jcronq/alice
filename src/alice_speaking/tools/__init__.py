@@ -31,6 +31,7 @@ from . import (
     inner,
     memory,
     messaging,
+    workers,
 )
 
 
@@ -100,6 +101,8 @@ def build(
     signal: Optional[SignalClient] = None,
     sender: Optional[messaging.SendCallable] = None,
     personae: Optional[Personae] = None,
+    worker_steer: Optional[workers.SteerCallable] = None,
+    worker_lister: Optional[workers.ListCallable] = None,
 ) -> tuple[
     dict[str, McpSdkServerConfig],
     list[str],
@@ -143,6 +146,12 @@ def build(
                 signal=signal,
                 sender=sender,
                 personae=personae,
+            )
+        )
+    if worker_steer is not None and worker_lister is not None:
+        tool_list.extend(
+            workers.build(
+                steer=worker_steer, lister=worker_lister, personae=personae
             )
         )
     server = create_sdk_mcp_server(name=SERVER_NAME, version="0.1.0", tools=tool_list)

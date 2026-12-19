@@ -108,6 +108,8 @@ from .transports import (
 # ``from alice_speaking.daemon import …Event`` paths working.
 from .diagnostics import ContextProbe
 from .internal.mid_turn_store import MidTurnStore, recover as recover_mid_turn
+from .internal import bg_inbox as bg_inbox_module
+from .internal import steerable_dispatch as dispatch_row_module
 from kernels.pi.steer import PiSteerInbox
 from .transports.a2a import A2AEvent
 from .transports.cli import CLIEvent
@@ -130,6 +132,10 @@ from .turn_runner import BUILTIN_TOOLS, TurnRunner
 
 
 log = logging.getLogger("alice_speaking")
+
+#: Stop-log twin of ``steerable_dispatch.DISPATCH_LOG`` (start rows);
+#: module-level so tests can redirect it.
+SUBAGENT_STOP_LOG = "/state/worker/alice-subagent-stop.jsonl"
 
 
 # Public names re-exported from this module for back-compat. The
@@ -266,6 +272,8 @@ class SpeakingDaemon:
                 address_book=self.address_book,
                 sender=self._send_message,
                 personae=self._personae,
+                worker_steer=self._steer_worker,
+                worker_lister=self._list_workers,
             )
         )
 
@@ -320,6 +328,20 @@ class SpeakingDaemon:
         # remove themselves on completion. Drain cancels everything
         # still in-flight at shutdown.
         self._subagent_tasks: dict[str, asyncio.Task] = {}
+        # Per-worker steering inbox (``mcp__alice__steer_worker``).
+        # Keyed by bg handle; drained into the running sub-kernel at
+        # each tool boundary. ``_subagent_meta`` holds the in-memory
+        # facts ``list_workers`` reports; ``_bg_pi_steers`` maps a
+        # handle to its pi steer inbox when the sub-kernel is PiKernel.
+        self._bg_inbox = bg_inbox_module.BgInboxStore(
+            cfg.state_dir / "bg-inbox"
+        )
+        try:
+            self._bg_inbox.mark_foreign_running_lost()
+        except Exception:  # noqa: BLE001 — housekeeping only
+            log.exception("bg-inbox startup sweep failed")
+        self._subagent_meta: dict[str, dict[str, Any]] = {}
+        self._bg_pi_steers: dict[str, PiSteerInbox] = {}
         # Internal source for the synthetic completion event the
         # subagent waiter pushes onto self._queue. Constructed once
         # so the registry can route by event_type; no producer.
@@ -1687,8 +1709,10 @@ class SpeakingDaemon:
                     f"background; your parent turn is NOT blocked. "
                     f"You'll receive a fresh inbound turn with the "
                     f"result on the originating channel when it "
-                    f"finishes. Wrap up briefly and end this turn — "
-                    f"don't wait."
+                    f"finishes. To correct or redirect it mid-flight, "
+                    f"call mcp__alice__steer_worker(handle={handle!r}, "
+                    f"message=...) — don't kill and redispatch. Wrap up "
+                    f"briefly and end this turn — don't wait."
                 ),
             }
         }
@@ -1841,15 +1865,43 @@ class SpeakingDaemon:
         # SDK invocations), so the row is invisible unless we write it
         # here.
         #
-        # ``steerable=False`` because this is an in-process sub-kernel —
-        # no Remote Control session for ``SendMessage`` to reach. Jason
-        # steers these via the parent turn directly (he's talking to
-        # Speaking, who owns the waiter). The /api/steer UI affordance
-        # only appears on steerable rows.
+        # Steering: every in-process worker gets a per-handle inbox
+        # (:mod:`.internal.bg_inbox`). Speaking posts to it with
+        # ``mcp__alice__steer_worker``; the sub-kernel drains it at each
+        # tool boundary. The row is ``steerable: true`` with
+        # ``steer_kind: "inbox"`` and NO ``session_name`` — readers that
+        # key Remote-Control steering on ``session_name`` (status-site
+        # /api/steer box, orphan reaper's ``claude agents`` probe) leave
+        # it alone. If the inbox can't be opened the worker still runs,
+        # just unsteerable.
+        steerable = True
+        bg_inbox = getattr(self, "_bg_inbox", None)
         try:
-            from .internal.steerable_dispatch import _append_dispatch_row
-
-            _append_dispatch_row(
+            if bg_inbox is None:
+                raise RuntimeError("no bg inbox store")
+            bg_inbox.open(
+                handle,
+                description=description,
+                principal=principal,
+                backend=str(
+                    getattr(self.turn_runner._backend, "harness", "")
+                    or getattr(self.turn_runner._backend, "backend", "")
+                ),
+            )
+        except Exception:  # noqa: BLE001 — never block dispatch on steering
+            log.exception("bg-inbox open failed for %s; unsteerable", handle)
+            steerable = False
+        subagent_meta = getattr(self, "_subagent_meta", None)
+        if subagent_meta is not None:
+            subagent_meta[handle] = {
+                "handle": handle,
+                "description": description,
+                "principal": principal,
+                "started_at": time.time(),
+                "steerable": steerable,
+            }
+        try:
+            dispatch_row_module._append_dispatch_row(
                 {
                     "ts": time.time(),
                     # The daemon's bg-handle doubles as the primary key
@@ -1861,7 +1913,11 @@ class SpeakingDaemon:
                     "description": description,
                     "title": description,
                     "tags": [],
-                    "steerable": False,
+                    "steerable": steerable,
+                    "steer_kind": (
+                        bg_inbox_module.STEER_KIND if steerable else None
+                    ),
+                    "session_name": None,
                     "handle": handle,
                 }
             )
@@ -1914,6 +1970,7 @@ class SpeakingDaemon:
         async def _run_subagent() -> None:
             result_text = ""
             is_error = False
+            heartbeat_task: Optional[asyncio.Task] = None
             try:
                 # Build a fresh kernel — same backend as Alice (so
                 # auth env is shared) but with no resume, no MCP,
@@ -1925,6 +1982,29 @@ class SpeakingDaemon:
                     silent=True,
                     short_cap=4000,
                 )
+                # Steering injection. PiKernel has no Python hook
+                # surface — it gets a per-handle PiSteerInbox that the
+                # steer-inbox.js extension drains between LLM calls;
+                # steer_worker forwards posts into it. Every other
+                # kernel gets a PostToolUse hook that drains the
+                # handle's inbox into ``additionalContext``.
+                sub_hooks: Optional[dict] = None
+                if steerable:
+                    if hasattr(sub_kernel, "attach_steer"):
+                        sub_kernel.attach_steer(self._open_bg_pi_steer(handle))
+                    else:
+                        sub_hooks = {
+                            "PostToolUse": [
+                                HookMatcher(
+                                    matcher=None,
+                                    hooks=[self._make_bg_steer_hook(handle)],
+                                )
+                            ]
+                        }
+                    heartbeat_task = asyncio.create_task(
+                        self._bg_heartbeat_loop(handle),
+                        name=f"bg-heartbeat-{handle}",
+                    )
                 sub_spec = KernelSpec(
                     model=self.turn_runner._model
                     or self.cfg.speaking.get("model"),
@@ -1939,6 +2019,7 @@ class SpeakingDaemon:
                     resume=None,
                     thinking="medium",
                     append_system_prompt=None,
+                    hooks=sub_hooks,
                 )
                 result = await sub_kernel.run(
                     wrapped_instructions, sub_spec, handlers=[]
@@ -1958,6 +2039,23 @@ class SpeakingDaemon:
                 is_error = True
             finally:
                 self._subagent_tasks.pop(handle, None)
+                if heartbeat_task is not None:
+                    heartbeat_task.cancel()
+                undelivered = self._close_bg_steering(handle) if steerable else []
+                if undelivered:
+                    # Posted after the worker's last tool boundary — it
+                    # never saw them. Tell Speaking up front (prepended
+                    # so the trailing REQUIRED-REPORT block stays last).
+                    result_text = (
+                        f"[steering] {len(undelivered)} steer message(s) "
+                        f"arrived after this worker's last tool call and "
+                        f"were NOT delivered: "
+                        + " | ".join(
+                            str(m.get("text") or "")[:300] for m in undelivered
+                        )
+                        + "\n\n"
+                        + (result_text or "")
+                    )
                 # Design §1.2 / PR #2 — write a stop-log row so the
                 # status-site's ``running_now`` sees this subagent close
                 # out. Writing it here (not in a hook) because the SDK
@@ -1969,9 +2067,7 @@ class SpeakingDaemon:
                     import fcntl as _fcntl
                     import pathlib as _pathlib
 
-                    _stop_log = _pathlib.Path(
-                        "/state/worker/alice-subagent-stop.jsonl"
-                    )
+                    _stop_log = _pathlib.Path(SUBAGENT_STOP_LOG)
                     _stop_log.parent.mkdir(parents=True, exist_ok=True)
                     with _stop_log.open("a", encoding="utf-8") as f:
                         _fcntl.flock(f.fileno(), _fcntl.LOCK_EX)
@@ -2042,6 +2138,179 @@ class SpeakingDaemon:
         )
         self._subagent_tasks[handle] = task
         return handle
+
+    # ------------------------------------------------------------------
+    # Background-worker steering (mcp__alice__steer_worker / list_workers)
+
+    def _make_bg_steer_hook(self, handle: str):
+        """PostToolUse hook for one sub-kernel: drain ``handle``'s inbox
+        and inject it as ``additionalContext`` for the next LLM round.
+        Mirrors :meth:`_posttooluse_hook`'s Jason-follow-up drain."""
+
+        async def _hook(
+            input_data: dict[str, Any],
+            tool_use_id: Optional[str],
+            context: Any,
+        ) -> dict[str, Any]:
+            store = self._bg_inbox
+            store.heartbeat(handle)
+            pending = store.drain(handle)
+            if not pending:
+                return {}
+            principal = str(
+                (self._subagent_meta.get(handle) or {}).get("principal") or ""
+            )
+            block = bg_inbox_module.format_steer_block(
+                [str(m.get("text") or "") for m in pending], principal=principal
+            )
+            self.events.emit(
+                "bg_steer_injected",
+                handle=handle,
+                message_count=len(pending),
+                chars=len(block),
+                transport="claude-posttooluse",
+            )
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "additionalContext": block,
+                }
+            }
+
+        return _hook
+
+    def _open_bg_pi_steer(self, handle: str) -> PiSteerInbox:
+        """Per-worker pi steer inbox (pi sub-kernels only)."""
+
+        def _delivered(entry_id: str) -> None:
+            self.events.emit(
+                "bg_steer_injected",
+                handle=handle,
+                message_count=1,
+                entry_id=entry_id,
+                transport="pi-steer",
+            )
+
+        inbox = PiSteerInbox(
+            self.cfg.state_dir / "pi-steer" / handle, on_delivered=_delivered
+        ).open()
+        self._bg_pi_steers[handle] = inbox
+        return inbox
+
+    def _forward_bg_pi_steer(self, handle: str) -> None:
+        """Move anything queued in the bg inbox into the worker's pi steer
+        inbox (the JS extension picks it up between LLM calls)."""
+        inbox = self._bg_pi_steers.get(handle)
+        if inbox is None or not inbox.active:
+            return
+        principal = str(
+            (self._subagent_meta.get(handle) or {}).get("principal") or ""
+        )
+        for msg in self._bg_inbox.drain(handle):
+            text = bg_inbox_module.format_steer_block(
+                [str(msg.get("text") or "")], principal=principal
+            )
+            if not inbox.push(str(msg.get("id") or uuid.uuid4().hex[:12]), text):
+                log.warning("pi steer push failed for %s", handle)
+
+    async def _bg_heartbeat_loop(self, handle: str, interval: float = 60.0) -> None:
+        """Keep the inbox heartbeat fresh while the worker runs, so the
+        orphan reaper can tell a live long-running worker from one whose
+        daemon died. Tool calls also touch it; this covers long Bash."""
+        while True:
+            await asyncio.sleep(interval)
+            self._bg_inbox.heartbeat(handle)
+
+    def _close_bg_steering(self, handle: str) -> list[dict]:
+        """Finish ``handle``'s inbox; return messages it never saw."""
+        undelivered: list[dict] = []
+        pi_inbox = self._bg_pi_steers.pop(handle, None)
+        if pi_inbox is not None:
+            pushed_texts = dict(pi_inbox._pending)  # id → text
+            for entry_id in pi_inbox.close():
+                undelivered.append({"id": entry_id, "text": pushed_texts.get(entry_id, "")})
+        try:
+            undelivered.extend(self._bg_inbox.close(handle))
+        except Exception:  # noqa: BLE001 — never block completion
+            log.exception("bg-inbox close failed for %s", handle)
+        self._subagent_meta.pop(handle, None)
+        if undelivered:
+            self.events.emit(
+                "bg_steer_undelivered", handle=handle, message_count=len(undelivered)
+            )
+        return undelivered
+
+    async def _steer_worker(self, handle: str, message: str) -> dict[str, Any]:
+        """Backing for ``mcp__alice__steer_worker``. Returns ``{ok, ...}``
+        or ``{ok: False, error}``."""
+        handle = (handle or "").strip()
+        if not (message or "").strip():
+            return {"ok": False, "error": "empty message"}
+        task = self._subagent_tasks.get(handle)
+        if task is None or task.done():
+            status = None
+            try:
+                status = self._bg_inbox.status(handle)
+            except ValueError:
+                status = None
+            if status:
+                return {
+                    "ok": False,
+                    "error": f"worker {handle} already finished (status: "
+                    f"{'finished' if status == 'running' else status}); "
+                    "it can no longer be steered — dispatch a new worker "
+                    "if more work is needed",
+                }
+            return {
+                "ok": False,
+                "error": f"unknown worker handle {handle!r} — call "
+                "list_workers for running handles",
+            }
+        meta = self._subagent_meta.get(handle) or {}
+        if not meta.get("steerable", False):
+            return {
+                "ok": False,
+                "error": f"worker {handle} has no steering inbox (inbox "
+                "open failed at dispatch); kill + redispatch is the only option",
+            }
+        res = self._bg_inbox.post(handle, message, sender="speaking")
+        if not res.get("ok"):
+            return res
+        if handle in self._bg_pi_steers:
+            self._forward_bg_pi_steer(handle)
+        self.events.emit(
+            "bg_steer_posted",
+            handle=handle,
+            message_id=res.get("id"),
+            chars=len(message),
+        )
+        return {
+            "ok": True,
+            "handle": handle,
+            "message_id": res.get("id"),
+            "note": "queued; the worker sees it after its next tool call",
+        }
+
+    def _list_workers(self) -> list[dict[str, Any]]:
+        """Backing for ``mcp__alice__list_workers``: running bg workers."""
+        now = time.time()
+        out: list[dict[str, Any]] = []
+        for handle, task in list(self._subagent_tasks.items()):
+            if task.done():
+                continue
+            meta = self._subagent_meta.get(handle) or {}
+            started = float(meta.get("started_at") or now)
+            out.append(
+                {
+                    "handle": handle,
+                    "description": meta.get("description", ""),
+                    "age_seconds": int(now - started),
+                    "steerable": bool(meta.get("steerable", False)),
+                    "pending_steers": self._bg_inbox.pending_count(handle),
+                }
+            )
+        out.sort(key=lambda r: -r["age_seconds"])
+        return out
 
     # ------------------------------------------------------------------
     # send_message router (closure given to tools.messaging)

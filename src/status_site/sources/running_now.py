@@ -263,6 +263,12 @@ class OpenDispatch:
     subagent_type: str
     description: str
     started_at: float
+    # ``"inbox"`` for Speaking's in-process bg workers (steered via
+    # ``mcp__alice__steer_worker``, no Remote Control session); None for
+    # Remote-Control / non-steerable rows. Only ``session_name`` drives
+    # the /api/steer box, so inbox rows never get a Remote-Control steer.
+    steer_kind: str | None = None
+    handle: str | None = None
 
 
 def _parse_start_row(row: dict) -> OpenDispatch | None:
@@ -289,6 +295,8 @@ def _parse_start_row(row: dict) -> OpenDispatch | None:
         subagent_type=str(row.get("subagent_type") or "").strip(),
         description=str(row.get("description") or "").strip(),
         started_at=ts,
+        steer_kind=(str(row["steer_kind"]) if row.get("steer_kind") else None),
+        handle=(str(row["handle"]) if row.get("handle") else None),
     )
 
 
@@ -467,6 +475,8 @@ def build_rows(
                         "subagent_type": o.subagent_type,
                         "description": o.description,
                         "started_at": o.started_at,
+                        "steer_kind": o.steer_kind,
+                        "handle": o.handle,
                     }
                     for o in opens
                 ],
