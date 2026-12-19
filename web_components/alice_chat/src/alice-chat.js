@@ -14,6 +14,16 @@
 //   max-files    override MAX_FILES                    default 5
 //   poll-ms      fallback poll interval                default 3000
 //   mutate-url   POST URL for rewind / edit / delete   default "" (off)
+//   fit-viewport boolean: app-like page layout          default off
+//
+// ``fit-viewport``: while the element is rendered (not display:none) the
+// page itself stops scrolling — <html> gets class ``ac-fit-viewport`` and
+// the custom properties ``--ac-vvh`` / ``--ac-vv-top`` (the *visual*
+// viewport's height / offset in px, so on iOS they shrink to the space
+// above the on-screen keyboard), plus ``ac-keyboard-open`` while a soft
+// keyboard is up. The host's CSS uses those to size its header + chat
+// column to the screen; only the message log scrolls. Removed again when
+// the element is hidden (tab switch) or disconnected.
 //
 // Message actions (when ``mutate-url`` is set): long-press a bubble on
 // touch, right-click or hover-"⋯" on desktop → Rewind to here / Edit /
@@ -180,6 +190,15 @@ const STYLE = `
   border-radius: var(--ac-radius);
   overflow: hidden;
 }
+/* Sized by the host to the screen: never force a taller shell than the
+   space left above the keyboard (that would push the composer off). */
+:host([fit-viewport]) .chat-shell { min-height: 0; }
+/* Soft keyboard up (set by the fit-viewport manager): a phone has ~350px
+   left, so drop the chat's own title row (the page header stays) and
+   tighten the composer — the thread keeps a usable slice. */
+:host([keyboard-open]) .chat-header { display: none; }
+:host([keyboard-open]) .chat-composer { padding: 8px var(--ac-pad); }
+:host([keyboard-open]) .chat-composer textarea { min-height: 0; }
 .chat-header {
   display: flex;
   align-items: center;
@@ -774,6 +793,7 @@ export class AliceChatElement extends HTMLElement {
     return [
       "endpoint", "history", "stream", "react-url",
       "instance-id", "channel", "max-files", "poll-ms", "mutate-url",
+      "fit-viewport",
     ];
   }
 
@@ -857,6 +877,7 @@ export class AliceChatElement extends HTMLElement {
 
   // ── lifecycle ──
   connectedCallback() {
+    _fitRegister(this);
     if (this._ready) return;
     this._ready = true;
     const r = this._shadow;
@@ -914,6 +935,20 @@ export class AliceChatElement extends HTMLElement {
     // row was appended; keep a stuck view pinned to the bottom.
     this._log.addEventListener("load", () => this._repin(), true);
     this._log.addEventListener("loadedmetadata", () => this._repin(), true);
+    // The log's own box shrinking (keyboard opening, rotation, composer
+    // growing) keeps scrollTop, which would hide the newest message —
+    // re-pin when the user was at the bottom.
+    if (typeof ResizeObserver === "function") {
+      this._logRO = new ResizeObserver(() => {
+        if (this._stickToBottom) this._log.scrollTop = this._log.scrollHeight;
+      });
+      this._logRO.observe(this._log);
+    }
+    // Focusing the input must not leave the page scrolled (iOS scrolls
+    // the document to reveal a focused field) — fit-viewport only.
+    this._textarea.addEventListener("focus", () => {
+      if (this.hasAttribute("fit-viewport")) _fitSchedule();
+    });
 
     this._wireMessageActions();
 
@@ -947,6 +982,7 @@ export class AliceChatElement extends HTMLElement {
   }
 
   disconnectedCallback() {
+    _fitUnregister(this);
     if (this._es) { try { this._es.close(); } catch {} this._es = null; }
     if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = null; }
     if (this._draftRaf) { cancelAnimationFrame(this._draftRaf); this._draftRaf = 0; }
@@ -954,6 +990,7 @@ export class AliceChatElement extends HTMLElement {
   }
 
   attributeChangedCallback(name) {
+    if (name === "fit-viewport") { _fitSchedule(); return; }
     // Backend URLs changed mid-life: tear down + boot again.
     if (!this._ready) return;
     if (["endpoint", "history", "stream"].includes(name)) {
@@ -2162,6 +2199,113 @@ function _fmtDuration(s) {
 const _IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
 function _looksLikeImageName(name) {
   return _IMAGE_EXT_RE.test(String(name || ""));
+}
+
+// ── fit-viewport: page-level app layout ──
+// One manager for every <alice-chat fit-viewport> on the page. The lock
+// is on while at least one of them is rendered; a ResizeObserver per
+// element notices display:none tab switches (its box goes to 0×0).
+const FIT_CLASS = "ac-fit-viewport";
+const KB_CLASS = "ac-keyboard-open";
+const KB_MIN_PX = 120;  // smaller visual-viewport losses are browser chrome
+const _fit = {els: new Set(), ro: null, on: false, timer: 0, listening: false,
+              w: 0, fullH: 0};
+
+function _fitRegister(el) {
+  if (typeof document === "undefined") return;
+  _fit.els.add(el);
+  if (!_fit.ro && typeof ResizeObserver === "function") {
+    _fit.ro = new ResizeObserver(() => _fitSchedule());
+  }
+  if (_fit.ro) _fit.ro.observe(el);
+  _fitSync();  // lock before first paint — no page-scroll flash
+}
+
+function _fitUnregister(el) {
+  _fit.els.delete(el);
+  if (_fit.ro) _fit.ro.unobserve(el);
+  el.removeAttribute("keyboard-open");
+  _fitSync();  // synchronous: a route change must free the page now
+}
+
+// setTimeout, not rAF: rAF is throttled in background / headless tabs,
+// and the ResizeObserver path must not re-layout inside its own callback.
+function _fitSchedule() {
+  if (_fit.timer) return;
+  _fit.timer = setTimeout(() => { _fit.timer = 0; _fitSync(); }, 0);
+}
+
+function _fitWanted() {
+  for (const el of _fit.els) {
+    if (el.isConnected && el.hasAttribute("fit-viewport")
+        && el.getClientRects().length) return true;
+  }
+  return false;
+}
+
+function _fitListen(on) {
+  if (on === _fit.listening) return;
+  _fit.listening = on;
+  const m = on ? "addEventListener" : "removeEventListener";
+  const vv = window.visualViewport;
+  if (vv) { vv[m]("resize", _fitSchedule); vv[m]("scroll", _fitSchedule); }
+  window[m]("resize", _fitSchedule);
+  window[m]("orientationchange", _fitSchedule);
+  window[m]("scroll", _fitSchedule, {passive: true});
+  document[m]("focusin", _fitSchedule);
+  document[m]("focusout", _fitSchedule);
+}
+
+// A soft keyboard is up when a text field inside one of our chats has
+// focus and the visual viewport lost more than KB_MIN_PX against the
+// tallest height seen at this width. (iOS keeps innerHeight and shrinks
+// only the visual viewport; Android "resizes-content" shrinks both — the
+// remembered full height covers both.)
+function _fitTyping() {
+  for (const el of _fit.els) {
+    const a = el.shadowRoot && el.shadowRoot.activeElement;
+    if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT")) return true;
+  }
+  return false;
+}
+
+function _fitSync() {
+  const root = document.documentElement;
+  const want = _fitWanted();
+  if (want !== _fit.on) {
+    _fit.on = want;
+    root.classList.toggle(FIT_CLASS, want);
+    _fitListen(want);
+    if (!want) {
+      root.classList.remove(KB_CLASS);
+      for (const el of _fit.els) el.removeAttribute("keyboard-open");
+      root.style.removeProperty("--ac-vvh");
+      root.style.removeProperty("--ac-vv-top");
+    }
+  }
+  if (want) _fitMeasure(root);
+}
+
+function _fitMeasure(root) {
+  const vv = window.visualViewport;
+  // Pinch-zoomed: the visual viewport is a magnifier, not free space —
+  // keep the last layout instead of shrinking the page to the zoom box.
+  const zoomed = vv && Math.abs((vv.scale || 1) - 1) > 0.01;
+  if (zoomed && root.style.getPropertyValue("--ac-vvh")) return;
+  const h = vv && !zoomed ? vv.height : window.innerHeight;
+  const top = vv && !zoomed ? Math.max(0, vv.offsetTop) : 0;
+  root.style.setProperty("--ac-vvh", Math.round(h) + "px");
+  root.style.setProperty("--ac-vv-top", Math.round(top) + "px");
+  if (_fit.w !== window.innerWidth) { _fit.w = window.innerWidth; _fit.fullH = 0; }
+  _fit.fullH = Math.max(_fit.fullH, window.innerHeight, h);
+  const kb = _fitTyping() && _fit.fullH - h > KB_MIN_PX;
+  root.classList.toggle(KB_CLASS, kb);
+  for (const el of _fit.els) el.toggleAttribute("keyboard-open", kb);
+  // The layout is exactly one screen tall, so any document scroll (iOS
+  // revealing a focused field) is pure displacement — undo it.
+  const se = document.scrollingElement || root;
+  if (se.scrollTop) se.scrollTop = 0;
+  if (window.scrollY) window.scrollTo(0, 0);
 }
 
 if (!customElements.get("alice-chat")) {

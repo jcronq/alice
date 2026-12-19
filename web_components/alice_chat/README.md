@@ -36,6 +36,7 @@ upload + enter-send + autoscroll on its own.
 | `max-files`     | `5`                  | Attachment cap                  |
 | `poll-ms`       | `3000`               | Belt-and-braces poll interval   |
 | `mutate-url`    | *(empty — off)*      | POST URL for rewind/edit/delete |
+| `fit-viewport`  | off                  | App-like page: lock page scroll while shown; host CSS sizes to `--ac-vvh` (see header comment in `alice-chat.js`) |
 
 Backend URL attributes trigger a stream-tear-down + reload on change.
 
