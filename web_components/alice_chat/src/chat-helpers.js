@@ -410,10 +410,15 @@ export function fmtElapsed(seconds) {
 }
 
 // Label for the working bar. Metadata only: an activity word
-// ("thinking"/"writing") or a tool *name* — never thinking text.
-export function workingLabel({activity = "", step = "", elapsed = null, lost = false} = {}) {
+// ("thinking"/"writing"), a tool *name*, or a tool's short progress
+// line (``detail``, e.g. "waiting on ComfyUI · position 7") — never
+// thinking text or tool output.
+export function workingLabel({activity = "", step = "", detail = "", elapsed = null, lost = false} = {}) {
   let head;
+  const d = String(detail || "").replace(/\s+/g, " ").trim().slice(0, 120);
   if (lost) head = "Connection to Alice lost — reconnecting…";
+  else if (d && /^(waiting|running|queued)\b/i.test(d)) head = "Alice is " + d;
+  else if (d) head = "Alice is working… (" + (step ? String(step).slice(0, 64) + " · " : "") + d + ")";
   else if (step) head = "Alice is working… (" + String(step).slice(0, 64) + ")";
   else if (activity === "thinking") head = "Alice is thinking…";
   else if (activity === "writing") head = "Alice is writing…";

@@ -732,6 +732,9 @@ class SpeakingDaemon:
                 else cfg.mind_dir / "inner" / "status"
             ),
             pi_steer_factory=self._open_pi_steer,
+            # Pi watchdog / hard ceiling stopped a turn → short notice
+            # on that turn's reply channel (see TurnRunner).
+            turn_aborted_notifier=self._notify_turn_aborted,
             hooks={
                 "PreToolUse": [
                     HookMatcher(
@@ -1442,9 +1445,15 @@ class SpeakingDaemon:
             return False
         # Once Alice has replied on the channel, the conversation has
         # logically rolled — drained messages would be acting on a
-        # finished thread. Queue as a new turn instead.
+        # finished thread. Queue as a new turn instead. Exception: a
+        # live pi steer inbox means the turn is still working after an
+        # early "on it" reply (e.g. waiting on a long tool) — steer the
+        # follow-up in so it isn't stuck in silence behind the turn.
+        # Undelivered steers still roll over via the turn-end flush.
         if self._current_turn_replied:
-            return False
+            steer = getattr(self, "_pi_steer", None)
+            if steer is None or not steer.active:
+                return False
         cur_key = self._channel_key(self._current_reply_channel)
         new_key = self._channel_key(channel)
         if cur_key != new_key:
@@ -1475,7 +1484,33 @@ class SpeakingDaemon:
             entry_id=entry_id,
             transport="pi-steer" if steered else "inbox",
         )
+        self._ack_mid_turn_queued(original_event)
         return True
+
+    async def _notify_turn_aborted(self, text: str) -> None:
+        """TurnRunner's ``turn_aborted_notifier``: reply on the running
+        turn's own channel through the normal send path (quiet hours,
+        did-send and turn-log bookkeeping stay consistent)."""
+        await self._send_message(SELF_RECIPIENT, text)
+
+    def _ack_mid_turn_queued(self, event: Any) -> None:
+        """Tell a CLI sender (a second ``alice-client`` connection) right
+        away that its message is queued for the running turn, so chat UIs
+        show "delivered, queued" instead of nothing. Never raises."""
+        cli = getattr(self, "cli_transport", None)
+        cur = self._current_reply_channel
+        if cli is None or not isinstance(event, CLIEvent):
+            return
+        origin = event.message.origin
+        if cur is not None and cur.address == origin.address:
+            return  # same connection as the running turn
+        signal_queued = getattr(cli, "signal_queued", None)
+        if signal_queued is None:
+            return
+        with contextlib.suppress(RuntimeError):
+            asyncio.get_running_loop().create_task(
+                signal_queued(origin), name="cli-queued-ack"
+            )
 
     def _format_mid_turn_block(self, texts: list[str]) -> str:
         """The user-visible block both drains inject (hook + pi steer)."""
