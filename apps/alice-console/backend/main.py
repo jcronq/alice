@@ -3121,9 +3121,8 @@ class _ChatHub:
             tid = str(ev.get("turn_id") or "")
             step = ev.get("step") or {}
             tr = self.traces.setdefault(tid, _new_trace_row(tid))
-            steps = tr["_steps"]
-            if step.get("id") in steps or len(steps) < CHAT_TRACE_MAX_STEPS:
-                steps[step["id"]] = step
+            if step.get("id") is not None:
+                _window_put(tr["_steps"], step["id"], step)
         elif t == "chat.turn":
             tid = str(ev.get("turn_id") or "")
             if ev.get("phase") == "start":
@@ -3145,6 +3144,16 @@ class _ChatHub:
             except asyncio.QueueFull:
                 # Slow consumer: it re-syncs via snapshot + poll.
                 pass
+
+
+def _window_put(steps: dict[Any, Any], sid: Any, step: dict[str, Any]) -> None:
+    """Upsert ``step``; keep only the NEWEST ``CHAT_TRACE_MAX_STEPS``.
+    Same sliding window as the daemon (drafts.TRACE_MAX_STEPS): a cap that
+    kept the first N froze the live block on long turns."""
+    if sid not in steps:
+        while steps and len(steps) >= CHAT_TRACE_MAX_STEPS:
+            steps.pop(next(iter(steps)))
+    steps[sid] = step
 
 
 def _new_trace_row(turn_id: str) -> dict[str, Any]:
@@ -3285,9 +3294,7 @@ def _status_trace_fold(rows: list[dict[str, Any]], turns: dict[str, dict[str, An
         elif kind == "step":
             step = r.get("step")
             if isinstance(step, dict) and step.get("id"):
-                steps = t["steps"]
-                if str(step["id"]) in steps or len(steps) < CHAT_TRACE_MAX_STEPS:
-                    steps[str(step["id"])] = dict(step)
+                _window_put(t["steps"], str(step["id"]), dict(step))
         elif kind == "append":
             step = t["steps"].get(str(r.get("id")))
             if step is not None:

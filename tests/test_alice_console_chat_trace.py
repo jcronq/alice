@@ -134,7 +134,10 @@ def test_trace_steps_capped_per_turn(monkeypatch):
     hub = main._ChatHub()
     for i in range(10):
         hub.publish({"type": "chat.trace", "turn_id": "t", "step": {"id": f"s{i}", "kind": "tool"}})
-    assert len(hub.snapshot()["traces"][0]["steps"]) == 3
+    steps = hub.snapshot()["traces"][0]["steps"]
+    assert [s["id"] for s in steps] == ["s7", "s8", "s9"]  # newest kept
+    hub.publish({"type": "chat.trace", "turn_id": "t", "step": {"id": "s8", "kind": "tool", "state": "done"}})
+    assert [s["id"] for s in hub.snapshot()["traces"][0]["steps"]] == ["s7", "s8", "s9"]
 
 
 def test_trace_sidecar_is_pruned(traced, monkeypatch, tmp_path):
