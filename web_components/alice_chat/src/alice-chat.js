@@ -118,8 +118,15 @@ import {
   PTT_MIN_MS,
   SPEAK_PREF_KEY,
   pttReleaseAction,
-  pickRecorderMime,
-  audioFileExt,
+  PTT_PREROLL_MS,
+  MIC_WARM_MS,
+  MIC_TAIL_MS,
+  STT_UPLOAD_RATE,
+  trimPreroll,
+  concatF32,
+  resampleTo,
+  encodeWav16,
+  hasSignal,
   micUnavailableReason,
   shouldSpeakRow,
   spokenKey,
@@ -1267,6 +1274,7 @@ export class AliceChatElement extends HTMLElement {
     _fitUnregister(this);
     this._micAbort();
     this._stopSpeaking();
+    if (this._onVis) { document.removeEventListener("visibilitychange", this._onVis); this._onVis = null; }
     if (this._es) { try { this._es.close(); } catch {} this._es = null; }
     if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = null; }
     if (this._draftRaf) { cancelAnimationFrame(this._draftRaf); this._draftRaf = 0; }
@@ -2805,6 +2813,9 @@ export class AliceChatElement extends HTMLElement {
     });
     this._stopBtn.addEventListener("click", () => this._stopSpeaking());
     this.addEventListener("alice-chat-reply", (e) => this._maybeSpeak(e.detail && e.detail.row));
+    if (this._onVis) document.removeEventListener("visibilitychange", this._onVis);
+    this._onVis = () => { if (document.hidden) this._micAbort(); };
+    document.addEventListener("visibilitychange", this._onVis);
   }
 
   _paintSpeaker() {
@@ -2819,12 +2830,15 @@ export class AliceChatElement extends HTMLElement {
   _paintMic() {
     const m = this._micBtn;
     if (!m) return;
-    const rec = !!(this._rec && this._rec.mr);
+    // Red only once real audio is flowing — not at the press — so the
+    // cue never says "listening" while a cold mic is still waking up.
+    const rec = !!(this._rec && this._rec.mic && this._rec.mic.live && !this._rec.stopping);
     m.classList.toggle("recording", rec);
     m.classList.toggle("busy", this._voiceBusy);
     m.setAttribute("aria-pressed", rec ? "true" : "false");
     if (this._voiceBusy) this._setVoiceStatus("Transcribing…");
     else if (rec) this._setVoiceStatus(this._rec.latched ? "Listening… tap to send" : "Listening… release to send");
+    else if (this._rec && !this._rec.stopping) this._setVoiceStatus("Starting mic…");
     else if (!this._rec) this._setVoiceStatus("");
   }
 
@@ -2842,6 +2856,72 @@ export class AliceChatElement extends HTMLElement {
     } catch {}
   }
 
+  // The mic: one warm Web Audio capture shared by every press. While warm it
+  // fills a PTT_PREROLL_MS ring, so a press starts with the audio from just
+  // before the finger landed. Released after MIC_WARM_MS idle, when the tab
+  // hides, and on WebKit before a reply is spoken (an open mic moves iOS
+  // playback to the earpiece at call volume).
+  _openMic() {
+    if (this._mic) return this._mic.ready;
+    const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
+    const ctx = new AC();        // created inside the press gesture (iOS)
+    try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch {}
+    const mic = {ctx, stream: null, rate: ctx.sampleRate, ring: [], live: false, idle: 0};
+    this._mic = mic;
+    try { ctx.resume(); } catch {}
+    mic.ready = navigator.mediaDevices.getUserMedia({
+      // Push-to-talk never records while Alice talks (a press stops her),
+      // so no echo canceller: on iOS it is what switches the audio session
+      // to call mode.
+      audio: {echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1},
+    }).then((stream) => {
+      if (this._mic !== mic) { stream.getTracks().forEach(t => t.stop()); throw new Error("mic closed"); }
+      mic.stream = stream;
+      const src = ctx.createMediaStreamSource(stream);
+      const proc = ctx.createScriptProcessor(2048, 1, 1);
+      const sink = ctx.createGain();
+      sink.gain.value = 0;       // the processor must reach destination to run; keep it silent
+      proc.onaudioprocess = (e) => this._onPcm(mic, new Float32Array(e.inputBuffer.getChannelData(0)));
+      src.connect(proc); proc.connect(sink); sink.connect(ctx.destination);
+      mic.nodes = [src, proc, sink];
+      return mic;
+    }, (err) => {
+      if (this._mic === mic) this._releaseMic();
+      throw err;
+    });
+    return mic.ready;
+  }
+
+  _onPcm(mic, chunk) {
+    if (this._mic !== mic) return;
+    if (!mic.live) {
+      if (!hasSignal(chunk)) return;   // hardware not live yet: exact zeros
+      mic.live = true;
+      if (this._rec) this._paintMic();
+    }
+    const rec = this._rec;
+    if (rec && rec.mic === mic) rec.chunks.push(chunk);
+    else mic.ring = trimPreroll([...mic.ring, chunk], Math.round(mic.rate * PTT_PREROLL_MS / 1000));
+  }
+
+  _releaseMic() {
+    const mic = this._mic;
+    if (!mic) return;
+    this._mic = null;
+    clearTimeout(mic.idle);
+    try { (mic.nodes || []).forEach(n => n.disconnect()); } catch {}
+    try { mic.stream && mic.stream.getTracks().forEach(t => t.stop()); } catch {}
+    try { mic.ctx.close(); } catch {}
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
+  }
+
+  _armMicIdle() {
+    const mic = this._mic;
+    if (!mic) return;
+    clearTimeout(mic.idle);
+    mic.idle = setTimeout(() => { if (this._mic === mic && !this._rec) this._releaseMic(); }, MIC_WARM_MS);
+  }
+
   _micPress() {
     if (this._voiceBusy) return;
     if (this._rec) {            // second tap of a latched recording → send
@@ -2851,42 +2931,41 @@ export class AliceChatElement extends HTMLElement {
     const why = micUnavailableReason({
       secure: globalThis.isSecureContext !== false,
       hasGetUserMedia: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
-      hasRecorder: typeof MediaRecorder === "function",
+      hasAudioContext: !!(globalThis.AudioContext || globalThis.webkitAudioContext),
     });
     if (why) { this._showComposerError(why); return; }
     this._stopSpeaking();       // barge-in
     this._unlockAudio();
-    const rec = {t0: Date.now(), latched: false, wantStop: false, mr: null, stream: null, chunks: []};
+    const rec = {t0: Date.now(), latched: false, wantStop: false, mic: null, chunks: []};
     this._rec = rec;
+    const attach = (mic) => {
+      if (this._rec !== rec) return;
+      clearTimeout(mic.idle);
+      rec.mic = mic;
+      rec.chunks = mic.ring;    // pre-roll: audio from just before the press
+      mic.ring = [];
+      rec.timer = setTimeout(() => { if (this._rec === rec) this._micStop(true); }, PTT_MAX_MS);
+      this._paintMic();
+      if (rec.wantStop) this._micStop(rec.wantStop === "send");
+    };
+    if (this._mic && this._mic.stream) { attach(this._mic); return; }
     this._setVoiceStatus("Starting mic…");
-    navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}})
-      .then((stream) => {
-        if (this._rec !== rec) { stream.getTracks().forEach(t => t.stop()); return; }
-        const mime = pickRecorderMime((t) => MediaRecorder.isTypeSupported(t));
-        const mr = new MediaRecorder(stream, mime ? {mimeType: mime} : undefined);
-        rec.stream = stream;
-        rec.mr = mr;
-        rec.tRec = Date.now();
-        mr.addEventListener("dataavailable", (ev) => { if (ev.data && ev.data.size) rec.chunks.push(ev.data); });
-        mr.addEventListener("stop", () => this._micFinished(rec));
-        mr.start();
-        rec.timer = setTimeout(() => { if (this._rec === rec) this._micStop(true); }, PTT_MAX_MS);
-        this._paintMic();
-        if (rec.wantStop) this._micStop(rec.wantStop === "send");
-      })
-      .catch((err) => {
-        if (this._rec === rec) this._rec = null;
-        this._paintMic();
-        const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
-        this._showComposerError(denied
-          ? "Microphone permission denied. Allow it for this site to talk to Alice."
-          : `Couldn't start the microphone (${(err && err.name) || "error"}).`);
-      });
+    let p;
+    try { p = this._openMic(); } catch (err) { p = Promise.reject(err); }
+    p.then(attach).catch((err) => {
+      if (this._rec === rec) this._rec = null;
+      this._paintMic();
+      if (err && err.message === "mic closed") return;
+      const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
+      this._showComposerError(denied
+        ? "Microphone permission denied. Allow it for this site to talk to Alice."
+        : `Couldn't start the microphone (${(err && err.name) || "error"}).`);
+    });
   }
 
   _micRelease() {
     const rec = this._rec;
-    if (!rec || rec.latched) return;
+    if (!rec || rec.latched || rec.stopping) return;
     if (pttReleaseAction(Date.now() - rec.t0) === "latch") {
       rec.latched = true;
       this._paintMic();
@@ -2897,36 +2976,44 @@ export class AliceChatElement extends HTMLElement {
 
   _micStop(send) {
     const rec = this._rec;
-    if (!rec) return;
+    if (!rec || rec.stopping) return;
     rec.send = !!send;
-    if (!rec.mr) { rec.wantStop = send ? "send" : "drop"; return; }  // still starting
+    if (!rec.mic) { rec.wantStop = send ? "send" : "drop"; return; }  // still starting
     clearTimeout(rec.timer);
-    try { if (rec.mr.state !== "inactive") rec.mr.stop(); } catch { this._micFinished(rec); }
+    rec.stopping = true;
+    // Keep capturing briefly: the last syllable is often still in flight
+    // when the finger lifts, and the processor delivers in ~45 ms blocks.
+    if (send) setTimeout(() => this._micFinished(rec), MIC_TAIL_MS);
+    else this._micFinished(rec);
   }
 
   _micAbort() {
     if (this._rec) this._micStop(false);
+    this._releaseMic();
   }
 
   async _micFinished(rec) {
     if (rec.done) return;
     rec.done = true;
-    try { rec.stream && rec.stream.getTracks().forEach(t => t.stop()); } catch {}
     if (this._rec === rec) this._rec = null;
-    const dur = Date.now() - (rec.tRec || rec.t0);
-    const blob = new Blob(rec.chunks, {type: (rec.mr && rec.mr.mimeType) || "audio/webm"});
+    this._armMicIdle();
     if (!rec.send) { this._paintMic(); return; }
-    if (dur < PTT_MIN_MS || !blob.size) {
+    const rate = (rec.mic && rec.mic.rate) || STT_UPLOAD_RATE;
+    const pcm = concatF32(rec.chunks);
+    if (!pcm.length || (pcm.length / rate) * 1000 < PTT_MIN_MS) {
       this._paintMic();
-      this._showComposerError("Too short. Hold the mic while you talk, or tap once to start.");
+      this._showComposerError(pcm.length
+        ? "Too short. Hold the mic while you talk, or tap once to start."
+        : "The mic didn't pick anything up. Try again.");
       return;
     }
     this._voiceBusy = true;
     this._paintMic();
     let text = "";
     try {
+      const blob = new Blob([encodeWav16(resampleTo(pcm, rate), STT_UPLOAD_RATE)], {type: "audio/wav"});
       const fd = new FormData();
-      fd.append("audio", blob, "voice" + audioFileExt(blob.type));
+      fd.append("audio", blob, "voice.wav");
       const r = await fetch(this._voiceUrl + "/transcribe", {method: "POST", body: fd, credentials: "same-origin"});
       let data = {};
       try { data = await r.json(); } catch {}
@@ -2956,6 +3043,9 @@ export class AliceChatElement extends HTMLElement {
 
   async _drainSpeech() {
     const gen = this._speakGen;
+    // WebKit (navigator.audioSession): an open mic plays replies through
+    // the earpiece at call volume, so close it; the next press reopens it.
+    if (!this._rec && navigator.audioSession) this._releaseMic();
     this._speakingNow = true;
     this._stopBtn.hidden = false;
     while (this._speakQ.length && gen === this._speakGen) {

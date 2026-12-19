@@ -19,14 +19,26 @@ const out = {};
 out.tap = ux.pttReleaseAction(120);
 out.hold = ux.pttReleaseAction(900);
 out.edge = ux.pttReleaseAction(ux.PTT_HOLD_MS);
-out.mimeChrome = ux.pickRecorderMime(t => t.startsWith("audio/webm"));
-out.mimeSafari = ux.pickRecorderMime(t => t === "audio/mp4");
-out.mimeNone = ux.pickRecorderMime(() => false);
-out.mimeNoFn = ux.pickRecorderMime(undefined);
-out.ext = ["audio/mp4", "audio/webm;codecs=opus", "audio/ogg", "", "audio/wav"].map(ux.audioFileExt);
-out.insecure = ux.micUnavailableReason({secure: false, hasGetUserMedia: true, hasRecorder: true});
-out.noRec = ux.micUnavailableReason({secure: true, hasGetUserMedia: true, hasRecorder: false});
-out.ok = ux.micUnavailableReason({secure: true, hasGetUserMedia: true, hasRecorder: true});
+const F = (n, v) => new Float32Array(n).fill(v);
+const ring = ux.trimPreroll([F(100, 1), F(100, 2), F(100, 3)], 150);
+out.ring = [ring.length, ring[0].length, ring[0][0], ring[1][0]];
+out.ringShort = ux.trimPreroll([F(10, 1)], 150).length;
+out.cat = Array.from(ux.concatF32([F(2, 1), F(1, 2)]));
+out.rs48 = ux.resampleTo(F(4800, 0.5), 48000).length;
+out.rs44 = ux.resampleTo(F(44100, 0.5), 44100).length;
+out.rsVal = ux.resampleTo(F(480, 0.5), 48000)[10];
+out.rs16 = ux.resampleTo(F(160, 0.25), 16000).length;
+const wav = ux.encodeWav16(Float32Array.from([0, 1, -1, 2]), 16000);
+const dv = new DataView(wav.buffer);
+out.wav = [String.fromCharCode(...wav.slice(0, 4)), String.fromCharCode(...wav.slice(8, 12)),
+           dv.getUint32(24, true), dv.getUint16(22, true), dv.getUint32(40, true), wav.length,
+           dv.getInt16(44, true), dv.getInt16(46, true), dv.getInt16(48, true), dv.getInt16(50, true)];
+out.sigZero = ux.hasSignal(F(64, 0));
+out.sig = ux.hasSignal(Float32Array.from([0, 0, 1e-6]));
+out.preroll = ux.PTT_PREROLL_MS;
+out.insecure = ux.micUnavailableReason({secure: false, hasGetUserMedia: true, hasAudioContext: true});
+out.noRec = ux.micUnavailableReason({secure: true, hasGetUserMedia: true, hasAudioContext: false});
+out.ok = ux.micUnavailableReason({secure: true, hasGetUserMedia: true, hasAudioContext: true});
 const sent = Date.parse("2026-12-19T20:00:00Z") / 1000;
 const row = (o) => ({from: "alice", text: "hi", at: "2026-12-19T20:00:05Z", id: "r1", ...o});
 const base = {speakOn: true, voiceSentAt: sent, spoken: new Set()};
@@ -54,10 +66,14 @@ def _run() -> dict:
 def test_voice_helpers():
     o = _run()
     assert (o["tap"], o["hold"], o["edge"]) == ("latch", "send", "send")
-    assert o["mimeChrome"] == "audio/webm;codecs=opus"
-    assert o["mimeSafari"] == "audio/mp4"
-    assert o["mimeNone"] == "" and o["mimeNoFn"] == ""
-    assert o["ext"] == [".m4a", ".webm", ".ogg", ".webm", ".wav"]
+    # pre-roll ring keeps the newest samples only, splitting the oldest chunk
+    assert o["ring"] == [2, 50, 2, 3] and o["ringShort"] == 1
+    assert o["cat"] == [1, 1, 2]
+    assert (o["rs48"], o["rs44"], o["rs16"]) == (1600, 16000, 160)
+    assert abs(o["rsVal"] - 0.5) < 1e-6
+    assert o["wav"] == ["RIFF", "WAVE", 16000, 1, 8, 52, 0, 32767, -32768, 32767]
+    assert o["sigZero"] is False and o["sig"] is True
+    assert 300 <= o["preroll"] <= 1000
     assert "https" in o["insecure"] and o["noRec"] and o["ok"] == ""
     assert o["speak"] and o["speakNumericAt"] and o["skew"]
     for k in ("off", "typed", "jason", "old", "empty", "repeat"):
