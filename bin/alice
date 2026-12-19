@@ -33,14 +33,51 @@ ALICE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # context-RPC subcommand so callers can write `alice context --json`
 # without remembering the underlying flag. Everything starting with -
 # or -- passes through unchanged.
+#
+# Privacy: a one-shot prompt is never forwarded in argv (it would sit in
+# `ps` / /proc/<pid>/cmdline inside and outside the container for the
+# whole turn). We pull it out and hand it to `alice-client -p -` on stdin.
 client_args=()
+prompt=""
+have_prompt=0
 if [ "$#" -ge 1 ] && [ "$1" = "context" ]; then
     shift
     client_args=(--context "$@")
 elif [ "$#" -ge 1 ] && [[ "$1" != -* ]]; then
-    client_args=(-p "$*")
+    prompt="$*"
+    have_prompt=1
 else
-    client_args=("$@")
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            -p|--prompt)
+                if [ "$#" -ge 2 ] && [ "$2" != "-" ]; then
+                    prompt="$2"
+                    have_prompt=1
+                    shift 2
+                    continue
+                fi
+                ;;
+            --prompt=*)
+                prompt="${1#--prompt=}"
+                have_prompt=1
+                shift
+                continue
+                ;;
+        esac
+        client_args+=("$1")
+        shift
+    done
+fi
+if [ "$have_prompt" = 1 ]; then
+    client_args+=(-p -)
+    # Stage via an unlinked temp file on fd 3: printf is a builtin (no
+    # child process carrying the text) and nothing lingers on disk.
+    tmp="$(mktemp)"
+    printf '%s' "$prompt" >"$tmp"
+    exec 3<"$tmp"
+    rm -f "$tmp"
+    unset prompt
+    exec docker exec -u alice -i "$ALICE_CONTAINER" /usr/local/bin/alice-client "${client_args[@]}" <&3 3<&-
 fi
 
 # Interactive vs one-shot decided by alice-client based on -p presence.
