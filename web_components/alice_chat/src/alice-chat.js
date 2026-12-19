@@ -71,6 +71,12 @@ import {
   longPressMoved,
   rowIsActionable,
   describeMutation,
+  isVideoAttachment,
+  formatBytes,
+  uploadProgressLabel,
+  sendErrorMessage,
+  jumpButtonState,
+  distanceFromBottom,
 } from "./chat-helpers.js";
 
 const HTML = `
@@ -89,13 +95,21 @@ const HTML = `
       <button type="button" class="btn-link" data-action="clear" part="btn-clear">Clear view</button>
     </div>
   </header>
-  <div class="chat-log" part="log" role="log" aria-live="polite" aria-relevant="additions"></div>
+  <div class="log-wrap">
+    <div class="chat-log" part="log" role="log" aria-live="polite" aria-relevant="additions"></div>
+    <button type="button" class="jump-latest" part="jump-latest" hidden
+            aria-label="Jump to latest messages">
+      <span class="jump-arrow" aria-hidden="true">↓</span>
+      <span class="jump-label"></span>
+    </button>
+  </div>
   <div class="chat-working" part="working" hidden>
     <span class="working-dot" aria-hidden="true"></span>
     <span class="working-label">Alice is working…</span>
   </div>
   <form class="chat-composer" part="composer" autocomplete="off">
     <div class="attachments" part="attachments" hidden></div>
+    <p class="composer-error" part="composer-error" role="alert" hidden></p>
     <textarea
       part="textarea"
       placeholder="Ask Alice…"
@@ -190,14 +204,63 @@ const STYLE = `
   font: inherit;
 }
 .btn-primary:disabled { opacity: 0.5; cursor: wait; }
+.log-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .chat-log {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--ac-pad);
   display: flex;
   flex-direction: column;
   gap: 8px;
   scrollbar-gutter: stable;
+}
+/* Floating "jump to latest" chip: bottom-centre of the thread, so it
+   sits just above the working bar / composer (and therefore above the
+   iOS keyboard, which pushes the composer up) and clear of the side
+   safe areas in landscape. 44px tall = Apple's minimum touch target. */
+.jump-latest {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 5;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 22px;
+  border: 1px solid var(--ac-border);
+  background: var(--ac-jump-bg, var(--ac-bubble-alice));
+  color: var(--ac-fg);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.28);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+.jump-latest[hidden] { display: none; }
+.jump-latest:hover { filter: brightness(1.12); }
+.jump-latest:focus-visible { outline: 2px solid var(--ac-primary); outline-offset: 2px; }
+.jump-latest .jump-arrow { font-size: 1.05rem; line-height: 1; }
+.jump-latest .jump-label:empty { display: none; }
+.jump-latest.has-new .jump-label {
+  background: var(--ac-primary);
+  color: var(--ac-primary-fg);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-weight: 600;
 }
 .load-older {
   text-align: center;
@@ -264,6 +327,58 @@ const STYLE = `
   object-fit: cover;
   margin-top: 0;
 }
+.chat-bubble .attachment-video {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: min(320px, 100%);
+}
+.chat-bubble .attachment-video video {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  border-radius: 6px;
+  background: #000;
+}
+.chat-bubble .attachment-video .video-caption {
+  font-size: 0.72rem;
+  color: var(--ac-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-bubble .upload-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 6px;
+  font-size: 0.72rem;
+  color: var(--ac-muted);
+}
+.chat-bubble .upload-progress .bar {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(127,127,127,0.3);
+  overflow: hidden;
+}
+.chat-bubble .upload-progress .bar > span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: currentColor;
+  opacity: 0.7;
+  transition: width 0.2s linear;
+}
+.chat-bubble .upload-progress.processing .bar > span {
+  width: 100%;
+  animation: ac-pulse 1.2s ease-in-out infinite;
+}
+.composer-error {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #e06060;
+}
+.composer-error[hidden] { display: none; }
 .chat-bubble .bubble-attachment-chip {
   background: rgba(255,255,255,0.08);
   border: 1px solid var(--ac-border);
@@ -410,10 +525,11 @@ const STYLE = `
 @keyframes ac-caret { to { visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) {
   .chat-bubble.draft .body > :last-child::after { animation: none; }
+  .chat-bubble .upload-progress .bar > span { transition: none; }
 }
 .chat-bubble.failed { opacity: 0.75; border-style: dashed; }
 .chat-bubble .send-failed {
-  display: flex; gap: 8px; align-items: center; justify-content: flex-end;
+  display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap;
   margin-top: 4px; font-size: 0.75rem; color: #e57373;
 }
 .chat-bubble .send-failed button {
@@ -630,6 +746,10 @@ export class AliceChatElement extends HTMLElement {
     this._lpOpenedAt = 0;
     this._sheetRow = null;      // row the action sheet targets
     this._sheetEl = null;
+    this._unread = 0;           // rows that arrived while scrolled up
+    this._jumping = false;      // jump-to-latest smooth scroll in flight
+    this._jumpTimer = 0;
+    this._errTimer = 0;
   }
 
   // ── public API ──
@@ -641,8 +761,29 @@ export class AliceChatElement extends HTMLElement {
     this._rendered.clear();
     this._pending = [];
     this._drafts.clear();
+    this._unread = 0;
+    this._updateJump();
   }
   async sendText(text, opts = {}) { return this._doSend(text, opts); }
+  // Smooth-scroll to the newest message and resume stick-to-bottom.
+  jumpToLatest({smooth = true} = {}) {
+    const log = this._log;
+    if (!log) return;
+    this._unread = 0;
+    this._stickToBottom = true;
+    const reduce = globalThis.matchMedia
+      && globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (smooth && !reduce && typeof log.scrollTo === "function") {
+      this._jumping = true;
+      clearTimeout(this._jumpTimer);
+      // Safety net: never leave the guard on if the scroll stalls.
+      this._jumpTimer = setTimeout(() => this._endJump(), 1500);
+      log.scrollTo({top: log.scrollHeight, behavior: "smooth"});
+    } else {
+      log.scrollTop = log.scrollHeight;
+    }
+    this._updateJump();
+  }
 
   // ── lifecycle ──
   connectedCallback() {
@@ -660,6 +801,9 @@ export class AliceChatElement extends HTMLElement {
     this._status = r.querySelector('[data-role="status"]');
     this._clearBtn = r.querySelector('[data-action="clear"]');
     this._fileInput = r.querySelector('input[type="file"]');
+    this._jumpBtn = r.querySelector(".jump-latest");
+    this._jumpLabel = r.querySelector(".jump-label");
+    this._composerErr = r.querySelector(".composer-error");
 
     // Instance label
     const inst = this.getAttribute("instance-id") || "";
@@ -677,11 +821,28 @@ export class AliceChatElement extends HTMLElement {
     this._fileInput.addEventListener("change", this._onFiles.bind(this));
     this._clearBtn.addEventListener("click", () => this.clear());
     this._log.addEventListener("scroll", () => {
-      this._stickToBottom = isNearBottom(this._log, STICK_THRESHOLD_PX);
+      const near = isNearBottom(this._log, STICK_THRESHOLD_PX);
+      // While a jump's smooth scroll is travelling, intermediate scroll
+      // events are not the user scrolling up — keep sticking.
+      if (this._jumping && !near) return;
+      if (near) this._endJump();
+      this._stickToBottom = near;
+      if (near) this._unread = 0;
+      this._updateJump();
       if (isNearTop(this._log, LOAD_OLDER_THRESHOLD_PX)) {
         this._loadOlder().catch(() => {});
       }
     });
+    // The user grabbing the scroll mid-jump cancels the jump.
+    for (const ev of ["wheel", "touchstart"]) {
+      this._log.addEventListener(ev, () => { if (this._jumping) this._endJump(); },
+        {passive: true});
+    }
+    this._jumpBtn.addEventListener("click", () => this.jumpToLatest());
+    // Images / video posters finishing loading grow the log after the
+    // row was appended; keep a stuck view pinned to the bottom.
+    this._log.addEventListener("load", () => this._repin(), true);
+    this._log.addEventListener("loadedmetadata", () => this._repin(), true);
 
     this._wireMessageActions();
 
@@ -875,6 +1036,7 @@ export class AliceChatElement extends HTMLElement {
       this._rendered.set(key, el);
       if (old && old.parentNode) old.replaceWith(el);
       else this._log.appendChild(el);
+      this._repin();
       return;
     }
     const dk = draftKeyOf(row);
@@ -888,7 +1050,7 @@ export class AliceChatElement extends HTMLElement {
       el._row = row;
       this._rendered.set(key, el);
       draft.el.replaceWith(el);
-      if (this._stickToBottom) this._log.scrollTop = this._log.scrollHeight;
+      this._repin();  // already counted when the draft bubble appeared
       this.setWorking(false);
       this._emit("alice-chat-reply", {row});
       return;
@@ -903,11 +1065,11 @@ export class AliceChatElement extends HTMLElement {
     if (row._pending) this._pending.push({...row, _key: key});
     if (prepend) {
       this._log.insertBefore(el, this._log.firstChild);
+      this._updateJump();
     } else {
       this._log.appendChild(el);
-      if (this._stickToBottom) {
-        this._log.scrollTop = this._log.scrollHeight;
-      }
+      // Our own sends never count as "new" (and _doSend jumps first).
+      this._afterAppend({count: !row._pending && !row._local});
     }
     if (row.from === "alice") {
       this.setWorking(false);
@@ -935,6 +1097,7 @@ export class AliceChatElement extends HTMLElement {
       this._log.appendChild(el);
       d = {el, body, text: "", dirty: false, turnId: String(p.turn_id)};
       this._drafts.set(k, d);
+      this._afterAppend();
     }
     if (d.text === text) return;
     d.text = text;
@@ -954,6 +1117,7 @@ export class AliceChatElement extends HTMLElement {
         d.body.innerHTML = renderBody(d.text, this._marked);
       }
       if (stick) this._log.scrollTop = this._log.scrollHeight;
+      this._updateJump();
     });
   }
 
@@ -1045,6 +1209,11 @@ export class AliceChatElement extends HTMLElement {
       const ctype = String(a.content_type || a.type || "").toLowerCase();
       const isImage = ctype.startsWith("image/")
         || (!ctype && _looksLikeImageName(name));
+      if (href && isVideoAttachment({name, content_type: ctype})) {
+        strip.appendChild(this._videoTile(a, href, name));
+        rendered += 1;
+        continue;
+      }
       if (isImage && href) {
         // Anchor so the user can click to open full-size. ``target``
         // keeps the chat page intact; ``rel`` closes the opener.
@@ -1071,13 +1240,45 @@ export class AliceChatElement extends HTMLElement {
         chip.rel = "noopener noreferrer";
       }
       const sizeKb = Number.isFinite(a.bytes) && a.bytes > 0
-        ? " · " + Math.max(1, Math.ceil(a.bytes / 1024)) + " KB"
+        ? " · " + formatBytes(a.bytes)
         : "";
-      chip.textContent = "📎 " + name + sizeKb;
+      chip.textContent = (isVideoAttachment({name, content_type: ctype}) ? "🎬 " : "📎 ")
+        + name + sizeKb;
       strip.appendChild(chip);
       rendered += 1;
     }
     if (rendered) el.insertBefore(strip, before);
+  }
+
+  // Inline player for a video attachment. ``poster_url`` is the first
+  // frame the server extracted; without one (optimistic blob echo,
+  // ffmpeg missing) ``#t=0.1`` makes iOS Safari paint a first frame
+  // instead of a black box.
+  _videoTile(a, href, name) {
+    const box = document.createElement("div");
+    box.className = "attachment-video";
+    box.setAttribute("part", "attachment-video");
+    const v = document.createElement("video");
+    v.controls = true;
+    v.playsInline = true;
+    v.setAttribute("playsinline", "");
+    v.preload = "metadata";
+    if (a.poster_url) v.poster = a.poster_url;
+    v.src = (a.poster_url || href.includes("#")) ? href : href + "#t=0.1";
+    v.setAttribute("aria-label", name);
+    box.appendChild(v);
+    const cap = document.createElement("a");
+    cap.className = "video-caption";
+    cap.href = href;
+    cap.target = "_blank";
+    cap.rel = "noopener noreferrer";
+    const meta = a.video && !a.video.error ? a.video : null;
+    const bits = ["🎬 " + name];
+    if (meta && meta.duration_s) bits.push(_fmtDuration(meta.duration_s));
+    if (Number.isFinite(a.bytes) && a.bytes > 0) bits.push(formatBytes(a.bytes));
+    cap.textContent = bits.join(" · ");
+    box.appendChild(cap);
+    return box;
   }
 
   // ── send path ──
@@ -1094,6 +1295,8 @@ export class AliceChatElement extends HTMLElement {
   }
 
   async _doSend(text, {files = [], replyTo = null, clientId: retryId = null} = {}) {
+    // Sending from scrolled-up history brings you to the conversation.
+    if (!this._stickToBottom) this.jumpToLatest({smooth: false});
     // optimistic echo — include a blob-URL preview per attachment so the
     // user sees the thumbnail immediately. These blob URLs are gone on
     // reload (they're per-document), but a fresh history fetch will
@@ -1141,6 +1344,7 @@ export class AliceChatElement extends HTMLElement {
     //   - No attachments → unchanged JSON body, matching the original
     //     plain-text send path.
     let fetchInit;
+    let formData = null;
     if (files.length) {
       const fd = new FormData();
       fd.append("text", text || "");
@@ -1150,8 +1354,7 @@ export class AliceChatElement extends HTMLElement {
       files.forEach((f, i) => {
         fd.append("attachments", f, attachmentName(f, i));
       });
-      // Don't set Content-Type — the browser adds the boundary itself.
-      fetchInit = {method: "POST", credentials: "same-origin", body: fd};
+      formData = fd;
     } else {
       const body = {text, files: [], channel: this._channel, client_id: clientId};
       if (replyTo) body.reply_to = replyTo;
@@ -1165,13 +1368,27 @@ export class AliceChatElement extends HTMLElement {
 
     let inlineReply = null;
     try {
-      const r = await fetch(this._endpoint, fetchInit);
-      if (!r.ok) {
-        const err = new Error("HTTP " + r.status);
-        err.status = r.status;
-        throw err;
+      let data;
+      if (formData) {
+        // XHR, not fetch: fetch has no upload progress, and a phone video
+        // can take a minute to go up.
+        const res = await this._postWithProgress(this._endpoint, formData, clientId);
+        if (!res.ok) {
+          const err = new Error(sendErrorMessage(res.status, res.json));
+          err.status = res.status;
+          throw err;
+        }
+        data = res.json || {};
+      } else {
+        const r = await fetch(this._endpoint, fetchInit);
+        if (!r.ok) {
+          const body = await r.json().catch(() => null);
+          const err = new Error(sendErrorMessage(r.status, body));
+          err.status = r.status;
+          throw err;
+        }
+        data = await r.json().catch(() => ({}));
       }
-      const data = await r.json().catch(() => ({}));
       // Backends that return the stored user row (podman-exec) confirm
       // the echo right away instead of waiting for the next poll.
       if (data && data.user && typeof data.user === "object") this._renderRow(data.user);
@@ -1182,6 +1399,7 @@ export class AliceChatElement extends HTMLElement {
       // Ask the server before showing a failure.
       const ambiguous = !e.status || e.status >= 500;
       const landed = ambiguous ? await this._sendLanded(clientId) : false;
+      this._clearProgress(clientId);
       if (!landed) {
         // Restore pending attachments so the user can retry — matches
         // the clear-on-dispatch (not clear-on-success) UX contract.
@@ -1189,6 +1407,7 @@ export class AliceChatElement extends HTMLElement {
           this._attachments = files.slice();
           this._renderAttachments();
         }
+        if (e.status === 413 || e.status === 415) this._showComposerError(e.message);
         this._markSendFailed(clientId, {text, files, replyTo}, e);
         this.setWorking(false);
         this._emit("alice-chat-error", {phase: "send", error: String(e)});
@@ -1196,6 +1415,7 @@ export class AliceChatElement extends HTMLElement {
       }
     }
 
+    this._clearProgress(clientId);
     // If the backend returned an inline reply (podman-exec mode), render
     // it now and clear the indicator — no polling needed.
     if (inlineReply) {
@@ -1228,6 +1448,71 @@ export class AliceChatElement extends HTMLElement {
       }
     };
     setTimeout(tick, 1500);
+  }
+
+  // multipart POST via XHR with an in-bubble progress bar. Resolves
+  // ``{ok, status, json}``; rejects (no ``status``) on a network error.
+  _postWithProgress(url, formData, clientId) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url, true);
+      xhr.withCredentials = true;
+      const bar = this._progressBar(clientId);
+      if (bar) {
+        xhr.upload.addEventListener("progress", (ev) => {
+          if (ev.lengthComputable) bar.update(ev.loaded, ev.total);
+        });
+        xhr.upload.addEventListener("load", () => bar.update(1, 1));
+      }
+      xhr.onload = () => {
+        let json = null;
+        try { json = JSON.parse(xhr.responseText || "null"); } catch {}
+        resolve({ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, json});
+      };
+      xhr.onerror = () => reject(new Error("Load failed"));
+      xhr.onabort = () => reject(new Error("Upload aborted"));
+      xhr.ontimeout = () => reject(new Error("Upload timed out"));
+      xhr.send(formData);
+    });
+  }
+
+  _progressBar(clientId) {
+    const el = this._rendered.get("cid:" + clientId);
+    if (!el) return null;
+    el.querySelector(".upload-progress")?.remove();
+    const box = document.createElement("div");
+    box.className = "upload-progress";
+    box.setAttribute("part", "upload-progress");
+    box.setAttribute("role", "progressbar");
+    box.setAttribute("aria-valuemin", "0");
+    box.setAttribute("aria-valuemax", "100");
+    const label = document.createElement("span");
+    label.textContent = "Uploading…";
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    const fill = document.createElement("span");
+    bar.appendChild(fill);
+    box.append(bar, label);
+    el.insertBefore(box, el.querySelector(".ts"));
+    (this._progress ||= new Map()).set(clientId, box);
+    this._repin();
+    return {
+      update: (loaded, total) => {
+        const pct = total ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+        fill.style.width = pct + "%";
+        box.setAttribute("aria-valuenow", String(pct));
+        box.classList.toggle("processing", !!total && loaded >= total);
+        label.textContent = uploadProgressLabel(loaded, total);
+      },
+    };
+  }
+
+  _clearProgress(clientId) {
+    // Remove the exact box we created: the bubble holding it may have
+    // been swapped for the server row (or not) by the time we get here.
+    this._progress?.get(clientId)?.remove();
+    this._progress?.delete(clientId);
+    this._rendered.get("cid:" + clientId)?.querySelector(".upload-progress")?.remove();
   }
 
   // True when the server's history holds our ``client_id`` — the POST
@@ -1267,7 +1552,10 @@ export class AliceChatElement extends HTMLElement {
     bar.className = "send-failed";
     bar.setAttribute("part", "send-failed");
     const msg = document.createElement("span");
-    msg.textContent = "Not sent";
+    // Client errors say why (e.g. "clip.mov is over the 500 MB limit");
+    // network / server failures keep the short label + retry.
+    const why = err && err.status >= 400 && err.status < 500 ? String(err.message || "") : "";
+    msg.textContent = why ? "Not sent — " + why : "Not sent";
     msg.title = String(err.message || err);
     const btn = document.createElement("button");
     btn.type = "button";
@@ -1291,6 +1579,54 @@ export class AliceChatElement extends HTMLElement {
     if (!on && this._working_label) this._working_label.textContent = "Alice is working…";
   }
 
+  // ── jump-to-latest ──
+  _endJump() {
+    this._jumping = false;
+    clearTimeout(this._jumpTimer);
+    this._jumpTimer = 0;
+  }
+
+  _updateJump() {
+    const btn = this._jumpBtn;
+    if (!btn || !this._log) return;
+    const st = jumpButtonState({
+      distance: distanceFromBottom(this._log),
+      unread: this._unread,
+      jumping: this._jumping,
+    });
+    btn.hidden = !st.visible;
+    btn.classList.toggle("has-new", !!st.label);
+    this._jumpLabel.textContent = st.label;
+    btn.setAttribute("aria-label", st.label
+      ? "Jump to latest messages (" + st.label + ")" : "Jump to latest messages");
+  }
+
+  // A new row / draft landed at the bottom: follow it when stuck,
+  // otherwise count it on the jump button.
+  _afterAppend({count = true} = {}) {
+    if (this._stickToBottom) {
+      this._log.scrollTop = this._log.scrollHeight;
+    } else if (count) {
+      this._unread += 1;
+    }
+    this._updateJump();
+  }
+
+  _repin() {
+    if (this._stickToBottom && this._log) this._log.scrollTop = this._log.scrollHeight;
+    this._updateJump();
+  }
+
+  _showComposerError(msg) {
+    const el = this._composerErr;
+    if (!el) return;
+    this._status.textContent = msg;
+    el.textContent = msg;
+    el.hidden = !msg;
+    clearTimeout(this._errTimer);
+    if (msg) this._errTimer = setTimeout(() => { el.hidden = true; }, 8000);
+  }
+
   // ── attachments ──
   _onFiles(ev) {
     const files = Array.from(ev.target.files || []);
@@ -1306,15 +1642,18 @@ export class AliceChatElement extends HTMLElement {
   }
 
   _addAttachment(f) {
-    const err = validateAttachment(f, this._attachments.length);
+    const err = this._attachments.length >= this._maxFiles
+      ? "At most " + this._maxFiles + " attachments."
+      : validateAttachment(f, 0);
     if (err) {
-      this._status.textContent = err;
+      this._showComposerError(err);
       return;
     }
     if (f.size > MAX_PER_FILE) { // belt-and-braces; validate already checks
-      this._status.textContent = f.name + " is too large";
+      this._showComposerError(f.name + " is too large");
       return;
     }
+    this._showComposerError("");
     this._attachments.push(f);
     this._renderAttachments();
   }
@@ -1328,7 +1667,8 @@ export class AliceChatElement extends HTMLElement {
       const chip = document.createElement("span");
       chip.className = "attachment-chip";
       const label = document.createElement("span");
-      label.textContent = (f.name || "file") + " · " + Math.ceil((f.size || 0) / 1024) + " KB";
+      label.textContent = (isVideoAttachment(f) ? "🎬 " : "")
+        + (f.name || "file") + " · " + formatBytes(f.size || 0);
       const rm = document.createElement("button");
       rm.type = "button";
       rm.setAttribute("aria-label", "Remove attachment");
@@ -1606,8 +1946,11 @@ export class AliceChatElement extends HTMLElement {
     this._drafts.clear();
     if (this._log) this._log.innerHTML = "";
     this._stickToBottom = true;
+    this._unread = 0;
+    this._endJump();
     await this._loadHistory();
     if (this._log) this._log.scrollTop = this._log.scrollHeight;
+    this._updateJump();
   }
 
   _emit(name, detail) {
@@ -1629,6 +1972,14 @@ function draftKeyOf(row) {
 function _esc(s) {
   return String(s || "").replace(/[&<>"]/g,
     c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+}
+
+function _fmtDuration(s) {
+  s = Number(s) || 0;
+  if (s < 60) return s.toFixed(1) + " s";
+  const m = Math.floor(Math.round(s) / 60);
+  const sec = Math.round(s) % 60;
+  return m + ":" + String(sec).padStart(2, "0");
 }
 
 const _IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
