@@ -43,7 +43,6 @@ from alice_speaking import turn_runner as tr_mod
 from core.events import CapturingEmitter
 from core.kernel import KernelSpec
 from kernels.pi import kernel as pi_kernel_mod
-from kernels.pi import mcp_bridge
 from kernels.pi.kernel import PiKernel, _StallWatch, _mcp_bridge_extension_path
 from kernels.pi.steer import PiSteerInbox
 from kernels.pi.translator import PiEventTranslator, progress_message
