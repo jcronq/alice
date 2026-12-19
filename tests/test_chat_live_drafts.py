@@ -107,14 +107,17 @@ def test_extractor_key_text_inside_another_value_is_ignored() -> None:
 
 
 class _Push:
+    """Records draft-wire events; ``activity`` (metadata) goes to its own list."""
+
     def __init__(self, fail: bool = False) -> None:
         self.events: list[dict] = []
+        self.activity: list[dict] = []
         self.fail = fail
 
     async def __call__(self, channel: Any, event: dict) -> None:
         if self.fail:
             raise RuntimeError("socket gone")
-        self.events.append(event)
+        (self.activity if event.get("type") == "activity" else self.events).append(event)
 
     def types(self) -> list[str]:
         return [e["type"] for e in self.events]
@@ -235,6 +238,59 @@ async def test_close_cancels_orphan_drafts() -> None:
     await st.close()
     assert push.types() == ["draft", "draft_cancel"]
     assert st.closed
+
+
+@pytest.mark.asyncio
+async def test_close_keeps_unfinished_send_when_nothing_delivered() -> None:
+    """The only reply text of the turn is never retracted."""
+    push = _Push()
+    st = _streamer(push)
+    await st.on_stream_delta(StreamDelta(kind="tool_start", key="k", name="send_message"))
+    await st.on_stream_delta(StreamDelta(kind="tool_input", key="k", delta='{"recipient": "self", "message": "Half'))
+    await st.close()
+    assert push.types() == ["draft"]
+
+
+@pytest.mark.asyncio
+async def test_close_cancels_superseded_send_once_a_reply_was_delivered() -> None:
+    push = _Push()
+    st = _streamer(push)
+    await st.on_stream_delta(StreamDelta(kind="tool_start", key="k1", name="send_message"))
+    await st.on_stream_delta(StreamDelta(kind="tool_input", key="k1", delta='{"recipient": "self", "message": "Fir'))
+    await _stream_send(st, "k2", {"recipient": "self", "message": "Second"})
+    await st.on_tool_use("send_message", {"recipient": "self", "message": "Second"}, "x")
+    await st.finalize("Second")
+    await st.close()
+    cancels = [e["reply_index"] for e in push.events if e["type"] == "draft_cancel"]
+    # Replies pair with drafts in call order, so the reply lands on index 0
+    # and the leftover draft (1) is the one retired.
+    assert cancels == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["arg", "flag"])
+async def test_failed_turn_keeps_every_partial_draft(how: str) -> None:
+    push = _Push()
+    st = _streamer(push)
+    await st.on_stream_delta(StreamDelta(kind="text", key="a1:0", delta="partial narration"))
+    if how == "flag":
+        st.turn_failed = True
+        await st.close()
+    else:
+        await st.close(failed=True)
+    assert "draft_cancel" not in push.types() and st.closed
+
+
+@pytest.mark.asyncio
+async def test_activity_is_metadata_only_and_transitions_once() -> None:
+    push = _Push()
+    st = _streamer(push)
+    await st.on_stream_delta(StreamDelta(kind="thinking_start", key="a1:0"))
+    await st.on_stream_delta(StreamDelta(kind="thinking_start", key="a1:0"))  # no repeat
+    await _stream_send(st, "a1:1", {"recipient": "self", "message": "Answer"})
+    await st.on_stream_delta(StreamDelta(kind="thinking_start", key="a2:0"))
+    assert [a["state"] for a in push.activity] == ["thinking", "writing", "thinking"]
+    assert all(set(a) == {"type", "turn_id", "state"} for a in push.activity)
 
 
 @pytest.mark.asyncio
@@ -413,6 +469,40 @@ async def test_pi_translator_maps_deltas(stream_partial) -> None:
     assert [d.delta for d in h.deltas if d.kind == "text"] == ["Sure."]
     # Text result accumulation unchanged.
     assert tr.to_kernel_result().text == "Sure."
+
+
+@pytest.mark.asyncio
+async def test_pi_thinking_maps_to_metadata_only_delta() -> None:
+    """Qwen via llama.cpp: reasoning_content → pi thinking_* events. Only
+    a content-free ``thinking_start`` delta may come out of the kernel."""
+    secret = "my private chain of thought"
+    tr = PiEventTranslator(lambda *a, **k: None, stream_partial=True)
+    h = _Collect()
+    partial = {"role": "assistant", "content": [{"type": "thinking", "thinking": secret}]}
+    for ame in (
+        {"type": "thinking_start", "contentIndex": 0, "partial": partial},
+        {"type": "thinking_delta", "contentIndex": 0, "delta": secret, "partial": partial},
+        {"type": "thinking_end", "contentIndex": 0, "content": secret, "partial": partial},
+    ):
+        await tr.handle({"type": "message_update", "assistantMessageEvent": ame}, [h])
+    assert [d.kind for d in h.deltas] == ["thinking_start"]
+    assert h.deltas[0].delta == "" and h.deltas[0].name is None
+
+
+@pytest.mark.asyncio
+async def test_anthropic_thinking_block_maps_to_metadata_only_delta(monkeypatch, _emitter_cls) -> None:
+    msgs = [
+        _se({"type": "message_start", "message": {}}),
+        _se({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+        _se({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "SECRET"}}),
+        _se({"type": "content_block_stop", "index": 0}),
+        _result("s1"),
+    ]
+    kernel = _anthropic_kernel(monkeypatch, msgs, {})
+    h = _Collect()
+    await kernel.run("p", KernelSpec(model="m", stream_partial=True), handlers=[h])
+    assert [d.kind for d in h.deltas] == ["thinking_start", "block_end"]
+    assert all("SECRET" not in d.delta for d in h.deltas)
 
 
 @pytest.mark.asyncio
