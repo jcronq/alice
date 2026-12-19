@@ -65,7 +65,7 @@ from . import worker_report as worker_report_module
 from .domain import principals as principals_module
 from .domain import session_state
 from .domain.principals import AddressBook
-from .domain.turn_log import TurnLog
+from .domain.turn_log import TurnLog, new_turn
 from .infra import config as config_module
 from .infra.config import Config
 from .infra.events import EventLogger
@@ -108,6 +108,12 @@ from .transports import (
 # ``from alice_speaking.daemon import …Event`` paths working.
 from .diagnostics import ContextProbe
 from .internal.mid_turn_store import MidTurnStore, recover as recover_mid_turn
+from .internal.inbound_journal import (
+    InboundJournal,
+    JournaledQueue,
+    recover as recover_inbound,
+    write_cut_off_surface,
+)
 from .internal import bg_inbox as bg_inbox_module
 from .internal import steerable_dispatch as dispatch_row_module
 from kernels.pi.steer import PiSteerInbox
@@ -208,9 +214,15 @@ class SpeakingDaemon:
             if cfg.signal_account
             else None
         )
+        # Inbound requests that haven't finished a turn yet (queued or
+        # running). Leftovers at startup = cut off by a restart; see
+        # :meth:`_recover_inbound_journal`.
+        self._inbound_journal = InboundJournal(cfg.state_dir / "inbound-journal")
         self.signal_transport: Optional[SignalTransport] = None
         if self.signal:
-            self.signal_transport = SignalTransport(signal_client=self.signal)
+            self.signal_transport = SignalTransport(
+                signal_client=self.signal, inbound_journal=self._inbound_journal
+            )
             self.signal_transport._outbound_only = cfg.signal_outbound_only
         self.dedup = DedupStore(cfg.seen_path)
         self.turns = TurnLog(cfg.turn_log_path)
@@ -241,11 +253,14 @@ class SpeakingDaemon:
         # ACTUAL kernel cwd here so the preflight checks the right
         # location.
         self._skills_cwd = cfg.state_dir / "alice-skills" / "speaking"
-
+        # Harness decides where a resumable transcript lives (pi's
+        # --session-dir vs Claude's per-cwd store); see
+        # :meth:`_persisted_session_exists`.
+        self._model_config = factory_module.build_model_config(cfg)
         initial_session_id: Optional[str] = None
         persisted = session_state.read(self._session_path)
         if persisted is not None:
-            if session_state.sdk_session_exists(self._skills_cwd, persisted.session_id):
+            if self._persisted_session_exists(persisted.session_id):
                 initial_session_id = persisted.session_id
                 log.info(
                     "loaded persisted session %s (saved_at=%s)",
@@ -254,10 +269,10 @@ class SpeakingDaemon:
                 )
             else:
                 log.warning(
-                    "persisted session %s has no SDK JSONL under %s; "
-                    "starting cold (cwd may have changed since persist)",
+                    "persisted session %s has no transcript on disk "
+                    "(harness=%s); starting cold",
                     persisted.session_id,
-                    self._skills_cwd,
+                    self._model_config.speaking.harness,
                 )
                 session_state.clear(self._session_path)
 
@@ -534,7 +549,9 @@ class SpeakingDaemon:
         # event type, the registry routes by ``type(event)`` (Phase 3
         # of plan 01). No Union annotation — the closed set lives in
         # the registry, not here.
-        self._queue: asyncio.Queue = asyncio.Queue(maxsize=64)
+        self._queue: JournaledQueue = JournaledQueue(
+            self._inbound_journal, maxsize=64
+        )
         # Phase 3 / 5 of plan 01: dispatcher routes by event type
         # via a registry instead of an isinstance ladder. Signal is
         # intentionally omitted — its events flow through the
@@ -562,8 +579,8 @@ class SpeakingDaemon:
         # backend speaking will run on. Missing → subscription default
         # (today's behaviour). The auth env-mutation happens in
         # :meth:`run` once the daemon is actually about to dispatch
-        # turns; here we only resolve the spec.
-        self._model_config = factory_module.build_model_config(cfg)
+        # turns; here we only resolve the spec. (``self._model_config``
+        # is resolved earlier, before the session.json preflight.)
         # Plan 04 Phase 7: install the mind-aware prompt loader as
         # the package-level singleton so every ``prompts.load(...)``
         # call site (compaction, transport build_prompt, surface /
@@ -755,6 +772,10 @@ class SpeakingDaemon:
             },
         )
         self.turn_runner.session_id = initial_session_id
+        # Before any producer starts: requests a previous process died
+        # holding become interrupted turn-log entries (so the bootstrap
+        # preamble shows them) + a notice on the next turn + one wake.
+        self._recover_inbound_journal()
         # Chat rewind / edit / delete (context_rewind.py): per-turn
         # checkpoints + session forking. ``store`` is None on harnesses
         # with no rewindable transcript; the HTTP routes then 501.
@@ -1318,12 +1339,17 @@ class SpeakingDaemon:
                 async with self._turn_lock:
                     self.face.set_state("thinking")
                     try:
+                        self._queue.begin([event])
                         await self._pre_turn(event)
                         await source.handle(ctx, event)
                     finally:
                         self.face.set_idle()
+                # Not reached on cancellation: a cut-off turn keeps its
+                # journal record for the next process to recover.
+                self._queue.finish([event])
             except Exception:
                 log.exception("consumer error handling %s", type(event).__name__)
+                self._queue.finish([event])
             finally:
                 self._queue.task_done()
 
@@ -1645,6 +1671,51 @@ class SpeakingDaemon:
             channel=key,
             message_count=len(pending),
         )
+
+    def _persisted_session_exists(self, session_id: str) -> bool:
+        """Does ``session.json``'s id still have a transcript to resume?
+
+        Claude Code keeps transcripts under the kernel cwd; pi keeps
+        them in its ``--session-dir`` (see :mod:`kernels.pi.kernel`).
+        """
+        harness = self._model_config.speaking.harness
+        if harness == "pi-mono":
+            from kernels.pi.kernel import pi_session_exists
+
+            return pi_session_exists(session_id)
+        return session_state.sdk_session_exists(self._skills_cwd, session_id)
+
+    def _recover_inbound_journal(self) -> None:
+        """Startup: journal leftovers are requests the previous process
+        was running or still had queued when it died. Never blocks boot."""
+        try:
+            recovered = recover_inbound(
+                self._inbound_journal,
+                self._append_interrupted_turn,
+                emit=self.events.emit,
+            )
+        except Exception:  # noqa: BLE001
+            log.exception("inbound journal recovery failed")
+            return
+        if not recovered:
+            return
+        log.info("recovered %d cut-off request(s) from the inbound journal", len(recovered))
+        self.turn_runner.note_interrupted(recovered)
+        try:
+            write_cut_off_surface(self._surface_watcher.surface_dir, recovered)
+        except Exception:  # noqa: BLE001
+            log.exception("could not write cut-off-requests surface")
+
+    def _append_interrupted_turn(self, record: dict, reason: str) -> None:
+        turn = new_turn(
+            sender_number=str(record.get("sender_number") or ""),
+            sender_name=str(record.get("sender_name") or ""),
+            inbound=str(record.get("text") or ""),
+            interrupted=reason,
+        )
+        if record.get("ts"):
+            turn.ts = float(record["ts"])
+        self.turns.append(turn)
 
     def _recover_mid_turn_inbox(self) -> None:
         """Startup: leftover durable records mean the previous process

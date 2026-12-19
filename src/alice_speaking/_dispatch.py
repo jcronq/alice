@@ -74,6 +74,34 @@ def _tool_calls_snapshot(ctx: DaemonContext) -> list[dict]:
     ]
 
 
+def _interrupted_snapshot(
+    ctx: DaemonContext, inbound: list[tuple[str, str]]
+) -> Optional[str]:
+    """Return why the just-finished turn was cut off (``"stalled"`` /
+    ``"timeout"``) or ``None``, and queue its inbound ``(sender_name,
+    text)`` pairs so the next turn is told "this request was cut off".
+
+    Consumes ``runner.last_interrupted`` so a handler that fails before
+    reaching the kernel never inherits the previous turn's flag.
+    """
+    runner = getattr(ctx, "turn_runner", None)
+    if runner is None:
+        return None
+    reason = getattr(runner, "last_interrupted", None)
+    if not reason:
+        return None
+    runner.last_interrupted = None
+    note = getattr(runner, "note_interrupted", None)
+    if note is not None:
+        note(
+            [
+                {"sender_name": name, "text": text, "reason": reason}
+                for name, text in inbound
+            ]
+        )
+    return reason
+
+
 def _tool_calls_with_input_snapshot(ctx: DaemonContext) -> list[dict]:
     """Return the raw captured tool calls (name + id + truncated input).
 
@@ -597,6 +625,9 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         # `[alice]` lines for what was a single reply.
         vault_context, vault_candidates = _vault_snapshot(ctx)
         tool_calls = _tool_calls_snapshot(ctx)
+        interrupted = _interrupted_snapshot(
+            ctx, [(sender_name, ev.envelope.body or "") for ev in batch]
+        )
         for i, ev in enumerate(batch):
             is_last = i == len(batch) - 1
             ctx.turns.append(
@@ -612,6 +643,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                     vault_context=vault_context if is_last else None,
                     vault_candidates=vault_candidates if is_last else None,
                     tool_calls=tool_calls if is_last else [],
+                    interrupted=interrupted,
                 )
             )
         ctx.events.emit(
@@ -766,6 +798,9 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
         tool_calls = _tool_calls_snapshot(ctx)
+        interrupted = _interrupted_snapshot(
+            ctx, [(msg.principal.display_name, msg.text)]
+        )
         ctx.turns.append(
             new_turn(
                 sender_number=msg.principal.native_id,
@@ -776,6 +811,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
                 vault_context=vault_context,
                 vault_candidates=vault_candidates,
                 tool_calls=tool_calls,
+                interrupted=interrupted,
             )
         )
         ctx.events.emit(
@@ -860,6 +896,9 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
         tool_calls = _tool_calls_snapshot(ctx)
+        interrupted = _interrupted_snapshot(
+            ctx, [(msg.principal.display_name, msg.text)]
+        )
         ctx.turns.append(
             new_turn(
                 sender_number=msg.principal.native_id,
@@ -870,6 +909,7 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
                 vault_context=vault_context,
                 vault_candidates=vault_candidates,
                 tool_calls=tool_calls,
+                interrupted=interrupted,
             )
         )
         ctx.events.emit(
@@ -947,6 +987,9 @@ async def handle_discord(ctx: DaemonContext, event: "DiscordEvent") -> None:
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
         tool_calls = _tool_calls_snapshot(ctx)
+        interrupted = _interrupted_snapshot(
+            ctx, [(msg.principal.display_name, msg.text)]
+        )
         ctx.turns.append(
             new_turn(
                 sender_number=msg.principal.native_id,
@@ -957,6 +1000,7 @@ async def handle_discord(ctx: DaemonContext, event: "DiscordEvent") -> None:
                 vault_context=vault_context,
                 vault_candidates=vault_candidates,
                 tool_calls=tool_calls,
+                interrupted=interrupted,
             )
         )
         ctx.events.emit(
@@ -1032,6 +1076,9 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
         tool_calls = _tool_calls_snapshot(ctx)
+        interrupted = _interrupted_snapshot(
+            ctx, [(msg.principal.display_name, msg.text)]
+        )
         ctx.turns.append(
             new_turn(
                 sender_number=msg.principal.native_id,
@@ -1042,6 +1089,7 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
                 vault_context=vault_context,
                 vault_candidates=vault_candidates,
                 tool_calls=tool_calls,
+                interrupted=interrupted,
             )
         )
         ctx.events.emit(
@@ -1134,6 +1182,9 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
         tool_calls = _tool_calls_snapshot(ctx)
+        interrupted = _interrupted_snapshot(
+            ctx, [(msg.principal.display_name, msg.text)]
+        )
         ctx.turns.append(
             new_turn(
                 sender_number=msg.principal.native_id,
@@ -1144,6 +1195,7 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
                 vault_context=vault_context,
                 vault_candidates=vault_candidates,
                 tool_calls=tool_calls,
+                interrupted=interrupted,
             )
         )
         ctx.events.emit(
@@ -1220,6 +1272,9 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
         tool_calls = _tool_calls_snapshot(ctx)
+        interrupted = _interrupted_snapshot(
+            ctx, [(msg.principal.display_name, msg.text)]
+        )
         ctx.turns.append(
             new_turn(
                 sender_number=msg.principal.native_id,
@@ -1230,6 +1285,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
                 vault_context=vault_context,
                 vault_candidates=vault_candidates,
                 tool_calls=tool_calls,
+                interrupted=interrupted,
             )
         )
         ctx.events.emit(

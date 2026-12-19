@@ -38,6 +38,9 @@ translator's ``session`` event and flows back to speaking so the
 session-dir degrades to ephemeral ``--no-session`` with a
 ``pi_session_dir_unavailable`` event — never crash the turn over
 missing persistence.
+The speaking daemon persists the id in ``inner/state/session.json``
+and validates it at boot with :func:`pi_session_exists` (2026-12-19),
+so a restart resumes the real pi session, not a turn_log summary.
 
 MCP tools (2026-12-16): pi has no MCP client, so PiKernel bridges
 streamable-HTTP MCP servers listed in ``$ALICE_PI_MCP_CONFIG`` (default
@@ -118,7 +121,7 @@ from .transport import stream_pi_events
 from .translator import PiEventTranslator
 
 
-__all__ = ["PiKernel", "PiTurnStalled"]
+__all__ = ["PiKernel", "PiTurnStalled", "pi_session_exists"]
 
 
 class PiTurnStalled(Exception):
@@ -281,6 +284,17 @@ def _pi_session_file_exists(session_dir: str, session_id: str) -> bool:
         # is writable later) so continuity recovers on the next turn.
         return False
     return False
+
+
+def pi_session_exists(session_id: Optional[str]) -> bool:
+    """True iff ``session_id`` has a session JSONL in the resolved
+    session dir — i.e. ``resume=session_id`` would really resume.
+
+    The speaking daemon uses this to validate a persisted session id at
+    startup and before each turn (the Claude preflight checks the SDK's
+    path, which never holds pi sessions).
+    """
+    return _pi_session_file_exists(_resolve_session_dir(), (session_id or "").strip())
 
 
 def _thinking_to_pi_arg(level: Optional[ThinkingLevel]) -> str:
