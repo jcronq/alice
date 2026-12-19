@@ -50,7 +50,9 @@
 //   {type:"chat.turn", turn_id, phase:"start"|"end", since?, outcome?}
 //   {type:"snapshot", drafts?:[chat.draft…], working?, since?, activity?, step?, detail?,
 //                     traces?:[trace row…]}
-//   {type:"chat.trace", turn_id, step}               one thinking / tool-call step
+//   {type:"chat.trace", turn_id, step, after_at?}    one thinking / tool-call step
+//                       (after_at: the user message the turn answers — status-
+//                       site rows have no turn_id; the block anchors below it)
 //
 // Thinking + tool-call block (optional, backend-driven — alice-console
 // with ALICE_CONSOLE_CHAT_TRACE): ``chat.trace`` steps and stored rows
@@ -1545,8 +1547,8 @@ export class AliceChatElement extends HTMLElement {
     if (!tid || !p.step) return;
     let t = this._traces.get(tid);
     if (!t) {
-      t = this._upsertTrace({id: "trace:" + tid, variant: "trace", turn_id: tid, steps: []},
-        {live: true});
+      t = this._upsertTrace({id: "trace:" + tid, variant: "trace", turn_id: tid, steps: [],
+        ...(p.after_at ? {after_at: String(p.after_at)} : {})}, {live: true});
       if (!t) return;
     }
     t.row.steps = mergeTraceStep(t.row.steps, p.step);
@@ -1565,10 +1567,16 @@ export class AliceChatElement extends HTMLElement {
       if (prepend) {
         this._log.insertBefore(t.el, this._log.firstChild);
       } else {
-        // Sits above the turn's reply (or its streaming draft).
-        const anchor = Array.from(this._log.children).find(
+        // Sits above the turn's reply (or its streaming draft). Status-site
+        // rows carry no turn_id: there the block goes right below the
+        // message the turn answered (``after_at``).
+        const kids = Array.from(this._log.children);
+        const anchor = kids.find(
           c => c !== t.el && ((c._row && String(c._row.turn_id || "") === tid) || c._draftTurn === tid));
+        const after = !anchor && row.after_at ? kids.find(
+          c => c._row && c._row.from === "jason" && c._row.at === row.after_at) : null;
         if (anchor) this._log.insertBefore(t.el, anchor);
+        else if (after && after.nextSibling) this._log.insertBefore(t.el, after.nextSibling);
         else { this._log.appendChild(t.el); this._afterAppend({count: false}); }
       }
     } else if (steps) {
