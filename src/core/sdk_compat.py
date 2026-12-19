@@ -58,6 +58,10 @@ def looks_like_missing_session(exc: BaseException) -> bool:
     if name in _SESSION_MISSING_EXC_NAMES:
         return True
     msg = str(exc).lower()
+    # pi: ``pi exited 1: No session found matching '<id>'`` when
+    # ``--session`` names a transcript it can't load.
+    if "no session found" in msg:
+        return True
     return "session" in msg and (
         "not found" in msg or "no such" in msg or "does not exist" in msg
     )
