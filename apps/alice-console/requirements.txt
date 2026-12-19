@@ -7,5 +7,7 @@ ruamel.yaml
 python-multipart
 webauthn
 # voice mode (backend/voice.py): local CPU STT + TTS
-faster-whisper
+faster-whisper   # clip decode (PyAV) + ALICE_CONSOLE_STT=whisper
+onnx-asr[cpu,hub]  # Parakeet TDT STT
 kokoro-onnx
+av<18            # av 19 dropped open(metadata_errors=) that faster-whisper 1.2 passes
