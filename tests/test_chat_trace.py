@@ -202,7 +202,33 @@ async def test_duplicate_tool_use_is_ignored_and_steps_are_capped(monkeypatch) -
     await st.on_tool_use("Read", {"file_path": "/a"}, "tu1")
     for i in range(2, 8):
         await st.on_tool_use("Read", {"file_path": f"/{i}"}, f"tu{i}")
-    assert len(push.last_steps()) == 3
+    assert len(st._steps) == 3
+    # Sliding window: the NEWEST steps are kept and still pushed, so a
+    # long turn's live block keeps moving (regression: first-N froze it).
+    assert list(st._steps) == ["tc:tu5", "tc:tu6", "tc:tu7"]
+    assert push.traces()[-1]["id"] == "tc:tu7"
+    await st.on_tool_result("tu7", "ok", False)
+    assert push.traces()[-1]["state"] == "done"
+    await st.on_tool_result("tu1", "late", False)  # evicted: ignored
+    assert push.traces()[-1]["id"] == "tc:tu7"
+
+
+@pytest.mark.asyncio
+async def test_window_evicts_finished_before_running_thinking(monkeypatch) -> None:
+    monkeypatch.setattr(drafts_module, "TRACE_MAX_STEPS", 2)
+    push = _Push()
+    st = _streamer(push)
+    await st.on_stream_delta(StreamDelta(kind="thinking_start", key="k0"))
+    await st.on_tool_use("Read", {"file_path": "/a"}, "tu1")
+    await st.on_tool_use("Read", {"file_path": "/b"}, "tu2")
+    # Nothing finished yet, so the oldest (the open thinking step) goes;
+    # streaming more thinking into the evicted step must not raise.
+    await st.on_stream_delta(StreamDelta(kind="thinking", key="k0", delta="x"))
+    assert list(st._steps) == ["tc:tu1", "tc:tu2"] and not st.failed
+    await st.on_tool_result("tu1", "ok", False)
+    await st.on_tool_use("Read", {"file_path": "/c"}, "tu3")
+    # A finished step is evicted before a still-running one.
+    assert list(st._steps) == ["tc:tu2", "tc:tu3"]
 
 
 @pytest.mark.asyncio
