@@ -56,7 +56,14 @@ Wire protocol (line-delimited JSON, UTF-8):
     {"type": "draft_cancel", "turn_id",            -- drop that draft bubble
      "reply_index"}
     {"type": "reply", "turn_id", "reply_index",    -- final text for that draft;
-     "text"}                                          precedes the usual chunks
+     "text", "attachments"?}                          precedes the usual chunks.
+                                                       "attachments" (only when
+                                                       send_message carried files):
+                                                       [{path, name, bytes,
+                                                       content_type}] — path is a
+                                                       durable in-container copy
+                                                       (<outbox>/chat/, swept
+                                                       after 2 days) to copy out.
     {"type": "trace", "turn_id", "step"}           -- ONLY when the message
                                                        carried ``"trace": true``:
                                                        one redacted thinking /

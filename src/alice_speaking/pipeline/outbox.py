@@ -123,7 +123,10 @@ class OutboxRouter:
             channel.transport == "signal",
         )
         if attachments and not supports_files:
-            log.warning(
+            # CLI/WS: the files already rode the live-draft ``reply``
+            # event (daemon._finalize_draft); the chunk path is text-only.
+            log_fn = log.debug if channel.transport in ("cli", "ws") else log.warning
+            log_fn(
                 "ignoring %d attachment(s) for %s reply; transport "
                 "doesn't support outbound files yet",
                 len(attachments),

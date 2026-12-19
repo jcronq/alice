@@ -100,6 +100,7 @@ import {
   rowIsActionable,
   describeMutation,
   isVideoAttachment,
+  attachmentDownloadHref,
   formatBytes,
   uploadProgressLabel,
   sendErrorMessage,
@@ -165,6 +166,16 @@ const HTML = `
   </form>
 </section>
 <p class="offscreen" aria-live="polite" data-role="status"></p>
+<div class="lightbox" part="lightbox" role="dialog" aria-modal="true" aria-label="Image" hidden>
+  <div class="lb-bar">
+    <span class="lb-name"></span>
+    <a class="att-dl lb-dl" part="attachment-download" role="button">
+      <span class="dl-icon" aria-hidden="true"></span><span class="dl-label">Download</span>
+    </a>
+    <button type="button" class="lb-close" aria-label="Close">✕</button>
+  </div>
+  <img class="lb-img" alt="">
+</div>
 <div class="msg-sheet-backdrop" part="sheet-backdrop" hidden>
   <div class="msg-sheet" part="sheet" role="dialog" aria-modal="true" aria-label="Message actions">
     <div class="sheet-excerpt"></div>
@@ -438,6 +449,119 @@ const STYLE = `
 }
 .chat-bubble a.bubble-attachment-chip:hover {
   background: rgba(255,255,255,0.14);
+}
+/* Every attachment carries an explicit, always-visible download button
+   (≥44px touch target — never hover-only). */
+.chat-bubble .att-item { position: relative; display: flex; max-width: 100%; }
+/* Block (not flex) + its own cap: a flex item would size to the photo's
+   natural width and push the corner button off the thumbnail. */
+.chat-bubble .att-item.att-image {
+  display: block;
+  align-self: flex-start;  /* never stretch to a taller neighbour (video) */
+  line-height: 0;
+  max-width: min(280px, 100%);
+}
+.chat-bubble .att-item.att-image .attachment-link img.attachment { max-width: 100%; }
+.chat-bubble .att-item.att-file { align-items: center; gap: 6px; }
+.chat-bubble .att-item.att-video { flex-direction: column; }
+.chat-bubble .att-item.att-video .att-row {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.chat-bubble .att-item.att-video .video-caption { flex: 1 1 auto; min-width: 0; }
+.att-dl {
+  box-sizing: border-box;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  border-radius: 22px;
+  border: 1px solid var(--ac-border);
+  background: rgba(127,127,127,0.18);
+  color: var(--ac-fg);
+  font: inherit;
+  font-size: 0.8rem;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.att-dl:hover { background: rgba(127,127,127,0.3); }
+.att-dl:focus-visible { outline: 2px solid #7aa5d6; outline-offset: 2px; }
+.att-dl .dl-icon {
+  width: 18px; height: 18px; flex: 0 0 18px;
+  background: currentColor;
+  -webkit-mask: var(--ac-dl-icon) center / contain no-repeat;
+  mask: var(--ac-dl-icon) center / contain no-repeat;
+}
+:host {
+  --ac-dl-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v12M6.5 10.5 12 16l5.5-5.5M4 20h16'/%3E%3C/svg%3E");
+}
+/* On an image thumbnail: icon-only, pinned to the corner, high contrast
+   over any picture. */
+.chat-bubble .att-image .att-dl {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 0;
+  width: 44px;
+  background: rgba(0,0,0,0.62);
+  border-color: rgba(255,255,255,0.35);
+  color: #fff;
+}
+.chat-bubble .att-image .att-dl .dl-label {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+.chat-bubble .attachment-link { cursor: zoom-in; }
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  background: rgba(0,0,0,0.95);
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+           env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+.lightbox[hidden] { display: none; }
+.lightbox .lb-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  color: #fff;
+}
+.lightbox .lb-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85rem;
+  opacity: 0.85;
+}
+.lightbox .att-dl { color: #fff; border-color: rgba(255,255,255,0.35); background: rgba(255,255,255,0.12); }
+.lightbox .lb-close {
+  min-width: 44px; min-height: 44px;
+  border-radius: 22px;
+  border: 1px solid rgba(255,255,255,0.35);
+  background: rgba(255,255,255,0.12);
+  color: #fff;
+  font-size: 1.1rem;
+  cursor: pointer;
+}
+.lightbox .lb-img {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  object-fit: contain;
+  /* Long-press → native Save Image / Share on iOS (the bubble's own
+     long-press opens the message-actions sheet instead). */
+  -webkit-touch-callout: default;
 }
 .working-group {
   align-self: center;
@@ -1676,29 +1800,50 @@ export class AliceChatElement extends HTMLElement {
       const ctype = String(a.content_type || a.type || "").toLowerCase();
       const isImage = ctype.startsWith("image/")
         || (!ctype && _looksLikeImageName(name));
+      const item = document.createElement("div");
+      item.setAttribute("part", "attachment-item");
       if (href && isVideoAttachment({name, content_type: ctype})) {
-        strip.appendChild(this._videoTile(a, href, name));
+        item.className = "att-item att-video";
+        const tile = this._videoTile(a, href, name);
+        // Caption + download share one row under the player.
+        const rowEl = document.createElement("div");
+        rowEl.className = "att-row";
+        rowEl.appendChild(tile.querySelector(".video-caption"));
+        rowEl.appendChild(this._downloadButton(a, href, name));
+        tile.appendChild(rowEl);
+        item.appendChild(tile);
+        strip.appendChild(item);
         rendered += 1;
         continue;
       }
       if (isImage && href) {
-        // Anchor so the user can click to open full-size. ``target``
-        // keeps the chat page intact; ``rel`` closes the opener.
+        // Tap → full-size lightbox (long-press there = native Save Image).
+        // Real href kept for middle-click / open-in-new-tab.
+        item.className = "att-item att-image";
         const anchor = document.createElement("a");
         anchor.href = href;
         anchor.target = "_blank";
         anchor.rel = "noopener noreferrer";
         anchor.className = "attachment-link";
+        anchor.setAttribute("aria-label", "Open " + name + " full size");
+        anchor.addEventListener("click", (e) => {
+          if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+          e.preventDefault();
+          this._openLightbox(a, href, name);
+        });
         const img = document.createElement("img");
         img.className = "attachment";
         img.loading = "lazy";
         img.src = href;
         img.alt = name;
         anchor.appendChild(img);
-        strip.appendChild(anchor);
+        item.appendChild(anchor);
+        item.appendChild(this._downloadButton(a, href, name));
+        strip.appendChild(item);
         rendered += 1;
         continue;
       }
+      item.className = "att-item att-file";
       const chip = document.createElement(href ? "a" : "span");
       chip.className = "attachment-chip bubble-attachment-chip";
       if (href) {
@@ -1711,10 +1856,65 @@ export class AliceChatElement extends HTMLElement {
         : "";
       chip.textContent = (isVideoAttachment({name, content_type: ctype}) ? "🎬 " : "📎 ")
         + name + sizeKb;
-      strip.appendChild(chip);
+      item.appendChild(chip);
+      if (href) item.appendChild(this._downloadButton(a, href, name));
+      strip.appendChild(item);
       rendered += 1;
     }
     if (rendered) el.insertBefore(strip, before);
+  }
+
+  // Explicit download button: a plain same-origin link (no target) to the
+  // ``Content-Disposition: attachment`` URL, so iOS Safari and the
+  // home-screen app offer Download / Save to Files under the original
+  // filename. ``download`` names blob: previews too.
+  _downloadButton(a, href, name) {
+    const dl = document.createElement("a");
+    dl.className = "att-dl";
+    dl.setAttribute("part", "attachment-download");
+    dl.href = attachmentDownloadHref(a, href);
+    dl.setAttribute("download", name);
+    dl.setAttribute("aria-label", "Download " + name);
+    dl.title = "Download " + name;
+    dl.innerHTML = '<span class="dl-icon" aria-hidden="true"></span><span class="dl-label">Download</span>';
+    return dl;
+  }
+
+  _openLightbox(a, href, name) {
+    const lb = this._shadow.querySelector(".lightbox");
+    if (!lb) return;
+    if (!this._lbWired) {
+      this._lbWired = true;
+      const close = () => this._closeLightbox();
+      lb.querySelector(".lb-close").addEventListener("click", close);
+      lb.addEventListener("click", (e) => {
+        if (e.target === lb || e.target.classList.contains("lb-img")) close();
+      });
+      this._shadow.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !lb.hidden) close();
+      });
+    }
+    const img = lb.querySelector(".lb-img");
+    img.src = href;
+    img.alt = name;
+    lb.querySelector(".lb-name").textContent = name;
+    const dl = lb.querySelector(".lb-dl");
+    dl.href = attachmentDownloadHref(a, href);
+    dl.setAttribute("download", name);
+    dl.setAttribute("aria-label", "Download " + name);
+    this._lbReturn = this._shadow.activeElement || null;
+    lb.hidden = false;
+    lb.querySelector(".lb-close").focus({preventScroll: true});
+  }
+
+  _closeLightbox() {
+    const lb = this._shadow.querySelector(".lightbox");
+    if (!lb || lb.hidden) return;
+    lb.hidden = true;
+    lb.querySelector(".lb-img").removeAttribute("src");
+    const back = this._lbReturn;
+    this._lbReturn = null;
+    if (back && typeof back.focus === "function") back.focus({preventScroll: true});
   }
 
   // Inline player for a video attachment. ``poster_url`` is the first
