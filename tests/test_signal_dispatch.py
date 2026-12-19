@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import pathlib
+from types import SimpleNamespace
 
 import pytest
 
@@ -434,10 +435,12 @@ class _FakeCfg:
         self,
         dispatch: SignalDispatchConfig,
         mind_dir: "pathlib.Path | None" = None,
+        identity_token: "str | None" = None,
     ) -> None:
         self.signal_dispatch = dispatch
         self.speaking: dict = {}
         self.mind_dir = mind_dir
+        self.a2a_peers = SimpleNamespace(identity_token=identity_token)
 
 
 class _StubCtx:
@@ -445,10 +448,11 @@ class _StubCtx:
         self,
         dispatch: SignalDispatchConfig,
         mind_dir: "pathlib.Path | None" = None,
+        identity_token: "str | None" = None,
     ) -> None:
         self.address_book = _AllowAllAddressBook()
         self.dedup = _StubDedup()
-        self.cfg = _FakeCfg(dispatch, mind_dir=mind_dir)
+        self.cfg = _FakeCfg(dispatch, mind_dir=mind_dir, identity_token=identity_token)
 
 
 async def _run_producer_once(
@@ -459,6 +463,7 @@ async def _run_producer_once(
     poster=None,
     raise_from_poster: Exception | None = None,
     mind_dir: "pathlib.Path | None" = None,
+    identity_token: "str | None" = None,
 ) -> tuple[SignalTransport, list[tuple[str, dict]]]:
     """Run :meth:`SignalTransport._produce` long enough to consume
     every envelope in ``envelopes``, then cancel. Returns the transport
@@ -466,9 +471,11 @@ async def _run_producer_once(
     calls captured by the injected fake poster.
     """
     captured: list[tuple[str, dict]] = []
+    tokens: list = []
 
-    async def default_fake_post(url: str, payload: dict):
+    async def default_fake_post(url: str, payload: dict, *, token=None):
         captured.append((url, payload))
+        tokens.append(token)
         if raise_from_poster is not None:
             raise raise_from_poster
 
@@ -479,7 +486,7 @@ async def _run_producer_once(
 
     client = _FakeSignalClient(envelopes)
     transport = SignalTransport(signal_client=client)
-    ctx = _StubCtx(dispatch, mind_dir=mind_dir)
+    ctx = _StubCtx(dispatch, mind_dir=mind_dir, identity_token=identity_token)
 
     produce_task = asyncio.create_task(transport._produce(ctx))
     # Give the producer time to drain the finite envelope list. The
@@ -495,6 +502,7 @@ async def _run_producer_once(
         await produce_task
     except asyncio.CancelledError:
         pass
+    transport.forward_tokens = tokens  # test-only peek at sent tokens
     return transport, captured
 
 
@@ -810,3 +818,65 @@ def test_signal_dispatch_hot_reload_picks_up_new_forwards(
     reload_events = [kw for name, kw in shim.events.emitted if name == "config_reload"]
     assert reload_events, "at least one config_reload event expected"
     assert any("signal_dispatch" in kw["changes"] for kw in reload_events)
+
+
+# ---------------------------------------------------------------------------
+# Forward peer token — lets the peer resolve the relay to a registered
+# peer (and its content_filter) instead of the fail-closed catch-all.
+
+
+def test_forward_headers_add_peer_token_only_when_set():
+    from alice_speaking.signal_dispatch import FORWARD_HEADERS, forward_headers
+
+    assert forward_headers(None) == FORWARD_HEADERS
+    assert forward_headers("") == FORWARD_HEADERS
+    hdrs = forward_headers("tok-1")
+    assert hdrs["x-alice-peer-token"] == "tok-1"
+    assert "x-alice-peer-token" not in FORWARD_HEADERS  # not mutated
+
+
+def test_peer_token_header_matches_a2a_client():
+    from alice_speaking.signal_dispatch import PEER_TOKEN_HEADER
+    from alice_speaking.transports.a2a_client import (
+        PEER_TOKEN_HEADER as CLIENT_HEADER,
+    )
+
+    assert PEER_TOKEN_HEADER == CLIENT_HEADER
+
+
+def test_forward_token_prefers_cfg_then_env(monkeypatch: pytest.MonkeyPatch):
+    from alice_speaking.signal_dispatch import forward_token
+
+    monkeypatch.setenv("ALICE_A2A_IDENTITY_TOKEN", "env-tok")
+    cfg = SimpleNamespace(a2a_peers=SimpleNamespace(identity_token="cfg-tok"))
+    assert forward_token(cfg) == "cfg-tok"
+    assert forward_token(SimpleNamespace()) == "env-tok"
+    assert forward_token(None) == "env-tok"
+    monkeypatch.delenv("ALICE_A2A_IDENTITY_TOKEN")
+    assert forward_token(None) is None
+
+
+@pytest.mark.asyncio
+async def test_forwarded_sender_presents_identity_token(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("ALICE_A2A_IDENTITY_TOKEN", raising=False)
+    envelopes = [SignalEnvelope(timestamp=11, source="+15555550103", body="hi")]
+    transport, captured = await _run_producer_once(
+        envelopes, _DISPATCH, monkeypatch=monkeypatch, identity_token="relay-tok"
+    )
+    assert len(captured) == 1
+    assert transport.forward_tokens == ["relay-tok"]
+
+
+@pytest.mark.asyncio
+async def test_forwarded_sender_without_token_stays_anonymous(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("ALICE_A2A_IDENTITY_TOKEN", raising=False)
+    envelopes = [SignalEnvelope(timestamp=12, source="+15555550103", body="hi")]
+    transport, captured = await _run_producer_once(
+        envelopes, _DISPATCH, monkeypatch=monkeypatch
+    )
+    assert len(captured) == 1
+    assert transport.forward_tokens == [None]
