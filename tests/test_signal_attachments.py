@@ -209,3 +209,38 @@ def test_prompt_with_batched_messages(daemon) -> None:
     assert "what's the time" in prompt
     # Closing instruction still present
     assert "send_message" in prompt
+
+
+# ---------------------------------------------------------------------------
+# Attachments dir resolution
+
+
+def test_attachments_dir_env_override_wins(tmp_path, monkeypatch):
+    from alice_speaking.infra import signal_rpc
+
+    (tmp_path / ".local/share/signal-cli/attachments").mkdir(parents=True)
+    monkeypatch.setattr(signal_rpc.pathlib.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("SIGNAL_ATTACHMENTS_DIR", "/custom/attachments")
+    assert signal_rpc._resolve_attachments_dir() == signal_rpc.pathlib.Path(
+        "/custom/attachments"
+    )
+
+
+def test_attachments_dir_prefers_home_when_present(tmp_path, monkeypatch):
+    from alice_speaking.infra import signal_rpc
+
+    home_dir = tmp_path / ".local/share/signal-cli/attachments"
+    home_dir.mkdir(parents=True)
+    monkeypatch.setattr(signal_rpc.pathlib.Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("SIGNAL_ATTACHMENTS_DIR", raising=False)
+    assert signal_rpc._resolve_attachments_dir() == home_dir
+
+
+def test_attachments_dir_falls_back_to_legacy(tmp_path, monkeypatch):
+    from alice_speaking.infra import signal_rpc
+
+    monkeypatch.setattr(signal_rpc.pathlib.Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("SIGNAL_ATTACHMENTS_DIR", raising=False)
+    assert signal_rpc._resolve_attachments_dir() == signal_rpc.pathlib.Path(
+        "/host-home/.local/share/signal-cli/attachments"
+    )
