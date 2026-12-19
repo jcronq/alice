@@ -1,0 +1,13 @@
+# Public console via Cloudflare Tunnel — DO NOT `up` until Cloudflare
+# Access protects console.jcronq.com and scripts/verify_public_gate.py
+# passes (see README.md). Remotely-managed tunnel: ingress
+# console.jcronq.com → http://127.0.0.1:8089 lives in the Cloudflare
+# dashboard; this container only holds the connector token.
+services:
+  console-tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: alice-console-tunnel
+    network_mode: host
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    env_file: ${HOME}/.config/alice-console/tunnel.env   # TUNNEL_TOKEN=... (mode 600)

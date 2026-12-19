@@ -1,0 +1,22 @@
+# HTTPS front for alice-console. Real Let's Encrypt cert via Cloudflare
+# DNS-01 (no inbound port needed); the A record points at the LAN IP, so
+# this is LAN-only. Auto-renews. See README.md in this directory.
+{
+	admin 127.0.0.1:2019
+}
+
+{$CONSOLE_TLS_HOST:console-home.jcronq.com} {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1
+		# Cloudflare's edge caches NXDOMAIN (SOA min 1800 s) for a name
+		# queried before its record propagates. Checking immediately
+		# poisons the challenge name for 30 min, so wait before the
+		# first check.
+		propagation_delay 2m
+		propagation_timeout 10m
+	}
+	reverse_proxy 127.0.0.1:{$CONSOLE_UPSTREAM_PORT:8089} {
+		flush_interval -1
+	}
+}

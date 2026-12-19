@@ -15,39 +15,26 @@
     </div>
     <p class="brand-sub">runtime configuration · production</p>
   </header>
-  <form id="loginForm" class="login-form" autocomplete="off">
+  <!-- method/action + autocomplete tokens so iOS / Android / desktop
+       password managers offer to fill and save. JS submits via fetch;
+       without JS the form still posts to /login. -->
+  <form id="loginForm" class="login-form" method="post" action="/login">
     <label for="username">User</label>
-    <input id="username" name="username" type="text" value="jason" required>
+    <input id="username" name="username" type="text" value="jason" autocomplete="username"
+           autocapitalize="none" spellcheck="false" required>
     <label for="password">Password</label>
-    <input id="password" name="password" type="password" required autofocus>
+    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
     <button type="submit" class="btn-primary">Sign in</button>
+    <!-- Shown only in a secure context (https tunnel / localhost). On
+         plain-http LAN access passkeys can't work: password only. -->
+    <button type="button" id="passkeyLoginBtn" class="btn-link passkey-btn" hidden>Sign in with passkey</button>
     <p id="loginError" class="form-error" hidden></p>
   </form>
   <footer class="login-foot">
-    <span>aimax1 · 10.20.30.177:8089</span>
+    <span id="loginHost"></span>
   </footer>
 </main>
-<script>
-document.getElementById('loginForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const err = document.getElementById('loginError');
-  err.hidden = true;
-  const form = e.target;
-  const data = new URLSearchParams(new FormData(form));
-  try {
-    const r = await fetch('/login', { method: 'POST', body: data, credentials: 'same-origin' });
-    if (r.ok) {
-      const j = await r.json();
-      location.href = j.redirect || '/';
-    } else {
-      err.textContent = 'Invalid credentials.';
-      err.hidden = false;
-    }
-  } catch (ex) {
-    err.textContent = 'Network error: ' + ex.message;
-    err.hidden = false;
-  }
-});
-</script>
+<script src="/passkey.js"></script>
+<script src="/login.js"></script>
 </body>
 </html>

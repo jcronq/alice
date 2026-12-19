@@ -164,5 +164,5 @@ def test_lost_turn_marks_running_tools_interrupted(traced):
     assert msgs.index(tr) < next(i for i, m in enumerate(msgs) if m.get("lost"))
 
 
-def test_healthz_reports_trace_flag(traced):
-    assert traced.get("/healthz").json()["chat_trace"] is True
+def test_me_reports_trace_flag(traced):
+    assert traced.get("/api/me").json()["chat_trace"] is True

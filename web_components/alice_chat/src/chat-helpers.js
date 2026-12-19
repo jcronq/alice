@@ -536,3 +536,58 @@ export function saveOpenTraces(storage, set) {
     return arr;
   } catch { return []; }
 }
+
+// ─── voice mode (push-to-talk + spoken replies) ──────────────────────
+
+// Press shorter than this = tap (latch: keep recording until the next
+// tap); longer = hold (release sends).
+export const PTT_HOLD_MS = 350;
+export const PTT_MAX_MS = 120000;       // hard stop on a forgotten latch
+export const PTT_MIN_MS = 400;          // shorter clips are accidental
+export const SPEAK_PREF_KEY = "alice-chat-speak";
+
+export function pttReleaseAction(heldMs, {holdMs = PTT_HOLD_MS} = {}) {
+  return Number(heldMs) >= holdMs ? "send" : "latch";
+}
+
+// First recorder mime the browser supports. Safari → audio/mp4, Chrome /
+// Firefox → webm/opus. "" = let the browser pick.
+const _REC_MIMES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+export function pickRecorderMime(isTypeSupported) {
+  if (typeof isTypeSupported !== "function") return "";
+  for (const m of _REC_MIMES) {
+    try { if (isTypeSupported(m)) return m; } catch {}
+  }
+  return "";
+}
+
+export function audioFileExt(mime) {
+  const m = String(mime || "").toLowerCase();
+  if (m.includes("mp4") || m.includes("aac")) return ".m4a";
+  if (m.includes("ogg")) return ".ogg";
+  if (m.includes("wav")) return ".wav";
+  return ".webm";
+}
+
+// Why the mic can't start, or "" when it can.
+export function micUnavailableReason({secure, hasGetUserMedia, hasRecorder}) {
+  if (!secure) return "Voice needs a secure (https) page. Open the console over https.";
+  if (!hasGetUserMedia || !hasRecorder) return "This browser can't record audio.";
+  return "";
+}
+
+// Speak an Alice reply? Only in conversation mode: speaker on, and the
+// last thing this tab sent was a voice message. Typing ends it. Rows
+// older than when that voice message went out (history, reloads) never
+// speak; ``slackSec`` absorbs server/browser clock skew.
+export function shouldSpeakRow(row, {speakOn, voiceSentAt, spoken, slackSec = 10} = {}) {
+  if (!speakOn || !voiceSentAt || !row || row.from !== "alice") return false;
+  if (!String(row.text || "").trim()) return false;
+  const at = typeof row.at === "number" ? row.at : Date.parse(row.at || "") / 1000;
+  if (Number.isFinite(at) && at < voiceSentAt - slackSec) return false;
+  if (spoken && spoken.has(spokenKey(row))) return false;
+  return true;
+}
+export function spokenKey(row) {
+  return String(row && row.id || "") || `${row && row.at}|${row && row.text}`;
+}
