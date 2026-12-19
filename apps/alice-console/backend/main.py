@@ -588,6 +588,35 @@ def _model_aliases_module() -> Any:
     return mod
 
 
+# pi-models.json carries provider ``apiKey`` values in plaintext. The raw
+# config routes hand out a token per key instead (n = occurrence order)
+# and put the real value back on diff/apply, so the browser never sees it.
+_APIKEY_RE = re.compile(r'("apiKey"\s*:\s*)"((?:[^"\\]|\\.)*)"')
+_APIKEY_TOKEN_RE = re.compile(r"__redacted_apiKey_(\d+)__")
+
+
+def _redact_config_text(name: str, text: str) -> str:
+    if name != "pi-models.json":
+        return text
+    n = iter(range(1_000_000))
+    return _APIKEY_RE.sub(lambda m: f'{m.group(1)}"__redacted_apiKey_{next(n)}__"', text)
+
+
+def _unredact_config_text(name: str, proposed: str) -> str:
+    if name != "pi-models.json":
+        return proposed
+    path = CONFIG_FILES[name]["path"]
+    current = [m.group(2) for m in _APIKEY_RE.finditer(path.read_text())] if path.exists() else []
+
+    def put_back(m: re.Match[str]) -> str:
+        i = int(m.group(1))
+        if i >= len(current):
+            raise HTTPException(status_code=400, detail="unknown redacted apiKey token")
+        return current[i]
+
+    return _APIKEY_TOKEN_RE.sub(put_back, proposed)
+
+
 def _read_config_file(name: str) -> dict[str, Any]:
     entry = CONFIG_FILES.get(name)
     if not entry:
@@ -595,7 +624,8 @@ def _read_config_file(name: str) -> dict[str, Any]:
     path = entry["path"]
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"missing: {path}")
-    text = path.read_text()
+    raw = path.read_text()
+    text = _redact_config_text(name, raw)
     parsed: Any | None = None
     parse_err: str | None = None
     try:
@@ -612,7 +642,7 @@ def _read_config_file(name: str) -> dict[str, Any]:
         "text": text,
         "parsed": parsed,
         "parse_error": parse_err,
-        "size_bytes": len(text.encode("utf-8")),
+        "size_bytes": len(raw.encode("utf-8")),
         "mtime": path.stat().st_mtime,
     }
 
@@ -2846,6 +2876,8 @@ app.add_middleware(
     session_ok=_session_ok,
     cookie_name=SESSION_COOKIE,
     bypass=lambda: require_session in app.dependency_overrides,
+    # Same ceiling _parse_chat_post enforces for the biggest legit body.
+    max_body=CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000,
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -4205,6 +4237,23 @@ def _original_filename(stored: str) -> str:
     return _STORED_NAME_PREFIX.sub("", stored, count=1) or stored
 
 
+# Types a browser would execute or render as a document. Attachments never
+# go out with one of these: a same-origin .js would satisfy the console's
+# ``script-src 'self'``, an .html would render on our origin.
+_ACTIVE_TYPES = {
+    "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml",
+    "text/javascript", "application/javascript", "application/x-javascript",
+    "application/ecmascript", "text/ecmascript", "module", "text/css",
+}
+
+
+def _served_ctype(ctype: str | None) -> str:
+    base = (ctype or "").split(";")[0].strip().lower()
+    if not base or base in _ACTIVE_TYPES or "javascript" in base or "html" in base:
+        return "application/octet-stream"
+    return ctype or "application/octet-stream"
+
+
 def _content_disposition(download: bool, ctype: str, stored_name: str) -> str:
     from urllib.parse import quote
 
@@ -4263,7 +4312,7 @@ async def chat_attachment_proxy(
         fpath = _podman_attachment_path(path)
         if fpath is None:
             raise HTTPException(status_code=404, detail="not found")
-        ctype = mimetypes.guess_type(fpath.name)[0] or "application/octet-stream"
+        ctype = _served_ctype(mimetypes.guess_type(fpath.name)[0])
         # FileResponse streams and answers Range with 206 — <video> on
         # iOS Safari won't play without it.
         return FileResponse(
@@ -4276,7 +4325,9 @@ async def chat_attachment_proxy(
         )
 
     m = _CHAT_ATTACHMENT_DATED_RE.match(path)
-    if not m or m.group("fname").startswith("."):
+    # %, ?, #, \ would survive into the status-site URL and be decoded
+    # (or re-parsed) there: a double-encoded ``%2e%2e`` is a traversal.
+    if not m or m.group("fname").startswith(".") or re.search(r"[%?#\\\x00-\x1f]", path):
         raise HTTPException(status_code=404, detail="not found")
     key = _status_key()
     if not key:
@@ -4302,13 +4353,13 @@ async def chat_attachment_proxy(
         if k in r.headers
     }
     headers["cache-control"] = "private, max-age=3600"
-    ctype = r.headers.get("content-type") or "application/octet-stream"
+    ctype = _served_ctype(r.headers.get("content-type"))
     headers["content-disposition"] = _content_disposition(want_dl, ctype, m.group("fname"))
     headers["x-content-type-options"] = "nosniff"
     return StreamingResponse(
         r.aiter_raw(),
         status_code=r.status_code,
-        media_type=r.headers.get("content-type") or "application/octet-stream",
+        media_type=ctype,
         headers=headers,
         background=BackgroundTask(r.aclose),
     )
@@ -4753,8 +4804,8 @@ async def config_diff(
 ) -> dict[str, Any]:
     body = await request.json()
     proposed = body.get("text") or ""
-    current = _read_config_file(name)
-    err = _validate_proposed(name, proposed)
+    current = _read_config_file(name)  # redacted; diff stays redacted too
+    err = _validate_proposed(name, _unredact_config_text(name, proposed))
     d = _diff(current["text"], proposed, name)
     return {
         "name": name,
@@ -4776,7 +4827,7 @@ async def config_apply(
     if name not in CONFIG_FILES:
         raise HTTPException(status_code=404, detail=f"unknown config: {name}")
     body = await request.json()
-    proposed = body.get("text") or ""
+    proposed = _unredact_config_text(name, body.get("text") or "")
     bounce = bool(body.get("bounce", True))
     err = _validate_proposed(name, proposed)
     if err:

@@ -209,17 +209,36 @@ its own. `backend/security.py`:
   get 403. No Origin and no Referer = non-browser client, allowed.
 - **Brute force** — in-memory, 5 failures / 15 min per client IP, 30 / 15 min
   globally → 429. Client IP is `CF-Connecting-IP` only from a loopback peer.
+  Passkey routes are per-IP only, so a password spray that trips the global
+  cap can't lock out passkey login.
+- **Host allowlist (DNS rebinding)** — IP literals, single-label names,
+  `localhost`, `*.local/.lan/.home.arpa/.localdomain/.internal`, `*.jcronq.com`.
+  Anything else → 421.
+- **Body caps** — public routes 64 KiB (login form, passkey JSON);
+  authenticated routes the chat-upload ceiling. Enforced on `Content-Length`
+  and on streamed (chunked) bytes → 413.
+- **WebSockets** — none today; the middleware closes any WebSocket that is
+  cross-origin, on an unknown host, or without a session.
+- **Attachments** — never served with an executable/document type (js, html,
+  svg, xml, css → `application/octet-stream` + `attachment`), and get their
+  own `sandbox` CSP. The status-site proxy path refuses `% ? # \`.
+- **Raw config routes** — `pi-models.json` `apiKey` values go out as
+  `__redacted_apiKey_<n>__` tokens and are restored on diff/apply.
+- **Sign out everywhere** — Account tab → `POST /api/account/sessions/revoke`
+  rotates `session_key` (kills stolen cookies without a password change).
 - **Headers** — strict CSP (`script-src 'self'`, no inline scripts — keep JS in
   files), `frame-ancestors 'none'`, nosniff, `Referrer-Policy: same-origin`,
   `Permissions-Policy: microphone=(self)`, HSTS on https. Chat markdown escapes
   raw HTML (Alice's replies can carry prompt-injected markup).
 - **Account tab** — change password (≥12 chars; rotates `session_key`, so every
   other session dies) and passkeys (WebAuthn, py_webauthn). Passkeys live in
-  `passkeys.json` next to the auth file (mode 600). They need a secure
-  context: rpId = the hostname when it is `*.jcronq.com` (https), or
-  `localhost` from a loopback peer (browser tests). **Plain-http LAN access
-  (http://10.20.30.177:8089) is password-only.** A passkey registered on the
-  tunnel hostname only works on that hostname.
+  `passkeys.json` next to the auth file (mode 600). rpId is exactly
+  `console.jcronq.com` (`security.PASSKEY_RP_ID`, the tunnel hostname) over
+  https, or `localhost` from a loopback peer (browser tests). **Every LAN URL
+  (http://10.20.30.177:8089, https://console-home.jcronq.com) is
+  password-only.**
+- Red-team plan for after go-live: `security/RED_TEAM.md` +
+  `scripts/redteam_probe.py` (polite, own-hostname only).
 - Browser pass (fakes, virtual authenticator):
   `python3 apps/alice-console/scripts/verify_account_security.py --out /tmp/account-shots`
 

@@ -89,7 +89,7 @@ class LoginLimiter:
         while q and q[0] <= now - self.window_s:
             q.popleft()
 
-    def check(self, ip: str) -> int:
+    def check(self, ip: str, global_cap: bool = True) -> int:
         now = time.monotonic()
         self._prune(self._all, now)
         q = self._ip.get(ip)
@@ -100,22 +100,27 @@ class LoginLimiter:
         waits = []
         if q is not None and len(q) >= self.per_ip:
             waits.append(q[0] + self.window_s - now)
-        if len(self._all) >= self.global_max:
+        if global_cap and len(self._all) >= self.global_max:
             waits.append(self._all[0] + self.window_s - now)
         return max(1, int(max(waits)) + 1) if waits else 0
 
-    def fail(self, ip: str) -> None:
+    def fail(self, ip: str, global_cap: bool = True) -> None:
         now = time.monotonic()
         self._ip.setdefault(ip, deque()).append(now)
-        self._all.append(now)
+        if global_cap:
+            self._all.append(now)
 
     def success(self, ip: str) -> None:
         self._ip.pop(ip, None)
 
-    def guard(self, request: Request) -> str:
-        """Raise 429 if this client is locked out; return its key."""
+    def guard(self, request: Request, global_cap: bool = True) -> str:
+        """Raise 429 if this client is locked out; return its key.
+
+        ``global_cap=False`` (passkey routes): per-IP only. A passkey
+        can't be guessed, so a password spray that trips the global cap
+        must not also lock Jason out of passkey login."""
         ip = client_ip(request)
-        wait = self.check(ip)
+        wait = self.check(ip, global_cap)
         if wait:
             raise HTTPException(
                 status_code=429,
@@ -187,6 +192,46 @@ def path_is_public(path: str) -> bool:
     return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
 
 
+# Attachments are user/Alice-supplied bytes served from our origin. They
+# get a CSP of their own: even if one is opened directly (or a type check
+# slips), it can't run script or be pulled in as a same-origin script.
+ATTACHMENT_PREFIX = "/api/chat/attachments/"
+ATTACHMENT_CSP = "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox"
+
+# Body caps. Public routes (login form, passkey JSON) take a few hundred
+# bytes; without a cap an unauthenticated client could make Starlette
+# spool an arbitrarily large body to disk before any handler runs.
+PUBLIC_MAX_BODY = 64 * 1024
+
+# Host names a browser may legitimately use: IP literals, single-label
+# LAN names (``aimax1``), LAN-only suffixes, localhost, and ours. Anything
+# else is a DNS-rebinding page pointing its own domain at the console.
+_LAN_SUFFIXES = (".local", ".lan", ".home.arpa", ".localdomain", ".internal")
+OUR_DOMAIN = "jcronq.com"
+
+
+def host_allowed(host_hdr: str) -> bool:
+    import ipaddress  # noqa: PLC0415
+
+    hostname = (urlsplit(f"//{host_hdr.strip()}").hostname or "").lower().rstrip(".")
+    if not hostname:
+        return False
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        pass
+    if hostname == "localhost" or "." not in hostname:
+        return True
+    if hostname == OUR_DOMAIN or hostname.endswith("." + OUR_DOMAIN):
+        return True
+    return hostname.endswith(_LAN_SUFFIXES)
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
 def origin_ok(request: Request) -> bool:
     """Same-origin check for unsafe methods. Browsers always send Origin
     on cross-site POSTs; ``Origin: null`` (sandboxed / file:) is refused.
@@ -216,22 +261,45 @@ class SecurityMiddleware:
         session_ok: Callable[[str | None], bool],
         cookie_name: str,
         bypass: Callable[[], bool] = lambda: False,
+        max_body: int = 0,
     ) -> None:
         self.app = app
         self.session_ok = session_ok
         self.cookie_name = cookie_name
+        # Cap for authenticated requests (0 = none); public ones get
+        # PUBLIC_MAX_BODY.
+        self.max_body = max_body
         # Tests that override require_session also bypass the gate here.
         self.bypass = bypass
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
+        if scope["type"] == "websocket":
+            # No WebSocket routes today; any added later must not skip the
+            # gate. Refuse unless same-origin with a valid session.
+            ws = Request({**scope, "type": "http", "method": "GET"})
+            cookie = ws.cookies.get(self.cookie_name)
+            origin = ws.headers.get("origin")
+            host = (ws.headers.get("host") or "").lower()
+            if (
+                not host_allowed(host)
+                or (origin is not None and urlsplit(origin).netloc.lower() != host)
+                or not (self.bypass() or self.session_ok(cookie))
+            ):
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            await self.app(scope, receive, send)
+            return
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         request = Request(scope)
         path = scope.get("path") or "/"
         https = is_https(request)
+        attachment = path.startswith(ATTACHMENT_PREFIX)
+        started = False
 
         async def send_wrapped(message: dict) -> None:
+            nonlocal started
             if message["type"] == "http.response.start":
                 headers = [
                     (k, v)
@@ -239,6 +307,8 @@ class SecurityMiddleware:
                     if k.decode("latin-1").lower() not in STATIC_HEADERS
                 ]
                 for k, v in STATIC_HEADERS.items():
+                    if attachment and k == "content-security-policy":
+                        v = ATTACHMENT_CSP
                     headers.append((k.encode(), v.encode()))
                 if https:
                     headers.append((b"strict-transport-security", b"max-age=31536000"))
@@ -247,19 +317,51 @@ class SecurityMiddleware:
                 ):
                     headers.append((b"cache-control", b"no-store"))
                 message = {**message, "headers": headers}
+                started = True
             await send(message)
 
+        public = path_is_public(path)
+        limit = PUBLIC_MAX_BODY if public else self.max_body
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
         deny: Response | None = None
-        if scope["method"] not in _SAFE_METHODS and not origin_ok(request):
+        if not host_allowed(request.headers.get("host") or ""):
+            deny = JSONResponse({"detail": "unknown host"}, status_code=421)
+        elif scope["method"] not in _SAFE_METHODS and not origin_ok(request):
             deny = JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
-        elif not path_is_public(path) and not self.bypass():
+        elif not public and not self.bypass():
             cookie = request.cookies.get(self.cookie_name)
             if not self.session_ok(cookie):
                 deny = JSONResponse({"detail": "no session"}, status_code=401)
+        if deny is None and limit and declared > limit:
+            deny = JSONResponse({"detail": "request body too large"}, status_code=413)
         if deny is not None:
             await deny(scope, receive, send_wrapped)
             return
-        await self.app(scope, receive, send_wrapped)
+
+        recv = receive
+        if limit:
+            seen = 0
+
+            async def recv() -> dict:  # chunked bodies have no Content-Length
+                nonlocal seen
+                message = await receive()
+                if message["type"] == "http.request":
+                    seen += len(message.get("body", b""))
+                    if seen > limit:
+                        raise _BodyTooLarge
+                return message
+
+        try:
+            await self.app(scope, recv, send_wrapped)
+        except _BodyTooLarge:
+            if started:
+                raise
+            await JSONResponse({"detail": "request body too large"}, status_code=413)(
+                scope, receive, send_wrapped
+            )
 
 
 # ─── auth file + passkey store ───────────────────────────────────────
@@ -280,7 +382,9 @@ def write_private_json(path: Path, doc: dict[str, Any]) -> None:
 
 
 MIN_PASSWORD_LEN = 12
-PASSKEY_RP_SUFFIX = "jcronq.com"
+# The Cloudflare-tunnel hostname (tunnel/README.md). Passkeys work there
+# only — not on the LAN https name (console-home), not on plain http.
+PASSKEY_RP_ID = "console.jcronq.com"
 _CHALLENGE_TTL_S = 300.0
 _CHALLENGE_MAX = 64
 
@@ -309,12 +413,12 @@ CHALLENGES = _Challenges()
 
 def passkey_rp(request: Request) -> tuple[str, str]:
     """(rp_id, expected_origin) for this request, or 400. Passkeys work on
-    the public hostname (``*.jcronq.com``, https) and — for local browser
-    tests — on ``localhost`` from a loopback peer. Plain-http LAN access
-    (http://10.20.30.177:8089) is not a secure context: password only."""
+    the tunnel hostname ``PASSKEY_RP_ID`` over https only and — for local
+    browser tests — on ``localhost`` from a loopback peer. Every LAN URL
+    (http://10.20.30.177:8089, https://console-home…) is password only."""
     host_hdr = (request.headers.get("host") or "").lower()
     hostname = (urlsplit(f"//{host_hdr}").hostname or "").lower()
-    if hostname == PASSKEY_RP_SUFFIX or hostname.endswith("." + PASSKEY_RP_SUFFIX):
+    if hostname == PASSKEY_RP_ID and is_https(request):
         return hostname, f"https://{hostname}"
     if hostname == "localhost" and _peer_is_loopback(request):
         scheme = "https" if is_https(request) else "http"
@@ -393,6 +497,18 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         # cookie) is dead; this browser gets a fresh cookie below.
         auth["session_key"] = m._b64e(secrets.token_bytes(32))
         auth["password_changed"] = _now_iso()
+        write_private_json(m.AUTH_FILE, auth)
+        resp = JSONResponse({"ok": True})
+        m._issue_session(request, resp, auth)
+        return resp
+
+    @app.post("/api/account/sessions/revoke")
+    async def sessions_revoke(request: Request, _s: dict[str, Any] = Depends(require_session)) -> Response:
+        """Sign out everywhere else: a new session key kills every cookie
+        (a stolen one included); this browser gets a fresh one."""
+        auth = m._load_auth()
+        auth["session_key"] = m._b64e(secrets.token_bytes(32))
+        auth["sessions_revoked"] = _now_iso()
         write_private_json(m.AUTH_FILE, auth)
         resp = JSONResponse({"ok": True})
         m._issue_session(request, resp, auth)
@@ -507,7 +623,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
 
     @app.post("/login/passkey/options")
     async def passkey_login_options(request: Request) -> Response:
-        LIMITER.guard(request)
+        LIMITER.guard(request, global_cap=False)
         wa = _webauthn()
         from webauthn.helpers import base64url_to_bytes, bytes_to_base64url  # noqa: PLC0415
         from webauthn.helpers.structs import (  # noqa: PLC0415
@@ -529,7 +645,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
 
     @app.post("/login/passkey/verify")
     async def passkey_login_verify(request: Request) -> Response:
-        ip = LIMITER.guard(request)
+        ip = LIMITER.guard(request, global_cap=False)
         wa = _webauthn()
         from webauthn.helpers import base64url_to_bytes  # noqa: PLC0415
 
@@ -544,7 +660,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
             None,
         )
         if stored is None or not CHALLENGES.take(challenge, "login", rp_id):
-            LIMITER.fail(ip)
+            LIMITER.fail(ip, global_cap=False)
             raise HTTPException(status_code=401, detail="passkey not accepted")
         try:
             v = wa.verify_authentication_response(
@@ -558,7 +674,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
             )
         except Exception as e:
             m.log.warning("passkey login rejected: %s", type(e).__name__)
-            LIMITER.fail(ip)
+            LIMITER.fail(ip, global_cap=False)
             raise HTTPException(status_code=401, detail="passkey not accepted")
         stored["sign_count"] = v.new_sign_count
         stored["last_used"] = _now_iso()

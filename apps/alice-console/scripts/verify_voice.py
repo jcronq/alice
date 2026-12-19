@@ -100,6 +100,8 @@ async def run(base: str, out: Path, sends: list[dict]) -> list[str]:
         page = await ctx.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
+        console: list[str] = []
+        page.on("console", lambda m: console.append(f"{m.type}: {m.text}"))
         chat = page.locator("alice-chat")
 
         await page.goto(f"{base}/login")
@@ -120,9 +122,9 @@ async def run(base: str, out: Path, sends: list[dict]) -> list[str]:
         await mic.hover()
         await page.mouse.down()
         try:
-            await page.wait_for_function(
-                "document.querySelector('alice-chat').shadowRoot.querySelector('.voice-btn.mic').classList.contains('recording')",
-                timeout=5000)
+            # Locator wait, not a string wait_for_function: a bare-expression
+            # predicate is eval'd in the page and the console's CSP blocks eval.
+            await chat.locator(".voice-btn.mic.recording").wait_for(timeout=5000)
         except Exception:
             fails.append("mic never entered recording state")
         if "release to send" not in (await status.inner_text()).lower():
@@ -207,6 +209,8 @@ async def run(base: str, out: Path, sends: list[dict]) -> list[str]:
         await page.screenshot(path=str(out / "voice-phone.png"), full_page=True)
         if errors:
             fails.append(f"page errors: {errors[:3]}")
+        if fails:
+            print("browser console:", *console[-15:], sep="\n  ")
         await browser.close()
     return fails
 

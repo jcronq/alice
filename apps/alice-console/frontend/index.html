@@ -276,12 +276,20 @@
       </section>
       <section>
         <h2>Passkeys</h2>
-        <p class="muted" id="passkeyNote">Sign in with Face ID / fingerprint. Works on the https address only — plain-http LAN access is password-only.</p>
+        <p class="muted" id="passkeyNote">Sign in with Face ID / fingerprint. Works on console.jcronq.com only — LAN addresses are password-only.</p>
         <ul class="passkey-list" id="passkeyList"></ul>
         <div class="account-actions">
           <button class="btn-primary" id="passkeyAddBtn" hidden>Add a passkey on this device</button>
         </div>
         <p id="passkeyMsg" class="account-msg" hidden></p>
+      </section>
+      <section>
+        <h2>Sessions</h2>
+        <p class="muted">Lost a device or think a session leaked? Signs out every other browser and device. This one stays signed in.</p>
+        <div class="account-actions">
+          <button class="btn-primary" id="revokeBtn">Sign out everywhere else</button>
+        </div>
+        <p id="revokeMsg" class="account-msg" hidden></p>
       </section>
     </div>
   </section>

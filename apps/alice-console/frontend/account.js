@@ -89,6 +89,20 @@
     }
   });
 
+  // ---- sessions ----
+  const revokeMsg = $("#revokeMsg");
+  $("#revokeBtn")?.addEventListener("click", async () => {
+    revokeMsg.hidden = true;
+    if (!confirm("Sign out every other browser and device?")) return;
+    try {
+      const r = await fetch("/api/account/sessions/revoke", { method: "POST", credentials: "same-origin" });
+      if (r.status === 401) { location.href = "/login"; return; }
+      say(revokeMsg, r.ok, r.ok ? "Done. Every other session is signed out." : `failed (${r.status})`);
+    } catch (ex) {
+      say(revokeMsg, false, "Network error: " + ex.message);
+    }
+  });
+
   document.querySelector('.tab[data-tab="account"]')?.addEventListener("click", loadPasskeys);
   if (document.querySelector('.tab-panel[data-panel="account"]')?.classList.contains("active")) loadPasskeys();
 })();
