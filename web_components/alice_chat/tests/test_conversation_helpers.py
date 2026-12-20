@@ -36,6 +36,8 @@ out.fanSpeech = run([[-40, 200], [-20, 20], [-40, 30]]);
 out.echoPlaying = run([[-70, 40], [-50, 30]], {playing: true});       // quiet echo while Alice talks
 out.echoIdle = run([[-70, 40], [-50, 30]]);
 out.bargeIn = run([[-70, 40], [-22, 30]], {playing: true});
+out.bargeBlip = run([[-70, 40], [-22, 6], [-70, 30]], {playing: true});   // 256 ms over TTS: not sustained
+out.echoLoud = run([[-70, 40], [-45, 60]], {playing: true});             // her own voice leaking at -45 dBFS
 out.maxLen = run([[-70, 10], [-25, 400]], {maxMs: 5000}).map(e => e[0]);
 out.db = [Math.round(ux.frameDb(new Float32Array(100).fill(0.1))), ux.frameDb(new Float32Array(10)) < -150];
 
@@ -71,7 +73,7 @@ out.ios = [
   ux.pausesMicForPlayback({hasAudioSession: false, maxTouchPoints: 0, ua: "X11; Linux Chrome"}),
 ];
 out.labels = ["listening", "hearing", "thinking", "speaking"].map(s => ux.convLabel(s));
-out.labelIos = ux.convLabel("speaking", {bargeIn: false});
+out.labelSoft = [ux.convLabel("thinking", {soft: true}), ux.convLabel("pausing")];
 out.md = ux.ttsSource("Here is **bold** and `ls` see [the doc](https://a.b/c) or https://q.r/s.\n- item one\n## Head\n```\nsecret\n```\ndone");
 out.mdOpen = ux.ttsSource("Run:\n```sh\nrm -rf x. y");
 out.consts = [ux.CONV_END_SILENCE_MS, ux.CONV_PREROLL_MS, ux.CONV_IDLE_MS];
@@ -140,11 +142,21 @@ def test_streaming_chunks_match_final_and_skip_code(o):
     assert o["cp"] == 3
 
 
-def test_ios_pauses_mic_desktop_keeps_barge_in(o):
+def test_barge_in_needs_sustained_speech_and_is_fast(o):
+    # ≥300 ms of speech over the raised bar → start; stops TTS well inside 500 ms
+    start = o["bargeIn"][0]
+    assert start[0] == "start" and 300 <= (start[1] - 40 + 1) * 42.7 <= 500
+    assert o["bargeBlip"] == [] and o["echoLoud"] == [] and o["echoPlaying"] == []
+
+
+def test_ios_detection_and_labels(o):
+    # pausesMicForPlayback is still used by push-to-talk; conversation mode
+    # keeps the mic open on every platform now (barge-in on iOS too).
     assert o["ios"] == [True, True, False, False]
     assert o["labels"][0] == "Listening" and o["labels"][1].startswith("Hearing")
-    assert o["labels"][2].startswith("Thinking") and "interrupt" in o["labels"][3]
-    assert "■" in o["labelIos"]
+    assert o["labels"][2].startswith("Thinking") and o["labels"][3] == "Speaking · tap to stop"
+    # a pause never reads like a send
+    assert o["labelSoft"] == ["Thinking · keep talking to add more", "Listening · take your time"]
     end, pre, idle = o["consts"]
     assert 700 <= end <= 900 and pre >= 300 and idle == 120000
 

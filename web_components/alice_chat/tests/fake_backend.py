@@ -41,7 +41,7 @@ PAGE = """<!doctype html>
 </style></head>
 <body>
   <alice-chat id="ac" endpoint="{endpoint}" history="/api/chat"
-    stream="/api/chat/stream" instance-id="local-fake" poll-ms="60000"></alice-chat>
+    stream="/api/chat/stream" instance-id="local-fake" poll-ms="60000"{voice}></alice-chat>
   <script type="module" src="/shared/alice-chat/alice-chat.js"></script>
 </body></html>"""
 
@@ -93,11 +93,12 @@ def make_app(store: Path, seed: int = 40, upload_delay_s: float = 0.0):
         return fields, files
 
     @app.get("/", response_class=HTMLResponse)
-    async def index(theme: str = "dark", endpoint: str = "/api/chat"):
+    async def index(theme: str = "dark", endpoint: str = "/api/chat", voice: int = 0):
         light = theme == "light"
         return PAGE.format(bg="#ffffff" if light else "#0f1116",
                            fg="#1d1f24" if light else "#e8e8ea",
-                           vars=LIGHT_VARS if light else "", endpoint=endpoint)
+                           vars=LIGHT_VARS if light else "", endpoint=endpoint,
+                           voice=' voice-url="/api/voice"' if voice else "")
 
     @app.get("/api/chat")
     async def hist():

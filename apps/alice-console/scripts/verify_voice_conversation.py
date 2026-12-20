@@ -16,8 +16,8 @@ Checks:
   * the reply is spoken in several sentence chunks; the first chunk is
     requested before the reply has finished streaming
   * barge-in: speech while Alice talks stops playback and is heard
-  * safety: a garbage transcript ("All in. All in.") is held in the
-    composer, not sent
+  * a garbage transcript ("All in. All in.") is sent (never held), with the
+    voice note that a garbled transcript isn't approval
   * auto-exit after the idle timeout and when the tab is hidden
   * latency breakdown recorded per turn (end of speech → first audio)
 
@@ -296,22 +296,26 @@ async def run_podman(base: str, out: Path, wav: Path, conv_dir: Path, chat_log: 
             n_spoken_long = len(await page.evaluate("window.__speak")) - n_before
             if n_spoken_long > 12:
                 fails.append("barge-in: whole long reply was synthesised anyway")
-        # …and that utterance transcribes to garbage → held in the chat
-        # (greyed, Tap to send), not sent, and not stuffed into the composer.
-        held = chat.locator(".voice-held", has_text=GARBAGE)
+        # …and that utterance transcribes to garbage. Conversation mode never
+        # holds a clip any more (Jason, 2026-12-20): it is sent like any
+        # other, with the voice note that a garbled transcript isn't
+        # approval; never a greyed held bubble, never stuffed in the composer.
+        sent_g = chat.locator(".chat-bubble.jason.voice", has_text=GARBAGE)
         try:
-            await held.wait_for(timeout=8000)
+            await sent_g.first.wait_for(timeout=12000)
         except Exception:
-            fails.append("garbage transcript was not held in the chat")
+            fails.append("garbage transcript was not sent")
         await page.wait_for_timeout(300)
-        await page.screenshot(path=str(out / "conv-held.png"))
-        if "Not sent" not in await held.locator(".held-why").inner_text():
-            fails.append("held bubble doesn't say why it wasn't sent")
+        await page.screenshot(path=str(out / "conv-garbage-sent.png"))
+        if await chat.locator(".voice-held").count():
+            fails.append("a held bubble came back")
         if await chat.locator("textarea").input_value():
-            fails.append("conversation-mode hold should not fill the composer")
+            fails.append("conversation mode should not fill the composer")
         prompts = [json.loads(ln) for ln in (conv_dir / "prompts.jsonl").read_text().splitlines()]
-        if len(prompts) != 2 or any(GARBAGE in pr for pr in prompts):
-            fails.append(f"garbage reached Alice or turn count wrong: {len(prompts)} prompts")
+        g = [pr for pr in prompts if GARBAGE in pr]
+        if len(prompts) != 3 or len(g) != 1 or "misheard" not in g[0]:
+            fails.append(f"garbage turn wrong: {len(prompts)} prompts, {len(g)} with it, note in it: "
+                         f"{bool(g) and 'misheard' in g[0]}")
         m = await page.evaluate("document.querySelector('alice-chat')._voiceMetrics")
         print("latency:", json.dumps(m))
         if len(m) < 2 or not all(x.get("total_ms") and x["total_ms"] > 0 for x in m):
@@ -321,13 +325,23 @@ async def run_podman(base: str, out: Path, wav: Path, conv_dir: Path, chat_log: 
         if m and len(m) >= 2 and m[1]["alice_ms"] is not None and m[1]["tts_wait_ms"] is not None:
             pass
 
-        # Idle auto-exit (shortened) then re-enter and hide the tab.
+        # Idle auto-exit (shortened) then re-enter and hide the tab. The
+        # garbage turn is answered now: let her finish speaking first.
+        # (Every clip is sent now, so the fake mic's next burst would start
+        # another exchange: stop feeding the VAD, then let her finish.)
+        await page.evaluate("document.querySelector('alice-chat')._conv.micPaused = true")
+        for _ in range(300):
+            if await page.evaluate("(() => { const a = document.querySelector('alice-chat');"
+                                   " return !a._speakingNow && !a._working; })()"):
+                break
+            await page.wait_for_timeout(100)
         await page.evaluate("document.querySelector('alice-chat')._convIdleMs = 1500")
         await page.evaluate("document.querySelector('alice-chat')._convArmIdle()")
         try:
             await chat.locator(".voice-btn.conv[aria-pressed='false']").wait_for(timeout=6000)
         except Exception:
-            fails.append("idle timeout did not end conversation mode")
+            dbg = await page.evaluate("(() => { const ac = document.querySelector('alice-chat'); return ac._conv ? JSON.stringify({tm: ac._conv.tm.utt, alice: ac._conv.tm.alice, inflight: ac._conv.inflight, utter: !!ac._conv.utter, sp: ac._speakingNow, w: ac._working}) : 'off'; })()")
+            fails.append(f"idle timeout did not end conversation mode {dbg}")
         await page.screenshot(path=str(out / "conv-ended-idle.png"))
         st = await chat.locator(".voice-status").inner_text()
         if "quiet" not in st:
@@ -363,7 +377,7 @@ async def run_statussite(base: str, out: Path, wav: Path, sends: list[dict]) -> 
 
     fails: list[str] = []
     async with async_playwright() as p:
-        # iPhone UA: the iOS path (mic paused while Alice talks, reopened
+        # iPhone UA: the iOS path (mic stays open with echo cancellation; was: paused, reopened
         # after, no voice barge-in). Chromium, so real WebKit audio routing
         # is NOT tested here — only the state machine.
         browser, ctx = await _browser(p, wav, base, vlb.PHONE, IPHONE_UA)
@@ -381,11 +395,14 @@ async def run_statussite(base: str, out: Path, wav: Path, sends: list[dict]) -> 
             fails.append(f"statussite: reply never spoken (state={await _state(chat)!r})")
         else:
             await page.screenshot(path=str(out / "conv-phone-speaking.png"))
-            if await page.evaluate("!!document.querySelector('alice-chat')._mic"):
-                fails.append("iOS path: mic still open while Alice speaks")
+            # 2026-12-20: the mic stays open on iOS too (echo cancellation on),
+            # so he can talk over her; stop is the big label area of the bar.
+            mic = await page.evaluate("(() => { const m = document.querySelector('alice-chat')._mic; return m && {aec: m.aec}; })()")
+            if not mic or not mic.get("aec"):
+                fails.append(f"iOS path: mic must stay open with echo cancellation while Alice speaks: {mic}")
             label = await chat.locator(".conv-label").inner_text()
-            if "■" not in label:
-                fails.append(f"iOS path: speaking label should point at ■: {label!r}")
+            if label != "Speaking · tap to stop":
+                fails.append(f"iOS path: speaking label should be the stop target: {label!r}")
         if not await _wait_state(page, chat, "listening", 10):
             fails.append("statussite: did not return to listening")
         if not await page.evaluate("!!document.querySelector('alice-chat')._mic"):
