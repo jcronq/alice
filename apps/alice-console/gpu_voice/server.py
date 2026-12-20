@@ -4,6 +4,9 @@
     POST /separate  multipart audio → {"sr", "stems": [b64 wav, b64 wav], "ms", ...}
     POST /emotion   multipart audio + segments (JSON [[s, e], ...]) →
                     {"scores": [{"a", "v", "d"} | null, ...], "ms", ...}
+    POST /laughter  multipart audio →
+                    {"spans": [{"s", "e", "p", "kind": {giggle, snicker, belly, chuckle}}],
+                     "max_p", "ms", ...}   (AST AudioSet tagger, 1 s windows)
 
 Runs on the grandparents' 3070 box (10.200.0.2), listening only on the
 WireGuard address; every route needs ``Authorization: Bearer <token>``
@@ -51,6 +54,8 @@ NEED_MB = int(os.environ.get("ALICE_VOICE_SEP_NEED_MB", "2000"))
 # SER: wav2vec2-large in fp16 (~0.65 GB) + activations for a 30 s clip.
 SER_NEED_MB = int(os.environ.get("ALICE_VOICE_SER_NEED_MB", "2500"))
 MAX_SER_AUDIO_S = 30.0
+# Laughter: AST (~87 M params, fp16 ~0.2 GB) + a batch of ≤64 one-second windows.
+EVENTS_NEED_MB = int(os.environ.get("ALICE_VOICE_EVENTS_NEED_MB", "1500"))
 
 
 def read_token(path: Path | None = None) -> str:
@@ -170,10 +175,11 @@ class Worker:
 
 SEP = Worker("sepformer", NEED_MB)
 SER = Worker("ser", SER_NEED_MB)
+EVENTS = Worker("events", EVENTS_NEED_MB)
 
 
 def workers() -> dict[str, Worker]:
-    return {"separate": SEP, "emotion": SER}
+    return {"separate": SEP, "emotion": SER, "laughter": EVENTS}
 _TOKEN: str | None = None
 
 
@@ -279,6 +285,32 @@ async def emotion(audio: UploadFile, segments: str | None = Form(None)) -> JSONR
         return JSONResponse({"scores": msg["scores"], "duration_s": round(dur, 3),
                              "gen_ms": round(msg["gen_s"] * 1000, 1), "cold": msg["cold"],
                              "model": "audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim",
+                             "ms": round((time.perf_counter() - t0) * 1000, 1)})
+    finally:
+        path.unlink(missing_ok=True)
+
+
+@app.post("/laughter", dependencies=[Depends(require_token)])
+async def laughter(audio: UploadFile) -> JSONResponse:
+    """Where in the clip someone laughs: spans (seconds) with a score and
+    AudioSet's laugh-subtype scores as hints. No speech content is read."""
+    t0 = time.perf_counter()
+    path, dur = await _upload(audio, MAX_SER_AUDIO_S)
+    try:
+        try:
+            msg = await EVENTS.call({"op": "laughter", "path": str(path)})
+        except Busy as e:
+            raise HTTPException(status_code=503, detail=f"busy: {e}")
+        except (asyncio.TimeoutError, RuntimeError) as e:
+            raise HTTPException(status_code=502, detail=f"worker failed ({type(e).__name__})")
+        if "error" in msg:
+            if msg.get("oom"):
+                raise HTTPException(status_code=503, detail="busy: gpu out of memory")
+            raise HTTPException(status_code=500, detail=msg["error"])
+        lg = msg["laughter"]
+        return JSONResponse({"spans": lg["spans"], "max_p": lg["max_p"], "speech_p": lg.get("speech_p"),
+                             "duration_s": round(dur, 3), "gen_ms": round(msg["gen_s"] * 1000, 1),
+                             "cold": msg["cold"], "model": "MIT/ast-finetuned-audioset-10-10-0.4593",
                              "ms": round((time.perf_counter() - t0) * 1000, 1)})
     finally:
         path.unlink(missing_ok=True)

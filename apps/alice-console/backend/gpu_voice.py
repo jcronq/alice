@@ -2,6 +2,8 @@
 separation service on the grandparents' 3070 box, reached over WireGuard.
 
     separate(wav_bytes) → [stem_a_wav, stem_b_wav]   (8 kHz mono WAVs)
+    emotion(wav, segs)  → [{a, v, d} | None] per segment (counselor affect)
+    laughter(wav)       → [{s, e, p, kind}] laugh spans (counselor affect)
     health()            → the service's /health plus ``rtt_ms``
 
 For a later diarization worker; nothing in STT calls this. Every failure
@@ -143,4 +145,35 @@ def emotion(audio: bytes, segments: list[tuple[float, float]] | None = None, fil
             out.append({k: float(s[k]) for k in ("a", "v", "d")})
         else:
             out.append(None)
+    return out
+
+
+LAUGH_TIMEOUT_S = 20.0      # cold start loads AST (~seconds)
+LAUGH_KINDS = ("giggle", "snicker", "belly", "chuckle")
+
+
+def laughter(audio: bytes, filename: str = "clip.wav", *, timeout: float = LAUGH_TIMEOUT_S,
+             transport: httpx.BaseTransport | None = None) -> list[dict[str, Any]]:
+    """Laughs in a clip: [{s, e, p, kind: {giggle|snicker|belly|chuckle: score}}]
+    (seconds into the clip; p = laugh score, AudioSet-calibrated, ≥ 0.15)."""
+    try:
+        with _client(timeout, transport) as c:
+            r = c.post("/laughter", files={"audio": (filename, audio, "application/octet-stream")})
+    except httpx.HTTPError as e:
+        raise GpuVoiceUnavailable(f"unreachable ({type(e).__name__})")
+    j = _check(r)
+    spans = j.get("spans")
+    if not isinstance(spans, list):
+        raise GpuVoiceUnavailable("bad reply (spans)")
+    out = []
+    for sp in spans:
+        try:
+            s, e, p = float(sp["s"]), float(sp["e"]), float(sp["p"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (0 <= s < e and 0 <= p <= 1):
+            continue
+        kind = sp.get("kind") if isinstance(sp.get("kind"), dict) else {}
+        out.append({"s": s, "e": e, "p": p,
+                    "kind": {k: float(kind[k]) for k in LAUGH_KINDS if isinstance(kind.get(k), (int, float))}})
     return out

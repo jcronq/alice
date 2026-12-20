@@ -67,6 +67,10 @@ FAKE_WORKER = textwrap.dedent("""
             segs = req.get("segments") or [[0, 1]]
             print(json.dumps({"done": True, "sr": 16000, "gen_s": 0.003, "scores":
                 [None if b - a < 0.4 else {"a": 0.6, "v": 0.3, "d": 0.5} for a, b in segs]}), flush=True)
+        elif req.get("op") == "laughter":
+            print(json.dumps({"done": True, "sr": 16000, "gen_s": 0.004, "laughter": {
+                "spans": [{"s": 1.0, "e": 2.5, "p": 0.41, "kind": {"giggle": 0.3, "belly": 0.05}}],
+                "max_p": 0.41, "speech_p": 0.2, "windows": 5}}), flush=True)
         else:
             print(json.dumps({"done": True, "sr": 8000, "gen_s": 0.002, "stems": [wav(), wav()]}), flush=True)
 """)
@@ -90,6 +94,7 @@ def srv(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "proc_vram_mb", lambda pid: 1376)
     monkeypatch.setattr(server, "SEP", server.Worker("sepformer", 2000))
     monkeypatch.setattr(server, "SER", server.Worker("ser", 2500))
+    monkeypatch.setattr(server, "EVENTS", server.Worker("events", 1500))
     with TestClient(server.app) as c:
         c.spawns = lambda: [json.loads(x) for x in log.read_text().splitlines()]
         yield c
@@ -165,7 +170,7 @@ def test_emotion_per_segment_own_worker(srv):
     assert "audeering" in j["model"]
     assert srv.spawns() == [{"argv": ["ser"], "gpu": server.GPU}]   # not the separation model
     h = srv.get("/health", headers=AUTH).json()
-    assert set(h["loaded"]) == {"emotion"} and h["endpoints"] == ["separate", "emotion"]
+    assert set(h["loaded"]) == {"emotion"} and h["endpoints"] == ["separate", "emotion", "laughter"]
     assert h["need_mb"]["emotion"] == 2500
     bad = srv.post("/emotion", headers=AUTH, files={"audio": ("a.wav", wav())}, data={"segments": "x"})
     assert bad.status_code == 400
@@ -274,3 +279,55 @@ def test_client_wrong_token_is_not_busy(cfg):
     with pytest.raises(gv.GpuVoiceUnavailable, match="401") as e:
         gv.separate(wav(), transport=fake_service())
     assert not e.value.busy
+
+
+# ─── laughter (AST on the GPU box) ───────────────────────────────────────
+
+def test_laughter_own_worker(srv):
+    assert srv.post("/laughter", files={"audio": ("a.wav", wav())}).status_code == 401
+    r = srv.post("/laughter", headers=AUTH, files={"audio": ("a.wav", wav(3.0, 16000))})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["spans"] == [{"s": 1.0, "e": 2.5, "p": 0.41, "kind": {"giggle": 0.3, "belly": 0.05}}]
+    assert j["max_p"] == 0.41 and j["cold"] is True and "ast" in j["model"]
+    assert srv.spawns() == [{"argv": ["events"], "gpu": server.GPU}]
+    h = srv.get("/health", headers=AUTH).json()
+    assert set(h["loaded"]) == {"laughter"} and h["need_mb"]["laughter"] == 1500
+    assert srv.post("/laughter", headers=AUTH, files={"audio": ("a.wav", wav(31, 8000))}).status_code == 413
+    assert srv.post("/laughter", headers=AUTH, files={"audio": ("a.wav", b"nope")}).status_code == 400
+
+
+def test_client_laughter(cfg):
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/laughter"
+        return httpx.Response(200, json={"spans": [
+            {"s": 0.5, "e": 1.5, "p": 0.3, "kind": {"snicker": 0.2, "bogus": 9}},
+            {"s": 2, "e": 1, "p": 0.5},            # backwards: dropped
+            {"s": 0, "e": 1, "p": "x"},            # junk: dropped
+            {"s": 3, "e": 4, "p": 0.9}]})
+    out = gv.laughter(wav(), transport=httpx.MockTransport(handler))
+    assert out == [{"s": 0.5, "e": 1.5, "p": 0.3, "kind": {"snicker": 0.2}},
+                   {"s": 3.0, "e": 4.0, "p": 0.9, "kind": {}}]
+    with pytest.raises(gv.GpuVoiceUnavailable):
+        gv.laughter(wav(), transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"x": 1})))
+    with pytest.raises(gv.GpuVoiceUnavailable) as e:
+        gv.laughter(wav(), transport=fake_service(503))
+    assert e.value.busy
+
+
+def test_worker_merges_laugh_windows_into_spans():
+    """worker.py's span merge (pure; importing it has no fd side effects)."""
+    spec = importlib.util.spec_from_file_location("alice_voice_gpu_worker", _CONSOLE_DIR / "gpu_voice" / "worker.py")
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    assert w._OUT is sys.stdout
+    wins = [(0.0, 1.0), (0.5, 1.5), (1.0, 2.0), (1.5, 2.5), (2.0, 3.0), (2.5, 3.5)]
+    best = [0.05, 0.2, 0.4, 0.1, 0.16, 0.02]
+    lp = [[b, b / 2] for b in best]
+    spans = w.laugh_spans(wins, best, lp, ["", "giggle"], 0.15)
+    assert spans == [{"s": 0.5, "e": 3.0, "p": 0.4, "kind": {"giggle": 0.2}}]   # touching windows merge
+    best = [0.2, 0.0, 0.0, 0.0, 0.0, 0.3]
+    spans = w.laugh_spans(wins, best, [[b, b] for b in best], ["", "belly"], 0.15)
+    assert [(x["s"], x["e"], x["p"]) for x in spans] == [(0.0, 1.0, 0.2), (2.5, 3.5, 0.3)]
+    assert w.laugh_spans(wins, [0.0] * 6, [[0, 0]] * 6, ["", "giggle"], 0.15) == []
+    assert set(w.ENGINES) == {"sepformer", "ser", "events"}

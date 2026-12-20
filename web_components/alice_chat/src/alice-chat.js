@@ -5591,7 +5591,7 @@ export class AliceChatElement extends HTMLElement {
     const text = counselMessage({
       action, reason: verdict ? verdict.reason : "", partners: L.partners, lines: marked,
       sessionLines: L.lines.filter(l => !l.echo), quiet, dominant, voice: voice || "",
-      mode: L.mode === "solo" ? "solo" : "couple", background: L.background,
+      mode: L.mode, background: L.background,
     });
     try {
       await this._counselSend(L, text);
@@ -5640,7 +5640,7 @@ export class AliceChatElement extends HTMLElement {
     this._counselCloseSheet(L, "closing");
     if (all.length || L.firstClientId) {
       await this._counselSend(L, counselMessage({
-        action: "closing", partners: L.partners,
+        action: "closing", partners: L.partners, mode: L.mode, background: L.background,
         lines: all.slice(-COUNSEL_CLOSE_LINES).map(l => ({...l, fresh: true})), sessionLines: all,
       }));
     }
@@ -5730,7 +5730,8 @@ export class AliceChatElement extends HTMLElement {
     await this._counselWaitIdle();
     S.awaitReply = true;
     S.askedAt = Date.now() / 1000;
-    await this._counselSend(S, counselMessage({action: "save", partners: S.partners}));
+    await this._counselSend(S, counselMessage({action: "save", partners: S.partners, mode: S.mode,
+      background: S.background, sessionLines: S.lines.filter(l => !l.echo)}));
     await this._counselWaitIdle();
     this._counselCloseSheet(S, "saved");
   }
