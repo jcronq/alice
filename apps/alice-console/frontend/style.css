@@ -500,6 +500,13 @@ table.channels-table select {
 .voice-actions button { min-height: 44px; min-width: 44px; }
 .voice-actions .voice-use[disabled] { opacity: 0.55; cursor: default; filter: none; }
 
+.enroll-panel { display: flex; flex-direction: column; gap: 0.4rem; }
+.enroll-prompt { margin: 0; font-size: 1.05rem; color: var(--text); line-height: 1.4; }
+.enroll-step { margin: 0; font-size: 0.8rem; }
+.enroll-rec.recording { background: var(--err); }
+.enroll-got { align-self: center; }
+.enroll-err { margin: 0; font-size: 0.85rem; }
+
 /* --- Principals --- */
 .principal-cards {
   display: flex; flex-direction: column; gap: 1rem;

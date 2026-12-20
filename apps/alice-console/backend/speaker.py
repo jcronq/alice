@@ -1,0 +1,455 @@
+"""Speaker identification for console voice messages (Jason, Katie, Addie, … any number).
+
+Every clip that goes through ``/api/voice/transcribe`` is also embedded
+with a CPU speaker-embedding model and scored (cosine) against the
+enrolled speakers. The result rides back to the browser as an opaque,
+single-use ``voice_token``; ``POST /api/chat`` resolves the token here,
+so the speaker on a message is the server's verdict on the very clip
+that was transcribed, never a name the client claims.
+
+    GET    /api/voice/speakers          → enrolled names (never embeddings), prompts, policy
+    PUT    /api/voice/speakers/<name>   multipart ``clips`` (3-8 WAVs) → enroll / re-enroll
+    DELETE /api/voice/speakers/<name>   → forget
+
+Model: 3D-Speaker ERes2Net (VoxCeleb, English, 16 kHz; Apache-2.0) run by
+sherpa-onnx on 2 CPU threads (~10 ms for 1 s, ~50 ms for 5 s of audio).
+Downloaded once into ``ALICE_CONSOLE_VOICE_DIR/speaker/`` and sha256-checked.
+
+Storage: ``speakers.json`` next to ``passkeys.json`` (mode 600): per name,
+the L2-normalised mean of the enrollment clips' embeddings. Scores of
+every identification are appended to ``speaker-scores.jsonl`` (mode 600;
+names + scores + speech length only, no audio or text) for tuning the
+threshold on real enrollments.
+
+Policy:
+  * no one enrolled → identification is off; voice messages look as before
+  * < MIN_SPEECH_S of speech → "short": embeddings of sub-second clips are
+    unreliable, so the clip is not identified (PTT sends it tagged; the
+    conversation mode treats it like an unknown voice)
+  * best score ≥ THRESHOLD → that speaker, else "unknown"
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as _dt
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+import tempfile
+import threading
+import time
+import wave
+from pathlib import Path
+from typing import Any, Protocol
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+log = logging.getLogger("alice-console.speaker")
+
+RATE = 16000
+MODEL_NAME = "3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx"
+MODEL_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+             "speaker-recongition-models/" + MODEL_NAME)
+MODEL_SHA256 = "c4947caf150b8502fdd75bbe4089b971ab1ec42e90ee3ba547faca2cde44d9ee"
+MODEL_ID = "eres2net-voxceleb-" + MODEL_SHA256[:8]
+THREADS = 2
+# Cosine threshold for a match. Set from scripts/speaker_eval.py on Kokoro
+# voices (EER point, see PROJECT_PROFILE). Synthetic voices are only a
+# proxy: retune from speaker-scores.jsonl once real enrollments exist.
+THRESHOLD = float(os.environ.get("ALICE_CONSOLE_SPEAKER_THRESHOLD", "0.62"))
+MIN_SPEECH_S = 1.0          # identify only clips with at least this much speech
+ENROLL_MIN_SPEECH_S = 1.5   # per enrollment clip
+ENROLL_CLIPS = (3, 8)
+TOKEN_TTL_S = 600
+NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+DISPLAY_RE = re.compile(r"^[^\W\d_][\w' .-]{0,39}$")
+DEFAULT_NAMES = ("jason", "katie")
+PROMPTS = (
+    "The quick brown fox jumps over the lazy dog near the riverbank.",
+    "Alice, please turn the kitchen lights down to fifty percent.",
+    "My favorite season is autumn, when the leaves turn orange and red.",
+    "Remind me to call the pharmacy tomorrow morning at nine thirty.",
+    "She sells seashells by the seashore on sunny summer afternoons.",
+)
+
+_AUTH = Path(os.environ.get("ALICE_CONSOLE_AUTH",
+                            str(Path.home() / ".config/alice-console/auth.json"))).expanduser()
+SPEAKERS_FILE = _AUTH.with_name("speakers.json")
+SCORES_LOG = _AUTH.with_name("speaker-scores.jsonl")
+
+
+class Embedder(Protocol):
+    def embed(self, x: Any) -> Any: ...  # float32 16 kHz mono → unit vector
+
+
+# ─── audio helpers ───────────────────────────────────────────────────────
+
+
+def decode(path: Path):
+    """A clip → 16 kHz mono float32. The browser sends 16 kHz WAV; other
+    containers go through the STT decoder (PyAV)."""
+    import numpy as np
+
+    try:
+        with wave.open(str(path), "rb") as w:
+            if w.getsampwidth() == 2:
+                n, ch, rate = w.getnframes(), w.getnchannels(), w.getframerate()
+                x = np.frombuffer(w.readframes(n), dtype="<i2").astype("float32") / 32768.0
+                if ch > 1:
+                    x = x.reshape(-1, ch).mean(axis=1)
+                if rate != RATE:
+                    t = np.arange(0, len(x) * RATE / rate) * rate / RATE
+                    x = np.interp(t, np.arange(len(x)), x).astype("float32")
+                return x
+    except (wave.Error, EOFError):
+        pass
+    from faster_whisper.audio import decode_audio
+
+    return decode_audio(str(path), sampling_rate=RATE)
+
+
+def speech_seconds(x) -> float:
+    """Seconds of 30 ms frames that carry speech: above an absolute floor
+    and within 20 dB of the clip's loudest frame."""
+    import numpy as np
+
+    x = np.asarray(x, dtype="float32")
+    f = RATE * 30 // 1000
+    n = len(x) // f
+    if n == 0:
+        return 0.0
+    rms = np.sqrt((x[: n * f].reshape(n, f) ** 2).mean(axis=1))
+    floor = max(0.01, float(rms.max()) * 0.1)
+    return round(float((rms > floor).sum()) * 0.03, 2)
+
+
+def _unit(v):
+    import numpy as np
+
+    v = np.asarray(v, dtype="float32")
+    n = float(np.linalg.norm(v))
+    return v / n if n > 0 else v
+
+
+# ─── embedders ───────────────────────────────────────────────────────────
+
+
+class SherpaEmbedder:
+    def __init__(self, model_dir: Path) -> None:
+        self._dir = model_dir
+        self._ex = None
+        self._lock = threading.Lock()
+
+    def _load(self):
+        with self._lock:
+            if self._ex is None:
+                import sherpa_onnx  # before any download: no dep, no fetch
+
+                path = self._dir / MODEL_NAME
+                if not path.exists():
+                    from .voice import _fetch
+
+                    log.info("speaker: downloading %s", MODEL_NAME)
+                    _fetch(MODEL_URL, path)
+                h = hashlib.sha256(path.read_bytes()).hexdigest()
+                if h != MODEL_SHA256:
+                    path.unlink(missing_ok=True)
+                    raise RuntimeError(f"speaker model checksum mismatch ({h[:12]})")
+                self._ex = sherpa_onnx.SpeakerEmbeddingExtractor(
+                    sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+                        model=str(path), num_threads=THREADS, provider="cpu"))
+        return self._ex
+
+    def embed(self, x):
+        import numpy as np
+
+        ex = self._load()
+        s = ex.create_stream()
+        s.accept_waveform(RATE, np.asarray(x, dtype="float32"))
+        s.input_finished()
+        return _unit(ex.compute(s))
+
+
+class FakeEmbedder:
+    """Deterministic stand-in for tests / browser passes: the clip's
+    log-spaced spectrum, so two different test tones are two speakers."""
+
+    def embed(self, x):
+        import numpy as np
+
+        x = np.asarray(x, dtype="float32")
+        spec = np.abs(np.fft.rfft(x * np.hanning(len(x)))) if len(x) else np.zeros(2)
+        freqs = np.fft.rfftfreq(max(len(x), 2), 1 / RATE)[: len(spec)]
+        edges = np.geomspace(80, 4000, 49)
+        bands = [spec[(freqs >= lo) & (freqs < hi)].sum() for lo, hi in zip(edges[:-1], edges[1:])]
+        v = np.log1p(np.asarray(bands, dtype="float32"))
+        v = np.convolve(v, [0.25, 0.5, 1.0, 0.5, 0.25], mode="same")  # neighbours blur
+        return _unit(v - v.mean())
+
+
+_EMB: dict[str, Any] = {}
+
+
+def embedder() -> Embedder | None:
+    from . import voice
+
+    if voice.VOICE_BACKEND == "off":
+        return None
+    if "e" not in _EMB:
+        _EMB["e"] = FakeEmbedder() if voice.VOICE_BACKEND == "fake" else SherpaEmbedder(
+            voice.VOICE_DIR / "speaker")
+    return _EMB["e"]
+
+
+# ─── enrollment store ────────────────────────────────────────────────────
+
+_store_lock = threading.Lock()
+
+
+def _write_600(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+
+
+def load_store() -> dict[str, Any]:
+    try:
+        d = json.loads(SPEAKERS_FILE.read_text())
+        if isinstance(d, dict) and isinstance(d.get("speakers"), dict):
+            return d
+    except (OSError, ValueError):
+        pass
+    return {"version": 1, "speakers": {}}
+
+
+def _model_id() -> str:
+    from . import voice
+
+    return MODEL_ID if voice.VOICE_BACKEND != "fake" else "fake"
+
+
+def enrolled() -> dict[str, Any]:
+    """Speakers enrolled with the current model (an entry from another
+    model can't be compared and needs re-enrolling)."""
+    mid = _model_id()
+    return {k: v for k, v in load_store()["speakers"].items() if v.get("model") == mid}
+
+
+def save_speaker(name: str, emb, clips: int, consistency: float, display: str | None = None) -> None:
+    with _store_lock:
+        d = load_store()
+        d["speakers"][name] = {
+            "display": display or name.capitalize(), "model": _model_id(), "clips": clips,
+            "consistency": round(consistency, 4),
+            "enrolled_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+            "embedding": [round(float(v), 6) for v in emb],
+        }
+        _write_600(SPEAKERS_FILE, json.dumps(d))
+
+
+def delete_speaker(name: str) -> bool:
+    with _store_lock:
+        d = load_store()
+        if name not in d["speakers"]:
+            return False
+        del d["speakers"][name]
+        _write_600(SPEAKERS_FILE, json.dumps(d))
+        return True
+
+
+# ─── identification ──────────────────────────────────────────────────────
+
+
+def score_all(emb, people: dict[str, Any]) -> dict[str, float]:
+    import numpy as np
+
+    return {k: round(float(np.dot(emb, np.asarray(v["embedding"], dtype="float32"))), 4)
+            for k, v in people.items()}
+
+
+def decide(scores: dict[str, float], speech_s: float, threshold: float = THRESHOLD) -> str:
+    """→ enrolled name, "unknown", or "short"."""
+    if speech_s < MIN_SPEECH_S:
+        return "short"
+    if not scores:
+        return "unknown"
+    best = max(scores, key=scores.get)
+    return best if scores[best] >= threshold else "unknown"
+
+
+def _log_scores(rec: dict[str, Any]) -> None:
+    try:
+        SCORES_LOG.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(SCORES_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    except OSError as e:
+        log.warning("speaker: score log failed: %s", e)
+
+
+def identify(x) -> dict[str, Any] | None:
+    """Score a decoded clip against everyone enrolled. None when no one
+    is enrolled (identification off)."""
+    people = enrolled()
+    emb_ = embedder()
+    if not people or emb_ is None:
+        return None
+    sp = speech_seconds(x)
+    t0 = time.perf_counter()
+    scores = score_all(emb_.embed(x), people) if sp >= MIN_SPEECH_S else {}
+    ms = round((time.perf_counter() - t0) * 1000, 1)
+    who = decide(scores, sp)
+    _log_scores({"ts": time.time(), "kind": "identify", "speech_s": sp, "scores": scores,
+                 "decision": who, "threshold": THRESHOLD, "ms": ms})
+    out: dict[str, Any] = {"speaker": who, "speech_s": sp, "ms": ms}
+    if who not in ("unknown", "short"):
+        out["display"] = people[who].get("display") or who.capitalize()
+        out["score"] = scores[who]
+    return out
+
+
+# Single-use tokens: /transcribe's verdict → /api/chat. In memory (one
+# uvicorn process); a restart between the two just makes the message
+# "unverified", which shows as an unrecognized voice.
+_tokens: dict[str, tuple[float, dict[str, Any]]] = {}
+_tok_lock = threading.Lock()
+
+
+def issue_token(result: dict[str, Any]) -> str:
+    tok = secrets.token_urlsafe(18)
+    now = time.time()
+    with _tok_lock:
+        for k in [k for k, (exp, _) in _tokens.items() if exp < now]:
+            del _tokens[k]
+        _tokens[tok] = (now + TOKEN_TTL_S, result)
+    return tok
+
+
+def consume_token(tok: str | None) -> dict[str, Any] | None:
+    if not tok:
+        return None
+    with _tok_lock:
+        item = _tokens.pop(str(tok), None)
+    if not item or item[0] < time.time():
+        return None
+    return item[1]
+
+
+def chat_speaker(voice: bool, token: str | None) -> str | None:
+    """The ``speaker`` to store on a voice chat row: an enrolled name,
+    "unknown", "short", or None when identification is off."""
+    if not voice:
+        return None
+    res = consume_token(token)
+    if res is not None:
+        return res["speaker"]
+    # No (valid) token: unverified. Only worth saying when ID is on.
+    return "unknown" if enrolled() else None
+
+
+# ─── routes ──────────────────────────────────────────────────────────────
+
+router = APIRouter(prefix="/api/voice/speakers")
+_SEM = asyncio.Semaphore(1)
+
+
+@router.get("")
+async def list_speakers() -> JSONResponse:
+    mid = _model_id()
+    rows = []
+    for k, v in sorted(load_store()["speakers"].items()):
+        rows.append({"name": k, "display": v.get("display") or k.capitalize(),
+                     "clips": v.get("clips"), "enrolled_at": v.get("enrolled_at"),
+                     "stale": v.get("model") != mid})
+    return JSONResponse({
+        "enabled": embedder() is not None, "speakers": rows, "defaults": list(DEFAULT_NAMES),
+        "prompts": list(PROMPTS), "threshold": THRESHOLD, "min_speech_s": MIN_SPEECH_S,
+        "enroll_min_speech_s": ENROLL_MIN_SPEECH_S, "path": str(SPEAKERS_FILE),
+    })
+
+
+def _check_name(name: str) -> str:
+    name = (name or "").strip().lower()
+    if not NAME_RE.match(name):
+        raise HTTPException(status_code=400, detail="name: lowercase letters, digits, - or _")
+    return name
+
+
+def _enroll(paths: list[Path]) -> tuple[Any, float, list[dict[str, Any]]]:
+    import numpy as np
+
+    emb_ = embedder()
+    if emb_ is None:
+        raise HTTPException(status_code=503, detail="voice disabled on this host")
+    embs, info = [], []
+    for i, p in enumerate(paths):
+        try:
+            x = decode(p)
+        except Exception:
+            raise HTTPException(status_code=422, detail=f"clip {i + 1}: couldn't read the audio")
+        sp = speech_seconds(x)
+        info.append({"clip": i + 1, "speech_s": sp})
+        if sp < ENROLL_MIN_SPEECH_S:
+            raise HTTPException(status_code=422, detail=(
+                f"clip {i + 1}: only {sp:.1f} s of speech — read the whole sentence"))
+        embs.append(emb_.embed(x))
+    mean = _unit(np.mean(embs, axis=0))
+    # Leave-one-out: each clip against the mean of the others. One clip
+    # far from the rest (someone else talking, a door slam) spoils it.
+    worst = 1.0
+    for i, e in enumerate(embs):
+        rest = _unit(np.mean([f for j, f in enumerate(embs) if j != i], axis=0))
+        s = float(np.dot(e, rest))
+        info[i]["consistency"] = round(s, 3)
+        worst = min(worst, s)
+    if worst < THRESHOLD:
+        bad = min(info, key=lambda r: r["consistency"])
+        raise HTTPException(status_code=422, detail=(
+            f"clip {bad['clip']} doesn't sound like the others — re-record it"))
+    return mean, worst, info
+
+
+@router.put("/{name}")
+async def enroll(name: str, request: Request) -> JSONResponse:
+    name = _check_name(name)
+    form = await request.form(max_files=ENROLL_CLIPS[1] + 1)
+    display = " ".join(str(form.get("display") or "").split())
+    if display and not DISPLAY_RE.match(display):
+        raise HTTPException(status_code=400, detail="display name: letters, spaces, ' . -")
+    ups = [v for v in form.getlist("clips") if hasattr(v, "read")]
+    if not ENROLL_CLIPS[0] <= len(ups) <= ENROLL_CLIPS[1]:
+        raise HTTPException(status_code=400,
+                            detail=f"send {ENROLL_CLIPS[0]}–{ENROLL_CLIPS[1]} clips")
+    paths: list[Path] = []
+    try:
+        for up in ups:
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                tmp.write(await up.read())
+                paths.append(Path(tmp.name))
+        async with _SEM:
+            mean, worst, info = await asyncio.to_thread(_enroll, paths)
+    finally:
+        for p in paths:
+            p.unlink(missing_ok=True)
+    await asyncio.to_thread(save_speaker, name, mean, len(paths), worst, display or None)
+    _log_scores({"ts": time.time(), "kind": "enroll", "name": name, "clips": info})
+    log.info("speaker: enrolled %s (%d clips, consistency %.3f)", name, len(paths), worst)
+    return JSONResponse({"ok": True, "name": name, "clips": len(paths),
+                         "consistency": round(worst, 3), "per_clip": info})
+
+
+@router.delete("/{name}")
+async def forget(name: str) -> JSONResponse:
+    name = _check_name(name)
+    if not await asyncio.to_thread(delete_speaker, name):
+        raise HTTPException(status_code=404, detail="not enrolled")
+    log.info("speaker: deleted %s", name)
+    return JSONResponse({"ok": True})

@@ -160,6 +160,38 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   keyed by the sentence's hash; GPU samples ship as m4a in `assets/voice-previews/` and are
   served only through the gated preview route. Browser pass:
   `python3 apps/alice-console/scripts/verify_voice_picker.py --out /tmp/picker-shots`.
+- **Speaker ID** (`backend/speaker.py`; Jason and Katie, same trust, plus any number of other household members, e.g. Addie): every `/transcribe` clip is
+  also embedded with **3D-Speaker ERes2Net** (VoxCeleb, Apache-2.0, sherpa-onnx, 2 CPU threads,
+  p50 34 ms / p95 65 ms per clip) and cosine-scored against the enrolled voiceprints, alongside
+  STT. The verdict stays server-side behind a single-use `voice_token` (10 min TTL);
+  `POST /api/chat` resolves it, so a message's speaker is the server's verdict on the very clip
+  that was transcribed, never a name the client sends. The speaker rides the same path as
+  `input: "voice"` (row `speaker`, status-site surface frontmatter `speaker:` + a one-line
+  "(Speaker: Katie, identified by voice.)" / "unrecognized voice" note; podman-exec puts the
+  note in the prompt). The UI chip reads **Katie (voice)**, **unrecognized voice**, or **voice
+  (too short to identify)**.
+  - **Policy:** no one enrolled ⇒ ID is off and voice messages look as before. Under **1.0 s of
+    speech** ⇒ `short`, not identified (in the eval, sub-second clips would be rejected 50% of
+    the time at the threshold). Best score ≥ **0.62** ⇒ that person, else `unknown`.
+    Push-to-talk **always sends** (tagged). Conversation mode sends known voices as before, and
+    shows `unknown`/`short` greyed out with **Tap to send** / ×. A speaker-ID failure never costs
+    the transcript.
+  - **Enrollment:** Config → Voice → Speakers → Enroll (or Re-enroll / Delete) per name; Jason and
+    Katie are always listed, anyone else via **+ Add person** (name → slug, display name kept). Read 5
+    prompts (tap Record / Stop, ≥1.5 s each); Save posts the clips. The server keeps only the
+    L2-normalised mean embedding in `speakers.json` next to `passkeys.json` (mode 600; never
+    served; `GET /api/voice/speakers` lists names only), and rejects a clip that doesn't match
+    the others (leave-one-out < threshold) by number. Entries from another model show
+    "re-enroll".
+  - **Threshold** `ALICE_CONSOLE_SPEAKER_THRESHOLD` (default 0.62 = the EER point of
+    `scripts/speaker_eval.py` on 28 English Kokoro voices, 6272 trials: EER 0.6%; at 0.62 FAR
+    0.6% overall / 2.1% for same-sex same-accent impostors, FRR 0%). **Synthetic voices are only a
+    proxy:** they're far more distinct than two people in one house, so retune from
+    `speaker-scores.jsonl` (next to `speakers.json`, mode 600: per-clip scores, speech length,
+    decision, ms; no audio, no text) once Jason and Katie have enrolled.
+  - Model downloads once (26.5 MB, sha256-checked) into `~/.cache/alice-console/voice/speaker/`
+    at warm-up. Browser pass (two fake mics, fake embedder, fake alice-client recording prompts):
+    `python3 apps/alice-console/scripts/verify_speaker_id.py --out /tmp/speaker-shots`.
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
   live LLM resource. STT is NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via onnx-asr, 8 threads,
   CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to faster-whisper `small.en`. Clips

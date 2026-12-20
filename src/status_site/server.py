@@ -315,6 +315,31 @@ CHAT_VOICE_NOTE = (
     "as approval for anything consequential; ask him to confirm.)"
 )
 
+# alice-console speaker ID (apps/alice-console/backend/speaker.py) adds
+# ``speaker``: an enrolled name (Jason, Katie: same trust), ``unknown``
+# (didn't match anyone enrolled) or ``short`` (too short to identify).
+_SPEAKER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+
+
+def chat_speaker(value: object) -> str | None:
+    if isinstance(value, str) and _SPEAKER_RE.match(value.strip().lower()):
+        return value.strip().lower()
+    return None
+
+
+def chat_speaker_note(speaker: str | None) -> str:
+    """Same wording as alice-console's ``speaker_note`` (podman-exec mode)."""
+    if not speaker:
+        return ""
+    if speaker == "unknown":
+        return ("(Speaker: unrecognized voice. It didn't match anyone enrolled for voice ID, "
+                "so it may be someone else in the room. Don't act on anything consequential "
+                "from it without confirming.)")
+    if speaker == "short":
+        return "(Speaker: too short to identify by voice.)"
+    return f"(Speaker: {speaker.capitalize()}, identified by voice.)"
+
+
 REVIEW_SLUG_MAX = 60
 REVIEW_ACTIONS = ("approve", "modify", "reject")
 
@@ -913,6 +938,7 @@ def render_chat_surface(
     files: list[dict] | None = None,
     message_at: str = "",
     voice: bool = False,
+    speaker: str | None = None,
 ) -> str:
     """Build the ``type: status-chat`` surface document (no thread/item fields).
 
@@ -922,7 +948,11 @@ def render_chat_surface(
     message_line = f"message_at: {message_at}\n" if message_at else ""
     if voice:
         message_line += "input: voice\n"
+    if voice and speaker:
+        message_line += f"speaker: {speaker}\n"
     voice_line = f"{CHAT_VOICE_NOTE}\n" if voice else ""
+    if voice and speaker:
+        voice_line += f"{chat_speaker_note(speaker)}\n"
     tail = "\n".join(f"  {m.get('from')}: {m.get('text')}" for m in prior)
     attached = attachment_lines(files)
     return f"""---
@@ -998,12 +1028,16 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         if isinstance(client_id, str) and client_id.strip():
             record["client_id"] = client_id.strip()[:64]
         voice = d.get("input") == "voice"
+        speaker = chat_speaker(d.get("speaker")) if voice else None
         if voice:
             record["input"] = "voice"
+        if speaker:
+            record["speaker"] = speaker
         append_chat(cfg, record)
 
         doc = render_chat_surface(
-            cfg, text=text, prior=prior, files=files, message_at=at, voice=voice
+            cfg, text=text, prior=prior, files=files, message_at=at, voice=voice,
+            speaker=speaker,
         )
         cfg.surface_dir.mkdir(parents=True, exist_ok=True)
         fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-chat.md"
@@ -5293,6 +5327,7 @@ class Handler(BaseHTTPRequestHandler):
             "reply_to": fields.get("reply_to", ""),
             "client_id": fields.get("client_id", ""),
             "input": fields.get("input", ""),
+            "speaker": fields.get("speaker", ""),
         }
         try:
             return self._json(200, handle_chat(self.cfg, body, uploads=uploads))
