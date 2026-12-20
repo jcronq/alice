@@ -280,6 +280,8 @@ def features(lines: list[dict[str, Any]], fresh_from: int, partners: list[str],
         upset = [p for p in fl["upset"] if p not in fl["withdrawn"]]
         acoustic = min(ACOUSTIC_MAX, len(heated) + (1 if fl["rising_both"] and heated else 0)
                        + len(upset))
+        if fl.get("shared_laugh"):   # laughing together is connection, not heat
+            acoustic = 0
     f["acoustic"] = acoustic
     f["withdrawn"] = (aff["flags"]["withdrawn"] if aff else [])
     f["escalation"] = (2 * f["contempt"] + f["criticism"] + f["defensive"] + f["stonewall"]
@@ -375,7 +377,10 @@ DECIDE_SYSTEM = (
     "- safety: someone describes being hurt, threatened or afraid of their partner (not jokes "
     "or figures of speech).\n"
     "Ordinary disagreement, calm turn-taking, problem-solving, logistics, jokes and mild "
-    "frustration are hold. Reply with JSON only: "
+    "frustration are hold. Laughter matters: laughing together or warmly is connection (hold). "
+    "A laugh while describing something painful can be nervousness or deflection, and a sarcastic "
+    "laugh, or one right after the other said something hard, can land as contempt; read which from "
+    "the words. The kind of laugh in the voice line is a guess. Reply with JSON only: "
     '{"action": "<one of the allowed actions>", "why": "<= 15 words"}'
 )
 
@@ -660,7 +665,7 @@ def _num(v: Any, default: float | None) -> float | None:
 
 router = APIRouter(prefix="/api/voice/counsel")
 
-# Warm the speech-emotion model when a session starts: the GPU worker loads
+# Warm the speech-emotion + laughter models when a session starts: the GPU worker loads
 # on first use (~3.7-4.3 s) and the first real clip would miss the 2 s affect
 # budget. One second of silence through /emotion makes alice-voice-gpu load
 # it; its own idle reaper (5 min) still unloads it, nothing pins it here.
@@ -671,17 +676,22 @@ _warm_state = {"running": False, "at": 0.0}
 
 
 def _warm_emotion() -> None:
+    """Load the speech-emotion and laughter models (each on its own: one
+    failing doesn't stop the other)."""
     from . import gpu_voice as _gpu
     from .voice import wav_bytes
 
-    t0 = time.perf_counter()
+    silence = wav_bytes([0.0] * int(16000 * WARM_CLIP_S), 16000)
     try:
-        _gpu.emotion(wav_bytes([0.0] * int(16000 * WARM_CLIP_S), 16000))
-        log.info("counsel: speech-emotion model warm (%.1f s)", time.perf_counter() - t0)
-    except _gpu.GpuVoiceUnavailable as e:
-        log.info("counsel: speech-emotion warm skipped (%s)", e)
-    except Exception as e:  # never surfaces: warming is best-effort
-        log.warning("counsel: speech-emotion warm failed: %s", e)
+        for name, fn in (("speech-emotion", _gpu.emotion), ("laughter", _gpu.laughter)):
+            t0 = time.perf_counter()
+            try:
+                fn(silence)
+                log.info("counsel: %s model warm (%.1f s)", name, time.perf_counter() - t0)
+            except _gpu.GpuVoiceUnavailable as e:
+                log.info("counsel: %s warm skipped (%s)", name, e)
+            except Exception as e:  # never surfaces: warming is best-effort
+                log.warning("counsel: %s warm failed: %s", name, e)
     finally:
         with _warm_lock:
             _warm_state["running"] = False

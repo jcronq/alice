@@ -11,7 +11,7 @@ No live Alice, STT, TTS, LLM, GPU.
 Checks (desktop):
   * mode sheet → Counselor → partners sheet → Start: the bar shows the
     "Mic on · private" pill; read-aloud is ON; the opening turn is sent at once
-    (ground rules, asks what each wants) and read aloud
+    (nobody heard yet: names no one, ground rules if both are there) and read aloud
   * clips are posted with mode=counsel; a calm exchange → decider holds,
     nothing is sent; talk shows in one "Session talk · not saved" block
   * a missed bid (+ affect) → decider (fake model) says reflect → ONE turn with
@@ -267,8 +267,10 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
             fails.append("opening turn never sent")
         else:
             p0 = _prompts(conv_dir)[0]
-            for want in ("[counsel: open]", "couples counselor", "Jason and Katie", "ground rules",
-                         "what each of them wants to talk about", "PRIVATE SESSION", "never take sides"):
+            # Nobody heard yet: the opener names the sheet's partners but assumes neither is here.
+            for want in ("[counsel: open]", "couples counselor", "Jason and Katie", "don't assume",
+                         "ground rules", "without naming anyone", "PRIVATE SESSION", "never take sides",
+                         "Laughter is an important cue"):
                 if want not in p0:
                     fails.append(f"opening prompt missing {want!r}")
         if not await _until(page, lambda: page.evaluate("window.__speak.length > 0"), 12):
