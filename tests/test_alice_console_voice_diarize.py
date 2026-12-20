@@ -299,3 +299,44 @@ def test_relabelling_a_mixed_clip_teaches_no_voiceprint(client):
     r = client.post(f"/api/voice/clips/{j['clip_id']}/speaker", json={"display": "Jason"}).json()
     assert r["ok"] is True and r["merged"] is False
     assert json.dumps(speaker.load_store()) == before
+
+
+# ─── counselor mode: affect per line, private (no clip kept) ─────────────
+
+def test_counsel_clip_gets_affect_per_line_and_is_not_kept(client, env, monkeypatch):
+    gpu = importlib.import_module("backend.gpu_voice")
+    calls = []
+
+    def fake_emotion(wav_b, segs, timeout=None, **kw):        # fake SER backend
+        calls.append(segs)
+        return [{"a": 0.6, "v": 0.4, "d": 0.5} for _ in segs]
+
+    monkeypatch.setattr(gpu, "configured", lambda: True)
+    monkeypatch.setattr(gpu, "emotion", fake_emotion)
+    enroll(client, "jason", 220)
+    enroll(client, "katie", 1430)
+    x = np.concatenate([sig(220, 2.0), np.zeros(int(0.6 * R), "float32"), sig(1430, 2.0)])
+    j = say(client, x, mode="counsel")
+    lines = j["text"].split("\n")
+    assert len(lines) == 2 and len(j["affect"]) == 2
+    a, b = j["affect"]
+    assert 200 < a["f0"] < 240     # the 220 Hz voice (1430 Hz is outside 70-400 Hz pitch range)
+    assert a["rms_db"] < 0 and a["a"] == 0.6 and "gap" in b
+    assert len(calls) == 1 and len(calls[0]) == 2
+    assert "clip_id" not in j and not list((env / "clips").glob("*/*.json"))   # private
+    # Other modes keep their clip and get no affect.
+    j2 = say(client, x, mode="table")
+    assert "affect" not in j2 and j2.get("clip_id")
+
+
+def test_counsel_affect_survives_ser_down(client, env, monkeypatch):
+    gpu = importlib.import_module("backend.gpu_voice")
+
+    def down(*a, **k):
+        raise gpu.GpuVoiceUnavailable("busy", busy=True)
+
+    monkeypatch.setattr(gpu, "configured", lambda: True)
+    monkeypatch.setattr(gpu, "emotion", down)
+    j = say(client, sig(220, 2.0), mode="counsel")
+    assert j["text"] and len(j["affect"]) == 1
+    assert "rms_db" in j["affect"][0] and "a" not in j["affect"][0]

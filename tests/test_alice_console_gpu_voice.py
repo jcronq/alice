@@ -63,6 +63,10 @@ FAKE_WORKER = textwrap.dedent("""
         req = json.loads(line)
         if os.environ.get("FAKE_OOM"):
             print(json.dumps({"error": "OutOfMemoryError: x", "oom": True}), flush=True)
+        elif req.get("op") == "emotion":
+            segs = req.get("segments") or [[0, 1]]
+            print(json.dumps({"done": True, "sr": 16000, "gen_s": 0.003, "scores":
+                [None if b - a < 0.4 else {"a": 0.6, "v": 0.3, "d": 0.5} for a, b in segs]}), flush=True)
         else:
             print(json.dumps({"done": True, "sr": 8000, "gen_s": 0.002, "stems": [wav(), wav()]}), flush=True)
 """)
@@ -85,6 +89,7 @@ def srv(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "gpu_free_mb", lambda gpu=server.GPU: 6000)
     monkeypatch.setattr(server, "proc_vram_mb", lambda pid: 1376)
     monkeypatch.setattr(server, "SEP", server.Worker("sepformer", 2000))
+    monkeypatch.setattr(server, "SER", server.Worker("ser", 2500))
     with TestClient(server.app) as c:
         c.spawns = lambda: [json.loads(x) for x in log.read_text().splitlines()]
         yield c
@@ -148,6 +153,36 @@ def test_rejects_bad_and_long_clips(srv):
     long = wav(server.MAX_AUDIO_S + 1)
     assert srv.post("/separate", headers=AUTH, files={"audio": ("a.wav", long)}).status_code == 413
     assert srv.spawns() == []
+
+
+def test_emotion_per_segment_own_worker(srv):
+    assert srv.post("/emotion", files={"audio": ("a.wav", wav())}).status_code == 401
+    r = srv.post("/emotion", headers=AUTH, files={"audio": ("a.wav", wav(3.0, 16000))},
+                 data={"segments": json.dumps([[0, 1.5], [1.5, 1.7]])})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["scores"] == [{"a": 0.6, "v": 0.3, "d": 0.5}, None] and j["cold"] is True
+    assert "audeering" in j["model"]
+    assert srv.spawns() == [{"argv": ["ser"], "gpu": server.GPU}]   # not the separation model
+    h = srv.get("/health", headers=AUTH).json()
+    assert set(h["loaded"]) == {"emotion"} and h["endpoints"] == ["separate", "emotion"]
+    assert h["need_mb"]["emotion"] == 2500
+    bad = srv.post("/emotion", headers=AUTH, files={"audio": ("a.wav", wav())}, data={"segments": "x"})
+    assert bad.status_code == 400
+    assert srv.post("/emotion", headers=AUTH, files={"audio": ("a.wav", wav(31, 8000))}).status_code == 413
+
+
+def test_client_emotion(cfg):
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/emotion" and b'name="segments"' in req.content
+        return httpx.Response(200, json={"scores": [{"a": 0.7, "v": 0.2, "d": 0.6}, None]})
+    out = gv.emotion(wav(), [(0, 1), (1, 1.1)], transport=httpx.MockTransport(handler))
+    assert out == [{"a": 0.7, "v": 0.2, "d": 0.6}, None]
+    with pytest.raises(gv.GpuVoiceUnavailable):   # count mismatch
+        gv.emotion(wav(), [(0, 1)], transport=httpx.MockTransport(handler))
+    with pytest.raises(gv.GpuVoiceUnavailable) as e:
+        gv.emotion(wav(), transport=fake_service(503))
+    assert e.value.busy
 
 
 def test_loose_token_file_refused(tmp_path):

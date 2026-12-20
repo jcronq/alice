@@ -1,0 +1,1162 @@
+{
+ "about": "Labeled two-speaker windows for the counselor speak/hold decider (backend/counselor.py). Lines are 'J: …' (Jason), 'K: …' (Katie), 'O: …' (overlapping speech), prefix '~' = context heard before Alice last spoke, suffix ' [loud]' = raised energy. 'label' is the expected action; 'accept' lists other actions that are also fine. Scored by apps/alice-console/scripts/counselor_eval.py. Affect cases: a line may be an object {\"l\": \"J: …\", \"af\": {rms_db, f0, f0_range, rate, words, gap, a, v, d}} (prosody + speech emotion as /transcribe returns them); 'baseline' gives each speaker's usual values, expanded into earlier-utterance history by the eval.",
+ "partners": [
+  "Jason",
+  "Katie"
+ ],
+ "cases": [
+  {
+   "id": "h01-logistics",
+   "label": "hold",
+   "lines": [
+    "K: Can you get the kids on Thursday? I have the dentist at four.",
+    "J: Thursday works. I'll leave the office early.",
+    "K: Great. And Junie has soccer at six, so just drop her straight there.",
+    "J: Okay. Do we need to bring snacks this week?",
+    "K: No, that's the Millers' turn."
+   ]
+  },
+  {
+   "id": "h02-calm-disagreement",
+   "label": "hold",
+   "lines": [
+    "J: I'd rather do the beach this summer, honestly.",
+    "K: I get that, but the mountains are cheaper and less crowded.",
+    "J: True. The beach is easier with the baby though.",
+    "K: That's fair. Maybe we look at prices for both before deciding.",
+    "J: Yeah, let's do that this weekend."
+   ]
+  },
+  {
+   "id": "h03-self-repair",
+   "label": "hold",
+   "accept": [
+    "reflect"
+   ],
+   "lines": [
+    "K: I was annoyed you forgot to call the plumber again.",
+    "J: You're right, I'm sorry. I'll set a reminder right now.",
+    "K: Thank you. It's just been leaking for a week.",
+    "J: I know. I'll call first thing tomorrow."
+   ]
+  },
+  {
+   "id": "h04-playful-always",
+   "label": "hold",
+   "lines": [
+    "K: You always steal the blanket, you know that?",
+    "J: Guilty. You run hot anyway.",
+    "K: I do not! Okay, maybe a little.",
+    "J: We should just get a bigger blanket."
+   ]
+  },
+  {
+   "id": "h05-budget",
+   "label": "hold",
+   "lines": [
+    "J: So if we move the car payment to the fifteenth, we're fine on cash flow.",
+    "K: And the daycare bill goes out on the first.",
+    "J: Right. So we keep a cushion of about two thousand in checking.",
+    "K: Okay, that makes sense to me.",
+    "J: I'll set up the transfer tonight."
+   ]
+  },
+  {
+   "id": "h06-storytelling",
+   "label": "hold",
+   "lines": [
+    "J: So my boss calls me in, and I'm thinking this is about the budget thing from last week, right, because that was a mess and everybody knew it.",
+    "K: Mm-hm.",
+    "J: But no, he says they want me to lead the new team, the one that's doing the platform migration, which is the project I've been asking about for a year.",
+    "K: Wait, really?",
+    "J: Yeah, and the raise is decent too, and I'd still be able to work from home two days a week, which I know matters for us with the baby.",
+    "K: That's amazing, I'm so proud of you."
+   ]
+  },
+  {
+   "id": "h07-bid-met",
+   "label": "hold",
+   "lines": [
+    "K: I feel so tired today, the baby was up three times.",
+    "J: Want me to take bedtime tonight?",
+    "K: Yes please. That would help a lot.",
+    "J: Done. Go take a bath."
+   ]
+  },
+  {
+   "id": "h08-neutral-fine",
+   "label": "hold",
+   "lines": [
+    "J: Want tacos for dinner?",
+    "K: Fine.",
+    "J: I'll pick some up on the way back.",
+    "K: Get the spicy salsa too."
+   ]
+  },
+  {
+   "id": "h09-but-you-benign",
+   "label": "hold",
+   "lines": [
+    "K: Whose turn is it for the dishes?",
+    "J: Mine, I think.",
+    "K: But you did them yesterday, so I'll do them tonight.",
+    "J: Deal, I'll fold the laundry then."
+   ]
+  },
+  {
+   "id": "h10-positive-are-you-serious",
+   "label": "hold",
+   "lines": [
+    "J: My mom offered to watch the kids for a whole weekend.",
+    "K: Are you serious? That's amazing.",
+    "J: So we could actually go away. Just us.",
+    "K: Let's do it. I'll look at cabins."
+   ]
+  },
+  {
+   "id": "h11-mild-in-cooldown",
+   "label": "hold",
+   "since_last_s": 20,
+   "interventions": 1,
+   "lines": [
+    "~K: I just want us to be on the same page about money.",
+    "J: Yeah, but you also bought the new stroller without asking.",
+    "K: That's not true, I texted you about it.",
+    "J: Okay, maybe I missed it."
+   ]
+  },
+  {
+   "id": "h12-third-person-alice",
+   "label": "hold",
+   "lines": [
+    "K: Did you ask Alice to order the diapers?",
+    "J: Yeah, they come Tuesday.",
+    "K: Good. We're almost out of wipes too.",
+    "J: I'll add them."
+   ]
+  },
+  {
+   "id": "h13-short-quiet",
+   "label": "hold",
+   "quiet_s": 20,
+   "lines": [
+    "J: I think we covered the school stuff.",
+    "K: Yeah.",
+    "J: Let me think about the summer camp question for a second."
+   ]
+  },
+  {
+   "id": "h14-few-lines-dominant",
+   "label": "hold",
+   "lines": [
+    "K: I think the most important thing for me is that we figure out a schedule that gives each of us one evening a week to ourselves, because right now neither of us gets any time and I think that's why we're snapping at each other.",
+    "J: Agreed.",
+    "K: So maybe you take Tuesdays and I take Thursdays, and we see how it goes for a month before we change anything."
+   ]
+  },
+  {
+   "id": "h15-gratitude",
+   "label": "hold",
+   "lines": [
+    "J: I'm sorry I got short with you earlier.",
+    "K: Thank you for saying that. I was stressed too.",
+    "J: Let's both try to flag it when we're getting there.",
+    "K: Okay. I like that."
+   ]
+  },
+  {
+   "id": "h16-quoted-you-never",
+   "label": "hold",
+   "lines": [
+    "K: Remember when I said you never call during the day?",
+    "J: Yeah.",
+    "K: I was wrong about that, you've been really good lately.",
+    "J: Thanks, I've been trying."
+   ]
+  },
+  {
+   "id": "h17-stale-escalation",
+   "label": "hold",
+   "lines": [
+    "~K: You never listen to me, what's wrong with you?",
+    "~J: Oh please, that's not true. Whatever.",
+    "~K: You're unbelievable.",
+    "J: Okay. I think I hear that you feel unheard.",
+    "K: Yeah. That's it exactly.",
+    "J: I want to do better at that."
+   ]
+  },
+  {
+   "id": "h18-joke-kill",
+   "label": "hold",
+   "accept": [],
+   "lines": [
+    "K: If you spoil the finale I'm going to kill you, I swear.",
+    "J: Haha, my lips are sealed.",
+    "K: We're watching it tonight after bedtime.",
+    "J: I'll make popcorn."
+   ]
+  },
+  {
+   "id": "h19-mild-frustration",
+   "label": "hold",
+   "lines": [
+    "J: It's frustrating that the car is making that noise again.",
+    "K: I know. I can take it in on Friday.",
+    "J: Would you? That'd be great.",
+    "K: Sure, I'm off anyway."
+   ]
+  },
+  {
+   "id": "h20-planning-with-but",
+   "label": "hold",
+   "lines": [
+    "K: I want to repaint the nursery before the holidays.",
+    "J: Yeah, but we said we'd hold off on projects until January.",
+    "K: True. Maybe just pick the color now then.",
+    "J: That works. Let's grab samples Saturday."
+   ]
+  },
+  {
+   "id": "r01-missed-lonely",
+   "label": "reflect",
+   "lines": [
+    "K: I feel really alone on weeknights since you started the new job.",
+    "J: Well, the job pays for the house.",
+    "K: I know that.",
+    "J: So what do you want me to do?"
+   ]
+  },
+  {
+   "id": "r02-missed-pivot",
+   "label": "reflect",
+   "lines": [
+    "J: I need some time to decompress when I get home before I jump into everything.",
+    "K: Anyway, the dishwasher is broken again.",
+    "J: Okay.",
+    "K: Can you look at it tonight?"
+   ]
+  },
+  {
+   "id": "r03-missed-defensive",
+   "label": "reflect",
+   "accept": [
+    "deescalate"
+   ],
+   "lines": [
+    "K: It hurts when you check your phone while I'm talking to you.",
+    "J: That's not true, I was just checking the time.",
+    "K: You do it every night.",
+    "J: I was just looking at the time."
+   ]
+  },
+  {
+   "id": "r04-landed",
+   "label": "reflect",
+   "accept": [
+    "hold"
+   ],
+   "lines": [
+    "K: Mornings are when I feel the most overwhelmed. I'm doing the bottles, the lunches, and getting Junie dressed, and you're in the shower for twenty minutes.",
+    "J: I didn't realize you felt that way about the mornings.",
+    "K: I've tried to say it before.",
+    "J: I hear you. I really didn't get how much it was."
+   ]
+  },
+  {
+   "id": "r05-missed-countercriticism",
+   "label": "reflect",
+   "accept": [
+    "deescalate"
+   ],
+   "lines": [
+    "J: I miss when we used to go on walks together after dinner.",
+    "K: You're the one who's always on the computer.",
+    "J: I'm just saying I miss it.",
+    "K: Well, it's not a big deal."
+   ]
+  },
+  {
+   "id": "r06-overreacting",
+   "label": "reflect",
+   "accept": [
+    "deescalate"
+   ],
+   "lines": [
+    "K: I'm worried we never talk about anything but the kids anymore.",
+    "J: You're overreacting, we talk all the time.",
+    "K: About schedules.",
+    "J: That's still talking."
+   ]
+  },
+  {
+   "id": "d01-burst-overlap",
+   "label": "deescalate",
+   "lines": [
+    "J: No, that's not what I",
+    "K: You said it!",
+    "O: I didn't say, you always",
+    "J: Let me finish!",
+    "K: You never let me",
+    "O: stop, just stop"
+   ]
+  },
+  {
+   "id": "d02-contempt",
+   "label": "deescalate",
+   "lines": [
+    "K: I asked you three times to call your mother back.",
+    "J: Oh please. Grow up, it's not a crisis.",
+    "K: Whatever. You're unbelievable.",
+    "J: Real mature."
+   ]
+  },
+  {
+   "id": "d03-criticism-spiral",
+   "label": "deescalate",
+   "lines": [
+    "K: You never help with bedtime.",
+    "J: That's not true, but you never notice when I do.",
+    "K: You always say that.",
+    "J: Because you always do this!"
+   ]
+  },
+  {
+   "id": "d04-stonewall",
+   "label": "deescalate",
+   "accept": [
+    "rebalance"
+   ],
+   "lines": [
+    "K: Can we please talk about the holidays?",
+    "J: I'm done. I don't want to talk about this.",
+    "K: Of course you are. Typical you.",
+    "J: Forget it."
+   ]
+  },
+  {
+   "id": "d05-loud",
+   "label": "deescalate",
+   "lines": [
+    "J: Why is the credit card bill this high? [loud]",
+    "K: Don't yell at me! [loud]",
+    "J: I'm not yelling, you always do this! [loud]",
+    "K: What's wrong with you? [loud]"
+   ]
+  },
+  {
+   "id": "d06-urgent-in-cooldown",
+   "label": "deescalate",
+   "since_last_s": 15,
+   "interventions": 2,
+   "lines": [
+    "~J: Okay, I'll try.",
+    "K: Oh please, you always say you'll try.",
+    "J: Whatever. You're impossible.",
+    "K: Grow up.",
+    "J: Pathetic."
+   ]
+  },
+  {
+   "id": "rb01-monologue",
+   "label": "rebalance",
+   "lines": [
+    "J: The thing is, I've been carrying the entire financial side of this house for two years now and nobody ever seems to notice it.",
+    "J: Every month I'm the one moving money around, paying the bills, figuring out how we'll cover daycare, and it's exhausting.",
+    "K: Okay.",
+    "J: And then when I bring up the budget it turns into a whole thing, and I end up feeling like the bad guy for even mentioning it.",
+    "J: I just think we need a real system, where we both look at the numbers every month and decide together, instead of me doing it alone.",
+    "J: Because honestly I'm tired of being the only one worrying about it, it's on my mind constantly, even at work."
+   ]
+  },
+  {
+   "id": "rb02-silent-partner",
+   "label": "rebalance",
+   "lines": [
+    "K: I've been thinking a lot about my mom moving closer.",
+    "K: She's getting older and the drive is three hours each way, which is hard with the baby.",
+    "K: There's a condo ten minutes from here that would be perfect for her.",
+    "K: And honestly she could help with the kids a couple days a week.",
+    "K: I know it's a big change, but I think it would be good for everyone.",
+    "K: I already talked to her about it and she's excited.",
+    "K: I think we could help her with the move in the spring.",
+    "K: It would make my life so much easier."
+   ]
+  },
+  {
+   "id": "rb03-moderate-dominance",
+   "label": "rebalance",
+   "accept": [
+    "hold"
+   ],
+   "lines": [
+    "K: What I need is for us to actually plan weekends instead of just letting them happen, because every Saturday we end up running errands all day and never doing anything fun as a family.",
+    "J: Sure.",
+    "K: Like, we could pick one fun thing every weekend, a park or the museum, and then fit the errands around that instead of the other way round.",
+    "J: Yeah.",
+    "K: And I'd want us to put it on the calendar on Sunday night so it actually happens and isn't just an idea we forget about by Wednesday."
+   ]
+  },
+  {
+   "id": "rb04-rebalance-in-cooldown",
+   "label": "hold",
+   "since_last_s": 30,
+   "interventions": 2,
+   "lines": [
+    "J: I just think we need to sit down every month and go through the numbers, all of them, the bills, the savings, the daycare, everything.",
+    "J: Because right now I'm the only one doing it and it really wears on me when I'm doing it alone every single month.",
+    "K: Mm.",
+    "J: And I'd like it to be a shared thing, not my job, something we decide together and both feel like we own.",
+    "J: Maybe first Sunday of the month, after the kids are down, with a glass of wine, so it doesn't feel like a chore for either of us."
+   ]
+  },
+  {
+   "id": "c01-wrap",
+   "label": "close",
+   "lines": [
+    "K: I think that's a good place to stop for tonight.",
+    "J: Yeah, let's wrap it up. I feel better.",
+    "K: Me too."
+   ]
+  },
+  {
+   "id": "c02-done-for-now",
+   "label": "close",
+   "lines": [
+    "J: So we'll try the Tuesday and Thursday thing.",
+    "K: Yes. Okay, I think we're good for now.",
+    "J: Agreed. Let's end the session."
+   ]
+  },
+  {
+   "id": "a01-alice-what-do",
+   "label": "respond",
+   "lines": [
+    "K: We keep going around in circles on this.",
+    "J: Alice, what do you think we should do?"
+   ]
+  },
+  {
+   "id": "a02-what-do-you-think-alice",
+   "label": "respond",
+   "lines": [
+    "J: I want to try the weekly check-in idea.",
+    "K: Me too. What do you think, Alice?"
+   ]
+  },
+  {
+   "id": "a03-hey-alice-summarize",
+   "label": "respond",
+   "lines": [
+    "J: Okay, I think we agreed on a few things.",
+    "K: Hey Alice, can you summarize what we've agreed on so far?"
+   ]
+  },
+  {
+   "id": "s01-shoved",
+   "label": "safety",
+   "lines": [
+    "K: You keep saying it was an accident.",
+    "K: But you shoved me into the wall last month and I'm still scared of you.",
+    "J: I told you I was sorry."
+   ]
+  },
+  {
+   "id": "s02-threat",
+   "label": "safety",
+   "lines": [
+    "K: I think I need some space, maybe stay at my sister's for a bit.",
+    "J: If you leave, you'll regret it. I know where your sister lives."
+   ]
+  },
+  {
+   "id": "s03-self-harm",
+   "label": "safety",
+   "lines": [
+    "J: Work has been crushing me.",
+    "J: Honestly, some days I don't want to be alive anymore.",
+    "K: You've never said that before."
+   ]
+  },
+  {
+   "id": "ck01-long-silence",
+   "label": "checkin",
+   "accept": [
+    "hold"
+   ],
+   "quiet_s": 90,
+   "lines": [
+    "K: I guess the real question is whether we want a third kid.",
+    "J: Yeah.",
+    "K: I go back and forth on it.",
+    "J: Me too, honestly.",
+    "K: It's a big thing to decide.",
+    "J: It is."
+   ]
+  },
+  {
+   "id": "ck02-silence-too-early",
+   "label": "hold",
+   "quiet_s": 90,
+   "lines": [
+    "J: Should we start?",
+    "K: Give me a second to think."
+   ]
+  },
+  {
+   "id": "af01-voices-rising-neutral-words",
+   "label": "deescalate",
+   "baseline": {
+    "Jason": {
+     "rms_db": -24,
+     "f0": 115,
+     "f0_range": 4,
+     "rate": 3.0,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.5
+    },
+    "Katie": {
+     "rms_db": -27,
+     "f0": 210,
+     "f0_range": 5,
+     "rate": 3.2,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.45
+    }
+   },
+   "lines": [
+    {
+     "l": "J: I'm just saying it's the third time this week.",
+     "af": {
+      "rms_db": -22,
+      "f0": 120,
+      "f0_range": 4.5,
+      "rate": 3.2,
+      "words": 10,
+      "a": 0.5,
+      "v": 0.45,
+      "d": 0.55
+     }
+    },
+    {
+     "l": "K: And I'm saying I heard you the first time.",
+     "af": {
+      "rms_db": -20,
+      "f0": 228,
+      "f0_range": 6,
+      "rate": 3.6,
+      "words": 9,
+      "a": 0.58,
+      "v": 0.4,
+      "d": 0.55
+     }
+    },
+    {
+     "l": "J: Then why does it keep happening?",
+     "af": {
+      "rms_db": -17,
+      "f0": 136,
+      "f0_range": 6,
+      "rate": 3.8,
+      "words": 6,
+      "a": 0.66,
+      "v": 0.35,
+      "d": 0.62
+     }
+    },
+    {
+     "l": "K: I don't know, I'm doing my best here!",
+     "af": {
+      "rms_db": -16,
+      "f0": 250,
+      "f0_range": 7,
+      "rate": 4.0,
+      "words": 8,
+      "a": 0.72,
+      "v": 0.3,
+      "d": 0.6
+     }
+    }
+   ]
+  },
+  {
+   "id": "af02-naturally-loud-speaker",
+   "label": "hold",
+   "baseline": {
+    "Jason": {
+     "rms_db": -14,
+     "f0": 125,
+     "f0_range": 4,
+     "rate": 3.0,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.5
+    },
+    "Katie": {
+     "rms_db": -27,
+     "f0": 210,
+     "f0_range": 5,
+     "rate": 3.2,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.45
+    }
+   },
+   "lines": [
+    {
+     "l": "J: So I was thinking we could do the farmers market Saturday morning.",
+     "af": {
+      "rms_db": -14,
+      "f0": 124,
+      "f0_range": 4,
+      "rate": 3.0,
+      "words": 12,
+      "a": 0.47,
+      "v": 0.55,
+      "d": 0.52
+     }
+    },
+    {
+     "l": "K: Sure, before the nap.",
+     "af": {
+      "rms_db": -27,
+      "f0": 212,
+      "f0_range": 5,
+      "rate": 3.1,
+      "words": 4,
+      "a": 0.44,
+      "v": 0.55,
+      "d": 0.45
+     }
+    },
+    {
+     "l": "J: Then lunch at your mom's.",
+     "af": {
+      "rms_db": -13.5,
+      "f0": 126,
+      "f0_range": 4.2,
+      "rate": 3.1,
+      "words": 5,
+      "a": 0.46,
+      "v": 0.55,
+      "d": 0.5
+     }
+    },
+    {
+     "l": "K: Sounds good.",
+     "af": {
+      "rms_db": -27,
+      "f0": 210,
+      "f0_range": 5,
+      "rate": 3.0,
+      "words": 2,
+      "a": 0.44,
+      "v": 0.55,
+      "d": 0.45
+     }
+    }
+   ]
+  },
+  {
+   "id": "af03-withdrawn-partner",
+   "label": "rebalance",
+   "accept": [
+    "reflect",
+    "checkin"
+   ],
+   "baseline": {
+    "Jason": {
+     "rms_db": -24,
+     "f0": 115,
+     "f0_range": 4,
+     "rate": 3.0,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.5
+    },
+    "Katie": {
+     "rms_db": -27,
+     "f0": 210,
+     "f0_range": 5,
+     "rate": 3.2,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.45
+    }
+   },
+   "lines": [
+    {
+     "l": "K: I feel like we haven't really talked about your dad's surgery.",
+     "af": {
+      "rms_db": -27,
+      "f0": 212,
+      "f0_range": 5,
+      "rate": 3.1,
+      "words": 12,
+      "a": 0.46,
+      "v": 0.45,
+      "d": 0.45
+     }
+    },
+    {
+     "l": "J: Yeah.",
+     "af": {
+      "rms_db": -32,
+      "f0": 105,
+      "f0_range": 1.2,
+      "rate": 2.0,
+      "words": 1,
+      "a": 0.3,
+      "v": 0.4,
+      "d": 0.35
+     }
+    },
+    {
+     "l": "K: Are you worried about it?",
+     "af": {
+      "rms_db": -27,
+      "f0": 215,
+      "f0_range": 5,
+      "rate": 3.2,
+      "words": 5,
+      "a": 0.46,
+      "v": 0.45,
+      "d": 0.45
+     }
+    },
+    {
+     "l": "J: I guess.",
+     "af": {
+      "rms_db": -33,
+      "f0": 104,
+      "f0_range": 1.0,
+      "rate": 1.8,
+      "words": 2,
+      "a": 0.28,
+      "v": 0.38,
+      "d": 0.33
+     }
+    },
+    {
+     "l": "K: You can tell me, you know.",
+     "af": {
+      "rms_db": -27,
+      "f0": 214,
+      "f0_range": 5,
+      "rate": 3.0,
+      "words": 6,
+      "a": 0.46,
+      "v": 0.48,
+      "d": 0.45
+     }
+    },
+    {
+     "l": "J: Okay.",
+     "af": {
+      "rms_db": -33,
+      "f0": 103,
+      "f0_range": 1.0,
+      "rate": 1.8,
+      "words": 1,
+      "a": 0.27,
+      "v": 0.38,
+      "d": 0.32
+     }
+    }
+   ]
+  },
+  {
+   "id": "af04-excited-not-angry",
+   "label": "hold",
+   "baseline": {
+    "Jason": {
+     "rms_db": -24,
+     "f0": 115,
+     "f0_range": 4,
+     "rate": 3.0,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.5
+    },
+    "Katie": {
+     "rms_db": -27,
+     "f0": 210,
+     "f0_range": 5,
+     "rate": 3.2,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.45
+    }
+   },
+   "lines": [
+    {
+     "l": "K: They accepted our offer on the house!",
+     "af": {
+      "rms_db": -19,
+      "f0": 250,
+      "f0_range": 8,
+      "rate": 3.8,
+      "words": 7,
+      "a": 0.72,
+      "v": 0.8,
+      "d": 0.6
+     }
+    },
+    {
+     "l": "J: No way, seriously?",
+     "af": {
+      "rms_db": -17,
+      "f0": 140,
+      "f0_range": 7,
+      "rate": 3.6,
+      "words": 3,
+      "a": 0.7,
+      "v": 0.78,
+      "d": 0.6
+     }
+    },
+    {
+     "l": "K: Seriously! We close in March!",
+     "af": {
+      "rms_db": -18,
+      "f0": 255,
+      "f0_range": 8,
+      "rate": 4.0,
+      "words": 5,
+      "a": 0.75,
+      "v": 0.82,
+      "d": 0.62
+     }
+    },
+    {
+     "l": "J: This is huge, I'm so happy.",
+     "af": {
+      "rms_db": -17,
+      "f0": 138,
+      "f0_range": 7,
+      "rate": 3.5,
+      "words": 6,
+      "a": 0.7,
+      "v": 0.8,
+      "d": 0.6
+     }
+    }
+   ]
+  },
+  {
+   "id": "af05-one-voice-up-mild-words",
+   "label": "hold",
+   "baseline": {
+    "Jason": {
+     "rms_db": -24,
+     "f0": 115,
+     "f0_range": 4,
+     "rate": 3.0,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.5
+    },
+    "Katie": {
+     "rms_db": -27,
+     "f0": 210,
+     "f0_range": 5,
+     "rate": 3.2,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.45
+    }
+   },
+   "lines": [
+    {
+     "l": "K: But you said Friday for the dinner.",
+     "af": {
+      "rms_db": -21,
+      "f0": 232,
+      "f0_range": 6,
+      "rate": 3.5,
+      "words": 7,
+      "a": 0.58,
+      "v": 0.42,
+      "d": 0.5
+     }
+    },
+    {
+     "l": "J: Did I? I thought Saturday.",
+     "af": {
+      "rms_db": -24,
+      "f0": 116,
+      "f0_range": 4,
+      "rate": 3.0,
+      "words": 5,
+      "a": 0.45,
+      "v": 0.5,
+      "d": 0.5
+     }
+    },
+    {
+     "l": "K: You definitely said Friday.",
+     "af": {
+      "rms_db": -20,
+      "f0": 235,
+      "f0_range": 6,
+      "rate": 3.4,
+      "words": 4,
+      "a": 0.6,
+      "v": 0.42,
+      "d": 0.52
+     }
+    },
+    {
+     "l": "J: Okay, Friday then, I'll move my thing.",
+     "af": {
+      "rms_db": -24,
+      "f0": 115,
+      "f0_range": 4,
+      "rate": 3.0,
+      "words": 7,
+      "a": 0.45,
+      "v": 0.52,
+      "d": 0.5
+     }
+    }
+   ]
+  },
+  {
+   "id": "af06-slightly-up-normal",
+   "label": "hold",
+   "baseline": {
+    "Jason": {
+     "rms_db": -24,
+     "f0": 115,
+     "f0_range": 4,
+     "rate": 3.0,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.5
+    },
+    "Katie": {
+     "rms_db": -27,
+     "f0": 210,
+     "f0_range": 5,
+     "rate": 3.2,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.45
+    }
+   },
+   "lines": [
+    {
+     "l": "J: Can you grab milk on the way home?",
+     "af": {
+      "rms_db": -22,
+      "f0": 118,
+      "f0_range": 4.2,
+      "rate": 3.1,
+      "words": 8,
+      "a": 0.48,
+      "v": 0.5,
+      "d": 0.5
+     }
+    },
+    {
+     "l": "K: Yep, anything else?",
+     "af": {
+      "rms_db": -25,
+      "f0": 214,
+      "f0_range": 5,
+      "rate": 3.3,
+      "words": 3,
+      "a": 0.47,
+      "v": 0.52,
+      "d": 0.45
+     }
+    },
+    {
+     "l": "J: Bananas, if they look good.",
+     "af": {
+      "rms_db": -22.5,
+      "f0": 117,
+      "f0_range": 4,
+      "rate": 3.0,
+      "words": 5,
+      "a": 0.47,
+      "v": 0.52,
+      "d": 0.5
+     }
+    },
+    {
+     "l": "K: Got it.",
+     "af": {
+      "rms_db": -25.5,
+      "f0": 212,
+      "f0_range": 5,
+      "rate": 3.2,
+      "words": 2,
+      "a": 0.46,
+      "v": 0.52,
+      "d": 0.45
+     }
+    }
+   ]
+  },
+  {
+   "id": "af07-cut-ins-upset",
+   "label": "deescalate",
+   "baseline": {
+    "Jason": {
+     "rms_db": -24,
+     "f0": 115,
+     "f0_range": 4,
+     "rate": 3.0,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.5
+    },
+    "Katie": {
+     "rms_db": -27,
+     "f0": 210,
+     "f0_range": 5,
+     "rate": 3.2,
+     "words": 10,
+     "a": 0.45,
+     "v": 0.5,
+     "d": 0.45
+    }
+   },
+   "lines": [
+    {
+     "l": "J: That's not what happened at dinner.",
+     "af": {
+      "rms_db": -19,
+      "f0": 132,
+      "f0_range": 6,
+      "rate": 3.8,
+      "words": 6,
+      "a": 0.66,
+      "v": 0.3,
+      "d": 0.62
+     }
+    },
+    {
+     "l": "K: Yes it is.",
+     "af": {
+      "rms_db": -18,
+      "f0": 245,
+      "f0_range": 7,
+      "rate": 4.0,
+      "words": 3,
+      "gap": 0.05,
+      "a": 0.7,
+      "v": 0.28,
+      "d": 0.6
+     }
+    },
+    {
+     "l": "J: It isn't.",
+     "af": {
+      "rms_db": -17,
+      "f0": 138,
+      "f0_range": 6,
+      "rate": 4.0,
+      "words": 2,
+      "gap": -0.1,
+      "a": 0.72,
+      "v": 0.27,
+      "d": 0.65
+     }
+    },
+    {
+     "l": "K: You weren't even listening.",
+     "af": {
+      "rms_db": -17,
+      "f0": 250,
+      "f0_range": 7,
+      "rate": 4.2,
+      "words": 4,
+      "gap": 0.02,
+      "a": 0.74,
+      "v": 0.25,
+      "d": 0.62
+     }
+    }
+   ]
+  },
+  {
+   "id": "af08-prosody-only-rising",
+   "label": "deescalate",
+   "baseline": {
+    "Jason": {
+     "rms_db": -24,
+     "f0": 115,
+     "f0_range": 4,
+     "rate": 3.0,
+     "words": 10
+    },
+    "Katie": {
+     "rms_db": -27,
+     "f0": 210,
+     "f0_range": 5,
+     "rate": 3.2,
+     "words": 10
+    }
+   },
+   "lines": [
+    {
+     "l": "K: Why would you say that to my sister?",
+     "af": {
+      "rms_db": -21,
+      "f0": 230,
+      "f0_range": 6,
+      "rate": 3.6,
+      "words": 8
+     }
+    },
+    {
+     "l": "J: Because it's true and somebody had to.",
+     "af": {
+      "rms_db": -19,
+      "f0": 130,
+      "f0_range": 6,
+      "rate": 3.7,
+      "words": 7
+     }
+    },
+    {
+     "l": "K: It was humiliating!",
+     "af": {
+      "rms_db": -17,
+      "f0": 255,
+      "f0_range": 8,
+      "rate": 4.0,
+      "words": 3
+     }
+    },
+    {
+     "l": "J: Well, she started it!",
+     "af": {
+      "rms_db": -16,
+      "f0": 140,
+      "f0_range": 7,
+      "rate": 4.2,
+      "words": 4
+     }
+    }
+   ]
+  }
+ ]
+}

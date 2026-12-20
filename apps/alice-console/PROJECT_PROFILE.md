@@ -318,7 +318,7 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     at warm-up. Browser pass (two fake mics, fake embedder, fake alice-client recording prompts):
     `python3 apps/alice-console/scripts/verify_speaker_id.py --out /tmp/speaker-shots`.
 - **Voice modes** (the grid button next to the conversation toggle → a sheet: Conversation /
-  Table / Transcribe / Transcripts…). Table and Transcribe share one open-mic loop in
+  Table / Counselor / Transcribe / Transcripts…). Table, Counselor and Transcribe share one open-mic loop in
   `<alice-chat>` (`_lsn*`): the same warm mic, energy VAD + pre-roll, and `/transcribe` (Silero,
   Parakeet, speaker ID, per-word diarization) as conversation mode, but **nothing is sent per
   utterance**: each clip becomes speaker-labelled lines (`clipLines`: "Jason", "Katie?",
@@ -344,7 +344,56 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     them aloud (answers that arrived while it was off are never read later); iOS pauses the mic
     while she talks. Lines heard while she's audible don't feed the classifier (echo), but
     naming her still works.
-  - **Transcript mode** (a separate view, not chat): lines stream to
+  - **Counselor mode** (a couples counselor in the room, inside the chat): partners sheet (two
+    names, default Jason / Katie) → Start. **Silent by default.** The couple's diarized talk stays
+    in this tab (one "Session talk · not saved" block). Alice gets a turn only when (a) a line is
+    spoken *to* her ("Alice, …", "…, Alice?", not "ask Alice to…"; `counselAddressed`), **Ask**,
+    or (b) `POST /api/voice/counsel/decide` (`backend/counselor.py`) says so. The decider runs on a
+    rolling window (after ≥ 2 fresh lines, debounced 2.5 s, or after 80 s of quiet), never while
+    someone is talking / Alice's turn runs / she's audible: word prefilter (Gottman "four
+    horsemen", interruption bursts, overlap, bids for connection met or missed, talk-time share,
+    wrap-up phrases, safety phrases) + the affect stage below → no cue = **hold** without a model
+    call; a cue → the local model picks hold or one cued move (hold-biased prompt); model down →
+    only strong cues act. Moves: reflect / deescalate / rebalance / checkin / close / respond /
+    safety. **Hysteresis:** after the n-th intervention, non-urgent moves wait
+    45 s × 1.4ⁿ (≤ 180 s); inside it only respond / safety / a strong de-escalation pass; client
+    floor 20 s. Lines Alice already responded to are context, never re-trigger her.
+    The turn (`counselMessage`): `[counsel: <action> · <reason>]` marker, framing (warm, neutral,
+    both by name, 1–3 spoken sentences, ask don't prescribe, PRIVATE: write nothing to
+    memory/notes unless asked to save, safety → pause + individual resources incl. 988 / DV
+    hotline), talk time (session + since she last spoke), the voice summary, the decider's reason,
+    the window. Opening turn on Start (ground rules, what each wants to talk about). **Wrap up** →
+    closing turn (needs, agreements, next step) → sheet: **Save summary** (a save turn: one short
+    note, no transcript; then Remove from chat / Keep) or **Discard** (`mutate-url` rewind to the
+    session's first message: gone from the display log *and* Alice's real context). A reload with
+    a session still open offers Discard / Keep. Read-aloud **on** by default (bar toggle), never
+    over someone mid-utterance. **Privacy:** `/transcribe` keeps no clip (audio/text) and learns no
+    voice clusters for `mode: "counsel"`.
+    - **Affect stage** (`backend/affect.py`): `/transcribe` (counsel clips only) returns `affect`
+      per line: RMS energy, F0 median + range (numpy autocorrelation, 70–400 Hz), speech rate,
+      gap before the turn (< 0.15 s = cut-in), ~10 ms per clip; plus arousal / valence /
+      dominance from alice-voice-gpu `/emotion` (audeering wav2vec2-large-robust-12-ft-emotion-
+      msp-dim, CC-BY-NC-SA-4.0, fp16 on the 3070) within a 2 s budget (off / busy / slow →
+      prosody only). The decider reads every number against **that speaker's own baseline** (median
+      of their earlier utterances, ≥ 3), so a naturally loud voice isn't "angry": flags elevated /
+      both rising / withdrawn (quiet + flat/short/slow) / upset (valence down) / cut-ins, and a
+      text line ("Katie: energy +7 dB vs their baseline, pitch rising, aroused; Jason: quieter
+      (−6 dB), shorter turns") that goes to the model and to Speaking. Voice alone is never a
+      *strong* cue (≤ 3 points), excited-and-positive isn't heat, a withdrawn partner's low valence
+      isn't heat.
+    - **Eval** (evaluation-first): `tests/fixtures/counselor_eval.json` — 54 labeled two-speaker
+      windows (22+ hold incl. hard negatives, reflect, deescalate, rebalance, close, respond,
+      safety, checkin, 8 affect cases). `python3 scripts/counselor_eval.py [--heuristic]`
+      prints label vs decision + speak/hold precision/recall (one sequential pass; the live run
+      needs `ALICE_CONSOLE_LLM_PROXY_URL` + key). swift-qwen4 on 2026-12-20: 0 false
+      interventions / 54, speak recall 0.93; heuristic-only: 0 false, recall ≥ 0.5 (pinned in
+      `tests/test_alice_console_counselor.py`). ~1 s per model call.
+    - Tests: `pytest -q tests/test_alice_console_counselor.py web_components/alice_chat/tests/test_counselor_helpers.py`
+      (+ counsel cases in `test_alice_console_voice_diarize.py`, `/emotion` in
+      `test_alice_console_gpu_voice.py`). Browser pass (fake mic, scripted diarized clips with
+      affect, fake model, fake alice-client + fake daemon context route; desktop + iPhone):
+      `python3 apps/alice-console/scripts/verify_counselor_mode.py --out /tmp/counsel-shots`.
+
     `POST /api/voice/transcripts/<id>/lines` (append-only, deduped by client id; unsaved lines
     persist in localStorage and are re-sent after a reload). About every **30 s of new speech, or
     after 6 s of quiet**, `POST …/cleanup` (`backend/transcripts.py`) has the local model rewrite
