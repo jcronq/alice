@@ -114,4 +114,5 @@ def test_no_route_serves_clip_audio():
     clip_routes = {(getattr(r, "path", ""), tuple(sorted(getattr(r, "methods", []) or [])))
                    for r in flat if (getattr(r, "path", "") or "").startswith("/api/voice/clips")}
     assert clip_routes == {("/api/voice/clips", ("GET",)), ("/api/voice/clips", ("DELETE",)),
-                           ("/api/voice/clips/{clip_id}/outcome", ("POST",))}
+                           ("/api/voice/clips/{clip_id}/outcome", ("POST",)),
+                           ("/api/voice/clips/{clip_id}/speaker", ("POST",))}  # relabel: takes a name, serves nothing

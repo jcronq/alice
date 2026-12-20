@@ -233,6 +233,33 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     proxy:** they're far more distinct than two people in one house, so retune from
     `speaker-scores.jsonl` (next to `speakers.json`, mode 600: per-clip scores, speech length,
     decision, ms; no audio, no text) once Jason and Katie have enrolled.
+  - **Calibration (real phone audio):** Jason's real clips scored 0.73 / 0.75 at 3.6 / 6.4 s but
+    0.59 / 0.57 at 1.7 / 1.2 s (him, rejected at a flat 0.62). The bar now depends on length:
+    **0.55 under 2.5 s of speech, 0.62 above** (`threshold_for`). A best score from 0.50 up to the
+    bar is **`probably:<name>`**: chip "Jason? (voice)", Speaking is told "probably Jason … not
+    certain"; conversation mode holds it ("Was that you, Jason?" out loud, once per person per
+    conversation) with a one-tap **It's Jason** that confirms + sends. On Kokoro the rule accepts
+    100% of genuine clips at 0.9% false accepts overall (1.1% under 2.5 s, 3.2% same-sex
+    same-accent; another 2–6% of impostors land in "probably" and get asked). With only one person
+    enrolled there's no impostor contrast yet, so long clips keep 0.62.
+  - **"Who said this?"** — every voice message's chip is a button (rows carry `voice_clip`): pick
+    Jason / Katie / … / Someone else. A tap in this logged-in console is a confirmation (a spoken
+    "yes it's me" never is): the clip goes into that person's voiceprint (`merge_clip`, weighted
+    by clip count; a new name starts a person), and history shows the confirmed name
+    (`voice-relabels.json`, mode 600, applied in `GET /api/chat`). Clips with a score ≥ 0.75 and
+    ≥ 2 s of speech also refine the voiceprint automatically (weight capped at 50).
+  - **Unrecognized voices → "Who is this?"** (`backend/clusters.py`): every kept clip with ≥ 1.5 s
+    of speech that isn't an enrolled person's joins the nearest cluster (cosine ≥ 0.62 to its
+    centroid) or starts one, enrolled or not (`voice-clusters.json`, mode 600). Config → Voice →
+    *Who is this?* lists them: ▶ sample (the clearest clip, served only through the gated route),
+    a name box (**This is…** enrolls / merges), **Not a person** (TV, radio: those clips are then
+    dropped in conversation mode). In conversation mode an unknown voice's message is held and
+    Alice asks out loud "Hi, I don't think we've met. Who's this?" (canned, no Speaking turn;
+    once per cluster per 30 min, only for conversation clips). The answer from that same voice
+    (the claim needs that clip's token) labels the cluster **unconfirmed** ("Nice to meet you,
+    Addie."); a name that matches an enrolled person ("I'm Jason") is refused. Unconfirmed voices'
+    messages go through, tagged "Addie (unconfirmed voice)", and Speaking is told to treat them as
+    an unknown person until Jason / Katie confirm them in Config → Voice.
   - Model downloads once (26.5 MB, sha256-checked) into `~/.cache/alice-console/voice/speaker/`
     at warm-up. Browser pass (two fake mics, fake embedder, fake alice-client recording prompts):
     `python3 apps/alice-console/scripts/verify_speaker_id.py --out /tmp/speaker-shots`.

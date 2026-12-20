@@ -130,6 +130,21 @@ def cmd_run(a) -> None:
     bucket("pair_heart_vs_michael", pair)
     same_sex = [t for t in ided if t[3][:2] == t[4][:2]]
     bucket("same_accent_and_sex_only", same_sex)
+    # The shipped decision rule (length-dependent bar + "probably" band), per
+    # trial against that trial's target.
+    def rule(sel):
+        g = [t for t in sel if t[0]]
+        i = [t for t in sel if not t[0]]
+        dg = [speaker.decide({t[3]: t[1]}, t[2]) for t in g]
+        di = [speaker.decide({t[3]: t[1]}, t[2]) for t in i]
+        return {"genuine": len(g), "impostor": len(i),
+                "accepted_genuine": round(sum(d == t[3] for d, t in zip(dg, g)) / max(1, len(g)), 4),
+                "probable_genuine": round(sum(d.startswith("probably:") for d in dg) / max(1, len(g)), 4),
+                "false_accept": round(sum(d == t[3] for d, t in zip(di, i)) / max(1, len(i)), 4),
+                "probable_impostor": round(sum(d.startswith("probably:") for d in di) / max(1, len(i)), 4)}
+    rep["rule_all"] = rule(ided)
+    rep["rule_short_lt_2.5s"] = rule([t for t in ided if t[2] < speaker.SHORT_CLIP_S])
+    rep["rule_same_sex_accent"] = rule(same_sex)
     print(json.dumps(rep, indent=2))
     if a.json:
         Path(a.json).write_text(json.dumps(rep, indent=2))

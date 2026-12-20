@@ -404,6 +404,78 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
     renderSpeakers();
   }
 
+  // ───────────── Who is this? (backend/clusters.py) ─────────────
+  let clusterPlayer = null;
+  const ago = (ts) => {
+    const s = Math.max(0, Date.now() / 1000 - ts);
+    return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago"
+      : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago";
+  };
+  async function loadClusters() {
+    const box = $("#clusterCards");
+    if (!box) return;
+    let j;
+    try {
+      const r = await fetch("/api/voice/clusters", { credentials: "same-origin" });
+      if (!r.ok) throw new Error(r.status + " " + r.statusText);
+      j = await r.json();
+    } catch (e) {
+      box.textContent = "Unavailable: " + e.message;
+      return;
+    }
+    box.innerHTML = "";
+    if (!j.clusters.length) {
+      box.appendChild(el("p", { class: "muted", text: "No unrecognized voices so far." }));
+      return;
+    }
+    for (const c of j.clusters) {
+      const lab = c.label;
+      const input = el("input", { class: "form-input cluster-name", type: "text", maxlength: "40",
+        placeholder: "Who is it? (e.g. Addie)", "aria-label": "Name for this voice" });
+      if (lab) input.value = lab.display;
+      const card = el("div", { class: "voice-card cluster-card", "data-cluster": c.cid }, [
+        el("div", { class: "voice-card-head" }, [
+          el("h3", { text: lab ? `Says they're ${lab.display}` : "Unrecognized voice" }),
+          lab ? el("span", { class: "voice-tag voice-tag--gpu", text: "unconfirmed" }) : null,
+        ]),
+        el("p", { class: "muted voice-meta",
+          text: `${c.n} clip${c.n === 1 ? "" : "s"} · first ${ago(c.first)} · last ${ago(c.last)}` }),
+      ]);
+      const play = el("button", { class: "btn-link cluster-play", type: "button", text: "▶ Play sample" });
+      if (!c.has_sample) play.disabled = true;
+      play.addEventListener("click", () => {
+        if (!clusterPlayer) clusterPlayer = new Audio();
+        if (!clusterPlayer.paused && clusterPlayer.dataset.cid === c.cid) { clusterPlayer.pause(); play.textContent = "▶ Play sample"; return; }
+        clusterPlayer.src = `/api/voice/clusters/${c.cid}/sample`;
+        clusterPlayer.dataset.cid = c.cid;
+        clusterPlayer.onended = () => { play.textContent = "▶ Play sample"; };
+        play.textContent = "■ Stop";
+        clusterPlayer.play().catch((e) => { play.textContent = "▶ Play sample"; flash(false, "Couldn't play: " + e.message); });
+      });
+      const confirmBtn = el("button", { class: "btn-primary cluster-confirm", type: "button",
+        text: lab ? "Confirm" : "This is…" });
+      confirmBtn.addEventListener("click", async () => {
+        const display = input.value.trim();
+        if (!display) { flash(false, "Type a name first."); input.focus(); return; }
+        const r = await fetch(`/api/voice/clusters/${c.cid}/confirm`, { method: "POST", credentials: "same-origin",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ display }) });
+        let k = {};
+        try { k = await r.json(); } catch {}
+        if (!r.ok) { flash(false, "Couldn't save: " + (k.detail || r.status)); return; }
+        flash(true, k.merged ? `Added these clips to ${display}'s voice.` : `${display}'s voice is now recognised.`);
+        loadSpeakers(); loadClusters();
+      });
+      const ignoreBtn = el("button", { class: "btn-link cluster-ignore", type: "button", text: "Not a person" });
+      ignoreBtn.addEventListener("click", async () => {
+        const r = await fetch(`/api/voice/clusters/${c.cid}/ignore`, { method: "POST", credentials: "same-origin" });
+        flash(r.ok, r.ok ? "Marked as not a person; it won't be sent or asked about." : "Failed: " + r.status);
+        loadClusters();
+      });
+      card.appendChild(el("div", { class: "voice-actions" }, [play, input, confirmBtn, ignoreBtn]));
+      box.appendChild(card);
+    }
+  }
+
   // ───────────── Voice clips (backend/clips.py) ─────────────
   const fmtBytes = (n) => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : n >= 1e6 ? (n / 1e6).toFixed(1) + " MB"
     : Math.round(n / 1e3) + " KB";
@@ -428,13 +500,13 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
     let j = {};
     try { j = await r.json(); } catch {}
     flash(r.ok, r.ok ? `Deleted ${j.deleted} clip(s).` : "Delete failed: " + r.status);
-    loadClips();
+    loadClips(); loadClusters();
   });
 
   $("#voiceReloadBtn")?.addEventListener("click", load);
   const _loadVoices = load;
   window.aliceVoiceConfig = {
-    load: () => { _loadVoices(); loadSpeakers(); loadClips(); },
+    load: () => { _loadVoices(); loadSpeakers(); loadClusters(); loadClips(); },
     stopPreview,
   };
   // Module scripts run after app.js: if Config → Voice is already open, fill it.
