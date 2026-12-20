@@ -78,7 +78,10 @@ def translate_send_body(body: Any) -> dict:
         out["input"] = "voice"
         sp = body.get("speaker")      # speaker ID verdict (alice-console)
         if isinstance(sp, str) and sp.strip():
-            out["speaker"] = sp.strip()[:32]
+            out["speaker"] = sp.strip()[:48]
+        vc = body.get("voice_clip")
+        if isinstance(vc, str) and vc.strip():
+            out["voice_clip"] = vc.strip()[:32]
     return out
 
 

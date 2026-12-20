@@ -61,6 +61,13 @@ THREADS = 2
 # voices (EER point, see PROJECT_PROFILE). Synthetic voices are only a
 # proxy: retune from speaker-scores.jsonl once real enrollments exist.
 THRESHOLD = float(os.environ.get("ALICE_CONSOLE_SPEAKER_THRESHOLD", "0.62"))
+# Real phone clips from Jason (aimax1 speaker-scores.jsonl): 3.6 s → 0.73 and
+# 6.4 s → 0.75 (accepted); 1.7 s → 0.59 and 1.2 s → 0.57 (him, rejected at
+# 0.62). Short clips score lower, so they get a lower bar; and a band below
+# the bar is "probably <name>" (ask, don't guess) instead of "unknown".
+SHORT_CLIP_S = 2.5
+THRESHOLD_SHORT = round(THRESHOLD - 0.07, 3)   # 0.55 by default
+PROBABLE_MIN = 0.50
 MIN_SPEECH_S = 1.0          # identify only clips with at least this much speech
 ENROLL_MIN_SPEECH_S = 1.5   # per enrollment clip
 ENROLL_CLIPS = (3, 8)
@@ -275,14 +282,24 @@ def score_all(emb, people: dict[str, Any]) -> dict[str, float]:
             for k, v in people.items()}
 
 
-def decide(scores: dict[str, float], speech_s: float, threshold: float = THRESHOLD) -> str:
-    """→ enrolled name, "unknown", or "short"."""
+def threshold_for(speech_s: float) -> float:
+    """The match bar for a clip with this much speech."""
+    return THRESHOLD_SHORT if speech_s < SHORT_CLIP_S else THRESHOLD
+
+
+def decide(scores: dict[str, float], speech_s: float, threshold: float | None = None) -> str:
+    """→ enrolled name, "probably:<name>", "unknown", or "short"."""
     if speech_s < MIN_SPEECH_S:
         return "short"
     if not scores:
         return "unknown"
+    thr = threshold_for(speech_s) if threshold is None else threshold
     best = max(scores, key=scores.get)
-    return best if scores[best] >= threshold else "unknown"
+    if scores[best] >= thr:
+        return best
+    if threshold is None and scores[best] >= PROBABLE_MIN:
+        return "probably:" + best
+    return "unknown"
 
 
 def _log_scores(rec: dict[str, Any]) -> None:
@@ -296,24 +313,83 @@ def _log_scores(rec: dict[str, Any]) -> None:
 
 
 def identify(x) -> dict[str, Any] | None:
-    """Score a decoded clip against everyone enrolled. None when no one
-    is enrolled (identification off)."""
+    """Embed a decoded clip and score it against everyone enrolled.
+
+    The embedding (``emb``) is computed whenever there's enough speech, even
+    with no one enrolled: unrecognized voices are clustered for "Who is
+    this?" (backend/clusters.py). ``id_on`` is False when no one is enrolled;
+    then the browser sees no verdict and nothing is held or tagged. None only
+    when voice is off."""
     people = enrolled()
     emb_ = embedder()
-    if not people or emb_ is None:
+    if emb_ is None:
         return None
     sp = speech_seconds(x)
     t0 = time.perf_counter()
-    scores = score_all(emb_.embed(x), people) if sp >= MIN_SPEECH_S else {}
+    emb = emb_.embed(x) if sp >= MIN_SPEECH_S else None
+    scores = score_all(emb, people) if emb is not None and people else {}
     ms = round((time.perf_counter() - t0) * 1000, 1)
     who = decide(scores, sp)
-    _log_scores({"ts": time.time(), "kind": "identify", "speech_s": sp, "scores": scores,
-                 "decision": who, "threshold": THRESHOLD, "ms": ms})
-    out: dict[str, Any] = {"speaker": who, "speech_s": sp, "ms": ms}
-    if who not in ("unknown", "short"):
+    if people:
+        _log_scores({"ts": time.time(), "kind": "identify", "speech_s": sp, "scores": scores,
+                     "decision": who, "threshold": threshold_for(sp), "ms": ms})
+    out: dict[str, Any] = {"speaker": who, "speech_s": sp, "ms": ms, "id_on": bool(people), "emb": emb}
+    if who.startswith("probably:"):
+        cand = who.split(":", 1)[1]
+        out["display"] = people[cand].get("display") or cand.capitalize()
+        out["score"] = scores[cand]
+    elif who not in ("unknown", "short"):
         out["display"] = people[who].get("display") or who.capitalize()
         out["score"] = scores[who]
     return out
+
+
+def merge_clip(slug: str, display: str, emb) -> bool:
+    """A clip Jason/Katie confirmed is ``slug``: fold it into that voiceprint
+    (weighted by clip count), or start a new person from it. Confirmed by a
+    human, so no score bar. Returns True when it merged into someone."""
+    import numpy as np
+
+    e = _unit(emb)
+    with _store_lock:
+        d = load_store()
+        p = d["speakers"].get(slug)
+        if p and p.get("model") == _model_id():
+            n = int(p.get("clips") or 1)
+            p["embedding"] = [round(float(v), 6) for v in _unit(
+                (np.asarray(p["embedding"], dtype="float32") * n + e) / (n + 1))]
+            p["clips"] = n + 1
+            p["confirmed_clips"] = int(p.get("confirmed_clips", 0)) + 1
+            _write_600(SPEAKERS_FILE, json.dumps(d))
+            return True
+    save_speaker(slug, e, 1, 1.0, display)
+    return False
+
+
+REFINE_MIN_SCORE = 0.75   # only clips that are clearly this person…
+REFINE_MIN_SPEECH_S = 2.0
+REFINE_N_CAP = 50         # …and none of them can drag the voiceprint far
+
+
+def refine(name: str, emb, score: float, speech_s: float) -> bool:
+    """Fold a confidently-identified clip into that person's voiceprint, so
+    it tracks their real voice / mic over time (explicit enrollment becomes
+    optional). Weighted running mean, weight capped at REFINE_N_CAP."""
+    import numpy as np
+
+    if emb is None or score < REFINE_MIN_SCORE or speech_s < REFINE_MIN_SPEECH_S:
+        return False
+    with _store_lock:
+        d = load_store()
+        p = d["speakers"].get(name)
+        if not p or p.get("model") != _model_id():
+            return False
+        n = min(int(p.get("refined", 0)) + int(p.get("clips") or 1), REFINE_N_CAP)
+        p["embedding"] = [round(float(v), 6) for v in _unit(
+            (np.asarray(p["embedding"], dtype="float32") * n + _unit(emb)) / (n + 1))]
+        p["refined"] = int(p.get("refined", 0)) + 1
+        _write_600(SPEAKERS_FILE, json.dumps(d))
+    return True
 
 
 # Single-use tokens: /transcribe's verdict → /api/chat. In memory (one
@@ -324,6 +400,7 @@ _tok_lock = threading.Lock()
 
 
 def issue_token(result: dict[str, Any]) -> str:
+    result = {k: v for k, v in result.items() if k != "emb"}
     tok = secrets.token_urlsafe(18)
     now = time.time()
     with _tok_lock:
@@ -345,14 +422,31 @@ def consume_token(tok: str | None) -> dict[str, Any] | None:
 
 def chat_speaker(voice: bool, token: str | None) -> str | None:
     """The ``speaker`` to store on a voice chat row: an enrolled name,
-    "unknown", "short", or None when identification is off."""
+    "probably:<name>", "unconfirmed:<name>", "unknown", "short", or None
+    when identification is off."""
+    return chat_voice(voice, token)[0]
+
+
+def chat_voice(voice: bool, token: str | None) -> tuple[str | None, str | None]:
+    """(speaker, clip id) for a voice chat row, from /transcribe's token. The
+    clip id lets "Who was this?" relabel the message later."""
     if not voice:
-        return None
+        return None, None
     res = consume_token(token)
     if res is not None:
-        return res["speaker"]
+        clip = res.get("clip_id")
+        # "It's Jason" / "Who said this?" tapped in this logged-in console before
+        # sending: that confirmation outranks the voice-only verdict. Relabels
+        # only ever name a person enrolled by such a tap, never a spoken claim.
+        if clip:
+            from . import clusters as _clusters
+
+            rl = _clusters.relabels().get(clip)
+            if rl and rl.get("speaker") in enrolled():
+                return rl["speaker"], clip
+        return res["speaker"], clip
     # No (valid) token: unverified. Only worth saying when ID is on.
-    return "unknown" if enrolled() else None
+    return ("unknown" if enrolled() else None), None
 
 
 # ─── routes ──────────────────────────────────────────────────────────────

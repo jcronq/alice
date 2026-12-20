@@ -40,7 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_local_backends as vlb  # noqa: E402
 
-FAKE_TEXT = "turn on the porch light please"
+FAKE_TEXT = "Turn on the porch light, please."  # finished: adaptive end-of-turn mustn't merge
 PERIOD_S, SPEECH_AT_S, SPEECH_S = 4.5, 0.6, 3.0
 RECORD_S = 4.7  # one enrollment / PTT take always holds a whole burst
 
@@ -196,6 +196,45 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
             fails.append(f"stored row: {rows[0]}")
         await page.screenshot(path=str(out / "chat-katie-ptt.png"))
 
+        # "Probably Katie" (a short / unclear clip just under the bar): held,
+        # Alice asks "Was that you, Katie?", one tap on "It's Katie" sends + confirms.
+        flip = {"on": True}
+
+        async def as_probable(route):
+            r = await route.fetch()
+            j = await r.json()
+            if flip["on"] and j.get("speaker"):
+                j["speaker"] = {**j["speaker"], "speaker": "probably:katie", "display": "Katie"}
+                flip["on"] = False
+            await route.fulfill(status=200, content_type="application/json", body=json.dumps(j))
+        speaks: list[str] = []
+        page.on("request", lambda rq: speaks.append(json.loads(rq.post_data or "{}").get("text", ""))
+                if rq.url.endswith("/api/voice/speak") else None)
+        await page.route("**/api/voice/transcribe", as_probable)
+        conv = chat.locator(".voice-btn.conv")
+        before = len(prompts(conv_dir))
+        await conv.click()
+        held = chat.locator(".voice-held", has_text="Was that you, Katie?")
+        try:
+            await held.wait_for(timeout=20000)
+        except Exception:
+            fails.append("probable voice: no 'Was that you, Katie?' hold")
+        await page.wait_for_timeout(1500)
+        if "Was that you, Katie?" not in speaks:
+            fails.append(f"Alice didn't ask out loud: {speaks}")
+        if len(prompts(conv_dir)) != before:
+            fails.append("probable voice was sent without a tap")
+        await page.screenshot(path=str(out / "chat-probable-held.png"))
+        await conv.click()
+        await page.unroute("**/api/voice/transcribe")
+        if await held.count():
+            await held.locator(".held-yes").click()
+            ps = await wait_prompts(conv_dir, before + 1)
+            if len(ps) <= before:
+                fails.append("'It's Katie' didn't send the message")
+            if json.loads(store.read_text())["speakers"]["katie"].get("confirmed_clips") != 1:
+                fails.append("'It's Katie' didn't add the clip to Katie's voiceprint")
+
         # Conversation mode: a known voice goes straight through.
         conv = chat.locator(".voice-btn.conv")
         await conv.click()
@@ -227,6 +266,22 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
         await page.screenshot(path=str(out / "chat-stranger-ptt-phone.png"))
 
         before = len(prompts(conv_dir))
+        # Alice asks "Who's this?" out loud; the answer ("I'm Junie.") names the
+        # voice, unconfirmed; after that, that voice's messages go to Speaking
+        # tagged "Junie (unconfirmed voice)".
+        n_tr = {"n": 0}
+
+        async def intro(route):
+            r = await route.fetch()
+            j = await r.json()
+            n_tr["n"] += 1
+            if n_tr["n"] == 2 and not j.get("noise"):
+                j["text"] = "I'm Junie."
+            await route.fulfill(status=200, content_type="application/json", body=json.dumps(j))
+        said: list[str] = []
+        page.on("request", lambda rq: said.append(json.loads(rq.post_data or "{}").get("text", ""))
+                if rq.url.endswith("/api/voice/speak") else None)
+        await page.route("**/api/voice/transcribe", intro)
         conv = chat.locator(".voice-btn.conv")
         await conv.click()
         try:
@@ -236,16 +291,34 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
         await page.wait_for_timeout(1500)
         if len(prompts(conv_dir)) != before:
             fails.append("unknown voice in conversation mode was sent without a tap")
+        for _ in range(250):
+            if "Nice to meet you, Junie." in said and len(prompts(conv_dir)) > before:
+                break
+            await page.wait_for_timeout(100)
+        if "Hi, I don't think we've met. Who's this?" not in said:
+            fails.append(f"Alice didn't ask who it was: {said}")
+        if "Nice to meet you, Junie." not in said:
+            fails.append(f"no reply to the introduction: {said}")
+        ps = prompts(conv_dir)[before:]
+        if not any("says they're Junie" in pr and "Unconfirmed" in pr for pr in ps):
+            fails.append(f"after the intro, no message tagged Junie (unconfirmed): {len(ps)} prompts")
+        await page.wait_for_timeout(800)
+        c = await chips(chat)
+        if "Junie (unconfirmed voice)" not in c:
+            fails.append(f"no 'Junie (unconfirmed voice)' chip: {c[-3:]}")
+        await page.screenshot(path=str(out / "chat-intro-unconfirmed-phone.png"))
+        await page.unroute("**/api/voice/transcribe")
+        await conv.click()          # stop conversation mode before tapping the held one
+        await page.wait_for_timeout(300)
         op = await chat.locator(".voice-held").evaluate("e => getComputedStyle(e).opacity")
         if float(op) > 0.7:
             fails.append(f"held bubble not greyed: opacity {op}")
         await page.screenshot(path=str(out / "chat-stranger-conv-held-phone.png"))
-        await chat.locator(".voice-held .held-send").tap()
+        before = len(prompts(conv_dir))
+        await chat.locator(".voice-held .held-send").first.tap()
         ps = await wait_prompts(conv_dir, before + 1)
-        if len(ps) <= before or "unrecognized voice" not in ps[before]:
+        if len(ps) <= before or "unrecognized voice" not in ps[-1]:
             fails.append("tap-to-send didn't send it (tagged unrecognized)")
-        await conv.click()          # stop conversation mode
-        await page.wait_for_timeout(500)
 
         # Add a new person (Junie) with the stranger's voice, then delete.
         await open_speakers(page)
@@ -273,6 +346,32 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
             fails.append("delete left Junie in speakers.json")
         if await page.locator(".speaker-card").count() != 2:
             fails.append("Jason/Katie default cards should remain after deleting Junie")
+
+        # "Who said this?": tap an unrecognized message's chip, name them.
+        await page.click('.tab[data-tab="chat"]')
+        n0 = await chat.locator(".chat-bubble.jason.voice:not(.voice-held)").count()
+        await ptt(page, chat, n0)
+        await page.wait_for_timeout(800)
+        chip = chat.locator(".chat-bubble.jason.voice:not(.voice-held) .voice-tag.who-btn").last
+        if await chip.inner_text() not in ("unrecognized voice", "Junie (unconfirmed voice)"):
+            fails.append(f"before relabel, chip: {await chip.inner_text()!r}")
+        await chip.tap()
+        await chat.locator('.sheet-btn[data-action="who-other"]').tap()
+        await chat.locator(".sheet-input").fill("Grandma")
+        await chat.locator('.sheet-btn[data-action="who-save"]').tap()
+        await page.wait_for_timeout(600)
+        chip = chat.locator(".chat-bubble.jason.voice:not(.voice-held) .voice-tag").last
+        if await chip.inner_text() != "Grandma (voice) ✓":
+            fails.append(f"after relabel, chip: {await chip.inner_text()!r}")
+        await page.screenshot(path=str(out / "chat-relabelled-phone.png"))
+        if "grandma" not in json.loads(store.read_text())["speakers"]:
+            fails.append("relabel didn't add Grandma's voiceprint")
+        n0 = await chat.locator(".chat-bubble.jason.voice:not(.voice-held)").count()
+        await ptt(page, chat, n0)
+        await page.wait_for_timeout(800)
+        c = await chips(chat)
+        if c[-1:] != ["Grandma (voice)"]:
+            fails.append(f"after relabel, next message: {c[-1:]}")
         if errors:
             fails.append(f"stranger page errors: {errors[:3]}")
         await browser.close()
@@ -300,6 +399,7 @@ def main() -> int:
         conv_dir = td / "conv"
         conv_dir.mkdir()
         os.environ["FAKE_CONV_DIR"] = str(conv_dir)
+        os.environ["ALICE_CONSOLE_VOICE_CLIPS_DIR"] = str(td / "clips")   # rows get clip ids
         root = td / "console"
         root.mkdir()
         proc, base = vlb.start_console(root, "podman-exec", ports, bindir)

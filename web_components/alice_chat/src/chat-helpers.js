@@ -771,15 +771,29 @@ export function speakerLabel(speaker) {
   if (!s) return {text: "voice", kind: ""};
   if (s === "unknown") return {text: "unrecognized voice", kind: "unknown"};
   if (s === "short") return {text: "voice (too short to identify)", kind: "short"};
+  if (s.startsWith("probably:")) {
+    const n = s.slice(9);
+    return {text: n.charAt(0).toUpperCase() + n.slice(1) + "? (voice)", kind: "probable"};
+  }
+  if (s.startsWith("unconfirmed:")) {
+    const n = s.slice(12);
+    return {text: n.charAt(0).toUpperCase() + n.slice(1) + " (unconfirmed voice)", kind: "unconfirmed"};
+  }
   return {text: s.charAt(0).toUpperCase() + s.slice(1) + " (voice)", kind: "known"};
 }
 
 // Conversation mode only: hold an utterance for a tap when speaker ID is
 // on (the server returned a verdict) and the voice isn't an enrolled one.
 // Push-to-talk never asks this: it always sends.
+// What Alice says, out loud, to a voice she doesn't know (conversation mode).
+export const ASK_WHO_TEXT = "Hi, I don't think we've met. Who's this?";
+// How long after asking the next utterance from that voice counts as the answer.
+export const ASK_WHO_WINDOW_MS = 20000;
+
 export function convNeedsTap(speaker) {
   if (!speaker || typeof speaker !== "object") return false;
-  return speaker.speaker === "unknown" || speaker.speaker === "short";
+  const s = String(speaker.speaker || "");
+  return s === "unknown" || s === "short" || s.startsWith("probably:");
 }
 
 export function transcriptVerdict(text, {speechMs = null} = {}) {
