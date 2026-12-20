@@ -146,6 +146,7 @@ import {
   vadStep,
   transcriptVerdict,
   readAloudLabel,
+  setAudioSession,
   speakerLabel,
   convNeedsTap,
   speakableChunks,
@@ -3135,7 +3136,7 @@ export class AliceChatElement extends HTMLElement {
     let ctx = this._keepCtx;
     this._keepCtx = null;
     if (!ctx || ctx.state === "closed") ctx = new AC();   // inside the gesture (iOS)
-    try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch {}
+    setAudioSession("play-and-record");    // before getUserMedia, always (iOS)
     const mic = {ctx, stream: null, rate: ctx.sampleRate, ring: [], live: false, idle: 0, aec};
     this._mic = mic;
     try { ctx.resume(); } catch {}
@@ -3182,7 +3183,7 @@ export class AliceChatElement extends HTMLElement {
     try { mic.stream && mic.stream.getTracks().forEach(t => t.stop()); } catch {}
     if (keepCtx) this._keepCtx = mic.ctx;
     else { try { mic.ctx.close(); } catch {} }
-    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
+    setAudioSession("playback");           // mic released: loudspeaker again
   }
 
   _armMicIdle() {

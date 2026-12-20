@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import copy
 import difflib
 import hashlib
 import hmac
@@ -4348,6 +4349,34 @@ def _decorate_podman_attachments(
     return msgs
 
 
+# Identical history GETs in flight share one upstream request: every open
+# tab / component polling at once used to fan out into ~8 identical
+# status-site fetches in the same millisecond.
+_HISTORY_INFLIGHT: dict[tuple, asyncio.Future] = {}
+
+
+async def _statussite_history(params: dict[str, Any]) -> dict[str, Any]:
+    key = tuple(sorted(params.items()))
+    fut = _HISTORY_INFLIGHT.get(key)
+    if fut is not None:
+        return await asyncio.shield(fut)
+    fut = asyncio.get_running_loop().create_future()
+    _HISTORY_INFLIGHT[key] = fut
+    try:
+        c = await _chat_client()
+        r = await c.get("/api/chat", params=params)
+        r.raise_for_status()
+        data = r.json()
+        fut.set_result(data)
+        return data
+    except BaseException as e:
+        fut.set_exception(e)
+        fut.exception()  # retrieved: no "never retrieved" warning when nobody else waits
+        raise
+    finally:
+        _HISTORY_INFLIGHT.pop(key, None)
+
+
 @app.get("/api/chat")
 async def chat_get(
     _s: dict[str, Any] = Depends(require_session),
@@ -4360,14 +4389,11 @@ async def chat_get(
         if CHAT_TRACE:
             msgs = _merge_traces(msgs)
         return {"messages": msgs}
-    c = await _chat_client()
     params: dict[str, Any] = {"limit": limit if limit and limit > 0 else 200}
     if before:
         params["before"] = before
     try:
-        r = await c.get("/api/chat", params=params)
-        r.raise_for_status()
-        data = r.json()
+        data = copy.deepcopy(await _statussite_history(params))
     except httpx.HTTPError as e:
         return {"messages": [], "error": f"status-site unreachable: {e}"}
     msgs = _sort_messages_chrono(data.get("messages") or [])

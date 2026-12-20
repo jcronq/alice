@@ -1,8 +1,11 @@
 // alice-console Config → Voice: TTS voice picker (preview + "Use this voice").
 // Backend: backend/voice.py (/api/voice/voices, /preview/<id>, POST /voice).
 // app.js calls window.aliceVoiceConfig.load() when the section opens.
-(() => {
-  "use strict";
+// An ES module (index.html loads it with type="module") so it shares
+// setAudioSession with <alice-chat>.
+import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
+
+{
   const $ = (sel) => document.querySelector(sel);
   const el = (tag, attrs = {}, kids = []) => {
     const n = document.createElement(tag);
@@ -38,6 +41,7 @@
 
   function playPreview(v) {
     if (playingId === v.id) return stopPreview();
+    setAudioSession("playback");    // previews on the loudspeaker, not the earpiece
     if (!player) {
       player = new Audio();
       player.preload = "auto";
@@ -173,29 +177,43 @@
   }
 
   async function startRec() {
+    // Inside the tap, synchronously: the session category first (iOS refuses
+    // capture under "playback"), then the context and its resume().
+    setAudioSession("play-and-record");
     const AC = window.AudioContext || window.webkitAudioContext;
-    const ctx = new AC();                    // inside the tap (iOS)
-    try { await ctx.resume(); } catch {}
+    const ctx = new AC();
+    const resumed = ctx.resume();
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
+    try { await resumed; } catch {}
     const src = ctx.createMediaStreamSource(stream);
     const proc = ctx.createScriptProcessor(2048, 1, 1);
     const sink = ctx.createGain(); sink.gain.value = 0;
-    const rec = { ctx, stream, chunks: [], t0: Date.now() };
+    const rec = { ctx, stream, chunks: [], t0: Date.now(), track: stream.getAudioTracks()[0] || null };
     proc.onaudioprocess = (e) => rec.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
     src.connect(proc); proc.connect(sink); sink.connect(ctx.destination);
     return rec;
   }
   async function stopRec(rec) {
     await new Promise((r) => setTimeout(r, 200));   // tail of the last word
-    rec.stream.getTracks().forEach((t) => t.stop());
+    const t = rec.track;
+    const diag = {                                   // why a take came back empty (iOS)
+      session: (navigator.audioSession && navigator.audioSession.type) || "n/a",
+      ctx: rec.ctx.state, track: t ? t.readyState : "none", muted: t ? t.muted : null,
+      wall_s: Math.round((Date.now() - rec.t0) / 100) / 10,
+    };
+    rec.stream.getTracks().forEach((tr) => tr.stop());
     const n = rec.chunks.reduce((a, c) => a + c.length, 0);
     const x = new Float32Array(n);
     let o = 0; for (const c of rec.chunks) { x.set(c, o); o += c.length; }
+    let peak = 0;
+    for (let i = 0; i < x.length; i++) { const v = Math.abs(x[i]); if (v > peak) peak = v; }
     const rate = rec.ctx.sampleRate;
     try { await rec.ctx.close(); } catch {}
-    return { blob: wavBlob(resample(x, rate)), secs: n / rate };
+    setAudioSession("playback");
+    Object.assign(diag, { samples: n, peak: Math.round(peak * 1e4) / 1e4 });
+    return { blob: wavBlob(resample(x, rate)), secs: n / rate, peak, diag };
   }
 
   // Jason + Katie always listed; anyone else (Addie, …) is added by name.
@@ -313,8 +331,17 @@
     const rec = e.rec;
     e.rec = null;
     const clip = await stopRec(rec);
-    if (clip.secs < 1.5) e.err = "That was short. Read the whole sentence, then tap Stop.";
-    else {
+    const which = `Prompt ${e.idx + 1}`;
+    if (clip.secs < 0.2 || clip.peak < 0.001) {
+      // Nothing (or digital silence) came through: a capture problem, not short speech.
+      console.warn("alice-console enrollment: mic delivered no audio", JSON.stringify(clip.diag));
+      const d = clip.diag;
+      e.err = `${which}: the mic isn't picking anything up (${clip.secs.toFixed(1)} s, `
+        + `session ${d.session}, audio ${d.ctx}, track ${d.track}${d.muted ? " muted" : ""}). `
+        + "Check the mic permission, then record again.";
+    } else if (clip.secs < 1.5) {
+      e.err = `${which}: only ${clip.secs.toFixed(1)} s recorded. Read the whole sentence, then tap Stop.`;
+    } else {
       e.clips[e.idx] = clip;
       const next = e.clips.findIndex((c) => !c);
       if (next >= 0) e.idx = next;
@@ -410,4 +437,7 @@
     load: () => { _loadVoices(); loadSpeakers(); loadClips(); },
     stopPreview,
   };
-})();
+  // Module scripts run after app.js: if Config → Voice is already open, fill it.
+  if (document.querySelector('.config-section-btn.active[data-section="voice"]')
+      && document.querySelector('.tab.active[data-tab="config"]')) window.aliceVoiceConfig.load();
+}

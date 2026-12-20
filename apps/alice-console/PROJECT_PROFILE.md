@@ -209,6 +209,15 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   - Model downloads once (26.5 MB, sha256-checked) into `~/.cache/alice-console/voice/speaker/`
     at warm-up. Browser pass (two fake mics, fake embedder, fake alice-client recording prompts):
     `python3 apps/alice-console/scripts/verify_speaker_id.py --out /tmp/speaker-shots`.
+- **iOS Audio Session:** WebKit's `navigator.audioSession` in `"playback"` makes getUserMedia
+  fail ("AudioSession category is not compatible with audio capture") for the whole page, even
+  across reloads. Every capture (push-to-talk, conversation, enrollment) goes through
+  `setAudioSession("play-and-record")` (chat-helpers.js) first, and `"playback"` is set only once
+  the mic is released (and before voice previews). `voice_config.js` is an ES module so it shares
+  the helper. Enrollment errors name the prompt and the length captured; a take that is
+  silent or near-empty says "the mic isn't picking anything up" with the session / AudioContext /
+  track state, and logs it to the console. Browser pass (an init script makes getUserMedia act like iOS):
+  `python3 apps/alice-console/scripts/verify_audio_session.py --out /tmp/session-shots [--webkit]`.
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
   live LLM resource. STT is NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via onnx-asr, 8 threads,
   CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to faster-whisper `small.en`. Clips
