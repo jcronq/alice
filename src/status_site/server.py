@@ -340,6 +340,12 @@ def chat_speaker_note(speaker: str | None) -> str:
     return f"(Speaker: {speaker.capitalize()}, identified by voice.)"
 
 
+def chat_reply_note(label: str | None, quote: str) -> str:
+    """Same wording as alice-console's ``reply_note``."""
+    q = " ".join(str(quote).split())[:200]
+    return f'(Replying to {label}: "{q}")' if label else f'(Replying to: "{q}")'
+
+
 REVIEW_SLUG_MAX = 60
 REVIEW_ACTIONS = ("approve", "modify", "reject")
 
@@ -939,6 +945,7 @@ def render_chat_surface(
     message_at: str = "",
     voice: bool = False,
     speaker: str | None = None,
+    reply: dict[str, str] | None = None,
 ) -> str:
     """Build the ``type: status-chat`` surface document (no thread/item fields).
 
@@ -953,6 +960,8 @@ def render_chat_surface(
     voice_line = f"{CHAT_VOICE_NOTE}\n" if voice else ""
     if voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
+    if reply and reply.get("reply_quote"):
+        voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
     tail = "\n".join(f"  {m.get('from')}: {m.get('text')}" for m in prior)
     attached = attachment_lines(files)
     return f"""---
@@ -1020,8 +1029,15 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
             "attachments": files,
         }
         reply_to = d.get("reply_to")
+        reply: dict[str, str] = {}
         if isinstance(reply_to, str) and reply_to.strip():
             record["reply_to"] = reply_to.strip()[:MAX_MSG_AT]
+            # The quoted snippet + "Alice, 9:48 PM" (alice-console / <alice-chat>).
+            q = " ".join(str(d.get("reply_quote") or "").split())[:200]
+            lab = " ".join(str(d.get("reply_label") or "").split())[:60]
+            if q:
+                reply = {"reply_quote": q, **({"reply_label": lab} if lab else {})}
+                record.update(reply)
         # <alice-chat>'s per-send id: persisted so the component can fold
         # its optimistic echo into this row (keys differ on ``at`` otherwise).
         client_id = d.get("client_id")
@@ -1037,7 +1053,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
 
         doc = render_chat_surface(
             cfg, text=text, prior=prior, files=files, message_at=at, voice=voice,
-            speaker=speaker,
+            speaker=speaker, reply=reply,
         )
         cfg.surface_dir.mkdir(parents=True, exist_ok=True)
         fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-chat.md"
@@ -5325,6 +5341,8 @@ class Handler(BaseHTTPRequestHandler):
             "key": key,
             "text": fields.get("text", ""),
             "reply_to": fields.get("reply_to", ""),
+            "reply_quote": fields.get("reply_quote", ""),
+            "reply_label": fields.get("reply_label", ""),
             "client_id": fields.get("client_id", ""),
             "input": fields.get("input", ""),
             "speaker": fields.get("speaker", ""),

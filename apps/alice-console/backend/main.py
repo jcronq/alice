@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import contextvars
 import copy
 import difflib
 import hashlib
@@ -3191,13 +3192,15 @@ def speaker_note(speaker: str | None) -> str:
 
 def _podman_prompt(
     text: str, attachments: list[dict[str, Any]] | None, *, voice: bool = False,
-    speaker: str | None = None,
+    speaker: str | None = None, reply: dict[str, str] | None = None,
 ) -> str:
     """Prompt for alice-client (sent on stdin): the text, plus — when attachments
     are present — their in-container paths (via CHAT_ATTACH_CONTAINER_DIR)
     as a short reference section so Alice can read them if addressed.
     ``voice``: the text is a speech transcript (see CHAT_VOICE_NOTE)."""
-    notes = "\n".join(n for n in (CHAT_VOICE_NOTE if voice else "", speaker_note(speaker)) if n)
+    reply = reply or {}
+    notes = "\n".join(n for n in (reply_note(reply.get("reply_label"), reply.get("reply_quote")),
+                                   CHAT_VOICE_NOTE if voice else "", speaker_note(speaker)) if n)
     prompt = f"{notes}\n{text}" if notes and text else text
     if attachments:
         vf = _video_frames_mod()
@@ -4198,6 +4201,30 @@ def _annotate_podman_videos(staged: list[dict[str, Any]]) -> None:
         f["video"] = vf.process_video(f["path"])
 
 
+# The quoted reply's snippet + "Alice, 9:48 PM" label, from the same POST
+# (a ContextVar so _parse_chat_post's return shape stays put).
+_REPLY_META: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar("reply_meta", default={})
+
+
+def _reply_meta(quote: Any, label: Any) -> dict[str, str]:
+    out: dict[str, str] = {}
+    q = " ".join(str(quote or "").split())[:200]
+    lab = " ".join(str(label or "").split())[:60]
+    if q:
+        out["reply_quote"] = q
+        if lab:
+            out["reply_label"] = lab
+    return out
+
+
+def reply_note(label: str | None, quote: str | None) -> str:
+    """(Replying to Alice, 9:48 PM: "…") — what the message answers."""
+    if not quote:
+        return ""
+    q = " ".join(str(quote).split())[:200]
+    return f'(Replying to {label}: "{q}")' if label else f'(Replying to: "{q}")'
+
+
 async def _parse_chat_post(
     request: Request,
 ) -> tuple[str, list[dict[str, Any]], str | None, str | None, bool, str | None]:
@@ -4235,6 +4262,7 @@ async def _parse_chat_post(
         # Duck-type: fastapi.UploadFile ≠ starlette.UploadFile at
         # runtime (FastAPI 0.100+ wraps the starlette type), so
         # ``isinstance`` on the fastapi alias skips real uploads.
+        _REPLY_META.set(_reply_meta(form.get("reply_quote"), form.get("reply_label")))
         uploads = [
             v
             for v in form.getlist("attachments")
@@ -4244,6 +4272,7 @@ async def _parse_chat_post(
         return (text, files, reply_to, client_id, str(form.get("input") or "") == "voice",
                 str(form.get("voice_token") or "")[:64] or None)
     body = await request.json()
+    _REPLY_META.set(_reply_meta(body.get("reply_quote"), body.get("reply_label")))
     text = (body.get("text") or "").strip()
     reply_to = (body.get("reply_to") or "").strip() or None
     client_id = str(body.get("client_id") or "").strip()[:64] or None
@@ -4649,8 +4678,13 @@ async def _chat_post(request: Request) -> Response:
             user_row["input"] = "voice"
         if speaker:
             user_row["speaker"] = speaker
+        rmeta = _REPLY_META.get() if reply_to else {}
+        if reply_to:
+            user_row["reply_to"] = reply_to
+            user_row.update(rmeta)
         _chat_podman_append(user_row)
-        _start_podman_turn(_podman_prompt(text, attach_meta, voice=voice, speaker=speaker))
+        _start_podman_turn(_podman_prompt(text, attach_meta, voice=voice, speaker=speaker,
+                                          reply=rmeta))
         # Accepted: replies (and live drafts) arrive on /api/chat/stream
         # and GET /api/chat. Never hold this POST open for the turn.
         return JSONResponse(
@@ -4678,6 +4712,7 @@ async def _chat_post(request: Request) -> Response:
     }
     if reply_to:
         payload["reply_to"] = reply_to
+        payload.update(_REPLY_META.get())
     if client_id:
         # <alice-chat> echo identity; status-site persists it on the row.
         payload["client_id"] = client_id
@@ -4715,6 +4750,7 @@ async def _forward_multipart_to_statussite(
     data: dict[str, str] = {"text": text}
     if reply_to:
         data["reply_to"] = reply_to
+        data.update(_REPLY_META.get())
     if client_id:
         data["client_id"] = client_id
     if voice:

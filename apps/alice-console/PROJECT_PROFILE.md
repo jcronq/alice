@@ -86,6 +86,17 @@ flight. One-deep undo: `{"action": "restore"}`. Browser pass (temp root,
 fake session, no live Alice):
 `python3 apps/alice-console/scripts/verify_chat_rewind.py --out /tmp/rewind-shots`.
 
+## Reply
+
+Message menu (touch-and-hold / right-click / hover-⋯) → **↩ Reply**, or swipe a bubble right
+on touch: a strip above the input shows who + time + a snippet, ✕ cancels. The next send
+(typed or spoken) carries `reply_to` (the quoted message's `at`) + `reply_quote` (≤200 chars) +
+`reply_label` ("Alice, 9:48 PM", browser local time). The bubble shows the quote; tapping it
+highlights the original. Speaking's input starts with `(Replying to Alice, 9:48 PM: "…")`
+(podman-exec prompt; status-site surface + stored row). The menu is always available now (Reply
+needs neither `mutate-url` nor `voice-url`). Browser pass:
+`python3 apps/alice-console/scripts/verify_reply.py --out /tmp/reply-shots`.
+
 ## Voice mode (push-to-talk + spoken replies)
 
 The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat voice-url="/api/voice">`.

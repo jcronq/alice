@@ -105,6 +105,7 @@ import {
   LONG_PRESS_MS,
   longPressMoved,
   rowIsActionable,
+  replyPreview,
   describeMutation,
   isVideoAttachment,
   isAudioAttachment,
@@ -194,6 +195,10 @@ const HTML = `
     <span class="working-label">Alice is working…</span>
   </div>
   <form class="chat-composer" part="composer" autocomplete="off">
+    <div class="reply-strip" part="reply-strip" hidden>
+      <span class="reply-strip-body"></span>
+      <button type="button" class="reply-strip-x" aria-label="Cancel reply" title="Cancel reply">✕</button>
+    </div>
     <div class="attachments" part="attachments" hidden></div>
     <p class="composer-error" part="composer-error" role="alert" hidden></p>
     <div class="conv-bar" part="conv-bar" data-state="" hidden>
@@ -1042,6 +1047,26 @@ const STYLE = `
   cursor: pointer;
 }
 .sheet-btn:hover { background: rgba(255,255,255,0.1); }
+.reply-strip {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 6px;
+  padding: 6px 6px 6px 10px; border-left: 3px solid var(--ac-primary);
+  background: rgba(255,255,255,0.05); border-radius: 6px; font-size: 0.82rem;
+}
+.reply-strip[hidden] { display: none; }
+.reply-strip-body { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--ac-muted); }
+.reply-strip-body b { color: var(--ac-fg); font-weight: 600; }
+.reply-strip-x { min-width: 44px; min-height: 44px; border: 0; background: transparent;
+  color: var(--ac-fg); font-size: 1rem; cursor: pointer; border-radius: 6px; }
+.chat-bubble .reply-quote {
+  display: block; margin: 0 0 6px; padding: 4px 8px; border-left: 3px solid var(--ac-primary);
+  background: rgba(255,255,255,0.06); border-radius: 4px; font-size: 0.8rem; color: var(--ac-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; max-width: 100%;
+}
+.chat-bubble .reply-quote b { color: var(--ac-fg); font-weight: 600; }
+.chat-bubble.swiping { transition: none; }
+.chat-bubble.flash { outline: 2px solid var(--ac-primary); outline-offset: 2px; }
+.chat-bubble.swipe-snap { transition: transform 0.15s ease-out; }
 .sheet-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .sheet-btn.danger { color: #ff8a8a; }
 .sheet-btn.primary { background: var(--ac-primary); color: var(--ac-primary-fg); text-align: center; }
@@ -1973,9 +1998,11 @@ export class AliceChatElement extends HTMLElement {
       ed.textContent = "edited";
       ts.appendChild(ed);
     }
+    const rq = this._replyQuoteEl(row);
+    if (rq) el.appendChild(rq);
     el.appendChild(body);
     el.appendChild(ts);
-    if (rowIsActionable(row) || this._canRead(row)) {
+    if (rowIsActionable(row) || this._canRead(row) || this._canReply(row)) {
       el.classList.add("actionable");
       const btn = document.createElement("button");
       btn.type = "button";
@@ -2236,7 +2263,7 @@ export class AliceChatElement extends HTMLElement {
   // ``input: "voice"`` marks a transcribed (push-to-talk / conversation)
   // message: stored on the row and passed to Alice, so Speaking knows it
   // may be misheard.
-  async _doSend(text, {files = [], replyTo = null, clientId: retryId = null, input = "",
+  async _doSend(text, {files = [], replyTo = null, reply = undefined, clientId: retryId = null, input = "",
                        voiceToken = null, speaker = null} = {}) {
     // Sending from scrolled-up history brings you to the conversation.
     if (!this._stickToBottom) this.jumpToLatest({smooth: false});
@@ -2262,12 +2289,16 @@ export class AliceChatElement extends HTMLElement {
     // row so the echo and the stored row share one identity (see
     // chatRowKey / matchPendingEcho).
     const clientId = retryId || newClientId();
+    // A pending Reply goes with the next send, typed or spoken.
+    if (reply === undefined) reply = this._takeReply();
+    if (reply && !replyTo) replyTo = reply.at;
     this._renderRow({
       from: "jason", text, at: now,
       attachments: liveAtts,
       id: "local:" + clientId,
       client_id: clientId,
       ...(input ? {input} : {}),
+      ...(reply ? {reply_to: reply.at, reply_quote: reply.quote, reply_label: reply.label} : {}),
       ...(speaker ? {speaker} : {}),
       _pending: true,
     });
@@ -2295,6 +2326,7 @@ export class AliceChatElement extends HTMLElement {
       const fd = new FormData();
       fd.append("text", text || "");
       if (replyTo) fd.append("reply_to", replyTo);
+      if (reply) { fd.append("reply_quote", reply.quote); fd.append("reply_label", reply.label); }
       fd.append("channel", this._channel);
       fd.append("client_id", clientId);
       if (input) fd.append("input", input);
@@ -2306,6 +2338,7 @@ export class AliceChatElement extends HTMLElement {
     } else {
       const body = {text, files: [], channel: this._channel, client_id: clientId};
       if (replyTo) body.reply_to = replyTo;
+      if (reply) { body.reply_quote = reply.quote; body.reply_label = reply.label; }
       if (input) body.input = input;
       if (voiceToken) body.voice_token = voiceToken;
       fetchInit = {
@@ -2359,7 +2392,7 @@ export class AliceChatElement extends HTMLElement {
         }
         if (e.status === 413 || e.status === 415) this._showComposerError(e.message);
         this._sending = Math.max(0, this._sending - 1);
-        this._markSendFailed(clientId, {text, files, replyTo, input}, e);
+        this._markSendFailed(clientId, {text, files, replyTo, reply, input}, e);
         this.setWorking(false);
         this._emit("alice-chat-error", {phase: "send", error: String(e)});
         return;
@@ -2488,7 +2521,7 @@ export class AliceChatElement extends HTMLElement {
     return false;
   }
 
-  _markSendFailed(clientId, {text, files, replyTo, input = ""}, err) {
+  _markSendFailed(clientId, {text, files, replyTo, reply = null, input = ""}, err) {
     const el = this._rendered.get("cid:" + clientId);
     if (!el) {
       this._renderRow({
@@ -2519,7 +2552,7 @@ export class AliceChatElement extends HTMLElement {
       this._rendered.delete("cid:" + clientId);
       el.remove();
       if (files.length) { this._attachments = []; this._renderAttachments(); }
-      this._doSend(text, {files, replyTo, clientId, input});
+      this._doSend(text, {files, replyTo, reply, clientId, input});
     });
     bar.appendChild(msg);
     bar.appendChild(btn);
@@ -2671,9 +2704,117 @@ export class AliceChatElement extends HTMLElement {
   // ── message actions: rewind / edit / delete ──
   // The message menu exists when there's anything in it: mutations
   // (mutate-url) and/or Read aloud (voice-url).
-  get _menuOn() { return !!(this._mutateUrl || this._voiceUrl); }
+  // The menu is always available: Reply needs neither mutate-url nor voice-url.
+  get _menuOn() { return true; }
 
   _canMutate(row) { return !!this._mutateUrl && rowIsActionable(row); }
+
+  _canReply(row) {
+    return !!row && !!row.at && !row._pending && row.variant !== "working-group"
+      && (row.from === "jason" || row.from === "alice");
+  }
+
+  // The quote at the top of a reply bubble: who + snippet (from the row, or
+  // looked up from the quoted message if it's on screen). Tap → jump to it.
+  _replyQuoteEl(row) {
+    if (!row || !row.reply_to) return null;
+    let quote = row.reply_quote || "";
+    let label = row.reply_label || "";
+    if (!quote) {
+      const orig = Array.from(this._rendered.values()).map(e => e._row)
+        .find(r => r && String(r.at) === String(row.reply_to));
+      if (!orig) return null;
+      quote = replyPreview(orig, 140);
+      label = `${orig.from === "jason" ? "Jason" : "Alice"}, ${fmtWhen(orig.at)}`;
+    }
+    const q = document.createElement("div");
+    q.className = "reply-quote";
+    q.setAttribute("part", "reply-quote");
+    const b = document.createElement("b");
+    b.textContent = "↩ " + (label.split(",")[0] || "Reply");
+    q.append(b, document.createTextNode(` “${quote}”`));
+    q.title = label;
+    q.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const target = Array.from(this._rendered.values()).find(e2 => e2._row && String(e2._row.at) === String(row.reply_to));
+      if (target) {
+        target.scrollIntoView({block: "center", behavior: "smooth"});
+        target.classList.add("flash");
+        setTimeout(() => target.classList.remove("flash"), 1200);
+      }
+    });
+    return q;
+  }
+
+  // ── Reply ──
+  // A quoted-reply strip above the input. The send carries ``reply_to`` (the
+  // quoted message's ``at``), a short ``reply_quote`` and ``reply_label``
+  // ("Alice, 9:48 PM"), so the bubble shows the quote and Speaking's turn
+  // starts with (Replying to Alice, 9:48 PM: "…").
+  _startReply(row) {
+    if (!this._canReply(row)) return;
+    const who = row.from === "jason" ? "You" : "Alice";
+    this._replyTo = {at: String(row.at), quote: replyPreview(row, 140),
+                     label: `${row.from === "jason" ? "Jason" : "Alice"}, ${fmtWhen(row.at)}`, who};
+    const strip = this._shadow.querySelector(".reply-strip");
+    const body = strip.querySelector(".reply-strip-body");
+    body.textContent = "";
+    const b = document.createElement("b");
+    b.textContent = `↩ ${who} · ${fmtWhen(row.at)}`;
+    body.append(b, document.createTextNode(` “${this._replyTo.quote}”`));
+    strip.hidden = false;
+    this._textarea.focus({preventScroll: true});
+    this._emit("alice-chat-reply-start", {at: this._replyTo.at});
+  }
+
+  _clearReply() {
+    this._replyTo = null;
+    const strip = this._shadow.querySelector(".reply-strip");
+    if (strip) strip.hidden = true;
+  }
+
+  // The pending reply, consumed by the next send (typed or spoken).
+  _takeReply() {
+    const r = this._replyTo || null;
+    if (r) this._clearReply();
+    return r;
+  }
+
+  // Touch: swipe a bubble right to reply (the long-press menu has it too).
+  _wireSwipeReply() {
+    const log = this._log;
+    let sw = null;
+    log.addEventListener("touchstart", (e) => {
+      const el = e.target && e.target.closest ? e.target.closest(".chat-bubble.actionable") : null;
+      if (!el || !el._row || !this._canReply(el._row) || e.touches.length !== 1) { sw = null; return; }
+      sw = {el, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, on: false};
+    }, {passive: true});
+    log.addEventListener("touchmove", (e) => {
+      if (!sw) return;
+      const dx = e.touches[0].clientX - sw.x, dy = e.touches[0].clientY - sw.y;
+      if (!sw.on) {
+        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { sw = null; return; }  // scrolling
+        if (dx < 14) return;
+        sw.on = true;
+        sw.el.classList.add("swiping");
+      }
+      sw.dx = Math.max(0, Math.min(dx, 90));
+      sw.el.style.transform = `translateX(${sw.dx}px)`;
+    }, {passive: true});
+    const end = () => {
+      if (!sw) return;
+      const {el, dx, on} = sw;
+      sw = null;
+      if (!on) return;
+      el.classList.remove("swiping");
+      el.classList.add("swipe-snap");
+      el.style.transform = "";
+      setTimeout(() => el.classList.remove("swipe-snap"), 200);
+      if (dx >= 64) this._startReply(el._row);
+    };
+    log.addEventListener("touchend", end);
+    log.addEventListener("touchcancel", end);
+  }
 
   _canRead(row) {
     return !!this._voiceUrl && !!row && row.variant !== "working-group"
@@ -2682,10 +2823,15 @@ export class AliceChatElement extends HTMLElement {
 
   _wireMessageActions() {
     const log = this._log;
+    if (!this._replyWired) {
+      this._replyWired = true;
+      this._shadow.querySelector(".reply-strip-x").addEventListener("click", () => this._clearReply());
+      this._wireSwipeReply();
+    }
     log.classList.toggle("actions-on", this._menuOn);
     const bubbleOf = (t) => {
       const el = t && t.closest ? t.closest(".chat-bubble.actionable") : null;
-      return el && el._row && (this._canMutate(el._row) || this._canRead(el._row)) ? el : null;
+      return el && el._row && (this._canMutate(el._row) || this._canRead(el._row) || this._canReply(el._row)) ? el : null;
     };
     const cancelPress = () => {
       if (!this._press) return;
@@ -2828,6 +2974,9 @@ export class AliceChatElement extends HTMLElement {
       this._readBtn = b;
       this._paintReadBtn();
       items.push(b);
+    }
+    if (this._canReply(row)) {
+      items.push(this._btn("↩ Reply", "", () => { const r = row; this._closeMenu(); this._startReply(r); }, "reply"));
     }
     if (this._canMutate(row)) {
       items.push(
