@@ -151,6 +151,8 @@ import {
   setAudioSession,
   speakerLabel,
   convNeedsTap,
+  ASK_WHO_TEXT,
+  ASK_WHO_WINDOW_MS,
   awaitsMore,
   speakableChunks,
   ttsSource,
@@ -842,6 +844,12 @@ const STYLE = `
 .chat-bubble .ts .voice-tag { margin-left: 6px; font-style: italic; }
 .chat-bubble .ts .voice-tag[data-speaker="known"] { font-style: normal; font-weight: 600; }
 .chat-bubble .ts .voice-tag[data-speaker="unknown"] { color: #e0a060; }
+.chat-bubble .ts .voice-tag[data-speaker="unconfirmed"] { color: #c9a0e0; }
+.chat-bubble .ts .voice-tag[data-speaker="probable"] { color: #d8c46a; }
+.chat-bubble .ts .voice-tag.who-btn {
+  cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px;
+  padding: 10px 4px; margin: -10px -4px -10px 2px;   /* ≥44px touch target */
+}
 .chat-bubble.voice-held { opacity: 0.55; border-style: dashed; }
 .chat-bubble.voice-held .held-bar {
   display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 0.78rem;
@@ -1069,6 +1077,10 @@ const STYLE = `
 .chat-bubble.swiping { transition: none; }
 .chat-bubble.flash { outline: 2px solid var(--ac-primary); outline-offset: 2px; }
 .chat-bubble.swipe-snap { transition: transform 0.15s ease-out; }
+.sheet-input {
+  width: 100%; box-sizing: border-box; min-height: 46px; padding: 10px 12px; font: inherit;
+  color: var(--ac-fg); background: rgba(255,255,255,0.06); border: 1px solid var(--ac-border); border-radius: 8px;
+}
 .sheet-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .sheet-btn.danger { color: #ff8a8a; }
 .sheet-btn.primary { background: var(--ac-primary); color: var(--ac-primary-fg); text-align: center; }
@@ -1989,8 +2001,20 @@ export class AliceChatElement extends HTMLElement {
       vt.className = "voice-tag";
       vt.setAttribute("part", "voice-tag");
       const lab = speakerLabel(row.speaker);
-      vt.textContent = lab.text;
+      vt.textContent = lab.text + (row.speaker_confirmed ? " ✓" : "");
       if (lab.kind) vt.dataset.speaker = lab.kind;
+      if (row.voice_clip && this._voiceUrl) {
+        // "Who said this?": one tap from the console session confirms it.
+        vt.classList.add("who-btn");
+        vt.setAttribute("role", "button");
+        vt.tabIndex = 0;
+        vt.title = "Who said this?";
+        const open = (e) => { e.preventDefault(); e.stopPropagation(); this._openWhoSheet(row, el); };
+        vt.addEventListener("click", open);
+        vt.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") open(e); });
+        vt.addEventListener("pointerdown", (e) => e.stopPropagation());
+        vt.addEventListener("contextmenu", (e) => e.stopPropagation());
+      }
       if (lab.kind === "unknown") el.classList.add("voice-unrecognized");
       ts.appendChild(vt);
     }
@@ -2940,6 +2964,86 @@ export class AliceChatElement extends HTMLElement {
     this._sheetEl = null;
     this._sheetRow = null;
     this._sheetBusy = false;
+  }
+
+  // "Who said this?" on a voice message: the enrolled people + Someone else.
+  // The pick (made in this logged-in console) confirms it: the clip joins that
+  // person's voiceprint and the message shows the name from then on.
+  async _people() {
+    if (this._peopleCache && Date.now() - this._peopleCache.t < 60000) return this._peopleCache.list;
+    let list = [];
+    try {
+      const r = await fetch(this._voiceUrl + "/speakers", {credentials: "same-origin"});
+      if (r.ok) {
+        const j = await r.json();
+        const names = new Map((j.defaults || []).map(n => [n, n.charAt(0).toUpperCase() + n.slice(1)]));
+        for (const s of j.speakers || []) names.set(s.name, s.display || s.name);
+        list = [...names].map(([name, display]) => ({name, display}));
+      }
+    } catch {}
+    this._peopleCache = {t: Date.now(), list};
+    return list;
+  }
+
+  async _openWhoSheet(row, el) {
+    if (!row || !row.voice_clip) return;
+    if (this._sheetEl) this._sheetEl.classList.remove("selected");
+    this._sheetEl = el || null;
+    this._sheetRow = row;
+    if (el) el.classList.add("selected");
+    const ex = this._shadow.querySelector(".sheet-excerpt");
+    ex.textContent = "Who said this?\n" + String(row.text || "").slice(0, 200);
+    this._sheetBody(this._note("Loading…"));
+    this._sheetBackdrop.hidden = false;
+    const people = await this._people();
+    const pick = (display) => this._labelClip(row, display);
+    const items = people.map(p => this._btn(`It's ${p.display}`, "", () => pick(p.display), "who-" + p.name));
+    items.push(this._btn("Someone else…", "", () => {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "sheet-input";
+      input.placeholder = "Their name (e.g. Junie)";
+      input.maxLength = 40;
+      const save = this._btn("Save", "primary", () => input.value.trim() && pick(input.value.trim()), "who-save");
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && input.value.trim()) pick(input.value.trim()); });
+      this._sheetBody(input, save, this._btn("Cancel", "", () => this._closeMenu(), "cancel"));
+      input.focus();
+    }, "who-other"));
+    items.push(this._btn("Cancel", "", () => this._closeMenu(), "cancel"));
+    if (this._sheetRow === row) this._sheetBody(...items);
+  }
+
+  async _labelClip(row, display) {
+    this._sheetBody(this._note("Saving…"));
+    let j = null, err = "";
+    try {
+      const r = await fetch(`${this._voiceUrl}/clips/${encodeURIComponent(row.voice_clip)}/speaker`, {
+        method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({display}),
+      });
+      j = await r.json().catch(() => ({}));
+      if (!r.ok) { err = j.detail || `HTTP ${r.status}`; j = null; }
+    } catch (e) { err = String(e.message || e); }
+    if (!j) { this._sheetBody(this._note(`Couldn't save: ${err}`, "sheet-err"),
+                              this._btn("Close", "", () => this._closeMenu(), "cancel")); return; }
+    row.speaker = j.speaker;
+    row.speaker_confirmed = true;
+    this._peopleCache = null;
+    this._closeMenu();
+    this._rerenderRow(row);
+    this._emit("alice-chat-speaker-confirmed", {clip: row.voice_clip, speaker: j.speaker});
+  }
+
+  // Redraw one rendered row after a local change (speaker relabel).
+  _rerenderRow(row) {
+    for (const [k, el] of this._rendered) {
+      if (el._row === row || (el._row && row.voice_clip && el._row.voice_clip === row.voice_clip)) {
+        const fresh = this._makeRowElement({...el._row, speaker: row.speaker, speaker_confirmed: true});
+        fresh._row = {...el._row, speaker: row.speaker, speaker_confirmed: true};
+        el.replaceWith(fresh);
+        this._rendered.set(k, fresh);
+      }
+    }
   }
 
   _sheetBody(...nodes) {
@@ -3907,6 +4011,19 @@ export class AliceChatElement extends HTMLElement {
     if (!c) return;
     const {text, res, speechMs, m, key} = item;
     this._removeLiveBubble(key);
+    const sp = res && res.speaker;
+    // The answer to "Who's this?" from that same voice: it names the voice
+    // (unconfirmed), it isn't a message for Speaking.
+    if (sp && c.intro && sp.cluster && sp.cluster === c.intro.cluster && performance.now() < c.intro.until
+        && text && !res.noise) {
+      c.intro = null;
+      if (await this._convClaim(sp.cluster, text, res)) return;
+    }
+    if (sp && sp.ignored && !res.noise) {          // marked "not a person" (TV, radio…)
+      this._clipOutcome(res, "dropped", "not-a-person");
+      this._convPaint();
+      return;
+    }
     const v = transcriptVerdict(text, {speechMs});
     if (!res || res.noise || v.action !== "send") {
       if (res && res.noise) {
@@ -3928,6 +4045,26 @@ export class AliceChatElement extends HTMLElement {
     if (convNeedsTap(res.speaker)) {
       this._convHoldUnrecognized(text, res, "");
       c.note = "unrecognized voice: tap to send";
+      // A voice Alice hasn't met: ask, out loud (canned, not a Speaking turn).
+      // The server rate-limits per voice; once per voice per conversation here.
+      const cand = String(res.speaker.speaker || "");
+      if (cand.startsWith("probably:")) {   // "Was that you, Jason?" — once per person per conversation
+        const who = res.speaker.display || cand.slice(9);
+        const asked = c.askedPeople || (c.askedPeople = new Set());
+        if (!asked.has(cand)) {
+          asked.add(cand);
+          this._voiceSentAt = Date.now() / 1000;
+          this._enqueueSpeech(`Was that you, ${who}?`);
+        }
+      }
+      const cid = res.speaker.cluster;
+      if (res.speaker.ask && cid && !(c.askedClusters || (c.askedClusters = new Set())).has(cid)) {
+        c.askedClusters.add(cid);
+        c.intro = {cluster: cid, until: performance.now() + ASK_WHO_WINDOW_MS};
+        this._voiceSentAt = Date.now() / 1000;
+        this._enqueueSpeech(ASK_WHO_TEXT);
+        this._emit("alice-chat-ask-who", {cluster: cid});
+      }
       this._convPaint();
       if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
       return;
@@ -3964,9 +4101,11 @@ export class AliceChatElement extends HTMLElement {
     const whyText = why;
     why = document.createElement("span");
     why.className = "held-why";
+    const spk = String((res.speaker && res.speaker.speaker) || "");
     why.textContent = whyText ? `Not sent (${whyText}).`
-      : res.speaker && res.speaker.speaker === "short"
-        ? "Too short to recognise the voice." : "Unrecognized voice.";
+      : spk === "short" ? "Too short to recognise the voice."
+        : spk.startsWith("probably:") ? `Was that you, ${res.speaker.display || spk.slice(9)}?`
+          : "Unrecognized voice.";
     const send = document.createElement("button");
     send.type = "button";
     send.className = "held-send";
@@ -3978,6 +4117,28 @@ export class AliceChatElement extends HTMLElement {
     drop.textContent = "×";
     bar.append(why, send, drop);
     box.appendChild(bar);
+    const sp = String((res.speaker && res.speaker.speaker) || "");
+    if (sp.startsWith("probably:") && res.clipId) {
+      const name = (res.speaker.display || sp.slice(9));
+      const yes = document.createElement("button");
+      yes.type = "button";
+      yes.className = "held-yes";
+      yes.textContent = `It's ${name}`;
+      yes.addEventListener("click", async () => {
+        this._dropUnrecognized();
+        this._clipOutcome(res, "tap-sent", "confirmed");
+        try {
+          await fetch(`${this._voiceUrl}/clips/${encodeURIComponent(res.clipId)}/speaker`, {
+            method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({display: name}),
+          });
+        } catch {}
+        this._voiceSentAt = Date.now() / 1000;
+        if (this._conv) { this._conv.awaitingReply = true; this._conv.note = ""; this._convPaint(); }
+        await this._doSend(text, {input: "voice", voiceToken: res.voiceToken, speaker: sp.slice(9)});
+      });
+      bar.insertBefore(yes, send);
+    }
     send.addEventListener("click", async () => {
       this._dropUnrecognized();
       this._clipOutcome(res, "tap-sent", "");
@@ -4008,6 +4169,25 @@ export class AliceChatElement extends HTMLElement {
         body: JSON.stringify({outcome, reason: String(reason || "").slice(0, 80)}),
       }).catch(() => {});
     } catch {}
+  }
+
+  // POST the spoken introduction; speak Alice's reply ("Nice to meet you,
+  // Junie." / "I can't set you up as Jason just from your voice…").
+  async _convClaim(cid, text, res) {
+    let j = null;
+    try {
+      const r = await fetch(`${this._voiceUrl}/clusters/${encodeURIComponent(cid)}/claim`, {
+        method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({text, voice_token: res.voiceToken}),
+      });
+      if (r.ok) j = await r.json();
+    } catch {}
+    if (!j) return false;
+    this._clipOutcome(res, "intro", j.ok ? "named" : (j.reason || ""));
+    if (j.reply) { this._voiceSentAt = Date.now() / 1000; this._enqueueSpeech(j.reply); }
+    this._emit("alice-chat-intro", {cluster: cid, ok: !!j.ok, name: j.name || ""});
+    if (this._conv) { this._conv.note = j.ok ? `met ${j.name}` : ""; this._convPaint(); }
+    return true;
   }
 
   _dropUnrecognized() {

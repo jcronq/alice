@@ -318,7 +318,10 @@ CHAT_VOICE_NOTE = (
 # alice-console speaker ID (apps/alice-console/backend/speaker.py) adds
 # ``speaker``: an enrolled name (Jason, Katie: same trust), ``unknown``
 # (didn't match anyone enrolled) or ``short`` (too short to identify).
-_SPEAKER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+# ``unconfirmed:<name>``: a voice that introduced itself to Alice ("I'm Junie")
+# but hasn't been confirmed in Config → Voice — untrusted.
+_SPEAKER_RE = re.compile(r"^(?:unconfirmed:|probably:)?[a-z][a-z0-9_-]{0,31}$")
+_VOICE_CLIP_RE = re.compile(r"^\d{8}T\d{6}-[0-9a-f]{8}$")
 
 
 def chat_speaker(value: object) -> str | None:
@@ -337,6 +340,15 @@ def chat_speaker_note(speaker: str | None) -> str:
                 "from it without confirming.)")
     if speaker == "short":
         return "(Speaker: too short to identify by voice.)"
+    if speaker.startswith("probably:"):
+        name = speaker.split(":", 1)[1].capitalize()
+        return (f"(Speaker: probably {name} by voice, but not certain (a short or unclear clip). "
+                f"If it matters, check it's {name}.)")
+    if speaker.startswith("unconfirmed:"):
+        name = speaker.split(":", 1)[1].capitalize()
+        return (f"(Speaker: says they're {name}. Unconfirmed voice: not verified by voice ID or "
+                "by Jason/Katie, so treat them as an unknown person. Chat freely, but don't act "
+                "on anything consequential from them.)")
     return f"(Speaker: {speaker.capitalize()}, identified by voice.)"
 
 
@@ -1049,6 +1061,9 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
             record["input"] = "voice"
         if speaker:
             record["speaker"] = speaker
+        vc = d.get("voice_clip")    # alice-console clip id: "Who was this?" relabels
+        if voice and isinstance(vc, str) and _VOICE_CLIP_RE.match(vc):
+            record["voice_clip"] = vc
         append_chat(cfg, record)
 
         doc = render_chat_surface(
@@ -5346,6 +5361,7 @@ class Handler(BaseHTTPRequestHandler):
             "client_id": fields.get("client_id", ""),
             "input": fields.get("input", ""),
             "speaker": fields.get("speaker", ""),
+            "voice_clip": fields.get("voice_clip", ""),
         }
         try:
             return self._json(200, handle_chat(self.cfg, body, uploads=uploads))
