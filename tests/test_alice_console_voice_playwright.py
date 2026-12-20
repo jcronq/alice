@@ -27,3 +27,19 @@ def test_voice_mode_in_browser(tmp_path):
     assert r.returncode == 0, out[-4000:]
     shots = {p.name for p in tmp_path.glob("*.png")}
     assert {"voice-recording.png", "voice-speaking.png", "voice-desktop.png", "voice-phone.png"} <= shots
+
+
+CONV_SCRIPT = SCRIPT.parent / "verify_voice_conversation.py"
+
+
+def test_conversation_mode_in_browser(tmp_path):
+    """Hands-free mode: fake mic WAV, fake streaming Alice, fake STT/TTS."""
+    r = subprocess.run([sys.executable, str(CONV_SCRIPT), "--out", str(tmp_path)],
+                       capture_output=True, text=True, timeout=400)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]
+    shots = {p.name for p in tmp_path.glob("*.png")}
+    assert {"conv-listening.png", "conv-hearing.png", "conv-thinking.png", "conv-speaking.png",
+            "conv-barge-in.png", "conv-held.png", "conv-phone-speaking.png"} <= shots
