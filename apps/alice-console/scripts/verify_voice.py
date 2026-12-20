@@ -85,14 +85,39 @@ def fake_status_site(rows: list[dict], sends: list[dict]) -> FastAPI:
     return app
 
 
+def speech_wav(path: Path, rate: int = 48000, seconds: float = 3.0) -> None:
+    """Continuous speech-like audio (voiced harmonics, syllable envelope) for
+    the fake mic: Chromium's default fake device only beeps, and the
+    server's speech check (backend/vad.py) rightly drops beeps as noise."""
+    import math
+    import struct
+    import wave
+
+    frames = bytearray()
+    ph = 0.0
+    for i in range(int(rate * seconds)):
+        t = i / rate
+        ph += 2 * math.pi * (140 + 25 * math.sin(2 * math.pi * 0.7 * t)) / rate
+        env = 0.55 + 0.45 * math.sin(2 * math.pi * 4.0 * t) ** 2
+        frames += struct.pack("<h", int(0.22 * env * sum(math.sin(k * ph) / k for k in range(1, 9)) * 32767))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+
+
 async def run(base: str, out: Path, sends: list[dict]) -> list[str]:
     from playwright.async_api import async_playwright
 
     fails: list[str] = []
+    wav = Path(tempfile.mkdtemp()) / "speech.wav"
+    speech_wav(wav)
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True, args=[
             "--no-sandbox", "--disable-dev-shm-usage",
             "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+            f"--use-file-for-fake-audio-capture={wav}",
         ])
         ctx = await browser.new_context(viewport={"width": 1280, "height": 860})
         await ctx.grant_permissions(["microphone"], origin=base)

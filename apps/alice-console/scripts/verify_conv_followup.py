@@ -46,7 +46,7 @@ from fastapi.responses import StreamingResponse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_local_backends as vlb  # noqa: E402
 
-FAKE_TEXT = "and also lock the front door"
+FAKE_TEXT = "And also lock the front door."  # finished: adaptive end-of-turn mustn't wait
 THINK_S = 6.0
 THINK = {"s": THINK_S}   # per case
 PERIOD_S = 24.0
