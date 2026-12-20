@@ -5545,8 +5545,10 @@ app.include_router(_clusters.relabel_router, dependencies=[Depends(require_sessi
 from . import local_llm as _local_llm  # noqa: E402
 from . import table_mode as _table_mode  # noqa: E402
 from . import transcripts as _transcripts  # noqa: E402
+from . import counselor as _counselor  # noqa: E402
 
 _local_llm.configure(LLM_PROXY_URL, LITELLM_MASTER_KEY)
 app.include_router(_table_mode.router, dependencies=[Depends(require_session)])
+app.include_router(_counselor.router, dependencies=[Depends(require_session)])
 app.include_router(_transcripts.router, dependencies=[Depends(require_session)])
 app.on_event("startup")(_voice.start_warmup)

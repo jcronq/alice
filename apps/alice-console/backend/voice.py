@@ -652,6 +652,7 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
             tmp.write(chunk)
     stt_path = path
     x = vinfo = None
+    private = _clips.client_meta(meta).get("mode") == "counsel"
     try:
         # Silero first (~20-30 ms): a squeal / laugh / TV clip never reaches
         # STT (Parakeet turns those into "Yeah, yeah."), and a squeal inside
@@ -704,7 +705,8 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
             text, ms, who = "", 0.0, None
         else:
             (text, ms), who = await asyncio.gather(_stt(), _who())
-        wav = path.read_bytes() if _clips_on() else b""
+        # Counselor sessions are private: no clip (audio or text) is kept.
+        wav = path.read_bytes() if _clips_on() and not private else b""
     except HTTPException:
         raise
     except Exception as e:  # decode failure, model load failure
@@ -738,7 +740,7 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
             if who.get("emb") is not None:
                 rec["emb"] = [round(float(v), 5) for v in who["emb"]]
         clip_id = await asyncio.to_thread(_clips.save, wav, rec)
-    if who is not None and _clips_on():   # learn only where clips are kept
+    if who is not None and _clips_on() and not private:   # learn only where clips are kept
         try:
             await asyncio.to_thread(_learn, who, clip_id, _clips.client_meta(meta).get("mode"))
         except Exception as e:  # learning never costs the message
@@ -746,6 +748,13 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
     # ``ms``: model time only (no upload / queueing) — the browser's
     # conversation mode reports it in its latency breakdown.
     out: dict[str, Any] = {"text": text, "bytes": n, "ms": ms}
+    # Counselor mode: how each turn was said (prosody + optional GPU speech
+    # emotion), one entry per line of ``text``. Never costs the transcript.
+    if x is not None and text and private:
+        try:
+            out["affect"] = await _counsel_affect(x, who, text)
+        except Exception as e:
+            log.warning("voice: affect failed: %s", e)
     if vinfo is not None:
         out["speech_s"] = vinfo["speech_s"]
         if vinfo["noise"]:
@@ -764,6 +773,40 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
         who["text"] = text
         out["voice_token"] = _speaker.issue_token(who)
     return JSONResponse(out)
+
+
+AFFECT_SER_BUDGET_S = 2.0
+
+
+async def _counsel_affect(x, who: dict[str, Any] | None, text: str) -> list[dict[str, Any]]:
+    """Per line of ``text`` (the diarized turns, or the one-speaker clip):
+    prosody from backend/affect.py, plus arousal / valence / dominance from
+    alice-voice-gpu when configured and back within AFFECT_SER_BUDGET_S."""
+    from . import affect as _affect
+    from . import gpu_voice as _gpu
+
+    dur = len(x) / STT_RATE
+    turns = (who or {}).get("turns") or []
+    lines = [ln for ln in text.split("\n") if ln.strip()]
+    if turns and len(turns) == len(lines) and all("start" in t and "end" in t for t in turns):
+        spans = [(float(t["start"]), float(t["end"]), len(str(t.get("text") or "").split())) for t in turns]
+    else:
+        spans = [(0.0, dur, len(text.split()))]
+    feats = await asyncio.to_thread(_affect.prosody, x, spans)
+    if _gpu.configured():
+        try:
+            wav = wav_bytes(x, STT_RATE)
+            scores = await asyncio.wait_for(asyncio.to_thread(
+                _gpu.emotion, wav, [(a, b) for a, b, _ in spans], timeout=AFFECT_SER_BUDGET_S + 1),
+                AFFECT_SER_BUDGET_S)
+            for f, sc in zip(feats, scores):
+                if sc:
+                    f.update(sc)
+        except (asyncio.TimeoutError, _gpu.GpuVoiceUnavailable) as e:
+            log.info("voice: speech emotion skipped (%s)", e)
+    if len(spans) == 1 and len(lines) > 1:   # undiarized multi-line text: same reading each
+        feats = feats * len(lines)
+    return feats
 
 
 def _identify_and_diarize(x, path: Path, speech_s: float | None = None) -> dict[str, Any] | None:

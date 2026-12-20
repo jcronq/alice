@@ -2,7 +2,7 @@
 # Install / update alice-voice-gpu on the grandparents' 3070 box. Run from a
 # jcronq/alice checkout where `ssh aimax1` works:
 #     apps/alice-console/gpu_voice/install.sh
-# Creates the venv on first run (separation deps only), copies server.py +
+# Creates the venv on first run (separation + SER deps), copies server.py +
 # worker.py, installs the user unit, creates the token (mode 600) if missing,
 # restarts only when no job is in flight, and hash-verifies what's on disk.
 # Remote scripts go over stdin (bash -s) so nothing runs on the aimax1 hop.
@@ -17,7 +17,7 @@ chmod 700 ~/.config/alice-voice
 [ -x ~/.local/bin/uv ] || curl -LsSf https://astral.sh/uv/install.sh | sh
 [ -x ~/alice-voice/venv/bin/python ] || ~/.local/bin/uv venv -q -p 3.10 ~/alice-voice/venv
 ~/.local/bin/uv pip install -q -p ~/alice-voice/venv/bin/python "torch==2.8.*" "torchaudio==2.8.*" \
-    speechbrain==1.1.2 soundfile fastapi uvicorn python-multipart
+    speechbrain==1.1.2 "transformers>=4.40,<5" soundfile fastapi uvicorn python-multipart
 [ -s ~/.config/alice-voice/token ] || (umask 077; python3 -c "import secrets; print(secrets.token_urlsafe(32))" > ~/.config/alice-voice/token)
 chmod 600 ~/.config/alice-voice/token
 EOF
