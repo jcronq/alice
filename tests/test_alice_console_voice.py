@@ -301,3 +301,77 @@ def test_statussite_voice_message_forwards_marker(client, monkeypatch):
     assert client.post("/api/chat", json={"text": "hi", "input": "voice"}).status_code == 200
     assert client.post("/api/chat", json={"text": "typed"}).status_code == 200
     assert sent[0]["input"] == "voice" and "input" not in sent[1]
+
+
+# ─── Parakeet int8 self-test / fp32 fallback ────────────────────────────
+
+
+def test_selftest_clip_is_bundled_16k_mono():
+    with wave.open(str(voice.SELFTEST_CLIP), "rb") as w:
+        assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, voice.STT_RATE)
+        assert 1.0 < w.getnframes() / w.getframerate() < 5.0
+
+
+def test_selftest_ok():
+    assert voice.selftest_ok("Hello Alice, this is a voice test.")
+    assert voice.selftest_ok("hello alice this is the voice test")
+    assert not voice.selftest_ok("")
+    assert not voice.selftest_ok("Yeah.")
+
+
+def _parakeet_with(monkeypatch, heard: dict):
+    """ParakeetSTT whose int8 / fp32 models 'hear' heard[q] on the self-test clip."""
+    np = pytest.importorskip("numpy")
+    opened = []
+
+    class Model:
+        def __init__(self, q):
+            self.q = q
+
+        def recognize(self, x, sample_rate):
+            assert sample_rate == voice.STT_RATE and len(x) > 0
+            return heard[self.q]
+
+    monkeypatch.setattr(voice, "load_clip", lambda p: np.full(16000, 0.1, dtype="float32"))
+    stt = voice.ParakeetSTT()
+    monkeypatch.setattr(stt, "_open", lambda q: opened.append(q or "fp32") or Model(q or "fp32"))
+    return stt, opened
+
+
+def test_parakeet_keeps_int8_when_selftest_passes(monkeypatch):
+    stt, opened = _parakeet_with(monkeypatch, {"int8": voice.SELFTEST_TEXT, "fp32": "x"})
+    assert stt._load().q == "int8"
+    assert opened == ["int8"] and stt.quantization == "int8"
+    stt._load()
+    assert opened == ["int8"]          # loaded once
+
+
+def test_parakeet_falls_back_to_fp32_when_int8_hears_nothing(monkeypatch, caplog):
+    # Bazzite (i9-9900K, AVX2 without VNNI): int8 encoder saturates → "".
+    stt, opened = _parakeet_with(monkeypatch, {"int8": "", "fp32": voice.SELFTEST_TEXT})
+    with caplog.at_level("INFO", logger="alice-console.voice"):
+        assert stt._load().q == "fp32"
+    assert opened == ["int8", "fp32"] and stt.quantization == "fp32"
+    assert any(r.levelname == "ERROR" and "SELF-TEST FAILED" in r.message for r in caplog.records)
+
+
+def test_parakeet_logs_loudly_when_fp32_also_fails(monkeypatch, caplog):
+    stt, _ = _parakeet_with(monkeypatch, {"int8": "", "fp32": "Yeah."})
+    with caplog.at_level("ERROR", logger="alice-console.voice"):
+        assert stt._load().q == "fp32"    # still serves; the log says why it's wrong
+    assert sum("SELF-TEST FAILED" in r.message for r in caplog.records) == 2
+
+
+def test_parakeet_fp32_uses_its_own_cache_dir(monkeypatch, tmp_path):
+    seen = []
+    fake = type(sys)("onnx_asr")
+    fake.load_model = lambda name, path, **kw: seen.append((path, kw["quantization"]))
+    monkeypatch.setitem(sys.modules, "onnx_asr", fake)
+    from types import SimpleNamespace as NS
+    monkeypatch.setitem(sys.modules, "onnxruntime", NS(SessionOptions=lambda: NS()))
+    monkeypatch.setattr(voice, "VOICE_DIR", tmp_path)
+    stt = voice.ParakeetSTT()
+    stt._open("int8")
+    stt._open(None)
+    base = tmp_path / "parakeet" / voice.PARAKEET_MODEL
+    assert seen == [(str(base), "int8"), (str(base) + "-fp32", None)]
