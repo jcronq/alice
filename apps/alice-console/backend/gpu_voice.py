@@ -114,3 +114,33 @@ def separate(audio: bytes, filename: str = "clip.wav", *,
     if len(stems) != 2 or not all(s[:4] == b"RIFF" for s in stems):
         raise GpuVoiceUnavailable("bad reply (expected 2 wav stems)")
     return stems
+
+
+EMOTION_TIMEOUT_S = 20.0    # cold start loads wav2vec2-large (~seconds)
+
+
+def emotion(audio: bytes, segments: list[tuple[float, float]] | None = None, filename: str = "clip.wav", *,
+            timeout: float = EMOTION_TIMEOUT_S,
+            transport: httpx.BaseTransport | None = None) -> list[dict[str, float] | None]:
+    """Arousal / valence / dominance (~0-1) per segment of a clip (seconds;
+    the whole clip when none). A segment too short to score → None."""
+    import json as _json
+
+    segs = [[round(float(a), 3), round(float(b), 3)] for a, b in (segments or [])]
+    try:
+        with _client(timeout, transport) as c:
+            r = c.post("/emotion", files={"audio": (filename, audio, "application/octet-stream")},
+                       data={"segments": _json.dumps(segs)} if segs else None)
+    except httpx.HTTPError as e:
+        raise GpuVoiceUnavailable(f"unreachable ({type(e).__name__})")
+    j = _check(r)
+    scores = j.get("scores")
+    if not isinstance(scores, list) or (segs and len(scores) != len(segs)):
+        raise GpuVoiceUnavailable("bad reply (scores)")
+    out: list[dict[str, float] | None] = []
+    for s in scores:
+        if isinstance(s, dict) and all(isinstance(s.get(k), (int, float)) for k in ("a", "v", "d")):
+            out.append({k: float(s[k]) for k in ("a", "v", "d")})
+        else:
+            out.append(None)
+    return out
