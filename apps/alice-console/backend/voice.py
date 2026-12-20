@@ -9,7 +9,7 @@ normal ``POST /api/chat`` path, so a voice message is byte-for-byte a
 typed one.
 
 Engines run in-process on the CPU (``ALICE_CONSOLE_VOICE``):
-  * ``local`` (default) — Parakeet TDT 0.6B v3 (onnx-asr int8) for STT (``ALICE_CONSOLE_STT=whisper`` → faster-whisper ``small.en``),
+  * ``local`` (default) — Parakeet TDT 0.6B v3 (onnx-asr int8; fp32 if int8 fails its start-up self-test) for STT (``ALICE_CONSOLE_STT=whisper`` → faster-whisper ``small.en``),
     kokoro-onnx for TTS. CPU only: the hosts' GPUs are the live LLM
     resource. Models load lazily on first use; Kokoro's two model files
     download once into ``ALICE_CONSOLE_VOICE_DIR``.
@@ -194,27 +194,69 @@ class FasterWhisperSTT:
         return clean_transcript(" ".join(kept))
 
 
+SELFTEST_CLIP = Path(__file__).resolve().parents[1] / "assets" / "stt-selftest.wav"
+SELFTEST_TEXT = "Hello Alice, this is a voice test."  # Kokoro af_sarah reading it
+
+
+def selftest_ok(text: str) -> bool:
+    """Did the recogniser hear the self-test clip? Most of its words, any case."""
+    words = lambda s: set(re.findall(r"[a-z]+", s.lower()))  # noqa: E731
+    want = words(SELFTEST_TEXT)
+    return len(want & words(text)) * 2 >= len(want)
+
+
 class ParakeetSTT:
-    """NVIDIA Parakeet TDT 0.6B (onnx-asr, int8 ONNX, CPU)."""
+    """NVIDIA Parakeet TDT 0.6B (onnx-asr, CPU): int8, fp32 when int8 fails.
+
+    The int8 encoder (DynamicQuantizeLinear + MatMulInteger, full-range s8
+    weights) only computes correctly on CPUs with VNNI. On AVX2-only CPUs
+    (Bazzite's i9-9900K) ORT's u8s8 kernel saturates its int16 intermediate
+    sums, so the encoder output is noise and every decode step is blank:
+    empty transcripts on clean speech, in every ORT version and at every
+    graph-optimisation level. So after loading, the model transcribes a
+    bundled clip; if it misses, fp32 is loaded instead (~2.4 GB, its own
+    cache dir, downloaded once).
+    """
 
     def __init__(self, model: str = PARAKEET_MODEL) -> None:
         self._name = model
         self._model = None
+        self.quantization: str | None = None  # what's loaded: "int8" / "fp32"
         self._lock = threading.Lock()
+
+    def _open(self, quantization: str | None):
+        import onnx_asr
+        import onnxruntime as rt
+
+        so = rt.SessionOptions()
+        so.intra_op_num_threads = CPU_THREADS
+        so.inter_op_num_threads = 1
+        # Separate dir: onnx-asr won't fetch missing files into an existing one.
+        d = VOICE_DIR / "parakeet" / (self._name + ("" if quantization else "-fp32"))
+        return onnx_asr.load_model(self._name, str(d), quantization=quantization,
+                                   sess_options=so, providers=["CPUExecutionProvider"])
+
+    def _selftest(self, model) -> str:
+        x = prepare_clip(load_clip(SELFTEST_CLIP))
+        return clean_transcript(model.recognize(x, sample_rate=STT_RATE))
 
     def _load(self):
         with self._lock:
             if self._model is None:
-                import onnx_asr
-                import onnxruntime as rt
-
-                so = rt.SessionOptions()
-                so.intra_op_num_threads = CPU_THREADS
-                so.inter_op_num_threads = 1
-                self._model = onnx_asr.load_model(
-                    self._name, str(VOICE_DIR / "parakeet" / self._name), quantization="int8",
-                    sess_options=so, providers=["CPUExecutionProvider"],
-                )
+                model, q = self._open("int8"), "int8"
+                heard = self._selftest(model)
+                if not selftest_ok(heard):
+                    log.error("voice: STT SELF-TEST FAILED on Parakeet int8 (heard %r, want %r)"
+                              " — int8 kernels broken on this CPU (no VNNI?); loading fp32",
+                              heard, SELFTEST_TEXT)
+                    del model
+                    model, q = self._open(None), "fp32"
+                    heard = self._selftest(model)
+                    if not selftest_ok(heard):
+                        log.error("voice: STT SELF-TEST FAILED on Parakeet fp32 too (heard %r)"
+                                  " — transcripts from this host will be wrong", heard)
+                log.info("voice: Parakeet %s loaded; self-test heard %r", q, heard)
+                self._model, self.quantization = model, q
         return self._model
 
     def transcribe(self, path: Path) -> str:
