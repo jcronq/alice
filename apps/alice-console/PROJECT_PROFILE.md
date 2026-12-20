@@ -87,11 +87,45 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   plays, because an open mic moves iOS playback to the earpiece). While warm it keeps a 500 ms
   **pre-roll**, so a word said as the finger lands is not cut. The mic turns red only once real
   audio is flowing ("Starting mic…" until then), and capture runs 200 ms past release. The transcript then goes through the normal `POST /api/chat`,
-  so it is identical to typed text and shows as Jason's bubble.
+  so it shows as Jason's bubble, marked `input: "voice"` (tagged *voice*).
 - **Listen:** Alice's replies to a voice message are read aloud via `/api/voice/speak` (WAV)
   while the speaker toggle is on (the default, kept in localStorage). Typing a message ends
   conversation mode, so replies to typed messages stay silent. Pressing the mic interrupts
   playback.
+- **Conversation mode** (the waveform button next to the mic; push-to-talk stays): hands-free,
+  like ChatGPT voice. The mic stays open; an energy VAD with an adaptive noise floor
+  (`chat-helpers.js vadStep`) starts an utterance after ~120 ms of voice and ends it after
+  **800 ms** of silence, keeping **500 ms of pre-roll**. Each utterance is transcribed and sent
+  (marked `input: "voice"`), and Alice's reply is spoken **sentence by sentence**: from live
+  drafts as they stream (podman-exec / Bazzite), or the whole reply split into sentences
+  (statussite / aimax1, no drafts there). The next sentence is synthesised while the current
+  one plays. Then it listens again. A bar above the textarea shows **Listening / Hearing you /
+  Thinking / Speaking**; a provisional bubble shows while it hears and transcribes, then the
+  transcript lands as a normal bubble tagged *voice*. Ends after **2 min** of quiet, when the
+  tab hides, on typing a message, or on a push-to-talk press. The speaker toggle doesn't apply
+  (conversation mode always speaks).
+  - **Barge-in (desktop):** `getUserMedia` with echoCancellation + noiseSuppression +
+    autoGainControl; while Alice talks the VAD needs +16 dB over the floor (not +10) for 250 ms,
+    so leftover echo doesn't interrupt her, but talking over her does.
+  - **iOS / iPadOS:** an open mic routes playback to the earpiece at call volume, and the
+    echo canceller forces call-mode audio. So on iOS the mic is **paused while Alice speaks**
+    (no voice barge-in: tap ■ to interrupt) and runs without the canceller. The AudioContext
+    made in the toggle tap is kept across pauses (iOS only starts one inside a gesture), and
+    the mic reopens by itself when she's done. WebKit re-prompts for the mic after ~1 min with
+    no capture and can fail a re-open (NotReadableError); then the bar says "Tap the
+    conversation button to keep talking" and one tap resumes. Desktop Safari keeps barge-in.
+  - **Safety:** `transcriptVerdict` drops filler/letter-free transcripts and **holds** (puts in
+    the composer, unsent, with a "Not sent: heard …" note) repeated-word ones ("All in. All
+    in.") and ≤2-word ones from under 0.5 s of speech; push-to-talk applies the same rules
+    (except the duration one). Every voice message carries `input: "voice"` (console → stored
+    row → status-site surface frontmatter `input: voice`), and Alice's prompt/surface gets a
+    one-line note that it's a speech transcript that may be misheard and that a short or
+    garbled one isn't approval for anything consequential. Speaking's tools are unchanged.
+  - **Latency** (end of speech → first audio) = VAD end-of-turn wait (0.8 s) + upload + STT
+    (~0.1–0.15 s) + Alice's turn + first-sentence TTS (~0.25–0.3 s) + download. Each turn's
+    breakdown is in `<alice-chat>._voiceMetrics`, the `alice-chat-voice-metrics` event, and a
+    `console.info` line. `/transcribe` returns `ms` and `/speak` an `X-Voice-Ms` header (model
+    time only).
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
   live LLM resource. STT is NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via onnx-asr, 8 threads,
   CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to faster-whisper `small.en`. Clips
@@ -114,6 +148,9 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
 - Tests: `pytest -q tests/test_alice_console_voice*.py web_components/alice_chat/tests/test_voice_helpers.py`.
   Browser pass (fake mic + fake engines, local temp root):
   `python3 apps/alice-console/scripts/verify_voice.py --out /tmp/voice-shots`.
+  Conversation mode (fake mic WAV via `--use-file-for-fake-audio-capture`, fake streaming
+  alice-client, fake STT/TTS; screenshots of every state):
+  `python3 apps/alice-console/scripts/verify_voice_conversation.py --out /tmp/conv-shots`.
 
 ## Per-host config
 

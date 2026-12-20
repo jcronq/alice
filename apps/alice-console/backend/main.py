@@ -3048,11 +3048,23 @@ def _container_attach_path(host_path: str) -> str:
     return host_path
 
 
-def _podman_prompt(text: str, attachments: list[dict[str, Any]] | None) -> str:
+# Same wording as status-site's CHAT_VOICE_NOTE (statussite mode puts it
+# in the chat surface); podman-exec mode prefixes it to the prompt.
+CHAT_VOICE_NOTE = (
+    "(Voice message: transcribed from speech, so words may be misheard, and your "
+    "reply will be read aloud to him. Don't take a short or garbled voice message "
+    "as approval for anything consequential; ask him to confirm.)"
+)
+
+
+def _podman_prompt(
+    text: str, attachments: list[dict[str, Any]] | None, *, voice: bool = False
+) -> str:
     """Prompt for alice-client (sent on stdin): the text, plus — when attachments
     are present — their in-container paths (via CHAT_ATTACH_CONTAINER_DIR)
-    as a short reference section so Alice can read them if addressed."""
-    prompt = text
+    as a short reference section so Alice can read them if addressed.
+    ``voice``: the text is a speech transcript (see CHAT_VOICE_NOTE)."""
+    prompt = f"{CHAT_VOICE_NOTE}\n{text}" if voice and text else text
     if attachments:
         vf = _video_frames_mod()
         lines = []
@@ -4054,9 +4066,12 @@ def _annotate_podman_videos(staged: list[dict[str, Any]]) -> None:
 
 async def _parse_chat_post(
     request: Request,
-) -> tuple[str, list[dict[str, Any]], str | None, str | None]:
+) -> tuple[str, list[dict[str, Any]], str | None, str | None, bool]:
     """Normalize JSON-and-multipart POST bodies into
-    ``(text, files, reply_to, client_id)``.
+    ``(text, files, reply_to, client_id, voice)``.
+
+    ``voice`` is ``input == "voice"``: <alice-chat> voice mode marks
+    transcribed messages so Speaking knows they may be misheard.
 
     Multipart form shape: ``text`` field + repeated ``attachments`` file
     parts. JSON shape: ``{text, reply_to?, client_id?}`` (no attachments).
@@ -4089,12 +4104,12 @@ async def _parse_chat_post(
             if hasattr(v, "read") and getattr(v, "filename", None)
         ]
         files = await _stage_chat_attachments(uploads)
-        return text, files, reply_to, client_id
+        return text, files, reply_to, client_id, str(form.get("input") or "") == "voice"
     body = await request.json()
     text = (body.get("text") or "").strip()
     reply_to = (body.get("reply_to") or "").strip() or None
     client_id = str(body.get("client_id") or "").strip()[:64] or None
-    return text, [], reply_to, client_id
+    return text, [], reply_to, client_id, body.get("input") == "voice"
 
 
 def _chat_sort_key(row: dict[str, Any]) -> tuple[float, int]:
@@ -4412,7 +4427,7 @@ async def chat_post(
 
 
 async def _chat_post(request: Request) -> Response:
-    text, files, reply_to, client_id = await _parse_chat_post(request)
+    text, files, reply_to, client_id, voice = await _parse_chat_post(request)
     if not text and not files:
         raise HTTPException(status_code=400, detail="empty message")
 
@@ -4463,8 +4478,10 @@ async def _chat_post(request: Request) -> Response:
         }
         if client_id:
             user_row["client_id"] = client_id
+        if voice:
+            user_row["input"] = "voice"
         _chat_podman_append(user_row)
-        _start_podman_turn(_podman_prompt(text, attach_meta))
+        _start_podman_turn(_podman_prompt(text, attach_meta, voice=voice))
         # Accepted: replies (and live drafts) arrive on /api/chat/stream
         # and GET /api/chat. Never hold this POST open for the turn.
         return JSONResponse(
@@ -4479,7 +4496,7 @@ async def _chat_post(request: Request) -> Response:
     c = await _chat_client()
     if files:
         return await _forward_multipart_to_statussite(
-            c, key, files, text=text, reply_to=reply_to, client_id=client_id
+            c, key, files, text=text, reply_to=reply_to, client_id=client_id, voice=voice
         )
     # status-site's handle_chat expects the shared key in the BODY
     # (not the ?k= query param — that's for SSE/reads only), plus
@@ -4494,6 +4511,8 @@ async def _chat_post(request: Request) -> Response:
     if client_id:
         # <alice-chat> echo identity; status-site persists it on the row.
         payload["client_id"] = client_id
+    if voice:
+        payload["input"] = "voice"
     try:
         r = await c.post("/api/chat", json=payload)
         return Response(
@@ -4511,6 +4530,7 @@ async def _forward_multipart_to_statussite(
     text: str,
     reply_to: str | None,
     client_id: str | None,
+    voice: bool = False,
 ) -> Response:
     """Stream staged files to status-site as ``multipart/form-data``.
 
@@ -4524,6 +4544,8 @@ async def _forward_multipart_to_statussite(
         data["reply_to"] = reply_to
     if client_id:
         data["client_id"] = client_id
+    if voice:
+        data["input"] = "voice"
     handles = []
     try:
         parts = []

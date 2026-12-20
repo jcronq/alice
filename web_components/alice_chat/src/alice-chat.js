@@ -15,6 +15,7 @@
 //   poll-ms      fallback poll interval                default 3000
 //   mutate-url   POST URL for rewind / edit / delete   default "" (off)
 //   fit-viewport boolean: app-like page layout          default off
+//   voice-url    voice API base (push-to-talk + hands-free conversation mode) default "" (off)
 //
 // ``fit-viewport``: while the element is rendered (not display:none) the
 // page itself stops scrolling — <html> gets class ``ac-fit-viewport`` and
@@ -40,6 +41,9 @@
 //   alice-chat-send   detail: {text, files, replyTo}
 //   alice-chat-reply  detail: {row}
 //   alice-chat-error  detail: {phase, error}
+//   alice-chat-voice  detail: {text}                 a transcript about to be sent
+//   alice-chat-conversation detail: {on, reason?}    conversation mode toggled
+//   alice-chat-voice-metrics detail: {total_ms, vad_ms, stt_ms, alice_ms, tts_ms, …}
 //
 // Live replies (optional, backend-driven): SSE events
 //   {type:"chat.draft", turn_id, reply_index, text}   whole reply text so far
@@ -130,11 +134,25 @@ import {
   micUnavailableReason,
   shouldSpeakRow,
   spokenKey,
+  CONV_PREROLL_MS,
+  CONV_TRAIL_KEEP_MS,
+  CONV_MIN_SPEECH_MS,
+  CONV_IDLE_MS,
+  frameDb,
+  vadInit,
+  vadStep,
+  transcriptVerdict,
+  speakableChunks,
+  ttsSource,
+  commonPrefixLen,
+  pausesMicForPlayback,
+  convLabel,
 } from "./chat-helpers.js";
 
 // Voice-mode icons (static markup; no emoji font needed).
 const MIC_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>';
 const SPEAKER_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M19 5a10 10 0 0 1 0 14"/><path class="mute" d="M22 9l-6 6M16 9l6 6"/></svg>';
+const CONV_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>';
 const STOP_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>';
 // 10 ms of silence: played inside a user gesture so iOS lets the same
 // <audio> element auto-play Alice's replies later.
@@ -171,6 +189,11 @@ const HTML = `
   <form class="chat-composer" part="composer" autocomplete="off">
     <div class="attachments" part="attachments" hidden></div>
     <p class="composer-error" part="composer-error" role="alert" hidden></p>
+    <div class="conv-bar" part="conv-bar" data-state="" hidden>
+      <span class="conv-dot" aria-hidden="true"></span>
+      <span class="conv-label" part="conv-label" aria-live="polite"></span>
+      <button type="button" class="conv-end" part="btn-conv-end">End</button>
+    </div>
     <textarea
       part="textarea"
       placeholder="Ask Alice…"
@@ -188,6 +211,9 @@ const HTML = `
         <button type="button" class="voice-btn mic" part="btn-mic"
                 aria-label="Talk to Alice (hold, or tap to start and tap to send)"
                 title="Hold to talk · tap to start, tap again to send">${MIC_SVG}</button>
+        <button type="button" class="voice-btn conv" part="btn-conversation"
+                aria-pressed="false" aria-label="Conversation mode (hands-free)"
+                title="Conversation mode: just talk, Alice answers out loud">${CONV_SVG}</button>
         <button type="button" class="voice-btn speaker" part="btn-speaker"
                 aria-pressed="false" aria-label="Speak Alice's replies"
                 title="Speak Alice's replies to voice messages">${SPEAKER_SVG}</button>
@@ -753,6 +779,27 @@ const STYLE = `
 .voice-status { color: var(--ac-muted); font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @keyframes ac-rec-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(217,58,58,0.55); } 50% { box-shadow: 0 0 0 8px rgba(217,58,58,0); } }
 @media (prefers-reduced-motion: reduce) { .voice-btn.mic.recording { animation: none; } }
+/* Conversation mode: toggle + a state bar above the textarea. */
+.voice-btn.conv[aria-pressed="true"] { background: var(--ac-primary); border-color: var(--ac-primary); color: #fff; }
+.conv-bar {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 6px;
+  padding: 6px 10px; border-radius: 10px; font-size: 0.85rem;
+  border: 1px solid var(--ac-border, rgba(127,127,127,0.35));
+}
+.conv-bar[hidden] { display: none; }
+.conv-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-end { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
+.conv-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--ac-muted); flex: none; }
+.conv-bar[data-state="listening"] .conv-dot { background: #2e9d57; animation: ac-conv-breathe 2.4s ease-in-out infinite; }
+.conv-bar[data-state="hearing"] { border-color: #d93a3a; }
+.conv-bar[data-state="hearing"] .conv-dot { background: #d93a3a; animation: ac-rec-pulse 0.9s ease-in-out infinite; }
+.conv-bar[data-state="thinking"] .conv-dot { background: #d9a03a; animation: ac-conv-breathe 1s ease-in-out infinite; }
+.conv-bar[data-state="speaking"] { border-color: var(--ac-primary); }
+.conv-bar[data-state="speaking"] .conv-dot { background: var(--ac-primary); animation: ac-conv-breathe 0.7s ease-in-out infinite; }
+@keyframes ac-conv-breathe { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.8); } }
+@media (prefers-reduced-motion: reduce) { .conv-dot { animation: none !important; } }
+.chat-bubble .ts .voice-tag { margin-left: 6px; font-style: italic; }
+.chat-bubble.voice-live { opacity: 0.75; font-style: italic; }
 /* Attach left, Send right. The keyboard hint is a tooltip on the Send
    button — desktop only (fine pointer + hover). Touch devices never see
    it: no hover there, and Enter's meaning is moot on a soft keyboard. */
@@ -1272,6 +1319,7 @@ export class AliceChatElement extends HTMLElement {
 
   disconnectedCallback() {
     _fitUnregister(this);
+    if (this._conv) this._convStop("");
     this._micAbort();
     this._stopSpeaking();
     if (this._onVis) { document.removeEventListener("visibilitychange", this._onVis); this._onVis = null; }
@@ -1584,6 +1632,7 @@ export class AliceChatElement extends HTMLElement {
     d.text = text;
     d.dirty = true;
     this._scheduleDraftPaint();
+    if (this._conv) this._convOnDraft(k, text);
   }
 
   // Turn ended / stream reconciled without a stored row for this draft:
@@ -1858,6 +1907,13 @@ export class AliceChatElement extends HTMLElement {
       timeEl.textContent = when;
       ts.appendChild(timeEl);
     }
+    if (row.input === "voice") {
+      el.classList.add("voice");
+      const vt = document.createElement("span");
+      vt.className = "voice-tag";
+      vt.textContent = "voice";
+      ts.appendChild(vt);
+    }
     if (row.edited_at) {
       const ed = document.createElement("span");
       ed.className = "edited";
@@ -2065,10 +2121,14 @@ export class AliceChatElement extends HTMLElement {
     if (this._fileInput) this._fileInput.value = "";
     this._renderAttachments();
     this._voiceSentAt = 0;  // typing ends voice conversation mode
+    if (this._conv) this._convStop("typed");
     await this._doSend(text, {files});
   }
 
-  async _doSend(text, {files = [], replyTo = null, clientId: retryId = null} = {}) {
+  // ``input: "voice"`` marks a transcribed (push-to-talk / conversation)
+  // message: stored on the row and passed to Alice, so Speaking knows it
+  // may be misheard.
+  async _doSend(text, {files = [], replyTo = null, clientId: retryId = null, input = ""} = {}) {
     // Sending from scrolled-up history brings you to the conversation.
     if (!this._stickToBottom) this.jumpToLatest({smooth: false});
     // optimistic echo — include a blob-URL preview per attachment so the
@@ -2098,6 +2158,7 @@ export class AliceChatElement extends HTMLElement {
       attachments: liveAtts,
       id: "local:" + clientId,
       client_id: clientId,
+      ...(input ? {input} : {}),
       _pending: true,
     });
     this.setWorking(true);
@@ -2126,6 +2187,7 @@ export class AliceChatElement extends HTMLElement {
       if (replyTo) fd.append("reply_to", replyTo);
       fd.append("channel", this._channel);
       fd.append("client_id", clientId);
+      if (input) fd.append("input", input);
       files.forEach((f, i) => {
         fd.append("attachments", f, attachmentName(f, i));
       });
@@ -2133,6 +2195,7 @@ export class AliceChatElement extends HTMLElement {
     } else {
       const body = {text, files: [], channel: this._channel, client_id: clientId};
       if (replyTo) body.reply_to = replyTo;
+      if (input) body.input = input;
       fetchInit = {
         method: "POST",
         credentials: "same-origin",
@@ -2184,7 +2247,7 @@ export class AliceChatElement extends HTMLElement {
         }
         if (e.status === 413 || e.status === 415) this._showComposerError(e.message);
         this._sending = Math.max(0, this._sending - 1);
-        this._markSendFailed(clientId, {text, files, replyTo}, e);
+        this._markSendFailed(clientId, {text, files, replyTo, input}, e);
         this.setWorking(false);
         this._emit("alice-chat-error", {phase: "send", error: String(e)});
         return;
@@ -2313,7 +2376,7 @@ export class AliceChatElement extends HTMLElement {
     return false;
   }
 
-  _markSendFailed(clientId, {text, files, replyTo}, err) {
+  _markSendFailed(clientId, {text, files, replyTo, input = ""}, err) {
     const el = this._rendered.get("cid:" + clientId);
     if (!el) {
       this._renderRow({
@@ -2344,7 +2407,7 @@ export class AliceChatElement extends HTMLElement {
       this._rendered.delete("cid:" + clientId);
       el.remove();
       if (files.length) { this._attachments = []; this._renderAttachments(); }
-      this._doSend(text, {files, replyTo, clientId});
+      this._doSend(text, {files, replyTo, clientId, input});
     });
     bar.appendChild(msg);
     bar.appendChild(btn);
@@ -2354,6 +2417,7 @@ export class AliceChatElement extends HTMLElement {
   setWorking(on, {since = null} = {}) {
     const was = this._working;
     this._working = !!on;
+    if (this._conv && was !== this._working) this._convPaint();
     this._working_el.hidden = !on;
     // Showing/hiding the bar resizes the log: stay pinned to the latest.
     if (was !== this._working) this._repin();
@@ -2766,23 +2830,37 @@ export class AliceChatElement extends HTMLElement {
   // ── voice mode ──
   // Push-to-talk: hold the mic and release to send, or tap to start and
   // tap again to send. The clip goes to `${voice-url}/transcribe`, and the
-  // transcript is sent through _doSend exactly like typed text. Replies
-  // to a voice message are spoken via `${voice-url}/speak` while the
-  // speaker toggle is on.
+  // transcript is sent through _doSend like typed text (marked
+  // ``input: "voice"``). Replies to a voice message are spoken via
+  // `${voice-url}/speak` while the speaker toggle is on.
+  //
+  // Conversation mode (the waveform toggle): hands-free. The mic stays
+  // open; an energy VAD (chat-helpers vadStep) finds where Jason starts
+  // and stops talking, each utterance is transcribed and sent, Alice's
+  // reply is spoken sentence by sentence as it streams, then it listens
+  // again. Talking over Alice stops her (barge-in) — except on iOS, where
+  // the mic is paused while she talks (an open mic routes playback to
+  // the earpiece); the ■ button interrupts there.
   _wireVoice(r) {
     this._voiceCtl = r.querySelector(".voice-ctl");
     this._micBtn = r.querySelector(".voice-btn.mic");
+    this._convBtn = r.querySelector(".voice-btn.conv");
     this._spkBtn = r.querySelector(".voice-btn.speaker");
     this._stopBtn = r.querySelector(".voice-btn.stop");
     this._voiceStatus = r.querySelector(".voice-status");
-    this._rec = null;           // {t0, latched, wantStop, mr, stream, chunks, timer}
+    this._convBar = r.querySelector(".conv-bar");
+    this._convLabelEl = r.querySelector(".conv-label");
+    this._rec = null;           // {t0, latched, wantStop, mic, chunks, timer}
     this._voiceBusy = false;    // transcribing
     this._voiceSentAt = 0;      // epoch s of this tab's last voice send (0 = typed)
     this._spoken = new Set();
-    this._speakQ = [];
+    this._speakQ = [];          // [{text, res?: Promise<{blob, ms, t0, t1}>}]
     this._speakGen = 0;         // bumped by stop; stale fetches drop out
     this._speakingNow = false;
     this._audio = null;
+    this._conv = null;          // conversation-mode state (see _convStart)
+    this._convIdleMs = CONV_IDLE_MS;
+    this._voiceMetrics = [];    // per conversation turn: latency breakdown
     let pref = "1";
     try { pref = globalThis.localStorage?.getItem(SPEAK_PREF_KEY) ?? "1"; } catch {}
     this._speakOn = pref !== "0";
@@ -2805,16 +2883,28 @@ export class AliceChatElement extends HTMLElement {
       this._micPress();
       if (this._rec) this._rec.latched = true;
     });
+    this._convBtn.addEventListener("click", () => {
+      if (this._conv && this._conv.state === "paused") { this._convResumeMic(); return; }
+      if (this._conv) this._convStop("off"); else this._convStart();
+    });
+    r.querySelector(".conv-end").addEventListener("click", () => this._convStop("off"));
     this._spkBtn.addEventListener("click", () => {
       this._speakOn = !this._speakOn;
       try { globalThis.localStorage?.setItem(SPEAK_PREF_KEY, this._speakOn ? "1" : "0"); } catch {}
       this._paintSpeaker();
       if (this._speakOn) this._unlockAudio(); else this._stopSpeaking();
     });
-    this._stopBtn.addEventListener("click", () => this._stopSpeaking());
-    this.addEventListener("alice-chat-reply", (e) => this._maybeSpeak(e.detail && e.detail.row));
+    this._stopBtn.addEventListener("click", () => { this._convMuteReplies(); this._stopSpeaking(); });
+    this.addEventListener("alice-chat-reply", (e) => {
+      const row = e.detail && e.detail.row;
+      if (this._conv) this._convOnReply(row); else this._maybeSpeak(row);
+    });
     if (this._onVis) document.removeEventListener("visibilitychange", this._onVis);
-    this._onVis = () => { if (document.hidden) this._micAbort(); };
+    this._onVis = () => {
+      if (!document.hidden) return;
+      if (this._conv) this._convStop("hidden");
+      this._micAbort();
+    };
     document.addEventListener("visibilitychange", this._onVis);
   }
 
@@ -2836,6 +2926,7 @@ export class AliceChatElement extends HTMLElement {
     m.classList.toggle("recording", rec);
     m.classList.toggle("busy", this._voiceBusy);
     m.setAttribute("aria-pressed", rec ? "true" : "false");
+    if (this._conv) return;     // the conversation bar owns the status
     if (this._voiceBusy) this._setVoiceStatus("Transcribing…");
     else if (rec) this._setVoiceStatus(this._rec.latched ? "Listening… tap to send" : "Listening… release to send");
     else if (this._rec && !this._rec.stopping) this._setVoiceStatus("Starting mic…");
@@ -2861,19 +2952,25 @@ export class AliceChatElement extends HTMLElement {
   // before the finger landed. Released after MIC_WARM_MS idle, when the tab
   // hides, and on WebKit before a reply is spoken (an open mic moves iOS
   // playback to the earpiece at call volume).
-  _openMic() {
+  //
+  // ``aec``: echo cancellation. Off for push-to-talk (never records while
+  // Alice talks, and on iOS the canceller is what switches the audio session
+  // to call mode); on in desktop conversation mode, where the mic stays
+  // open while she talks. The AudioContext is reused across a pause
+  // (``_keepCtx``) because iOS only lets one start inside a user gesture.
+  _openMic({aec = false} = {}) {
+    if (this._mic && this._mic.aec !== aec) this._releaseMic();
     if (this._mic) return this._mic.ready;
     const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
-    const ctx = new AC();        // created inside the press gesture (iOS)
+    let ctx = this._keepCtx;
+    this._keepCtx = null;
+    if (!ctx || ctx.state === "closed") ctx = new AC();   // inside the gesture (iOS)
     try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch {}
-    const mic = {ctx, stream: null, rate: ctx.sampleRate, ring: [], live: false, idle: 0};
+    const mic = {ctx, stream: null, rate: ctx.sampleRate, ring: [], live: false, idle: 0, aec};
     this._mic = mic;
     try { ctx.resume(); } catch {}
     mic.ready = navigator.mediaDevices.getUserMedia({
-      // Push-to-talk never records while Alice talks (a press stops her),
-      // so no echo canceller: on iOS it is what switches the audio session
-      // to call mode.
-      audio: {echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1},
+      audio: {echoCancellation: aec, noiseSuppression: true, autoGainControl: true, channelCount: 1},
     }).then((stream) => {
       if (this._mic !== mic) { stream.getTracks().forEach(t => t.stop()); throw new Error("mic closed"); }
       mic.stream = stream;
@@ -2898,41 +2995,42 @@ export class AliceChatElement extends HTMLElement {
       if (!hasSignal(chunk)) return;   // hardware not live yet: exact zeros
       mic.live = true;
       if (this._rec) this._paintMic();
+      if (this._conv) this._convPaint();
     }
+    if (this._conv) { this._convPcm(mic, chunk); return; }
     const rec = this._rec;
     if (rec && rec.mic === mic) rec.chunks.push(chunk);
     else mic.ring = trimPreroll([...mic.ring, chunk], Math.round(mic.rate * PTT_PREROLL_MS / 1000));
   }
 
-  _releaseMic() {
+  _releaseMic({keepCtx = false} = {}) {
     const mic = this._mic;
     if (!mic) return;
     this._mic = null;
     clearTimeout(mic.idle);
     try { (mic.nodes || []).forEach(n => n.disconnect()); } catch {}
     try { mic.stream && mic.stream.getTracks().forEach(t => t.stop()); } catch {}
-    try { mic.ctx.close(); } catch {}
+    if (keepCtx) this._keepCtx = mic.ctx;
+    else { try { mic.ctx.close(); } catch {} }
     try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
   }
 
   _armMicIdle() {
     const mic = this._mic;
-    if (!mic) return;
+    if (!mic || this._conv) return;
     clearTimeout(mic.idle);
-    mic.idle = setTimeout(() => { if (this._mic === mic && !this._rec) this._releaseMic(); }, MIC_WARM_MS);
+    mic.idle = setTimeout(() => { if (this._mic === mic && !this._rec && !this._conv) this._releaseMic(); }, MIC_WARM_MS);
   }
 
   _micPress() {
     if (this._voiceBusy) return;
+    // Push-to-talk takes over from conversation mode.
+    if (this._conv) this._convStop("ptt");
     if (this._rec) {            // second tap of a latched recording → send
       if (this._rec.latched) this._micStop(true);
       return;
     }
-    const why = micUnavailableReason({
-      secure: globalThis.isSecureContext !== false,
-      hasGetUserMedia: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
-      hasAudioContext: !!(globalThis.AudioContext || globalThis.webkitAudioContext),
-    });
+    const why = this._micWhyNot();
     if (why) { this._showComposerError(why); return; }
     this._stopSpeaking();       // barge-in
     this._unlockAudio();
@@ -2948,18 +3046,23 @@ export class AliceChatElement extends HTMLElement {
       this._paintMic();
       if (rec.wantStop) this._micStop(rec.wantStop === "send");
     };
-    if (this._mic && this._mic.stream) { attach(this._mic); return; }
+    if (this._mic && this._mic.stream && !this._mic.aec) { attach(this._mic); return; }
     this._setVoiceStatus("Starting mic…");
     let p;
-    try { p = this._openMic(); } catch (err) { p = Promise.reject(err); }
+    try { p = this._openMic({aec: false}); } catch (err) { p = Promise.reject(err); }
     p.then(attach).catch((err) => {
       if (this._rec === rec) this._rec = null;
       this._paintMic();
       if (err && err.message === "mic closed") return;
-      const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
-      this._showComposerError(denied
-        ? "Microphone permission denied. Allow it for this site to talk to Alice."
-        : `Couldn't start the microphone (${(err && err.name) || "error"}).`);
+      this._showComposerError(micErrorText(err));
+    });
+  }
+
+  _micWhyNot() {
+    return micUnavailableReason({
+      secure: globalThis.isSecureContext !== false,
+      hasGetUserMedia: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+      hasAudioContext: !!(globalThis.AudioContext || globalThis.webkitAudioContext),
     });
   }
 
@@ -2992,6 +3095,26 @@ export class AliceChatElement extends HTMLElement {
     this._releaseMic();
   }
 
+  // POST a clip to /transcribe → {text, ms (server STT time)}.
+  async _transcribe(pcm, rate) {
+    const blob = new Blob([encodeWav16(resampleTo(pcm, rate), STT_UPLOAD_RATE)], {type: "audio/wav"});
+    const fd = new FormData();
+    fd.append("audio", blob, "voice.wav");
+    const r = await fetch(this._voiceUrl + "/transcribe", {method: "POST", body: fd, credentials: "same-origin"});
+    let data = {};
+    try { data = await r.json(); } catch {}
+    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    return {text: String(data.text || "").trim(), ms: Number(data.ms) || null};
+  }
+
+  // A transcript that isn't safe to send as-is goes into the composer
+  // (unsent) with a note, so a misheard "All in. All in." can't approve
+  // anything by itself.
+  _holdTranscript(text, why) {
+    if (!this._textarea.value.trim()) this._textarea.value = text;
+    this._showComposerError(`Not sent: heard “${text}” (${why}). Say it again, or tap Send.`);
+  }
+
   async _micFinished(rec) {
     if (rec.done) return;
     rec.done = true;
@@ -3011,14 +3134,7 @@ export class AliceChatElement extends HTMLElement {
     this._paintMic();
     let text = "";
     try {
-      const blob = new Blob([encodeWav16(resampleTo(pcm, rate), STT_UPLOAD_RATE)], {type: "audio/wav"});
-      const fd = new FormData();
-      fd.append("audio", blob, "voice.wav");
-      const r = await fetch(this._voiceUrl + "/transcribe", {method: "POST", body: fd, credentials: "same-origin"});
-      let data = {};
-      try { data = await r.json(); } catch {}
-      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
-      text = String(data.text || "").trim();
+      text = (await this._transcribe(pcm, rate)).text;
     } catch (err) {
       this._voiceBusy = false;
       this._paintMic();
@@ -3027,41 +3143,71 @@ export class AliceChatElement extends HTMLElement {
     }
     this._voiceBusy = false;
     this._paintMic();
-    if (!text) { this._showComposerError("Didn't catch that. Try again."); return; }
+    const v = transcriptVerdict(text);
+    if (v.action === "drop") { this._showComposerError("Didn't catch that. Try again."); return; }
+    if (v.action === "hold") { this._holdTranscript(text, v.reason); return; }
     this._voiceSentAt = Date.now() / 1000;
     this._emit("alice-chat-voice", {text});
-    await this._doSend(text);
+    await this._doSend(text, {input: "voice"});
   }
 
   _maybeSpeak(row) {
     if (!this._voiceUrl || !row) return;
     if (!shouldSpeakRow(row, {speakOn: this._speakOn, voiceSentAt: this._voiceSentAt, spoken: this._spoken})) return;
     this._spoken.add(spokenKey(row));
-    this._speakQ.push(String(row.text));
+    // Sentence chunks: the first one starts playing while the rest are
+    // still being synthesised.
+    speakableChunks(row.text, 0, {final: true}).chunks.forEach(t => this._enqueueSpeech(t));
+  }
+
+  _enqueueSpeech(text) {
+    if (!text) return;
+    this._speakQ.push({text});
+    // In conversation mode, never talk over Jason mid-sentence; the
+    // queue plays once his utterance has been handled.
+    if (this._conv && this._conv.utter) return;
     if (!this._speakingNow) this._drainSpeech();
+  }
+
+  _fetchSpeech(item) {
+    if (!item.res) {
+      const t0 = performance.now();
+      item.res = fetch(this._voiceUrl + "/speak", {
+        method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({text: item.text}),
+      }).then(async (r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const blob = await r.blob();
+        return {blob, t0, t1: performance.now(), ms: Number(r.headers.get("X-Voice-Ms")) || null};
+      });
+      item.res.catch(() => {});
+    }
+    return item.res;
   }
 
   async _drainSpeech() {
     const gen = this._speakGen;
+    const conv = this._conv;
     // WebKit (navigator.audioSession): an open mic plays replies through
     // the earpiece at call volume, so close it; the next press reopens it.
-    if (!this._rec && navigator.audioSession) this._releaseMic();
+    // Conversation mode pauses it (keeping the AudioContext) and reopens
+    // it once Alice is done.
+    if (conv) { if (conv.pauseForPlay) this._convPauseMic(); }
+    else if (!this._rec && navigator.audioSession) this._releaseMic();
     this._speakingNow = true;
     this._stopBtn.hidden = false;
+    if (conv) this._convPaint();
     while (this._speakQ.length && gen === this._speakGen) {
-      const text = this._speakQ.shift();
+      const item = this._speakQ.shift();
       let url = "";
       try {
-        this._setVoiceStatus(this._rec ? this._voiceStatus.textContent : "Alice is speaking…");
-        const r = await fetch(this._voiceUrl + "/speak", {
-          method: "POST", credentials: "same-origin",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({text}),
-        });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const blob = await r.blob();
+        if (!this._conv) this._setVoiceStatus(this._rec ? this._voiceStatus.textContent : "Alice is speaking…");
+        const res = await this._fetchSpeech(item);
+        // Synthesise the next chunk while this one plays.
+        if (this._speakQ.length) this._fetchSpeech(this._speakQ[0]);
         if (gen !== this._speakGen) break;
-        url = URL.createObjectURL(blob);
+        url = URL.createObjectURL(res.blob);
         if (!this._audio) { this._audio = new Audio(); }
         const a = this._audio;
         await new Promise((resolve) => {
@@ -3069,11 +3215,14 @@ export class AliceChatElement extends HTMLElement {
             a.removeEventListener("ended", done);
             a.removeEventListener("error", done);
             a.removeEventListener("ac-stop", done);
+            a.removeEventListener("playing", onPlaying);
             resolve();
           };
+          const onPlaying = () => this._convFirstAudio(res);
           a.addEventListener("ended", done);
           a.addEventListener("error", done);
           a.addEventListener("ac-stop", done);
+          a.addEventListener("playing", onPlaying, {once: true});
           a.src = url;
           const p = a.play();
           if (p && p.catch) p.catch((err) => {
@@ -3092,7 +3241,8 @@ export class AliceChatElement extends HTMLElement {
     if (gen === this._speakGen) {
       this._speakingNow = false;
       if (this._stopBtn) this._stopBtn.hidden = true;
-      if (!this._rec && !this._voiceBusy) this._setVoiceStatus("");
+      if (this._conv) this._convAfterSpeech();
+      else if (!this._rec && !this._voiceBusy) this._setVoiceStatus("");
     }
   }
 
@@ -3104,9 +3254,347 @@ export class AliceChatElement extends HTMLElement {
       try { a.pause(); } catch {}
       a.dispatchEvent(new Event("ac-stop"));
     }
+    const was = this._speakingNow;
     this._speakingNow = false;
     if (this._stopBtn) this._stopBtn.hidden = true;
-    if (this._voiceStatus && !this._rec && !this._voiceBusy) this._setVoiceStatus("");
+    if (this._conv) { if (was) this._convAfterSpeech(); }
+    else if (this._voiceStatus && !this._rec && !this._voiceBusy) this._setVoiceStatus("");
+  }
+
+  // ── conversation mode ──
+  _convStart() {
+    const why = this._micWhyNot();
+    if (why) { this._showComposerError(why); return; }
+    if (this._rec) this._micStop(false);
+    this._stopSpeaking();
+    this._unlockAudio();        // inside the tap: lets replies auto-play (iOS)
+    const pauseForPlay = pausesMicForPlayback({
+      hasAudioSession: !!navigator.audioSession,
+      maxTouchPoints: navigator.maxTouchPoints || 0,
+      ua: navigator.userAgent || "",
+    });
+    const c = {
+      state: "starting", pauseForPlay, vad: vadInit(), ring: [], utter: null,
+      transcribing: 0, awaitingReply: false, replies: new Map(), idle: 0,
+      metric: null, micPaused: false, note: "",
+    };
+    this._conv = c;
+    this._convBtn.setAttribute("aria-pressed", "true");
+    this._convBar.hidden = false;
+    this._convArmIdle();
+    this._convPaint();
+    // In iOS conversation mode the mic is closed while Alice talks, so it
+    // runs without the canceller (which forces call-mode audio there).
+    this._convOpenMic();
+    this._emit("alice-chat-conversation", {on: true});
+  }
+
+  _convOpenMic() {
+    const c = this._conv;
+    if (!c) return;
+    c.reopening = true;
+    let p;
+    try { p = this._openMic({aec: !c.pauseForPlay}); } catch (err) { p = Promise.reject(err); }
+    p.then((mic) => {
+      c.reopening = false;
+      if (this._conv !== c) return;
+      if (c.state === "paused") c.state = "";
+      c.micPaused = false;
+      c.vad = vadInit();
+      c.ring = [];
+      this._convPaint();
+    }).catch((err) => {
+      c.reopening = false;
+      if (this._conv !== c || (err && err.message === "mic closed")) return;
+      // Reopening without a tap can fail on iOS (permission re-prompt
+      // after a long pause, NotReadableError). One tap fixes it.
+      if (c.everOpened) { c.micPaused = true; c.state = "paused"; this._convPaint(); return; }
+      this._convStop("");
+      this._showComposerError(micErrorText(err));
+    });
+    p.then(() => { c.everOpened = true; }, () => {});
+  }
+
+  _convResumeMic() {           // the button, tapped in the "paused" state
+    const c = this._conv;
+    if (!c) return;
+    c.state = "starting";
+    this._unlockAudio();
+    this._convOpenMic();
+    this._convPaint();
+  }
+
+  _convPauseMic() {
+    const c = this._conv;
+    if (!c || c.micPaused) return;
+    c.micPaused = true;
+    c.utter = null;
+    this._releaseMic({keepCtx: true});
+  }
+
+  _convAfterSpeech() {
+    const c = this._conv;
+    if (!c) return;
+    this._convArmIdle();
+    this._convPaint();          // reopens a paused mic once Alice is done
+  }
+
+  // A streamed reply Alice is still writing, with part of it already
+  // spoken: the gap between its sentences is still "speaking" (and on iOS
+  // the mic stays paused instead of flapping open and shut).
+  _convMidReply() {
+    const c = this._conv;
+    if (!c || !this._working) return false;
+    for (const r of c.replies.values()) if (r.next > 0 && !r.muted) return true;
+    return false;
+  }
+
+  // Interrupted (barge-in / ■): the rest of the replies being streamed
+  // right now is shown but not spoken.
+  _convMuteReplies() {
+    const c = this._conv;
+    if (c) for (const r of c.replies.values()) r.muted = true;
+  }
+
+  _convStop(reason) {
+    const c = this._conv;
+    if (!c) return;
+    this._conv = null;
+    clearTimeout(c.idle);
+    this._stopSpeaking();
+    this._releaseMic();
+    if (this._keepCtx) { try { this._keepCtx.close(); } catch {} this._keepCtx = null; }
+    this._removeLiveBubble();
+    this._convBtn.setAttribute("aria-pressed", "false");
+    this._convBar.hidden = true;
+    this._convBar.dataset.state = "";
+    this._setVoiceStatus("");
+    const msg = {
+      idle: "Conversation ended after 2 minutes of quiet.",
+      hidden: "Conversation ended (tab hidden).",
+      typed: "Conversation ended (you typed).",
+    }[reason];
+    if (msg) this._setVoiceStatus(msg);
+    this._emit("alice-chat-conversation", {on: false, reason});
+  }
+
+  _convArmIdle() {
+    const c = this._conv;
+    if (!c) return;
+    clearTimeout(c.idle);
+    c.idle = setTimeout(() => {
+      if (this._conv !== c) return;
+      // Still mid-exchange (Alice working / talking, Jason talking): wait.
+      if (c.utter || c.transcribing || this._speakingNow || (c.awaitingReply && this._working)) {
+        this._convArmIdle();
+        return;
+      }
+      this._convStop("idle");
+    }, this._convIdleMs);
+  }
+
+  _convState() {
+    const c = this._conv;
+    if (!c) return "";
+    if (c.state === "paused") return "paused";
+    if (c.utter) return "hearing";
+    if (this._speakingNow || this._convMidReply()) return "speaking";
+    if (c.transcribing || (c.awaitingReply && this._working)) return "thinking";
+    if (c.micPaused || !this._mic || !this._mic.live) return c.awaitingReply ? "thinking" : "starting";
+    return "listening";
+  }
+
+  _convPaint() {
+    const c = this._conv;
+    if (!c || !this._convBar) return;
+    if (c.micPaused && c.state !== "paused" && !c.reopening
+        && !this._speakingNow && !this._convMidReply()) {
+      this._convOpenMic();
+    }
+    const st = this._convState();
+    if (c.state !== "paused") c.state = st;
+    this._convBar.dataset.state = st;
+    let label = convLabel(st, {bargeIn: !c.pauseForPlay});
+    if (c.note && (st === "listening")) label += ` · ${c.note}`;
+    this._convLabelEl.textContent = label;
+    this._setVoiceStatus("");
+  }
+
+  _convPcm(mic, chunk) {
+    const c = this._conv;
+    if (!c || c.micPaused) return;
+    const frameMs = chunk.length / mic.rate * 1000;
+    const {st, event} = vadStep(c.vad, frameDb(chunk), frameMs, {playing: this._speakingNow});
+    c.vad = st;
+    if (event === "start") {
+      c.utter = {chunks: [...c.ring, chunk], rate: mic.rate};
+      c.ring = [];
+      c.note = "";
+      if (this._speakingNow || this._convMidReply()) {   // barge-in
+        this._convMuteReplies();
+        this._stopSpeaking();
+        c.bargeIns = (c.bargeIns || 0) + 1;
+      }
+      clearTimeout(c.idle);
+      this._showLiveBubble("…");
+      this._convPaint();
+      return;
+    }
+    if (c.utter) {
+      c.utter.chunks.push(chunk);
+      if (event === "end") {
+        const u = c.utter;
+        c.utter = null;
+        // Trailing silence beyond CONV_TRAIL_KEEP_MS is just upload time.
+        const drop = Math.max(0, Math.round((st.silenceMs - CONV_TRAIL_KEEP_MS) * mic.rate / 1000));
+        const pcm = concatF32(u.chunks);
+        const clip = drop ? pcm.subarray(0, Math.max(0, pcm.length - drop)) : pcm;
+        const endedAt = performance.now() - st.silenceMs;   // last voiced frame
+        this._convUtterance(clip, mic.rate, st.speechMs, endedAt);
+      }
+      return;
+    }
+    c.ring = trimPreroll([...c.ring, chunk], Math.round(mic.rate * CONV_PREROLL_MS / 1000));
+  }
+
+  async _convUtterance(pcm, rate, speechMs, endedAt) {
+    const c = this._conv;
+    if (!c) return;
+    this._convArmIdle();
+    if (speechMs < CONV_MIN_SPEECH_MS) {      // a cough, a door
+      this._removeLiveBubble();
+      this._convPaint();
+      if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
+      return;
+    }
+    const m = {end_of_speech: endedAt, vad_end: performance.now(), speech_ms: Math.round(speechMs)};
+    c.transcribing += 1;
+    this._showLiveBubble("Transcribing…");
+    this._convPaint();
+    let res = null;
+    try {
+      res = await this._transcribe(pcm, rate);
+    } catch (err) {
+      if (this._conv === c) this._showComposerError(`Transcription failed: ${err.message || err}`);
+    }
+    c.transcribing -= 1;
+    if (this._conv !== c) return;
+    m.stt_done = performance.now();
+    m.stt_server_ms = res && res.ms;
+    const text = res ? res.text : "";
+    const v = transcriptVerdict(text, {speechMs});
+    this._removeLiveBubble();
+    if (!res || v.action !== "send") {
+      if (res && v.action === "hold") {
+        this._holdTranscript(text, v.reason);
+        c.note = "last one not sent";
+      } else if (res) {
+        c.note = "didn't catch that";
+      }
+      this._convPaint();
+      if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
+      return;
+    }
+    this._voiceSentAt = Date.now() / 1000;
+    c.awaitingReply = true;
+    c.metric = m;
+    this._convPaint();
+    if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
+    this._emit("alice-chat-voice", {text});
+    m.send_start = performance.now();
+    await this._doSend(text, {input: "voice"});
+    m.sent = performance.now();
+  }
+
+  // Live replies: speak each sentence as soon as the draft completes it.
+  _convOnDraft(key, text) {
+    const c = this._conv;
+    if (!c || !this._voiceSentAt || !key) return;
+    let r = c.replies.get(key);
+    if (!r) { r = {next: 0, src: ""}; c.replies.set(key, r); }
+    if (r.muted) return;
+    const res = speakableChunks(text, r.next);
+    if (!res.chunks.length) return;
+    r.next = res.next;
+    r.src = ttsSource(text).slice(0, r.next);
+    this._convGotReply();
+    res.chunks.forEach(t => this._enqueueSpeech(t));
+  }
+
+  _convOnReply(row) {
+    const c = this._conv;
+    if (!c || !row) return;
+    if (!shouldSpeakRow(row, {speakOn: true, voiceSentAt: this._voiceSentAt, spoken: this._spoken})) return;
+    this._spoken.add(spokenKey(row));
+    const key = draftKeyOf(row);
+    const r = key ? c.replies.get(key) : null;
+    let from = 0;
+    if (r) {
+      c.replies.delete(key);
+      if (r.muted) return;
+      // The stored text normally extends the streamed draft; if it was
+      // reworded, carry on from where they still agree.
+      from = Math.min(r.next, commonPrefixLen(ttsSource(row.text), r.src));
+      if (from < r.next) from = r.next;
+    }
+    const res = speakableChunks(row.text, from, {final: true, first: from === 0});
+    this._convGotReply();
+    res.chunks.forEach(t => this._enqueueSpeech(t));
+  }
+
+  _convGotReply() {
+    const c = this._conv;
+    c.awaitingReply = false;
+    this._convArmIdle();
+    if (c.metric && !c.metric.reply) c.metric.reply = performance.now();
+  }
+
+  // First audio of the reply to the last utterance: record the breakdown.
+  _convFirstAudio(res) {
+    const c = this._conv;
+    const m = c && c.metric;
+    if (!m || !m.reply || m.audio) return;
+    m.audio = performance.now();
+    const r = (x) => (x == null ? null : Math.round(x));
+    const out = {
+      total_ms: r(m.audio - m.end_of_speech),        // end of speech → first audio
+      vad_ms: r(m.vad_end - m.end_of_speech),         // end-of-turn silence wait
+      stt_ms: r(m.stt_done - m.vad_end),              // upload + STT round trip
+      stt_server_ms: r(m.stt_server_ms),
+      send_ms: r((m.sent || m.reply) - m.send_start), // POST /api/chat
+      alice_ms: r(m.reply - m.send_start),            // send → first speakable text
+      tts_ms: r(res.t1 - res.t0),                     // first chunk synth round trip
+      tts_server_ms: r(res.ms),
+      tts_wait_ms: r(m.audio - m.reply),              // reply text → audio playing
+      speech_ms: m.speech_ms,
+    };
+    c.metric = null;
+    this._voiceMetrics.push(out);
+    if (this._voiceMetrics.length > 50) this._voiceMetrics.shift();
+    this._emit("alice-chat-voice-metrics", out);
+    try { console.info("alice-chat voice latency", JSON.stringify(out)); } catch {}
+  }
+
+  // A provisional "what I'm hearing" bubble at the end of the log; the
+  // transcript replaces it as a normal (voice-tagged) message.
+  _showLiveBubble(text) {
+    let el = this._liveBubble;
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "chat-bubble jason voice-live";
+      el.setAttribute("part", "voice-live");
+      const body = document.createElement("div");
+      body.className = "body";
+      el.appendChild(body);
+      this._log.appendChild(el);
+      this._liveBubble = el;
+      this._repin();
+    }
+    el.firstChild.textContent = text;
+  }
+
+  _removeLiveBubble() {
+    if (this._liveBubble) { this._liveBubble.remove(); this._liveBubble = null; }
   }
 
   _emit(name, detail) {
@@ -3125,6 +3613,13 @@ const TRACE_ICON_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColo
 function draftKey(p) {
   if (!p || p.turn_id == null || p.reply_index == null) return "";
   return String(p.turn_id) + ":" + String(p.reply_index);
+}
+
+function micErrorText(err) {
+  const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
+  return denied
+    ? "Microphone permission denied. Allow it for this site to talk to Alice."
+    : `Couldn't start the microphone (${(err && err.name) || "error"}).`;
 }
 
 function draftKeyOf(row) {

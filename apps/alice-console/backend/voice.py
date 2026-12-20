@@ -25,6 +25,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Any, Protocol
@@ -349,7 +350,9 @@ async def voice_transcribe(audio: UploadFile) -> JSONResponse:
             tmp.write(chunk)
     try:
         async with _STT_SEM:
+            t0 = time.perf_counter()
             text = await asyncio.to_thread(stt.transcribe, path)
+            ms = round((time.perf_counter() - t0) * 1000, 1)
     except HTTPException:
         raise
     except Exception as e:  # decode failure, model load failure
@@ -357,7 +360,9 @@ async def voice_transcribe(audio: UploadFile) -> JSONResponse:
         raise HTTPException(status_code=500, detail=f"transcription failed ({type(e).__name__})")
     finally:
         path.unlink(missing_ok=True)
-    return JSONResponse({"text": text, "bytes": n})
+    # ``ms``: model time only (no upload / queueing) — the browser's
+    # conversation mode reports it in its latency breakdown.
+    return JSONResponse({"text": text, "bytes": n, "ms": ms})
 
 
 @router.post("/speak")
@@ -372,8 +377,11 @@ async def voice_speak(request: Request) -> Response:
         raise HTTPException(status_code=400, detail="nothing to say")
     try:
         async with _TTS_SEM:
+            t0 = time.perf_counter()
             wav = await asyncio.to_thread(tts.synth, text)
+            ms = round((time.perf_counter() - t0) * 1000, 1)
     except Exception as e:
         log.warning("voice: synth failed: %s", e)
         raise HTTPException(status_code=500, detail=f"speech failed ({type(e).__name__})")
-    return Response(content=wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+    return Response(content=wav, media_type="audio/wav",
+                    headers={"Cache-Control": "no-store", "X-Voice-Ms": str(ms)})
