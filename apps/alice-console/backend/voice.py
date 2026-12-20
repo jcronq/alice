@@ -2,6 +2,7 @@
 
     POST /api/voice/transcribe   multipart ``audio`` → {"text": "..."}
     POST /api/voice/speak        {"text": "..."}     → audio/wav
+    POST /api/voice/speakable    {"text", "id"}      → NDJSON spoken sentences
     GET  /api/voice/status                            → {"enabled", "backend"}
 
 The transcript is NOT sent to Alice here — the browser feeds it into the
@@ -33,13 +34,14 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from . import clips as _clips
 from . import clusters as _clusters
 from . import diarize as _diarize
 from . import vad as _vad
 from . import speaker as _speaker
+from . import speakable as _speakable
 
 log = logging.getLogger("alice-console.voice")
 
@@ -920,6 +922,38 @@ def _learn(who: dict[str, Any], clip_id: str | None, mode: str | None = None) ->
         who["ask"] = True
 
 
+@router.post("/speakable")
+async def voice_speakable(request: Request) -> StreamingResponse:
+    """A whole reply → the sentences to speak, as NDJSON lines
+    ``{"text": "..."}`` streamed as they're ready, then
+    ``{"done": true, "source": fast|cache|model|fallback, "first_ms", "ms"}``.
+    The browser feeds each line to ``/speak``. See backend/speakable.py."""
+    _require()
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="json body required")
+    text = str((body or {}).get("text") or "")
+    mid = str((body or {}).get("id") or "")[:80]
+    backend = _speakable.active_backend(VOICE_BACKEND)
+
+    async def lines():
+        t0 = time.perf_counter()
+        res = _speakable.Result()
+        n = 0
+        async for s in _speakable.stream(text, res, backend=backend):
+            n += 1
+            yield json.dumps({"text": s}) + "\n"
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        log.info("voice: speakable id=%s source=%s first_ms=%s ms=%s sentences=%d%s",
+                 mid or "-", res.source, res.first_ms, ms, n, f" error={res.error}" if res.error else "")
+        yield json.dumps({"done": True, "source": res.source, "first_ms": res.first_ms,
+                          "ms": ms, "sentences": n}) + "\n"
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 @router.post("/speak")
 async def voice_speak(request: Request) -> Response:
     _, tts = _require()
@@ -927,7 +961,12 @@ async def voice_speak(request: Request) -> Response:
         body = await request.json()
     except ValueError:
         raise HTTPException(status_code=400, detail="json body required")
-    text = speech_text(str((body or {}).get("text") or ""))
+    raw = str((body or {}).get("text") or "")
+    # Live-draft chunks arrive here unrewritten: a cheap deterministic pass
+    # (no model, no latency); already-speakable text passes through as is.
+    if _speakable.needs_rewrite(raw):
+        raw = _speakable.cleanup(raw)
+    text = speech_text(raw)
     if not text:
         raise HTTPException(status_code=400, detail="nothing to say")
     try:
