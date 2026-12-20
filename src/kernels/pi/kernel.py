@@ -477,7 +477,13 @@ class PiKernel:
 
         handlers = list(handlers or [])
         translator = PiEventTranslator(
-            self._emit, short_cap=self._cap, stream_partial=spec.stream_partial
+            self._emit,
+            short_cap=self._cap,
+            stream_partial=spec.stream_partial,
+            # Owner-console trace turns: forward thinking_delta text live
+            # (parity with AnthropicKernel). Without it a pi thinking step
+            # stays empty until the block ends — minutes on local Qwen.
+            stream_thinking=spec.stream_thinking,
         )
 
         try:
