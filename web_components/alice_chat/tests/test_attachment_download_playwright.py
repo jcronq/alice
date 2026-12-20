@@ -105,7 +105,7 @@ def console_url(tmp_path_factory):
     main.CHAT_MODE = "podman-exec"
     main.CHAT_ATTACH_DIR = tmp / "staged"
     main.CHAT_PODMAN_LOG = tmp / "chat.jsonl"
-    main._start_podman_turn = lambda prompt: None  # composer sends never run a turn
+    main._start_podman_turn = lambda prompt, *a, **k: None  # composer sends never run a turn
     main._load_auth = lambda: {"session_key": "c2Vzc2lvbg"}
     main._verify_session = lambda key, s: {"u": "jason", "exp": 9_999_999_999}
     main.app.dependency_overrides[main.require_session] = lambda: {"u": "jason", "exp": 9_999_999_999}

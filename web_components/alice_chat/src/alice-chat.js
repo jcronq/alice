@@ -147,6 +147,8 @@ import {
   CONV_TRAIL_KEEP_MS,
   CONV_REOPEN_GRACE_MS,
   CONV_CONTINUE_SILENCE_MS,
+  CONV_MERGE_SILENCE_MS,
+  CONV_MAX_MERGES,
   CONV_MIN_SPEECH_MS,
   CONV_IDLE_MS,
   frameDb,
@@ -3295,6 +3297,8 @@ export class AliceChatElement extends HTMLElement {
     this._unread = 0;
     this._endJump();
     await this._loadHistory();
+    // Held voice clips live only here, not in history: keep them.
+    for (const box of this._heldBubbles || []) this._log?.appendChild(box);
     if (this._log) this._log.scrollTop = this._log.scrollHeight;
     this._updateJump();
   }
@@ -3866,6 +3870,7 @@ export class AliceChatElement extends HTMLElement {
       clearTimeout(item.timer);
       this._convFinish(item);
     }
+    if (c.utter && c.utter.merge) this._convFinish(c.utter.merge);   // same: the part already heard
     this._conv = null;
     clearTimeout(c.idle);
     this._stopSpeaking();
@@ -3948,7 +3953,8 @@ export class AliceChatElement extends HTMLElement {
       c.seq = (c.seq || 0) + 1;
       const preroll = c.ring.reduce((a, x) => a + x.length, 0);
       c.utter = {chunks: [...c.ring, chunk], rate: mic.rate, id: "u" + c.seq,
-                 prerollMs: Math.round(preroll / mic.rate * 1000)};
+                 prerollMs: Math.round(preroll / mic.rate * 1000),
+                 startedAt: performance.now() - st.speechMs};
       if (c.pending) {           // he carried on after "…uh": same message
         clearTimeout(c.pending.timer);
         c.utter.merge = c.pending;
@@ -4032,12 +4038,23 @@ export class AliceChatElement extends HTMLElement {
     }
     if (merge) { this._clipOutcome(merge.res, "dropped", "merged"); this._removeLiveBubble(merge.key); }
     const item = {text, res, pcm, rate, speechMs, m, key, seg, merges: merge ? merge.merges + 1 : 0};
-    // Adaptive end of turn: a transcript that trails off ("…and", "…you can uh",
-    // no final punctuation) waits up to CONV_CONTINUE_SILENCE_MS of total silence
-    // for the rest of the thought before it goes out.
-    if (res && !res.noise && seg.cut !== "mic-paused" && item.merges < 3
-        && transcriptVerdict(text, {speechMs}).action === "send" && awaitsMore(text)) {
-      const wait = Math.max(0, CONV_CONTINUE_SILENCE_MS - (performance.now() - endedAt));
+    // Adaptive end of turn: nothing goes out before CONV_MERGE_SILENCE_MS of
+    // total silence, and a transcript that trails off ("…and", "…you can uh",
+    // no final punctuation) waits up to CONV_CONTINUE_SILENCE_MS. Speech that
+    // resumes in that window joins this one: one clip, one message.
+    if (res && !res.noise && text && seg.cut !== "mic-paused" && item.merges < CONV_MAX_MERGES
+        && transcriptVerdict(text, {speechMs}).action !== "drop") {
+      const total = awaitsMore(text) ? CONV_CONTINUE_SILENCE_MS : CONV_MERGE_SILENCE_MS;
+      const u = c.utter;
+      if (u && !u.merge && u.startedAt - endedAt <= total) {
+        // He was already talking again while this one was transcribing:
+        // it joins that utterance when it ends.
+        this._showLiveBubble(text + " …", key);
+        u.merge = item;
+        this._convPaint();
+        return;
+      }
+      const wait = Math.max(0, total - (performance.now() - endedAt));
       this._showLiveBubble(text + " …", key);
       c.pending = item;
       item.timer = setTimeout(() => {
@@ -4130,10 +4147,11 @@ export class AliceChatElement extends HTMLElement {
 
   // Conversation mode heard a voice it doesn't recognise (or a clip too
   // short to identify): show it greyed out at the end of the log; one tap
-  // sends it (still tagged "unrecognized voice"), × drops it. A newer one
-  // replaces it. Never used for push-to-talk.
+  // sends it (still tagged "unrecognized voice"), × drops it. Each held clip
+  // keeps its own bubble until tapped or ×: a newer one never replaces an
+  // older one (2026-12-20: every "too short" clip deleted the one before).
+  // Never used for push-to-talk.
   _convHoldUnrecognized(text, res, why = "") {
-    this._dropUnrecognized();
     this._clipOutcome(res, "held", why || (res.speaker && res.speaker.speaker) || "unknown");
     const box = document.createElement("div");
     box.className = "chat-bubble jason voice voice-held";
@@ -4171,7 +4189,7 @@ export class AliceChatElement extends HTMLElement {
       yes.className = "held-yes";
       yes.textContent = `It's ${name}`;
       yes.addEventListener("click", async () => {
-        this._dropUnrecognized();
+        this._dropUnrecognized(box);
         this._clipOutcome(res, "tap-sent", "confirmed");
         try {
           await fetch(`${this._voiceUrl}/clips/${encodeURIComponent(res.clipId)}/speaker`, {
@@ -4186,7 +4204,7 @@ export class AliceChatElement extends HTMLElement {
       bar.insertBefore(yes, send);
     }
     send.addEventListener("click", async () => {
-      this._dropUnrecognized();
+      this._dropUnrecognized(box);
       this._clipOutcome(res, "tap-sent", "");
       this._voiceSentAt = Date.now() / 1000;
       if (this._conv) { this._conv.awaitingReply = true; this._conv.note = ""; this._convPaint(); }
@@ -4194,11 +4212,11 @@ export class AliceChatElement extends HTMLElement {
         speaker: (res.speaker && res.speaker.speaker) || "unknown"});
     });
     drop.addEventListener("click", () => {
-      this._dropUnrecognized();
+      this._dropUnrecognized(box);
       this._clipOutcome(res, "discarded", "");
       if (this._conv) { this._conv.note = ""; this._convPaint(); }
     });
-    this._heldBubble = box;
+    (this._heldBubbles ||= new Set()).add(box);
     this._log.appendChild(box);
     this._repin();
   }
@@ -4236,8 +4254,9 @@ export class AliceChatElement extends HTMLElement {
     return true;
   }
 
-  _dropUnrecognized() {
-    if (this._heldBubble) { this._heldBubble.remove(); this._heldBubble = null; }
+  _dropUnrecognized(box) {
+    box.remove();
+    this._heldBubbles?.delete(box);
   }
 
   // Live replies: speak each sentence as soon as the draft completes it.

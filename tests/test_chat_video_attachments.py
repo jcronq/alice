@@ -525,7 +525,7 @@ def test_console_podman_mode_extracts_frames_and_prompts_them(console, monkeypat
     monkeypatch.setattr(console, "CHAT_PODMAN_LOG", tmp_path / "chat.jsonl")
     monkeypatch.setattr(console, "CHAT_ATTACH_CONTAINER_DIR", "/state/alice-console-attachments")
     prompts: list[str] = []
-    monkeypatch.setattr(console, "_start_podman_turn", lambda p: prompts.append(p))
+    monkeypatch.setattr(console, "_start_podman_turn", lambda p, *a, **k: prompts.append(p))
     data = mp4.read_bytes()
     with TestClient(console.app) as c:
         r = c.post("/api/chat", data={"text": "what's this"},

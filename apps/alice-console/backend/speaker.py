@@ -120,8 +120,12 @@ def decode(path: Path):
 
 
 def speech_seconds(x) -> float:
-    """Seconds of 30 ms frames that carry speech: above an absolute floor
-    and within 20 dB of the clip's loudest frame."""
+    """Seconds of 30 ms frames that carry speech: within 20 dB of the clip's
+    loudest frame and above a -60 dBFS floor. Only the fallback when Silero
+    didn't run (``identify(speech_s=…)`` takes Silero's, which is
+    gain-invariant): hands-free phone audio peaks around -42 dBFS, and the
+    old 0.01 (-40 dBFS) floor counted 0.0 s of speech in a 14 s clip, so
+    every conversation clip came back "short"."""
     import numpy as np
 
     x = np.asarray(x, dtype="float32")
@@ -130,7 +134,7 @@ def speech_seconds(x) -> float:
     if n == 0:
         return 0.0
     rms = np.sqrt((x[: n * f].reshape(n, f) ** 2).mean(axis=1))
-    floor = max(0.01, float(rms.max()) * 0.1)
+    floor = max(0.001, float(rms.max()) * 0.1)
     return round(float((rms > floor).sum()) * 0.03, 2)
 
 
@@ -312,19 +316,20 @@ def _log_scores(rec: dict[str, Any]) -> None:
         log.warning("speaker: score log failed: %s", e)
 
 
-def identify(x) -> dict[str, Any] | None:
+def identify(x, speech_s: float | None = None) -> dict[str, Any] | None:
     """Embed a decoded clip and score it against everyone enrolled.
 
     The embedding (``emb``) is computed whenever there's enough speech, even
     with no one enrolled: unrecognized voices are clustered for "Who is
     this?" (backend/clusters.py). ``id_on`` is False when no one is enrolled;
     then the browser sees no verdict and nothing is held or tagged. None only
-    when voice is off."""
+    when voice is off. ``speech_s``: the clip's speech length from Silero
+    (backend/vad.py), when it ran; else measured here by energy."""
     people = enrolled()
     emb_ = embedder()
     if emb_ is None:
         return None
-    sp = speech_seconds(x)
+    sp = round(float(speech_s), 2) if speech_s is not None else speech_seconds(x)
     t0 = time.perf_counter()
     emb = emb_.embed(x) if sp >= MIN_SPEECH_S else None
     scores = score_all(emb, people) if emb is not None and people else {}

@@ -169,6 +169,26 @@ def test_short_clip_is_not_identified(client):
     assert "score" not in j["speaker"]
 
 
+def test_quiet_hands_free_clip_is_not_short(client):
+    """2026-12-20: hands-free phone audio peaks around -42 dBFS (frame RMS
+    < 0.01). Every such clip, 14 s ones included, came back "short" (0.0 s of
+    speech), so conversation mode held each one. Speech length comes from the
+    VAD now, and a long quiet clip gets a real verdict."""
+    enroll(client, "katie", 220)
+    j = transcribe(client, tone(220, secs=3.0, amp=0.012)).json()
+    assert not j.get("noise")
+    assert j["speaker"]["speaker"] != "short"
+    assert j["speaker"]["speech_s"] >= 2.5
+
+
+def test_identify_takes_vad_speech_length(env):
+    np = pytest.importorskip("numpy")
+    x = (0.005 * np.sin(2 * np.pi * 200 * np.arange(16000 * 3) / 16000)).astype("float32")
+    assert speaker.speech_seconds(x) >= 2.5          # quiet, but speech
+    who = speaker.identify(x, speech_s=2.9)
+    assert who is not None and who["speech_s"] == 2.9 and who["speaker"] != "short"
+
+
 def test_speech_seconds_ignores_silence():
     np = pytest.importorskip("numpy")
     x = np.zeros(16000 * 3, dtype="float32")

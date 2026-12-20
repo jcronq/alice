@@ -282,7 +282,7 @@ def test_console_podman_reply_attachment_via_attach_mount(console, monkeypatch, 
 def test_console_podman_jason_upload_has_download_too(console, monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
-    monkeypatch.setattr(console, "_start_podman_turn", lambda p: None)
+    monkeypatch.setattr(console, "_start_podman_turn", lambda p, *a, **k: None)
     with TestClient(console.app) as c:
         r = c.post("/api/chat", data={"text": "x"},
                    files={"attachments": ("IMG 1.png", PNG, "image/png")})
