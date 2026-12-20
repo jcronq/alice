@@ -152,7 +152,7 @@ async def test_peer_logs_content_filter_drop():
 # ---------------------------------------------------------------------------
 # Trusted relay: the forwarder presents its peer token, the peer maps it
 # to a registered peer with ``content_filter: off``. Mirrors grand-alice,
-# which has no local classifier model (fail closed) yet must accept
+# which has no local classifier model yet must accept
 # main-alice's Signal relay.
 
 
@@ -201,15 +201,16 @@ async def test_untokened_forward_still_fails_closed():
 
 
 @pytest.mark.asyncio
-async def test_tokened_forward_to_filtered_peer_still_fails_closed():
+async def test_tokened_forward_to_filtered_peer_without_model_fails_open_loudly():
+    """No classifier wired is a deploy gap, not a verdict: a registered
+    peer at ``medium`` passes, with an ``a2a_content_filter_unconfigured``
+    event (2026-12-20: fail-closed silently ate main-alice -> bazzite)."""
     events = _Events()
     t = _trusted_relay_transport(events, "medium")
     async with _client(t) as client:
         await post_forward(client, "http://peer", _payload(), token="relay-tok")
-        for _ in range(50):
-            if any(n == "a2a_inbound_dropped" for n, _ in events.emitted):
-                break
-            await asyncio.sleep(0.02)
-    drops = [f for n, f in events.emitted if n == "a2a_inbound_dropped"]
-    assert drops and drops[0]["reason"] == "content_blocked"
-    assert t._inbox.empty()
+        inbound = await asyncio.wait_for(t._inbox.get(), timeout=5.0)
+    assert inbound.principal.native_id == "aimax-signal-relay"
+    unconfigured = [f for n, f in events.emitted if n == "a2a_content_filter_unconfigured"]
+    assert unconfigured and unconfigured[0]["peer_id"] == "aimax-signal-relay"
+    assert not any(n == "a2a_inbound_dropped" for n, _ in events.emitted)
