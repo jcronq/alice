@@ -35,8 +35,8 @@ Per browser (desktop Chromium, WebKit with the iPhone 13 profile):
                reports MCP progress; the REAL ``TurnLifecycleHandler``
                turns it into the wire. Checks: the working bar shows
                "waiting on ComfyUI · position N"; a follow-up sent mid-turn
-               shows "queued for Alice's running turn" at once (not
-               nothing); a second turn whose tool hangs is stopped by the
+               renders as Jason's own bubble marked "Queued" at once, and
+               turns normal once steered in; a second turn whose tool hangs is stopped by the
                inactivity watchdog, fake pi is killed, and the stall notice
                lands as Alice's reply.
 
@@ -605,11 +605,12 @@ async def async_turn_checks(kind, browser, p, base, out: Path) -> list[str]:
     print(f"{tag}: working bar showed positions {sorted(positions)}")
     if len(positions) < 2:
         fails.append(f"{tag}: working bar never showed changing ComfyUI queue positions ({positions})")
-    queued = c.locator(".chat-bubble", has_text="queued for Alice's running turn")
+    # Jason's own bubble goes "Queued" (no separate Alice notice bubble).
+    queued = c.locator(".chat-bubble.jason.queued", has_text="are you there")
     try:
         await queued.first.wait_for(timeout=5000)
     except Exception:
-        fails.append(f"{tag}: follow-up sent mid-turn showed no 'queued' notice")
+        fails.append(f"{tag}: follow-up sent mid-turn didn't render as a queued bubble")
     await scroll_log_to_end(page)
     await page.screenshot(path=str(out / f"{tag}-2-queued.png"))
     try:
@@ -617,8 +618,12 @@ async def async_turn_checks(kind, browser, p, base, out: Path) -> list[str]:
     except Exception:
         fails.append(f"{tag}: the 'it's queued' reply never landed")
     await page.wait_for_timeout(2000)
-    if (n := await queued.count()) != 1:
-        fails.append(f"{tag}: {n} queued notices (want 1, no extra 'delivered' row)")
+    if await queued.count():
+        fails.append(f"{tag}: follow-up still shows queued after it was steered in")
+    if (n := await c.locator(".chat-bubble.jason", has_text="are you there").count()) != 1:
+        fails.append(f"{tag}: {n} follow-up bubbles (want 1)")
+    if await c.locator(".chat-bubble.alice", has_text="Delivered").count():
+        fails.append(f"{tag}: a 'Delivered' notice bubble rendered")
 
     # ── 6b. hanging tool → watchdog stop + notice ─────────────────────
     await send(page, f"stall please ({tag})")
