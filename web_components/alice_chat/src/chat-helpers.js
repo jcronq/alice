@@ -680,6 +680,11 @@ export function frameDb(chunk) {
   return 20 * Math.log10(rms + 1e-9);
 }
 
+// After Alice's playback ends: the mic (iOS) stays closed, and the VAD keeps
+// its raised "she's talking" bar, this much longer, so the tail of her last
+// word can't become (part of) Jason's next message.
+export const CONV_REOPEN_GRACE_MS = 300;
+
 export function vadInit() {
   return {floor: null, inSpeech: false, onsetMs: 0, speechMs: 0, silenceMs: 0, totalMs: 0};
 }

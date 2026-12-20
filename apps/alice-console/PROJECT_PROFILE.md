@@ -130,6 +130,23 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     row → status-site surface frontmatter `input: voice`), and Alice's prompt/surface gets a
     one-line note that it's a speech transcript that may be misheard and that a short or
     garbled one isn't approval for anything consequential. Speaking's tools are unchanged.
+  - **Never drops speech:** anything said while Alice is Thinking (or while the previous clip
+    is still uploading/transcribing) gets its own provisional bubble at once and goes out as a
+    follow-up message (status-site / the daemon take mid-turn messages). Playback never starts
+    while Jason is mid-utterance (it waits), and if the iOS mic must pause anyway, what was
+    captured is sent, not discarded. After playback the mic (iOS) stays closed and the VAD keeps
+    its raised bar for `CONV_REOPEN_GRACE_MS` (300 ms) so her tail can't become his message.
+    Held transcripts (repeated / too short / unrecognized voice) show in the chat greyed with
+    **Tap to send** instead of being put in the composer. Browser pass (fake-mic bursts during
+    Thinking, during the STT upload, and with the reply landing mid-utterance; desktop + iPhone;
+    both backends): `python3 apps/alice-console/scripts/verify_conv_followup.py --out /tmp/followup-shots`.
+  - **Clip log** (`backend/clips.py`): every `/transcribe` clip is kept with its transcript, STT
+    ms, speaker verdict, the client's segment timings (mode, speech/preroll/trail ms, why it was
+    cut) and its outcome (sent / held / dropped / tap-sent / discarded, reported by the client).
+    `~/.local/share/alice-console/voice-clips/<date>/<id>.{wav,json}` (dir 700, files 600; knob
+    `ALICE_CONSOLE_VOICE_CLIPS_DIR`), capped at 2 GB (oldest first), behind the session, no
+    route serves the audio. Config → Voice → Voice clips shows the count/size and **Delete all
+    clips**. Fake backends keep none unless the knob is set.
   - **Latency** (end of speech → first audio) = VAD end-of-turn wait (0.8 s) + upload + STT
     (~0.1–0.15 s) + Alice's turn + first-sentence TTS (~0.25–0.3 s) + download. Each turn's
     breakdown is in `<alice-chat>._voiceMetrics`, the `alice-chat-voice-metrics` event, and a

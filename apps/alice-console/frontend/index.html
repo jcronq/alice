@@ -157,6 +157,16 @@
         <h4 class="section-sub-h">Speakers — voice ID</h4>
         <p class="muted small-note" id="speakersNote"></p>
         <div id="speakerCards" class="voice-cards"></div>
+        <h4 class="section-sub-h">Voice clips</h4>
+        <p class="muted small-note">Every voice message's audio is kept (with its transcript, timing and
+          what happened to it) so a misheard or lost message can be diagnosed, and so speaker ID can
+          learn voices later. Private to this host, never served; the oldest go first past the cap.</p>
+        <div class="voice-card clips-card">
+          <p class="voice-meta" id="clipStats">—</p>
+          <div class="voice-actions">
+            <button class="btn-link btn-danger" id="clipsDeleteBtn" type="button">Delete all clips</button>
+          </div>
+        </div>
       </section>
     </div>
   </section>
