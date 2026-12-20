@@ -196,7 +196,8 @@ def make_home(root: Path) -> Path:
     return home
 
 
-def start_console(root: Path, mode: str, ports: dict, bindir: Path) -> tuple[subprocess.Popen, str]:
+def start_console(root: Path, mode: str, ports: dict, bindir: Path,
+                  extra_env: dict | None = None) -> tuple[subprocess.Popen, str]:
     home = make_home(root)
     port = free_port()
     env = {
@@ -221,6 +222,7 @@ def start_console(root: Path, mode: str, ports: dict, bindir: Path) -> tuple[sub
         "ALICE_CONSOLE_SKIP_BOUNCE": "1",
         "FAKE_PODMAN_LOG": str(root / "podman.log"),
     }
+    env |= extra_env or {}
     if mode == "podman-exec":
         env |= {"ALICE_CONSOLE_INSTANCE": "experimental", "ALICE_CONSOLE_CONTAINER": "experimental-alice",
                 "ALICE_CONSOLE_CONTAINER_RUNTIME": "podman"}

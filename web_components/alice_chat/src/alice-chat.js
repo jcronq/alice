@@ -45,6 +45,22 @@
 //   alice-chat-voice  detail: {text}                 a transcript about to be sent
 //   alice-chat-conversation detail: {on, reason?}    conversation mode toggled
 //   alice-chat-voice-metrics detail: {total_ms, vad_ms, stt_ms, alice_ms, tts_ms, …}
+//   alice-chat-listen       detail: {kind: "table"|"transcript", on, reason?, game?, label?}
+//   alice-chat-table-verdict detail: {verdict}         table mode's classifier answer
+//   alice-chat-transcript   detail: {id, final, ok}     a transcript cleanup pass finished
+//
+// Voice modes (the grid button next to the conversation toggle; voice-url):
+//   Table — open mic at a game table; a diarized transcript of the table
+//     stays in one collapsible "Table talk" block. Alice gets a turn only when
+//     named ("Alice, …") or when `${voice-url}/table/classify` (word prefilter
+//     → local model) says a rules question came up; the turn carries the
+//     recent window + the game + a rules-expert framing (tableMessage). Text
+//     only unless the bar's read-aloud toggle is on.
+//   Transcribe — a separate view: raw lines stream to
+//     `${voice-url}/transcripts/<id>/lines` (append-only; unsaved ones kept in
+//     localStorage), periodic `/cleanup` passes return clean prose, margin
+//     notes and a rolling summary; Stop & save runs the final pass. Saved
+//     sessions: reopen, resume, download markdown.
 //
 // Live replies (optional, backend-driven): SSE events
 //   {type:"chat.draft", turn_id, reply_index, text}   whole reply text so far
@@ -167,12 +183,31 @@ import {
   commonPrefixLen,
   pausesMicForPlayback,
   convLabel,
+  CONV_END_SILENCE_MS,
+  LISTEN_MAX_UTTER_MS,
+  TABLE_GAMES,
+  TABLE_CLASSIFY_DEBOUNCE_MS,
+  TABLE_COOLDOWN_MS,
+  TABLE_NAME_WAIT_MS,
+  clipLines,
+  groupLines,
+  addressesAlice,
+  addressedOnly,
+  tableMessage,
+  parseTableMessage,
+  tableWindow,
+  txShouldCleanup,
+  TX_NOTE_LABELS,
+  TX_PENDING_KEY,
+  cleanedUpto,
+  fmtClock,
 } from "./chat-helpers.js";
 
 // Voice-mode icons (static markup; no emoji font needed).
 const MIC_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>';
 const SPEAKER_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M19 5a10 10 0 0 1 0 14"/><path class="mute" d="M22 9l-6 6M16 9l6 6"/></svg>';
 const CONV_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>';
+const MODES_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>';
 const STOP_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>';
 // 10 ms of silence: played inside a user gesture so iOS lets the same
 // <audio> element auto-play Alice's replies later.
@@ -202,6 +237,38 @@ const HTML = `
       <span class="jump-label"></span>
     </button>
   </div>
+  <section class="tx-view" part="transcript" hidden>
+    <div class="tx-bar" part="transcript-bar" data-state="">
+      <span class="tb-dot" aria-hidden="true"></span>
+      <span class="tx-state" part="transcript-state" aria-live="polite"></span>
+      <span class="tx-acts">
+        <button type="button" class="tx-btn tx-rec">Pause</button>
+        <button type="button" class="tx-btn tx-stop">Stop &amp; save</button>
+        <button type="button" class="tx-btn tx-list-btn">Sessions</button>
+        <button type="button" class="tx-btn tx-close">Chat</button>
+      </span>
+    </div>
+    <div class="tx-scroll">
+      <article class="tx-doc">
+        <h3 class="tx-title"></h3>
+        <section class="tx-summary" part="transcript-summary">
+          <h4>Summary</h4>
+          <div class="tx-summary-body"></div>
+        </section>
+        <div class="tx-seg">
+          <button type="button" data-v="clean" aria-pressed="true">Clean</button>
+          <button type="button" data-v="raw" aria-pressed="false">Raw</button>
+          <a class="tx-btn tx-dl" hidden>Download .md</a>
+        </div>
+        <div class="tx-body" part="transcript-body"></div>
+      </article>
+      <section class="tx-sessions" hidden>
+        <div class="tx-sessions-head"><h3>Transcripts</h3>
+          <button type="button" class="tx-btn tx-new">New transcript</button></div>
+        <ul class="tx-list"></ul>
+      </section>
+    </div>
+  </section>
   <div class="chat-working" part="working" hidden>
     <span class="working-dot" aria-hidden="true"></span>
     <span class="working-label">Alice is working…</span>
@@ -217,6 +284,15 @@ const HTML = `
       <span class="conv-dot" aria-hidden="true"></span>
       <span class="conv-label" part="conv-label" aria-live="polite"></span>
       <button type="button" class="conv-end" part="btn-conv-end">End</button>
+    </div>
+    <div class="table-bar" part="table-bar" data-state="" hidden>
+      <span class="tb-dot" aria-hidden="true"></span>
+      <span class="table-label" part="table-label" aria-live="polite"></span>
+      <button type="button" class="tb-btn table-resume" hidden>Resume</button>
+      <button type="button" class="tb-btn table-ask" title="Send the recent table talk to Alice now">Ask</button>
+      <button type="button" class="tb-btn table-tts" aria-pressed="false" aria-label="Read Alice's answers aloud"
+              title="Read Alice's answers aloud (off: text only)">${SPEAKER_SVG}</button>
+      <button type="button" class="tb-btn table-end">End</button>
     </div>
     <textarea
       part="textarea"
@@ -238,6 +314,8 @@ const HTML = `
         <button type="button" class="voice-btn conv" part="btn-conversation"
                 aria-pressed="false" aria-label="Conversation mode (hands-free)"
                 title="Conversation mode: just talk, Alice answers out loud">${CONV_SVG}</button>
+        <button type="button" class="voice-btn modes" part="btn-modes" aria-haspopup="dialog"
+                aria-label="Voice modes" title="Voice modes: conversation, table (rules expert), transcribe">${MODES_SVG}</button>
         <button type="button" class="voice-btn speaker" part="btn-speaker"
                 aria-pressed="false" aria-label="Speak Alice's replies"
                 title="Speak Alice's replies to voice messages">${SPEAKER_SVG}</button>
@@ -832,15 +910,15 @@ const STYLE = `
 @media (prefers-reduced-motion: reduce) { .voice-btn.mic.recording { animation: none; } }
 /* Conversation mode: toggle + a state bar above the textarea. */
 .voice-btn.conv[aria-pressed="true"] { background: var(--ac-primary); border-color: var(--ac-primary); color: #fff; }
-.conv-bar {
+.conv-bar, .table-bar {
   display: flex; align-items: center; gap: 8px; margin-bottom: 6px;
   padding: 6px 10px; border-radius: 10px; font-size: 0.85rem;
   border: 1px solid var(--ac-border, rgba(127,127,127,0.35));
 }
-.conv-bar[hidden] { display: none; }
-.conv-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conv-end { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
-.conv-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--ac-muted); flex: none; }
+.conv-bar[hidden], .table-bar[hidden] { display: none; }
+.conv-label, .table-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-end, .tb-btn { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
+.conv-dot, .tb-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--ac-muted); flex: none; }
 .conv-bar[data-state="listening"] .conv-dot { background: #2e9d57; animation: ac-conv-breathe 2.4s ease-in-out infinite; }
 .conv-bar[data-state="hearing"] { border-color: #d93a3a; }
 .conv-bar[data-state="hearing"] .conv-dot { background: #d93a3a; animation: ac-rec-pulse 0.9s ease-in-out infinite; }
@@ -848,7 +926,118 @@ const STYLE = `
 .conv-bar[data-state="speaking"] { border-color: var(--ac-primary); }
 .conv-bar[data-state="speaking"] .conv-dot { background: var(--ac-primary); animation: ac-conv-breathe 0.7s ease-in-out infinite; }
 @keyframes ac-conv-breathe { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.8); } }
-@media (prefers-reduced-motion: reduce) { .conv-dot { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .conv-dot, .tb-dot { animation: none !important; } }
+/* Table mode: a bar like conversation mode's + one live block of table talk. */
+.table-bar .tb-btn { padding: 0 10px; }
+.table-bar .table-label { white-space: normal; line-height: 1.25; }
+.table-bar .tb-btn:disabled { opacity: 0.45; cursor: default; }
+.table-bar .table-tts { display: inline-flex; align-items: center; }
+.table-bar .table-tts svg { width: 18px; height: 18px; }
+.table-bar .table-tts .mute { display: none; }
+.table-bar .table-tts[aria-pressed="false"] .wave { display: none; }
+.table-bar .table-tts[aria-pressed="false"] .mute { display: inline; }
+.table-bar .table-tts[aria-pressed="true"] { background: var(--ac-primary); border-color: var(--ac-primary); color: #fff; }
+.table-bar[data-state="listening"] .tb-dot { background: #2e9d57; animation: ac-conv-breathe 2.4s ease-in-out infinite; }
+.table-bar[data-state="hearing"] .tb-dot { background: #d9a03a; }
+.table-bar[data-state="thinking"] .tb-dot { background: #d9a03a; animation: ac-conv-breathe 1s ease-in-out infinite; }
+.table-bar[data-state="speaking"] .tb-dot { background: var(--ac-primary); }
+.table-bar[data-state="hearing"] { border-color: var(--ac-border, rgba(127,127,127,0.35)); }
+.chat-bubble.jason.table { background: rgba(127,127,127,0.08); border: 1px dashed var(--ac-border, rgba(127,127,127,0.35)); }
+.table-live, .chat-bubble .table-msg {
+  font-size: 0.85rem; color: var(--ac-muted);
+}
+.table-live {
+  margin: 6px var(--ac-pad); padding: 6px 10px; border: 1px dashed var(--ac-border, rgba(127,127,127,0.35));
+  border-radius: 8px; max-width: 85%;
+}
+.table-live[hidden] { display: none; }
+.table-live.ended { opacity: 0.6; }
+.table-live summary, .table-msg summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; gap: 6px; }
+.table-live summary::-webkit-details-marker, .table-msg summary::-webkit-details-marker { display: none; }
+.table-live summary::before, .table-msg summary::before { content: "▸"; font-size: 0.75rem; }
+.table-live details[open] summary::before, .table-msg details[open] summary::before { content: "▾"; }
+.tl-line { margin: 2px 0; line-height: 1.35; overflow-wrap: anywhere; }
+.tl-line b { color: var(--ac-fg); font-weight: 600; }
+.tl-last[hidden] { display: none; }
+.chat-bubble .table-msg .tl-lines { max-height: 40vh; overflow-y: auto; }
+.voice-btn.modes[aria-expanded="true"] { color: var(--ac-primary); border-color: var(--ac-primary); }
+.sheet-btn.mode-item { display: flex; flex-direction: column; gap: 2px; }
+.sheet-btn.mode-item b { font-weight: 600; }
+.sheet-btn.mode-item span { color: var(--ac-muted); font-size: 0.85rem; }
+/* Transcript mode: a separate view (a running document), not the chat. */
+.chat-shell.tx-mode .log-wrap, .chat-shell.tx-mode .chat-working,
+.chat-shell.tx-mode .chat-composer { display: none !important; }
+.tx-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tx-view[hidden] { display: none; }
+.tx-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px var(--ac-pad); border-bottom: 1px solid var(--ac-border); font-size: 0.85rem;
+}
+.tx-bar[data-state="listening"] .tb-dot, .tx-bar[data-state="speaking"] .tb-dot { background: #d93a3a; animation: ac-conv-breathe 2.4s ease-in-out infinite; }
+.tx-bar[data-state="hearing"] .tb-dot { background: #d93a3a; animation: ac-rec-pulse 0.9s ease-in-out infinite; }
+.tx-bar[data-state="finishing"] .tb-dot { background: #d9a03a; animation: ac-conv-breathe 1s ease-in-out infinite; }
+.tx-state { flex: 1 1 180px; min-width: 0; color: var(--ac-muted); }
+.tx-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.tx-btn {
+  min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--ac-border, rgba(127,127,127,0.35));
+  background: transparent; color: var(--ac-fg); cursor: pointer; font: inherit; font-size: 0.85rem;
+  display: inline-flex; align-items: center; text-decoration: none;
+}
+.tx-btn[hidden] { display: none; }
+.tx-btn:disabled { opacity: 0.45; cursor: default; }
+.tx-btn.tx-stop { border-color: #d93a3a; color: #ff8a8a; }
+.tx-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px var(--ac-pad) 24px; }
+.tx-doc[hidden], .tx-sessions[hidden] { display: none; }
+.tx-title { margin: 0 0 10px; font-size: 1.05rem; }
+.tx-summary {
+  border: 1px solid var(--ac-border); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px;
+  background: rgba(255,255,255,0.03);
+}
+.tx-summary h4 { margin: 0 0 4px; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ac-muted); }
+.tx-summary-body { font-size: 0.92rem; line-height: 1.45; }
+.tx-summary-body p { margin: 0.3em 0; }
+.tx-seg { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; }
+.tx-seg button {
+  min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--ac-border, rgba(127,127,127,0.35));
+  background: transparent; color: var(--ac-muted); cursor: pointer; font: inherit; font-size: 0.85rem;
+}
+.tx-seg button[aria-pressed="true"] { background: var(--ac-primary); border-color: var(--ac-primary); color: #fff; }
+.tx-seg .tx-dl { margin-left: auto; }
+.tx-chunk {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 30%); gap: 16px;
+  padding: 8px 0; border-bottom: 1px solid var(--ac-border);
+}
+.tx-text { line-height: 1.5; overflow-wrap: anywhere; }
+.tx-text p { margin: 0.35em 0; }
+.tx-chunk.fallback .tx-text { color: var(--ac-muted); }
+.tx-fallback-tag { font-size: 0.72rem; color: #d9a03a; text-transform: uppercase; letter-spacing: 0.04em; }
+.tx-margin { display: flex; flex-direction: column; gap: 6px; font-size: 0.8rem; border-left: 2px solid var(--ac-border); padding-left: 10px; }
+.tx-margin:empty { border-left-color: transparent; }
+.tx-note b { font-weight: 600; }
+.tx-note[data-kind="action"] b { color: #6ccf8e; }
+.tx-note[data-kind="decision"] b { color: #9ec7e8; }
+.tx-note[data-kind="question"] b { color: #e0a060; }
+.tx-note[data-kind="term"] b { color: #c9a0e0; }
+.tx-tail { margin-top: 10px; }
+.tx-tail-head { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ac-muted); margin-bottom: 4px; }
+.tx-line { font-size: 0.88rem; line-height: 1.4; margin: 3px 0; color: var(--ac-fg); overflow-wrap: anywhere; }
+.tx-line time { color: var(--ac-muted); font-size: 0.75rem; margin-right: 8px; font-variant-numeric: tabular-nums; }
+.tx-line.unsaved { opacity: 0.7; }
+.tx-line.tx-hearing { color: var(--ac-muted); font-style: italic; }
+.tx-sessions-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tx-sessions-head h3 { margin: 0; font-size: 1.05rem; }
+.tx-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.tx-item { border: 1px solid var(--ac-border); border-radius: 8px; padding: 8px 12px; }
+.tx-item-title { font-weight: 600; }
+.tx-item-meta { color: var(--ac-muted); font-size: 0.8rem; }
+.tx-item-summary { font-size: 0.85rem; margin: 4px 0; color: var(--ac-muted); }
+.tx-item-summary:empty { display: none; }
+.tx-item-acts { display: flex; gap: 6px; margin-top: 6px; }
+@media (max-width: 640px) {
+  .tx-chunk { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .tx-margin { border-left: 0; padding-left: 0; }
+  .tx-margin:not(:empty) { border-top: 1px dashed var(--ac-border); padding-top: 6px; }
+}
 .chat-bubble .ts .voice-tag { margin-left: 6px; font-style: italic; }
 .chat-bubble .ts .voice-tag[data-speaker="known"] { font-style: normal; font-weight: 600; }
 .chat-bubble .ts .voice-tag[data-speaker="unknown"] { color: #e0a060; }
@@ -1433,6 +1622,8 @@ export class AliceChatElement extends HTMLElement {
   disconnectedCallback() {
     _fitUnregister(this);
     if (this._conv) this._convStop("");
+    if (this._listen) this._lsnStop("");
+    clearInterval(this._txTimer);
     this._micAbort();
     this._stopSpeaking();
     if (this._onVis) { document.removeEventListener("visibilitychange", this._onVis); this._onVis = null; }
@@ -2022,7 +2213,13 @@ export class AliceChatElement extends HTMLElement {
     if (row.partial) el.classList.add("partial");
     const body = document.createElement("div");
     body.className = "body";
-    body.innerHTML = renderBody(row.text, this._marked);
+    const tm = parseTableMessage(row.text);
+    if (tm) {             // table mode: the transcript window, compact and collapsible
+      el.classList.add("table");
+      body.replaceChildren(this._tableMsgEl(tm));
+    } else {
+      body.innerHTML = renderBody(row.text, this._marked);
+    }
     const ts = document.createElement("span");
     ts.className = "ts";
     const when = fmtWhen(row.at);
@@ -2637,6 +2834,7 @@ export class AliceChatElement extends HTMLElement {
     const was = this._working;
     this._working = !!on;
     if (this._conv && was !== this._working) this._convPaint();
+    if (this._listen && was !== this._working) this._lsnPaint();
     this._working_el.hidden = !on;
     // Showing/hiding the bar resizes the log: stay pinned to the latest.
     if (was !== this._working) this._repin();
@@ -2696,6 +2894,8 @@ export class AliceChatElement extends HTMLElement {
   // A new row / draft landed at the bottom: follow it when stuck,
   // otherwise count it on the jump button.
   _afterAppend({count = true} = {}) {
+    const tl = this._listen && this._listen.box;
+    if (tl && tl.parentNode === this._log && tl !== this._log.lastChild) this._log.appendChild(tl);
     if (this._stickToBottom) {
       this._log.scrollTop = this._log.scrollHeight;
     } else if (count) {
@@ -3299,6 +3499,7 @@ export class AliceChatElement extends HTMLElement {
     await this._loadHistory();
     // Held voice clips live only here, not in history: keep them.
     for (const box of this._heldBubbles || []) this._log?.appendChild(box);
+    if (this._listen && this._listen.box) this._log?.appendChild(this._listen.box);
     if (this._log) this._log.scrollTop = this._log.scrollHeight;
     this._updateJump();
   }
@@ -3325,6 +3526,16 @@ export class AliceChatElement extends HTMLElement {
     this._stopBtn = r.querySelector(".voice-btn.stop");
     this._voiceStatus = r.querySelector(".voice-status");
     this._convBar = r.querySelector(".conv-bar");
+    this._shell = r.querySelector(".chat-shell");
+    this._modesBtn = r.querySelector(".voice-btn.modes");
+    this._tableBar = r.querySelector(".table-bar");
+    this._txView = r.querySelector(".tx-view");
+    this._txBar = r.querySelector(".tx-bar");
+    this._txStateEl = r.querySelector(".tx-state");
+    this._txDocEl = r.querySelector(".tx-doc");
+    this._txSessionsEl = r.querySelector(".tx-sessions");
+    this._listen = null;        // table / transcript open mic (see _lsnStart)
+    this._tx = null;            // the transcript session on screen
     this._convLabelEl = r.querySelector(".conv-label");
     this._rec = null;           // {t0, latched, wantStop, mic, chunks, timer}
     this._voiceBusy = false;    // transcribing
@@ -3364,6 +3575,34 @@ export class AliceChatElement extends HTMLElement {
       if (this._conv) this._convStop("off"); else this._convStart();
     });
     r.querySelector(".conv-end").addEventListener("click", () => this._convStop("off"));
+    this._modesBtn.addEventListener("click", () => this._openModeSheet());
+    const tb = this._tableBar;
+    tb.querySelector(".table-end").addEventListener("click", () => this._lsnStop("off"));
+    tb.querySelector(".table-resume").addEventListener("click", () => this._lsnResume());
+    tb.querySelector(".table-ask").addEventListener("click", () => {
+      if (this._listen && this._listen.kind === "table") this._tableAsk(this._listen, "manual");
+    });
+    tb.querySelector(".table-tts").addEventListener("click", (e) => {
+      const L = this._listen;
+      if (!L || L.kind !== "table") return;
+      L.tts = !L.tts;
+      e.currentTarget.setAttribute("aria-pressed", L.tts ? "true" : "false");
+      if (L.tts) this._unlockAudio(); else this._stopSpeaking();
+    });
+    const tv = this._txView;
+    tv.querySelector(".tx-rec").addEventListener("click", () => this._txToggleRec());
+    tv.querySelector(".tx-stop").addEventListener("click", () => this._txStop());
+    tv.querySelector(".tx-list-btn").addEventListener("click", () => this._txShowSessions());
+    tv.querySelector(".tx-close").addEventListener("click", () => this._txCloseView());
+    tv.querySelector(".tx-new").addEventListener("click", () => {
+      if (this._listen && this._listen.kind === "transcript") this._lsnStop("");
+      this._txStartNew();
+    });
+    tv.querySelectorAll(".tx-seg button").forEach(b => b.addEventListener("click", () => {
+      this._txViewMode = b.dataset.v;
+      if (this._tx) { this._tx.view = b.dataset.v; this._txRender(); }
+    }));
+    if (this._voiceUrl) this._txRecoverPending();
     this._spkBtn.addEventListener("click", () => {
       this._speakOn = !this._speakOn;
       try { globalThis.localStorage?.setItem(SPEAK_PREF_KEY, this._speakOn ? "1" : "0"); } catch {}
@@ -3373,12 +3612,15 @@ export class AliceChatElement extends HTMLElement {
     this._stopBtn.addEventListener("click", () => { this._convMuteReplies(); this._stopSpeaking(); });
     this.addEventListener("alice-chat-reply", (e) => {
       const row = e.detail && e.detail.row;
-      if (this._conv) this._convOnReply(row); else this._maybeSpeak(row);
+      if (this._conv) this._convOnReply(row);
+      else if (this._listen && this._listen.kind === "table") this._tableOnReply(row);
+      else if (!this._listen) this._maybeSpeak(row);
     });
     if (this._onVis) document.removeEventListener("visibilitychange", this._onVis);
     this._onVis = () => {
       if (!document.hidden) return;
       if (this._conv) this._convStop("hidden");
+      if (this._listen) this._lsnHidden();
       this._micAbort();
     };
     document.addEventListener("visibilitychange", this._onVis);
@@ -3472,8 +3714,10 @@ export class AliceChatElement extends HTMLElement {
       mic.live = true;
       if (this._rec) this._paintMic();
       if (this._conv) this._convPaint();
+      if (this._listen) this._lsnPaint();
     }
     if (this._conv) { this._convPcm(mic, chunk); return; }
+    if (this._listen) { this._lsnPcm(mic, chunk); return; }
     const rec = this._rec;
     if (rec && rec.mic === mic) rec.chunks.push(chunk);
     else mic.ring = trimPreroll([...mic.ring, chunk], Math.round(mic.rate * PTT_PREROLL_MS / 1000));
@@ -3493,15 +3737,16 @@ export class AliceChatElement extends HTMLElement {
 
   _armMicIdle() {
     const mic = this._mic;
-    if (!mic || this._conv) return;
+    if (!mic || this._conv || this._listen) return;
     clearTimeout(mic.idle);
-    mic.idle = setTimeout(() => { if (this._mic === mic && !this._rec && !this._conv) this._releaseMic(); }, MIC_WARM_MS);
+    mic.idle = setTimeout(() => { if (this._mic === mic && !this._rec && !this._conv && !this._listen) this._releaseMic(); }, MIC_WARM_MS);
   }
 
   _micPress() {
     if (this._voiceBusy) return;
     // Push-to-talk takes over from conversation mode.
     if (this._conv) this._convStop("ptt");
+    if (this._listen) this._lsnStop("ptt");
     if (this._rec) {            // second tap of a latched recording → send
       if (this._rec.latched) this._micStop(true);
       return;
@@ -3657,6 +3902,7 @@ export class AliceChatElement extends HTMLElement {
     // In conversation mode, never talk over Jason mid-sentence; the
     // queue plays once his utterance has been handled.
     if (this._conv && this._conv.utter) return;
+    if (this._listen && this._listen.utter) return;   // table mode: never talk over the table
     if (!this._speakingNow) this._drainSpeech();
   }
 
@@ -3683,11 +3929,13 @@ export class AliceChatElement extends HTMLElement {
     // Jason is talking: hold the queue (it drains when his utterance ends),
     // so playback can't pause the mic (iOS) or talk over him.
     if (conv && conv.utter) return;
+    if (this._listen && this._listen.utter) return;
     // WebKit (navigator.audioSession): an open mic plays replies through
     // the earpiece at call volume, so close it; the next press reopens it.
     // Conversation mode pauses it (keeping the AudioContext) and reopens
     // it once Alice is done.
     if (conv) { if (conv.pauseForPlay) this._convPauseMic(); }
+    else if (this._listen) { if (this._listen.pauseForPlay) this._lsnPauseMic(); }
     else if (!this._rec && navigator.audioSession) this._releaseMic();
     this._speakingNow = true;
     this._stopBtn.hidden = false;
@@ -3737,6 +3985,7 @@ export class AliceChatElement extends HTMLElement {
       this._readAloudDone();
       if (this._stopBtn) this._stopBtn.hidden = true;
       if (this._conv) this._convAfterSpeech();
+      else if (this._listen) this._lsnAfterSpeech();
       else if (!this._rec && !this._voiceBusy) this._setVoiceStatus("");
     }
   }
@@ -3754,6 +4003,7 @@ export class AliceChatElement extends HTMLElement {
     this._readAloudDone();
     if (this._stopBtn) this._stopBtn.hidden = true;
     if (this._conv) { if (was) this._convAfterSpeech(); }
+    else if (this._listen) { if (was) this._lsnAfterSpeech(); }
     else if (this._voiceStatus && !this._rec && !this._voiceBusy) this._setVoiceStatus("");
   }
 
@@ -3762,6 +4012,7 @@ export class AliceChatElement extends HTMLElement {
     const why = this._micWhyNot();
     if (why) { this._showComposerError(why); return; }
     if (this._rec) this._micStop(false);
+    if (this._listen) this._lsnStop("conv");
     this._stopSpeaking();
     this._unlockAudio();        // inside the tap: lets replies auto-play (iOS)
     const pauseForPlay = pausesMicForPlayback({
@@ -4356,6 +4607,904 @@ export class AliceChatElement extends HTMLElement {
     for (const [k, el] of [...this._liveBubbles]) {
       if (key === null || k === key) { el.remove(); this._liveBubbles.delete(k); }
     }
+  }
+
+  // ── voice modes picker (Conversation / Table / Transcribe) ──
+  // One sheet (the message-actions sheet's shell). Conversation keeps its
+  // own one-tap button; Table and Transcribe start from here.
+  _modeBtn(title, desc, onClick, action) {
+    const b = this._btn("", "mode-item", onClick, action);
+    const t = document.createElement("b");
+    t.textContent = title;
+    const d = document.createElement("span");
+    d.textContent = desc;
+    b.append(t, d);
+    return b;
+  }
+
+  _openModeSheet() {
+    if (this._sheetEl) this._sheetEl.classList.remove("selected");
+    this._sheetEl = null;
+    this._sheetRow = null;
+    this._shadow.querySelector(".sheet-excerpt").textContent = "Voice modes";
+    const L = this._listen;
+    const items = [];
+    if (L && L.kind === "table") {
+      items.push(this._modeBtn("End table mode", `Stop listening to the ${L.label} table.`,
+        () => { this._closeMenu(); this._lsnStop("off"); }, "mode-table-end"));
+    }
+    items.push(this._modeBtn("Conversation", "Hands-free: talk with Alice, she answers out loud.",
+      () => { this._closeMenu(); if (!this._conv) this._convStart(); }, "mode-conv"));
+    items.push(this._modeBtn("Table", "Alice listens to your game and weighs in on rules questions.",
+      () => this._tableSetupSheet(), "mode-table"));
+    const live = this._tx && this._tx.doc && this._tx.doc.status === "live";
+    items.push(this._modeBtn(live ? "Transcribe (open)" : "Transcribe",
+      "Open mic → a running transcript, cleaned up, with a summary and margin notes.",
+      () => { this._closeMenu(); this._txPick(); }, "mode-transcript"));
+    items.push(this._modeBtn("Transcripts…", "Saved transcripts: reopen, resume, download.",
+      () => { this._closeMenu(); this._txShowSessions(); }, "mode-transcripts"));
+    items.push(this._btn("Cancel", "", () => this._closeMenu(), "cancel"));
+    this._sheetBody(...items);
+    this._sheetBackdrop.hidden = false;
+    const first = this._sheetBackdrop.querySelector(".sheet-btn");
+    if (first) first.focus({preventScroll: true});
+  }
+
+  _tableSetupSheet() {
+    this._shadow.querySelector(".sheet-excerpt").textContent = "Table mode · which game?";
+    const start = (id, label) => { this._closeMenu(); this._tableStart(id, label); };
+    const items = TABLE_GAMES.filter(g => g.id !== "other")
+      .map(g => this._btn(g.label, "", () => start(g.id, g.label), "game-" + g.id));
+    items.push(this._btn("Other…", "", () => {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "sheet-input";
+      input.placeholder = "Which game? (e.g. Pathfinder 2e, Catan)";
+      input.maxLength = 60;
+      const go = () => { const v = input.value.trim(); if (v) start("other", v); };
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+      this._sheetBody(input, this._btn("Start table mode", "primary", go, "game-start"),
+        this._btn("Cancel", "", () => this._closeMenu(), "cancel"));
+      input.focus();
+    }, "game-other"));
+    items.push(this._note("Alice stays quiet unless someone says “Alice, …” or a rules question "
+      + "comes up. Answers are text only; turn on read-aloud in the table bar."));
+    items.push(this._btn("Cancel", "", () => this._closeMenu(), "cancel"));
+    this._sheetBody(...items);
+  }
+
+  // ── open mic: table mode + transcript mode ──
+  // Same capture as conversation mode (warm Web Audio mic, energy VAD with
+  // pre-roll, /transcribe with Silero + Parakeet + speaker ID + per-word
+  // diarization), but nothing is sent per utterance: each clip becomes
+  // speaker-labelled lines handed to the mode (L.sink), in the order they
+  // were spoken. Clips still transcribing when the mode stops are still
+  // delivered (transcript mode never loses what was heard).
+  _lsnStart(kind, opts = {}) {
+    const why = this._micWhyNot();
+    if (why) { this._lsnError(kind, why); return null; }
+    if (this._conv) this._convStop("");
+    if (this._listen) this._lsnStop("");
+    if (this._rec) this._micStop(false);
+    this._stopSpeaking();
+    this._unlockAudio();
+    const pauseForPlay = pausesMicForPlayback({
+      hasAudioSession: !!navigator.audioSession,
+      maxTouchPoints: navigator.maxTouchPoints || 0,
+      ua: navigator.userAgent || "",
+    });
+    const L = {
+      kind, pauseForPlay, vad: vadInit(), ring: [], utter: null, seq: 0, next: 1,
+      ready: new Map(), inflight: 0, micPaused: false, paused: false,
+      lastSpeechEnd: performance.now(), speechMs: 0, err: "", ...opts,
+    };
+    this._listen = L;
+    this._lsnOpenMic();
+    return L;
+  }
+
+  _lsnOpenMic() {
+    const L = this._listen;
+    if (!L) return;
+    L.reopening = true;
+    let p;
+    try { p = this._openMic({aec: !L.pauseForPlay}); } catch (err) { p = Promise.reject(err); }
+    p.then(() => {
+      L.reopening = false;
+      if (this._listen !== L) return;
+      L.micPaused = false;
+      L.paused = false;
+      L.err = "";
+      L.vad = vadInit();
+      L.ring = [];
+      L.everOpened = true;
+      this._lsnPaint();
+    }).catch((err) => {
+      L.reopening = false;
+      if (this._listen !== L || (err && err.message === "mic closed")) return;
+      L.micPaused = true;
+      L.paused = true;
+      L.err = micErrorText(err);
+      this._lsnPaint();
+    });
+    this._lsnPaint();
+  }
+
+  _lsnPcm(mic, chunk) {
+    const L = this._listen;
+    if (!L || L.micPaused) return;
+    const frameMs = chunk.length / mic.rate * 1000;
+    const playing = this._speakingNow || performance.now() < (L.quietUntil || 0);
+    const {st, event} = vadStep(L.vad, frameDb(chunk), frameMs, {playing, maxMs: LISTEN_MAX_UTTER_MS});
+    L.vad = st;
+    if (event === "start") {
+      L.seq += 1;
+      const preroll = L.ring.reduce((a, x) => a + x.length, 0);
+      L.utter = {chunks: [...L.ring, chunk], rate: mic.rate, seq: L.seq, echo: playing,
+                 prerollMs: Math.round(preroll / mic.rate * 1000)};
+      L.ring = [];
+      this._lsnPaint();
+      return;
+    }
+    if (L.utter) {
+      L.utter.chunks.push(chunk);
+      if (event === "end") {
+        const u = L.utter;
+        L.utter = null;
+        const drop = Math.max(0, Math.round((st.silenceMs - CONV_TRAIL_KEEP_MS) * mic.rate / 1000));
+        const pcm = concatF32(u.chunks);
+        const clip = drop ? pcm.subarray(0, Math.max(0, pcm.length - drop)) : pcm;
+        L.lastSpeechEnd = performance.now() - st.silenceMs;
+        this._lsnClip(L, clip, mic.rate, st.speechMs, u, st.silenceMs >= CONV_END_SILENCE_MS ? "vad" : "max");
+        if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
+      }
+      return;
+    }
+    L.ring = trimPreroll([...L.ring, chunk], Math.round(mic.rate * CONV_PREROLL_MS / 1000));
+  }
+
+  // One VAD segment → lines, delivered strictly in spoken order.
+  async _lsnClip(L, pcm, rate, speechMs, u, cut) {
+    if (speechMs < CONV_MIN_SPEECH_MS) { this._lsnDeliver(L, u.seq, null); return; }
+    L.speechMs += speechMs;
+    L.inflight += 1;
+    this._lsnPaint();
+    let res = null;
+    try {
+      res = await this._transcribe(pcm, rate, {mode: L.kind, speech_ms: Math.round(speechMs),
+        preroll_ms: u.prerollMs || 0, cut});
+    } catch (err) {
+      L.err = `Transcription failed: ${err.message || err}`;
+    }
+    L.inflight -= 1;
+    const text = res ? res.text : "";
+    let lines = null;
+    if (res && !res.noise && transcriptVerdict(text).action !== "drop") {
+      this._clipOutcome(res, "transcribed", L.kind);
+      const at = new Date().toISOString();
+      lines = clipLines(text, res.speaker).map(l => ({...l, at, echo: !!u.echo}));
+    } else if (res) {
+      this._clipOutcome(res, "dropped", res.noise ? "noise" : "empty");
+    }
+    this._lsnDeliver(L, u.seq, lines);
+    this._lsnPaint();
+  }
+
+  _lsnDeliver(L, seq, lines) {
+    L.ready.set(seq, lines);
+    while (L.ready.has(L.next)) {
+      const ls = L.ready.get(L.next);
+      L.ready.delete(L.next);
+      L.next += 1;
+      if (ls && ls.length && L.sink) L.sink(ls);
+    }
+  }
+
+  // iOS: the open mic would route Alice's read-aloud answer to the earpiece,
+  // so it is closed while she talks (what was being said is still kept).
+  _lsnPauseMic({user = false} = {}) {
+    const L = this._listen;
+    if (!L || L.micPaused) return;
+    L.micPaused = true;
+    if (user) L.paused = true;
+    const u = L.utter;
+    L.utter = null;
+    if (u) this._lsnClip(L, concatF32(u.chunks), u.rate, L.vad.speechMs || 0, u, "mic-paused");
+    this._releaseMic({keepCtx: !user});
+    this._lsnPaint();
+  }
+
+  _lsnAfterSpeech() {
+    const L = this._listen;
+    if (!L) return;
+    L.quietUntil = performance.now() + CONV_REOPEN_GRACE_MS;
+    if (L.micPaused && !L.paused) {
+      clearTimeout(L.reopenTimer);
+      L.reopenTimer = setTimeout(() => {
+        if (this._listen === L && L.micPaused && !L.paused && !this._speakingNow) this._lsnOpenMic();
+      }, CONV_REOPEN_GRACE_MS + 5);
+    }
+    this._lsnPaint();
+  }
+
+  _lsnResume() {              // a tap: reopen a paused mic
+    const L = this._listen;
+    if (!L) return;
+    this._unlockAudio();
+    L.paused = false;
+    this._lsnOpenMic();
+  }
+
+  _lsnStop(reason) {
+    const L = this._listen;
+    if (!L) return;
+    const u = L.utter;
+    L.utter = null;
+    // Never lose what was being said as it stopped (transcript mode).
+    if (u && L.kind === "transcript") this._lsnClip(L, concatF32(u.chunks), u.rate, L.vad.speechMs || 0, u, "stop");
+    this._listen = null;
+    clearTimeout(L.reopenTimer);
+    clearTimeout(L.classifyTimer);
+    clearTimeout(L.nameTimer);
+    this._stopSpeaking();
+    this._releaseMic();
+    if (this._keepCtx) { try { this._keepCtx.close(); } catch {} this._keepCtx = null; }
+    if (L.kind === "table") this._tableEnded(L, reason);
+    else this._txPaint();
+    this._emit("alice-chat-listen", {kind: L.kind, on: false, reason});
+  }
+
+  _lsnHidden() {
+    const L = this._listen;
+    if (!L) return;
+    if (L.kind === "table") this._lsnStop("hidden");
+    else { this._lsnPauseMic({user: true}); L.note = "paused: the tab was hidden"; this._txPaint(); }
+  }
+
+  _lsnState(L = this._listen) {
+    if (!L) return "";
+    if (L.paused) return "paused";
+    if (L.utter) return "hearing";
+    if (this._speakingNow) return "speaking";
+    if (L.micPaused || !this._mic || !this._mic.live) return "starting";
+    return "listening";
+  }
+
+  _lsnPaint() {
+    const L = this._listen;
+    if (!L) return;
+    if (L.kind === "table") this._tablePaint();
+    else this._txPaint();
+  }
+
+  _lsnError(kind, msg) {
+    if (kind === "transcript" && this._txStateEl) {
+      this._txOpenView();
+      this._txStateEl.textContent = msg;
+    } else {
+      this._showComposerError(msg);
+    }
+  }
+
+  // ── table mode ──
+  // A stored table-mode message: "🎲 game · why · N lines" (expands to the
+  // whole window) with the last line or two — usually the question — shown.
+  _tableMsgEl(tm) {
+    const box = document.createElement("div");
+    box.className = "table-msg";
+    const det = document.createElement("details");
+    const sum = document.createElement("summary");
+    const n = tm.lines.length;
+    sum.textContent = `Table · ${tm.game}${tm.trigger ? " · " + tm.trigger : ""} · ${n} line${n === 1 ? "" : "s"} of table talk`;
+    const groups = groupLines(tm.lines);
+    const mk = (gs) => gs.map(g => {
+      const d = document.createElement("div");
+      d.className = "tl-line";
+      if (g.speaker) {
+        const b = document.createElement("b");
+        b.textContent = g.speaker + ": ";
+        d.appendChild(b);
+      }
+      d.appendChild(document.createTextNode(g.text));
+      return d;
+    });
+    const all = document.createElement("div");
+    all.className = "tl-lines";
+    all.append(...mk(groups));
+    det.append(sum, all);
+    const last = document.createElement("div");
+    last.className = "tl-last";
+    last.append(...mk(groups.slice(-2)));
+    det.addEventListener("toggle", () => { last.hidden = det.open; });
+    box.append(det, last);
+    return box;
+  }
+
+  _tableStart(game, label) {
+    const L = this._lsnStart("table", {
+      game, label, lines: [], sentUpto: 0, lastAskAt: 0, askedAt: 0, tts: false,
+      box: null, classifying: false, verdict: "",
+    });
+    if (!L) return;
+    L.sink = (lines) => this._tableAdd(L, lines);
+    this._tableBar.hidden = false;
+    this._tableBar.querySelector(".table-tts").setAttribute("aria-pressed", "false");
+    this._tablePaint();
+    this._emit("alice-chat-listen", {kind: "table", on: true, game, label});
+  }
+
+  _tableEnded(L, reason) {
+    this._tableBar.hidden = true;
+    this._tableBar.dataset.state = "";
+    if (L.box && !L.lines.slice(L.sentUpto).length) { L.box.remove(); }
+    else if (L.box) L.box.classList.add("ended");
+    const msg = {hidden: "Table mode ended (tab hidden).", ptt: "Table mode ended (push-to-talk).",
+                 conv: "Table mode ended (conversation mode)."}[reason];
+    this._setVoiceStatus(msg || "");
+  }
+
+  _tableAdd(L, lines) {
+    if (this._listen !== L) return;     // heard just before End: the mode is gone
+    L.lines.push(...lines);
+    this._tableRenderLive(L);
+    // Talking over Alice's read-aloud answer still counts when it names her;
+    // only the classifier ignores what was heard while she was audible (echo).
+    const named = lines.find(l => addressesAlice(l.text));
+    const fresh = lines.filter(l => !l.echo || l === named);
+    if (!fresh.length) return;
+    if (named) {
+      clearTimeout(L.nameTimer);
+      if (addressedOnly(named.text) && fresh[fresh.length - 1] === named) {
+        // "Alice?" on its own: the question is the next thing said.
+        L.nameWait = true;
+        L.nameTimer = setTimeout(() => {
+          if (this._listen === L && L.nameWait) { L.nameWait = false; this._tableAsk(L, "name"); }
+        }, TABLE_NAME_WAIT_MS);
+        this._tablePaint();
+        return;
+      }
+      L.nameWait = false;
+      this._tableAsk(L, "name");
+      return;
+    }
+    if (L.nameWait) {
+      L.nameWait = false;
+      clearTimeout(L.nameTimer);
+      this._tableAsk(L, "name");
+      return;
+    }
+    this._tableScheduleClassify(L, TABLE_CLASSIFY_DEBOUNCE_MS);
+  }
+
+  _tableScheduleClassify(L, ms) {
+    clearTimeout(L.classifyTimer);
+    L.classifyTimer = setTimeout(() => this._tableClassify(L), ms);
+  }
+
+  async _tableClassify(L) {
+    if (this._listen !== L || L.asking) return;
+    if (L.utter) { this._tableScheduleClassify(L, TABLE_CLASSIFY_DEBOUNCE_MS); return; }
+    const cool = TABLE_COOLDOWN_MS - (performance.now() - L.lastAskAt);
+    if (L.lastAskAt && cool > 0) { this._tableScheduleClassify(L, cool + 50); return; }
+    if (L.classifying) { L.classifyAgain = true; return; }
+    const fresh = L.lines.slice(L.sentUpto).filter(l => !l.echo);
+    if (!fresh.length) return;
+    L.classifying = true;
+    let verdict = null;
+    try {
+      const r = await fetch(this._voiceUrl + "/table/classify", {
+        method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({game: L.game, game_label: L.label,
+          lines: tableWindow(L.lines, L.sentUpto, {max: 12, context: 3}).map(l => ({speaker: l.speaker, text: l.text}))}),
+      });
+      if (r.ok) verdict = await r.json();
+    } catch {}
+    L.classifying = false;
+    if (this._listen !== L) return;
+    L.verdict = verdict ? (verdict.rules ? "rules" : verdict.via) : "error";
+    this._emit("alice-chat-table-verdict", {verdict});
+    if (verdict && verdict.rules) { this._tableAsk(L, "rules"); return; }
+    if (L.classifyAgain) { L.classifyAgain = false; this._tableScheduleClassify(L, 0); }
+  }
+
+  // Send the recent window to Speaking (one turn), framed for the game.
+  async _tableAsk(L, trigger) {
+    if (this._listen !== L || L.asking) return;
+    const win = tableWindow(L.lines, L.sentUpto);
+    if (!win.length) return;
+    clearTimeout(L.classifyTimer);
+    L.sentUpto = L.lines.length;
+    L.lastAskAt = performance.now();
+    L.askedAt = Date.now() / 1000;
+    L.asking = true;
+    this._tableRenderLive(L);
+    this._tablePaint();
+    try {
+      await this._doSend(tableMessage({gameLabel: L.label, trigger, lines: win}), {});
+    } finally {
+      L.asking = false;
+      this._tablePaint();
+    }
+  }
+
+  _tableOnReply(row) {
+    const L = this._listen;
+    if (!L || !row || row.from !== "alice") return;
+    // An answer that landed while read-aloud was off is never read out later
+    // (turning it on means "from now on").
+    if (!L.tts) { this._spoken.add(spokenKey(row)); return; }
+    if (!shouldSpeakRow(row, {speakOn: true, voiceSentAt: L.askedAt, spoken: this._spoken, slackSec: 0})) return;
+    this._spoken.add(spokenKey(row));
+    speakableChunks(row.text, 0, {final: true}).chunks.forEach(t => this._enqueueSpeech(t));
+  }
+
+  _tablePaint() {
+    const L = this._listen;
+    const bar = this._tableBar;
+    if (!bar || !L || L.kind !== "table") return;
+    let st = this._lsnState(L);
+    if (st === "listening" && (L.asking || (this._working && L.askedAt))) st = "thinking";
+    bar.dataset.state = st;
+    const txt = {
+      starting: "Starting mic…",
+      listening: L.nameWait ? "Listening · go on, I'm listening" : "Listening for rules questions",
+      hearing: "Hearing the table…",
+      thinking: "Alice is checking the rules…",
+      speaking: "Reading Alice's answer",
+      paused: L.err ? `Mic paused (${L.err})` : "Mic paused",
+    }[st] || "";
+    bar.querySelector(".table-label").textContent = `${L.label} · ${txt}`;
+    bar.querySelector(".table-resume").hidden = st !== "paused";
+    bar.querySelector(".table-ask").disabled = !L.lines.slice(L.sentUpto).length || !!L.asking;
+    this._setVoiceStatus("");
+  }
+
+  // The table talk since Alice last answered: one compact, collapsible block
+  // kept at the end of the thread (never a bubble per utterance).
+  _tableRenderLive(L) {
+    let box = L.box;
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "table-live";
+      box.setAttribute("part", "table-live");
+      const det = document.createElement("details");
+      const sum = document.createElement("summary");
+      const lines = document.createElement("div");
+      lines.className = "tl-lines";
+      det.append(sum, lines);
+      const last = document.createElement("div");
+      last.className = "tl-last";
+      box.append(det, last);
+      L.box = box;
+    }
+    const since = L.lines.slice(L.sentUpto);
+    const groups = groupLines(since);
+    box.hidden = !groups.length;
+    box.querySelector("summary").textContent =
+      `Table talk · ${since.length} line${since.length === 1 ? "" : "s"}`
+      + (L.sentUpto ? " since Alice last answered" : "");
+    const fill = (el, gs) => el.replaceChildren(...gs.map(g => {
+      const d = document.createElement("div");
+      d.className = "tl-line";
+      const b = document.createElement("b");
+      b.textContent = g.speaker + ": ";
+      d.append(b, document.createTextNode(g.text));
+      return d;
+    }));
+    fill(box.querySelector(".tl-lines"), groups);
+    fill(box.querySelector(".tl-last"), groups.slice(-2));
+    box.querySelector(".tl-last").hidden = box.querySelector("details").open;
+    if (!box._wired) {
+      box._wired = true;
+      box.querySelector("details").addEventListener("toggle", () => {
+        box.querySelector(".tl-last").hidden = box.querySelector("details").open;
+      });
+    }
+    if (this._log && (box.parentNode !== this._log || box !== this._log.lastChild)) this._log.appendChild(box);
+    this._repin();
+  }
+
+  // ── transcript mode (a separate view: a running document, not chat) ──
+  _txPick() {
+    if (this._tx && this._tx.doc && this._tx.doc.status === "live") { this._txOpenView(); return; }
+    this._txStartNew();
+  }
+
+  _txOpenView() {
+    this._shell.classList.add("tx-mode");
+    this._txView.hidden = false;
+    this._txSessionsEl.hidden = true;
+    this._txDocEl.hidden = false;
+  }
+
+  _txCloseView() {
+    if (this._listen && this._listen.kind === "transcript") this._lsnPauseMic({user: true});
+    this._shell.classList.remove("tx-mode");
+    this._txView.hidden = true;
+    this._repin();
+  }
+
+  async _txStartNew() {
+    this._txOpenView();
+    const tx = {doc: null, pending: [], uploading: false, cleaning: false, speechSince: 0, view: this._txViewMode || "clean"};
+    this._tx = tx;
+    this._txStartListening(tx);    // inside the tap (iOS): the mic first, the session in parallel
+    this._txRender();
+    await this._txEnsureDoc(tx);
+    this._txRender();
+  }
+
+  async _txEnsureDoc(tx) {
+    if (tx.doc) return true;
+    if (tx.creating) return tx.creating;
+    tx.creating = (async () => {
+      try {
+        const r = await fetch(this._voiceUrl + "/transcripts", {
+          method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"}, body: "{}"});
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        tx.doc = await r.json();
+        tx.err = "";
+        return true;
+      } catch (err) {
+        tx.err = `Couldn't create the session yet (${err.message || err}); lines are kept and retried.`;
+        return false;
+      } finally {
+        tx.creating = null;
+      }
+    })();
+    return tx.creating;
+  }
+
+  _txStartListening(tx) {
+    const L = this._lsnStart("transcript");
+    if (!L) return;
+    L.sink = (lines) => this._txAdd(tx, lines);
+    tx.listen = L;
+    clearInterval(this._txTimer);
+    this._txTimer = setInterval(() => this._txTick(), 1000);
+    this._emit("alice-chat-listen", {kind: "transcript", on: true});
+    this._txPaint();
+  }
+
+  _txAdd(tx, lines) {
+    for (const l of lines) {
+      tx.pending.push({cid: newClientId().slice(0, 32), at: l.at, speaker: l.speaker, text: l.text});
+    }
+    if (tx.listen) tx.speechSince = tx.listen.speechMs;
+    this._txSavePending(tx);
+    if (this._tx === tx) this._txRender({tail: true});
+    this._txFlush(tx);
+  }
+
+  // Lines not yet acknowledged by the server survive a reload / crash.
+  _txSavePending(tx) {
+    try {
+      if (tx.pending.length) {
+        globalThis.localStorage?.setItem(TX_PENDING_KEY, JSON.stringify({id: tx.doc ? tx.doc.id : null, lines: tx.pending}));
+      } else {
+        globalThis.localStorage?.removeItem(TX_PENDING_KEY);
+      }
+    } catch {}
+  }
+
+  async _txFlush(tx) {
+    if (tx.uploading || !tx.pending.length) return;
+    tx.uploading = true;
+    try {
+      if (!(await this._txEnsureDoc(tx))) throw new Error("no session");
+      const batch = tx.pending.slice(0, 200);
+      const r = await fetch(`${this._voiceUrl}/transcripts/${encodeURIComponent(tx.doc.id)}/lines`, {
+        method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({lines: batch})});
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      const n0 = tx.doc.raw.length;
+      batch.forEach((l, i) => tx.doc.raw.push({n: n0 + i, ...l}));
+      if (j.n !== tx.doc.raw.length) await this._txReload(tx);   // drift: trust the server
+      tx.pending = tx.pending.slice(batch.length);
+      if (tx.doc.status === "done" && j.added) tx.doc.status = "live";
+      tx.err = "";
+    } catch (err) {
+      tx.err = `Saving lines failed (${err.message || err}); retrying.`;
+      tx.retry = Date.now() + 3000;
+    } finally {
+      tx.uploading = false;
+    }
+    this._txSavePending(tx);
+    if (this._tx === tx) this._txRender({tail: true});
+    if (tx.pending.length && !tx.retry) this._txFlush(tx);
+  }
+
+  async _txReload(tx) {
+    try {
+      const r = await fetch(`${this._voiceUrl}/transcripts/${encodeURIComponent(tx.doc.id)}`, {credentials: "same-origin"});
+      if (r.ok) tx.doc = await r.json();
+    } catch {}
+  }
+
+  _txTick() {
+    const tx = this._tx;
+    if (!tx) { clearInterval(this._txTimer); return; }
+    if (tx.retry && Date.now() >= tx.retry) { tx.retry = 0; this._txFlush(tx); }
+    const L = tx.listen && this._listen === tx.listen ? tx.listen : null;
+    if (!tx.doc || tx.finishing) return;
+    const uncleaned = tx.doc.raw.length - cleanedUpto(tx.doc);
+    const speech = L ? L.speechMs - (tx.cleanedAtSpeech || 0) : 0;
+    const quiet = L ? performance.now() - L.lastSpeechEnd : Infinity;
+    if (txShouldCleanup({speechMs: speech, quietMs: quiet, uncleaned, inflight: tx.cleaning,
+                         hearing: !!(L && (L.utter || L.inflight))})) {
+      tx.cleanedAtSpeech = L ? L.speechMs : 0;
+      this._txCleanup(tx, false);
+    }
+    if (this._tx === tx) this._txPaint();
+  }
+
+  async _txCleanup(tx, final) {
+    if (!tx.doc) return false;
+    tx.cleaning = true;
+    this._txPaint();
+    let ok = false;
+    try {
+      const r = await fetch(`${this._voiceUrl}/transcripts/${encodeURIComponent(tx.doc.id)}/cleanup`, {
+        method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({final: !!final})});
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const doc = await r.json();
+      const known = tx.doc.raw.length;
+      tx.doc = doc;
+      // Lines saved while the pass ran may postdate the copy it returned.
+      if (doc.raw.length < known) await this._txReload(tx);
+      ok = true;
+    } catch (err) {
+      tx.err = `Cleanup failed (${err.message || err}); the raw transcript is safe.`;
+    } finally {
+      tx.cleaning = false;
+    }
+    if (this._tx === tx) this._txRender();
+    this._emit("alice-chat-transcript", {id: tx.doc && tx.doc.id, final: !!final, ok});
+    return ok;
+  }
+
+  async _txStop() {
+    const tx = this._tx;
+    if (!tx || tx.finishing) return;
+    tx.finishing = true;
+    const L = tx.listen;
+    if (L && this._listen === L) this._lsnStop("off");
+    this._txPaint();
+    // Everything heard is transcribed and saved before the final pass.
+    const t0 = Date.now();
+    while (L && (L.inflight || L.ready.size) && Date.now() - t0 < 30000) await new Promise(r => setTimeout(r, 200));
+    while (tx.pending.length && Date.now() - t0 < 60000) {
+      tx.retry = 0;
+      await this._txFlush(tx);
+      if (tx.pending.length) await new Promise(r => setTimeout(r, 1000));
+    }
+    const ok = tx.doc ? await this._txCleanup(tx, true) : false;
+    tx.finishing = false;
+    tx.listen = null;
+    if (ok) tx.err = "";
+    else if (!tx.err) tx.err = "Couldn't finish the session; the raw transcript is kept. Tap Stop & save to retry.";
+    this._txRender();
+  }
+
+  async _txShowSessions() {
+    this._txOpenView();
+    this._txDocEl.hidden = true;
+    this._txPaint();
+    const box = this._txSessionsEl;
+    box.hidden = false;
+    const list = box.querySelector(".tx-list");
+    list.replaceChildren(this._note("Loading…"));
+    let rows = [];
+    try {
+      const r = await fetch(this._voiceUrl + "/transcripts", {credentials: "same-origin"});
+      if (r.ok) rows = (await r.json()).sessions || [];
+    } catch {}
+    if (!rows.length) { list.replaceChildren(this._note("No transcripts yet.")); return; }
+    list.replaceChildren(...rows.map(s => {
+      const li = document.createElement("li");
+      li.className = "tx-item";
+      const t = document.createElement("div");
+      t.className = "tx-item-title";
+      t.textContent = s.title;
+      const m = document.createElement("div");
+      m.className = "tx-item-meta";
+      m.textContent = `${fmtWhen(s.started)} · ${s.lines} line${s.lines === 1 ? "" : "s"}`
+        + (s.status === "live" ? " · not finished" : "");
+      const sm = document.createElement("div");
+      sm.className = "tx-item-summary";
+      sm.textContent = s.summary || "";
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "tx-btn";
+      open.textContent = "Open";
+      open.addEventListener("click", () => this._txOpenSession(s.id));
+      const dl = document.createElement("a");
+      dl.className = "tx-btn";
+      dl.textContent = "Download .md";
+      dl.href = `${this._voiceUrl}/transcripts/${encodeURIComponent(s.id)}/markdown?download=1`;
+      dl.setAttribute("download", `${s.id}.md`);
+      const acts = document.createElement("div");
+      acts.className = "tx-item-acts";
+      acts.append(open, dl);
+      li.append(t, m, sm, acts);
+      return li;
+    }));
+  }
+
+  async _txOpenSession(id) {
+    if (this._tx && this._tx.doc && this._tx.doc.id === id) { this._txOpenView(); this._txRender(); return; }
+    if (this._listen && this._listen.kind === "transcript") this._lsnPauseMic({user: true});
+    try {
+      const r = await fetch(`${this._voiceUrl}/transcripts/${encodeURIComponent(id)}`, {credentials: "same-origin"});
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const doc = await r.json();
+      if (this._listen && this._listen.kind === "transcript") this._lsnStop("");
+      this._tx = {doc, pending: [], uploading: false, cleaning: false, speechSince: 0, view: this._txViewMode || "clean"};
+    } catch (err) {
+      this._txStateEl.textContent = `Couldn't open it (${err.message || err}).`;
+      return;
+    }
+    this._txOpenView();
+    this._txRender();
+  }
+
+  // Pause / Resume on the bar: resume reopens the mic (the tap is the gesture).
+  _txToggleRec() {
+    const tx = this._tx;
+    if (!tx) return;
+    const L = tx.listen && this._listen === tx.listen ? tx.listen : null;
+    if (L && !L.paused) { this._lsnPauseMic({user: true}); L.note = ""; return; }
+    if (L) { L.note = ""; this._lsnResume(); return; }
+    this._txStartListening(tx);     // an opened unfinished session: carry on recording into it
+  }
+
+  _txPaint() {
+    const tx = this._tx;
+    if (!this._txView) return;
+    if (!tx) {
+      this._txView.querySelector(".tx-rec").hidden = true;
+      this._txView.querySelector(".tx-stop").hidden = true;
+      this._txStateEl.textContent = "";
+      this._txBar.dataset.state = "";
+      return;
+    }
+    const L = tx.listen && this._listen === tx.listen ? tx.listen : null;
+    let st = L ? this._lsnState(L) : (tx.finishing ? "finishing" : "");
+    if (tx.finishing) st = "finishing";
+    this._txBar.dataset.state = st;
+    const done = tx.doc && tx.doc.status === "done";
+    const label = {
+      starting: "Starting mic…",
+      listening: "Recording",
+      hearing: "Hearing…",
+      speaking: "Recording",
+      paused: L && L.err ? `Paused (${L.err})` : `Paused${L && L.note ? ` (${L.note})` : ""}`,
+      finishing: "Finishing: last lines, cleanup, summary…",
+    }[st] || (done ? "Saved" : "Not recording");
+    const bits = [label];
+    if (tx.cleaning && !tx.finishing) bits.push("cleaning up…");
+    if (L && L.inflight) bits.push("transcribing…");
+    if (tx.pending.length) bits.push(`${tx.pending.length} line${tx.pending.length === 1 ? "" : "s"} unsaved`);
+    this._txStateEl.textContent = bits.join(" · ") + (tx.err ? ` · ${tx.err}` : "");
+    const rec = this._txView.querySelector(".tx-rec");
+    rec.textContent = L && !L.paused ? "Pause" : "Resume";
+    rec.hidden = !!tx.finishing || (!L && done);
+    const stop = this._txView.querySelector(".tx-stop");
+    stop.hidden = !!tx.finishing || (done && !L);
+    stop.disabled = !tx.doc && !tx.pending.length;
+  }
+
+  _txRender({tail = false} = {}) {
+    const tx = this._tx;
+    if (!this._txView || !tx) return;
+    this._txPaint();
+    const doc = tx.doc || {raw: [], chunks: [], summary: "", title: ""};
+    const scroller = this._txView.querySelector(".tx-scroll");
+    const stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
+    this._txView.querySelector(".tx-title").textContent = doc.title
+      || (doc.started ? `Transcript · ${fmtWhen(doc.started)}` : "New transcript");
+    const dl = this._txView.querySelector(".tx-dl");
+    dl.hidden = !doc.id;
+    if (doc.id) {
+      dl.href = `${this._voiceUrl}/transcripts/${encodeURIComponent(doc.id)}/markdown?download=1`;
+      dl.setAttribute("download", `${doc.id}.md`);
+    }
+    const view = tx.view || "clean";
+    this._txView.querySelectorAll(".tx-seg button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === view ? "true" : "false"));
+    const sum = this._txView.querySelector(".tx-summary-body");
+    if (doc.summary) sum.innerHTML = renderBody(doc.summary, this._marked);
+    else sum.textContent = "A summary appears here after the first cleanup pass (about every 30 s of speech, or when it goes quiet).";
+    const body = this._txView.querySelector(".tx-body");
+    const sig = `${view}|${(doc.chunks || []).length}|${doc.id || ""}|${view === "raw" ? doc.raw.length : ""}`;
+    if (!tail || body.dataset.sig !== sig) {
+      body.dataset.sig = sig;
+      const main = document.createElement("div");
+      main.className = "tx-main";
+      if (view === "raw") {
+        main.append(...doc.raw.map(r => this._txLineEl(r)));
+      } else {
+        for (const c of doc.chunks || []) {
+          const el = document.createElement("div");
+          el.className = "tx-chunk" + (c.fallback ? " fallback" : "");
+          const t = document.createElement("div");
+          t.className = "tx-text";
+          t.innerHTML = renderBody(c.text || "", this._marked);
+          if (c.fallback) {
+            const tag = document.createElement("div");
+            tag.className = "tx-fallback-tag";
+            tag.textContent = "raw text (cleanup unavailable)";
+            t.prepend(tag);
+          }
+          const m = document.createElement("aside");
+          m.className = "tx-margin";
+          m.append(...(c.notes || []).map(n => {
+            const d = document.createElement("div");
+            d.className = "tx-note";
+            d.dataset.kind = n.kind;
+            const k = document.createElement("b");
+            k.textContent = (TX_NOTE_LABELS[n.kind] || n.kind) + ": ";
+            d.append(k, document.createTextNode(n.text));
+            return d;
+          }));
+          el.append(t, m);
+          main.appendChild(el);
+        }
+      }
+      body.replaceChildren(main, document.createElement("div"));
+      body.lastChild.className = "tx-tail";
+    }
+    const tailEl = body.querySelector(".tx-tail");
+    const uncleaned = view === "raw" ? [] : doc.raw.slice(cleanedUpto(doc));
+    const live = [...uncleaned, ...tx.pending];
+    if (view === "raw") tailEl.replaceChildren(...tx.pending.map(r => this._txLineEl(r, true)));
+    else if (live.length) {
+      const h = document.createElement("div");
+      h.className = "tx-tail-head";
+      h.textContent = "Live · not cleaned up yet";
+      tailEl.replaceChildren(h, ...live.map(r => this._txLineEl(r, tx.pending.includes(r))));
+    } else tailEl.replaceChildren();
+    const L = tx.listen && this._listen === tx.listen ? tx.listen : null;
+    if (L && (L.utter || L.inflight)) {
+      const d = document.createElement("div");
+      d.className = "tx-line tx-hearing";
+      d.textContent = L.utter ? "… hearing" : "… transcribing";
+      tailEl.appendChild(d);
+    }
+    if (!doc.raw.length && !tx.pending.length && !(doc.chunks || []).length && !(L && (L.utter || L.inflight))) {
+      tailEl.replaceChildren(this._note(L ? "Listening. Start talking; lines appear here as they're heard."
+        : "Nothing recorded in this session."));
+    }
+    if (stick) scroller.scrollTop = scroller.scrollHeight;
+  }
+
+  _txLineEl(r, unsaved = false) {
+    const d = document.createElement("div");
+    d.className = "tx-line" + (unsaved ? " unsaved" : "");
+    const t = document.createElement("time");
+    t.textContent = fmtClock(r.at);
+    const b = document.createElement("b");
+    b.textContent = (r.speaker || "Speaker") + ": ";
+    d.append(t, b, document.createTextNode(r.text));
+    return d;
+  }
+
+  // A reload / crash mid-session: lines the server never acknowledged are
+  // still in localStorage. Send them to their session (or a new one).
+  async _txRecoverPending() {
+    let saved = null;
+    try { saved = JSON.parse(globalThis.localStorage?.getItem(TX_PENDING_KEY) || "null"); } catch {}
+    if (!saved || !Array.isArray(saved.lines) || !saved.lines.length || !this._voiceUrl) return;
+    const tx = {doc: null, pending: saved.lines, uploading: false, cleaning: false};
+    if (saved.id) {
+      try {
+        const r = await fetch(`${this._voiceUrl}/transcripts/${encodeURIComponent(saved.id)}`, {credentials: "same-origin"});
+        if (r.ok) tx.doc = await r.json();
+      } catch {}
+    }
+    if (this._tx) return;      // a new session started meanwhile; keep the old lines for next load
+    await this._txFlush(tx);
   }
 
   _emit(name, detail) {

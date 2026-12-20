@@ -5540,4 +5540,13 @@ from . import clusters as _clusters  # noqa: E402
 
 app.include_router(_clusters.router, dependencies=[Depends(require_session)])
 app.include_router(_clusters.relabel_router, dependencies=[Depends(require_session)])
+# Table mode (rules classifier) + transcript mode (sessions, cleanup):
+# small calls to the local model through alice-llm-proxy.
+from . import local_llm as _local_llm  # noqa: E402
+from . import table_mode as _table_mode  # noqa: E402
+from . import transcripts as _transcripts  # noqa: E402
+
+_local_llm.configure(LLM_PROXY_URL, LITELLM_MASTER_KEY)
+app.include_router(_table_mode.router, dependencies=[Depends(require_session)])
+app.include_router(_transcripts.router, dependencies=[Depends(require_session)])
 app.on_event("startup")(_voice.start_warmup)
