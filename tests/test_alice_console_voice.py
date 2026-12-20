@@ -251,3 +251,53 @@ def test_default_stt_is_parakeet():
     assert voice.PARAKEET_MODEL == "nemo-parakeet-tdt-0.6b-v3"
     src = (_CONSOLE_DIR / "backend" / "voice.py").read_text()
     assert 'os.environ.get("ALICE_CONSOLE_STT", "parakeet")' in src
+
+
+# ─── conversation mode: timing + voice marker ───────────────────────────
+
+
+def test_transcribe_and_speak_report_model_time(client, engines):
+    r = client.post("/api/voice/transcribe", files={"audio": ("v.wav", b"x" * 100, "audio/wav")})
+    assert isinstance(r.json()["ms"], (int, float)) and r.json()["ms"] >= 0
+    r = client.post("/api/voice/speak", json={"text": "Hello there."})
+    assert float(r.headers["X-Voice-Ms"]) >= 0
+
+
+def test_podman_voice_message_is_marked_and_prompt_warns(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "CHAT_MODE", "podman-exec")
+    monkeypatch.setattr(main, "CHAT_PODMAN_LOG", tmp_path / "chat.jsonl")
+    prompts: list[str] = []
+    monkeypatch.setattr(main, "_start_podman_turn", lambda p: prompts.append(p))
+    r = client.post("/api/chat", json={"text": "turn off the lights", "input": "voice"})
+    assert r.status_code == 202, r.text
+    assert r.json()["user"]["input"] == "voice"
+    assert prompts[0].startswith(main.CHAT_VOICE_NOTE) and prompts[0].endswith("turn off the lights")
+    # Typed: no marker, prompt unchanged.
+    r = client.post("/api/chat", json={"text": "typed"})
+    assert "input" not in r.json()["user"] and prompts[1] == "typed"
+    # Anything but exactly "voice" is ignored.
+    r = client.post("/api/chat", json={"text": "x", "input": "VOICE!"})
+    assert "input" not in r.json()["user"] and prompts[2] == "x"
+
+
+def test_statussite_voice_message_forwards_marker(client, monkeypatch):
+    sent: list[dict] = []
+
+    class FakeResp:
+        status_code = 200
+        content = b'{"ok": true}'
+
+    class FakeClient:
+        async def post(self, url, json=None, **kw):
+            sent.append(json)
+            return FakeResp()
+
+    async def fake_client():
+        return FakeClient()
+
+    monkeypatch.setattr(main, "CHAT_MODE", "statussite")
+    monkeypatch.setattr(main, "_status_key", lambda: "k")
+    monkeypatch.setattr(main, "_chat_client", fake_client)
+    assert client.post("/api/chat", json={"text": "hi", "input": "voice"}).status_code == 200
+    assert client.post("/api/chat", json={"text": "typed"}).status_code == 200
+    assert sent[0]["input"] == "voice" and "input" not in sent[1]

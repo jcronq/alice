@@ -638,3 +638,171 @@ export function shouldSpeakRow(row, {speakOn, voiceSentAt, spoken, slackSec = 10
 export function spokenKey(row) {
   return String(row && row.id || "") || `${row && row.at}|${row && row.text}`;
 }
+
+// ─── conversation mode (hands-free: VAD → STT → send → TTS → listen) ──
+//
+// Client-side voice activity detection is energy-based with an adaptive
+// noise floor (no ONNX/WASM: the console's CSP is ``script-src 'self'``
+// without 'wasm-unsafe-eval', and a ~10 MB onnxruntime download over the
+// tunnel on a phone buys little — the server-side STT already drops
+// silence and letter-free output, and transcriptVerdict() below gates the
+// rest).
+export const CONV_END_SILENCE_MS = 800;   // trailing silence that ends a turn
+export const CONV_PREROLL_MS = 500;       // audio kept from before speech onset
+export const CONV_TRAIL_KEEP_MS = 300;    // trailing silence kept in the clip
+export const CONV_MIN_SPEECH_MS = 300;    // voiced time below this = noise, dropped
+export const CONV_MAX_UTTER_MS = 60000;   // force-end a run-on utterance
+export const CONV_IDLE_MS = 120000;       // no speech for this long → exit
+export const VAD_ONSET_MS = 120;          // voiced run needed to start an utterance
+export const VAD_ONSET_PLAYING_MS = 250;  // …while Alice is talking (barge-in)
+export const VAD_MARGIN_DB = 10;          // over the noise floor = voiced
+export const VAD_MARGIN_PLAYING_DB = 16;  // raised while Alice is talking
+export const VAD_HANGOVER_DB = 4;         // easier to stay voiced once in speech
+export const VAD_MIN_DB = -55;            // absolute floor for "voiced"
+export const VAD_MIN_PLAYING_DB = -42;
+
+export function frameDb(chunk) {
+  let s = 0;
+  for (let i = 0; i < chunk.length; i++) s += chunk[i] * chunk[i];
+  const rms = chunk.length ? Math.sqrt(s / chunk.length) : 0;
+  return 20 * Math.log10(rms + 1e-9);
+}
+
+export function vadInit() {
+  return {floor: null, inSpeech: false, onsetMs: 0, speechMs: 0, silenceMs: 0, totalMs: 0};
+}
+
+// One frame of the VAD. Returns ``{st, event}``; event is "start" (speech
+// began — includes the onset run), "end" (CONV_END_SILENCE_MS of silence
+// after speech, or the max length) or null. ``playing``: Alice's TTS is
+// audible, so the bar is higher (echo the canceller missed must not
+// barge in on her).
+export function vadStep(prev, db, frameMs, {playing = false,
+    endSilenceMs = CONV_END_SILENCE_MS, maxMs = CONV_MAX_UTTER_MS} = {}) {
+  const st = {...prev};
+  if (st.floor === null) st.floor = Math.max(db, -90);
+  const margin = playing ? VAD_MARGIN_PLAYING_DB : VAD_MARGIN_DB;
+  const minDb = playing ? VAD_MIN_PLAYING_DB : VAD_MIN_DB;
+  let thr = Math.max(st.floor + margin, minDb);
+  if (st.inSpeech) thr -= VAD_HANGOVER_DB;
+  const voiced = db > thr;
+  let event = null;
+  if (!st.inSpeech) {
+    // Noise floor: falls fast, rises slowly (a steady fan becomes floor
+    // in a few seconds; a word does not).
+    if (!voiced) st.floor = db < st.floor ? st.floor * 0.7 + db * 0.3 : st.floor + (db - st.floor) * 0.02;
+    st.onsetMs = voiced ? st.onsetMs + frameMs : 0;
+    if (st.onsetMs >= (playing ? VAD_ONSET_PLAYING_MS : VAD_ONSET_MS)) {
+      st.inSpeech = true;
+      st.speechMs = st.onsetMs;
+      st.totalMs = st.onsetMs;
+      st.silenceMs = 0;
+      st.onsetMs = 0;
+      event = "start";
+    }
+  } else {
+    st.totalMs += frameMs;
+    if (voiced) { st.speechMs += frameMs; st.silenceMs = 0; }
+    else st.silenceMs += frameMs;
+    if (st.silenceMs >= endSilenceMs || st.totalMs >= maxMs) {
+      st.inSpeech = false;
+      event = "end";
+    }
+  }
+  return {st, event};
+}
+
+// What to do with a conversation-mode (or push-to-talk) transcript:
+//   "send" — normal message
+//   "hold" — put it in the composer, unsent ("All in. All in." from a
+//            clipped "hello" once read as approval; a misheard short
+//            reply must not approve anything on its own)
+//   "drop" — noise / filler, nothing to show
+const FILLER = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", "ah", "eh", "er", "oh", "huh"]);
+export function transcriptVerdict(text, {speechMs = null} = {}) {
+  const t = String(text || "").trim();
+  const words = (t.toLowerCase().match(/[a-z0-9']+/g) || []);
+  const letters = (t.match(/[A-Za-z]/g) || []).length;
+  if (!words.length || letters < 2) return {action: "drop", reason: "no words"};
+  if (words.every(w => FILLER.has(w))) return {action: "drop", reason: "filler"};
+  const uniq = new Set(words);
+  if (words.length >= 2 && words.length <= 8 && uniq.size * 2 <= words.length) {
+    return {action: "hold", reason: "repeated words"};
+  }
+  if (words.length <= 2 && speechMs !== null && speechMs < 500) {
+    return {action: "hold", reason: "very short"};
+  }
+  return {action: "send", reason: ""};
+}
+
+// Sentence-level chunks of a (possibly still streaming) reply, for TTS.
+// ``from`` = chars of ``text`` already handed out; returns the complete
+// chunks after it and the new offset. While ``final`` is false a trailing
+// unfinished sentence (and anything from an unclosed ``` fence on) is
+// held back. The first chunk of a reply is one sentence (low latency);
+// later chunks group sentences up to ~``maxChars``.
+export function ttsSource(text) {
+  return String(text || "").replace(/```[\s\S]*?```/g, "\n(code omitted)\n");
+}
+export function commonPrefixLen(a, b) {
+  const n = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i++;
+  return i;
+}
+const SENT_END = /([.!?…]+["')\]]*|\n+)(\s+|$)/g;
+export function speakableChunks(text, from = 0, {final = false, first = from === 0, maxChars = 220, minFirst = 12} = {}) {
+  // Closed code blocks become one short phrase; nothing from an unclosed
+  // fence on is spoken. Both only touch text at/after a fence, so offsets
+  // before it are stable as the draft grows.
+  let t = ttsSource(text);
+  const open = t.indexOf("```");
+  if (open !== -1) t = t.slice(0, open);
+  if (from >= t.length) return {chunks: [], next: from};
+  const rest = t.slice(from);
+  const ends = [];
+  SENT_END.lastIndex = 0;
+  let m;
+  while ((m = SENT_END.exec(rest))) {
+    ends.push(m.index + m[0].length);
+    if (m[0].length === 0) SENT_END.lastIndex++;
+  }
+  if (final && (!ends.length || ends[ends.length - 1] < rest.length)) ends.push(rest.length);
+  const chunks = [];
+  let start = 0, isFirst = first;
+  for (let i = 0; i < ends.length; i++) {
+    let end = ends[i];
+    const limit = isFirst ? minFirst : maxChars;
+    // First chunk: at least ``minFirst`` chars ("Ok." alone is a waste
+    // of a TTS round trip). Later: grow while under maxChars.
+    while (i + 1 < ends.length && (isFirst ? end - start < limit : ends[i + 1] - start <= limit)) end = ends[++i];
+    if (isFirst && end - start < limit && !final) break;   // wait for more text
+    const piece = rest.slice(start, end).trim();
+    if (piece) chunks.push(piece);
+    start = end;
+    isFirst = false;
+  }
+  return {chunks, next: from + start};
+}
+
+// iOS / iPadOS WebKit: an open mic routes playback to the earpiece at
+// call volume, so the mic is closed while Alice talks (no barge-in).
+// Desktop browsers (incl. macOS Safari) keep it open with echo
+// cancellation and can be interrupted by voice.
+export function pausesMicForPlayback({hasAudioSession = false, maxTouchPoints = 0, ua = ""} = {}) {
+  if (/iPhone|iPad|iPod/.test(ua)) return true;
+  return !!hasAudioSession && maxTouchPoints > 1;
+}
+
+export const CONV_LABELS = {
+  starting: "Starting mic…",
+  listening: "Listening",
+  hearing: "Hearing you…",
+  thinking: "Thinking…",
+  speaking: "Speaking",
+  paused: "Tap the conversation button to keep talking",
+};
+export function convLabel(state, {bargeIn = true} = {}) {
+  if (state === "speaking") return bargeIn ? "Speaking · talk to interrupt" : "Speaking · tap ■ to interrupt";
+  return CONV_LABELS[state] || "";
+}

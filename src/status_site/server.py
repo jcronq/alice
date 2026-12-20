@@ -296,6 +296,16 @@ CHAT_SPEAKING_FOOTER = (
     "send_message only if it's urgent or needs him away from the page."
 )
 
+# Chat messages Jason spoke (alice-console voice mode: push-to-talk or
+# hands-free conversation) arrive with ``input: "voice"``. Speaking is
+# told, because a transcript can be misheard ("All in. All in." from a
+# clipped "hello").
+CHAT_VOICE_NOTE = (
+    "(Voice message: transcribed from speech, so words may be misheard, and your "
+    "reply will be read aloud to him. Don't take a short or garbled voice message "
+    "as approval for anything consequential; ask him to confirm.)"
+)
+
 REVIEW_SLUG_MAX = 60
 REVIEW_ACTIONS = ("approve", "modify", "reject")
 
@@ -893,6 +903,7 @@ def render_chat_surface(
     prior: list[dict],
     files: list[dict] | None = None,
     message_at: str = "",
+    voice: bool = False,
 ) -> str:
     """Build the ``type: status-chat`` surface document (no thread/item fields).
 
@@ -900,6 +911,9 @@ def render_chat_surface(
     queue deep-link to ``?p=chat#msg-<at>``. Omitted → plain chat link.
     """
     message_line = f"message_at: {message_at}\n" if message_at else ""
+    if voice:
+        message_line += "input: voice\n"
+    voice_line = f"{CHAT_VOICE_NOTE}\n" if voice else ""
     tail = "\n".join(f"  {m.get('from')}: {m.get('text')}" for m in prior)
     attached = attachment_lines(files)
     return f"""---
@@ -914,7 +928,7 @@ page: chat
 # Jason sent a message on the Chat tab
 
 His new message:
-{text or "(no text: attachment only)"}
+{voice_line}{text or "(no text: attachment only)"}
 
 Attachments (Read them; stored privately, not served):
 {attached or "  none"}
@@ -974,10 +988,13 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         client_id = d.get("client_id")
         if isinstance(client_id, str) and client_id.strip():
             record["client_id"] = client_id.strip()[:64]
+        voice = d.get("input") == "voice"
+        if voice:
+            record["input"] = "voice"
         append_chat(cfg, record)
 
         doc = render_chat_surface(
-            cfg, text=text, prior=prior, files=files, message_at=at
+            cfg, text=text, prior=prior, files=files, message_at=at, voice=voice
         )
         cfg.surface_dir.mkdir(parents=True, exist_ok=True)
         fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-chat.md"
@@ -5266,6 +5283,7 @@ class Handler(BaseHTTPRequestHandler):
             "text": fields.get("text", ""),
             "reply_to": fields.get("reply_to", ""),
             "client_id": fields.get("client_id", ""),
+            "input": fields.get("input", ""),
         }
         try:
             return self._json(200, handle_chat(self.cfg, body, uploads=uploads))
