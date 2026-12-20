@@ -27,8 +27,15 @@ an unprompted ``kind: status`` message. No live Alice / STT / TTS / GPU.
   status_quiet    a status post (worker milestone) during the conversation is
                   shown, never read aloud
   barge_user      he talks over a long spoken reply (loud, sustained) → playback
-                  stops ≤ 500 ms after his speech onset; that speech is the next
-                  message (desktop + iPhone UA)
+                  ducks ≤ 500 ms after his speech onset, stops once his clip's
+                  transcript has words (≤ 3 s); that speech is the next message
+                  (desktop + iPhone UA)
+  barge_noise     a loud voiced burst over her that the server calls noise (kids,
+                  TV) → ducked, then restored; she keeps talking, nothing sent
+  clatter         a loud broadband burst over her (dropped pan) → the VAD never
+                  starts: no duck, no stop, nothing sent
+  noise_thinking  soft send, then a noise burst while Alice thinks → no supersede;
+                  her answer to the first turn is spoken
   echo_quiet      the same, but the burst is quiet like Alice's own voice leaking
                   past the canceller → no barge-in, nothing sent (desktop + iPhone UA)
   squeal_gap      "Yeah, uh" · a squeal in the pause → the squeal (server: noise)
@@ -87,13 +94,19 @@ CASES: dict[str, dict] = {
                          clips=[("What's the weather?", None, 0)]),
     "barge_user": dict(bursts=[(1.0, 1.4, 1), (7.5, 1.6, 1)], think=0.5, reply=LONG_REPLY,
                        clips=[("Read me something long.", None, 0), ("Stop, that's enough.", None, 0)]),
+    "barge_noise": dict(bursts=[(1.0, 1.4, 1), (7.5, 1.0, 1)], think=0.5, reply=LONG_REPLY,
+                        clips=[("Read me something long.", None, 0), (None, None, 0)]),
+    "clatter": dict(bursts=[(1.0, 1.4, 1), (7.5, 0.8, 1, "clatter")], think=0.5, reply=LONG_REPLY,
+                    clips=[("Read me something long.", None, 0), ("CLATTER", None, 0)]),
+    "noise_thinking": dict(bursts=[(1.0, 1.4, 1), (5.3, 1.0, 1)], think=6.0,
+                           clips=[("Tell me about the trip.", None, 0), (None, None, 0)]),
     "echo_quiet": dict(bursts=[(1.0, 1.4, 1), (7.5, 1.6, ECHO_GAIN)], think=0.5, reply=LONG_REPLY,
                        clips=[("Read me something long.", None, 0), ("ECHO", None, 0)]),
     "squeal_gap": dict(bursts=[(1.0, 1.0, 1), (2.9, 0.6, 1, "squeal")],
                        clips=[("Yeah, uh", None, 0), ("Yeah, yeah, yeah.", None, 0)]),
     "end_undo": dict(bursts=[], clips=[]),
 }
-IPHONE_TOO = {"barge_user", "echo_quiet", "supersede"}
+IPHONE_TOO = {"barge_user", "barge_noise", "echo_quiet", "supersede"}
 
 
 def make_wav(path: Path, bursts: list[tuple[float, float, float]], rate: int = 48000) -> None:
@@ -107,6 +120,9 @@ def make_wav(path: Path, bursts: list[tuple[float, float, float]], rate: int = 4
             if at <= t_abs < at + ln:
                 t = t_abs - at
                 edge = min(1.0, t / 0.03, (ln - t) / 0.03)
+                if kind and kind[0] == "clatter":  # broadband crash: loud, but not speech-shaped
+                    s += 0.35 * edge * math.exp(-3 * t) * rnd.uniform(-1, 1)
+                    continue
                 if kind and kind[0] == "squeal":   # a warbling ~3.4 kHz tone (fake VAD: not speech)
                     ph += 2 * math.pi * (3400 * (1 + 0.05 * math.sin(2 * math.pi * 6 * t))) / rate
                     s += 0.25 * edge * math.sin(ph)
@@ -234,6 +250,9 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
         clip_n["i"] += 1
         if i < len(case["clips"]) and not j.get("noise"):
             text, sp, delay = case["clips"][i]
+            if text is None:                       # the server's verdict: noise (kids, TV)
+                j["noise"] = True
+                text = ""
             j["text"] = text
             j["clip_id"] = f"clip-{i}"
             if sp:
@@ -355,13 +374,30 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
         want(any("Re: What's the weather" in x for x in whole), "the reply wasn't read aloud")
     elif name == "barge_user":
         stops = [e for e in tm if e.get("do") == "stop_tts" and e.get("why") == "barge-in"]
+        ducks = [e for e in tm if e.get("do") == "duck"]
         starts = [e for e in tm if e.get("ev") == "vad_start" and e.get("playing")]
-        want(stops and starts, "no barge-in")
-        if stops and starts:
-            lat = stops[0]["t"] - starts[0]["at"]
-            print(f"  {tag}: barge-in stop {lat:.0f} ms after speech onset", flush=True)
-            want(lat <= 500, f"barge-in took {lat:.0f} ms (want ≤ 500)")
+        want(stops and ducks and starts, "no barge-in")
+        if stops and ducks and starts:
+            dl = ducks[0]["t"] - starts[0]["at"]
+            sl = stops[0]["t"] - starts[0]["at"]
+            print(f"  {tag}: barge-in duck {dl:.0f} ms, stop {sl:.0f} ms after speech onset", flush=True)
+            want(dl <= 500, f"duck took {dl:.0f} ms (want ≤ 500)")
+            want(sl <= 3000, f"confirmed stop took {sl:.0f} ms (want ≤ 3000)")
         want(len(texts) == 2 and texts[1] == clips[1][0], "the barge-in speech must be the next message")
+    elif name == "barge_noise":
+        want(any(e.get("do") == "duck" for e in tm), "the burst never ducked her")
+        want(any(e.get("do") == "unduck" for e in tm), "her volume was never restored")
+        want(not any(e.get("do") == "stop_tts" for e in tm), "noise stopped her")
+        want(texts == [clips[0][0]], "noise became a message")
+        want(len(spoken) + len(whole) >= 3, f"she stopped reading: {len(spoken)} chunks")
+    elif name == "clatter":
+        want(not any(e.get("ev") == "vad_start" and e.get("playing") for e in tm), "clatter started the VAD")
+        want(not any(e.get("do") in ("duck", "stop_tts") for e in tm), "clatter ducked / stopped her")
+        want(texts == [clips[0][0]], "clatter became a message")
+    elif name == "noise_thinking":
+        want(not any(e.get("do") == "supersede" for e in tm), "noise superseded the turn")
+        want(texts == [clips[0][0]], "noise became a message")
+        want(any("Re: Tell me about the trip." in x for x in whole), f"her answer wasn't spoken: {whole}")
     elif name == "echo_quiet":
         want(not any(e.get("do") == "stop_tts" for e in tm), "echo barged in")
         want(texts == [clips[0][0]], "echo became a message")
