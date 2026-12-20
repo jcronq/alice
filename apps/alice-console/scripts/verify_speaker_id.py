@@ -14,8 +14,8 @@ different people. No live Alice / model / GPU.
      speaker=katie, prompt has "(Speaker: Katie, identified by voice.)".
   3. Katie conversation mode → sends on its own (known voice never blocked).
   4. "Stranger" mic (phone viewport): push-to-talk → still sent, chip
-     "unrecognized voice"; conversation mode → greyed bubble, nothing sent
-     until "Tap to send", then sent tagged unrecognized.
+     "unrecognized voice"; conversation mode → sent at once, tagged
+     unrecognized (clips are never held since 2026-12-20).
   5. "+ Add person" Addie with the stranger mic → next push-to-talk is
      "Addie (voice)"; Delete Addie → her card is gone (Jason/Katie stay).
 
@@ -197,7 +197,8 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
         await page.screenshot(path=str(out / "chat-katie-ptt.png"))
 
         # "Probably Katie" (a short / unclear clip just under the bar): held,
-        # Alice asks "Was that you, Katie?", one tap on "It's Katie" sends + confirms.
+        # A probable voice in conversation mode is sent at once, labelled low
+        # confidence (2026-12-20: clips are never held; no "Was that you?").
         flip = {"on": True}
 
         async def as_probable(route):
@@ -207,33 +208,18 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
                 j["speaker"] = {**j["speaker"], "speaker": "probably:katie", "display": "Katie"}
                 flip["on"] = False
             await route.fulfill(status=200, content_type="application/json", body=json.dumps(j))
-        speaks: list[str] = []
-        page.on("request", lambda rq: speaks.append(json.loads(rq.post_data or "{}").get("text", ""))
-                if rq.url.endswith("/api/voice/speak") else None)
         await page.route("**/api/voice/transcribe", as_probable)
         conv = chat.locator(".voice-btn.conv")
         before = len(prompts(conv_dir))
         await conv.click()
-        held = chat.locator(".voice-held", has_text="Was that you, Katie?")
-        try:
-            await held.wait_for(timeout=20000)
-        except Exception:
-            fails.append("probable voice: no 'Was that you, Katie?' hold")
-        await page.wait_for_timeout(1500)
-        if "Was that you, Katie?" not in speaks:
-            fails.append(f"Alice didn't ask out loud: {speaks}")
-        if len(prompts(conv_dir)) != before:
-            fails.append("probable voice was sent without a tap")
-        await page.screenshot(path=str(out / "chat-probable-held.png"))
+        ps = await wait_prompts(conv_dir, before + 1, 25)
+        if len(ps) <= before:
+            fails.append("probable voice: not sent")
+        if await chat.locator(".voice-held").count():
+            fails.append("probable voice: a held bubble came back")
+        await page.screenshot(path=str(out / "chat-probable-sent.png"))
         await conv.click()
         await page.unroute("**/api/voice/transcribe")
-        if await held.count():
-            await held.locator(".held-yes").click()
-            ps = await wait_prompts(conv_dir, before + 1)
-            if len(ps) <= before:
-                fails.append("'It's Katie' didn't send the message")
-            if json.loads(store.read_text())["speakers"]["katie"].get("confirmed_clips") != 1:
-                fails.append("'It's Katie' didn't add the clip to Katie's voiceprint")
 
         # Conversation mode: a known voice goes straight through.
         conv = chat.locator(".voice-btn.conv")
@@ -265,60 +251,19 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
             fails.append(f"stranger PTT chip: {c}")
         await page.screenshot(path=str(out / "chat-stranger-ptt-phone.png"))
 
+        # Conversation mode: an unrecognized voice is sent at once, tagged
+        # unrecognized (never a greyed tap-to-send bubble any more).
         before = len(prompts(conv_dir))
-        # Alice asks "Who's this?" out loud; the answer ("I'm Addie.") names the
-        # voice, unconfirmed; after that, that voice's messages go to Speaking
-        # tagged "Addie (unconfirmed voice)".
-        n_tr = {"n": 0}
-
-        async def intro(route):
-            r = await route.fetch()
-            j = await r.json()
-            n_tr["n"] += 1
-            if n_tr["n"] == 2 and not j.get("noise"):
-                j["text"] = "I'm Addie."
-            await route.fulfill(status=200, content_type="application/json", body=json.dumps(j))
-        said: list[str] = []
-        page.on("request", lambda rq: said.append(json.loads(rq.post_data or "{}").get("text", ""))
-                if rq.url.endswith("/api/voice/speak") else None)
-        await page.route("**/api/voice/transcribe", intro)
         conv = chat.locator(".voice-btn.conv")
         await conv.click()
-        try:
-            await chat.locator(".voice-held .held-send").wait_for(timeout=20000)
-        except Exception:
-            fails.append("unknown voice in conversation mode: no greyed tap-to-send bubble")
-        await page.wait_for_timeout(1500)
-        if len(prompts(conv_dir)) != before:
-            fails.append("unknown voice in conversation mode was sent without a tap")
-        for _ in range(250):
-            if "Nice to meet you, Addie." in said and len(prompts(conv_dir)) > before:
-                break
-            await page.wait_for_timeout(100)
-        if "Hi, I don't think we've met. Who's this?" not in said:
-            fails.append(f"Alice didn't ask who it was: {said}")
-        if "Nice to meet you, Addie." not in said:
-            fails.append(f"no reply to the introduction: {said}")
-        ps = prompts(conv_dir)[before:]
-        if not any("says they're Addie" in pr and "Unconfirmed" in pr for pr in ps):
-            fails.append(f"after the intro, no message tagged Addie (unconfirmed): {len(ps)} prompts")
-        await page.wait_for_timeout(800)
-        c = await chips(chat)
-        if "Addie (unconfirmed voice)" not in c:
-            fails.append(f"no 'Addie (unconfirmed voice)' chip: {c[-3:]}")
-        await page.screenshot(path=str(out / "chat-intro-unconfirmed-phone.png"))
-        await page.unroute("**/api/voice/transcribe")
-        await conv.click()          # stop conversation mode before tapping the held one
-        await page.wait_for_timeout(300)
-        op = await chat.locator(".voice-held").evaluate("e => getComputedStyle(e).opacity")
-        if float(op) > 0.7:
-            fails.append(f"held bubble not greyed: opacity {op}")
-        await page.screenshot(path=str(out / "chat-stranger-conv-held-phone.png"))
-        before = len(prompts(conv_dir))
-        await chat.locator(".voice-held .held-send").first.tap()
-        ps = await wait_prompts(conv_dir, before + 1)
+        ps = await wait_prompts(conv_dir, before + 1, 25)
         if len(ps) <= before or "unrecognized voice" not in ps[-1]:
-            fails.append("tap-to-send didn't send it (tagged unrecognized)")
+            fails.append("unknown voice in conversation mode: not sent tagged unrecognized")
+        if await chat.locator(".voice-held").count():
+            fails.append("unknown voice in conversation mode: a held bubble came back")
+        await page.screenshot(path=str(out / "chat-stranger-conv-sent-phone.png"))
+        await conv.click()
+        await page.wait_for_timeout(300)
 
         # Add a new person (Addie) with the stranger's voice, then delete.
         await open_speakers(page)

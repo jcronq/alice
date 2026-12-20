@@ -404,6 +404,14 @@ _tokens: dict[str, tuple[float, dict[str, Any]]] = {}
 _tok_lock = threading.Lock()
 
 
+# Recent verdicts in issue order (clip id, speaker, when), for inheritance:
+# a short / unmatched clip right after a confident one (no other voice in
+# between) is "probably" that person. The client proposes it (it knows the
+# capture times); the server only accepts it when its own record agrees.
+INHERIT_S = 15.0          # client rule: ≤5 s between captures; slack for STT + upload
+_recent: list[tuple[float, str, str]] = []
+
+
 def issue_token(result: dict[str, Any]) -> str:
     result = {k: v for k, v in result.items() if k != "emb"}
     tok = secrets.token_urlsafe(18)
@@ -412,7 +420,34 @@ def issue_token(result: dict[str, Any]) -> str:
         for k in [k for k, (exp, _) in _tokens.items() if exp < now]:
             del _tokens[k]
         _tokens[tok] = (now + TOKEN_TTL_S, result)
+        if result.get("clip_id"):
+            _recent.append((now, str(result["clip_id"]), str(result.get("speaker") or "")))
+            del _recent[:-64]
     return tok
+
+
+def _inherited(res: dict[str, Any], from_clip: str | None) -> str | None:
+    """``probably:<name>`` when ``res`` (a short / unknown clip) may inherit
+    the confident verdict of ``from_clip``: that clip was an enrolled name,
+    came first, at most INHERIT_S earlier, and no other voice was identified
+    (or guessed) in between."""
+    if not from_clip or res.get("speaker") not in ("short", "unknown"):
+        return None
+    names = enrolled()
+    with _tok_lock:
+        rec = list(_recent)
+    i = next((k for k, r in enumerate(rec) if r[1] == from_clip), None)
+    j = next((k for k, r in enumerate(rec) if r[1] == res.get("clip_id")), None)
+    if i is None or j is None or j <= i:
+        return None
+    t0, _, who = rec[i]
+    if who not in names or rec[j][0] - t0 > INHERIT_S:
+        return None
+    for _, _, other in rec[i + 1:j]:
+        base = other.split(":", 1)[1] if other.startswith(("probably:", "unconfirmed:")) else other
+        if base in names and base != who or other.startswith("unconfirmed:"):
+            return None
+    return "probably:" + who
 
 
 def consume_token(tok: str | None) -> dict[str, Any] | None:
@@ -459,6 +494,67 @@ def chat_voice(voice: bool, token: str | None, text: str | None = None) -> tuple
         return res["speaker"], clip
     # No (valid) token: unverified. Only worth saying when ID is on.
     return ("unknown" if enrolled() else None), None
+
+
+def chat_voice_multi(voice: bool, tokens: list[dict[str, Any]], text: str | None = None) -> tuple[str | None, str | None]:
+    """(speaker, clip id) for a voice message stitched from several clips
+    (conversation mode: one utterance = every VAD segment of it, each
+    transcribed on its own). ``tokens``: ``[{token, inherit?}]`` in spoken
+    order; ``inherit`` is the clip id of a confident clip the client says this
+    one follows (checked by ``_inherited``).
+
+    One enrolled name and nothing else that disagrees → that name; that name
+    plus an unmatched clip → ``probably:<name>``; two enrolled names →
+    ``unknown`` (the client keeps speakers apart, so this is rare);
+    otherwise the best guess, else ``unknown`` / ``short``."""
+    if not voice:
+        return None, None
+    if len(tokens) == 1 and not tokens[0].get("inherit"):
+        return chat_voice(voice, tokens[0].get("token"), text)
+    names = enrolled()
+    verdicts: list[tuple[str, str | None]] = []
+    for t in tokens[:8]:
+        res = consume_token(t.get("token"))
+        if res is None:
+            verdicts.append(("unknown", None))
+            continue
+        clip = res.get("clip_id")
+        who = str(res.get("speaker") or "unknown")
+        if who == "multiple":
+            who = "unknown"        # a diarized clip's lines don't survive stitching
+        if clip:
+            from . import clusters as _clusters
+
+            rl = _clusters.relabels().get(clip)
+            if rl and rl.get("speaker") in names:
+                who = rl["speaker"]
+        who = _inherited({**res, "speaker": who}, t.get("inherit")) or who
+        verdicts.append((who, clip))
+    if not verdicts:
+        return ("unknown" if names else None), None
+    known = {w for w, _ in verdicts if w in names}
+
+    def base(w: str) -> str:
+        return w.split(":", 1)[1] if w.startswith("probably:") else w
+
+    if len(known) == 1:
+        (name,) = known
+        clip = next(c for w, c in verdicts if w == name)
+        agree = all(w == name or w == "short" or w == "probably:" + name for w, _ in verdicts)
+        return (name if agree else "probably:" + name), clip
+    if len(known) > 1:
+        return "unknown", verdicts[0][1]
+    guesses = {base(w) for w, _ in verdicts if w.startswith("probably:")}
+    if len(guesses) == 1:
+        (g,) = guesses
+        return "probably:" + g, next(c for w, c in verdicts if w == "probably:" + g)
+    unconf = {w for w, _ in verdicts if w.startswith("unconfirmed:")}
+    if len(unconf) == 1 and not guesses:
+        (u,) = unconf
+        return u, next(c for w, c in verdicts if w == u)
+    if all(w == "short" for w, _ in verdicts):
+        return "short", verdicts[0][1]
+    return "unknown", verdicts[0][1]
 
 
 # ─── routes ──────────────────────────────────────────────────────────────

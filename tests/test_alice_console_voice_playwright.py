@@ -42,7 +42,7 @@ def test_conversation_mode_in_browser(tmp_path):
     assert r.returncode == 0, out[-4000:]
     shots = {p.name for p in tmp_path.glob("*.png")}
     assert {"conv-listening.png", "conv-hearing.png", "conv-thinking.png", "conv-speaking.png",
-            "conv-barge-in.png", "conv-held.png", "conv-phone-speaking.png"} <= shots
+            "conv-barge-in.png", "conv-garbage-sent.png", "conv-phone-speaking.png"} <= shots
 
 
 READ_SCRIPT = SCRIPT.parent / "verify_read_aloud.py"
@@ -81,7 +81,7 @@ SPEAKER_SCRIPT = SCRIPT.parent / "verify_speaker_id.py"
 
 
 def test_speaker_id_in_browser(tmp_path):
-    """Enroll via Config → Voice, chips, conversation-mode hold for an unknown voice."""
+    """Enroll via Config → Voice, chips, an unknown voice in conversation mode is sent tagged."""
     pytest.importorskip("numpy")
     r = subprocess.run([sys.executable, str(SPEAKER_SCRIPT), "--out", str(tmp_path)],
                        capture_output=True, text=True, timeout=600)
@@ -91,16 +91,18 @@ def test_speaker_id_in_browser(tmp_path):
     assert r.returncode == 0, out[-4000:]
     shots = {p.name for p in tmp_path.glob("*.png")}
     assert {"speakers-enrolling.png", "speakers-enrolled.png", "chat-katie-ptt.png",
-            "chat-stranger-ptt-phone.png", "chat-stranger-conv-held-phone.png",
+            "chat-stranger-ptt-phone.png", "chat-stranger-conv-sent-phone.png",
             "speakers-both-phone.png"} <= shots
 
 
-FOLLOWUP_SCRIPT = SCRIPT.parent / "verify_conv_followup.py"
+TURN_SCRIPT = SCRIPT.parent / "verify_turn_taking.py"
 
 
-def test_conversation_speech_while_thinking_is_never_lost(tmp_path):
-    """Fake-mic burst during Thinking / STT upload / reply arrival → its own message."""
-    r = subprocess.run([sys.executable, str(FOLLOWUP_SCRIPT), "--out", str(tmp_path)],
+def test_conversation_turn_taking_in_browser(tmp_path):
+    """Adaptive end of turn, capture order, soft send + supersede, never-held clips,
+    speaker inheritance, status posts silent, barge-in (user vs echo), End + Undo."""
+    pytest.importorskip("numpy")
+    r = subprocess.run([sys.executable, str(TURN_SCRIPT), "--out", str(tmp_path)],
                        capture_output=True, text=True, timeout=1500)
     out = r.stdout + r.stderr
     if "Executable doesn't exist" in out or "playwright install" in out:
@@ -115,20 +117,6 @@ def test_ios_audio_session_never_blocks_capture(tmp_path):
     """Enrollment / PTT capture under a page left in 'playback' (iOS), silent-mic diagnostics."""
     r = subprocess.run([sys.executable, str(SESSION_SCRIPT), "--out", str(tmp_path)],
                        capture_output=True, text=True, timeout=300)
-    out = r.stdout + r.stderr
-    if "Executable doesn't exist" in out or "playwright install" in out:
-        pytest.skip("chromium not installed for playwright")
-    assert r.returncode == 0, out[-4000:]
-
-
-ENDPOINT_SCRIPT = SCRIPT.parent / "verify_conv_endpointing.py"
-
-
-def test_conversation_adaptive_end_of_turn_and_noise(tmp_path):
-    """Filler pause merges; finished sentences don't wait; squeals never become messages."""
-    pytest.importorskip("numpy")
-    r = subprocess.run([sys.executable, str(ENDPOINT_SCRIPT), "--out", str(tmp_path)],
-                       capture_output=True, text=True, timeout=900)
     out = r.stdout + r.stderr
     if "Executable doesn't exist" in out or "playwright install" in out:
         pytest.skip("chromium not installed for playwright")

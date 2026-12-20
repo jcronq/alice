@@ -296,3 +296,63 @@ def test_status_site_surface_and_record():
     out = shim.translate_send_body({"text": "x", "input": "voice", "speaker": "katie"})
     assert out["speaker"] == "katie"
     assert "speaker" not in shim.translate_send_body({"text": "x", "speaker": "katie"})
+
+
+# ─── conversation mode: one message stitched from several clips ──────────
+
+def test_chat_voice_multi_combines_and_inherits(env, monkeypatch):
+    monkeypatch.setattr(speaker, "_recent", [])
+    monkeypatch.setattr(speaker, "enrolled", lambda: {"jason": {}, "katie": {}})
+    tok = lambda who, clip: speaker.issue_token({"speaker": who, "clip_id": clip})  # noqa: E731
+    # Two clips of one utterance, both Jason → Jason.
+    a, b = tok("jason", "c1"), tok("jason", "c2")
+    assert speaker.chat_voice_multi(True, [{"token": a}, {"token": b}]) == ("jason", "c1")
+    # Jason + a too-short clip → still Jason; + an unmatched clip → probably Jason.
+    a, b = tok("jason", "c3"), tok("short", "c4")
+    assert speaker.chat_voice_multi(True, [{"token": a}, {"token": b}])[0] == "jason"
+    a, b = tok("jason", "c5"), tok("unknown", "c6")
+    assert speaker.chat_voice_multi(True, [{"token": a}, {"token": b}])[0] == "probably:jason"
+    # Two enrolled voices in one message: no single name.
+    a, b = tok("jason", "c7"), tok("katie", "c8")
+    assert speaker.chat_voice_multi(True, [{"token": a}, {"token": b}])[0] == "unknown"
+    # Inheritance: a short clip right after a confident Jason clip (already sent).
+    tok("jason", "c9")
+    s = tok("short", "c10")
+    assert speaker.chat_voice_multi(True, [{"token": s, "inherit": "c9"}]) == ("probably:jason", "c10")
+    # …refused when another voice came in between,
+    tok("jason", "c11")
+    tok("katie", "c12")
+    s = tok("short", "c13")
+    assert speaker.chat_voice_multi(True, [{"token": s, "inherit": "c11"}])[0] == "short"
+    # …when the claimed source wasn't a confident enrolled verdict,
+    tok("unknown", "c14")
+    s = tok("short", "c15")
+    assert speaker.chat_voice_multi(True, [{"token": s, "inherit": "c14"}])[0] == "short"
+    # …or it's too old (server clock).
+    tok("jason", "c16")
+    real = speaker.time.time
+    monkeypatch.setattr(speaker.time, "time", lambda: real() + speaker.INHERIT_S + 5)
+    s = tok("short", "c17")
+    assert speaker.chat_voice_multi(True, [{"token": s, "inherit": "c16"}])[0] == "short"
+    # Not voice → nothing; a forged token → unknown.
+    assert speaker.chat_voice_multi(False, [{"token": "x"}]) == (None, None)
+    assert speaker.chat_voice_multi(True, [{"token": "forged"}, {"token": "x"}])[0] == "unknown"
+
+
+def test_chat_post_voice_tokens_reach_the_row(env, monkeypatch):
+    import asyncio
+
+    class Req:
+        headers = {"content-type": "application/json"}
+
+        async def json(self):
+            return {"text": "Thanks.", "input": "voice",
+                    "voice_tokens": [{"token": "t1", "inherit": "c0"}, {"bad": 1}]}
+
+    async def go():   # same task as _chat_post: the ContextVar is visible after the await
+        out = await main._parse_chat_post(Req())
+        return out, main._VOICE_TOKENS.get()
+
+    out, toks = asyncio.run(go())
+    assert out[0] == "Thanks." and out[4] is True
+    assert toks == [{"token": "t1", "inherit": "c0"}]

@@ -1,0 +1,420 @@
+"""The open-mic turn-taking state machine (``src/turn-machine.js``), table
+driven: each scenario is a list of events on an injected clock; we assert on
+the effects it asks for and the state it ends in. Every behaviour Jason
+reported live (2026-12-20) has a row here."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SRC = Path(__file__).resolve().parent.parent / "src"
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+
+# Each scenario: [events], where an event is {type, at, ...}. "fire" = the
+# test harness fires window_elapsed at every armed deadline <= that time.
+SCENARIOS: dict[str, list[dict]] = {
+    # 1. never hold: unrecognized / too short / low confidence all go out, labelled
+    "unrecognized_sends": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1500},
+        {"type": "clip_transcribed", "at": 1700, "capture_start": 0, "text": "Turn off the lights.",
+         "speaker": "unknown", "confidence": "none", "token": "t1"},
+        {"type": "fire", "at": 3500},
+    ],
+    "short_sends": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 400},
+        {"type": "clip_transcribed", "at": 600, "capture_start": 0, "text": "Yes.",
+         "speaker": "short", "confidence": "none", "token": "t1"},
+        {"type": "fire", "at": 3000},
+    ],
+    "low_conf_sends": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1200},
+        {"type": "clip_transcribed", "at": 1400, "capture_start": 0, "text": "What's on today?",
+         "speaker": "jason", "confidence": "low", "token": "t1"},
+        {"type": "fire", "at": 3000},
+    ],
+    # 2. inheritance
+    "inherit": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 3000},
+        {"type": "clip_transcribed", "at": 3200, "capture_start": 0, "text": "Can you add milk to the list?",
+         "speaker": "jason", "confidence": "high", "token": "t1", "clip": "c1"},
+        {"type": "fire", "at": 4600},
+        {"type": "reply_arrived", "at": 6000, "kind": "reply", "key": "r1"},
+        {"type": "tts_started", "at": 6100}, {"type": "tts_ended", "at": 6500},
+        {"type": "vad_start", "at": 7000}, {"type": "vad_end", "at": 7400},
+        {"type": "clip_transcribed", "at": 7600, "capture_start": 7000, "text": "Thanks.",
+         "speaker": "short", "confidence": "none", "token": "t2"},
+        {"type": "fire", "at": 9500},
+    ],
+    "inherit_expired": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 3000},
+        {"type": "clip_transcribed", "at": 3200, "capture_start": 0, "text": "Add milk.",
+         "speaker": "jason", "confidence": "high", "token": "t1"},
+        {"type": "fire", "at": 4600},
+        {"type": "reply_arrived", "at": 5000, "kind": "reply", "key": "r1"},
+        {"type": "vad_start", "at": 9000}, {"type": "vad_end", "at": 9400},
+        {"type": "clip_transcribed", "at": 9600, "capture_start": 9000, "text": "Thanks.",
+         "speaker": "short", "confidence": "none", "token": "t2"},
+        {"type": "fire", "at": 12000},
+    ],
+    "inherit_broken_by_other_voice": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
+        {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "Add milk.",
+         "speaker": "jason", "confidence": "high", "token": "t1"},
+        {"type": "fire", "at": 3600},
+        {"type": "reply_arrived", "at": 3700, "kind": "reply", "key": "r1"},
+        {"type": "vad_start", "at": 3800}, {"type": "vad_end", "at": 5000},
+        {"type": "clip_transcribed", "at": 5200, "capture_start": 3800, "text": "And eggs please.",
+         "speaker": "katie", "confidence": "high", "token": "t2"},
+        {"type": "fire", "at": 6600},
+        {"type": "reply_arrived", "at": 6700, "kind": "reply", "key": "r2"},
+        {"type": "vad_start", "at": 6800}, {"type": "vad_end", "at": 7200},
+        {"type": "clip_transcribed", "at": 7400, "capture_start": 6800, "text": "Thanks.",
+         "speaker": "short", "confidence": "none", "token": "t3"},
+        {"type": "fire", "at": 9000},
+    ],
+    # 3. capture order: the head's STT lands 1 s after its tail's
+    "capture_order": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2500},
+        {"type": "vad_start", "at": 3000}, {"type": "vad_end", "at": 4200},
+        {"type": "clip_transcribed", "at": 4400, "capture_start": 3000, "text": "you realise it's late.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "clip_transcribed", "at": 5400, "capture_start": 0, "text": "Yes, it was. But when you get these um",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 8000},
+    ],
+    # 4. endpointing: "...my wife is kind of" / "Distant and cold." 2.6 s apart → one message
+    "unfinished_waits": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
+        {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "I think my wife is kind of",
+         "speaker": "jason", "confidence": "high", "unfinished": True},
+        {"type": "fire", "at": 4500},
+        {"type": "vad_start", "at": 4600}, {"type": "vad_end", "at": 5600},
+        {"type": "clip_transcribed", "at": 5800, "capture_start": 4600, "text": "Distant and cold.",
+         "speaker": "jason", "confidence": "high", "unfinished": False},
+        {"type": "fire", "at": 9000},
+    ],
+    "finished_default_window": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+        {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Hi there.",
+         "speaker": "jason", "confidence": "high", "unfinished": False},
+        {"type": "fire", "at": 2400}, {"type": "fire", "at": 2600},
+    ],
+    # 19. STT still running when the window fires: wait for it, then send
+    "pending_clip_at_window": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+        {"type": "fire", "at": 3000},
+        {"type": "clip_transcribed", "at": 3200, "capture_start": 0, "text": "Okay, go.",
+         "speaker": "jason", "confidence": "high"},
+    ],
+    "noise_only_dropped": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 500},
+        {"type": "clip_transcribed", "at": 700, "capture_start": 0, "text": "", "noise": True},
+        {"type": "fire", "at": 3000},
+    ],
+    # 5. soft send: the bubble stays "still listening" until the reply arrives
+    "soft_then_commit": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+        {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "What time is it?",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 2600},
+        {"type": "snap", "at": 2700},
+        {"type": "reply_arrived", "at": 4000, "kind": "reply", "key": "r1"},
+    ],
+    # 6. resume while Alice is thinking → supersede + continuation
+    "supersede": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
+        {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "Tell me about the trip.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 3600},
+        {"type": "turn_ingested", "at": 3700, "turn": 1},
+        {"type": "vad_start", "at": 4500}, {"type": "vad_end", "at": 6000},
+        {"type": "reply_arrived", "at": 6100, "kind": "reply", "key": "stale"},
+        {"type": "clip_transcribed", "at": 6200, "capture_start": 4500, "text": "Especially the hotel.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 9000},
+        {"type": "reply_arrived", "at": 9100, "kind": "reply", "key": "stale2"},
+        {"type": "turn_ingested", "at": 9200, "turn": 2},
+        {"type": "reply_arrived", "at": 9500, "kind": "reply", "key": "real"},
+    ],
+    "resume_after_reply_new_turn": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+        {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Hi.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 2600},
+        {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
+        {"type": "vad_start", "at": 3100},
+    ],
+    # 7. barge-in: speech over Alice stops her, and becomes the next utterance
+    "barge_in": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+        {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Read me the news.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 2600},
+        {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
+        {"type": "tts_started", "at": 3300},
+        {"type": "vad_start", "at": 5000},
+    ],
+    # 8. never talk over him: a reply landing while he talks waits for the floor
+    "reply_waits_for_floor": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+        {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Hi.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 2600},
+        {"type": "vad_start", "at": 2900},     # supersede... then a cough
+        {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
+        {"type": "tts_started", "at": 3050},
+        {"type": "snap", "at": 3060},
+    ],
+    "reply_queued_plays_after_noise": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+        {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Hi.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 2600},
+        {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
+        {"type": "vad_start", "at": 3010}, {"type": "vad_end", "at": 3300},
+        {"type": "snap", "at": 3310},
+        {"type": "clip_transcribed", "at": 3500, "capture_start": 3010, "text": "", "noise": True},
+    ],
+    # 9. only replies speak
+    "status_never_speaks": [
+        {"type": "reply_arrived", "at": 100, "kind": "status", "key": "s1"},
+        {"type": "reply_arrived", "at": 200, "key": "untagged"},
+        {"type": "vad_start", "at": 300}, {"type": "vad_end", "at": 1000},
+        {"type": "clip_transcribed", "at": 1200, "capture_start": 300, "text": "Hi.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 2600},
+        {"type": "reply_arrived", "at": 2700, "kind": "status", "key": "s2"},
+        {"type": "reply_arrived", "at": 2800, "key": "untagged_reply"},
+    ],
+    "stop_tap": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+        {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Hi.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 2600},
+        {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
+        {"type": "tts_started", "at": 3100},
+        {"type": "user_stop_tap", "at": 3500},
+    ],
+    "end_undo": [
+        {"type": "end_tap", "at": 1000},
+        {"type": "vad_start", "at": 1500},
+        {"type": "undo", "at": 4000},
+    ],
+    "end_undo_late": [
+        {"type": "end_tap", "at": 1000},
+        {"type": "undo", "at": 6000},
+    ],
+}
+
+SCRIPT = r"""
+import * as tm from %(mod)s;
+const scen = %(scen)s;
+const out = {};
+for (const [name, evs] of Object.entries(scen)) {
+  let st = tm.tmInit({at: 0});
+  const fx = [];
+  const snaps = [];
+  let armed = [];
+  const run = (ev) => {
+    const r = tm.tmStep(st, ev); st = r.st;
+    for (const e of r.effects) {
+      if (e.do === "arm") armed.push(e.at);
+      fx.push({...e, _at: ev.at, _ev: ev.type});
+    }
+  };
+  for (const ev of evs) {
+    if (ev.type === "fire") {
+      const due = armed.filter(a => a <= ev.at).sort((a, b) => a - b);
+      armed = armed.filter(a => a > ev.at);
+      for (const a of due) run({type: "window_elapsed", at: a});
+      continue;
+    }
+    if (ev.type === "snap") { snaps.push({floor: tm.tmFloor(st), canSpeak: tm.tmCanSpeak(st), dbg: tm.tmDebug(st),
+                                           alice: st.alice.state, utt: st.utt && st.utt.status}); continue; }
+    run(ev);
+  }
+  out[name] = {fx, snaps, alice: st.alice.state, floor: tm.tmFloor(st), utt: st.utt && st.utt.status,
+               turns: st.turns, ended: !!st.ended, dbg: tm.tmDebug(st)};
+}
+// window maths
+const W = (pauses, unfinished = false) => {
+  let st = tm.tmInit(); st.speakers.jason = {state: "silent", pauses};
+  return tm.tmWindowMs(st, "jason", {unfinished});
+};
+out.windows = {
+  fresh: W([]), few: W([2000, 2000]), slow: W(Array(20).fill(2200)), fast: W(Array(20).fill(300)),
+  huge: W(Array(20).fill(5000)), unfinishedFresh: W([], true), unfinishedSlow: W(Array(20).fill(3300), true),
+  p90: W([400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 2400]),
+};
+out.labels = [tm.tmLabel("jason", "high"), tm.tmLabel("jason", "low"), tm.tmLabel("unknown", "none"),
+              tm.tmLabel("short", "none"), tm.tmLabel("you", "none")];
+out.cont = tm.parseContinuation(tm.continuationText("Tell me about the trip.", "Tell me about the trip. Especially the hotel."));
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.fixture(scope="module")
+def out() -> dict:
+    mod = json.dumps((SRC / "turn-machine.js").as_uri())
+    script = SCRIPT % {"mod": mod, "scen": json.dumps(SCENARIOS)}
+    r = subprocess.run(["node", "--input-type=module", "-e", script],
+                       capture_output=True, text=True, timeout=30, check=False)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def _fx(o, kind):
+    return [e for e in o["fx"] if e["do"] == kind]
+
+
+def test_unrecognized_is_sent_with_label(out):
+    s = _fx(out["unrecognized_sends"], "send")
+    assert len(s) == 1 and s[0]["label"] == "unrecognized" and s[0]["text"] == "Turn off the lights."
+    assert s[0]["tokens"] == [{"token": "t1", "inherit": None}]
+
+
+def test_short_clip_is_sent(out):
+    s = _fx(out["short_sends"], "send")
+    assert len(s) == 1 and s[0]["label"] == "unrecognized" and s[0]["text"] == "Yes."
+
+
+def test_low_confidence_label(out):
+    assert _fx(out["low_conf_sends"], "send")[0]["label"] == "low confidence: Jason"
+
+
+def test_short_clip_inherits_recent_confident_speaker(out):
+    sends = _fx(out["inherit"], "send")
+    assert [s["label"] for s in sends] == ["Jason", "low confidence: Jason"]
+    assert sends[1]["tokens"] == [{"token": "t2", "inherit": "c1"}]
+
+
+def test_inheritance_expires(out):
+    assert [s["label"] for s in _fx(out["inherit_expired"], "send")] == ["Jason", "unrecognized"]
+
+
+def test_inheritance_broken_by_another_voice(out):
+    labels = [s["label"] for s in _fx(out["inherit_broken_by_other_voice"], "send")]
+    # Katie spoke last, confidently: the short "Thanks." inherits Katie, never Jason.
+    assert labels == ["Jason", "Katie", "low confidence: Katie"]
+
+
+def test_clips_ordered_by_capture_start_not_stt(out):
+    s = _fx(out["capture_order"], "send")
+    assert len(s) == 1
+    assert s[0]["text"] == "Yes, it was. But when you get these um you realise it's late."
+
+
+def test_unfinished_text_extends_window_and_merges(out):
+    s = _fx(out["unfinished_waits"], "send")
+    assert len(s) == 1, s
+    assert s[0]["text"] == "I think my wife is kind of Distant and cold."
+    arms = [e["at"] for e in _fx(out["unfinished_waits"], "arm")]
+    assert 2000 + 3000 in arms                    # the 3 s unfinished window was armed
+
+
+def test_finished_uses_default_window(out):
+    s = _fx(out["finished_default_window"], "send")
+    assert len(s) == 1 and s[0]["_at"] == 2500    # 1000 + 1500 default
+
+
+def test_window_waits_for_pending_stt(out):
+    s = _fx(out["pending_clip_at_window"], "send")
+    assert len(s) == 1 and s[0]["_ev"] == "clip_transcribed"
+
+
+def test_noise_only_is_dropped(out):
+    o = out["noise_only_dropped"]
+    assert not _fx(o, "send")
+    assert _fx(o, "bubble")[-1]["status"] == "dropped"
+
+
+def test_windows_adapt_and_clamp(out):
+    w = out["windows"]
+    assert w["fresh"] == 1500 and w["few"] == 1500          # too few samples → default
+    assert w["slow"] == 2350                                # p90 2200 + 150
+    assert w["fast"] == 1200 and w["huge"] == 3500          # clamped 1.2–3.5 s
+    assert w["unfinishedFresh"] == 3000 and w["unfinishedSlow"] == 3450
+    assert w["p90"] == 1350                                 # p90 of the list = 1200 (+150)
+
+
+def test_soft_send_bubble_until_reply(out):
+    o = out["soft_then_commit"]
+    assert _fx(o, "bubble")[-1]["status"] == "soft"
+    assert o["snaps"][0]["alice"] == "thinking"
+    c = _fx(o, "commit")
+    assert len(c) == 1 and c[0]["_ev"] == "reply_arrived"
+    assert o["utt"] is None
+
+
+def test_resume_while_thinking_supersedes_and_continues(out):
+    o = out["supersede"]
+    sup = _fx(o, "supersede")
+    assert len(sup) == 1 and sup[0]["turn"] == 1
+    sends = _fx(o, "send")
+    assert len(sends) == 2
+    assert sends[1]["continues"] == 1
+    assert sends[1]["text"] == ('(continues your previous message: "Tell me about the trip.")\n'
+                                "Tell me about the trip. Especially the hotel.")
+    assert sends[1]["shown"] == "Tell me about the trip. Especially the hotel."
+    v = {e["key"]: e["verdict"] for e in _fx(o, "reply")}
+    assert v == {"stale": "superseded", "stale2": "superseded", "real": "speak"}
+    # one bubble: the grown utterance kept its id through the supersede
+    assert len({e["utt"] for e in _fx(o, "bubble")}) == 1
+    assert o["turns"]["1"]["status"] == "superseded"
+
+
+def test_resume_after_reply_is_a_new_turn(out):
+    o = out["resume_after_reply_new_turn"]
+    assert not _fx(o, "supersede")
+    assert len({e["utt"] for e in _fx(o, "bubble")}) == 2
+
+
+def test_barge_in_stops_tts_and_starts_utterance(out):
+    o = out["barge_in"]
+    st = _fx(o, "stop_tts")
+    assert len(st) == 1 and st[0]["why"] == "barge-in" and st[0]["_at"] == 5000
+    assert o["utt"] == "open" and o["alice"] == "idle"
+
+
+def test_never_start_tts_while_he_talks(out):
+    o = out["reply_waits_for_floor"]
+    # he resumed at 2.9 s (supersede), so the reply at 3.0 s is the stale turn's
+    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"r1": "superseded"}
+    assert not _fx(o, "play")
+
+
+def test_queued_reply_plays_once_floor_free(out):
+    o = out["reply_queued_plays_after_noise"]
+    assert o["snaps"][0]["canSpeak"] is False                 # pausing inside his window
+    plays = _fx(o, "play")
+    assert plays[-1]["_ev"] == "clip_transcribed"
+
+
+def test_only_replies_speak(out):
+    v = {e["key"]: e["verdict"] for e in _fx(out["status_never_speaks"], "reply")}
+    assert v == {"s1": "show", "untagged": "show", "s2": "show", "untagged_reply": "speak"}
+
+
+def test_stop_tap(out):
+    o = out["stop_tap"]
+    assert _fx(o, "stop_tts")[0]["why"] == "tap" and o["alice"] == "idle"
+
+
+def test_end_and_undo(out):
+    o = out["end_undo"]
+    assert _fx(o, "end")[0]["undoUntil"] == 5000
+    assert _fx(o, "resume") and not o["ended"]
+    assert not _fx(o, "bubble")                     # speech while ended is ignored
+    late = out["end_undo_late"]
+    assert not _fx(late, "resume") and late["ended"]
+
+
+def test_labels_and_continuation_round_trip(out):
+    assert out["labels"] == ["Jason", "low confidence: Jason", "unrecognized", "unrecognized", "unrecognized"]
+    assert out["cont"] == {"prev": "Tell me about the trip.", "text": "Tell me about the trip. Especially the hotel."}

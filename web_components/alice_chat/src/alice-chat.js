@@ -233,10 +233,27 @@ import {
   stripCounselDirectives,
   median,
 } from "./chat-helpers.js";
+import {
+  tmInit,
+  tmStep,
+  tmCanSpeak,
+  tmDebug,
+  tmUttText,
+  tmPausesOf,
+  tmSpeakerOf,
+  parseContinuation,
+} from "./turn-machine.js";
+
+// Per-speaker pause history (adaptive end of turn) across sessions, and the
+// debug strip toggle.
+const TM_PAUSES_KEY = "alice-chat:turn-pauses";
+const TM_DEBUG_KEY = "alice-chat:turn-debug";
 
 // Voice-mode icons (static markup; no emoji font needed).
 const MIC_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>';
 const SPEAKER_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M19 5a10 10 0 0 1 0 14"/><path class="mute" d="M22 9l-6 6M16 9l6 6"/></svg>';
+const END_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+const CLIP_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/></svg>';
 const CONV_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>';
 const MODES_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>';
 const STOP_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>';
@@ -312,9 +329,17 @@ const HTML = `
     <div class="attachments" part="attachments" hidden></div>
     <p class="composer-error" part="composer-error" role="alert" hidden></p>
     <div class="conv-bar" part="conv-bar" data-state="" hidden>
-      <span class="conv-dot" aria-hidden="true"></span>
-      <span class="conv-label" part="conv-label" aria-live="polite"></span>
-      <button type="button" class="conv-end" part="btn-conv-end">End</button>
+      <button type="button" class="conv-main" part="conv-main" disabled>
+        <span class="conv-dot" aria-hidden="true"></span>
+        <span class="conv-label" part="conv-label" aria-live="polite"></span>
+      </button>
+      <button type="button" class="conv-end" part="btn-conv-end" aria-label="End conversation"
+              title="End conversation">${END_SVG}<span>End</span></button>
+    </div>
+    <div class="turn-debug" part="turn-debug" hidden></div>
+    <div class="conv-toast" part="conv-toast" role="status" hidden>
+      <span class="conv-toast-text">Conversation ended</span>
+      <button type="button" class="conv-undo" part="btn-conv-undo">Undo</button>
     </div>
     <div class="table-bar" part="table-bar" data-state="" hidden>
       <span class="tb-dot" aria-hidden="true"></span>
@@ -335,9 +360,9 @@ const HTML = `
       autocapitalize="off"
       spellcheck="false"></textarea>
     <div class="composer-row">
-      <label class="btn-link" part="btn-attach">
+      <label class="btn-link btn-attach" part="btn-attach" title="Attach files" aria-label="Attach files">
         <input type="file" multiple hidden accept="${ACCEPT}">
-        Attach
+        ${CLIP_SVG}<span class="attach-text">Attach</span>
       </label>
       <span class="voice-ctl" part="voice" hidden>
         <button type="button" class="voice-btn mic" part="btn-mic"
@@ -912,10 +937,17 @@ const STYLE = `
 .chat-composer .composer-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;          /* never overlap: wrap at 320 px instead */
   gap: 8px;
+  min-width: 0;
 }
+.btn-attach { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; text-decoration: none; padding: 0 4px; }
+.btn-attach .attach-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.chat-composer.empty.voice-on .send-wrap { display: none; }
+.chat-composer.conv-on .voice-btn.stop { display: none; }
+@media (max-width: 360px) { .conv-end span { display: none; } .conv-end { padding: 0 9px; } }
 /* Voice mode: mic (push-to-talk), speaker toggle, stop. ≥44px targets. */
-.voice-ctl { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.voice-ctl { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; flex: 0 1 auto; }
 .voice-ctl[hidden] { display: none; }
 .voice-btn {
   display: inline-flex; align-items: center; justify-content: center;
@@ -949,7 +981,50 @@ const STYLE = `
 }
 .conv-bar[hidden], .table-bar[hidden] { display: none; }
 .conv-label, .table-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conv-end, .tb-btn { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
+/* The label area is the stop target while Alice speaks (big, on the left);
+   End is small, far right, ≥16px away, its own icon and colour. */
+.conv-bar { gap: 16px; }
+.conv-main {
+  flex: 1 1 auto; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 8px;
+  padding: 0 6px; margin: -4px 0 -4px -6px; border: 0; border-radius: 8px;
+  background: transparent; color: inherit; font: inherit; text-align: left; cursor: default;
+}
+.conv-main:disabled { opacity: 1; }
+.conv-bar[data-state="speaking"] .conv-main {
+  cursor: pointer; background: rgba(217,58,58,0.12); color: #d93a3a; font-weight: 600;
+}
+.conv-bar[data-state="speaking"] .conv-main::before {
+  content: ""; width: 12px; height: 12px; border-radius: 2px; background: #d93a3a; flex: none;
+}
+.conv-bar[data-state="speaking"] .conv-dot { display: none; }
+.conv-bar[data-state="paused"] .conv-main { cursor: pointer; }
+.conv-end {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 10px;
+  border-radius: 8px; border: 1px solid var(--ac-border, rgba(127,127,127,0.35)); background: transparent;
+  color: var(--ac-muted); font: inherit; font-size: 0.8rem; cursor: pointer;
+}
+.conv-bar[data-state="pausing"] .conv-dot { background: #2e9d57; }
+.turn-debug { font: 0.72rem/1.3 ui-monospace, Menlo, monospace; color: var(--ac-muted); margin: -2px 0 4px; overflow-wrap: anywhere; }
+.turn-debug[hidden], .conv-toast[hidden] { display: none; }
+.conv-toast {
+  display: flex; align-items: center; gap: 12px; margin-bottom: 6px; padding: 6px 10px;
+  border-radius: 10px; background: var(--ac-fg); color: var(--ac-bg); font-size: 0.85rem;
+}
+.conv-toast-text { flex: 1; }
+.conv-undo { min-height: 36px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent;
+  color: inherit; font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
+/* His message after the soft send: still his turn until Alice's reply arrives. */
+.chat-bubble.jason.soft-sent { border-style: dashed; opacity: 0.85; }
+.chat-bubble.jason.soft-sent::after { content: "still listening…"; display: block; font-size: 0.72rem; color: var(--ac-muted); margin-top: 2px; }
+.chat-bubble.voice-live[data-state="listening"] { opacity: 0.85; }
+.chat-bubble.jason.superseded { display: none; }
+/* The answer to a turn he carried on from: collapsed, never read aloud. */
+.chat-bubble.alice.reply-superseded:not(.expanded) > * { display: none; }
+.chat-bubble.alice.reply-superseded:not(.expanded) { padding: 6px 12px; opacity: 0.7; cursor: pointer; }
+.chat-bubble.alice.reply-superseded:not(.expanded)::before {
+  content: "Interrupted reply · you kept talking (tap to show)"; font-size: 0.78rem; color: var(--ac-muted); font-style: italic;
+}
+.tb-btn { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
 .conv-dot, .tb-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--ac-muted); flex: none; }
 .conv-bar[data-state="listening"] .conv-dot { background: #2e9d57; animation: ac-conv-breathe 2.4s ease-in-out infinite; }
 .conv-bar[data-state="hearing"] { border-color: #d93a3a; }
@@ -1591,6 +1666,7 @@ export class AliceChatElement extends HTMLElement {
       }
     });
     this._textarea.addEventListener("paste", this._onPaste.bind(this));
+    this._textarea.addEventListener("input", () => this._paintComposerTools());
     this._fileInput.addEventListener("change", this._onFiles.bind(this));
     this._clearBtn.addEventListener("click", () => this.clear());
     this._log.addEventListener("scroll", () => {
@@ -1882,6 +1958,12 @@ export class AliceChatElement extends HTMLElement {
 
   // ── rendering ──
   _renderRow(raw, {prepend = false} = {}) {
+    if (raw && raw.from === "jason") {
+      // A continuation of a message he carried on from (conversation mode):
+      // one bubble with the whole stitched text; the earlier one is hidden.
+      const cont = parseContinuation(raw.text);
+      if (cont) raw = {...raw, text: cont.text, continues_text: cont.prev, _rawText: raw.text};
+    }
     const row = normalizeRow(raw);
     if (row.variant === "trace") {
       const at = parseAt(row.at);
@@ -1903,6 +1985,7 @@ export class AliceChatElement extends HTMLElement {
       if (this._rendered.has(key)) { old?.remove(); return; }
       const el = this._makeRowElement(row);
       el._row = row;
+      this._convDecorateRow(el, row);
       this._rendered.set(key, el);
       if (old && old.parentNode) old.replaceWith(el);
       else this._log.appendChild(el);
@@ -1918,6 +2001,7 @@ export class AliceChatElement extends HTMLElement {
       if (this._rendered.has(key)) { draft.el.remove(); return; }
       const el = this._makeRowElement(row);
       el._row = row;
+      this._convDecorateRow(el, row);
       this._rendered.set(key, el);
       draft.el.replaceWith(el);
       this._repin();  // already counted when the draft bubble appeared
@@ -1934,6 +2018,7 @@ export class AliceChatElement extends HTMLElement {
           && !!old._row.queued !== !!row.queued) {
         const el = this._makeRowElement(row);
         el._row = row;
+      this._convDecorateRow(el, row);
         this._rendered.set(key, el);
         old.replaceWith(el);
       }
@@ -1944,6 +2029,7 @@ export class AliceChatElement extends HTMLElement {
 
     const el = this._makeRowElement(row);
     el._row = row;
+      this._convDecorateRow(el, row);
     this._rendered.set(key, el);
     if (row._pending) this._pending.push({...row, _key: key});
     if (prepend) {
@@ -2584,7 +2670,7 @@ export class AliceChatElement extends HTMLElement {
   // may be misheard. ``voiceMode`` ("conversation" | "table" | "counselor")
   // marks an open-mic send; Speaking answers those with less thinking.
   async _doSend(text, {files = [], replyTo = null, reply = undefined, clientId: retryId = null, input = "",
-                       voiceToken = null, speaker = null, voiceMode = ""} = {}) {
+                       voiceToken = null, voiceTokens = null, speaker = null, voiceMode = ""} = {}) {
     // Sending from scrolled-up history brings you to the conversation.
     if (!this._stickToBottom) this.jumpToLatest({smooth: false});
     // optimistic echo — include a blob-URL preview per attachment so the
@@ -2652,6 +2738,7 @@ export class AliceChatElement extends HTMLElement {
       if (input) fd.append("input", input);
       if (voiceToken) fd.append("voice_token", voiceToken);
       if (voiceMode) fd.append("voice_mode", voiceMode);
+      if (voiceTokens && voiceTokens.length) fd.append("voice_tokens", JSON.stringify(voiceTokens));
       files.forEach((f, i) => {
         fd.append("attachments", f, attachmentName(f, i));
       });
@@ -2663,6 +2750,7 @@ export class AliceChatElement extends HTMLElement {
       if (input) body.input = input;
       if (voiceToken) body.voice_token = voiceToken;
       if (voiceMode) body.voice_mode = voiceMode;
+      if (voiceTokens && voiceTokens.length) body.voice_tokens = voiceTokens;
       fetchInit = {
         method: "POST",
         credentials: "same-origin",
@@ -3001,7 +3089,18 @@ export class AliceChatElement extends HTMLElement {
     this._renderAttachments();
   }
 
+  // While a voice mode runs and the composer is empty, Send hides (the
+  // toolbar must never overlap on a 320 px phone); typing brings it back.
+  _paintComposerTools() {
+    const f = this._form;
+    if (!f || !this._textarea) return;
+    f.classList.toggle("voice-on", !!(this._conv || this._listen));
+    f.classList.toggle("conv-on", !!this._conv);   // stop lives on the bar, not the toolbar
+    f.classList.toggle("empty", !this._textarea.value.trim() && !(this._attachments || []).length);
+  }
+
   _renderAttachments() {
+    this._paintComposerTools();
     const box = this._attBox;
     box.innerHTML = "";
     if (!this._attachments.length) { box.hidden = true; return; }
@@ -3588,6 +3687,9 @@ export class AliceChatElement extends HTMLElement {
     this._listen = null;        // table / transcript open mic (see _lsnStart)
     this._tx = null;            // the transcript session on screen
     this._convLabelEl = r.querySelector(".conv-label");
+    this._convMain = r.querySelector(".conv-main");
+    this._convToast = r.querySelector(".conv-toast");
+    this._turnDebugEl = r.querySelector(".turn-debug");
     this._rec = null;           // {t0, latched, wantStop, mic, chunks, timer}
     this._voiceBusy = false;    // transcribing
     this._voiceSentAt = 0;      // epoch s of this tab's last voice send (0 = typed)
@@ -3625,7 +3727,20 @@ export class AliceChatElement extends HTMLElement {
       if (this._conv && this._conv.state === "paused") { this._convResumeMic(); return; }
       if (this._conv) this._convStop("off"); else this._convStart();
     });
-    r.querySelector(".conv-end").addEventListener("click", () => this._convStop("off"));
+    r.querySelector(".conv-end").addEventListener("click", () => this._convEnd());
+    this._convMain.addEventListener("click", () => {
+      const c = this._conv;
+      if (!c) return;
+      if (c.state === "paused") this._convResumeMic();
+      else this._convUserStop();
+    });
+    // Debug strip: double-tap the bar (or localStorage alice-chat:turn-debug=1).
+    this._convBar.addEventListener("dblclick", () => this._toggleTurnDebug());
+    r.querySelector(".conv-undo").addEventListener("click", () => {
+      const f = this._convToast._undo;
+      this._convHideToast();
+      if (f) f();
+    });
     this._modesBtn.addEventListener("click", () => this._openModeSheet());
     const tb = this._tableBar;
     tb.querySelector(".table-end").addEventListener("click", () => {
@@ -3665,7 +3780,7 @@ export class AliceChatElement extends HTMLElement {
       this._paintSpeaker();
       if (this._speakOn) this._unlockAudio(); else this._stopSpeaking();
     });
-    this._stopBtn.addEventListener("click", () => { this._convMuteReplies(); this._stopSpeaking(); });
+    this._stopBtn.addEventListener("click", () => this._convUserStop());
     this.addEventListener("alice-chat-reply", (e) => {
       const row = e.detail && e.detail.row;
       if (this._conv) this._convOnReply(row);
@@ -3888,7 +4003,8 @@ export class AliceChatElement extends HTMLElement {
     if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
     return {text: String(data.text || "").trim(), ms: Number(data.ms) || null,
       speaker: data.speaker || null, voiceToken: data.voice_token || null,
-      clipId: data.clip_id || null};
+      clipId: data.clip_id || null, noise: !!data.noise,
+      ...(Array.isArray(data.affect) ? {affect: data.affect} : {})};
   }
 
   // A transcript that isn't safe to send as-is goes into the composer
@@ -3976,7 +4092,7 @@ export class AliceChatElement extends HTMLElement {
       const item = {text: t};
       this._speakQ.splice(this._speakQ.indexOf(prev) + 1, 0, item);   // -1 (already playing) → front
       prev = item;
-      if (!this._speakingNow && !(this._conv && this._conv.utter) && !(this._listen && this._listen.utter)) this._drainSpeech();
+      if (!this._speakingNow && !(this._conv && !tmCanSpeak(this._conv.tm)) && !(this._listen && this._listen.utter)) this._drainSpeech();
     };
     try {
       const r = await fetch(this._voiceUrl + "/speakable", {
@@ -4003,9 +4119,10 @@ export class AliceChatElement extends HTMLElement {
   _enqueueSpeech(text, item) {
     if (!text) return;
     this._speakQ.push(item || {text});
-    // In conversation mode, never talk over Jason mid-sentence; the
-    // queue plays once his utterance has been handled.
-    if (this._conv && this._conv.utter) return;
+    // In conversation mode, never START talking while he talks or inside
+    // his end-of-turn window (turn-machine owns the floor); the queue plays
+    // once the floor is free.
+    if (this._conv && !tmCanSpeak(this._conv.tm)) return;
     if (this._listen && this._listen.utter) return;   // table mode: never talk over the table
     if (!this._speakingNow) this._drainSpeech();
   }
@@ -4032,13 +4149,14 @@ export class AliceChatElement extends HTMLElement {
     const conv = this._conv;
     // Jason is talking: hold the queue (it drains when his utterance ends),
     // so playback can't pause the mic (iOS) or talk over him.
-    if (conv && conv.utter) return;
+    if (conv && !tmCanSpeak(conv.tm)) return;
     if (this._listen && this._listen.utter) return;
     // WebKit (navigator.audioSession): an open mic plays replies through
     // the earpiece at call volume, so close it; the next press reopens it.
     // Conversation mode pauses it (keeping the AudioContext) and reopens
     // it once Alice is done.
-    if (conv) { if (conv.pauseForPlay) this._convPauseMic(); }
+    // Conversation mode never closes the mic for playback (barge-in).
+    if (conv) this._convDispatch({type: "tts_started"});
     else if (this._listen) { if (this._listen.pauseForPlay) this._lsnPauseMic(); }
     else if (!this._rec && navigator.audioSession) this._releaseMic();
     this._speakingNow = true;
@@ -4112,30 +4230,38 @@ export class AliceChatElement extends HTMLElement {
   }
 
   // ── conversation mode ──
-  _convStart() {
+  // Every turn-taking rule (endpointing, soft send, supersede, barge-in,
+  // the floor, which messages may speak) is a transition in
+  // turn-machine.js. This section only feeds it events (VAD, STT, replies,
+  // playback, taps) and carries out the effects it returns.
+  _convStart({resume = null} = {}) {
     const why = this._micWhyNot();
     if (why) { this._showComposerError(why); return; }
     if (this._rec) this._micStop(false);
     if (this._listen) this._lsnStop("conv");
     this._stopSpeaking();
     this._unlockAudio();        // inside the tap: lets replies auto-play (iOS)
-    const pauseForPlay = pausesMicForPlayback({
-      hasAudioSession: !!navigator.audioSession,
-      maxTouchPoints: navigator.maxTouchPoints || 0,
-      ua: navigator.userAgent || "",
-    });
+    this._convHideToast();
+    let pauses = null;
+    try { pauses = JSON.parse(localStorage.getItem(TM_PAUSES_KEY) || "null"); } catch {}
     const c = {
-      state: "starting", pauseForPlay, vad: vadInit(), ring: [], utter: null,
-      transcribing: 0, awaitingReply: false, replies: new Map(), idle: 0,
-      metric: null, micPaused: false, note: "",
+      state: "starting", vad: vadInit(), ring: [], utter: null,
+      tm: resume || tmInit({at: performance.now(), pauses}),
+      timers: new Set(), verdicts: new Map(), replies: new Map(),
+      turnClient: new Map(), clientTurn: new Map(), soft: new Set(), superseded: new Set(),
+      clipRes: new Map(), inflight: 0, idle: 0, metric: null, micPaused: false, note: "",
+      lastEndAt: 0,
     };
     this._conv = c;
     this._convBtn.setAttribute("aria-pressed", "true");
     this._convBar.hidden = false;
+    this._paintComposerTools();
     this._convArmIdle();
     this._convPaint();
-    // In iOS conversation mode the mic is closed while Alice talks, so it
-    // runs without the canceller (which forces call-mode audio there).
+    // The mic stays open while Alice talks, on every platform (iOS too):
+    // echo cancellation + noise suppression + AGC on, so he can barge in
+    // and nothing he says while she talks is lost.
+    try { if (this._turnDebugEl) this._turnDebugEl.hidden = localStorage.getItem(TM_DEBUG_KEY) !== "1"; } catch {}
     this._convOpenMic();
     this._emit("alice-chat-conversation", {on: true});
   }
@@ -4145,8 +4271,8 @@ export class AliceChatElement extends HTMLElement {
     if (!c) return;
     c.reopening = true;
     let p;
-    try { p = this._openMic({aec: !c.pauseForPlay}); } catch (err) { p = Promise.reject(err); }
-    p.then((mic) => {
+    try { p = this._openMic({aec: true}); } catch (err) { p = Promise.reject(err); }
+    p.then(() => {
       c.reopening = false;
       if (this._conv !== c) return;
       if (c.state === "paused") c.state = "";
@@ -4166,7 +4292,7 @@ export class AliceChatElement extends HTMLElement {
     p.then(() => { c.everOpened = true; }, () => {});
   }
 
-  _convResumeMic() {           // the button, tapped in the "paused" state
+  _convResumeMic() {           // the bar / button, tapped in the "paused" state
     const c = this._conv;
     if (!c) return;
     c.state = "starting";
@@ -4175,33 +4301,183 @@ export class AliceChatElement extends HTMLElement {
     this._convPaint();
   }
 
-  _convPauseMic() {
+  // ── the machine ──
+  _convDispatch(ev) {
     const c = this._conv;
-    if (!c || c.micPaused) return;
-    c.micPaused = true;
-    // Never throw away what Jason was saying: send what was captured.
-    const u = c.utter;
-    c.utter = null;
-    if (u && this._mic) {
-      const pcm = concatF32(u.chunks);
-      this._convUtterance(pcm, u.rate, c.vad.speechMs || 0, performance.now(),
-                          {id: u.id, prerollMs: u.prerollMs, trailMs: 0, cut: "mic-paused",
-                           merge: u.merge || null});
+    if (!c) return;
+    const {st, effects} = tmStep(c.tm, {...ev, at: ev.at == null ? performance.now() : ev.at});
+    c.tm = st;
+    for (const e of effects) this._convEffect(c, e);
+    if (this._conv === c) this._convPaint();
+  }
+
+  _convEffect(c, e) {
+    switch (e.do) {
+      case "arm": {
+        const t = setTimeout(() => {
+          c.timers.delete(t);
+          if (this._conv === c) this._convDispatch({type: "window_elapsed"});
+        }, Math.max(0, e.at - performance.now()) + 5);
+        c.timers.add(t);
+        break;
+      }
+      case "bubble": this._convBubble(c, e); break;
+      case "send": this._convSend(c, e); break;
+      case "supersede": this._convSupersede(c, e); break;
+      case "commit": this._convCommit(c, e); break;
+      case "play":
+        if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
+        break;
+      case "unqueue":            // a reply to an older turn: shown, not spoken
+        this._convMuteReplies();
+        if (!this._speakingNow) this._speakQ = [];
+        break;
+      case "stop_tts":
+        if (e.why === "floor") break;          // not started: the queue waits
+        this._convMuteReplies();
+        this._stopSpeaking();
+        if (e.why === "barge-in") c.bargeIns = (c.bargeIns || 0) + 1;
+        break;
+      case "reply":
+        if (e.key) c.verdicts.set(e.key, e.verdict);
+        if (e.verdict === "superseded") this._convMarkSuperseded(e.key);
+        break;
+      case "end": this._convEnded(c, e); break;
+      default: break;
     }
-    this._releaseMic({keepCtx: true});
+  }
+
+  // His live bubble, one per utterance: "…" while he talks, the words so
+  // far while he pauses (never styled like a sent message). After the soft
+  // send it is the sent row itself, styled "still listening" until Alice's
+  // reply starts arriving.
+  _convBubble(c, e) {
+    if (e.status === "dropped" || e.status === "soft") { this._removeLiveBubble(e.utt); return; }
+    const text = e.text ? (e.status === "hearing" || e.pending ? e.text + " …" : e.text) : "…";
+    let after = null;
+    if (e.continues) {                 // resumed: grows where the superseded bubble was
+      after = this._rowElByClient(c.turnClient.get(e.continues));
+    }
+    this._showLiveBubble(text, e.utt, {after, state: e.status});
+  }
+
+  _convSend(c, e) {
+    const clientId = newClientId();
+    c.turnClient.set(e.turn, clientId);
+    c.clientTurn.set(clientId, e.turn);
+    c.soft.add(clientId);
+    this._removeLiveBubble(e.utt);
+    for (const s of e.starts || []) {
+      const res = c.clipRes.get(s);
+      if (res) this._clipOutcome(res, "sent", e.continues ? "continuation" : "");
+    }
+    // The echo's chip until the server's verdict replaces it.
+    const idOn = (e.starts || []).some(s => (c.clipRes.get(s) || {}).speaker);
+    const sp = !idOn ? null
+      : e.confidence === "high" ? e.speaker
+        : e.speaker && !["you", "unknown", "short", "multiple"].includes(e.speaker) && !e.speaker.includes(":")
+          ? "probably:" + e.speaker : (e.speaker && e.speaker.includes(":") ? e.speaker : "unknown");
+    this._voiceSentAt = Date.now() / 1000;
+    // vad_ms = his end-of-turn window (STT runs inside it, so stt_ms ≈ 0).
+    const now = performance.now();
+    c.metric = {end_of_speech: c.lastEndAt || now, vad_end: now, stt_done: now,
+                speech_ms: null, send_start: now};
+    this._emit("alice-chat-voice", {text: e.shown, speaker: sp, label: e.label, continues: e.continues});
+    const single = e.tokens.length === 1 && !e.tokens[0].inherit;
+    this._doSend(e.text, {input: "voice", clientId,
+      voiceToken: single ? e.tokens[0].token : null,
+      voiceTokens: single ? null : e.tokens, speaker: sp, voiceMode: "conversation"})
+      .then(() => { if (c.metric) c.metric.sent = performance.now(); });
+  }
+
+  _convSupersede(c, e) {
+    const cid = c.turnClient.get(e.turn);
+    if (!cid) return;
+    c.soft.delete(cid);
+    c.superseded.add(cid);
+    const el = this._rowElByClient(cid);
+    if (el) el.classList.add("superseded");
+    this._convMuteReplies();
+  }
+
+  _convCommit(c, e) {
+    const cid = c.turnClient.get(e.turn);
+    if (!cid) return;
+    c.soft.delete(cid);
+    const el = this._rowElByClient(cid);
+    if (el) el.classList.remove("soft-sent");
+  }
+
+  _rowElByClient(cid) {
+    if (!cid || !this._log) return null;
+    for (const el of this._log.querySelectorAll(".chat-bubble.jason")) {
+      if (el._row && el._row.client_id === cid) return el;
+    }
+    return null;
+  }
+
+  // A reply to a turn he abandoned by carrying on: collapsed, never spoken.
+  _convMarkSuperseded(key) {
+    const d = key && this._drafts.get(key);
+    if (d) this._collapseSuperseded(d.el);
+    for (const el of this._log.querySelectorAll(".chat-bubble.alice")) {
+      if (el._row && (draftKeyOf(el._row) || spokenKey(el._row)) === key) this._collapseSuperseded(el);
+    }
+  }
+
+  _collapseSuperseded(el) {
+    if (el.classList.contains("reply-superseded")) return;
+    el.classList.add("reply-superseded");
+    el.addEventListener("click", () => el.classList.add("expanded"), {once: true});
+  }
+
+  // Every rendered row passes through here (stored, echo, or swapped):
+  // conversation-mode styling, and "the backend took his message in".
+  _convDecorateRow(el, row) {
+    if (!el || !row) return;
+    if (row.from === "jason") {
+      if (row.continues_text && !this._contPass) {   // history: hide the bubble it grew from
+        this._contPass = true;
+        queueMicrotask(() => { this._contPass = false; this._hideContinued(); });
+      }
+      const c = this._conv;
+      if (!c || !row.client_id) return;
+      if (c.soft.has(row.client_id)) el.classList.add("soft-sent");
+      if (c.superseded.has(row.client_id)) el.classList.add("superseded");
+      const turn = c.clientTurn.get(row.client_id);
+      if (turn && !row._pending && !row.queued) this._convDispatch({type: "turn_ingested", turn});
+    } else if (row.from === "alice" && this._conv) {
+      const v = this._conv.verdicts.get(draftKeyOf(row) || spokenKey(row));
+      if (v === "superseded") this._collapseSuperseded(el);
+    }
+  }
+
+  // A continuation row (his message carried on after a pause) replaces the
+  // bubble it grew from: hide the nearest earlier message with that text.
+  // Runs after a render batch (history pages prepend, so order isn't known
+  // when a row is made).
+  _hideContinued() {
+    const all = [...this._log.querySelectorAll(".chat-bubble.jason")];
+    all.forEach((el, i) => {
+      const prev = el._row && el._row.continues_text;
+      if (!prev) return;
+      for (let j = i - 1; j >= 0; j--) {
+        const r = all[j]._row;
+        if (r && String(r.text || "").trim() === prev.trim()) { all[j].classList.add("superseded"); break; }
+      }
+    });
   }
 
   _convAfterSpeech() {
     const c = this._conv;
     if (!c) return;
     c.quietUntil = performance.now() + CONV_REOPEN_GRACE_MS;
+    this._convDispatch({type: "tts_ended", more: this._convMidReply()});
     this._convArmIdle();
-    this._convPaint();          // reopens a paused mic once Alice is done
   }
 
   // A streamed reply Alice is still writing, with part of it already
-  // spoken: the gap between its sentences is still "speaking" (and on iOS
-  // the mic stays paused instead of flapping open and shut).
+  // spoken: the gap between its sentences is still "speaking".
   _convMidReply() {
     const c = this._conv;
     if (!c || !this._working) return false;
@@ -4209,32 +4485,71 @@ export class AliceChatElement extends HTMLElement {
     return false;
   }
 
-  // Interrupted (barge-in / ■): the rest of the replies being streamed
-  // right now is shown but not spoken.
+  // Interrupted (barge-in / stop / superseded): the rest of the replies
+  // being streamed right now is shown but not spoken.
   _convMuteReplies() {
     const c = this._conv;
     if (c) for (const r of c.replies.values()) r.muted = true;
   }
 
+  _convUserStop() {
+    if (this._conv) this._convDispatch({type: "user_stop_tap"});
+    else { this._convMuteReplies(); this._stopSpeaking(); }
+  }
+
+  // End: no confirm. The mode stops at once and a toast offers Undo for
+  // TM_UNDO_MS; Undo resumes with the same turn state (and his pauses).
+  _convEnd() {
+    if (this._conv) this._convDispatch({type: "end_tap"});
+  }
+
+  _convEnded(c, e) {
+    const tm = c.tm;
+    this._convStop("off");
+    this._convShowToast("Conversation ended", () => {
+      const r = tmStep(tm, {type: "undo", at: performance.now()});
+      if (r.effects.some(x => x.do === "resume")) this._convStart({resume: r.st});
+    }, Math.max(0, e.undoUntil - performance.now()));
+  }
+
+  _convShowToast(text, onUndo, ms) {
+    const t = this._convToast;
+    if (!t) return;
+    clearTimeout(this._convToastTimer);
+    t.querySelector(".conv-toast-text").textContent = text;
+    t._undo = onUndo;
+    t.hidden = false;
+    this._convToastTimer = setTimeout(() => this._convHideToast(), ms);
+  }
+
+  _convHideToast() {
+    clearTimeout(this._convToastTimer);
+    if (this._convToast) { this._convToast.hidden = true; this._convToast._undo = null; }
+  }
+
   _convStop(reason) {
     const c = this._conv;
     if (!c) return;
-    if (c.pending) {           // never lose a heard utterance on the way out
-      const item = c.pending;
-      c.pending = null;
-      clearTimeout(item.timer);
-      this._convFinish(item);
+    for (const t of c.timers) clearTimeout(t);
+    // Never lose a heard utterance on the way out: what's transcribed goes.
+    const u = c.tm.utt;
+    if (u && u.status === "open" && reason !== "off") {
+      const text = tmUttText(u);
+      if (text) this._doSend(text, {input: "voice", voiceMode: "conversation"});
     }
-    if (c.utter && c.utter.merge) this._convFinish(c.utter.merge);   // same: the part already heard
+    try { localStorage.setItem(TM_PAUSES_KEY, JSON.stringify(tmPausesOf(c.tm))); } catch {}
     this._conv = null;
     clearTimeout(c.idle);
     this._stopSpeaking();
     this._releaseMic();
     if (this._keepCtx) { try { this._keepCtx.close(); } catch {} this._keepCtx = null; }
     this._removeLiveBubble();
+    for (const cid of c.soft) this._rowElByClient(cid)?.classList.remove("soft-sent");
     this._convBtn.setAttribute("aria-pressed", "false");
     this._convBar.hidden = true;
     this._convBar.dataset.state = "";
+    if (this._turnDebugEl) this._turnDebugEl.hidden = true;
+    this._paintComposerTools();
     this._setVoiceStatus("");
     const msg = {
       idle: "Conversation ended after 2 minutes of quiet.",
@@ -4252,7 +4567,8 @@ export class AliceChatElement extends HTMLElement {
     c.idle = setTimeout(() => {
       if (this._conv !== c) return;
       // Still mid-exchange (Alice working / talking, Jason talking): wait.
-      if (c.utter || c.pending || c.transcribing || this._speakingNow || (c.awaitingReply && this._working)) {
+      if (c.utter || c.tm.utt || c.inflight || this._speakingNow
+          || (c.tm.alice.state === "thinking" && this._working)) {
         this._convArmIdle();
         return;
       }
@@ -4264,67 +4580,50 @@ export class AliceChatElement extends HTMLElement {
     const c = this._conv;
     if (!c) return "";
     if (c.state === "paused") return "paused";
-    if (c.utter) return "hearing";
-    if (this._speakingNow || this._convMidReply()) return "speaking";
-    if (c.transcribing || (c.awaitingReply && this._working)) return "thinking";
-    if (c.micPaused || !this._mic || !this._mic.live) return c.awaitingReply ? "thinking" : "starting";
+    const tm = c.tm;
+    if (Object.values(tm.speakers).some(s => s.state === "speaking")) return "hearing";
+    if (this._speakingNow || tm.alice.state === "speaking" || this._convMidReply()) return "speaking";
+    if (tm.utt && tm.utt.status === "open") return "pausing";
+    if (c.inflight || tm.alice.state === "thinking" || tm.alice.state === "reply_queued") return "thinking";
+    if (c.micPaused || !this._mic || !this._mic.live) return "starting";
     return "listening";
   }
 
   _convPaint() {
     const c = this._conv;
     if (!c || !this._convBar) return;
-    if (c.micPaused && c.state !== "paused" && !c.reopening
-        && !this._speakingNow && !this._convMidReply()) {
-      // Playback fully over + CONV_REOPEN_GRACE_MS, or the mic hears her tail.
-      const wait = (c.quietUntil || 0) - performance.now();
-      if (wait > 0) {
-        clearTimeout(c.reopenTimer);
-        c.reopenTimer = setTimeout(() => { if (this._conv === c) this._convPaint(); }, wait + 5);
-      } else {
-        this._convOpenMic();
-      }
-    }
     const st = this._convState();
     if (c.state !== "paused") c.state = st;
     this._convBar.dataset.state = st;
-    let label = convLabel(st, {bargeIn: !c.pauseForPlay});
-    if (c.note && (st === "listening")) label += ` · ${c.note}`;
+    const soft = c.tm.utt && c.tm.utt.status === "soft";
+    let label = convLabel(st, {soft});
+    if (c.note && st === "listening") label += ` · ${c.note}`;
     this._convLabelEl.textContent = label;
+    this._convMain.setAttribute("aria-label", st === "speaking" ? "Stop Alice speaking" : label);
+    this._convMain.disabled = !(st === "speaking" || st === "paused");
     this._setVoiceStatus("");
+    if (this._turnDebugEl && !this._turnDebugEl.hidden) this._turnDebugEl.textContent = tmDebug(c.tm);
   }
 
   _convPcm(mic, chunk) {
     const c = this._conv;
     if (!c || c.micPaused) return;
     const frameMs = chunk.length / mic.rate * 1000;
-    // Right after playback ends the room still rings with her last word
-    // (and iOS reports "ended" before the speaker is quiet): keep the
-    // raised bar for CONV_REOPEN_GRACE_MS.
+    // While Alice plays (and CONV_REOPEN_GRACE_MS after: the room still
+    // rings with her last word) the VAD needs a higher bar and a sustained
+    // ≥300 ms run: her own audio leaking past the canceller must not count.
     const playing = this._speakingNow || performance.now() < (c.quietUntil || 0);
     const {st, event} = vadStep(c.vad, frameDb(chunk), frameMs, {playing});
     c.vad = st;
     if (event === "start") {
-      c.seq = (c.seq || 0) + 1;
       const preroll = c.ring.reduce((a, x) => a + x.length, 0);
-      c.utter = {chunks: [...c.ring, chunk], rate: mic.rate, id: "u" + c.seq,
-                 prerollMs: Math.round(preroll / mic.rate * 1000),
-                 startedAt: performance.now() - st.speechMs};
-      if (c.pending) {           // he carried on after "…uh": same message
-        clearTimeout(c.pending.timer);
-        c.utter.merge = c.pending;
-        c.pending = null;
-      }
+      const start = performance.now() - st.speechMs;
+      c.utter = {chunks: [...c.ring, chunk], rate: mic.rate, start, echo: playing,
+                 prerollMs: Math.round(preroll / mic.rate * 1000)};
       c.ring = [];
       c.note = "";
-      if (this._speakingNow || this._convMidReply()) {   // barge-in
-        this._convMuteReplies();
-        this._stopSpeaking();
-        c.bargeIns = (c.bargeIns || 0) + 1;
-      }
       clearTimeout(c.idle);
-      this._showLiveBubble("…", c.utter.id);
-      this._convPaint();
+      this._convDispatch({type: "vad_start", at: start});
       return;
     }
     if (c.utter) {
@@ -4337,248 +4636,50 @@ export class AliceChatElement extends HTMLElement {
         const pcm = concatF32(u.chunks);
         const clip = drop ? pcm.subarray(0, Math.max(0, pcm.length - drop)) : pcm;
         const endedAt = performance.now() - st.silenceMs;   // last voiced frame
-        this._convUtterance(clip, mic.rate, st.speechMs, endedAt, {
-          id: u.id, prerollMs: u.prerollMs, merge: u.merge || null,
+        c.lastEndAt = endedAt;
+        this._convDispatch({type: "vad_end", at: endedAt});
+        this._convClip(c, clip, mic.rate, st.speechMs, u, {
           trailMs: Math.min(st.silenceMs, CONV_TRAIL_KEEP_MS), cut: "vad"});
-        if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
       }
       return;
     }
     c.ring = trimPreroll([...c.ring, chunk], Math.round(mic.rate * CONV_PREROLL_MS / 1000));
   }
 
-  async _convUtterance(pcm, rate, speechMs, endedAt, seg = {}) {
-    const c = this._conv;
-    if (!c) return;
-    const key = seg.id || "";
-    const merge = seg.merge || null;   // an earlier segment that sounded unfinished
-    this._convArmIdle();
-    if (speechMs < CONV_MIN_SPEECH_MS && !merge) {      // a cough, a door
-      this._removeLiveBubble(key);
-      this._convPaint();
-      if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
+  // One VAD segment → /transcribe → clip_transcribed. Segments of one
+  // utterance are transcribed on their own and stitched by capture start
+  // (turn-machine), so a slow head can't land after its tail.
+  async _convClip(c, pcm, rate, speechMs, u, seg) {
+    const at = u.start;
+    if (speechMs < CONV_MIN_SPEECH_MS) {        // a cough, a door
+      this._convDispatch({type: "clip_transcribed", capture_start: at, text: "", noise: true});
       return;
     }
-    // Resumed after a filler ("Yeah, uh … another idea"): one clip, one message.
-    let mergeAtMs = 0;
-    if (merge) {
-      const gap = new Float32Array(Math.round(rate * 0.3));
-      mergeAtMs = Math.round((merge.pcm.length + gap.length) / rate * 1000);
-      pcm = concatF32([merge.pcm, gap, pcm]);
-      speechMs += merge.speechMs;
-    }
-    const m = merge ? merge.m : {end_of_speech: endedAt, vad_end: performance.now(), speech_ms: Math.round(speechMs)};
-    c.transcribing += 1;
-    this._showLiveBubble(merge ? merge.text + " …" : "Transcribing…", key);
+    c.inflight += 1;
     this._convPaint();
     let res = null;
     try {
       res = await this._transcribe(pcm, rate, {mode: "conv", speech_ms: Math.round(speechMs),
-        preroll_ms: seg.prerollMs || 0, trail_ms: Math.round(seg.trailMs || 0),
-        cut: merge ? "merged" : (seg.cut || "vad"), ...(merge ? {merge_at_ms: mergeAtMs} : {})});
+        preroll_ms: u.prerollMs || 0, trail_ms: Math.round(seg.trailMs || 0), cut: seg.cut || "vad"});
     } catch (err) {
       if (this._conv === c) this._showComposerError(`Transcription failed: ${err.message || err}`);
     }
-    c.transcribing -= 1;
+    c.inflight -= 1;
     if (this._conv !== c) return;
-    m.stt_done = performance.now();
-    m.stt_server_ms = res && res.ms;
     const text = res ? res.text : "";
-    // The resumed part was only noise (a squeal, the TV): send the first part as heard.
-    if (merge && (!res || res.noise || !text)) {
-      this._removeLiveBubble(key);
-      if (res) this._clipOutcome(res, "dropped", "noise");
-      await this._convFinish(merge);
-      return;
-    }
-    if (merge) { this._clipOutcome(merge.res, "dropped", "merged"); this._removeLiveBubble(merge.key); }
-    const item = {text, res, pcm, rate, speechMs, m, key, seg, merges: merge ? merge.merges + 1 : 0};
-    // Adaptive end of turn: nothing goes out before CONV_MERGE_SILENCE_MS of
-    // total silence, and a transcript that trails off ("…and", "…you can uh",
-    // no final punctuation) waits up to CONV_CONTINUE_SILENCE_MS. Speech that
-    // resumes in that window joins this one: one clip, one message.
-    if (res && !res.noise && text && seg.cut !== "mic-paused" && item.merges < CONV_MAX_MERGES
-        && transcriptVerdict(text, {speechMs}).action !== "drop") {
-      const total = awaitsMore(text) ? CONV_CONTINUE_SILENCE_MS : CONV_MERGE_SILENCE_MS;
-      const u = c.utter;
-      if (u && !u.merge && u.startedAt - endedAt <= total) {
-        // He was already talking again while this one was transcribing:
-        // it joins that utterance when it ends.
-        this._showLiveBubble(text + " …", key);
-        u.merge = item;
-        this._convPaint();
-        return;
-      }
-      const wait = Math.max(0, total - (performance.now() - endedAt));
-      this._showLiveBubble(text + " …", key);
-      c.pending = item;
-      item.timer = setTimeout(() => {
-        if (this._conv !== c || c.pending !== item) return;
-        c.pending = null;
-        this._convFinish(item);
-      }, wait);
-      this._convPaint();
-      return;
-    }
-    await this._convFinish(item);
-  }
-
-  // Send / hold / drop one transcribed utterance (after any merge).
-  async _convFinish(item) {
-    const c = this._conv;
-    if (!c) return;
-    const {text, res, speechMs, m, key} = item;
-    this._removeLiveBubble(key);
     const sp = res && res.speaker;
-    // The answer to "Who's this?" from that same voice: it names the voice
-    // (unconfirmed), it isn't a message for Speaking.
-    if (sp && c.intro && sp.cluster && sp.cluster === c.intro.cluster && performance.now() < c.intro.until
-        && text && !res.noise) {
-      c.intro = null;
-      if (await this._convClaim(sp.cluster, text, res)) return;
-    }
-    if (sp && sp.ignored && !res.noise) {          // marked "not a person" (TV, radio…)
-      this._clipOutcome(res, "dropped", "not-a-person");
-      this._convPaint();
-      return;
-    }
-    const v = transcriptVerdict(text, {speechMs});
-    if (!res || res.noise || v.action !== "send") {
-      if (res && res.noise) {
-        this._clipOutcome(res, "dropped", "noise");   // squeal / laugh / TV: quietly ignored
-      } else if (res && v.action === "hold") {
-        // Shown in the chat (greyed, Tap to send), not hidden in the composer.
-        this._convHoldUnrecognized(text, res, v.reason);
-        c.note = "last one not sent";
-      } else if (res) {
-        this._clipOutcome(res, "dropped", v.reason || "empty");
-        c.note = "didn't catch that";
-      }
-      this._convPaint();
-      if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
-      return;
-    }
-    // Hands-free + a voice that isn't enrolled (or too short to tell):
-    // don't send on its own. It waits greyed out until tapped.
-    if (convNeedsTap(res.speaker)) {
-      this._convHoldUnrecognized(text, res, "");
-      c.note = "unrecognized voice: tap to send";
-      // A voice Alice hasn't met: ask, out loud (canned, not a Speaking turn).
-      // The server rate-limits per voice; once per voice per conversation here.
-      const cand = String(res.speaker.speaker || "");
-      if (cand.startsWith("probably:")) {   // "Was that you, Jason?" — once per person per conversation
-        const who = res.speaker.display || cand.slice(9);
-        const asked = c.askedPeople || (c.askedPeople = new Set());
-        if (!asked.has(cand)) {
-          asked.add(cand);
-          this._voiceSentAt = Date.now() / 1000;
-          this._enqueueSpeech(`Was that you, ${who}?`);
-        }
-      }
-      const cid = res.speaker.cluster;
-      if (res.speaker.ask && cid && !(c.askedClusters || (c.askedClusters = new Set())).has(cid)) {
-        c.askedClusters.add(cid);
-        c.intro = {cluster: cid, until: performance.now() + ASK_WHO_WINDOW_MS};
-        this._voiceSentAt = Date.now() / 1000;
-        this._enqueueSpeech(ASK_WHO_TEXT);
-        this._emit("alice-chat-ask-who", {cluster: cid});
-      }
-      this._convPaint();
-      if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
-      return;
-    }
-    this._voiceSentAt = Date.now() / 1000;
-    c.awaitingReply = true;
-    c.metric = m;
-    this._convPaint();
-    if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
-    this._emit("alice-chat-voice", {text, speaker: res.speaker});
-    m.send_start = performance.now();
-    this._clipOutcome(res, "sent", "");
-    await this._doSend(text, {input: "voice", voiceToken: res.voiceToken, voiceMode: "conversation",
-      speaker: res.speaker && res.speaker.speaker});
-    m.sent = performance.now();
+    let noise = !res || !!res.noise || !text || transcriptVerdict(text, {speechMs}).action === "drop";
+    if (res && sp && sp.ignored) { noise = true; this._clipOutcome(res, "dropped", "not-a-person"); }
+    else if (res && noise) this._clipOutcome(res, "dropped", res.noise ? "noise" : "empty");
+    if (res && !noise) c.clipRes.set(at, res);
+    const who = tmSpeakerOf(sp);
+    this._convDispatch({type: "clip_transcribed", capture_start: at, text: noise ? "" : text, noise,
+      speaker: who.speaker, confidence: who.confidence, token: res && res.voiceToken,
+      clip: res && res.clipId, unfinished: !noise && awaitsMore(text)});
   }
 
-  // Conversation mode heard a voice it doesn't recognise (or a clip too
-  // short to identify): show it greyed out at the end of the log; one tap
-  // sends it (still tagged "unrecognized voice"), × drops it. Each held clip
-  // keeps its own bubble until tapped or ×: a newer one never replaces an
-  // older one (2026-12-20: every "too short" clip deleted the one before).
-  // Never used for push-to-talk.
-  _convHoldUnrecognized(text, res, why = "") {
-    this._clipOutcome(res, "held", why || (res.speaker && res.speaker.speaker) || "unknown");
-    const box = document.createElement("div");
-    box.className = "chat-bubble jason voice voice-held";
-    box.setAttribute("part", "voice-held");
-    const body = document.createElement("div");
-    body.className = "body";
-    body.textContent = text;
-    box.appendChild(body);
-    const bar = document.createElement("div");
-    bar.className = "held-bar";
-    const whyText = why;
-    why = document.createElement("span");
-    why.className = "held-why";
-    const spk = String((res.speaker && res.speaker.speaker) || "");
-    why.textContent = whyText ? `Not sent (${whyText}).`
-      : spk === "short" ? "Too short to recognise the voice."
-        : spk.startsWith("probably:") ? `Was that you, ${res.speaker.display || spk.slice(9)}?`
-          : "Unrecognized voice.";
-    const send = document.createElement("button");
-    send.type = "button";
-    send.className = "held-send";
-    send.textContent = "Tap to send";
-    const drop = document.createElement("button");
-    drop.type = "button";
-    drop.className = "held-drop";
-    drop.setAttribute("aria-label", "Discard");
-    drop.textContent = "×";
-    bar.append(why, send, drop);
-    box.appendChild(bar);
-    const sp = String((res.speaker && res.speaker.speaker) || "");
-    if (sp.startsWith("probably:") && res.clipId) {
-      const name = (res.speaker.display || sp.slice(9));
-      const yes = document.createElement("button");
-      yes.type = "button";
-      yes.className = "held-yes";
-      yes.textContent = `It's ${name}`;
-      yes.addEventListener("click", async () => {
-        this._dropUnrecognized(box);
-        this._clipOutcome(res, "tap-sent", "confirmed");
-        try {
-          await fetch(`${this._voiceUrl}/clips/${encodeURIComponent(res.clipId)}/speaker`, {
-            method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({display: name}),
-          });
-        } catch {}
-        this._voiceSentAt = Date.now() / 1000;
-        if (this._conv) { this._conv.awaitingReply = true; this._conv.note = ""; this._convPaint(); }
-        await this._doSend(text, {input: "voice", voiceToken: res.voiceToken, speaker: sp.slice(9),
-          voiceMode: "conversation"});
-      });
-      bar.insertBefore(yes, send);
-    }
-    send.addEventListener("click", async () => {
-      this._dropUnrecognized(box);
-      this._clipOutcome(res, "tap-sent", "");
-      this._voiceSentAt = Date.now() / 1000;
-      if (this._conv) { this._conv.awaitingReply = true; this._conv.note = ""; this._convPaint(); }
-      await this._doSend(text, {input: "voice", voiceToken: res.voiceToken, voiceMode: "conversation",
-        speaker: (res.speaker && res.speaker.speaker) || "unknown"});
-    });
-    drop.addEventListener("click", () => {
-      this._dropUnrecognized(box);
-      this._clipOutcome(res, "discarded", "");
-      if (this._conv) { this._conv.note = ""; this._convPaint(); }
-    });
-    (this._heldBubbles ||= new Set()).add(box);
-    this._log.appendChild(box);
-    this._repin();
-  }
-
-  // Tell the server's clip log what became of a clip (sent / held /
-  // dropped / tap-sent / discarded). Best-effort; never blocks the UI.
+  // Tell the server's clip log what became of a clip (sent / dropped /
+  // …). Best-effort; never blocks the UI.
   _clipOutcome(res, outcome, reason) {
     const id = res && res.clipId;
     if (!id || !this._voiceUrl) return;
@@ -4591,28 +4692,30 @@ export class AliceChatElement extends HTMLElement {
     } catch {}
   }
 
-  // POST the spoken introduction; speak Alice's reply ("Nice to meet you,
-  // Addie." / "I can't set you up as Jason just from your voice…").
-  async _convClaim(cid, text, res) {
-    let j = null;
-    try {
-      const r = await fetch(`${this._voiceUrl}/clusters/${encodeURIComponent(cid)}/claim`, {
-        method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({text, voice_token: res.voiceToken}),
-      });
-      if (r.ok) j = await r.json();
-    } catch {}
-    if (!j) return false;
-    this._clipOutcome(res, "intro", j.ok ? "named" : (j.reason || ""));
-    if (j.reply) { this._voiceSentAt = Date.now() / 1000; this._enqueueSpeech(j.reply); }
-    this._emit("alice-chat-intro", {cluster: cid, ok: !!j.ok, name: j.name || ""});
-    if (this._conv) { this._conv.note = j.ok ? `met ${j.name}` : ""; this._convPaint(); }
-    return true;
+  // Which Alice messages may speak is the machine's call (reply to his
+  // current turn: yes; status posts, worker milestones, a superseded
+  // turn's answer: no). The verdict per message key is sticky once it's
+  // "show" / "superseded".
+  _convVerdict(c, key, kind, turn = 0) {
+    const v = c.verdicts.get(key);
+    if (v === "show" || v === "superseded") return v;
+    this._convDispatch({type: "reply_arrived", kind, key, ...(turn ? {turn} : {})});
+    return c.verdicts.get(key) || "show";
   }
 
-  _dropUnrecognized(box) {
-    box.remove();
-    this._heldBubbles?.delete(box);
+  // Which of his turns a stored reply answers, when the backend says:
+  // status-site ``in_reply_to`` (his row's ``at``), podman-exec
+  // ``in_reply_to_id`` (his row's id). 0 = unknown (the machine infers it).
+  _convReplyTurn(c, row) {
+    const at = row.in_reply_to, id = row.in_reply_to_id;
+    if (!at && !id) return 0;
+    for (const el of this._log.querySelectorAll(".chat-bubble.jason")) {
+      const r = el._row;
+      if (r && r.client_id && ((id && r.id === id) || (at && String(r.at) === String(at)))) {
+        return c.clientTurn.get(r.client_id) || 0;
+      }
+    }
+    return 0;
   }
 
   // Live replies: speak each sentence as soon as the draft completes it.
@@ -4623,6 +4726,9 @@ export class AliceChatElement extends HTMLElement {
     if (!r) { r = {next: 0, src: ""}; c.replies.set(key, r); }
     if (r.muted) return;
     const res = draftSpeech(text, r.next);   // prose now; list/table blocks once they end
+    if (!res.items.length && c.verdicts.has(key)) return;
+    const v = this._convVerdict(c, key, "reply");
+    if (v !== "speak") { r.muted = true; return; }
     if (!res.items.length) return;
     r.next = res.next;
     r.src = text.slice(0, r.next);
@@ -4634,9 +4740,13 @@ export class AliceChatElement extends HTMLElement {
     const c = this._conv;
     if (!c || !row) return;
     if (!shouldSpeakRow(row, {speakOn: true, voiceSentAt: this._voiceSentAt, spoken: this._spoken})) return;
+    const key = draftKeyOf(row) || spokenKey(row);
+    const kind = row.kind === "status" || row.kind === "reply" ? row.kind : undefined;
+    const r = c.replies.get(key);
+    const v = this._convVerdict(c, key, kind, this._convReplyTurn(c, row));
     this._spoken.add(spokenKey(row));
-    const key = draftKeyOf(row);
-    const r = key ? c.replies.get(key) : null;
+    if (v === "superseded") { this._convMarkSuperseded(key); return; }
+    if (v !== "speak") return;
     let from = 0;
     if (r) {
       c.replies.delete(key);
@@ -4660,9 +4770,16 @@ export class AliceChatElement extends HTMLElement {
 
   _convGotReply() {
     const c = this._conv;
-    c.awaitingReply = false;
     this._convArmIdle();
     if (c.metric && !c.metric.reply) c.metric.reply = performance.now();
+  }
+
+  _toggleTurnDebug() {
+    const el = this._turnDebugEl;
+    if (!el) return;
+    el.hidden = !el.hidden || !this._conv;
+    try { localStorage.setItem(TM_DEBUG_KEY, el.hidden ? "" : "1"); } catch {}
+    this._convPaint();
   }
 
   // First audio of the reply to the last utterance: record the breakdown.
@@ -4696,9 +4813,10 @@ export class AliceChatElement extends HTMLElement {
   // One provisional bubble per utterance (``key``): a second utterance
   // heard while the first is still transcribing gets its own, so Jason
   // sees every one of them was heard.
-  _showLiveBubble(text, key = "") {
+  _showLiveBubble(text, key = "", {after = null, state = ""} = {}) {
     if (!this._liveBubbles) this._liveBubbles = new Map();
     let el = this._liveBubbles.get(key);
+    if (el && after && el.previousElementSibling !== after && after.parentNode === this._log) after.after(el);
     if (!el) {
       el = document.createElement("div");
       el.className = "chat-bubble jason voice-live";
@@ -4707,11 +4825,13 @@ export class AliceChatElement extends HTMLElement {
       body.className = "body";
       el.appendChild(body);
       el.dataset.utter = key;
-      this._log.appendChild(el);
+      if (after && after.parentNode === this._log) after.after(el);
+      else this._log.appendChild(el);
       this._liveBubbles.set(key, el);
       this._repin();
     }
     el.firstChild.textContent = text;
+    if (state) el.dataset.state = state;
   }
 
   _removeLiveBubble(key = null) {
@@ -4817,6 +4937,7 @@ export class AliceChatElement extends HTMLElement {
       lastSpeechEnd: performance.now(), speechMs: 0, err: "", ...opts,
     };
     this._listen = L;
+    this._paintComposerTools();
     this._lsnOpenMic();
     return L;
   }
@@ -4967,6 +5088,7 @@ export class AliceChatElement extends HTMLElement {
     // Never lose what was being said as it stopped (transcript mode).
     if (u && L.kind === "transcript") this._lsnClip(L, concatF32(u.chunks), u.rate, L.vad.speechMs || 0, u, "stop");
     this._listen = null;
+    this._paintComposerTools();
     clearTimeout(L.reopenTimer);
     clearTimeout(L.classifyTimer);
     clearTimeout(L.nameTimer);

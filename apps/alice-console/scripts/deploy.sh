@@ -187,6 +187,7 @@ declare -A SERVED=(
   [/inference_cache.css]=apps/alice-console/frontend/inference_cache.css
   [/shared/alice-chat/alice-chat.js]=web_components/alice_chat/src/alice-chat.js
   [/shared/alice-chat/chat-helpers.js]=web_components/alice_chat/src/chat-helpers.js
+  [/shared/alice-chat/turn-machine.js]=web_components/alice_chat/src/turn-machine.js
 )
 # Pages carry ?v=<sha256[:12]> on their asset URLs (cache busting): strip
 # them for the byte compare; each version is checked against the commit below.
