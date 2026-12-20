@@ -1,0 +1,21 @@
+# alice-voice-gpu — speech separation for alice-console on the grandparents'
+# 3070 box. User unit; listens on the WireGuard address only (wg-home 10.200.0.2).
+# Installed by apps/alice-console/gpu_voice/install.sh.
+[Unit]
+Description=alice-voice-gpu (SepFormer speech separation, wg-home only)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/alice-voice/app
+Environment=PYTHONUNBUFFERED=1
+Environment=ALICE_VOICE_GPU=0
+Environment=ALICE_VOICE_IDLE_S=300
+Environment=ALICE_VOICE_PYTHON=%h/alice-voice/venv/bin/python
+Environment=HF_HOME=%h/alice-voice/hf
+ExecStart=%h/alice-voice/venv/bin/uvicorn server:app --host 10.200.0.2 --port 8790 --no-access-log
+Restart=always
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=default.target
