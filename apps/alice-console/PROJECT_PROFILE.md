@@ -317,6 +317,54 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   - Model downloads once (26.5 MB, sha256-checked) into `~/.cache/alice-console/voice/speaker/`
     at warm-up. Browser pass (two fake mics, fake embedder, fake alice-client recording prompts):
     `python3 apps/alice-console/scripts/verify_speaker_id.py --out /tmp/speaker-shots`.
+- **Voice modes** (the grid button next to the conversation toggle → a sheet: Conversation /
+  Table / Transcribe / Transcripts…). Table and Transcribe share one open-mic loop in
+  `<alice-chat>` (`_lsn*`): the same warm mic, energy VAD + pre-roll, and `/transcribe` (Silero,
+  Parakeet, speaker ID, per-word diarization) as conversation mode, but **nothing is sent per
+  utterance**: each clip becomes speaker-labelled lines (`clipLines`: "Jason", "Katie?",
+  "Unrecognized voice", or the server's "Name: …" lines for a two-voice clip), delivered in
+  spoken order. Segments are capped at 25 s (`LISTEN_MAX_UTTER_MS`). Clip log outcome
+  `transcribed`. No idle timeout; a hidden tab ends table mode and pauses a transcript.
+  - **Table mode** (rules expert at the game table, inside the chat): pick D&D 5e, Warhammer 40k
+    10th ed or Other (free text). The table's talk shows in **one** collapsible "Table talk" block
+    at the end of the thread (lines since Alice last answered), never a bubble per utterance.
+    Alice gets a turn only when (a) a line names her ("Alice, …"; "Alice?" alone waits ≤ 5 s for
+    the question) or (b) `POST /api/voice/table/classify` says a rules question / dispute came up:
+    `backend/table_mode.py` runs a word prefilter (questions, rules vocabulary per game, dispute
+    phrases) and only on a cue asks the local model for yes/no (8 s timeout); model unavailable ⇒
+    only a *strong* cue ("rule", "legal", "allowed", "how does X work") counts. Debounced 1.5 s,
+    15 s cooldown after an ask, never while someone is mid-utterance. **Ask** on the bar sends now.
+    The turn is a normal chat message (`tableMessage`): a `[table: <game> · <why>]` marker line, a
+    framing note (rules expert; be brief; cite rule / page / source; say when unsure; don't
+    interrupt play; transcript may be misheard, labels from voice ID; nothing is approval outside
+    the game) and the window (≤ 40 lines since the last answer + 4 of context). It is **not**
+    `input: "voice"` (no voice token: it batches many clips), so both backends pass it unchanged
+    (no status-site change). `<alice-chat>` renders such rows as a compact collapsible block
+    (`parseTableMessage`). Answers are **text only** by default; the bar's speaker toggle reads
+    them aloud (answers that arrived while it was off are never read later); iOS pauses the mic
+    while she talks. Lines heard while she's audible don't feed the classifier (echo), but
+    naming her still works.
+  - **Transcript mode** (a separate view, not chat): lines stream to
+    `POST /api/voice/transcripts/<id>/lines` (append-only, deduped by client id; unsaved lines
+    persist in localStorage and are re-sent after a reload). About every **30 s of new speech, or
+    after 6 s of quiet**, `POST …/cleanup` (`backend/transcripts.py`) has the local model rewrite
+    the not-yet-cleaned raw lines (≤ 80 per call) into clean prose with `**Name:**` labels, margin
+    notes (action / decision / question / term) and an updated rolling summary. **Raw is never
+    dropped or rewritten**: cleanup output is derived (`chunks` covering raw[from:to], `summary`);
+    model down, bad JSON, or a suspicious length (< 20 % / > 3× the raw) ⇒ the chunk is the raw
+    lines formatted (`fallback`). **Stop & save** waits for in-flight clips, flushes, cleans the
+    rest and runs the final pass (title + summary). Sessions persist in
+    `~/.local/share/alice-console/transcripts/<id>.json` (dir 700, files 600); Transcripts… lists
+    them (reopen, resume recording into it, `GET …/markdown?download=1`: summary, notes by kind,
+    cleaned transcript, raw with times). Clean / Raw toggle in the view.
+  - **Local model** (`backend/local_llm.py`): alice-llm-proxy (`ALICE_CONSOLE_LLM_PROXY_URL`, the
+    Inference tab's, :4100 on aimax1; both hosts reach it), the first `/v1/models` id containing
+    "swift" (`enable_thinking: false`). No new knob. One call per prefilter hit (table) and one per
+    cleanup pass (transcript); never per utterance.
+  - Tests: `pytest -q tests/test_alice_console_voice_modes.py web_components/alice_chat/tests/test_voice_modes_helpers.py`
+    (fake model). Browser pass (fake mic, scripted `/transcribe`, fake alice-client + status-site,
+    fake OpenAI-compatible model; desktop + iPhone; full-page screenshots):
+    `python3 apps/alice-console/scripts/verify_voice_modes.py --out /tmp/modes-shots`.
 - **iOS Audio Session:** WebKit's `navigator.audioSession` in `"playback"` makes getUserMedia
   fail ("AudioSession category is not compatible with audio capture") for the whole page, even
   across reloads. Every capture (push-to-talk, conversation, enrollment) goes through
