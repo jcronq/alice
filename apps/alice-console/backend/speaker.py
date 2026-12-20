@@ -427,14 +427,21 @@ def chat_speaker(voice: bool, token: str | None) -> str | None:
     return chat_voice(voice, token)[0]
 
 
-def chat_voice(voice: bool, token: str | None) -> tuple[str | None, str | None]:
+def chat_voice(voice: bool, token: str | None, text: str | None = None) -> tuple[str | None, str | None]:
     """(speaker, clip id) for a voice chat row, from /transcribe's token. The
-    clip id lets "Who was this?" relabel the message later."""
+    clip id lets "Who was this?" relabel the message later.
+
+    ``multiple`` (a clip split into per-speaker lines by backend/diarize.py)
+    holds only while ``text`` is still the server's lines: the "Name:" labels
+    are trusted because the server wrote them. Edited lines → ``unknown``."""
     if not voice:
         return None, None
     res = consume_token(token)
     if res is not None:
         clip = res.get("clip_id")
+        if res.get("speaker") == "multiple" and (
+                text is None or " ".join(str(text).split()) != " ".join(str(res.get("text") or "").split())):
+            return "unknown", clip
         # "It's Jason" / "Who said this?" tapped in this logged-in console before
         # sending: that confirmation outranks the voice-only verdict. Relabels
         # only ever name a person enrolled by such a tap, never a spoken claim.
@@ -470,10 +477,20 @@ async def list_speakers() -> JSONResponse:
     })
 
 
+# Verdict words, never a person's name ("Unknown" can't enroll and become a verdict).
+RESERVED_NAMES = frozenset(("unknown", "short", "multiple", "overlapping"))
+
+
+def person_slug_ok(name: str) -> bool:
+    return bool(NAME_RE.match(name or "")) and name not in RESERVED_NAMES
+
+
 def _check_name(name: str) -> str:
     name = (name or "").strip().lower()
     if not NAME_RE.match(name):
         raise HTTPException(status_code=400, detail="name: lowercase letters, digits, - or _")
+    if name in RESERVED_NAMES:
+        raise HTTPException(status_code=400, detail="that name is reserved")
     return name
 
 
