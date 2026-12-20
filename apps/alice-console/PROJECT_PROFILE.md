@@ -58,6 +58,15 @@ container). One command per host; it:
 
 Only the console unit is restarted — never Alice, llama, ComfyUI, manga-ui.
 
+**Caching (no stale JS after a deploy):** `/` and `/login` are rendered with
+`?v=<sha256[:12]>` on every local .js/.css URL and sent `Cache-Control: no-cache`;
+`alice-chat.js` is served with its relative imports versioned the same way. Versioned
+URLs are `private, max-age=31536000, immutable` (`private` keeps them off Cloudflare's
+edge); unversioned .js/.css are `no-cache` (ETag revalidation). deploy.sh strips `?v=`
+for the byte compare and checks each `/login` version against the commit. The
+Cloudflare token in `~/.alice-secrets/cloudflare-access.token` has **no Cache Purge**
+permission, which is why every URL a new page loads is a fresh one.
+
 After deploying, run the live check (every tab, Inference data, one "ping"):
 `python3 apps/alice-console/scripts/verify_live.py --host <host> --out /tmp/shots --ping`.
 The Inference header badge says `unknown` on hosts whose llama-servers run

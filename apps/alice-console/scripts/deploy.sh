@@ -185,16 +185,33 @@ declare -A SERVED=(
   [/inference_cache.js]=apps/alice-console/frontend/inference_cache.js
   [/inference_cache.css]=apps/alice-console/frontend/inference_cache.css
   [/shared/alice-chat/alice-chat.js]=web_components/alice_chat/src/alice-chat.js
+  [/shared/alice-chat/chat-helpers.js]=web_components/alice_chat/src/chat-helpers.js
 )
+# Pages carry ?v=<sha256[:12]> on their asset URLs (cache busting): strip
+# them for the byte compare; each version is checked against the commit below.
 FAIL=0
 for url in "${!SERVED[@]}"; do
   want="$(git show "$SHA:${SERVED[$url]}" | sha256sum | cut -c1-64)"
   got="$(remote <<EOF
 port=\$(sed -n 's/^ALICE_CONSOLE_PORT=//p' $CONF/console.env | tail -1); port=\${port:-8089}
-curl -sf -m 5 http://127.0.0.1:\$port$url | sha256sum | cut -c1-64
+curl -sf -m 5 http://127.0.0.1:\$port$url | sed -E 's/\\?v=[0-9a-f]{12}"/"/g' | sha256sum | cut -c1-64
 EOF
 )"
   if [[ "$want" == "$got" ]]; then echo "  ✓ served $url ${want:0:12}"; else echo "  ✗ served $url want ${want:0:12} got ${got:0:12}"; FAIL=1; fi
+done
+# The ?v= the login page hands out must be the commit's bytes of each asset.
+login_vers="$(remote <<EOF
+port=\$(sed -n 's/^ALICE_CONSOLE_PORT=//p' $CONF/console.env | tail -1); port=\${port:-8089}
+curl -sf -m 5 http://127.0.0.1:\$port/login | grep -oE '"/[A-Za-z0-9_./-]+\\.(js|css)\\?v=[0-9a-f]{12}"' | tr -d '"'
+EOF
+)"
+[[ -n "$login_vers" ]] || { echo "  ✗ /login has no versioned asset URLs"; FAIL=1; }
+for uv in $login_vers; do
+  u="${uv%%\?v=*}"; v="${uv##*\?v=}"
+  f="apps/alice-console/frontend/${u#/}"
+  [[ "$u" == /shared/alice-chat/* ]] && f="web_components/alice_chat/src/${u#/shared/alice-chat/}"
+  w="$(git show "$SHA:$f" | sha256sum | cut -c1-12)"
+  if [[ "$w" == "$v" ]]; then echo "  ✓ /login → $u?v=$v"; else echo "  ✗ /login → $u?v=$v want $w"; FAIL=1; fi
 done
 [[ "$FAIL" == 0 ]] || exit 1
 remote <<<"printf '%s\n' $SHA > $MARKER"
