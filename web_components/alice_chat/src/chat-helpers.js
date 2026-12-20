@@ -688,6 +688,13 @@ export const CONV_REOPEN_GRACE_MS = 300;
 // Adaptive end of turn: total silence to wait, from his last word, when the
 // transcript at the normal 800 ms mark sounds unfinished (see awaitsMore).
 export const CONV_CONTINUE_SILENCE_MS = 1800;
+// …and when it sounds finished. 800 ms is only the probe (STT runs in it);
+// the message goes out after this much total silence, and speech that
+// resumes before then joins it: hands-free, his mid-thought pauses ran
+// 0.4–1.3 s (clip log, 2026-12-20) and each became its own message.
+export const CONV_MERGE_SILENCE_MS = 1500;
+// Merges per message (each re-transcribes the joined clip).
+export const CONV_MAX_MERGES = 5;
 
 // Words a thought doesn't end on: fillers, conjunctions, articles,
 // prepositions, modals, subject pronouns.
