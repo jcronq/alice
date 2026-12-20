@@ -26,8 +26,9 @@
 // column to the screen; only the message log scrolls. Removed again when
 // the element is hidden (tab switch) or disconnected.
 //
-// Message actions (when ``mutate-url`` is set): long-press a bubble on
-// touch, right-click or hover-"⋯" on desktop → Rewind to here / Edit /
+// Message actions (when ``mutate-url`` and/or ``voice-url`` is set):
+// long-press a bubble on touch, right-click or hover-"⋯" on desktop →
+// Read aloud (voice-url; any message) / Rewind to here / Edit /
 // Delete. The backend mutates the display log AND Alice's real model
 // context (see web_components/alice_chat/history_ops.py), so every
 // destructive action is confirmed with a server dry-run first.
@@ -1347,8 +1348,8 @@ export class AliceChatElement extends HTMLElement {
     if (name === "voice-url" && this._voiceCtl) {
       this._voiceCtl.hidden = !this._voiceUrl;
     }
-    if (name === "mutate-url" && this._log) {
-      this._log.classList.toggle("actions-on", !!this._mutateUrl);
+    if ((name === "mutate-url" || name === "voice-url") && this._log) {
+      this._log.classList.toggle("actions-on", this._menuOn);
     }
     if (name === "instance-id" && this._instance) {
       this._instance.textContent = this.getAttribute("instance-id") || "";
@@ -1922,7 +1923,7 @@ export class AliceChatElement extends HTMLElement {
     }
     el.appendChild(body);
     el.appendChild(ts);
-    if (rowIsActionable(row)) {
+    if (rowIsActionable(row) || this._canRead(row)) {
       el.classList.add("actionable");
       const btn = document.createElement("button");
       btn.type = "button";
@@ -2557,12 +2558,23 @@ export class AliceChatElement extends HTMLElement {
   }
 
   // ── message actions: rewind / edit / delete ──
+  // The message menu exists when there's anything in it: mutations
+  // (mutate-url) and/or Read aloud (voice-url).
+  get _menuOn() { return !!(this._mutateUrl || this._voiceUrl); }
+
+  _canMutate(row) { return !!this._mutateUrl && rowIsActionable(row); }
+
+  _canRead(row) {
+    return !!this._voiceUrl && !!row && row.variant !== "working-group"
+      && !!String(row.text || "").trim();
+  }
+
   _wireMessageActions() {
     const log = this._log;
-    log.classList.toggle("actions-on", !!this._mutateUrl);
+    log.classList.toggle("actions-on", this._menuOn);
     const bubbleOf = (t) => {
       const el = t && t.closest ? t.closest(".chat-bubble.actionable") : null;
-      return el && el._row && rowIsActionable(el._row) ? el : null;
+      return el && el._row && (this._canMutate(el._row) || this._canRead(el._row)) ? el : null;
     };
     const cancelPress = () => {
       if (!this._press) return;
@@ -2571,7 +2583,7 @@ export class AliceChatElement extends HTMLElement {
       this._press = null;
     };
     log.addEventListener("pointerdown", (e) => {
-      if (!this._mutateUrl || e.pointerType === "mouse" || e.button > 0) return;
+      if (!this._menuOn || e.pointerType === "mouse" || e.button > 0) return;
       const el = bubbleOf(e.target);
       if (!el) return;
       cancelPress();
@@ -2607,7 +2619,7 @@ export class AliceChatElement extends HTMLElement {
     // Right-click on desktop; Android also fires contextmenu on long-press
     // (we may already have opened the menu from the timer — don't double up).
     log.addEventListener("contextmenu", (e) => {
-      if (!this._mutateUrl) return;
+      if (!this._menuOn) return;
       const el = bubbleOf(e.target);
       if (!el) return;
       e.preventDefault();
@@ -2623,7 +2635,7 @@ export class AliceChatElement extends HTMLElement {
         return;
       }
       const btn = e.target.closest && e.target.closest(".msg-actions-btn");
-      if (btn && this._mutateUrl) {
+      if (btn && this._menuOn) {
         const el = bubbleOf(btn);
         if (el) { e.preventDefault(); this._openMenu(el); }
       }
@@ -2648,7 +2660,7 @@ export class AliceChatElement extends HTMLElement {
   }
 
   _openMenu(el) {
-    if (!this._mutateUrl || !el || !el._row) return;
+    if (!this._menuOn || !el || !el._row) return;
     if (this._sheetEl) this._sheetEl.classList.remove("selected");
     this._sheetEl = el;
     this._sheetRow = el._row;
@@ -2697,12 +2709,58 @@ export class AliceChatElement extends HTMLElement {
   _sheetActions() {
     const row = this._sheetRow;
     const mine = row.from === "jason";
-    this._sheetBody(
-      this._btn("↶ Rewind to here", "", () => this._sheetConfirm("rewind"), "rewind"),
-      this._btn(mine ? "✎ Edit & resend" : "✎ Edit", "", () => this._sheetEdit(), "edit"),
-      this._btn("✕ Delete", "danger", () => this._sheetConfirm("delete"), "delete"),
-      this._btn("Cancel", "", () => this._closeMenu(), "cancel"),
-    );
+    const items = [];
+    if (this._canRead(row)) {
+      const b = this._btn("", "", () => this._toggleReadAloud(row), "read-aloud");
+      this._readBtn = b;
+      this._paintReadBtn();
+      items.push(b);
+    }
+    if (this._canMutate(row)) {
+      items.push(
+        this._btn("↶ Rewind to here", "", () => this._sheetConfirm("rewind"), "rewind"),
+        this._btn(mine ? "✎ Edit & resend" : "✎ Edit", "", () => this._sheetEdit(), "edit"),
+        this._btn("✕ Delete", "danger", () => this._sheetConfirm("delete"), "delete"),
+      );
+    }
+    items.push(this._btn("Cancel", "", () => this._closeMenu(), "cancel"));
+    this._sheetBody(...items);
+  }
+
+  // ── Read aloud (any message, via the message menu) ──
+  // Kokoro via `${voice-url}/speak`, one sentence chunk at a time (the
+  // next is synthesised while one plays); markdown and code are stripped
+  // (code blocks here, formatting server-side), a quoted reply-to block
+  // isn't read. While it plays the menu item is "Stop".
+  _toggleReadAloud(row) {
+    const key = spokenKey(row);
+    if (this._readingKey === key && this._speakingNow) {
+      this._stopSpeaking();
+      return;
+    }
+    this._stopSpeaking();
+    this._unlockAudio();        // inside the tap: iOS lets the audio play
+    const chunks = speakableChunks(stripLeadingQuoteBlock(String(row.text || "")).rest, 0, {final: true}).chunks;
+    if (!chunks.length) return;
+    this._readingKey = key;
+    chunks.forEach(t => this._speakQ.push({text: t}));
+    this._drainSpeech();
+    this._paintReadBtn();
+  }
+
+  _paintReadBtn() {
+    const b = this._readBtn;
+    if (!b || !b.isConnected || !this._sheetRow) return;
+    const on = this._speakingNow && this._readingKey === spokenKey(this._sheetRow);
+    b.textContent = on ? "■ Stop reading" : "🔊 Read aloud";
+    b.dataset.state = on ? "playing" : "";
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+
+  _readAloudDone() {
+    if (this._readingKey == null) return;
+    this._readingKey = null;
+    this._paintReadBtn();
   }
 
   async _preview(op, text) {
@@ -3240,6 +3298,7 @@ export class AliceChatElement extends HTMLElement {
     }
     if (gen === this._speakGen) {
       this._speakingNow = false;
+      this._readAloudDone();
       if (this._stopBtn) this._stopBtn.hidden = true;
       if (this._conv) this._convAfterSpeech();
       else if (!this._rec && !this._voiceBusy) this._setVoiceStatus("");
@@ -3256,6 +3315,7 @@ export class AliceChatElement extends HTMLElement {
     }
     const was = this._speakingNow;
     this._speakingNow = false;
+    this._readAloudDone();
     if (this._stopBtn) this._stopBtn.hidden = true;
     if (this._conv) { if (was) this._convAfterSpeech(); }
     else if (this._voiceStatus && !this._rec && !this._voiceBusy) this._setVoiceStatus("");

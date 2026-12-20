@@ -135,6 +135,15 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     breakdown is in `<alice-chat>._voiceMetrics`, the `alice-chat-voice-metrics` event, and a
     `console.info` line. `/transcribe` returns `ms` and `/speak` an `X-Voice-Ms` header (model
     time only).
+- **Read aloud:** any message (Alice's or Jason's) → message menu (touch-and-hold on a phone,
+  right-click or hover-⋯ on desktop) → **🔊 Read aloud**. Same `/speak` (Kokoro), one sentence
+  chunk at a time with the next one synthesised while one plays; markdown/code stripped
+  client-side (`ttsSource`, mirrors `speech_text`) and a quoted reply-to block skipped. While it
+  plays the item reads **■ Stop reading**. The menu opens whenever `voice-url` is set, even
+  without `mutate-url` (then it's just Read aloud + Cancel). Bubbles get
+  `-webkit-touch-callout: none` + `user-select: none` on touch so the hold opens the menu, not
+  iOS's callout/selection. Browser pass:
+  `python3 apps/alice-console/scripts/verify_read_aloud.py --out /tmp/read-shots`.
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
   live LLM resource. STT is NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via onnx-asr, 8 threads,
   CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to faster-whisper `small.en`. Clips
