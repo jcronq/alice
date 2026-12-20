@@ -134,9 +134,10 @@ SCENARIOS: dict[str, list[dict]] = {
         {"type": "fire", "at": 3600},
         {"type": "turn_ingested", "at": 3700, "turn": 1},
         {"type": "vad_start", "at": 4500}, {"type": "vad_end", "at": 6000},
-        {"type": "reply_arrived", "at": 6100, "kind": "reply", "key": "stale"},
-        {"type": "clip_transcribed", "at": 6200, "capture_start": 4500, "text": "Especially the hotel.",
+        {"type": "snap", "at": 6010},               # tentative: turn 1 still in flight
+        {"type": "clip_transcribed", "at": 6050, "capture_start": 4500, "text": "Especially the hotel.",
          "speaker": "jason", "confidence": "high"},
+        {"type": "reply_arrived", "at": 6100, "kind": "reply", "key": "stale"},
         {"type": "fire", "at": 9000},
         {"type": "reply_arrived", "at": 9100, "kind": "reply", "key": "stale2"},
         {"type": "turn_ingested", "at": 9200, "turn": 2},
@@ -159,6 +160,127 @@ SCENARIOS: dict[str, list[dict]] = {
         {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
         {"type": "tts_started", "at": 3300},
         {"type": "vad_start", "at": 5000},
+        {"type": "snap", "at": 5010},
+        {"type": "vad_end", "at": 6200},
+        {"type": "clip_transcribed", "at": 6500, "capture_start": 5000, "text": "Hang on, skip that one.",
+         "speaker": "jason", "confidence": "high"},
+    ],
+    # 7b. noise over Alice: duck, then restore — she keeps talking, nothing sent
+    "barge_noise_restores": [
+        *[{"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+          {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Read me the news.",
+           "speaker": "jason", "confidence": "high"},
+          {"type": "fire", "at": 2600},
+          {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
+          {"type": "tts_started", "at": 3300}],
+        {"type": "vad_start", "at": 5000}, {"type": "vad_end", "at": 5600},
+        {"type": "clip_transcribed", "at": 5900, "capture_start": 5000, "text": "", "noise": True},
+        {"type": "fire", "at": 9000},
+        {"type": "snap", "at": 9000},
+    ],
+    # a lone backchannel over her ("Yeah.") is not an interruption either
+    "barge_backchannel_restores": [
+        *[{"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+          {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Read me the news.",
+           "speaker": "jason", "confidence": "high"},
+          {"type": "fire", "at": 2600},
+          {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
+          {"type": "tts_started", "at": 3300}],
+        {"type": "vad_start", "at": 5000}, {"type": "vad_end", "at": 5400},
+        {"type": "clip_transcribed", "at": 5600, "capture_start": 5000, "text": "Yeah.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 9000},
+    ],
+    # one stop-ish word is enough
+    "barge_stop_word": [
+        *[{"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+          {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Read me the news.",
+           "speaker": "jason", "confidence": "high"},
+          {"type": "fire", "at": 2600},
+          {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
+          {"type": "tts_started", "at": 3300}],
+        {"type": "vad_start", "at": 5000}, {"type": "vad_end", "at": 5400},
+        {"type": "clip_transcribed", "at": 5600, "capture_start": 5000, "text": "Wait!",
+         "speaker": "jason", "confidence": "high"},
+    ],
+    # words arrive over two clips (a filler first): the second one confirms
+    "barge_confirms_across_clips": [
+        *[{"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+          {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Read me the news.",
+           "speaker": "jason", "confidence": "high"},
+          {"type": "fire", "at": 2600},
+          {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
+          {"type": "tts_started", "at": 3300}],
+        {"type": "vad_start", "at": 5000}, {"type": "vad_end", "at": 5400},
+        {"type": "vad_start", "at": 5500},
+        {"type": "clip_transcribed", "at": 5600, "capture_start": 5000, "text": "Um,", "speaker": "jason",
+         "confidence": "high"},
+        {"type": "snap", "at": 5610},
+        {"type": "vad_end", "at": 6500},
+        {"type": "clip_transcribed", "at": 6700, "capture_start": 5500, "text": "actually skip it.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 9000},
+    ],
+    # the stop tap still stops her at once, even while ducked
+    "stop_tap_while_ducked": [
+        *[{"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+          {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Read me the news.",
+           "speaker": "jason", "confidence": "high"},
+          {"type": "fire", "at": 2600},
+          {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
+          {"type": "tts_started", "at": 3300}],
+        {"type": "vad_start", "at": 5000},
+        {"type": "user_stop_tap", "at": 5100},
+    ],
+    # she finishes on her own before the transcript lands: his words are a normal utterance
+    "barge_undecided_when_she_ends": [
+        *[{"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
+          {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Read me the news.",
+           "speaker": "jason", "confidence": "high"},
+          {"type": "fire", "at": 2600},
+          {"type": "reply_arrived", "at": 3000, "kind": "reply", "key": "r1"},
+          {"type": "tts_started", "at": 3300}],
+        {"type": "vad_start", "at": 5000}, {"type": "vad_end", "at": 5800},
+        {"type": "tts_ended", "at": 5900},
+        {"type": "clip_transcribed", "at": 6000, "capture_start": 5000, "text": "Thanks, that's great.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 9000},
+    ],
+    # 6b. noise while Alice is thinking never drops her reply
+    "noise_while_thinking_keeps_turn": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
+        {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "Tell me about the trip.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 3600},
+        {"type": "vad_start", "at": 4500}, {"type": "vad_end", "at": 5000},
+        {"type": "clip_transcribed", "at": 5200, "capture_start": 4500, "text": "", "noise": True},
+        {"type": "snap", "at": 5300},
+        {"type": "fire", "at": 9000},
+        {"type": "reply_arrived", "at": 9100, "kind": "reply", "key": "real"},
+    ],
+    # her reply beats the transcript of an unconfirmed resume: the reply
+    # stands; his words, once confirmed, are the next message (not a continuation)
+    "reply_beats_tentative_resume": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
+        {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "Tell me about the trip.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 3600},
+        {"type": "vad_start", "at": 4500}, {"type": "vad_end", "at": 6000},
+        {"type": "reply_arrived", "at": 6100, "kind": "reply", "key": "r1"},
+        {"type": "snap", "at": 6110},
+        {"type": "clip_transcribed", "at": 6200, "capture_start": 4500, "text": "Especially the hotel.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 9000},
+    ],
+    "reply_beats_tentative_noise": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
+        {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "Tell me about the trip.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 3600},
+        {"type": "vad_start", "at": 4500}, {"type": "vad_end", "at": 5000},
+        {"type": "reply_arrived", "at": 5100, "kind": "reply", "key": "r1"},
+        {"type": "clip_transcribed", "at": 5300, "capture_start": 4500, "text": "", "noise": True},
+        {"type": "fire", "at": 9000},
     ],
     # 8. never talk over him: a reply landing while he talks waits for the floor
     "reply_waits_for_floor": [
@@ -356,6 +478,8 @@ def test_resume_while_thinking_supersedes_and_continues(out):
     o = out["supersede"]
     sup = _fx(o, "supersede")
     assert len(sup) == 1 and sup[0]["turn"] == 1
+    assert sup[0]["_ev"] == "clip_transcribed"                 # on his words, not the onset
+    assert o["snaps"][0]["alice"] == "thinking" and "tentative:supersede" in o["snaps"][0]["dbg"]
     sends = _fx(o, "send")
     assert len(sends) == 2
     assert sends[1]["continues"] == 1
@@ -375,18 +499,92 @@ def test_resume_after_reply_is_a_new_turn(out):
     assert len({e["utt"] for e in _fx(o, "bubble")}) == 2
 
 
-def test_barge_in_stops_tts_and_starts_utterance(out):
+def test_barge_in_ducks_then_confirmed_words_stop_tts(out):
     o = out["barge_in"]
+    duck = _fx(o, "duck")
+    assert len(duck) == 1 and duck[0]["_at"] == 5000          # onset only ducks her
+    assert o["snaps"][0]["alice"] == "speaking"
     st = _fx(o, "stop_tts")
-    assert len(st) == 1 and st[0]["why"] == "barge-in" and st[0]["_at"] == 5000
+    assert len(st) == 1 and st[0]["why"] == "barge-in" and st[0]["_at"] == 6500   # words confirmed it
     assert o["utt"] == "open" and o["alice"] == "idle"
+
+
+def test_barge_noise_ducks_then_restores(out):
+    o = out["barge_noise_restores"]
+    assert [e["_at"] for e in _fx(o, "duck")] == [5000]
+    assert [e["_at"] for e in _fx(o, "unduck")] == [5900]
+    assert not _fx(o, "stop_tts") and len(_fx(o, "send")) == 1
+    assert o["alice"] == "speaking" and o["utt"] is None
+    assert o["snaps"][0]["canSpeak"] is True
+
+
+def test_barge_backchannel_restores(out):
+    o = out["barge_backchannel_restores"]
+    assert _fx(o, "unduck") and not _fx(o, "stop_tts")
+    assert len(_fx(o, "send")) == 1 and o["alice"] == "speaking"
+
+
+def test_barge_single_stop_word_confirms(out):
+    st = _fx(out["barge_stop_word"], "stop_tts")
+    assert len(st) == 1 and st[0]["why"] == "barge-in" and st[0]["_at"] == 5600
+
+
+def test_barge_confirms_across_clips(out):
+    o = out["barge_confirms_across_clips"]
+    assert o["snaps"][0]["alice"] == "speaking"                # "Um," alone decides nothing
+    assert [e["_at"] for e in _fx(o, "stop_tts")] == [6700]
+    sends = _fx(o, "send")
+    assert sends[-1]["text"] == "Um, actually skip it."
+
+
+def test_stop_tap_still_instant_while_ducked(out):
+    o = out["stop_tap_while_ducked"]
+    st = _fx(o, "stop_tts")
+    assert len(st) == 1 and st[0]["why"] == "tap" and st[0]["_at"] == 5100
+    assert o["alice"] == "idle"
+
+
+def test_barge_undecided_when_she_ends(out):
+    o = out["barge_undecided_when_she_ends"]
+    assert [e["_at"] for e in _fx(o, "unduck")] == [5900] and not _fx(o, "stop_tts")
+    assert _fx(o, "send")[-1]["text"] == "Thanks, that's great."
+
+
+def test_noise_while_thinking_does_not_supersede(out):
+    o = out["noise_while_thinking_keeps_turn"]
+    assert not _fx(o, "supersede")
+    assert len(_fx(o, "send")) == 1
+    assert o["snaps"][0]["alice"] == "thinking"
+    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"real": "speak"}
+    assert o["turns"]["1"]["status"] == "answered"
+
+
+def test_reply_beats_tentative_resume(out):
+    o = out["reply_beats_tentative_resume"]
+    assert not _fx(o, "supersede")
+    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"r1": "speak"}
+    assert o["snaps"][0]["canSpeak"] is False                  # waits: his clip is undecided
+    sends = _fx(o, "send")
+    assert [s["text"] for s in sends] == ["Tell me about the trip.", "Especially the hotel."]
+    assert sends[1]["continues"] == 0
+    assert _fx(o, "unqueue")                                   # stale now: shown, not spoken
+
+
+def test_reply_beats_tentative_noise_then_plays(out):
+    o = out["reply_beats_tentative_noise"]
+    assert not _fx(o, "supersede") and len(_fx(o, "send")) == 1
+    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"r1": "speak"}
+    assert _fx(o, "play")[0]["_ev"] == "clip_transcribed"      # floor freed by the noise verdict
 
 
 def test_never_start_tts_while_he_talks(out):
     o = out["reply_waits_for_floor"]
-    # he resumed at 2.9 s (supersede), so the reply at 3.0 s is the stale turn's
-    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"r1": "superseded"}
+    # an onset at 2.9 s is unconfirmed, so the reply at 3.0 s stands — but it
+    # waits for the floor while his clip is undecided
+    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"r1": "speak"}
     assert not _fx(o, "play")
+    assert _fx(o, "stop_tts")[0]["why"] == "floor"
+    assert o["snaps"][0]["canSpeak"] is False
 
 
 def test_queued_reply_plays_once_floor_free(out):

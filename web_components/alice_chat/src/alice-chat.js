@@ -177,8 +177,12 @@ import {
   CONV_MIN_SPEECH_MS,
   CONV_IDLE_MS,
   frameDb,
+  frameFlatness,
   vadInit,
   vadStep,
+  CONV_DUCK_VOLUME,
+  CONV_TENTATIVE_CUT_MS,
+  CONV_TENTATIVE_END_SILENCE_MS,
   transcriptVerdict,
   readAloudLabel,
   setAudioSession,
@@ -4188,7 +4192,9 @@ export class AliceChatElement extends HTMLElement {
           a.addEventListener("ac-stop", done);
           a.addEventListener("playing", onPlaying, {once: true});
           a.src = url;
+          this._applyDuck(a);
           const p = a.play();
+          if (this._duckPaused) { try { a.pause(); } catch {} }   // ducked on iOS = held
           if (p && p.catch) p.catch((err) => {
             if (err && err.name === "NotAllowedError") {
               this._showComposerError("Tap the speaker button once so the browser lets Alice talk.");
@@ -4212,11 +4218,41 @@ export class AliceChatElement extends HTMLElement {
     }
   }
 
+  // Tentative barge-in (turn-machine duck / unduck): her voice drops to
+  // CONV_DUCK_VOLUME until his clip's words confirm the interruption.
+  // iOS WebKit ignores HTMLMediaElement.volume (read-only, always 1), so
+  // there "ducked" means held: paused in place, resumed on unduck.
+  _duckSpeech(on) {
+    this._ducked = !!on;
+    const a = this._audio;
+    if (!a) return;
+    if (on) this._applyDuck(a);
+    else {
+      try { a.volume = 1; } catch {}
+      if (this._duckPaused) {
+        this._duckPaused = false;
+        if (this._speakingNow) { const p = a.play(); if (p && p.catch) p.catch(() => {}); }
+      }
+    }
+  }
+
+  _applyDuck(a) {
+    const want = this._ducked ? CONV_DUCK_VOLUME : 1;
+    try { a.volume = want; } catch {}
+    if (this._ducked && Math.abs(a.volume - want) > 0.01) {    // volume is read-only here
+      if (!a.paused) { try { a.pause(); } catch {} }
+      this._duckPaused = true;
+    }
+  }
+
   _stopSpeaking() {
     this._speakGen += 1;
     this._speakQ = [];
+    this._ducked = false;
+    this._duckPaused = false;
     const a = this._audio;
     if (a) {
+      try { a.volume = 1; } catch {}
       try { a.pause(); } catch {}
       a.dispatchEvent(new Event("ac-stop"));
     }
@@ -4332,6 +4368,8 @@ export class AliceChatElement extends HTMLElement {
         this._convMuteReplies();
         if (!this._speakingNow) this._speakQ = [];
         break;
+      case "duck": this._duckSpeech(true); break;
+      case "unduck": this._duckSpeech(false); break;
       case "stop_tts":
         if (e.why === "floor") break;          // not started: the queue waits
         this._convMuteReplies();
@@ -4581,6 +4619,9 @@ export class AliceChatElement extends HTMLElement {
     if (!c) return "";
     if (c.state === "paused") return "paused";
     const tm = c.tm;
+    // Ducked under a possible barge-in: she is still talking, and the bar
+    // must stay the stop target.
+    if (this._speakingNow && tm.tentative && tm.tentative.kind === "barge") return "speaking";
     if (Object.values(tm.speakers).some(s => s.state === "speaking")) return "hearing";
     if (this._speakingNow || tm.alice.state === "speaking" || this._convMidReply()) return "speaking";
     if (tm.utt && tm.utt.status === "open") return "pausing";
@@ -4613,7 +4654,14 @@ export class AliceChatElement extends HTMLElement {
     // rings with her last word) the VAD needs a higher bar and a sustained
     // ≥300 ms run: her own audio leaking past the canceller must not count.
     const playing = this._speakingNow || performance.now() < (c.quietUntil || 0);
-    const {st, event} = vadStep(c.vad, frameDb(chunk), frameMs, {playing});
+    // While an interruption is undecided, cut clips short (and end them on
+    // a shorter pause) so their transcript — which decides it — comes back
+    // fast; the rest of what he says is the next clip of the same utterance.
+    const tent = !!c.tm.tentative;
+    const {st, event} = vadStep(c.vad, frameDb(chunk), frameMs, {playing,
+      flat: c.vad.inSpeech ? null : frameFlatness(chunk, mic.rate),
+      maxMs: tent ? CONV_TENTATIVE_CUT_MS : undefined,
+      endSilenceMs: tent ? CONV_TENTATIVE_END_SILENCE_MS : undefined});
     c.vad = st;
     if (event === "start") {
       const preroll = c.ring.reduce((a, x) => a + x.length, 0);

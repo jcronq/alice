@@ -672,6 +672,11 @@ export const VAD_MARGIN_PLAYING_DB = 16;  // raised while Alice is talking
 export const VAD_HANGOVER_DB = 4;         // easier to stay voiced once in speech
 export const VAD_MIN_DB = -55;            // absolute floor for "voiced"
 export const VAD_MIN_PLAYING_DB = -42;
+// Tentative barge-in (turn-machine): her volume while his onset is checked,
+// and how his clips are cut meanwhile so the deciding transcript is quick.
+export const CONV_DUCK_VOLUME = 0.3;
+export const CONV_TENTATIVE_CUT_MS = 1500;
+export const CONV_TENTATIVE_END_SILENCE_MS = 500;
 
 export function frameDb(chunk) {
   let s = 0;
@@ -720,16 +725,90 @@ export function awaitsMore(text) {
   return !/[.?!]["')\]]*$/.test(t);
 }
 
+// Spectral flatness of a frame, 80–4000 Hz: geometric / arithmetic mean of
+// the power spectrum. Voiced speech is harmonic (energy in a few peaks) →
+// near 0; broadband clatter, hiss, rustle, a thump's splatter → much higher.
+// Calibrated on the console's real clip log (2026-12-20, Jason's phone, 64
+// clips): every clip with words scored ≤ 0.03 (energy-weighted over its
+// loud frames); 5 of the 8 "no words" clips scored 0.095–0.23 (the other 3
+// were voiced — those are left to the transcript gate in turn-machine).
+// A 300–3400 Hz band-share check was tried too and rejected: his voice on
+// the phone mic is mostly below 300 Hz, so it lost 14 real utterances and
+// separated nothing.
+export const VAD_FLAT_LO_HZ = 80;
+export const VAD_FLAT_HI_HZ = 4000;
+export const VAD_FLAT_MAX = 0.06;         // onset run must be at most this flat
+export const VAD_FLAT_TAU_MS = 250;       // onset flatness = energy-weighted EMA over this
+// The floor keeps rising under a sound that never stops (the TV comes on,
+// the dishwasher starts), even while it reads as loud, so it can't hold the
+// VAD in "speech" forever. Speech has gaps between syllables that pull the
+// floor straight back down (it falls fast); steady noise has none.
+export const VAD_FLOOR_RISE_DB_S = 6;
+
+const _fftCache = new Map();
+function fftTables(n) {
+  let t = _fftCache.get(n);
+  if (!t) {
+    const win = new Float64Array(n), cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
+    for (let i = 0; i < n; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1));
+    for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos(2 * Math.PI * i / n); sin[i] = -Math.sin(2 * Math.PI * i / n); }
+    t = {win, cos, sin};
+    _fftCache.set(n, t);
+  }
+  return t;
+}
+
+// → flatness in [0, 1] (0 = pure tone, 1 = white noise); -1 when the frame
+// is too short or silent to say.
+export function frameFlatness(chunk, rate) {
+  let n = 1;
+  while (n * 2 <= chunk.length && n < 4096) n *= 2;
+  if (n < 256 || !(rate > 0)) return -1;
+  const {win, cos, sin} = fftTables(n);
+  const re = new Float64Array(n), im = new Float64Array(n);
+  for (let i = 0, j = 0; i < n; i++) {             // windowed, bit-reversed copy
+    re[j] = chunk[i] * win[i];
+    let m = n >> 1;
+    while (m >= 1 && (j & m)) { j ^= m; m >>= 1; }
+    j |= m;
+  }
+  for (let size = 2; size <= n; size *= 2) {       // iterative radix-2
+    const half = size / 2, step = n / size;
+    for (let s = 0; s < n; s += size) {
+      for (let k = 0; k < half; k++) {
+        const wr = cos[k * step], wi = sin[k * step];
+        const a = s + k, b = a + half;
+        const tr = re[b] * wr - im[b] * wi, ti = re[b] * wi + im[b] * wr;
+        re[b] = re[a] - tr; im[b] = im[a] - ti;
+        re[a] += tr; im[a] += ti;
+      }
+    }
+  }
+  const lo = Math.max(1, Math.ceil(VAD_FLAT_LO_HZ * n / rate));
+  const hi = Math.min(n / 2, Math.floor(VAD_FLAT_HI_HZ * n / rate));
+  let logSum = 0, sum = 0, cnt = 0;
+  for (let k = lo; k <= hi; k++) {
+    const p = re[k] * re[k] + im[k] * im[k] + 1e-12;
+    logSum += Math.log(p); sum += p; cnt++;
+  }
+  if (!cnt || sum < 1e-9 * cnt) return -1;
+  return Math.exp(logSum / cnt) / (sum / cnt);
+}
+
 export function vadInit() {
-  return {floor: null, inSpeech: false, onsetMs: 0, speechMs: 0, silenceMs: 0, totalMs: 0};
+  return {floor: null, inSpeech: false, onsetMs: 0, speechMs: 0, silenceMs: 0, totalMs: 0,
+          onE: 0, onF: 0};
 }
 
 // One frame of the VAD. Returns ``{st, event}``; event is "start" (speech
 // began — includes the onset run), "end" (CONV_END_SILENCE_MS of silence
 // after speech, or the max length) or null. ``playing``: Alice's TTS is
 // audible, so the bar is higher (echo the canceller missed must not
-// barge in on her).
-export function vadStep(prev, db, frameMs, {playing = false,
+// barge in on her). ``flat``: the frame's spectral flatness (frameFlatness;
+// only needed while not in speech); when given, the onset run must also be
+// speech-shaped (energy-weighted flatness ≤ VAD_FLAT_MAX), so clatter /
+// hiss / rustle that is merely loud doesn't start an utterance.
+export function vadStep(prev, db, frameMs, {playing = false, flat = null,
     endSilenceMs = CONV_END_SILENCE_MS, maxMs = CONV_MAX_UTTER_MS} = {}) {
   const st = {...prev};
   if (st.floor === null) st.floor = Math.max(db, -90);
@@ -738,18 +817,31 @@ export function vadStep(prev, db, frameMs, {playing = false,
   let thr = Math.max(st.floor + margin, minDb);
   if (st.inSpeech) thr -= VAD_HANGOVER_DB;
   const voiced = db > thr;
+  // Adaptive noise floor: falls fast, rises slowly — a steady fan / TV /
+  // dishwasher becomes floor in a few seconds; a word does not (the gaps
+  // between syllables pull it back down).
+  if (db < st.floor) st.floor = st.floor * 0.7 + db * 0.3;
+  else if (!voiced) st.floor += (db - st.floor) * 0.02;
+  else st.floor = Math.min(db, st.floor + VAD_FLOOR_RISE_DB_S * frameMs / 1000);
   let event = null;
   if (!st.inSpeech) {
-    // Noise floor: falls fast, rises slowly (a steady fan becomes floor
-    // in a few seconds; a word does not).
-    if (!voiced) st.floor = db < st.floor ? st.floor * 0.7 + db * 0.3 : st.floor + (db - st.floor) * 0.02;
     st.onsetMs = voiced ? st.onsetMs + frameMs : 0;
-    if (st.onsetMs >= (playing ? VAD_ONSET_PLAYING_MS : VAD_ONSET_MS)) {
+    // Shape of the onset run so far: energy-weighted flatness, decaying
+    // over VAD_FLAT_TAU_MS (a door slam just before he speaks fades out).
+    if (!voiced) { st.onE = 0; st.onF = 0; }
+    else if (flat != null && flat >= 0) {
+      const d = Math.exp(-frameMs / VAD_FLAT_TAU_MS), e = Math.pow(10, db / 10);
+      st.onE = (st.onE || 0) * d + e;
+      st.onF = (st.onF || 0) * d + e * flat;
+    }
+    const shaped = !(st.onE > 0) || st.onF / st.onE <= VAD_FLAT_MAX;
+    if (shaped && st.onsetMs >= (playing ? VAD_ONSET_PLAYING_MS : VAD_ONSET_MS)) {
       st.inSpeech = true;
       st.speechMs = st.onsetMs;
       st.totalMs = st.onsetMs;
       st.silenceMs = 0;
       st.onsetMs = 0;
+      st.onE = 0; st.onF = 0;
       event = "start";
     }
   } else {
