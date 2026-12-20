@@ -42,7 +42,7 @@ def test_conversation_mode_in_browser(tmp_path):
     assert r.returncode == 0, out[-4000:]
     shots = {p.name for p in tmp_path.glob("*.png")}
     assert {"conv-listening.png", "conv-hearing.png", "conv-thinking.png", "conv-speaking.png",
-            "conv-barge-in.png", "conv-held.png", "conv-phone-speaking.png"} <= shots
+            "conv-barge-in.png", "conv-garbage-sent.png", "conv-phone-speaking.png"} <= shots
 
 
 READ_SCRIPT = SCRIPT.parent / "verify_read_aloud.py"
