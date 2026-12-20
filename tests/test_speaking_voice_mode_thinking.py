@@ -230,7 +230,11 @@ def console_main():
     root = pathlib.Path(__file__).resolve().parents[1] / "apps" / "alice-console"
     sys.path.insert(0, str(root))
     try:
-        yield importlib.import_module("backend.main")
+        try:
+            mod = importlib.import_module("backend.main")
+        except ImportError as e:  # CI installs no alice-console deps
+            pytest.skip(f"alice-console deps missing: {e}")
+        yield mod
     finally:
         sys.path.remove(str(root))
 
