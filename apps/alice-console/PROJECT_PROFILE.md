@@ -264,6 +264,12 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     internet-reachable, and devices need no setup. See `tls/README.md`.
   - **Internet:** `tunnel/` (Cloudflare Tunnel behind Cloudflare Access). Not live yet; see
     `tunnel/README.md`.
+- **GPU speech separation** (`backend/gpu_voice.py` → `gpu_voice/`, the `alice-voice-gpu`
+  service on the grandparents' 3070 box over WireGuard): `separate(wav) → [wav, wav]` with
+  SepFormer, for a later diarization worker. Not wired into STT; TTS stays Kokoro. Any failure
+  raises `GpuVoiceUnavailable`, so callers carry on without it. Service, limits, latency and
+  install: `gpu_voice/README.md`. Tests: `tests/test_alice_console_gpu_voice.py` (fake worker +
+  fake service).
 - Tests: `pytest -q tests/test_alice_console_voice*.py web_components/alice_chat/tests/test_voice_helpers.py`.
   Browser pass (fake mic + fake engines, local temp root):
   `python3 apps/alice-console/scripts/verify_voice.py --out /tmp/voice-shots`.
@@ -276,7 +282,7 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
 Lives at **`~/.config/alice-console/console.env`** on each host (systemd
 `EnvironmentFile=`), outside the deployed tree. Template with every knob and
 its default: `config/console.env.example`. Defaults = aimax1 production, so
-aimax1's file is comments-only. The knobs that actually differ:
+aimax1's file is comments-only apart from the GPU separation URL. The knobs that actually differ:
 
 | Knob | aimax1 | Bazzite |
 |------|--------|---------|
@@ -289,6 +295,7 @@ aimax1's file is comments-only. The knobs that actually differ:
 | `ALICE_CONSOLE_LITELLM_URL` | 127.0.0.1:4000 | 10.20.30.177:4000 |
 | `ALICE_CONSOLE_CHAT_ATTACH_DIR` / `_CONTAINER_DIR` | — | host dir / its in-container mount |
 | `ALICE_CONSOLE_SKIP_BOUNCE` | — | 1 (no s6 in the podman container) |
+| `ALICE_CONSOLE_GPU_VOICE_URL` | http://10.200.0.2:8790 (+ `gpu-voice.token`, 600) | — (no route to 10.200.0.2) |
 
 The hostinfo URL is not a knob: it is `http://<llama host>:9621`, derived
 from each `ALICE_CONSOLE_LLAMA_SERVERS` entry. sudo is not a knob: docker
