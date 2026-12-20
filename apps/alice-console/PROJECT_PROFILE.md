@@ -144,11 +144,27 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   `-webkit-touch-callout: none` + `user-select: none` on touch so the hold opens the menu, not
   iOS's callout/selection. Browser pass:
   `python3 apps/alice-console/scripts/verify_read_aloud.py --out /tmp/read-shots`.
+- **Audio attachments** (wav/mp3/m4a/ogg/opus/aac/flac) render as an inline `<audio controls>`
+  in the bubble (caption + Download button; starting one clip pauses the others; a format the
+  browser can't decode, e.g. Ogg on older iOS, says "use Download"). The src is the normal
+  session-gated `/api/chat/attachments/…` URL; both backends answer Range with 206, which
+  iOS Safari's `<audio>` needs. Audio types are on the upload allowlists (console
+  `_DEFAULT_CHAT_MIME_ALLOW`, status-site `MIME_ALLOWLIST`, picker `ACCEPT`).
+- **Config → Voice** (`frontend/voice_config.js`, `/api/voice/voices|preview/<id>|voice`): the
+  Kokoro shortlist by v1.0 grade (af_heart A, af_bella A-, af_nicole B-, bf_emma B-, am_michael
+  C+, bm_george C, af_sarah C+) plus GPU samples (chatterbox, chatterbox-turbo, qwen3-tts
+  serena/aiden) labelled "needs GPU — preview only". ▶ Preview plays one fixed sentence (the
+  same one the GPU samples read); "Use this voice" sets the live TTS voice for `/speak` and
+  persists it in `voice.json` next to `auth.json` (mode 600; default af_sarah). Kokoro previews
+  are rendered at warm-up (or first request) into `~/.cache/alice-console/voice/previews/`,
+  keyed by the sentence's hash; GPU samples ship as m4a in `assets/voice-previews/` and are
+  served only through the gated preview route. Browser pass:
+  `python3 apps/alice-console/scripts/verify_voice_picker.py --out /tmp/picker-shots`.
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
   live LLM resource. STT is NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via onnx-asr, 8 threads,
   CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to faster-whisper `small.en`. Clips
   are padded with 0.5 s of silence, a silent clip never reaches the model, and output with no
-  English letters is dropped. TTS is kokoro-onnx `af_sarah`. Models load in a background thread
+  English letters is dropped. TTS is kokoro-onnx, voice from Config → Voice (default `af_sarah`). Models load in a background thread
   at startup and download once into `~/.cache/alice-console/voice/` (Parakeet ~650 MB, Kokoro
   ~340 MB). Warm latency on aimax1 is about 0.1 s STT for a 1-3 s clip and 0.3 s TTS for a short
   sentence. One job of each kind runs at a time. `ALICE_CONSOLE_VOICE=fake|off`.

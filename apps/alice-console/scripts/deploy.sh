@@ -182,6 +182,7 @@ declare -A SERVED=(
   [/login.js]=apps/alice-console/frontend/login.js
   [/passkey.js]=apps/alice-console/frontend/passkey.js
   [/account.js]=apps/alice-console/frontend/account.js
+  [/voice_config.js]=apps/alice-console/frontend/voice_config.js
   [/inference_cache.js]=apps/alice-console/frontend/inference_cache.js
   [/inference_cache.css]=apps/alice-console/frontend/inference_cache.css
   [/shared/alice-chat/alice-chat.js]=web_components/alice_chat/src/alice-chat.js

@@ -123,6 +123,8 @@
       if (name === "models") loadModelsSection();
       if (name === "providers") loadProvidersSection();
       if (name === "principals") loadPrincipalsSection();
+      if (name === "voice") window.aliceVoiceConfig?.load();
+      else window.aliceVoiceConfig?.stopPreview();
     });
   });
 
@@ -1874,6 +1876,7 @@
       if (active === "models") loadModelsSection();
       else if (active === "providers") loadProvidersSection();
       else if (active === "principals") loadPrincipalsSection();
+      else if (active === "voice") window.aliceVoiceConfig?.load();
     },
     services: () => { loadServices(); },
     inference: () => { infActive = true; startInferencePoll(); },
