@@ -242,10 +242,19 @@ MIME_ALLOWLIST = (
     "video/quicktime",
     "video/webm",
     "video/x-m4v",
+    "audio/*",
 )
 # python:3.12-alpine ships no /etc/mime.types: teach mimetypes the
 # attachment suffixes it would otherwise guess as None (→ 415).
 for _ext, _mime in (
+    (".wav", "audio/wav"),
+    (".m4a", "audio/mp4"),
+    (".mp3", "audio/mpeg"),
+    (".ogg", "audio/ogg"),
+    (".oga", "audio/ogg"),
+    (".opus", "audio/ogg"),
+    (".aac", "audio/aac"),
+    (".flac", "audio/flac"),
     (".mov", "video/quicktime"),
     (".mp4", "video/mp4"),
     (".m4v", "video/x-m4v"),
