@@ -145,6 +145,7 @@ import {
   vadInit,
   vadStep,
   transcriptVerdict,
+  readAloudLabel,
   speakerLabel,
   convNeedsTap,
   speakableChunks,
@@ -1028,6 +1029,8 @@ const STYLE = `
 .sheet-body .sheet-err { color: #e06060; font-size: 0.85rem; margin: 0; }
 .sheet-btn {
   width: 100%;
+  min-height: 46px;          /* same height for every item, even if a label is late */
+  line-height: 1.3;
   text-align: left;
   background: rgba(255,255,255,0.05);
   color: var(--ac-fg);
@@ -2818,7 +2821,9 @@ export class AliceChatElement extends HTMLElement {
     const mine = row.from === "jason";
     const items = [];
     if (this._canRead(row)) {
-      const b = this._btn("", "", () => this._toggleReadAloud(row), "read-aloud");
+      // Labelled at creation: painting can't wait for the sheet to be in the
+      // DOM (the old isConnected guard left it blank on iOS until a repaint).
+      const b = this._btn(readAloudLabel(false), "", () => this._toggleReadAloud(row), "read-aloud");
       this._readBtn = b;
       this._paintReadBtn();
       items.push(b);
@@ -2857,9 +2862,9 @@ export class AliceChatElement extends HTMLElement {
 
   _paintReadBtn() {
     const b = this._readBtn;
-    if (!b || !b.isConnected || !this._sheetRow) return;
+    if (!b || !this._sheetRow) return;
     const on = this._speakingNow && this._readingKey === spokenKey(this._sheetRow);
-    b.textContent = on ? "■ Stop reading" : "🔊 Read aloud";
+    b.textContent = readAloudLabel(on);
     b.dataset.state = on ? "playing" : "";
     b.setAttribute("aria-pressed", on ? "true" : "false");
   }
