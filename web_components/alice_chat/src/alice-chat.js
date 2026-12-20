@@ -228,6 +228,9 @@ import {
   parseCounselMessage,
   counselDecideLines,
   counselHistory,
+  counselDirective,
+  counselVoices,
+  stripCounselDirectives,
   median,
 } from "./chat-helpers.js";
 
@@ -1410,7 +1413,7 @@ async function _loadMarked(baseUrl) {
 // Render a single message body: markdown via marked when loaded, else
 // plain-text escaping via ``chatTextToHtml``.
 function renderBody(text, markedRef) {
-  const raw = String(text || "");
+  const raw = stripCounselDirectives(text);
   // Strip leading `> `-quote block; the shared component shows the
   // quoted preview separately on reply-headers. For Phase 1 we just
   // keep the stripped body and skip the quoted block.
@@ -3957,6 +3960,7 @@ export class AliceChatElement extends HTMLElement {
   // anything queued meanwhile (a streamed reply's next prose) stays after
   // it. Any failure falls back to the local sentence chunker.
   async _speakMessage(text, id, context = "") {
+    text = stripCounselDirectives(text);
     if (!speakableChunks(text, 0, {final: true}).chunks.length) return;
     const gen = this._speakGen;
     let fill, drop;
@@ -5263,9 +5267,9 @@ export class AliceChatElement extends HTMLElement {
     b.dataset.field = "partner-b";
     const go = () => {
       const p = [a.value.trim(), b.value.trim()].filter(Boolean);
-      if (p.length !== 2 || p[0].toLowerCase() === p[1].toLowerCase()) return;
+      if (!p.length || (p.length === 2 && p[0].toLowerCase() === p[1].toLowerCase())) return;
       this._closeMenu();
-      this._counselStart(p);
+      this._counselStart(p);   // one name: a 1:1 session
     };
     b.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
     this._sheetBody(a, b,
@@ -5286,6 +5290,7 @@ export class AliceChatElement extends HTMLElement {
       partners, lines: [], sentUpto: 0, lastAskAt: 0, askedAt: 0, tts: true, box: null,
       interventions: 0, newSince: 0, deciding: false, verdict: "", dbs: [], rows: [],
       startedAt: performance.now(),
+      mode: partners.length === 1 ? "solo" : "auto", instructions: [], aliceRecent: [], background: [],
     });
     if (!L) return;
     L.sink = (lines) => this._counselAdd(L, lines);
@@ -5349,7 +5354,7 @@ export class AliceChatElement extends HTMLElement {
     }
     L.newSince += fresh.length;
     // A rolling window, not every fragment.
-    if (L.newSince >= COUNSEL_MIN_NEW_LINES) this._counselScheduleDecide(L, COUNSEL_DECIDE_DEBOUNCE_MS);
+    if (L.newSince >= (L.mode === "solo" ? 1 : COUNSEL_MIN_NEW_LINES)) this._counselScheduleDecide(L, COUNSEL_DECIDE_DEBOUNCE_MS);
   }
 
   _counselArmQuiet(L) {
@@ -5372,7 +5377,7 @@ export class AliceChatElement extends HTMLElement {
       return;
     }
     const floor = COUNSEL_CLIENT_FLOOR_MS - (performance.now() - L.lastAskAt);
-    if (L.lastAskAt && floor > 0) { this._counselScheduleDecide(L, floor + 50); return; }
+    if (L.lastAskAt && floor > 0 && L.mode !== "solo") { this._counselScheduleDecide(L, floor + 50); return; }
     if (L.deciding) { L.decideAgain = true; return; }
     const win = counselDecideLines(L.lines, L.sentUpto);
     if (!win.some(l => l.fresh)) return;
@@ -5387,6 +5392,7 @@ export class AliceChatElement extends HTMLElement {
           lines: win, history, partners: L.partners, interventions: L.interventions,
           since_last_s: L.lastAskAt ? (performance.now() - L.lastAskAt) / 1000 : null,
           quiet_s: quiet ? Math.max(0, (performance.now() - L.lastSpeechEnd) / 1000) : 0,
+          session: this._counselSession(L),
         }),
       });
       if (r.ok) v = await r.json();
@@ -5395,9 +5401,43 @@ export class AliceChatElement extends HTMLElement {
     if (this._listen !== L) return;
     L.verdict = v ? v.action : "error";
     if (v && typeof v.affect === "string") L.voice = v.affect;
+    if (v && v.session) {     // the server's read of who's here (memory only)
+      L.mode = v.session.mode === "solo" ? "solo" : "couple";
+      L.instructions = Array.isArray(v.session.instructions) ? v.session.instructions : [];
+      L.background = Array.isArray(v.session.background) ? v.session.background : [];
+      this._counselPaint();
+    }
     this._emit("alice-chat-counsel-verdict", {verdict: v});
     if (v && v.speak && !L.utter) { this._counselAsk(L, v.action, v); return; }
     if (L.decideAgain) { L.decideAgain = false; this._counselScheduleDecide(L, 0); }
+  }
+
+  // The session state the decider reads (memory only, never stored).
+  _counselSession(L) {
+    return {mode: L.mode, instructions: L.instructions, voices: counselVoices(L.lines),
+      alice_recent: L.aliceRecent, elapsed_s: (performance.now() - L.startedAt) / 1000,
+      pause_s: Math.max(0, (performance.now() - L.lastSpeechEnd) / 1000)};
+  }
+
+  // Voice-cue line for a turn the decider didn't pick (by name, Ask, opening):
+  // a quick server read vs each speaker's baseline; "" on any failure.
+  async _counselVoice(L, marked) {
+    const win = counselDecideLines(marked, marked.findIndex(l => l.fresh) < 0 ? marked.length
+      : marked.findIndex(l => l.fresh));
+    if (!win.some(l => l.affect)) return L.voice || "";
+    try {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 1500);
+      const r = await fetch(this._voiceUrl + "/counsel/voice", {
+        method: "POST", credentials: "same-origin", signal: ctl.signal,
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({lines: win, partners: L.partners,
+          history: counselHistory(L.lines.filter(l => !marked.includes(l)), 0)}),
+      });
+      clearTimeout(t);
+      if (r.ok) { const j = await r.json(); if (typeof j.affect === "string") L.voice = j.affect; }
+    } catch {}
+    return L.voice || "";
   }
 
   // Send one counselor turn to Speaking (framing + window + stats + reason).
@@ -5424,10 +5464,12 @@ export class AliceChatElement extends HTMLElement {
       const sorted = [...L.partners].sort((x, y) => t.per[y].ms - t.per[x].ms);
       [dominant, quiet] = sorted;
     }
+    let voice = verdict && typeof verdict.affect === "string" ? verdict.affect : null;
+    if (voice === null) voice = await this._counselVoice(L, marked);
     const text = counselMessage({
       action, reason: verdict ? verdict.reason : "", partners: L.partners, lines: marked,
-      sessionLines: L.lines.filter(l => !l.echo), quiet, dominant,
-      voice: (verdict && typeof verdict.affect === "string" ? verdict.affect : L.voice) || "",
+      sessionLines: L.lines.filter(l => !l.echo), quiet, dominant, voice: voice || "",
+      mode: L.mode === "solo" ? "solo" : "couple", background: L.background,
     });
     try {
       await this._counselSend(L, text);
@@ -5453,6 +5495,9 @@ export class AliceChatElement extends HTMLElement {
 
   _counselOnReply(row, S) {
     if (!row || row.from !== "alice" || !S) return;
+    const dir = counselDirective(row.text);
+    if (dir && S === this._listen) { S.mode = dir; this._counselPaint(); }
+    if (S.aliceRecent) S.aliceRecent = [...S.aliceRecent, stripCounselDirectives(row.text).slice(0, 300)].slice(-2);
     if (!S.tts) { this._spoken.add(spokenKey(row)); return; }
     if (!shouldSpeakRow(row, {speakOn: true, voiceSentAt: S.askedAt, spoken: this._spoken, slackSec: 0})) return;
     this._spoken.add(spokenKey(row));
@@ -5654,7 +5699,8 @@ export class AliceChatElement extends HTMLElement {
       paused: L.err ? `Mic paused (${L.err})` : L.note ? `Mic paused (${L.note})` : "Mic paused",
     }[st] || "";
     bar.querySelector(".tb-pill").textContent = st === "paused" ? "Mic off" : "● Mic on · private";
-    bar.querySelector(".table-label").textContent = `Counselor · ${who} · ${txt}`;
+    bar.querySelector(".table-label").textContent =
+      `Counselor · ${L.mode === "solo" ? "1:1" : "couple"} · ${who} · ${txt}`;
     bar.querySelector(".table-resume").hidden = st !== "paused";
     bar.querySelector(".table-ask").disabled = !!L.asking;
     this._setVoiceStatus("");

@@ -153,6 +153,19 @@ def summarize(fresh: list[dict[str, Any]], history: list[dict[str, Any]],
     """Fresh lines (each with optional ``affect``) read against each speaker's
     baseline from ``history`` → {per, flags, text}."""
     base = baselines(history, partners)
+    early: set[str] = set()   # baseline from their own earlier fresh lines: read the newest one
+    # Early in a session (or a long stretch Alice hasn't spoken into) every
+    # utterance is still "fresh": fall back to the speaker's own earlier
+    # fresh lines, so the baseline is met once they've spoken BASE_MIN times
+    # before the newest one.
+    for p in partners:
+        if p in base:
+            continue
+        mine = [l for l in fresh if l.get("affect") and _who(l.get("speaker"), partners) == p]
+        b = baselines(history + mine[:-1], [p]) if len(mine) >= 2 else {}
+        if p in b:
+            base[p] = b[p]
+            early.add(p)
     per: dict[str, dict[str, Any]] = {}
     cut_ins = 0
     for i, l in enumerate(fresh):
@@ -162,6 +175,8 @@ def summarize(fresh: list[dict[str, Any]], history: list[dict[str, Any]],
             cut_ins += 1
     for p in partners:
         rows = [l["affect"] for l in fresh if l.get("affect") and _who(l.get("speaker"), partners) == p]
+        if p in early:
+            rows = rows[-1:]
         b = base.get(p)
         if not rows or not b:
             continue

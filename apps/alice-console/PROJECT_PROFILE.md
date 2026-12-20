@@ -408,9 +408,34 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
       (−6 dB), shorter turns") that goes to the model and to Speaking. Voice alone is never a
       *strong* cue (≤ 3 points), excited-and-positive isn't heat, a withdrawn partner's low valence
       isn't heat.
+      **Every** counselor turn carries the voice line: decider turns use the verdict's, the others
+      (by name, Ask, opening) ask `POST /api/voice/counsel/voice` (no model, ~ms). Early in a
+      session (all lines still fresh) the baseline falls back to the speaker's own earlier fresh
+      lines, so it's met once they've spoken 3 times; the newest line is read against it. SER
+      failures of any kind log `speech emotion skipped (<Type>: <repr>)` and keep prosody.
+    - **Session state** (browser memory only; never stored): the decide request carries
+      `session` = {mode, instructions, voices (whole-session {label: {n, ms}}), alice_recent
+      (her last 2 replies), elapsed_s, pause_s}; the reply's `session` = {mode, instructions,
+      people, background}. **Roster:** a partner / enrolled name counts on its first line; an
+      unrecognized voice only after ≥ 3 clips and > 10 s; the rest (short clips, a toddler) is
+      **background**: labelled "Other voice (possibly a child)" to the model and Speaking, out of
+      talk time and rebalance. **1:1 (solo) mode:** one name in the partners sheet, Speaking's
+      hidden `[[counsel:solo]]` marker, "it's just me / you and me", or auto (one adult ≥ 95% of
+      the talk after 20 s, and no unknown voice with ≥ 6 s of talk). Solo answers each finished
+      thought (`respond`, after the 2.5 s endpoint debounce, with the client floor off); a line
+      trailing off ("…because", "and", ",") holds until an 8 s pause. A second adult voice reverts
+      to couple rules whatever was flagged. **Standing instructions** (`solo`, `couple`, `quiet` =
+      only by name or safety, `active` = half the cooldown): regex on fresh lines, plus one local
+      model call on demand for an instruction-ish line spoken to Alice that no regex caught. The
+      model prompt also gets them plus Alice's last replies. **Markers:** Speaking may end a reply
+      with `[[counsel:solo]]` / `[[counsel:couple]]` (documented in the framing); the component
+      strips them from display and TTS (`stripCounselDirectives`) and sets the mode. The bar reads
+      "Counselor · 1:1 · …" / "Counselor · couple · …".
     - **Eval** (evaluation-first): `tests/fixtures/counselor_eval.json` — 54 labeled two-speaker
       windows (22+ hold incl. hard negatives, reflect, deescalate, rebalance, close, respond,
-      safety, checkin, 8 affect cases). `python3 scripts/counselor_eval.py [--heuristic]`
+      safety, checkin, 8 affect cases) + 7 session cases (`so*`: solo finished / mid-thought,
+      second voice joins, child clips stay 1:1, "just you and me", "only speak when we ask" holds an
+      escalation but not safety). `python3 scripts/counselor_eval.py [--heuristic]`
       prints label vs decision + speak/hold precision/recall (one sequential pass; the live run
       needs `ALICE_CONSOLE_LLM_PROXY_URL` + key). swift-qwen4 on 2026-12-20: 0 false
       interventions / 54, speak recall 0.93; heuristic-only: 0 false, recall ≥ 0.5 (pinned in
@@ -450,6 +475,11 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   silent or near-empty says "the mic isn't picking anything up" with the session / AudioContext /
   track state, and logs it to the console. Browser pass (an init script makes getUserMedia act like iOS):
   `python3 apps/alice-console/scripts/verify_audio_session.py --out /tmp/session-shots [--webkit]`.
+- **Household names** (`backend/names.py`): after STT, capitalized words that are an explicit
+  alias (`ALICE_CONSOLE_STT_NAME_FIXES`, default `Annie=Addie,Anne=Addie`) or one edit from exactly
+  one 5+-letter household name with the same first/last letter are replaced. Names:
+  `ALICE_CONSOLE_HOUSEHOLD_NAMES` (default Addie, Katie, Jason) + enrolled voices. Clips keep the
+  raw text. Set the fixes knob empty to turn aliases off.
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
   live LLM resource. STT is NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via onnx-asr, 8 threads,
   CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to faster-whisper `small.en`. Clips

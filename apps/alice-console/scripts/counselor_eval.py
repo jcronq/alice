@@ -76,7 +76,7 @@ async def run_case(case: dict, partners: list[str], *, use_model: bool) -> dict:
         lines, partners=partners, fresh_from=counselor.first_fresh(lines),
         since_last_s=case.get("since_last_s"), interventions=case.get("interventions", 0),
         quiet_s=case.get("quiet_s", 0.0), use_model=use_model,
-        history=history(case.get("baseline")))
+        history=history(case.get("baseline")), session=case.get("session"))
     r["ms"] = round((time.monotonic() - t0) * 1000)
     return r
 

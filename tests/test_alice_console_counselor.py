@@ -187,7 +187,7 @@ def test_warm_is_fire_and_forget_and_deduped(client, monkeypatch):
 
 def test_eval_fixture_shape():
     partners, cases = ev.load()
-    assert partners == P and 30 <= len(cases) <= 60
+    assert partners == P and 30 <= len(cases) <= 80
     labels = {c["label"] for c in cases}
     assert {"hold", "reflect", "deescalate", "rebalance", "respond", "safety", "close"} <= labels
     assert len({c["id"] for c in cases}) == len(cases)

@@ -858,7 +858,7 @@ export function readAloudLabel(playing) {
 }
 
 export function ttsSource(text) {
-  let t = String(text || "").replace(/```[\s\S]*?```/g, "\n(code omitted)\n");
+  let t = stripCounselDirectives(text).replace(/```[\s\S]*?```/g, "\n(code omitted)\n");
   const open = t.indexOf("```");          // unclosed fence: nothing from it on
   if (open !== -1) t = t.slice(0, open);
   return t
@@ -1177,6 +1177,39 @@ export function counselAddressed(text) {
   return COUNSEL_ALICE_RE.test(String(text || ""));
 }
 
+// Speaking can set the counselor session's mode with a hidden marker in her
+// reply ("[[counsel:solo]]" / "[[counsel:couple]]"). Never displayed or
+// spoken; a half-streamed marker at the end is hidden too.
+const COUNSEL_DIRECTIVE_RE = /\s*\[\[counsel:(solo|couple)\]\]/gi;
+const COUNSEL_DIRECTIVE_TAIL_RE = /\s*\[(?:\[(?:c(?:o(?:u(?:n(?:s(?:e(?:l(?::[a-z]{0,6}\]?)?)?)?)?)?)?)?)?)?$/i;
+export function stripCounselDirectives(text) {
+  const t = String(text || "");
+  if (!t.includes("[")) return t;
+  return t.replace(COUNSEL_DIRECTIVE_RE, "").replace(COUNSEL_DIRECTIVE_TAIL_RE, "");
+}
+export function counselDirective(text) {
+  let mode = "";
+  for (const m of String(text || "").matchAll(COUNSEL_DIRECTIVE_RE)) mode = m[1].toLowerCase();
+  return mode;
+}
+
+// Whole-session talk per voice label ({label: {n, ms}}): the decider's
+// roster (who is really here; short unrecognized clips are background).
+export function counselVoices(lines) {
+  const out = {};
+  for (const l of lines || []) {
+    if (l.echo) continue;
+    const n = baseSpeaker(l.speaker);
+    if (!n) continue;
+    const v = out[n] || (out[n] = {n: 0, ms: 0});
+    v.n += 1;
+    v.ms += Number(l.ms) || 0;
+  }
+  return out;
+}
+
+export const COUNSEL_BACKGROUND = "Other voice (possibly a child)";
+
 // One clip's speech time split over its lines by word share (talk time).
 export function splitClipMs(lines, clipMs) {
   const w = (lines || []).map(l => (String(l.text || "").match(/[A-Za-z0-9']+/g) || []).length);
@@ -1279,11 +1312,21 @@ function counselMove(action, {a, b, reason, quiet, dominant}) {
 // The message Speaking gets for one counselor turn. Line 1 is a marker the
 // chat UI reads; line 2 frames the turn; then talk-time stats + decider
 // reason; then the transcript window ("Name: words" lines).
+const COUNSEL_MARKER_NOTE = "If it becomes clear it's just one person with you, or that a second "
+  + "partner has joined, end your reply with [[counsel:solo]] or [[counsel:couple]] (hidden from "
+  + "them, never read aloud) and the session switches. ";
+
 export function counselMessage({action = "manual", reason = "", partners = [], lines = [],
-                                sessionLines = [], quiet = "", dominant = "", voice = ""}) {
+                                sessionLines = [], quiet = "", dominant = "", voice = "",
+                                mode = "couple", background = []}) {
   const [a = "the first partner", b = "the second partner"] = partners;
   const label = COUNSEL_ACTIONS[action] || COUNSEL_ACTIONS.manual;
   const r = String(reason || "").replace(/[\]\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  const bg = new Set((background || []).map(x => String(x).toLowerCase()));
+  lines = (lines || []).map(l => bg.has(baseSpeaker(l.speaker).toLowerCase())
+    ? {...l, speaker: COUNSEL_BACKGROUND} : l);
+  sessionLines = (sessionLines || []).filter(l => !bg.has(baseSpeaker(l.speaker).toLowerCase()));
+  if (mode === "solo") return counselSoloMessage({action, r, a, lines, sessionLines, voice});
   const note = `(Counselor mode: you're sitting with ${a} and ${b} as a couples counselor while they talk `
     + "to each other. Be warm and neutral; never take sides. Speak to both of them by name. 1-3 short "
     + "sentences, spoken aloud (no lists, no markdown). Ask rather than prescribe. The transcript is from "
@@ -1294,6 +1337,8 @@ export function counselMessage({action = "manual", reason = "", partners = [], l
     + "Voice cues (energy, pitch, pace, emotion) are rough machine estimates: let them guide your tone "
     + "and you may gently name what you notice (\"it feels like things are heating up\"), but never "
     + "recite the numbers or label anyone's emotions for them. "
+    + `Lines labelled "${COUNSEL_BACKGROUND}" are someone else in the room, not a partner. `
+    + COUNSEL_MARKER_NOTE
     + counselMove(action, {a, b, reason: r, quiet, dominant}) + ")";
   const stats = [];
   const sess = counselTalkText(sessionLines, partners);
@@ -1302,6 +1347,40 @@ export function counselMessage({action = "manual", reason = "", partners = [], l
   if (recent && lines.length) stats.push(`Since you last spoke: ${recent}.`);
   const vtxt = String(voice || "").replace(/[\n()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
   if (vtxt) stats.push(`Voice, vs each person's own usual: ${vtxt}.`);
+  if (r) stats.push(`Why now: ${r}.`);
+  const body = (lines || []).map(l => `${l.speaker || "Speaker"}: ${String(l.text || "").replace(/\s*\n\s*/g, " ")}`);
+  return `[counsel: ${action}${r ? " · " + r : ""}]\n${note}\n`
+    + (stats.length ? `(${stats.join(" ")})\n` : "") + body.join("\n");
+}
+
+// 1:1 framing: one person with Alice as their therapist; she answers each
+// finished thought (the console decides when they've finished).
+function counselSoloMessage({action, r, a, lines, sessionLines, voice}) {
+  const who = a === "the first partner" ? "them" : a;
+  const move = {
+    open: `Open the session: welcome ${who}, say in a sentence that you'll listen and they can take `
+      + "their time, and ask what they'd like to talk about today.",
+    closing: `Close the session (they tapped Wrap up). In 3-5 short spoken sentences: what ${who} said `
+      + "they need, anything they decided, and one gentle suggested next step. Then thank them.",
+    save: `${who} explicitly asked to save a summary of this session. Save ONE short note: what they `
+      + "need, anything they decided, the next step. No transcript, no quotes. Then confirm in one sentence.",
+    safety: counselMove("safety", {a, b: a, reason: r}),
+  }[action] || `${who} just finished a thought: reflect briefly what you heard (a feeling or need), `
+    + "then ask one open question. Don't rush to fix it.";
+  const note = `(Counselor mode, 1:1: you're sitting with ${who} as their therapist. Warm, curious, `
+    + "non-judgmental. 1-3 short sentences, spoken aloud (no lists, no markdown). Reflect and ask; "
+    + "don't prescribe. The transcript is from speech: words may be misheard. PRIVATE SESSION: do not "
+    + "write anything from it to memory, notes, the vault, tasks or any log, and don't mention it "
+    + "elsewhere, unless they explicitly ask you to save. If anything suggests abuse, danger or "
+    + "self-harm, pause gently and offer resources (US: call or text 988). Voice cues (energy, pitch, "
+    + "pace, emotion) are rough machine estimates: let them guide your tone; never recite the numbers. "
+    + `Lines labelled "${COUNSEL_BACKGROUND}" are someone else in the room (often a child), not part `
+    + "of the session. " + COUNSEL_MARKER_NOTE + move + ")";
+  const stats = [];
+  const sess = counselTalkText(sessionLines, [a]);
+  if (sess) stats.push(`Talk time this session: ${sess}.`);
+  const vtxt = String(voice || "").replace(/[\n()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
+  if (vtxt) stats.push(`Voice, vs their own usual: ${vtxt}.`);
   if (r) stats.push(`Why now: ${r}.`);
   const body = (lines || []).map(l => `${l.speaker || "Speaker"}: ${String(l.text || "").replace(/\s*\n\s*/g, " ")}`);
   return `[counsel: ${action}${r ? " · " + r : ""}]\n${note}\n`
