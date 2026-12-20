@@ -797,6 +797,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"cli:{msg.principal.native_id}",
+            **_voice_mode_kw(msg.metadata.get("voice_mode")),
         )
         await _deliver_unsent_final_text(ctx, final_text, turn_id=turn_id, kind="cli")
     except Exception as exc:  # noqa: BLE001
@@ -1331,6 +1332,15 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
 
 
 _CHAT_SURFACE_TYPE = re.compile(r"^type:\s*status-chat\s*$", re.M)
+_CHAT_VOICE_MODE = re.compile(r"^voice_mode:\s*([a-z]+)\s*$", re.M)
+
+
+def _voice_mode_kw(voice_mode: Optional[str]) -> dict:
+    """``{"voice_mode": ...}`` for ``ctx._run_turn`` when the turn came
+    from an alice-console open-mic mode, else ``{}`` (unchanged call)."""
+    if isinstance(voice_mode, str) and voice_mode.strip():
+        return {"voice_mode": voice_mode.strip()[:32]}
+    return {}
 
 
 def _is_chat_surface(body: str) -> bool:
@@ -1390,7 +1400,19 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         # Surface turns don't have a single inbound recipient; the
         # ``outbound_recipient`` is informational only. Quiet hours
         # apply here — Alice's own thoughts wait for morning.
-        await ctx._run_turn(prompt, turn_id=turn_id, outbound_recipient=None)
+        # alice-console open-mic mode (status-site writes it into the
+        # chat surface's frontmatter) → lower thinking for this turn.
+        vm = (
+            _CHAT_VOICE_MODE.search(body.split("\n---", 1)[0])
+            if is_chat_turn
+            else None
+        )
+        await ctx._run_turn(
+            prompt,
+            turn_id=turn_id,
+            outbound_recipient=None,
+            **_voice_mode_kw(vm.group(1) if vm else None),
+        )
     except Exception as exc:  # noqa: BLE001
         log.exception("surface turn failed for %s", path.name)
         error = f"{type(exc).__name__}: {exc}"

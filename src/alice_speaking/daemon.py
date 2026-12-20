@@ -863,8 +863,12 @@ class SpeakingDaemon:
         turn_id: str,
         outbound_recipient: Optional[str],
         silent: bool = False,
+        voice_mode: Optional[str] = None,
     ) -> str:
         """Facade so handlers / tests can keep calling ``ctx._run_turn``.
+
+        ``voice_mode``: alice-console open-mic mode of this turn (lowers
+        its thinking level; see ``turn_runner.thinking_for_voice_mode``).
 
         Resets the per-turn flags (``_turn_did_send`` /
         ``_turn_last_outbound``) before delegating because those
@@ -888,6 +892,7 @@ class SpeakingDaemon:
                 turn_id=turn_id,
                 outbound_recipient=outbound_recipient,
                 silent=silent,
+                **({"voice_mode": voice_mode} if voice_mode else {}),
             )
         finally:
             if editor is not None and not silent:

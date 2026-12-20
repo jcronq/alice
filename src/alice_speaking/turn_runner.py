@@ -48,7 +48,7 @@ import subprocess
 from typing import Any, Awaitable, Callable, Optional
 
 from core.config.model import BackendSpec
-from core.kernel import KernelSpec, NullHandler, make_kernel
+from core.kernel import KernelSpec, NullHandler, ThinkingLevel, make_kernel
 from core.sdk_compat import (
     looks_like_missing_session as _looks_like_missing_session,
 )
@@ -122,6 +122,32 @@ DEFAULT_PI_TURN_STALL_SECONDS = 600
 # ``ALICE_PI_MCP_CALL_TIMEOUT_MS``) so a slow MCP call fails with its
 # own error first and the model can react; tool progress resets it.
 DEFAULT_PI_TURN_TOOL_STALL_SECONDS = 720
+
+#: Default thinking level for every user-facing Speaking turn.
+DEFAULT_TURN_THINKING: ThinkingLevel = "medium"
+
+
+def thinking_for_voice_mode(voice_mode: Optional[str]) -> ThinkingLevel:
+    """Thinking level for one turn, from the console's open-mic voice mode.
+
+    ``voice_mode`` is the structured per-turn field alice-console sends
+    with a turn from one of <alice-chat>'s hands-free modes. Those modes
+    are spoken back-and-forth, so time-to-first-word matters more than
+    deliberation:
+
+    * ``"conversation"`` / ``"table"`` → ``"off"`` (no extended thinking)
+    * ``"counselor"`` → ``"low"``
+
+    Anything else — ``None`` (typed chat, push-to-talk, Signal, every
+    other transport) or an unknown value — keeps
+    :data:`DEFAULT_TURN_THINKING`. Hard-coded on purpose: no config knob.
+    """
+    if voice_mode in ("conversation", "table"):
+        return "off"
+    if voice_mode == "counselor":
+        return "low"
+    return DEFAULT_TURN_THINKING
+
 
 #: Sent to the user when the watchdog / hard ceiling stops a turn.
 TURN_STALLED_NOTICE = (
@@ -703,7 +729,7 @@ class TurnRunner:
         )
         return max_s, stall, tool_stall
 
-    def _build_spec(self) -> KernelSpec:
+    def _build_spec(self, thinking: ThinkingLevel = DEFAULT_TURN_THINKING) -> KernelSpec:
         max_seconds, stall_seconds, tool_stall_seconds = self._turn_budget()
         return KernelSpec(
             model=self._model or self._backend.model or self._cfg.speaking.get("model"),
@@ -729,8 +755,9 @@ class TurnRunner:
             # entirely (signature only) and the viewer's trace shows
             # empty (thought) rows. The "medium" level translates to
             # {type: adaptive, display: summarized} inside
-            # AnthropicKernel — see _thinking_to_sdk_dict.
-            thinking="medium",
+            # AnthropicKernel — see _thinking_to_sdk_dict. Open-mic
+            # voice turns lower it (see thinking_for_voice_mode).
+            thinking=thinking,
             append_system_prompt=self._system_prompt,
             hooks=self._hooks,
             # Speaking runs headless in the s6-supervised ``alice-speaking``
@@ -972,8 +999,12 @@ class TurnRunner:
         turn_id: str,
         outbound_recipient: Optional[str],
         silent: bool = False,
+        voice_mode: Optional[str] = None,
     ) -> str:
         """Execute one SDK turn through the agent kernel.
+
+        ``voice_mode`` (alice-console open-mic mode, or None) picks the
+        turn's thinking level via :func:`thinking_for_voice_mode`.
 
         ``silent=True`` marks the turn as internal (bootstrap or
         compaction) — no missed_reply event, no usage-threshold
@@ -1029,7 +1060,15 @@ class TurnRunner:
                 )
         final_prompt = self.compose_prompt(prompt)
         self._begin_drafts(turn_id, silent=silent)
-        spec = self._build_spec()
+        thinking = thinking_for_voice_mode(voice_mode)
+        if voice_mode is not None:
+            self._events.emit(
+                "turn_thinking_level",
+                turn_id=turn_id,
+                voice_mode=str(voice_mode)[:32],
+                thinking=thinking,
+            )
+        spec = self._build_spec(thinking)
         handlers = self._build_handlers(silent=silent)
 
         kernel = make_kernel(
@@ -1087,7 +1126,7 @@ class TurnRunner:
                     # The rejected attempt consumed the notice.
                     self._append_to_preamble(notice)
                     retry_prompt = self.compose_prompt(prompt)
-                    retry_spec = self._build_spec()
+                    retry_spec = self._build_spec(thinking)
                     # Drop any tool calls captured before the resume failure;
                     # the retry is the turn that actually runs.
                     self._tool_capture.clear()

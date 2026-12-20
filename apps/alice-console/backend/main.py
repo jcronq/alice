@@ -61,13 +61,11 @@ from fastapi import (
     Cookie,
     Depends,
     FastAPI,
-    File,
     Form,
     HTTPException,
     Request,
     Response,
     UploadFile,
-    status,
 )
 from fastapi.responses import (
     FileResponse,
@@ -3286,6 +3284,10 @@ def _podman_client_cmd() -> list[str]:
         "ALICE_CLI_CONVERSATION=alice-console",
         # Owner opt-in: redacted thinking/tool trace (see CHAT_TRACE).
         *(["-e", "ALICE_CLI_TRACE=1"] if CHAT_TRACE else []),
+        # Open-mic voice mode (the send's _VOICE_MODE; the turn task
+        # inherits the request's context) → Speaking lowers this
+        # turn's thinking level. A mode name, never message content.
+        *(["-e", f"ALICE_CLI_VOICE_MODE={_VOICE_MODE.get()}"] if _VOICE_MODE.get() in VOICE_MODES else []),
         ALICE_CONTAINER,
         CHAT_PODMAN_CLIENT,
         "--socket",
@@ -4295,6 +4297,17 @@ def _annotate_podman_videos(staged: list[dict[str, Any]]) -> None:
 # The quoted reply's snippet + "Alice, 9:48 PM" label, from the same POST
 # (a ContextVar so _parse_chat_post's return shape stays put).
 _REPLY_META: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar("reply_meta", default={})
+#: <alice-chat>'s open-mic voice mode for this send (set by _parse_chat_post):
+#: Speaking lowers its thinking level for these turns. Typed chat and
+#: push-to-talk carry none.
+_VOICE_MODE: contextvars.ContextVar[str | None] = contextvars.ContextVar("voice_mode", default=None)
+VOICE_MODES = ("conversation", "table", "counselor")
+
+
+def _voice_mode(raw: Any) -> str | None:
+    """The client's ``voice_mode`` field if it's a known open-mic mode, else None."""
+    v = str(raw or "").strip().lower()
+    return v if v in VOICE_MODES else None
 
 
 def _reply_meta(quote: Any, label: Any) -> dict[str, str]:
@@ -4354,6 +4367,7 @@ async def _parse_chat_post(
         # runtime (FastAPI 0.100+ wraps the starlette type), so
         # ``isinstance`` on the fastapi alias skips real uploads.
         _REPLY_META.set(_reply_meta(form.get("reply_quote"), form.get("reply_label")))
+        _VOICE_MODE.set(_voice_mode(form.get("voice_mode")))
         uploads = [
             v
             for v in form.getlist("attachments")
@@ -4364,6 +4378,7 @@ async def _parse_chat_post(
                 str(form.get("voice_token") or "")[:64] or None)
     body = await request.json()
     _REPLY_META.set(_reply_meta(body.get("reply_quote"), body.get("reply_label")))
+    _VOICE_MODE.set(_voice_mode(body.get("voice_mode")))
     text = (body.get("text") or "").strip()
     reply_to = (body.get("reply_to") or "").strip() or None
     client_id = str(body.get("client_id") or "").strip()[:64] or None
@@ -4793,7 +4808,7 @@ async def _chat_post(request: Request) -> Response:
     if files:
         return await _forward_multipart_to_statussite(
             c, key, files, text=text, reply_to=reply_to, client_id=client_id, voice=voice,
-            speaker=speaker, voice_clip=voice_clip,
+            speaker=speaker, voice_clip=voice_clip, voice_mode=_VOICE_MODE.get(),
         )
     # status-site's handle_chat expects the shared key in the BODY
     # (not the ?k= query param — that's for SSE/reads only), plus
@@ -4815,6 +4830,8 @@ async def _chat_post(request: Request) -> Response:
         payload["speaker"] = speaker
     if voice_clip:
         payload["voice_clip"] = voice_clip
+    if _VOICE_MODE.get():
+        payload["voice_mode"] = _VOICE_MODE.get()
     try:
         r = await c.post("/api/chat", json=payload)
         return Response(
@@ -4835,6 +4852,7 @@ async def _forward_multipart_to_statussite(
     voice: bool = False,
     speaker: str | None = None,
     voice_clip: str | None = None,
+    voice_mode: str | None = None,
 ) -> Response:
     """Stream staged files to status-site as ``multipart/form-data``.
 
@@ -4855,6 +4873,8 @@ async def _forward_multipart_to_statussite(
         data["speaker"] = speaker
     if voice_clip:
         data["voice_clip"] = voice_clip
+    if voice_mode:
+        data["voice_mode"] = voice_mode
     handles = []
     try:
         parts = []

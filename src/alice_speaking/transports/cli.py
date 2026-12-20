@@ -546,6 +546,10 @@ class CLITransport:
                     # Client opt-in: stream a redacted thinking/tool trace
                     # for this message's turn (owner console only).
                     metadata["trace"] = True
+                voice_mode = payload.get("voice_mode")
+                if isinstance(voice_mode, str) and voice_mode.strip():
+                    # alice-console open-mic mode → turn thinking level.
+                    metadata["voice_mode"] = voice_mode.strip()[:32]
                 inbound = InboundMessage(
                     principal=principal,
                     origin=(
