@@ -36,6 +36,7 @@ from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import clips as _clips
+from . import vad as _vad
 from . import speaker as _speaker
 
 log = logging.getLogger("alice-console.voice")
@@ -433,6 +434,10 @@ def start_warmup() -> None:
                 if v["live"] and not preview_path(v["id"]).exists():
                     render_preview(e[1], v["id"])
             log.info("voice: previews ready")
+            v = _vad.vad()
+            if isinstance(v, _vad.SileroVAD):
+                v._load()
+                log.info("voice: vad model loaded")
             emb = _speaker.embedder()
             if isinstance(emb, _speaker.SherpaEmbedder):
                 emb._load()
@@ -550,25 +555,55 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
                 path.unlink(missing_ok=True)
                 raise HTTPException(status_code=413, detail="recording too long")
             tmp.write(chunk)
+    stt_path = path
+    x = vinfo = None
+    try:
+        # Silero first (~20-30 ms): a squeal / laugh / TV clip never reaches
+        # STT (Parakeet turns those into "Yeah, yeah."), and a squeal inside
+        # a sentence is trimmed out before it does.
+        x = await asyncio.to_thread(_speaker.decode, path)
+        vinfo = await asyncio.to_thread(_vad.analyze, x)
+        # A clip that resumed an unfinished-sounding utterance: if the part
+        # after the join holds no speech (a squeal in his pause), it isn't a
+        # continuation; the browser sends the first part on its own.
+        cm = _clips.client_meta(meta)
+        if not vinfo["noise"] and cm.get("merge_at_ms"):
+            after = _vad.speech_after(vinfo["segments"], cm["merge_at_ms"] / 1000)
+            vinfo["speech_after_merge_s"] = after
+            if after < _vad.MIN_SPEECH_S:
+                vinfo["noise"] = True
+                vinfo["continuation_noise"] = True
+        if not vinfo["noise"]:
+            x = await asyncio.to_thread(_vad.trim, x, vinfo["segments"])
+            stt_path = path.with_name(path.stem + "-speech.wav")
+            stt_path.write_bytes(wav_bytes(x, STT_RATE))
+    except Exception as e:  # undecodable here / model unavailable: STT decides alone
+        log.warning("voice: vad skipped: %s", e)
+        x = vinfo = None
+
     async def _stt() -> tuple[str, float]:
         async with _STT_SEM:
             t0 = time.perf_counter()
-            text = await asyncio.to_thread(stt.transcribe, path)
+            text = await asyncio.to_thread(stt.transcribe, stt_path)
             return text, round((time.perf_counter() - t0) * 1000, 1)
 
     async def _who() -> dict[str, Any] | None:
-        # Speaker ID on the same clip, alongside STT. A failure here never
-        # costs the transcript: the message just goes out unidentified.
+        # Speaker ID on the same (trimmed) clip, alongside STT. A failure here
+        # never costs the transcript: the message just goes out unidentified.
         try:
             async with _speaker._SEM:
                 return await asyncio.to_thread(
-                    lambda: _speaker.identify(_speaker.decode(path)) if _speaker.enrolled() else None)
+                    lambda: _speaker.identify(x if x is not None else _speaker.decode(path))
+                    if _speaker.enrolled() else None)
         except Exception as e:
             log.warning("voice: speaker id failed: %s", e)
             return {"speaker": "unknown", "error": type(e).__name__}
 
     try:
-        (text, ms), who = await asyncio.gather(_stt(), _who())
+        if vinfo is not None and vinfo["noise"]:
+            text, ms, who = "", 0.0, None
+        else:
+            (text, ms), who = await asyncio.gather(_stt(), _who())
         wav = path.read_bytes() if _clips_on() else b""
     except HTTPException:
         raise
@@ -577,15 +612,25 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
         raise HTTPException(status_code=500, detail=f"transcription failed ({type(e).__name__})")
     finally:
         path.unlink(missing_ok=True)
+        if stt_path != path:
+            stt_path.unlink(missing_ok=True)
     clip_id = None
     if wav:
         rec: dict[str, Any] = {"text": text, "stt_ms": ms, "suffix": suffix, **_clips.client_meta(meta)}
+        if vinfo is not None:
+            rec["vad"] = vinfo
         if who is not None:
             rec["speaker"] = {k: who[k] for k in ("speaker", "score", "speech_s") if k in who}
         clip_id = await asyncio.to_thread(_clips.save, wav, rec)
     # ``ms``: model time only (no upload / queueing) — the browser's
     # conversation mode reports it in its latency breakdown.
     out: dict[str, Any] = {"text": text, "bytes": n, "ms": ms}
+    if vinfo is not None:
+        out["speech_s"] = vinfo["speech_s"]
+        if vinfo["noise"]:
+            out["noise"] = True   # not speech: the browser drops it quietly
+            if vinfo.get("continuation_noise"):
+                out["continuation_noise"] = True
     if clip_id:
         out["clip_id"] = clip_id
     if who is not None:

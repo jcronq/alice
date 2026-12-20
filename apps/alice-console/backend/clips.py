@@ -47,7 +47,7 @@ CAP_BYTES = 2 * 1024 ** 3
 ID_RE = re.compile(r"^\d{8}T\d{6}-[0-9a-f]{8}$")
 OUTCOMES = {"sent", "held", "dropped", "tap-sent", "discarded"}
 META_KEYS = {"mode": str, "speech_ms": int, "preroll_ms": int, "trail_ms": int,
-             "total_ms": int, "cut": str}
+             "total_ms": int, "cut": str, "merge_at_ms": int}
 _lock = threading.Lock()
 
 

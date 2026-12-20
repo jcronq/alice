@@ -121,6 +121,20 @@ def test_ios_audio_session_never_blocks_capture(tmp_path):
     assert r.returncode == 0, out[-4000:]
 
 
+ENDPOINT_SCRIPT = SCRIPT.parent / "verify_conv_endpointing.py"
+
+
+def test_conversation_adaptive_end_of_turn_and_noise(tmp_path):
+    """Filler pause merges; finished sentences don't wait; squeals never become messages."""
+    pytest.importorskip("numpy")
+    r = subprocess.run([sys.executable, str(ENDPOINT_SCRIPT), "--out", str(tmp_path)],
+                       capture_output=True, text=True, timeout=900)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]
+
+
 REPLY_SCRIPT = SCRIPT.parent / "verify_reply.py"
 
 
