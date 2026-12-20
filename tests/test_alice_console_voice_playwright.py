@@ -93,3 +93,16 @@ def test_speaker_id_in_browser(tmp_path):
     assert {"speakers-enrolling.png", "speakers-enrolled.png", "chat-katie-ptt.png",
             "chat-stranger-ptt-phone.png", "chat-stranger-conv-held-phone.png",
             "speakers-both-phone.png"} <= shots
+
+
+FOLLOWUP_SCRIPT = SCRIPT.parent / "verify_conv_followup.py"
+
+
+def test_conversation_speech_while_thinking_is_never_lost(tmp_path):
+    """Fake-mic burst during Thinking / STT upload / reply arrival → its own message."""
+    r = subprocess.run([sys.executable, str(FOLLOWUP_SCRIPT), "--out", str(tmp_path)],
+                       capture_output=True, text=True, timeout=1500)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]

@@ -5373,4 +5373,7 @@ from . import speaker as _speaker  # noqa: E402
 
 app.include_router(_voice.router, dependencies=[Depends(require_session)])
 app.include_router(_speaker.router, dependencies=[Depends(require_session)])
+from . import clips as _clips  # noqa: E402
+
+app.include_router(_clips.router, dependencies=[Depends(require_session)])
 app.on_event("startup")(_voice.start_warmup)
