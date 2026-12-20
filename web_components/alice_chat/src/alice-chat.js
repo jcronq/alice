@@ -218,6 +218,8 @@ import {
   COUNSEL_CLOSE_LINES,
   COUNSEL_LOUD_DB,
   COUNSEL_OPEN_KEY,
+  counselDiscardImpact,
+  counselRecoverText,
   counselAddressed,
   splitClipMs,
   baseSpeaker,
@@ -1335,6 +1337,9 @@ const STYLE = `
 .sheet-btn.danger { color: #ff8a8a; }
 .sheet-btn.primary { background: var(--ac-primary); color: var(--ac-primary-fg); text-align: center; }
 .sheet-btn.primary.danger { background: #a33a3a; color: #fff; }
+.sheet-head { margin: 0 0 4px; font-weight: 600; font-size: 1.05rem; color: var(--ac-fg, inherit); }
+.sheet-warn { margin: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,138,138,0.45);
+  background: rgba(163,58,58,0.14); line-height: 1.4; }
 .sheet-row { display: flex; gap: 8px; }
 .sheet-row .sheet-btn { text-align: center; }
 .sheet-body textarea {
@@ -3222,11 +3227,11 @@ export class AliceChatElement extends HTMLElement {
         e.stopPropagation();
         return;
       }
-      if (e.target === backdrop && !this._sheetBusy) this._closeMenu();
+      if (e.target === backdrop && !this._sheetBusy && !this._sheetSticky) this._closeMenu();
     }, true);
     backdrop.addEventListener("contextmenu", (e) => e.preventDefault());
     this._shadow.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !backdrop.hidden && !this._sheetBusy) this._closeMenu();
+      if (e.key === "Escape" && !backdrop.hidden && !this._sheetBusy && !this._sheetSticky) this._closeMenu();
     });
   }
 
@@ -3252,6 +3257,7 @@ export class AliceChatElement extends HTMLElement {
     this._sheetEl = null;
     this._sheetRow = null;
     this._sheetBusy = false;
+    this._sheetSticky = false;
   }
 
   // "Who said this?" on a voice message: the enrolled people + Someone else.
@@ -5273,7 +5279,17 @@ export class AliceChatElement extends HTMLElement {
     bar.querySelector(".table-tts").setAttribute("aria-pressed", "true");
     this._counselPaint();
     this._emit("alice-chat-listen", {kind: "counsel", on: true, partners});
+    this._counselWarm();
     this._counselAsk(L, "open");
+  }
+
+  // Fire-and-forget: has the server load the speech-emotion model now, so
+  // the first clip's affect isn't lost to the GPU worker's cold start.
+  _counselWarm() {
+    if (!this._voiceUrl) return;
+    try {
+      fetch(this._voiceUrl + "/counsel/warm", {method: "POST", credentials: "same-origin"}).catch(() => {});
+    } catch {}
   }
 
   _counselAdd(L, lines) {
@@ -5464,12 +5480,17 @@ export class AliceChatElement extends HTMLElement {
   }
 
   _counselCloseSheet(S, state, msg = "") {
+    if (state !== "confirm" && state !== "busy" && state !== "error") S.backState = state;
     S.closeState = state;
     if (this._sheetEl) this._sheetEl.classList.remove("selected");
     this._sheetEl = null;
     this._sheetRow = null;
+    // The reload offer and the Discard confirm need an answer: a stray tap
+    // on the backdrop / Escape doesn't dismiss them.
+    this._sheetSticky = state === "recover" || state === "confirm";
     this._shadow.querySelector(".sheet-excerpt").textContent = "Counselor session";
     const items = [];
+    let focus = null;
     if (state === "closing") items.push(this._note("Alice is closing the session…"));
     if (state === "closing" || state === "choose") {
       items.push(this._note("Save summary: Alice keeps a short summary (needs, agreements, next "
@@ -5487,14 +5508,27 @@ export class AliceChatElement extends HTMLElement {
       items.push(this._note(msg, "sheet-err"));
       items.push(this._btn("Try again", "", () => this._counselDiscard(S), "counsel-discard"));
       items.push(this._btn("Keep it for now", "", () => { this._closeMenu(); }, "cancel"));
+    } else if (state === "confirm") {
+      items.push(this._note("Discard the session?", "sheet-head"));
+      items.push(this._note(msg, "sheet-warn"));
+      focus = this._btn("Discard anyway", "primary danger",
+        () => this._counselDiscard(S, {afterSave: S.afterSave, confirmed: true}), "counsel-discard-confirm");
+      items.push(focus);
+      items.push(this._btn("Back", "", () => this._counselCloseSheet(S, S.backState || "choose"), "back"));
     } else if (state === "recover") {
-      items.push(this._note("A counselor session from earlier is still in this chat (it wasn't "
-        + "saved or discarded)."));
-      items.push(this._btn("Discard it", "danger", () => this._counselDiscard(S), "counsel-discard"));
-      items.push(this._btn("Keep it", "", () => this._counselForget(S), "counsel-keep"));
+      // Tab closed / reloaded without choosing: Discard is the default
+      // (privacy first) but it still asks; nothing is removed unasked.
+      const t = counselRecoverText(S.open, Date.now());
+      items.push(this._note(t.head, "sheet-head"));
+      items.push(this._note(t.body));
+      focus = this._btn("Discard session (recommended)", "primary danger",
+        () => this._counselDiscard(S), "counsel-discard");
+      items.push(focus);
+      items.push(this._btn("Keep it in chat", "", () => this._counselForget(S), "counsel-keep"));
     }
     this._sheetBody(...items);
     this._sheetBackdrop.hidden = false;
+    if (focus) focus.focus({preventScroll: true});
   }
 
   async _counselWaitIdle(maxMs = 180000) {
@@ -5516,7 +5550,7 @@ export class AliceChatElement extends HTMLElement {
 
   // Rewind the chat (display log + Alice's real context) to just before the
   // session's first message. Without a mutate-url the rows can't be removed.
-  async _counselDiscard(S, {afterSave = false} = {}) {
+  async _counselDiscard(S, {afterSave = false, confirmed = false} = {}) {
     if (!S || !S.firstClientId) { this._counselForget(S); return; }
     if (!this._mutateUrl) {
       this._counselCloseSheet(S, "error", "This chat can't remove messages, so the session stays in it.");
@@ -5524,10 +5558,27 @@ export class AliceChatElement extends HTMLElement {
     }
     this._stopSpeaking();
     S.awaitReply = false;
+    S.afterSave = afterSave;
     this._counselCloseSheet(S, "busy", "Waiting for Alice to finish…");
     await this._counselWaitIdle();
-    this._counselCloseSheet(S, "busy", afterSave ? "Removing the session from the chat…" : "Discarding the session…");
     const target = {client_id: S.firstClientId, from: "jason"};
+    if (!confirmed) {
+      // The rewind cuts Alice's context at the session start: say what else
+      // that takes with it (Signal etc. turns since then) before doing it.
+      this._counselCloseSheet(S, "busy", "Checking what Discard removes…");
+      let preview = null;
+      try {
+        const r = await fetch(this._mutateUrl, {
+          method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({action: "preview", op: "rewind", target}),
+        });
+        if (r.ok) preview = await r.json().catch(() => null);
+      } catch {}
+      const impact = counselDiscardImpact(preview);
+      S.otherTurns = impact.others;
+      if (impact.confirm) { this._counselCloseSheet(S, "confirm", impact.text); return; }
+    }
+    this._counselCloseSheet(S, "busy", afterSave ? "Removing the session from the chat…" : "Discarding the session…");
     let ok = false, err = "";
     for (let i = 0; i < 4 && !ok; i++) {
       try {
@@ -5561,7 +5612,7 @@ export class AliceChatElement extends HTMLElement {
     let st = null;
     try { st = JSON.parse(globalThis.localStorage?.getItem(COUNSEL_OPEN_KEY) || "null"); } catch {}
     if (!st || !st.client_id) return;
-    const S = {kind: "counsel", partners: st.partners || [], firstClientId: st.client_id, tts: false};
+    const S = {kind: "counsel", partners: st.partners || [], firstClientId: st.client_id, tts: false, open: st};
     this._counselDone = S;
     this._counselCloseSheet(S, "recover");
   }

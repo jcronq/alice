@@ -377,8 +377,19 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     the window. Opening turn on Start (ground rules, what each wants to talk about). **Wrap up** →
     closing turn (needs, agreements, next step) → sheet: **Save summary** (a save turn: one short
     note, no transcript; then Remove from chat / Keep) or **Discard** (`mutate-url` rewind to the
-    session's first message: gone from the display log *and* Alice's real context). A reload with
-    a session still open offers Discard / Keep. Read-aloud **on** by default (bar toggle), never
+    session's first message: gone from the display log *and* Alice's real context). The rewind can
+    only cut at a turn boundary, so it also drops any Signal / task turns that arrived mid-session
+    (removing just the session's turns would mean splicing the transcript, and those turns may have
+    seen the session anyway). Discard first asks the rewind **preview**; when
+    `other_channel_turns_dropped` > 0 (or the preview fails: count unknown) a confirm names the
+    count ("2 other messages Alice received during the session … are also dropped"); 0 ⇒ no extra
+    step. A reload with a session still open (tab closed without choosing) shows a prominent
+    **Unfinished counselor session (Jason & Katie)** sheet: Discard (recommended) is the primary,
+    focused button; Keep it in chat is the other; a backdrop tap / Escape doesn't dismiss it, and
+    nothing is removed without a tap. **Start** also POSTs `/api/voice/counsel/warm`
+    (fire-and-forget; one 1 s silent clip through alice-voice-gpu `/emotion`, deduped 30 s), so the
+    first clip doesn't lose its affect to the SER cold load (~4 s vs the 2 s budget); the GPU
+    service's own 5-min idle unload still applies. Read-aloud **on** by default (bar toggle), never
     over someone mid-utterance. **Privacy:** `/transcribe` keeps no clip (audio/text) and learns no
     voice clusters for `mode: "counsel"`.
     - **Affect stage** (`backend/affect.py`): `/transcribe` (counsel clips only) returns `affect`

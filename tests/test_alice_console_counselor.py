@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import io
 import json
 import sys
+import wave
 from pathlib import Path
 
 import pytest
@@ -149,6 +151,38 @@ def test_route(client, monkeypatch):
     assert r.status_code == 200 and r.json()["action"] == "respond"
     assert client.post("/api/voice/counsel/decide", content=b"nope").status_code == 400
     assert client.post("/api/voice/counsel/decide", json=[1]).status_code == 400
+
+
+def test_warm_is_fire_and_forget_and_deduped(client, monkeypatch):
+    gpu = importlib.import_module("backend.gpu_voice")
+    monkeypatch.setattr(cz, "_warm_state", {"running": False, "at": 0.0})
+    monkeypatch.setattr(gpu, "configured", lambda: False)
+    r = client.post("/api/voice/counsel/warm")
+    assert r.status_code == 202 and r.json() == {"ok": True, "warm": "off"}
+
+    monkeypatch.setattr(gpu, "configured", lambda: True)
+    sent: list[tuple[bytes, object]] = []
+    monkeypatch.setattr(gpu, "emotion", lambda wav, segments=None, **kw: sent.append((wav, segments)) or [None])
+    started = []
+    assert cz.warm(start=started.append) == "started"
+    assert cz.warm(start=started.append) == "running"     # one warm at a time
+    started[0]()                                          # the thread body
+    assert len(sent) == 1 and sent[0][0][:4] == b"RIFF" and sent[0][1] is None
+    with wave.open(io.BytesIO(sent[0][0])) as w:
+        assert w.getframerate() == 16000 and abs(w.getnframes() / 16000 - cz.WARM_CLIP_S) < 1e-6
+    assert cz.warm(start=started.append) == "recent"      # just warmed: no repeat
+    cz._warm_state["at"] -= cz.WARM_DEDUPE_S + 1
+    assert cz.warm(start=started.append) == "started"     # a later session re-warms
+    # A failure is swallowed and frees the slot.
+    def boom(*a, **k):
+        raise gpu.GpuVoiceUnavailable("busy", busy=True)
+    monkeypatch.setattr(gpu, "emotion", boom)
+    started[1]()
+    assert cz._warm_state["running"] is False
+    # The route itself returns at once (thread start stubbed via configured()).
+    cz._warm_state.update(running=True)
+    r = client.post("/api/voice/counsel/warm")
+    assert r.status_code == 202 and r.json()["warm"] == "running"
 
 
 def test_eval_fixture_shape():

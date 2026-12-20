@@ -17,11 +17,17 @@ Checks (desktop):
   * a missed bid (+ affect) → decider (fake model) says reflect → ONE turn with
     the framing, talk-time stats, voice summary, reason + window; compact bubble
   * "Alice, …" → sent at once (respond), no decider call
+  * Start posts the speech-emotion warm-up (/counsel/warm)
   * Wrap up → closing turn (needs / agreements / next step) → Save / Discard
-    sheet → Discard → the session's rows are rewound out of the chat (fake
-    daemon got a rewind for the session's first message)
+    sheet → Discard → a confirm naming the 2 other-channel messages the
+    rewind also drops (from the daemon's preview) → Discard anyway → the
+    session's rows are rewound out of the chat (fake daemon got a rewind
+    for the session's first message)
+  * a reload mid-session → prominent "Unfinished counselor session" sheet,
+    Discard focused + primary, backdrop tap doesn't dismiss it
 iPhone (390×844): setup sheet, listening bar, Save summary → save turn →
-  "Keep in chat"; a reload mid-session offers to discard the open session.
+  "Keep in chat"; a reload mid-session → the recovery sheet → Discard →
+  confirm → rewound.
 
     python3 apps/alice-console/scripts/verify_counselor_mode.py --out /tmp/counsel-shots
 
@@ -92,7 +98,8 @@ FAKE_PODMAN = textwrap.dedent('''\
         req = json.loads(sys.stdin.read() or "{}")
         with open(os.path.join(d, "context.jsonl"), "a") as f:
             f.write(json.dumps(req) + "\\n")
-        plan = {"display_drop_from": req.get("target"), "resend": True, "target_turn": 0}
+        plan = {"display_drop_from": req.get("target"), "resend": True, "target_turn": 0,
+                "other_channel_turns_dropped": int(os.environ.get("FAKE_OTHER_TURNS", "2"))}
         sys.stdout.write(json.dumps({"status": 200, "body": {"ok": True, "plan": plan,
                                                             "busy": False}}))
         sys.exit(0)
@@ -165,6 +172,50 @@ def _ctx_calls(conv_dir: Path) -> list[dict]:
     return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
 
 
+def _rewinds(conv_dir: Path) -> list[dict]:
+    return [c for c in _ctx_calls(conv_dir) if c.get("action") == "rewind"]
+
+
+async def _discard_confirm(chat, page, out, tag, fails):
+    """Discard → preview → confirm naming the other-channel messages."""
+    btn = chat.locator('.sheet-btn[data-action="counsel-discard-confirm"]')
+    if not await _until(page, lambda: btn.is_visible(), 15):
+        fails.append(f"{tag}: no Discard confirm")
+        return
+    warn = (await chat.locator(".sheet-warn").inner_text()).strip()
+    if not warn.startswith("2 other messages Alice received during the session") or "Signal" not in warn:
+        fails.append(f"{tag}: confirm text wrong {warn[:160]!r}")
+    if not await page.evaluate("document.querySelector('alice-chat').shadowRoot.activeElement?.dataset.action"
+                               " === 'counsel-discard-confirm'"):
+        fails.append(f"{tag}: confirm button not focused")
+    await _layout_ok(page, chat, f"{tag} discard confirm", fails)
+    await _shot(page, out, f"counsel-discard-confirm-{tag}")
+    await btn.click()
+
+
+async def _recover_sheet(chat, page, out, tag, fails):
+    """The offer after a reload: prominent, Discard default, needs an answer."""
+    disc = chat.locator('.sheet-btn[data-action="counsel-discard"]')
+    if not await _until(page, lambda: disc.is_visible(), 6):
+        fails.append(f"{tag}: no recovery offer after reload mid-session")
+        return
+    head = (await chat.locator(".sheet-head").inner_text()).strip()
+    if head != "Unfinished counselor session (Jason & Katie)":
+        fails.append(f"{tag}: recovery heading wrong {head!r}")
+    if "primary" not in (await disc.get_attribute("class") or "") or "recommended" not in await disc.inner_text():
+        fails.append(f"{tag}: Discard isn't the recommended default")
+    if not await page.evaluate("document.querySelector('alice-chat').shadowRoot.activeElement?.dataset.action"
+                               " === 'counsel-discard'"):
+        fails.append(f"{tag}: Discard not focused")
+    await _layout_ok(page, chat, f"{tag} recover", fails)
+    await _shot(page, out, f"counsel-recover-{tag}")
+    await chat.locator(".msg-sheet-backdrop").click(position={"x": 5, "y": 5})
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(300)
+    if not await disc.is_visible():
+        fails.append(f"{tag}: recovery sheet dismissed by a backdrop tap / Escape")
+
+
 async def _n_prompts(conv_dir, n):
     return len(_prompts(conv_dir)) >= n
 
@@ -187,6 +238,9 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
         page = await ctx.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
+        warms: list[int] = []
+        page.on("response", lambda r: warms.append(r.status)
+                if r.url.endswith("/api/voice/counsel/warm") and r.request.method == "POST" else None)
         counter = {"n": 0}
         await vvm._scripted(page, SCRIPT, counter)
         await vvc._login(page, base)
@@ -299,10 +353,11 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
         await _until(page, lambda: count_ge(chat.locator(".chat-bubble.alice", has_text="You agreed on Fridays"), 1), 10)
         await _shot(page, out, "counsel-close-sheet-desktop")
         await chat.locator('.sheet-btn[data-action="counsel-discard"]').click()
-        if not await _until(page, lambda: asyncio.sleep(0, len(_ctx_calls(conv_dir)) >= 1), 20):
+        await _discard_confirm(chat, page, out, "desktop", fails)
+        if not await _until(page, lambda: asyncio.sleep(0, len(_rewinds(conv_dir)) >= 1), 20):
             fails.append("Discard never reached the daemon context route")
         else:
-            c0 = _ctx_calls(conv_dir)[0]
+            c0 = _rewinds(conv_dir)[0]
             tgt = c0["rows"][c0["target"]] if c0.get("rows") else {}
             if c0.get("action") != "rewind" or not str(tgt.get("text", "")).startswith("[counsel: open]"):
                 fails.append(f"rewind target wrong: {c0.get('action')} {str(tgt)[:120]}")
@@ -315,6 +370,18 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
         if await sheet.is_visible():
             fails.append("sheet still open after Discard")
         await _shot(page, out, "counsel-discarded-desktop")
+        if not warms or any(st != 202 for st in warms):
+            fails.append(f"session start /counsel/warm wrong: {warms}")
+        # Reload mid-session → the prominent recovery sheet (Keep here).
+        await _start(chat, page, out, "desktop-2", fails)
+        await _until(page, lambda: page.evaluate("!!localStorage.getItem('alice-chat:counsel-open')"), 8)
+        await page.wait_for_timeout(2500)
+        await page.reload()
+        await chat.locator(".voice-btn.modes").wait_for(state="visible", timeout=10000)
+        await _recover_sheet(chat, page, out, "desktop", fails)
+        await chat.locator('.sheet-btn[data-action="counsel-keep"]').click()
+        if await page.evaluate("localStorage.getItem('alice-chat:counsel-open')"):
+            fails.append("open-session marker left after Keep (recovery)")
         if errors:
             fails.append(f"page errors: {errors[:3]}")
         await browser.close()
@@ -360,9 +427,16 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
         await page.wait_for_timeout(2500)
         await page.reload()
         await chat.locator(".voice-btn.modes").wait_for(state="visible", timeout=10000)
-        if not await _until(page, lambda: chat.locator('.sheet-btn[data-action="counsel-discard"]').is_visible(), 6):
-            fails.append("iphone: no recovery offer after reload mid-session")
-        await _shot(page, out, "counsel-recover-iphone")
+        await _recover_sheet(chat, page, out, "iphone", fails)
+        n_rw = len(_rewinds(conv_dir))
+        await chat.locator('.sheet-btn[data-action="counsel-discard"]').click()
+        await _discard_confirm(chat, page, out, "iphone", fails)
+        if not await _until(page, lambda: asyncio.sleep(0, len(_rewinds(conv_dir)) > n_rw), 20):
+            fails.append("iphone: recovery Discard never rewound")
+        if not await _until(page, lambda: page.evaluate(
+                "!localStorage.getItem('alice-chat:counsel-open')"), 10):
+            fails.append("iphone: open-session marker left after recovery Discard")
+        await _shot(page, out, "counsel-recover-discarded-iphone")
         if errors:
             fails.append(f"iphone page errors: {errors[:3]}")
         await browser.close()
