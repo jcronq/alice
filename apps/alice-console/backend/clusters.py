@@ -94,7 +94,7 @@ def parse_name(text: str) -> str | None:
     if not cand:
         return None
     cand = re.sub(r"'s$", "", cand.strip("'-"), flags=re.I).strip("'-")   # "Jason's (daughter)"
-    if len(cand) < 2 or cand.lower() in _NOT_NAMES:
+    if len(cand) < 2 or cand.lower() in _NOT_NAMES or cand.lower() in _speaker.RESERVED_NAMES:
         return None
     return cand[0].upper() + cand[1:].lower()
 
@@ -193,8 +193,8 @@ def confirm(cid: str, display: str) -> dict[str, Any]:
     if not _speaker.DISPLAY_RE.match(display):
         raise HTTPException(status_code=400, detail="name: letters, spaces, ' . -")
     slug = _slug(display)
-    if not _speaker.NAME_RE.match(slug):
-        raise HTTPException(status_code=400, detail="name must start with a letter")
+    if not _speaker.person_slug_ok(slug):
+        raise HTTPException(status_code=400, detail="name must start with a letter (and not be reserved)")
     with _lock:
         d = _load()
         c = d["clusters"].get(cid)
@@ -315,12 +315,17 @@ def label_clip(clip_id: str, display: str) -> dict[str, Any]:
     if not _speaker.DISPLAY_RE.match(display):
         raise HTTPException(status_code=400, detail="name: letters, spaces, ' . -")
     slug = _slug(display)
-    if not _speaker.NAME_RE.match(slug):
-        raise HTTPException(status_code=400, detail="name must start with a letter")
-    emb, _rec = _clip_embedding(clip_id)
+    if not _speaker.person_slug_ok(slug):
+        raise HTTPException(status_code=400, detail="name must start with a letter (and not be reserved)")
+    emb, rec = _clip_embedding(clip_id)
     existing = _speaker.load_store()["speakers"].get(slug)
     shown = (existing or {}).get("display") or display
-    merged = _speaker.merge_clip(slug, shown, emb)
+    if rec.get("lines"):
+        # Split into several voices (backend/diarize.py): the clip's embedding
+        # is a mix, so it relabels the message but teaches no voiceprint.
+        merged = False
+    else:
+        merged = _speaker.merge_clip(slug, shown, emb)
     with _lock:
         rl = dict(relabels())
         rl[clip_id] = {"speaker": slug, "display": shown, "ts": time.time()}

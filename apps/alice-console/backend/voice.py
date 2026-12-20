@@ -37,6 +37,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import clips as _clips
 from . import clusters as _clusters
+from . import diarize as _diarize
 from . import vad as _vad
 from . import speaker as _speaker
 
@@ -223,6 +224,7 @@ class ParakeetSTT:
         self._name = model
         self._model = None
         self.quantization: str | None = None  # what's loaded: "int8" / "fp32"
+        self._ts = None
         self._lock = threading.Lock()
 
     def _open(self, quantization: str | None):
@@ -265,6 +267,38 @@ class ParakeetSTT:
         if x is None:
             return ""
         return clean_transcript(self._load().recognize(x, sample_rate=STT_RATE))
+
+    def transcribe_words(self, path: Path) -> tuple[str, list[tuple[str, float, float]]]:
+        """Text + (word, start s, end s) on the clip's own timeline (the
+        PAD_S of leading silence taken off). Same model run as ``transcribe``
+        (onnx-asr ``with_timestamps()`` costs no extra time)."""
+        x = prepare_clip(load_clip(path))
+        if x is None:
+            return "", []
+        m = self._load()
+        if self._ts is None:
+            self._ts = m.with_timestamps()
+        r = self._ts.recognize(x, sample_rate=STT_RATE)
+        text = clean_transcript(r.text)
+        if not text:
+            return "", []
+        return text, group_words(r.tokens, r.timestamps, getattr(r, "end_timestamps", None), PAD_S)
+
+
+def group_words(tokens, starts, ends=None, offset: float = 0.0) -> list[tuple[str, float, float]]:
+    """SentencePiece tokens (a word starts with " ") → (word, start, end).
+    Without ``ends`` (onnx-asr < 0.13) a token ends where the next starts."""
+    out: list[list[Any]] = []
+    starts = list(starts or [])
+    if not ends:
+        ends = starts[1:] + [starts[-1] + 0.08] if starts else []
+    for tok, s, e in zip(tokens or [], starts, ends):
+        if tok.startswith(" ") or not out:
+            out.append([tok.strip(), float(s), float(e)])
+        else:
+            out[-1][0] += tok
+            out[-1][2] = float(e)
+    return [(w, round(max(0.0, s - offset), 3), round(max(0.0, e - offset), 3)) for w, s, e in out if w]
 
 
 def _fetch(url: str, dest: Path) -> None:
@@ -428,6 +462,20 @@ class FakeSTT:
             return ""
         return os.environ.get("ALICE_CONSOLE_VOICE_FAKE_TEXT", "hello alice this is a voice test")
 
+    def transcribe_words(self, path: Path) -> tuple[str, list[tuple[str, float, float]]]:
+        """The fake phrase, its words spread evenly over the clip."""
+        text = self.transcribe(path)
+        if not text:
+            return "", []
+        try:
+            with wave.open(str(path), "rb") as w:
+                dur = w.getnframes() / w.getframerate()
+        except (wave.Error, EOFError):
+            return text, []
+        ws = text.split()
+        step = dur / len(ws)
+        return text, [(w, round(i * step, 3), round((i + 1) * step, 3)) for i, w in enumerate(ws)]
+
 
 class FakeTTS:
     """A short beep, length scaled to the text (max 1.5 s). 440 Hz for
@@ -485,6 +533,10 @@ def start_warmup() -> None:
             if isinstance(emb, _speaker.SherpaEmbedder):
                 emb._load()
                 log.info("voice: speaker model loaded")
+            d = _diarize.diarizer()
+            if isinstance(d, _diarize.SherpaDiarizer):
+                d.load()
+                log.info("voice: diarization model loaded")
         except Exception as ex:  # missing deps / offline: endpoints report it per call
             log.warning("voice: warm-up failed: %s", ex)
 
@@ -624,10 +676,16 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
         log.warning("voice: vad skipped: %s", e)
         x = vinfo = None
 
+    words: list[tuple[str, float, float]] = []
+
     async def _stt() -> tuple[str, float]:
         async with _STT_SEM:
             t0 = time.perf_counter()
-            text = await asyncio.to_thread(stt.transcribe, stt_path)
+            if hasattr(stt, "transcribe_words"):   # Parakeet: word timestamps for diarization
+                text, ws = await asyncio.to_thread(stt.transcribe_words, stt_path)
+                words.extend(ws)
+            else:
+                text = await asyncio.to_thread(stt.transcribe, stt_path)
             return text, round((time.perf_counter() - t0) * 1000, 1)
 
     async def _who() -> dict[str, Any] | None:
@@ -635,8 +693,7 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
         # never costs the transcript: the message just goes out unidentified.
         try:
             async with _speaker._SEM:
-                return await asyncio.to_thread(
-                    lambda: _speaker.identify(x if x is not None else _speaker.decode(path)))
+                return await asyncio.to_thread(_identify_and_diarize, x, path)
         except Exception as e:
             log.warning("voice: speaker id failed: %s", e)
             return {"speaker": "unknown", "error": type(e).__name__, "id_on": bool(_speaker.enrolled())}
@@ -656,9 +713,23 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
         path.unlink(missing_ok=True)
         if stt_path != path:
             stt_path.unlink(missing_ok=True)
+    raw_text = text
+    if who is not None and who.get("diar"):
+        try:
+            text = _split_turns(who, words, text)
+        except Exception as e:  # a split failure never costs the message
+            log.warning("voice: per-word speakers failed: %s", e)
+        if x is not None and any(t["speaker"] == _diarize.OVERLAPPING for t in who.get("turns") or []):
+            text = await _separate_overlaps(who, x, stt, text)
     clip_id = None
     if wav:
-        rec: dict[str, Any] = {"text": text, "stt_ms": ms, "suffix": suffix, **_clips.client_meta(meta)}
+        rec: dict[str, Any] = {"text": raw_text, "stt_ms": ms, "suffix": suffix, **_clips.client_meta(meta)}
+        if who is not None and who.get("diar"):
+            rec["diar"] = {k: who["diar"][k] for k in ("segments", "overlaps", "ms") if k in who["diar"]}
+            if who.get("sep"):
+                rec["diar"]["sep"] = who["sep"]
+            if who.get("turns"):
+                rec["lines"] = text
         if vinfo is not None:
             rec["vad"] = vinfo
         if who is not None:
@@ -686,10 +757,95 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
         # The verdict itself stays server-side behind a single-use token;
         # /api/chat resolves it. The copy here is for the UI only.
         out["speaker"] = {k: who[k] for k in ("speaker", "display", "score", "speech_s", "ms",
-                                              "cluster", "ask", "ignored") if k in who}
+                                              "cluster", "ask", "ignored", "turns", "all_known",
+                                              "diar_ms", "sep") if k in who}
         who["clip_id"] = clip_id
+        who["text"] = text
         out["voice_token"] = _speaker.issue_token(who)
     return JSONResponse(out)
+
+
+def _identify_and_diarize(x, path: Path) -> dict[str, Any] | None:
+    """Speaker ID on the clip, then (long or ambiguous clips, ID on) who
+    spoke when: backend/diarize.py. Runs alongside STT."""
+    x = x if x is not None else _speaker.decode(path)
+    who = _speaker.identify(x)
+    if who is not None and _diarize.wanted(who, len(x) / _speaker.RATE):
+        try:
+            info = _diarize.speakers(x, _speaker.enrolled())
+            if info is not None:
+                who["diar"] = info
+                who["diar_ms"] = info["ms"]
+        except Exception as e:  # diarization never costs the verdict
+            log.warning("voice: diarization failed: %s", e)
+    return who
+
+
+def _split_turns(who: dict[str, Any], words: list[tuple[str, float, float]], text: str) -> str:
+    """More than one person in the clip → per-speaker lines (the message
+    text) and speaker ``multiple``; else the text as it was."""
+    turns = _diarize.assign(words, who["diar"]) if words else None
+    if not turns:
+        return text
+    people = _speaker.enrolled()
+    seen: list[str] = []
+    for t in turns:
+        if t["speaker"] != _diarize.OVERLAPPING and t["display"] not in seen:
+            seen.append(t["display"])
+    who.update(speaker="multiple", turns=turns, display=" + ".join(seen),
+               all_known=_diarize.all_known(who["diar"], people))
+    who.pop("score", None)
+    return _diarize.render(turns)
+
+
+async def _separate_overlaps(who: dict[str, Any], x, stt: STT, text: str) -> str:
+    """Overlapped words → GPU separation → one line per voice, within
+    diarize.SEPARATE_BUDGET_S. Off / busy / unreachable / slow → unchanged
+    ("overlapping" lines)."""
+    from . import gpu_voice as _gpu
+
+    if not (_diarize.SEPARATE_OVERLAPS and _gpu.configured()):
+        return text
+
+    def _stt16(y) -> str:
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            p = Path(tmp.name)
+        try:
+            p.write_bytes(wav_bytes(y, STT_RATE))
+            return stt.transcribe(p)
+        finally:
+            p.unlink(missing_ok=True)
+
+    t0 = time.perf_counter()
+    try:
+        # Its own thread, not awaited past the budget: a slow GPU box costs
+        # this clip its separation, never the turn.
+        fut = asyncio.ensure_future(asyncio.to_thread(
+            _diarize.separate_overlaps, who["turns"], x, _speaker.enrolled(), _gpu.separate, _stt16))
+        fut.add_done_callback(lambda f: f.cancelled() or f.exception())   # late failures: no warning
+        turns, n = await asyncio.wait_for(asyncio.shield(fut), timeout=_diarize.SEPARATE_BUDGET_S)
+    except asyncio.TimeoutError:
+        who["sep"] = {"ok": False, "why": "budget", "ms": round((time.perf_counter() - t0) * 1000, 1)}
+        log.info("voice: separation over %.1f s budget; keeping overlapping tags", _diarize.SEPARATE_BUDGET_S)
+        return text
+    except Exception as e:  # GpuVoiceUnavailable (busy, unreachable, 401…), bad stems
+        who["sep"] = {"ok": False, "why": type(e).__name__, "ms": round((time.perf_counter() - t0) * 1000, 1)}
+        log.info("voice: separation skipped: %s", e)
+        return text
+    who["sep"] = {"ok": n > 0, "n": n, "ms": round((time.perf_counter() - t0) * 1000, 1)}
+    if not n:
+        return text
+    who["turns"] = turns
+    people = _speaker.enrolled()
+    who["all_known"] = bool(who.get("all_known")) and all(
+        t["speaker"] in people or t["speaker"] == _diarize.OVERLAPPING for t in turns)
+    seen: list[str] = []
+    for t in turns:
+        d = t["display"].removesuffix(" (overlapping)").removesuffix("?")
+        if t["speaker"] != _diarize.OVERLAPPING and d not in seen:
+            seen.append(d)
+    who["display"] = " + ".join(seen)
+    return _diarize.render(turns)
 
 
 def _learn(who: dict[str, Any], clip_id: str | None, mode: str | None = None) -> None:
@@ -699,7 +855,7 @@ def _learn(who: dict[str, Any], clip_id: str | None, mode: str | None = None) ->
     emb = who.get("emb")
     sp = float(who.get("speech_s") or 0)
     name = who.get("speaker")
-    if emb is None or name == "short":
+    if emb is None or name in ("short", "multiple"):   # a mixed clip teaches no one voiceprint
         return
     if name != "unknown":
         _speaker.refine(name, emb, float(who.get("score") or 0), sp)

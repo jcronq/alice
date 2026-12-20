@@ -260,6 +260,32 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     Junie."); a name that matches an enrolled person ("I'm Jason") is refused. Unconfirmed voices'
     messages go through, tagged "Junie (unconfirmed voice)", and Speaking is told to treat them as
     an unknown person until Jason / Katie confirm them in Config → Voice.
+  - **Per-word speakers** (`backend/diarize.py`): with ID on, clips over **2 s** of audio (or a
+    `probably:` verdict) also go through **sherpa-onnx diarization**: pyannote segmentation-3.0 (MIT,
+    5.7 MB, sha256-checked into `~/.cache/alice-console/voice/diarize/`) plus the same ERes2Net model,
+    with fast clustering (threshold 0.5, speaker count not forced) and min_duration_on/off 0.3/0.5 s.
+    It's one instance behind a lock, segment ends are clamped, and the input is 16 kHz mono float32.
+    Each local voice (its segments minus overlaps) is embedded and matched with the usual rule. Each
+    Parakeet word (onnx-asr `with_timestamps()`, same run as plain STT) goes to the segment it
+    overlaps most. A word that is ≥ 50% inside a region where two people overlap is tagged
+    **overlapping**, not guessed. With more than one person, the server writes the message as lines
+    ("Jason: …\nKatie: …\n(overlapping): …"), and the row's speaker is `multiple` (chip "several
+    voices"). Speaking gets a note on what each label means. The lines are trusted only while the
+    text is exactly what the server wrote: an edited text → `unknown`. Conversation mode sends a
+    split clip only when every voice is enrolled, else Tap to send. A mixed clip refines no
+    voiceprint and joins no cluster. `unknown` / `short` / `multiple` / `overlapping` can't be
+    enrolled as names.
+    - **Overlap separation** (aimax1 only: `ALICE_CONSOLE_GPU_VOICE_URL`; constant
+      `diarize.SEPARATE_OVERLAPS`): each overlapped stretch (±0.15 s, ≤ 2 per clip) goes to
+      `gpu_voice.separate()` (SepFormer on the 3070). Each 8 kHz stem is upsampled to 16 kHz,
+      transcribed and identified, giving "Jason (overlapping): …" lines. Busy, unreachable, or over the
+      **2 s** budget (`SEPARATE_BUDGET_S`) → it stays "(overlapping)". It runs in its own thread and is
+      never awaited past the budget.
+    - **Latency** (real models, CPU, research clips 3–9 s): diarization 15–100 ms (segmentation
+      ~15 ms, the rest per-voice embeddings). It runs alongside STT, so the added wall time is
+      0–22 ms. `with_timestamps()` costs the same as plain STT. Each clip's `diar.ms` is in the clip log;
+      `/transcribe` returns `speaker.diar_ms`. Separation, when used, adds the GPU round trip
+      (~90–300 ms warm), capped at 2 s.
   - Model downloads once (26.5 MB, sha256-checked) into `~/.cache/alice-console/voice/speaker/`
     at warm-up. Browser pass (two fake mics, fake embedder, fake alice-client recording prompts):
     `python3 apps/alice-console/scripts/verify_speaker_id.py --out /tmp/speaker-shots`.
