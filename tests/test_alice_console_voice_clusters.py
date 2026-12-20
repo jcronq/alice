@@ -287,3 +287,24 @@ def test_push_to_talk_never_uses_up_the_ask(client):
     enroll(client, "jason", 220)
     assert "ask" not in say(client, 1500, mode="ptt")["speaker"]
     assert say(client, 1500)["speaker"]["ask"] is True      # conversation mode still gets it
+
+
+def test_unenrolled_household_name_cannot_be_claimed(client):
+    enroll(client, "jason", 220)                    # Katie hasn't enrolled yet
+    cid = say(client, 1500)["speaker"]["cluster"]
+    ans = say(client, 1500)
+    r = client.post(f"/api/voice/clusters/{cid}/claim", json={"text": "I'm Katie.", "voice_token": ans["voice_token"]}).json()
+    assert r["ok"] is False and r["reason"] == "enrolled-name"
+    assert say(client, 1500)["speaker"]["speaker"] == "unknown"
+    assert clusters.parse_name("I'm Jason's daughter") == "Jason"
+
+
+def test_tap_confirm_before_send_reaches_speaking_as_confirmed(client):
+    enroll(client, "jason", 220)
+    j = say(client, 1500)
+    assert j["speaker"]["speaker"] == "unknown"
+    client.post(f"/api/voice/clips/{j['clip_id']}/speaker", json={"display": "Jason"})
+    assert speaker.chat_voice(True, j["voice_token"]) == ("jason", j["clip_id"])
+    # No tap: the voice verdict stands.
+    k = say(client, 1500)
+    assert speaker.chat_voice(True, k["voice_token"])[0] == "unknown"

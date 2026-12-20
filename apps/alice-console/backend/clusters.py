@@ -93,7 +93,7 @@ def parse_name(text: str) -> str | None:
             cand = words[0]
     if not cand:
         return None
-    cand = cand.strip("'-")
+    cand = re.sub(r"'s$", "", cand.strip("'-"), flags=re.I).strip("'-")   # "Jason's (daughter)"
     if len(cand) < 2 or cand.lower() in _NOT_NAMES:
         return None
     return cand[0].upper() + cand[1:].lower()
@@ -150,7 +150,10 @@ def should_ask(cid: str) -> bool:
 
 
 def _enrolled_names() -> set[str]:
-    names = set()
+    """Names a voice may not claim: everyone enrolled, plus the household
+    defaults (Jason, Katie) even before they enroll, so "I'm Katie" from a
+    stranger can't pre-empt her."""
+    names = set(_speaker.DEFAULT_NAMES)
     for k, v in _speaker.load_store()["speakers"].items():
         names.add(k.lower())
         names.add(str(v.get("display") or "").lower())
