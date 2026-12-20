@@ -40,6 +40,13 @@ const L = [{speaker: "Jason", text: "1", affect: {rms_db: -20}}, {speaker: "Kati
 out.decide = ux.counselDecideLines(L, 2);
 out.hist = ux.counselHistory(L, 2);
 out.median = [ux.median([3, 1, 2]), ux.median([4, 1, 2, 3]), ux.median([])];
+out.impact = [null, {plan: {}}, {plan: {other_channel_turns_dropped: 0}},
+              {plan: {other_channel_turns_dropped: 1}}, {plan: {other_channel_turns_dropped: 3}}]
+  .map(ux.counselDiscardImpact);
+const now = 1_000_000_000_000;
+out.recover = [ux.counselRecoverText({partners: ["Jason", "Katie"], at: now - 7 * 60000}, now),
+               ux.counselRecoverText({partners: [], at: now - 3 * 3600000}, now),
+               ux.counselRecoverText(null, now)];
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -86,3 +93,20 @@ def test_counselor_helpers():
     assert o["decide"][1]["loud"] is True and o["decide"][0]["affect"] == {"rms_db": -20}
     assert o["hist"] == [{"speaker": "Jason", "affect": {"rms_db": -20}}]
     assert o["median"] == [2, 2.5, None]
+
+
+def test_discard_impact_and_recover_text():
+    o = _run()
+    unknown, noplan, none, one, three = o["impact"]
+    assert unknown["others"] is None and unknown["confirm"] and "Any other messages" in unknown["text"]
+    assert noplan["others"] is None and noplan["confirm"]
+    assert none == {"others": 0, "confirm": False, "text": ""}
+    assert one["others"] == 1 and one["text"].startswith("1 other message Alice received") and " is also" in one["text"]
+    assert three["others"] == 3 and three["text"].startswith("3 other messages") and " are also dropped" in three["text"]
+    assert "Signal" in three["text"] and "can't keep what came in between" in three["text"]
+    a, b, c = o["recover"]
+    assert a["head"] == "Unfinished counselor session (Jason & Katie)"
+    assert a["body"].startswith("It was started 7 min ago and never saved or discarded")
+    assert "discarding it is recommended" in a["body"]
+    assert b["head"] == "Unfinished counselor session" and "started 3 h ago" in b["body"]
+    assert c["body"].startswith("It was never saved or discarded")
