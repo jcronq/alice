@@ -782,6 +782,11 @@ export function transcriptVerdict(text, {speechMs = null} = {}) {
 // code loses its backticks, list bullets and formatting marks go. Every
 // rule only touches text at/after its own match, so offsets into a
 // streaming draft stay stable as it grows.
+// The message menu's read-aloud item. Never empty.
+export function readAloudLabel(playing) {
+  return playing ? "■ Stop reading" : "🔊 Read aloud";
+}
+
 export function ttsSource(text) {
   let t = String(text || "").replace(/```[\s\S]*?```/g, "\n(code omitted)\n");
   const open = t.indexOf("```");          // unclosed fence: nothing from it on
