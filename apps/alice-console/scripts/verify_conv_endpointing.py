@@ -10,7 +10,14 @@ case, so the scripted transcript is what a cut-off sentence would give.
                  (the merged clip is re-transcribed as one), nothing sent
                  for the first part alone
   complete       "Turn off the kitchen lights." twice, same 1.2 s pause →
-                 TWO messages (a finished sentence doesn't wait)
+                 ONE message (a mid-thought pause under 1.5 s doesn't end the
+                 turn, even after a finished sentence; 2026-12-20)
+  complete_apart the same two sentences 2.6 s apart → TWO messages
+  stt_merge      the same 1.0 s pause, but the first clip's /transcribe takes
+                 1.2 s (he's talking again before it returns) → ONE message
+  short_held     two clips 3 s apart whose voice is "too short to identify"
+                 → TWO held bubbles, both kept (a newer one used to delete
+                 the older one)
   filler_alone   "Turn on the lights and" then silence → still sent, once,
                  after the longer (1.8 s) window
   squeal         a squeal on its own → no message (server: noise)
@@ -73,7 +80,12 @@ def make_wav(path: Path, parts: list[tuple[float, float, str]], rate: int = 4800
 CASES = {
     #             parts                                                    first text            merged text
     "filler_resume": ([(1.0, 1.0, "speech"), (3.2, 1.4, "speech")], "Yeah, uh", "Yeah, uh, another idea for the lights."),
-    "complete": ([(1.0, 1.4, "speech"), (3.6, 1.4, "speech")], "Turn off the kitchen lights.", None),
+    "complete": ([(1.0, 1.4, "speech"), (3.6, 1.4, "speech")], "Turn off the kitchen lights.",
+                 "Turn off the kitchen lights. Turn off the kitchen lights."),
+    "stt_merge": ([(1.0, 1.4, "speech"), (3.4, 1.4, "speech")], "Turn off the kitchen lights.",
+                  "Turn off the kitchen lights. Turn off the kitchen lights."),
+    "complete_apart": ([(1.0, 1.4, "speech"), (5.0, 1.4, "speech")], "Turn off the kitchen lights.", None),
+    "short_held": ([(1.0, 1.4, "speech"), (5.4, 1.4, "speech")], "Turn off the kitchen lights.", None),
     "filler_alone": ([(1.0, 1.4, "speech")], "Turn on the lights and", None),
     "squeal": ([(1.0, 1.2, "squeal")], "Yeah, yeah, yeah.", None),
     "squeal_gap": ([(1.0, 1.0, "speech"), (2.9, 0.6, "squeal")], "Yeah, uh", "Yeah, uh, yeah yeah."),
@@ -98,8 +110,12 @@ async def one_case(p, base, out, name, wav, first, merged, sent) -> list[str]:
         r = await route.fetch()
         j = await r.json()
         is_merged = '"cut":"merged"' in body
+        if name == "stt_merge" and not is_merged:
+            await asyncio.sleep(1.2)
         if not j.get("noise"):
             j["text"] = (merged or first) if is_merged else first
+            if name == "short_held":   # speaker ID on, verdict "too short"
+                j["speaker"] = {"speaker": "short", "speech_s": 0.4}
         seen.append({"merged": is_merged, "noise": bool(j.get("noise")), "text": j.get("text"), "t": time.time()})
         await route.fulfill(status=200, content_type="application/json", body=json.dumps(j))
     await page.route("**/api/voice/transcribe", on_transcribe)
@@ -111,15 +127,25 @@ async def one_case(p, base, out, name, wav, first, merged, sent) -> list[str]:
     await conv.click()
     await page.wait_for_timeout(int(PERIOD_S * 1000) + 1500)   # one full loop
     got = [s["text"] for s in sent[n0:] if s.get("input") == "voice"]
-    await page.screenshot(path=str(out / f"endpoint-{name}.png"))
+    held = await chat.locator(".chat-bubble.voice-held").count()
+    await page.screenshot(path=str(out / f"endpoint-{name}.png"), full_page=True)
     await conv.click()
-    print(f"  {name}: transcribes={[(s['merged'], s['noise'], s['text']) for s in seen]} sent={got}")
+    print(f"  {name}: transcribes={[(s['merged'], s['noise'], s['text']) for s in seen]} sent={got} held={held}")
     if name == "filler_resume":
         if got[:1] != [merged] or first in got:
             fails.append(f"{name}: want one merged message, got {got}")
     elif name == "complete":
+        if got[:1] != [merged] or first in got:
+            fails.append(f"{name}: want one merged message, got {got}")
+    elif name == "stt_merge":
+        if got[:1] != [merged] or first in got:
+            fails.append(f"{name}: want one merged message, got {got}")
+    elif name == "complete_apart":
         if got[:2] != [first, first]:
             fails.append(f"{name}: want two separate messages, got {got}")
+    elif name == "short_held":
+        if got or held != 2:
+            fails.append(f"{name}: want 2 held bubbles and nothing sent, got held={held} sent={got}")
     elif name == "filler_alone":
         if got[:1] != [first] or len([g for g in got if g == first]) > 1 and len(seen) < 2:
             fails.append(f"{name}: want it sent once after the longer wait, got {got}")

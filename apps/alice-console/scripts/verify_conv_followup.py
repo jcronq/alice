@@ -2,13 +2,14 @@
 """Playwright: speech during "Thinking" (and during the STT upload) is never lost.
 
 Conversation mode, Chromium fake mic playing a WAV with TWO speech bursts per
-loop: utterance A, a pause longer than the 800 ms end-of-turn, then utterance
-B while A is still being handled. Two windows:
+loop: utterance A, a pause longer than the 1.5 s merge window (shorter pauses
+join A: verify_conv_endpointing.py), then utterance B while A is still being
+handled. Two windows:
 
-  * ``thinking``  — B starts 1.3 s after A ends: A has been transcribed and
+  * ``thinking``  — B starts 2.2 s after A ends: A has been transcribed and
     sent, Alice is "Thinking" (fake Alice replies after 6 s).
-  * ``stt``       — B starts 1.0 s after A ends (just past end-of-turn),
-    while A's /transcribe is still in flight (the route is delayed 1.2 s).
+  * ``stt``       — B starts 2.0 s after A ends (just past the merge window),
+    while A's /transcribe is still in flight (the route is delayed 1.5 s).
   * ``reply_mid`` — B is long (3 s) and Alice's reply lands in the middle of
     it: playback must wait for B (on iOS, starting it would pause the mic).
 
@@ -228,13 +229,13 @@ def main() -> int:
     fails: list[str] = []
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
-        # (wav, STT delay ms, Alice think s, max A→B send gap s = gap + B + 0.8 + STT + 1)
-        wavs = {"thinking": (td / "thinking.wav", 0, THINK_S, 1.3 + B_LEN + 0.8 + 1.0),
-                "stt": (td / "stt.wav", 1200, THINK_S, 1.0 + B_LEN + 0.8 + 1.2 + 1.0),
-                "reply_mid": (td / "reply_mid.wav", 0, 2.0, 1.3 + 3.0 + 0.8 + 1.0)}
-        make_wav(wavs["thinking"][0], gap_s=1.3)
-        make_wav(wavs["stt"][0], gap_s=1.0)
-        make_wav(wavs["reply_mid"][0], gap_s=1.3, b_len=3.0)
+        # (wav, STT delay ms, Alice think s, max A→B send gap s = gap + B + 1.5 + STT + 1)
+        wavs = {"thinking": (td / "thinking.wav", 0, THINK_S, 2.2 + B_LEN + 1.5 + 1.0),
+                "stt": (td / "stt.wav", 1500, THINK_S, 2.0 + B_LEN + 1.5 + 1.5 + 1.0),
+                "reply_mid": (td / "reply_mid.wav", 0, 2.0, 2.2 + 3.0 + 1.5 + 1.0)}
+        make_wav(wavs["thinking"][0], gap_s=2.2)
+        make_wav(wavs["stt"][0], gap_s=2.0)
+        make_wav(wavs["reply_mid"][0], gap_s=2.2, b_len=3.0)
         clip_dir = td / "clips"
         os.environ["ALICE_CONSOLE_VOICE_CLIPS_DIR"] = str(clip_dir)
         bindir = td / "bin"
