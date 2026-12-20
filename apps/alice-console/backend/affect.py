@@ -178,7 +178,11 @@ def laugh_read(af: dict[str, Any], text: str = "", before: str = "", other: str 
     funny = bool(_FUNNY.search(text or "")) or bool(_FUNNY.search(before or ""))
     if before and other and _PAINFUL.search(before) and not funny:
         return f"{verb} right after {other} said something hard — could land as dismissive"
-    if _SARC.search(text or "") or (top == "snicker" and kinds["snicker"] >= 0.5 * p and not funny):
+    # AudioSet's subtypes are weak (a plain ESC-50 laugh scored snicker 0.48 /
+    # chuckle 0.39): a snicker alone says "wry" only when it clearly dominates.
+    snicker = top == "snicker" and p >= LAUGH_SURE and kinds["snicker"] >= 1.5 * max(
+        v for k, v in kinds.items() if k != "snicker")
+    if _SARC.search(text or "") or (snicker and not funny):
         return f"{verb} — maybe wry or sarcastic"
     if _PAINFUL.search(text or "") and not funny:
         return f"{verb} while talking about something hard — maybe nervous, or softening it"

@@ -192,6 +192,7 @@ def test_laugh_rows_stay_out_of_the_baseline_and_need_none():
     ("whatever you say", {"lk_snicker": 0.4}, "", "maybe wry or sarcastic"),
     ("remember when the dog ate the cake", {"lk_chuckle": 0.3}, "", "sounds genuinely amused"),
     ("um I don't know", {}, "", "maybe nervous or awkward"),
+    ("okay", {"lk_snicker": 0.48, "lk_chuckle": 0.39}, "", "laughed"),   # snicker not dominant: no guess
     ("okay", {"lk_chuckle": 0.3}, "", "briefly — could be polite"),
     ("okay", {}, "I felt humiliated at that party", "right after Katie said something hard — could land as dismissive"),
 ])
@@ -199,6 +200,7 @@ def test_laugh_kind_read(text, kinds, before, want):
     a = {"laugh": 0.4, "laugh_s": 0.8, **kinds}
     got = af.laugh_read(a, text, before, "Katie" if before else "")
     assert got.startswith("laughed") and want in got
+    assert want != "laughed" or got == "laughed"
     assert af.laugh_read({**a, "laugh": 0.2}, text, before, "Katie" if before else "").startswith("maybe laughed")
 
 
