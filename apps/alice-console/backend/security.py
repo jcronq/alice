@@ -151,6 +151,7 @@ PUBLIC_PATHS = frozenset(
         "/style.css",
         "/app.js",
         "/account.js",
+        "/voice_config.js",
         "/pi_models_form.js",
         "/inference_cache.js",
         "/inference_cache.css",

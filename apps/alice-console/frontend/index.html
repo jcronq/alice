@@ -69,6 +69,9 @@
         <button class="config-section-btn" data-section="principals">
           Principals <span class="dim">· principals.yaml</span>
         </button>
+        <button class="config-section-btn" data-section="voice">
+          Voice <span class="dim">· voice.json</span>
+        </button>
       </nav>
       <div class="config-apply-result" id="configApplyResult" hidden></div>
 
@@ -136,6 +139,21 @@
             <pre class="raw-view" id="principalsRaw"></pre>
           </details>
         </div>
+      </section>
+
+      <!-- VOICE (voice.json; backend/voice.py) -->
+      <section class="config-section" data-section="voice">
+        <header class="config-section-head">
+          <div>
+            <h2>Voice — what Alice sounds like</h2>
+            <p class="muted" id="voicePath">—</p>
+          </div>
+          <div class="config-actions">
+            <button class="btn-link" id="voiceReloadBtn">Reload</button>
+          </div>
+        </header>
+        <p class="muted small-note" id="voiceSample"></p>
+        <div id="voiceCards" class="voice-cards"></div>
       </section>
     </div>
   </section>
@@ -327,6 +345,7 @@
 <script src="/inference_cache.js"></script>
 <script src="/passkey.js"></script>
 <script src="/account.js"></script>
+<script src="/voice_config.js"></script>
 <!-- Shared <alice-chat> web component — mounted at /shared/alice-chat
      by the backend (see web_components/alice_chat/mount.py). Loaded
      as an ESM module so the custom element upgrades in-place on the

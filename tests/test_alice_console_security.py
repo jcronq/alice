@@ -74,7 +74,7 @@ def _login(c: TestClient, password: str = PASSWORD, **kw):
 PUBLIC = {
     "/", "/login", "/login.js", "/passkey.js", "/login/passkey/options",
     "/login/passkey/verify", "/logout", "/healthz", "/favicon.ico",
-    "/style.css", "/app.js", "/account.js", "/pi_models_form.js",
+    "/style.css", "/app.js", "/account.js", "/voice_config.js", "/pi_models_form.js",
     "/inference_cache.js", "/inference_cache.css",
 }
 
