@@ -1240,6 +1240,27 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
 # A2A turn — Google Agent2Agent protocol over HTTP/JSON-RPC.
 
 
+def a2a_peer_inbox(ctx: DaemonContext, msg) -> Optional[ChannelRef]:
+    """The durable A2A inbox of a *scoped* peer, else None.
+
+    Scoped peers (``a2a-peers.yaml`` ``scope``) file change requests and
+    read replies from their own A2A inbox, not from the request task's
+    stream. ``_send_message`` uses this to also deliver STATUS replies
+    there. Resolved from ``principals.yaml``: the peer's ``a2a`` channel,
+    only when durable and an http(s) URL.
+    """
+    if not (msg.metadata or {}).get("peer_scope"):
+        return None
+    book = getattr(ctx, "address_book", None)
+    record = book.lookup_by_id(msg.principal.native_id) if book is not None else None
+    ch = record.channel_for("a2a") if record is not None else None
+    if ch is None or not ch.durable:
+        return None
+    if not ch.address.startswith(("http://", "https://")):
+        return None
+    return ChannelRef(transport="a2a", address=ch.address, durable=True)
+
+
 async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
     """Run one turn for an A2A task and signal completion to the SDK
     so the SSE stream gets a terminal status update. Same shape as
@@ -1264,9 +1285,11 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
     prev_kind = ctx._current_turn_kind
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
+    prev_peer_inbox = getattr(ctx, "_current_a2a_peer_inbox", None)
     ctx._current_turn_kind = "a2a"
     ctx._current_reply_channel = msg.origin
     ctx._current_principal_display_name = msg.principal.display_name
+    ctx._current_a2a_peer_inbox = a2a_peer_inbox(ctx, msg)
     error: Optional[str] = None
     try:
         now = datetime.datetime.now().astimezone()
@@ -1299,6 +1322,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
         _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
+        ctx._current_a2a_peer_inbox = prev_peer_inbox
         vault_context, vault_candidates = _vault_snapshot(ctx)
         tool_calls = _tool_calls_snapshot(ctx)
         interrupted = _interrupted_snapshot(

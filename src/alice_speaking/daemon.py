@@ -334,6 +334,12 @@ class SpeakingDaemon:
         # the principal's display name rather than the opaque conn_id
         # from the ChannelRef. None outside of an inbound conversational turn.
         self._current_principal_display_name: Optional[str] = None
+        # Durable A2A inbox of the scoped peer whose request this turn is
+        # triaging (set by ``_dispatch.handle_a2a``). STATUS replies sent
+        # with recipient='self' are also delivered there, since scoped
+        # peers read their inbox, not the request task's stream.
+        self._current_a2a_peer_inbox: Optional[ChannelRef] = None
+        self._peer_inbox_tasks: set[asyncio.Task] = set()
         # The bootstrap preamble lives on :class:`TurnRunner` —
         # constructed below, after the CLI transport gates so the
         # CLITraceHandler can wire to it.
@@ -2590,6 +2596,45 @@ class SpeakingDaemon:
         # Producers stop diverting and the PostToolUse hook stops
         # draining once this flips. Reset to False on turn entry.
         self._current_turn_replied = True
+
+        peer_inbox = getattr(self, "_current_a2a_peer_inbox", None)
+        if (
+            recipient == SELF_RECIPIENT
+            and channel.transport == "a2a"
+            and peer_inbox is not None
+            and text.lstrip().startswith("STATUS ")
+        ):
+            self._deliver_status_to_peer_inbox(peer_inbox, text)
+
+    def _deliver_status_to_peer_inbox(self, inbox: ChannelRef, text: str) -> None:
+        """Also deliver a STATUS reply to a scoped peer's A2A inbox.
+
+        Scoped peers (bazzite-alice) read their inbox, never the request
+        task's stream, so a task-only STATUS looks like silence to them.
+        Runs in the background: the client POST waits for the peer's own
+        turn, which may itself be waiting on this request task to close.
+        """
+
+        async def _run() -> None:
+            try:
+                await self._dispatch_outbound(inbox, text, bypass_quiet=True)
+                self.events.emit(
+                    "a2a_status_to_peer_inbox", recipient=inbox.address, text_len=len(text)
+                )
+            except Exception as exc:  # noqa: BLE001 — never crash the daemon
+                log.exception("a2a STATUS delivery to %s failed", inbox.address)
+                self.events.emit(
+                    "a2a_status_to_peer_inbox",
+                    recipient=inbox.address,
+                    text_len=len(text),
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+
+        task = asyncio.create_task(_run(), name="a2a-status-peer-inbox")
+        tasks = getattr(self, "_peer_inbox_tasks", None)
+        if tasks is not None:
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
 
     # ------------------------------------------------------------------
     # Unified outbound dispatch — Phase 6a of plan 01 lifted the
