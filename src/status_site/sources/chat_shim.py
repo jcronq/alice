@@ -67,6 +67,10 @@ def translate_send_body(body: Any) -> dict:
     rt = body.get("reply_to")
     if isinstance(rt, str) and rt.strip():
         out["reply_to"] = rt.strip()
+        for k in ("reply_quote", "reply_label"):   # the quoted snippet + "Alice, 9:48 PM"
+            v = body.get(k)
+            if isinstance(v, str) and v.strip():
+                out[k] = v.strip()[:200]
     cid = body.get("client_id")
     if isinstance(cid, str) and cid.strip():
         out["client_id"] = cid.strip()
