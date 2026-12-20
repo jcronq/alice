@@ -782,6 +782,23 @@ export function transcriptVerdict(text, {speechMs = null} = {}) {
 // code loses its backticks, list bullets and formatting marks go. Every
 // rule only touches text at/after its own match, so offsets into a
 // streaming draft stay stable as it grows.
+// WebKit's Audio Session API (iOS Safari): "playback" sends output to the
+// loudspeaker but makes getUserMedia fail with "AudioSession category is not
+// compatible with audio capture", and it sticks for the whole page (a reload
+// doesn't reset it). So every capture sets "play-and-record" first, through
+// this one helper, and "playback" is only set once the mic is released.
+// Returns the session type now in force (null where there's no API).
+export function setAudioSession(type, nav = globalThis.navigator) {
+  try {
+    const s = nav && nav.audioSession;
+    if (!s) return null;
+    if (s.type !== type) s.type = type;
+    return s.type;
+  } catch {
+    return null;
+  }
+}
+
 // The message menu's read-aloud item. Never empty.
 export function readAloudLabel(playing) {
   return playing ? "■ Stop reading" : "🔊 Read aloud";
