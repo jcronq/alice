@@ -685,6 +685,34 @@ export function frameDb(chunk) {
 // word can't become (part of) Jason's next message.
 export const CONV_REOPEN_GRACE_MS = 300;
 
+// Adaptive end of turn: total silence to wait, from his last word, when the
+// transcript at the normal 800 ms mark sounds unfinished (see awaitsMore).
+export const CONV_CONTINUE_SILENCE_MS = 1800;
+
+// Words a thought doesn't end on: fillers, conjunctions, articles,
+// prepositions, modals, subject pronouns.
+const CONTINUES = new Set(("uh um umm uhm er erm ah and so but then or because cause like if " +
+  "the a an to of with for from in on at could can would should will we i my you your our " +
+  "also that which when while just maybe is are was").split(" "));
+
+const FILLERS_MID = new Set(["uh", "um", "umm", "uhm", "er", "erm"]);
+
+// True when a transcript trails off: its last word is one of CONTINUES, or it
+// has no sentence-final punctuation (Parakeet punctuates finished sentences).
+// Checked on Parakeet output of Kokoro cut-off vs complete phrases in
+// scripts/voice_noise_eval.py.
+export function awaitsMore(text) {
+  const t = String(text || "").trim();
+  if (!t) return false;
+  const words = t.toLowerCase().replace(/[^a-z' ]+/g, " ").trim().split(/\s+/);
+  const last = (words[words.length - 1] || "").replace(/'/g, "");
+  if (CONTINUES.has(last)) return true;
+  // "Yeah, uh another idea." — a filler in a short phrase means he's still
+  // finding the words, even when Parakeet closes it with a period.
+  if (words.length <= 6 && words.some((w) => FILLERS_MID.has(w))) return true;
+  return !/[.?!]["')\]]*$/.test(t);
+}
+
 export function vadInit() {
   return {floor: null, inSpeech: false, onsetMs: 0, speechMs: 0, silenceMs: 0, totalMs: 0};
 }

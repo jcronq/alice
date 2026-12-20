@@ -151,6 +151,22 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     **Tap to send** instead of being put in the composer. Browser pass (fake-mic bursts during
     Thinking, during the STT upload, and with the reply landing mid-utterance; desktop + iPhone;
     both backends): `python3 apps/alice-console/scripts/verify_conv_followup.py --out /tmp/followup-shots`.
+  - **Noise gate** (`backend/vad.py`): every `/transcribe` clip goes through **Silero VAD**
+    (MIT, sherpa-onnx, CPU, ~15-35 ms) before STT. Under 0.3 s of speech ⇒ `noise: true`, no STT,
+    quietly dropped (outcome `dropped/noise`). Otherwise the clip is **trimmed to Silero's speech
+    segments ± 0.3 s**, so a squeal inside a sentence never reaches Parakeet, which turns squeals
+    into "Yeah, yeah, yeah, yeah." (5/14 synthetic squeal/laugh/noise clips ungated). Speaker ID
+    scores the trimmed clip. Silero threshold **0.2** (not 0.5: 0.5 lost real words under noise).
+    `scripts/voice_noise_eval.py`: speech kept 23/24 (the one loss: a breathy voice at SNR 0 dB),
+    squeal / laugh / noise gated 14/14. Synthetic squeals are a proxy for a real baby.
+  - **Adaptive end of turn:** the normal 800 ms end-of-turn transcript is the probe. If it
+    trails off (`awaitsMore`: last word a filler / conjunction / article / modal / pronoun, a
+    filler in a ≤6-word phrase, or no final punctuation), it waits for up to **1.8 s** of total
+    silence. If he carries on, the two segments go out as **one** message (re-transcribed as one
+    clip). If the part after the join is only noise (server: `continuation_noise`), the first part
+    goes alone. Finished sentences keep the 800 ms. Eval on Parakeet output: cut-offs caught 36/44,
+    complete sentences delayed 0/40; misses are STT mishearings ("to" → "too.") and dropped
+    fillers. Browser pass: `python3 apps/alice-console/scripts/verify_conv_endpointing.py --out /tmp/endpoint-shots`.
   - **Clip log** (`backend/clips.py`): every `/transcribe` clip is kept with its transcript, STT
     ms, speaker verdict, the client's segment timings (mode, speech/preroll/trail ms, why it was
     cut) and its outcome (sent / held / dropped / tap-sent / discarded, reported by the client).
