@@ -741,8 +741,24 @@ export function transcriptVerdict(text, {speechMs = null} = {}) {
 // unfinished sentence (and anything from an unclosed ``` fence on) is
 // held back. The first chunk of a reply is one sentence (low latency);
 // later chunks group sentences up to ~``maxChars``.
+// Markdown → what's read aloud (mirrors backend/voice.py speech_text, so
+// sentence chunks are cut on the clean text): closed code blocks become
+// "(code omitted)", link text is kept, bare URLs become "(link)", inline
+// code loses its backticks, list bullets and formatting marks go. Every
+// rule only touches text at/after its own match, so offsets into a
+// streaming draft stay stable as it grows.
 export function ttsSource(text) {
-  return String(text || "").replace(/```[\s\S]*?```/g, "\n(code omitted)\n");
+  let t = String(text || "").replace(/```[\s\S]*?```/g, "\n(code omitted)\n");
+  const open = t.indexOf("```");          // unclosed fence: nothing from it on
+  if (open !== -1) t = t.slice(0, open);
+  return t
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/[^\s)]*[^\s).,!?;:'"]/g, "(link)")
+    .replace(/`([^`\n]*)`/g, "$1")
+    .replace(/^[ \t]*(?:[-+•]|\d+[.)])[ \t]+/gm, "")
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/[*_~|]+/g, "")
+    .replace(/^[ \t]*>[ \t]?/gm, "");
 }
 export function commonPrefixLen(a, b) {
   const n = Math.min(a.length, b.length);
@@ -755,9 +771,7 @@ export function speakableChunks(text, from = 0, {final = false, first = from ===
   // Closed code blocks become one short phrase; nothing from an unclosed
   // fence on is spoken. Both only touch text at/after a fence, so offsets
   // before it are stable as the draft grows.
-  let t = ttsSource(text);
-  const open = t.indexOf("```");
-  if (open !== -1) t = t.slice(0, open);
+  const t = ttsSource(text);
   if (from >= t.length) return {chunks: [], next: from};
   const rest = t.slice(from);
   const ends = [];
