@@ -434,7 +434,17 @@ def chat_voice(voice: bool, token: str | None) -> tuple[str | None, str | None]:
         return None, None
     res = consume_token(token)
     if res is not None:
-        return res["speaker"], res.get("clip_id")
+        clip = res.get("clip_id")
+        # "It's Jason" / "Who said this?" tapped in this logged-in console before
+        # sending: that confirmation outranks the voice-only verdict. Relabels
+        # only ever name a person enrolled by such a tap, never a spoken claim.
+        if clip:
+            from . import clusters as _clusters
+
+            rl = _clusters.relabels().get(clip)
+            if rl and rl.get("speaker") in enrolled():
+                return rl["speaker"], clip
+        return res["speaker"], clip
     # No (valid) token: unverified. Only worth saying when ID is on.
     return ("unknown" if enrolled() else None), None
 
