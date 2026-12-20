@@ -97,6 +97,28 @@ highlights the original. Speaking's input starts with `(Replying to Alice, 9:48 
 needs neither `mutate-url` nor `voice-url`). Browser pass:
 `python3 apps/alice-console/scripts/verify_reply.py --out /tmp/reply-shots`.
 
+## Queued messages (sent while Alice's turn is running)
+
+Jason's own bubble shows the state; there is no separate "↪ Delivered — queued" Alice
+bubble (old stored ones are hidden). A user row with `queued: true` renders dashed and
+muted with **⏳ Queued · waiting for current step**. When speaking ingests it, the backend
+clears the flag on the same row (same `client_id` key), and `<alice-chat>` swaps that
+bubble in place for a normal one, so there's never a second bubble.
+- **podman-exec (Bazzite):** the daemon's CLI wire says `queued` (diverted into the running
+  turn), then `steered` (delivered at her next step) or `turn_start` (it rolled over into
+  its own turn). The console sets/clears `queued` on the stored `chat-podman.jsonl` row and
+  pushes the row over SSE. It's only reported while the send is live, so a console restart
+  can't leave a bubble stuck.
+- **statussite (aimax1):** status-site stores `queued: true` when a chat turn is open in
+  `.chat-status.jsonl`. Speaking's surface watcher also writes a `queued` row when a
+  status-chat surface lands while any turn holds the lock. `read_chat` reports `queued`
+  until the `read` row for that `message_at` exists (written when its turn starts), and
+  never for anything older than 1 h.
+- **Signal:** the mid-turn stitch reacts ⏳ (`inbound_stitch_ack_emoji`), then 👀 once
+  the steer is drained (or the next turn starts, the usual "received").
+- Browser pass (both backends, fakes, desktop + phone, full-page screenshots):
+  `python3 apps/alice-console/scripts/verify_chat_queued.py --out /tmp/queued-shots`.
+
 ## Voice mode (push-to-talk + spoken replies)
 
 The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat voice-url="/api/voice">`.

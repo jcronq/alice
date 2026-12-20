@@ -90,9 +90,11 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
     # a new turn. Without a visible ack, the sender has no signal that
     # the follow-up was caught until Alice's reply lands (which can be a
     # minute or more away). The transport fires this emoji as a reaction
-    # on the inbound message at stitch time. Set to "" to disable.
+    # on the inbound message at stitch time (⏳ = queued); once the turn
+    # actually reads it (steer drained, or it starts the next turn) the
+    # reaction is replaced with 👀. Set to "" to disable the ⏳.
     # Fire-and-forget — never blocks the stitch.
-    "inbound_stitch_ack_emoji": "\U0001f441",
+    "inbound_stitch_ack_emoji": "\u23f3",
     # Cue runner — pre-turn FTS retrieval against cortex-index.db.
     # See alice_speaking.retrieval.cue_runner. Default to disabled
     # so a fresh deploy doesn't query the DB until Jason flips this

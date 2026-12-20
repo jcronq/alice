@@ -1641,6 +1641,19 @@ class SpeakingDaemon:
                         cli.signal_steered(event.message.origin),
                         name="cli-steered-ack",
                     )
+        # Signal: the stitch ack (⏳) becomes 👀 now that Alice has read
+        # it — a new reaction from us replaces our old one on that message.
+        sig = getattr(self, "signal_transport", None)
+        for _text, event, _eid in entries:
+            if sig is None or not isinstance(event, SignalEvent):
+                continue
+            env = event.envelope
+            channel = ChannelRef(transport="signal", address=env.source, durable=True)
+            with contextlib.suppress(RuntimeError):
+                asyncio.get_running_loop().create_task(
+                    sig.set_message_state(channel, env.timestamp, "received"),
+                    name="sig-steered-ack",
+                )
 
     def _flush_mid_turn_inbox(self, channel: "ChannelRef") -> None:
         """Called at turn-end. Any messages still in the mid-turn inbox

@@ -3140,6 +3140,39 @@ def _chat_podman_append(row: dict[str, Any]) -> None:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def _chat_podman_update(row_id: str, **fields: Any) -> dict[str, Any] | None:
+    """Rewrite one stored row in place (atomic replace); ``None`` values
+    delete the key. Returns the updated row, or None if it's gone
+    (rewound / deleted meanwhile)."""
+    if not row_id or not CHAT_PODMAN_LOG.exists():
+        return None
+    lines = CHAT_PODMAN_LOG.read_text(encoding="utf-8").splitlines(keepends=True)
+    updated = None
+    for i, line in enumerate(lines):
+        if row_id not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("id") != row_id:
+            continue
+        for k, v in fields.items():
+            if v is None:
+                row.pop(k, None)
+            else:
+                row[k] = v
+        lines[i] = json.dumps(row, ensure_ascii=False) + "\n"
+        updated = row
+        break
+    if updated is None:
+        return None
+    tmp = CHAT_PODMAN_LOG.with_name(CHAT_PODMAN_LOG.name + ".tmp")
+    tmp.write_text("".join(lines), encoding="utf-8")
+    os.replace(tmp, CHAT_PODMAN_LOG)
+    return updated
+
+
 def _chat_podman_read(limit: int = 200) -> list[dict[str, Any]]:
     if not CHAT_PODMAN_LOG.exists():
         return []
@@ -3733,10 +3766,11 @@ def _sse_frame(ev: dict[str, Any]) -> bytes:
 
 _CHAT_HUB = _ChatHub()
 _CHAT_TASKS: set[asyncio.Task] = set()
-STEERED_NOTICE = "↪ Delivered to Alice's running turn — her reply will arrive with it."
-QUEUED_NOTICE = (
-    "↪ Delivered — queued for Alice's running turn. She'll read it after her current step."
-)
+# Jason's rows waiting behind a running turn (ids). The stored row carries
+# ``queued: true`` (survives a browser reload); this set says the wait is
+# still live, so a console restart (which ends every send) never leaves a
+# bubble stuck on "Queued".
+_QUEUED_ROWS: set[str] = set()
 
 
 def _now_iso() -> str:
@@ -3765,6 +3799,7 @@ class _TurnState:
         self.error: str | None = None
         self.steered = False
         self.queued = False  # daemon diverted it into the running turn
+        self.user_row_id: str | None = None  # Jason's stored row for this send
         self.done = False  # saw the daemon's "done" (vs. connection lost)
 
 
@@ -3773,6 +3808,8 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
     t = ev.get("type")
     tid = ev.get("turn_id") or st.turn_id
     if t == "turn_start":
+        # A queued message that rolled over into its own turn: read now.
+        _set_row_queued(st, False)
         st.turn_id = ev.get("turn_id") or st.turn_id
         _CHAT_HUB.publish({
             "type": "chat.turn", "turn_id": st.turn_id, "phase": "start", "since": time.time(),
@@ -3832,15 +3869,50 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
             if step is not None:
                 _CHAT_HUB.publish({"type": "chat.trace", "turn_id": tid, "step": step})
     elif t == "queued":
-        # This message was diverted into Alice's running turn (pi steer
-        # inbox); ``steered`` follows once it actually reached her.
+        # This message was diverted into Alice's running turn; Jason's own
+        # bubble shows "Queued" until ``steered`` (delivered at her next
+        # step) or ``turn_start`` (it became the next turn).
         if not st.queued:
             st.queued = True
-            _store_alice_row(QUEUED_NOTICE, variant="notice", queued=True)
+            _set_row_queued(st, True)
     elif t == "steered":
         st.steered = True
+        _set_row_queued(st, False)
     elif t == "error":
         st.error = str(ev.get("message") or "unspecified")[:500]
+
+
+def _set_row_queued(st: _TurnState, on: bool) -> None:
+    """Flip ``queued`` on this send's stored row and push the row so the
+    bubble switches in place (same ``client_id`` key)."""
+    rid = st.user_row_id
+    if not rid or on == (rid in _QUEUED_ROWS):
+        return
+    if on:
+        _QUEUED_ROWS.add(rid)
+    else:
+        _QUEUED_ROWS.discard(rid)
+    try:
+        row = _chat_podman_update(rid, queued=True if on else None)
+    except OSError:
+        log.warning("could not update queued state of a chat row", exc_info=True)
+        return
+    if row is not None:
+        _CHAT_HUB.publish({"type": "chat.message", "row": row})
+
+
+def _live_queued(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``queued`` only while that send is really still waiting. Also drops
+    the old "↪ Delivered — queued" notice bubbles stored before Jason's
+    own bubble carried the state."""
+    out = []
+    for r in rows:
+        if r.get("variant") == "notice" and str(r.get("text") or "").startswith("↪ Delivered"):
+            continue
+        if r.get("queued") and r.get("id") not in _QUEUED_ROWS:
+            r = {k: v for k, v in r.items() if k != "queued"}
+        out.append(r)
+    return out
 
 
 # Alice's outbound files: the daemon's ``reply`` event names durable
@@ -3931,7 +4003,7 @@ async def _import_reply_attachments(items: Any) -> list[dict[str, Any]]:
     return out
 
 
-async def _podman_turn(prompt: str) -> None:
+async def _podman_turn(prompt: str, user_row_id: str | None = None) -> None:
     """Run one ``alice-client --json -p -`` and store its reply rows.
 
     The prompt is written to the client's stdin, then stdin is closed
@@ -3943,6 +4015,7 @@ async def _podman_turn(prompt: str) -> None:
     that already streamed is kept (stored as a ``partial`` row).
     """
     st = _TurnState()
+    st.user_row_id = user_row_id
     run_id = uuid.uuid4().hex
     _CHAT_HUB.begin_run(run_id, time.time())
     try:
@@ -4016,6 +4089,9 @@ def _keep_partial_drafts(st: _TurnState) -> int:
 def _finish_turn(st: _TurnState, returncode: int | None, err: str) -> None:
     lost = not st.done and not st.steered
     outcome = "lost" if lost else ("error" if st.error else "done")
+    # Never leave the bubble on "Queued" once this send is over.
+    with contextlib.suppress(Exception):
+        _set_row_queued(st, False)
     try:
         kept = _keep_partial_drafts(st)
         if st.replies or kept:
@@ -4027,8 +4103,7 @@ def _finish_turn(st: _TurnState, returncode: int | None, err: str) -> None:
             elif lost or st.error:
                 pass  # notice below
             elif st.steered:
-                if not st.queued:  # the queued notice already said so
-                    _store_alice_row(STEERED_NOTICE, variant="notice")
+                pass  # delivered into the running turn: its reply answers it
             elif returncode:
                 _store_alice_row(
                     f"[alice-client: {err[-500:] or f'exited {returncode}'}]", error=True
@@ -4053,11 +4128,11 @@ def _finish_turn(st: _TurnState, returncode: int | None, err: str) -> None:
         })
 
 
-async def _podman_turn_task(prompt: str) -> None:
+async def _podman_turn_task(prompt: str, user_row_id: str | None = None) -> None:
     global _CHAT_INFLIGHT
     _CHAT_INFLIGHT += 1
     try:
-        await _podman_turn(prompt)
+        await _podman_turn(prompt, user_row_id)
     except Exception as e:  # noqa: BLE001
         log.exception("podman chat turn failed")
         with contextlib.suppress(Exception):
@@ -4066,8 +4141,8 @@ async def _podman_turn_task(prompt: str) -> None:
         _CHAT_INFLIGHT -= 1
 
 
-def _start_podman_turn(prompt: str) -> asyncio.Task:
-    task = asyncio.create_task(_podman_turn_task(prompt), name="podman-chat-turn")
+def _start_podman_turn(prompt: str, user_row_id: str | None = None) -> asyncio.Task:
+    task = asyncio.create_task(_podman_turn_task(prompt, user_row_id), name="podman-chat-turn")
     _CHAT_TASKS.add(task)
     task.add_done_callback(_CHAT_TASKS.discard)
     return task
@@ -4430,7 +4505,7 @@ async def chat_get(
 ) -> dict[str, Any]:
     if CHAT_MODE == "podman-exec":
         msgs = _sort_messages_chrono(_chat_podman_read(limit=limit if limit and limit > 0 else 200))
-        msgs = _decorate_podman_attachments(msgs)
+        msgs = _live_queued(_decorate_podman_attachments(msgs))
         if CHAT_TRACE:
             msgs = _merge_traces(msgs)
         return {"messages": _clusters.apply_relabels(msgs)}
@@ -4702,7 +4777,7 @@ async def _chat_post(request: Request) -> Response:
             user_row.update(rmeta)
         _chat_podman_append(user_row)
         _start_podman_turn(_podman_prompt(text, attach_meta, voice=voice, speaker=speaker,
-                                          reply=rmeta))
+                                          reply=rmeta), user_row["id"])
         # Accepted: replies (and live drafts) arrive on /api/chat/stream
         # and GET /api/chat. Never hold this POST open for the turn.
         return JSONResponse(

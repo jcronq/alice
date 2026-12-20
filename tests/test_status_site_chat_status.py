@@ -313,3 +313,88 @@ def test_handle_surface_emits_read_row_and_groups_ignore_it(tmp_path):
     assert rows[1]["event"] == "read" and rows[1]["read_at"]
     assert cs.read_message_ats(rows) == {"2026-11-06T13:00:00-05:00"}
     assert len(cs.build_groups(rows)) == 1
+
+
+# ─── queued bubble (sent while a turn is running) ───────────────────
+
+
+def _jason(at, **kw):
+    return {"from": "jason", "at": at, "text": "x", **kw}
+
+
+def test_apply_queued_marks_until_read_row(tmp_path):
+    now = datetime.now().astimezone().replace(microsecond=0)
+    a, b, c = (now - timedelta(seconds=s) for s in (30, 20, 10))
+    w = cs.ChatStatusWriter(tmp_path, "queued")
+    w.queued(b.isoformat())          # speaking: busy when its surface arrived
+    msgs = [_jason(a.isoformat(), queued=True), _jason(b.isoformat()), _jason(c.isoformat()),
+            {"from": "alice", "at": c.isoformat(), "text": "hi", "queued": True}]
+    out = cs.apply_queued(msgs, _rows(tmp_path))
+    assert [m.get("queued") for m in out] == [True, True, None, True]  # alice rows untouched
+    # The turn that loads ``a`` starts → ``a`` clears; ``b`` still waits.
+    cs.ChatStatusWriter(tmp_path, "t2").read(a.isoformat())
+    out = cs.apply_queued(msgs, _rows(tmp_path))
+    assert "queued" not in out[0] and out[1]["queued"] is True
+    # Queued rows never open a working group.
+    assert cs.build_groups(_rows(tmp_path)) == []
+
+
+def test_apply_queued_stale_never_sticks():
+    old = (datetime.now().astimezone() - timedelta(seconds=cs.STALE_AFTER_SECONDS + 60)).isoformat()
+    assert "queued" not in cs.apply_queued([_jason(old, queued=True)], [])[0]
+
+
+def test_handle_chat_stores_queued_only_while_a_chat_turn_runs(tmp_path):
+    from status_site.server import handle_chat, read_chat
+
+    cfg = _cfg(tmp_path)
+    handle_chat(cfg, {"key": "k", "text": "idle", "client_id": "c1"})
+    w = cs.ChatStatusWriter(cfg.status_dir, "tA")
+    w.turn_start()
+    handle_chat(cfg, {"key": "k", "text": "busy", "client_id": "c2"})
+    stored = [json.loads(ln) for ln in cfg.chat_log.read_text().splitlines()]
+    assert [r.get("queued") for r in stored] == [None, True]
+    assert stored[1]["client_id"] == "c2"
+    rows = {m["client_id"]: m for m in read_chat(cfg)}
+    assert "queued" not in rows["c1"] and rows["c2"]["queued"] is True
+    # Turn A ends, the follow-up's turn starts: read row → not queued.
+    w.turn_end()
+    cs.ChatStatusWriter(cfg.status_dir, "tB").read(stored[1]["at"])
+    rows = {m["client_id"]: m for m in read_chat(cfg)}
+    assert "queued" not in rows["c2"]
+
+
+def test_surface_watcher_marks_chat_surface_queued_when_busy(tmp_path):
+    from types import SimpleNamespace
+
+    from alice_speaking.internal.surfaces import _mark_chat_queued_if_busy
+    from alice_speaking.turn_runner import TurnRunner
+
+    p = tmp_path / "c.md"
+    p.write_text("---\ntype: status-chat\nmessage_at: 2026-11-06T13:00:00-05:00\n---\n\nhi\n")
+    note = tmp_path / "n.md"
+    note.write_text("---\ntype: note\n---\n\nmessage_at: 2026-11-06T13:00:00-05:00\ntype: status-chat\n")
+    marked: list[str] = []
+    runner = SimpleNamespace(mark_chat_queued=marked.append)
+
+    class _Lock:
+        def __init__(self, held):
+            self.held = held
+
+        def locked(self):
+            return self.held
+
+    idle = SimpleNamespace(_turn_lock=_Lock(False), _queue=asyncio.Queue(), turn_runner=runner)
+    _mark_chat_queued_if_busy(idle, p)
+    assert marked == []
+    busy = SimpleNamespace(_turn_lock=_Lock(True), _queue=asyncio.Queue(), turn_runner=runner)
+    _mark_chat_queued_if_busy(busy, note)   # body text, not frontmatter
+    _mark_chat_queued_if_busy(busy, p)
+    assert marked == ["2026-11-06T13:00:00-05:00"]
+
+    # TurnRunner.mark_chat_queued writes the sidecar row status-site reads.
+    tr = TurnRunner.__new__(TurnRunner)
+    tr._chat_status_dir = tmp_path / "status"
+    tr.mark_chat_queued("2026-11-06T13:00:00-05:00")
+    rows = _rows(tmp_path / "status")
+    assert [(r["kind"], r["msg_at"]) for r in rows] == [("queued", "2026-11-06T13:00:00-05:00")]
