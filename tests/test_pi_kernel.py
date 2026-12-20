@@ -703,3 +703,45 @@ def test_pi_session_file_exists_matches_uuid_suffix(tmp_path) -> None:
     assert _pi_session_file_exists(str(tmp_path), "") is False
     # Nonexistent dir resolves to False (not raise).
     assert _pi_session_file_exists(str(tmp_path / "nope"), "match-me") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream_thinking", [False, True])
+async def test_pi_kernel_threads_stream_thinking_to_translator(
+    fake_pi_env, stream_thinking: bool
+) -> None:
+    """KernelSpec.stream_thinking must reach the translator through
+    PiKernel.run (not just when a test builds the translator by hand):
+    a trace turn on pi streams thinking deltas live, like the SDK kernel."""
+    mu = '{"type":"message_update","assistantMessageEvent":%s}'
+    fake_pi_env(
+        [
+            '{"type":"session","version":3,"id":"sess-fake","cwd":"/tmp"}',
+            mu % '{"type":"thinking_start","contentIndex":0}',
+            mu % '{"type":"thinking_delta","contentIndex":0,"delta":"step "}',
+            mu % '{"type":"thinking_delta","contentIndex":0,"delta":"one"}',
+            mu % '{"type":"thinking_end","contentIndex":0,"content":"step one"}',
+            '{"type":"agent_end","messages":[]}',
+        ]
+    )
+    from core.kernel import StreamDelta
+
+    deltas: list[StreamDelta] = []
+
+    class H(NullHandler):
+        async def on_stream_delta(self, delta):
+            deltas.append(delta)
+
+    await PiKernel(CapturingEmitter()).run(
+        "p",
+        KernelSpec(
+            model="m", max_seconds=0, stream_partial=True, stream_thinking=stream_thinking
+        ),
+        handlers=[H()],
+    )
+    kinds = [d.kind for d in deltas]
+    if stream_thinking:
+        assert kinds == ["thinking_start", "thinking", "thinking", "block_end"]
+        assert "".join(d.delta for d in deltas) == "step one"
+    else:
+        assert kinds == ["thinking_start", "block_end"]
