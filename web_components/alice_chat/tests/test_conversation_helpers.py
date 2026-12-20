@@ -72,6 +72,8 @@ out.ios = [
 ];
 out.labels = ["listening", "hearing", "thinking", "speaking"].map(s => ux.convLabel(s));
 out.labelIos = ux.convLabel("speaking", {bargeIn: false});
+out.md = ux.ttsSource("Here is **bold** and `ls` see [the doc](https://a.b/c) or https://q.r/s.\n- item one\n## Head\n```\nsecret\n```\ndone");
+out.mdOpen = ux.ttsSource("Run:\n```sh\nrm -rf x. y");
 out.consts = [ux.CONV_END_SILENCE_MS, ux.CONV_PREROLL_MS, ux.CONV_IDLE_MS];
 console.log(JSON.stringify(out));
 """
@@ -145,3 +147,8 @@ def test_ios_pauses_mic_desktop_keeps_barge_in(o):
     assert "■" in o["labelIos"]
     end, pre, idle = o["consts"]
     assert 700 <= end <= 900 and pre >= 300 and idle == 120000
+
+
+def test_tts_source_strips_markdown(o):
+    assert o["md"] == "Here is bold and ls see the doc or (link).\nitem one\nHead\n\n(code omitted)\n\ndone"
+    assert o["mdOpen"] == "Run:\n"
