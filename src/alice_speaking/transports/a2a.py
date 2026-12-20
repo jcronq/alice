@@ -592,6 +592,31 @@ class A2ATransport:
         sensitivity / task id — never the message content.
         """
         sensitivity = self._content_sensitivity(peer_id)
+        if self._content_classifier is None and peer_id and sensitivity != "off":
+            # No model wired at all is a deploy gap, not a verdict. For a
+            # token-authenticated peer, fail OPEN and shout: failing closed
+            # here silently ate every message from a trusted peer for hours
+            # (bazzite-alice <- main-alice, 2026-12-20). Anonymous callers
+            # and classifier errors/timeouts still fail closed below.
+            log.error(
+                "a2a content filter UNCONFIGURED: passing inbound from "
+                "registered peer %s unscreened (sensitivity=%s, task=%s). "
+                "Set ALICE_A2A_CONTENT_FILTER_MODEL or content_filter: off.",
+                peer_id,
+                sensitivity,
+                task_id,
+            )
+            if self._events is not None:
+                try:
+                    self._events.emit(
+                        "a2a_content_filter_unconfigured",
+                        peer_id=peer_id,
+                        sensitivity=sensitivity,
+                        task_id=task_id,
+                    )
+                except Exception:  # noqa: BLE001 — observability only
+                    log.debug("a2a_content_filter_unconfigured emit failed", exc_info=True)
+            return FilterDecision(False, "none", 0.0, sensitivity, error="no classifier configured")
         decision = await _evaluate_content(self._content_classifier, text, sensitivity)
         if decision.blocked:
             log.warning(
