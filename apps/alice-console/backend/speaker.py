@@ -1,4 +1,4 @@
-"""Speaker identification for console voice messages (Jason, Katie, …).
+"""Speaker identification for console voice messages (Jason, Katie, Junie, … any number).
 
 Every clip that goes through ``/api/voice/transcribe`` is also embedded
 with a CPU speaker-embedding model and scored (cosine) against the
@@ -66,6 +66,7 @@ ENROLL_MIN_SPEECH_S = 1.5   # per enrollment clip
 ENROLL_CLIPS = (3, 8)
 TOKEN_TTL_S = 600
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+DISPLAY_RE = re.compile(r"^[^\W\d_][\w' .-]{0,39}$")
 DEFAULT_NAMES = ("jason", "katie")
 PROMPTS = (
     "The quick brown fox jumps over the lazy dog near the riverbank.",
@@ -242,11 +243,11 @@ def enrolled() -> dict[str, Any]:
     return {k: v for k, v in load_store()["speakers"].items() if v.get("model") == mid}
 
 
-def save_speaker(name: str, emb, clips: int, consistency: float) -> None:
+def save_speaker(name: str, emb, clips: int, consistency: float, display: str | None = None) -> None:
     with _store_lock:
         d = load_store()
         d["speakers"][name] = {
-            "display": name.capitalize(), "model": _model_id(), "clips": clips,
+            "display": display or name.capitalize(), "model": _model_id(), "clips": clips,
             "consistency": round(consistency, 4),
             "enrolled_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
             "embedding": [round(float(v), 6) for v in emb],
@@ -420,6 +421,9 @@ def _enroll(paths: list[Path]) -> tuple[Any, float, list[dict[str, Any]]]:
 async def enroll(name: str, request: Request) -> JSONResponse:
     name = _check_name(name)
     form = await request.form(max_files=ENROLL_CLIPS[1] + 1)
+    display = " ".join(str(form.get("display") or "").split())
+    if display and not DISPLAY_RE.match(display):
+        raise HTTPException(status_code=400, detail="display name: letters, spaces, ' . -")
     ups = [v for v in form.getlist("clips") if hasattr(v, "read")]
     if not ENROLL_CLIPS[0] <= len(ups) <= ENROLL_CLIPS[1]:
         raise HTTPException(status_code=400,
@@ -435,7 +439,7 @@ async def enroll(name: str, request: Request) -> JSONResponse:
     finally:
         for p in paths:
             p.unlink(missing_ok=True)
-    await asyncio.to_thread(save_speaker, name, mean, len(paths), worst)
+    await asyncio.to_thread(save_speaker, name, mean, len(paths), worst, display or None)
     _log_scores({"ts": time.time(), "kind": "enroll", "name": name, "clips": info})
     log.info("speaker: enrolled %s (%d clips, consistency %.3f)", name, len(paths), worst)
     return JSONResponse({"ok": True, "name": name, "clips": len(paths),

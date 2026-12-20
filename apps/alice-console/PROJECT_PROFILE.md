@@ -160,7 +160,7 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   keyed by the sentence's hash; GPU samples ship as m4a in `assets/voice-previews/` and are
   served only through the gated preview route. Browser pass:
   `python3 apps/alice-console/scripts/verify_voice_picker.py --out /tmp/picker-shots`.
-- **Speaker ID** (`backend/speaker.py`; Jason and Katie, same trust): every `/transcribe` clip is
+- **Speaker ID** (`backend/speaker.py`; Jason and Katie, same trust, plus any number of other household members, e.g. Junie): every `/transcribe` clip is
   also embedded with **3D-Speaker ERes2Net** (VoxCeleb, Apache-2.0, sherpa-onnx, 2 CPU threads,
   p50 34 ms / p95 65 ms per clip) and cosine-scored against the enrolled voiceprints, alongside
   STT. The verdict stays server-side behind a single-use `voice_token` (10 min TTL);
@@ -176,7 +176,8 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     Push-to-talk **always sends** (tagged). Conversation mode sends known voices as before, and
     shows `unknown`/`short` greyed out with **Tap to send** / ×. A speaker-ID failure never costs
     the transcript.
-  - **Enrollment:** Config → Voice → Speakers → Enroll (or Re-enroll / Delete) per name. Read 5
+  - **Enrollment:** Config → Voice → Speakers → Enroll (or Re-enroll / Delete) per name; Jason and
+    Katie are always listed, anyone else via **+ Add person** (name → slug, display name kept). Read 5
     prompts (tap Record / Stop, ≥1.5 s each); Save posts the clips. The server keeps only the
     L2-normalised mean embedding in `speakers.json` next to `passkeys.json` (mode 600; never
     served; `GET /api/voice/speakers` lists names only), and rejects a clip that doesn't match

@@ -16,8 +16,8 @@ different people. No live Alice / model / GPU.
   4. "Stranger" mic (phone viewport): push-to-talk → still sent, chip
      "unrecognized voice"; conversation mode → greyed bubble, nothing sent
      until "Tap to send", then sent tagged unrecognized.
-  5. Stranger enrolls as Jason → next push-to-talk is "Jason (voice)";
-     Delete Jason → card back to "Not enrolled".
+  5. "+ Add person" Junie with the stranger mic → next push-to-talk is
+     "Junie (voice)"; Delete Junie → her card is gone (Jason/Katie stay).
 
     python3 apps/alice-console/scripts/verify_speaker_id.py --out /tmp/speaker-shots
 """
@@ -115,9 +115,10 @@ async def open_speakers(page):
     await page.locator(".speaker-card").first.wait_for(timeout=10000)
 
 
-async def enroll_via_ui(page, name: str, out: Path, shot: str | None = None) -> None:
+async def enroll_via_ui(page, name: str, out: Path, shot: str | None = None, start: bool = True) -> None:
     card = page.locator(f'.speaker-card[data-speaker="{name}"]')
-    await card.locator(".speaker-enroll").click()
+    if start:
+        await card.locator(".speaker-enroll").click()
     for i in range(5):
         await card.locator(".enroll-rec").click()           # Record
         await card.locator(".enroll-rec.recording").wait_for(timeout=5000)
@@ -246,23 +247,32 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
         await conv.click()          # stop conversation mode
         await page.wait_for_timeout(500)
 
-        # Enroll the stranger as Jason, then delete.
+        # Add a new person (Junie) with the stranger's voice, then delete.
         await open_speakers(page)
-        await enroll_via_ui(page, "jason", out)
+        await page.fill(".add-person-name", "Junie")
+        await page.click(".add-person-btn")
+        await enroll_via_ui(page, "junie", out, start=False)
         await page.screenshot(path=str(out / "speakers-both-phone.png"), full_page=True)
         await page.click('.tab[data-tab="chat"]')
         n0 = await chat.locator(".chat-bubble.jason.voice:not(.voice-held)").count()
         await ptt(page, chat, n0)
         await page.wait_for_timeout(800)
         c = await chips(chat)
-        if c[-1:] != ["Jason (voice)"]:
-            fails.append(f"after enrolling Jason, chip: {c}")
+        if c[-1:] != ["Junie (voice)"]:
+            fails.append(f"after adding Junie, chip: {c}")
+        ps = prompts(conv_dir)
+        if "(Speaker: Junie, identified by voice.)" not in ps[-1]:
+            fails.append("Junie's prompt note missing")
+        if json.loads(store.read_text())["speakers"]["junie"]["display"] != "Junie":
+            fails.append("Junie's display name not stored")
         await open_speakers(page)
-        card = page.locator('.speaker-card[data-speaker="jason"]')
+        card = page.locator('.speaker-card[data-speaker="junie"]')
         await card.locator(".speaker-delete").click()
-        await card.locator(".voice-meta", has_text="Not enrolled").wait_for(timeout=5000)
-        if "jason" in json.loads(store.read_text())["speakers"]:
-            fails.append("delete left Jason in speakers.json")
+        await card.wait_for(state="detached", timeout=5000)
+        if "junie" in json.loads(store.read_text())["speakers"]:
+            fails.append("delete left Junie in speakers.json")
+        if await page.locator(".speaker-card").count() != 2:
+            fails.append("Jason/Katie default cards should remain after deleting Junie")
         if errors:
             fails.append(f"stranger page errors: {errors[:3]}")
         await browser.close()

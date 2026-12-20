@@ -104,6 +104,19 @@ def test_enroll_stores_mode_600_and_never_serves_embeddings(client, env):
     assert stat.S_IMODE(speaker.SCORES_LOG.stat().st_mode) == 0o600
 
 
+def test_any_name_with_display(client):
+    files = [("clips", (f"c{i}.wav", tone(330 * (1 + 0.004 * i)), "audio/wav")) for i in range(5)]
+    r = client.put("/api/voice/speakers/junie", files=files, data={"display": "Junie"})
+    assert r.status_code == 200
+    rows = client.get("/api/voice/speakers").json()["speakers"]
+    assert rows == [{"name": "junie", "display": "Junie", "clips": 5,
+                     "enrolled_at": rows[0]["enrolled_at"], "stale": False}]
+    j = transcribe(client, tone(331)).json()
+    assert j["speaker"]["speaker"] == "junie" and j["speaker"]["display"] == "Junie"
+    bad = client.put("/api/voice/speakers/x", files=files, data={"display": "<b>"})
+    assert bad.status_code == 400
+
+
 def test_reenroll_replaces_and_delete_forgets(client):
     enroll(client, "katie", 220)
     first = json.loads(speaker.SPEAKERS_FILE.read_text())["speakers"]["katie"]["embedding"]
