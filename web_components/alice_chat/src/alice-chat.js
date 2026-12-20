@@ -3396,11 +3396,10 @@ export class AliceChatElement extends HTMLElement {
     }
     this._stopSpeaking();
     this._unlockAudio();        // inside the tap: iOS lets the audio play
-    const chunks = speakableChunks(stripLeadingQuoteBlock(String(row.text || "")).rest, 0, {final: true}).chunks;
-    if (!chunks.length) return;
+    const src = stripLeadingQuoteBlock(String(row.text || "")).rest;
+    if (!speakableChunks(src, 0, {final: true}).chunks.length) return;
     this._readingKey = key;
-    chunks.forEach(t => this._speakQ.push({text: t}));
-    this._drainSpeech();
+    this._speakMessage(src, key);
     this._paintReadBtn();
   }
 
@@ -3938,14 +3937,50 @@ export class AliceChatElement extends HTMLElement {
     if (!this._voiceUrl || !row) return;
     if (!shouldSpeakRow(row, {speakOn: this._speakOn, voiceSentAt: this._voiceSentAt, spoken: this._spoken})) return;
     this._spoken.add(spokenKey(row));
-    // Sentence chunks: the first one starts playing while the rest are
-    // still being synthesised.
-    speakableChunks(row.text, 0, {final: true}).chunks.forEach(t => this._enqueueSpeech(t));
+    this._speakMessage(row.text, spokenKey(row));
   }
 
-  _enqueueSpeech(text) {
+  // A whole message → `${voice-url}/speakable` (rewritten for the ear:
+  // no tables/emoji/markdown, NDJSON, one sentence per line as it's
+  // ready) → the speech queue. The first queue slot is taken right away
+  // and filled by the first sentence, so the queue can't drain early.
+  // Any failure falls back to the local sentence chunker.
+  async _speakMessage(text, id) {
+    if (!speakableChunks(text, 0, {final: true}).chunks.length) return;
+    const gen = this._speakGen;
+    let fill, drop;
+    const slot = {text: "…"};
+    slot.res = new Promise((r, j) => { fill = r; drop = j; })
+      .then(t => { slot.text = t; slot.res = null; return this._fetchSpeech(slot); });
+    slot.res.catch(() => {});
+    this._enqueueSpeech(slot.text, slot);
+    let n = 0;
+    const put = (t) => { if (gen === this._speakGen && t) { if (n++) this._enqueueSpeech(t); else fill(t); } };
+    try {
+      const r = await fetch(this._voiceUrl + "/speakable", {
+        method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify({text, id}),
+      });
+      if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+      const rd = r.body.getReader(), dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const {value, done} = await rd.read();
+        if (gen !== this._speakGen) { rd.cancel().catch(() => {}); break; }
+        buf += done ? "" : dec.decode(value, {stream: true});
+        const lines = done ? (buf + "\n").split("\n") : buf.split("\n");
+        buf = done ? "" : lines.pop();
+        for (const ln of lines) if (ln.trim()) put(JSON.parse(ln).text);
+        if (done) break;
+      }
+    } catch {}
+    if (!n) speakableChunks(text, 0, {final: true}).chunks.forEach(put);
+    if (!n) drop(new Error("stopped"));   // stopped before the first sentence
+  }
+
+  _enqueueSpeech(text, item) {
     if (!text) return;
-    this._speakQ.push({text});
+    this._speakQ.push(item || {text});
     // In conversation mode, never talk over Jason mid-sentence; the
     // queue plays once his utterance has been handled.
     if (this._conv && this._conv.utter) return;
@@ -4588,9 +4623,9 @@ export class AliceChatElement extends HTMLElement {
       from = Math.min(r.next, commonPrefixLen(ttsSource(row.text), r.src));
       if (from < r.next) from = r.next;
     }
-    const res = speakableChunks(row.text, from, {final: true, first: from === 0});
     this._convGotReply();
-    res.chunks.forEach(t => this._enqueueSpeech(t));
+    if (from === 0) { this._speakMessage(row.text, spokenKey(row)); return; }
+    speakableChunks(row.text, from, {final: true, first: false}).chunks.forEach(t => this._enqueueSpeech(t));
   }
 
   _convGotReply() {
@@ -5104,7 +5139,7 @@ export class AliceChatElement extends HTMLElement {
     if (!L.tts) { this._spoken.add(spokenKey(row)); return; }
     if (!shouldSpeakRow(row, {speakOn: true, voiceSentAt: L.askedAt, spoken: this._spoken, slackSec: 0})) return;
     this._spoken.add(spokenKey(row));
-    speakableChunks(row.text, 0, {final: true}).chunks.forEach(t => this._enqueueSpeech(t));
+    this._speakMessage(row.text, spokenKey(row));
   }
 
   _tablePaint() {
@@ -5385,7 +5420,7 @@ export class AliceChatElement extends HTMLElement {
     if (!S.tts) { this._spoken.add(spokenKey(row)); return; }
     if (!shouldSpeakRow(row, {speakOn: true, voiceSentAt: S.askedAt, spoken: this._spoken, slackSec: 0})) return;
     this._spoken.add(spokenKey(row));
-    speakableChunks(row.text, 0, {final: true}).chunks.forEach(t => this._enqueueSpeech(t));
+    this._speakMessage(row.text, spokenKey(row));
     if (S === this._counselDone) S.awaitReply = false;
   }
 
