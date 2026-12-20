@@ -170,7 +170,8 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     captured is sent, not discarded. After playback the mic (iOS) stays closed and the VAD keeps
     its raised bar for `CONV_REOPEN_GRACE_MS` (300 ms) so her tail can't become his message.
     Held transcripts (repeated / too short / unrecognized voice) show in the chat greyed with
-    **Tap to send** instead of being put in the composer. Browser pass (fake-mic bursts during
+    **Tap to send** instead of being put in the composer. Each held clip keeps its own bubble
+    (also across history reloads) until tapped or ×: a newer one never replaces an older one. Browser pass (fake-mic bursts during
     Thinking, during the STT upload, and with the reply landing mid-utterance; desktop + iPhone;
     both backends): `python3 apps/alice-console/scripts/verify_conv_followup.py --out /tmp/followup-shots`.
   - **Noise gate** (`backend/vad.py`): every `/transcribe` clip goes through **Silero VAD**
@@ -186,7 +187,10 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     filler in a ≤6-word phrase, or no final punctuation), it waits for up to **1.8 s** of total
     silence. If he carries on, the two segments go out as **one** message (re-transcribed as one
     clip). If the part after the join is only noise (server: `continuation_noise`), the first part
-    goes alone. Finished sentences keep the 800 ms. Eval on Parakeet output: cut-offs caught 36/44,
+    goes alone. Finished sentences wait **1.5 s** (`CONV_MERGE_SILENCE_MS`; hands-free pauses
+    mid-thought run 0.4–1.3 s), and speech that resumes in the window — even while the first
+    part is still transcribing — joins it (≤ `CONV_MAX_MERGES` = 5 joins per message), so one
+    utterance is one message and speaker ID judges the whole joined clip. Eval on Parakeet output: cut-offs caught 36/44,
     complete sentences delayed 0/40; misses are STT mishearings ("to" → "too.") and dropped
     fillers. Browser pass: `python3 apps/alice-console/scripts/verify_conv_endpointing.py --out /tmp/endpoint-shots`.
   - **Clip log** (`backend/clips.py`): every `/transcribe` clip is kept with its transcript, STT
@@ -196,7 +200,7 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     `ALICE_CONSOLE_VOICE_CLIPS_DIR`), capped at 2 GB (oldest first), behind the session, no
     route serves the audio. Config → Voice → Voice clips shows the count/size and **Delete all
     clips**. Fake backends keep none unless the knob is set.
-  - **Latency** (end of speech → first audio) = VAD end-of-turn wait (0.8 s) + upload + STT
+  - **Latency** (end of speech → first audio) = end-of-turn wait (1.5 s; 1.8 s when it trails off) + upload + STT
     (~0.1–0.15 s) + Alice's turn + first-sentence TTS (~0.25–0.3 s) + download. Each turn's
     breakdown is in `<alice-chat>._voiceMetrics`, the `alice-chat-voice-metrics` event, and a
     `console.info` line. `/transcribe` returns `ms` and `/speak` an `X-Voice-Ms` header (model
@@ -235,7 +239,9 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   `input: "voice"` (row `speaker`, status-site surface frontmatter `speaker:` + a one-line
   "(Speaker: Katie, identified by voice.)" / "unrecognized voice" note; podman-exec puts the
   note in the prompt). The UI chip reads **Katie (voice)**, **unrecognized voice**, or **voice
-  (too short to identify)**.
+  (too short to identify)**. Speech length for the 1.0 s floor is Silero's (gain-invariant), not
+  frame energy: hands-free phone audio peaks near -42 dBFS and the old energy floor measured
+  0.0 s in 14 s clips.
   - **Policy:** no one enrolled ⇒ ID is off and voice messages look as before. Under **1.0 s of
     speech** ⇒ `short`, not identified (in the eval, sub-second clips would be rejected 50% of
     the time at the threshold). Best score ≥ **0.62** ⇒ that person, else `unknown`.

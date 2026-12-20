@@ -693,7 +693,8 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
         # never costs the transcript: the message just goes out unidentified.
         try:
             async with _speaker._SEM:
-                return await asyncio.to_thread(_identify_and_diarize, x, path)
+                return await asyncio.to_thread(_identify_and_diarize, x, path,
+                                               vinfo["speech_s"] if vinfo is not None else None)
         except Exception as e:
             log.warning("voice: speaker id failed: %s", e)
             return {"speaker": "unknown", "error": type(e).__name__, "id_on": bool(_speaker.enrolled())}
@@ -765,11 +766,12 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
     return JSONResponse(out)
 
 
-def _identify_and_diarize(x, path: Path) -> dict[str, Any] | None:
+def _identify_and_diarize(x, path: Path, speech_s: float | None = None) -> dict[str, Any] | None:
     """Speaker ID on the clip, then (long or ambiguous clips, ID on) who
-    spoke when: backend/diarize.py. Runs alongside STT."""
+    spoke when: backend/diarize.py. Runs alongside STT. ``speech_s``:
+    Silero's speech length for the clip (gain-invariant; see speaker.identify)."""
     x = x if x is not None else _speaker.decode(path)
-    who = _speaker.identify(x)
+    who = _speaker.identify(x, speech_s=speech_s)
     if who is not None and _diarize.wanted(who, len(x) / _speaker.RATE):
         try:
             info = _diarize.speakers(x, _speaker.enrolled())

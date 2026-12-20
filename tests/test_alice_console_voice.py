@@ -267,7 +267,7 @@ def test_podman_voice_message_is_marked_and_prompt_warns(client, monkeypatch, tm
     monkeypatch.setattr(main, "CHAT_MODE", "podman-exec")
     monkeypatch.setattr(main, "CHAT_PODMAN_LOG", tmp_path / "chat.jsonl")
     prompts: list[str] = []
-    monkeypatch.setattr(main, "_start_podman_turn", lambda p: prompts.append(p))
+    monkeypatch.setattr(main, "_start_podman_turn", lambda p, *a, **k: prompts.append(p))
     r = client.post("/api/chat", json={"text": "turn off the lights", "input": "voice"})
     assert r.status_code == 202, r.text
     assert r.json()["user"]["input"] == "voice"

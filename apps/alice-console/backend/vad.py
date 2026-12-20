@@ -107,7 +107,7 @@ class FakeVAD:
         spec = np.abs(np.fft.rfft(fr, axis=1))
         freqs = np.fft.rfftfreq(f, 1 / RATE)
         cent = (spec * freqs).sum(axis=1) / np.maximum(spec.sum(axis=1), 1e-9)
-        on = (rms > max(0.01, float(rms.max()) * 0.1)) & (cent <= self.FAKE_SQUEAL_HZ)
+        on = (rms > max(0.001, float(rms.max()) * 0.1)) & (cent <= self.FAKE_SQUEAL_HZ)
         out, start = [], None
         for i, v in enumerate(list(on) + [False]):
             if v and start is None:
