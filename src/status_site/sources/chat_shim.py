@@ -74,6 +74,9 @@ def translate_send_body(body: Any) -> dict:
     cid = body.get("client_id")
     if isinstance(cid, str) and cid.strip():
         out["client_id"] = cid.strip()
+    vm = body.get("voice_mode")        # open-mic mode → Speaking's thinking level
+    if isinstance(vm, str) and vm.strip():
+        out["voice_mode"] = vm.strip()[:32]
     if body.get("input") == "voice":   # transcribed speech (voice mode)
         out["input"] = "voice"
         sp = body.get("speaker")      # speaker ID verdict (alice-console)
