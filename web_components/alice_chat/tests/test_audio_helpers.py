@@ -45,3 +45,27 @@ def test_audio_attachment_detection(tmp_path):
     assert out["videoStillVideo"] is True
     for tok in ("audio/*", ".m4a", ".mp3", ".wav", ".ogg"):
         assert tok in out["accept"].split(",")
+
+
+SPEAKER_SCRIPT = r"""
+import * as ux from %(mod)s;
+console.log(JSON.stringify({
+  katie: ux.speakerLabel("katie"), unknown: ux.speakerLabel("unknown"),
+  short: ux.speakerLabel("short"), none: ux.speakerLabel(undefined),
+  tapUnknown: ux.convNeedsTap({speaker: "unknown"}), tapShort: ux.convNeedsTap({speaker: "short"}),
+  tapKnown: ux.convNeedsTap({speaker: "katie"}), tapOff: ux.convNeedsTap(null),
+}));
+"""
+
+
+def test_speaker_chip_and_conversation_hold(tmp_path):
+    js = tmp_path / "s.mjs"
+    js.write_text(SPEAKER_SCRIPT % {"mod": json.dumps((SRC / "chat-helpers.js").as_uri())})
+    out = json.loads(subprocess.run(["node", str(js)], capture_output=True, text=True,
+                                    check=True, timeout=30).stdout)
+    assert out["katie"] == {"text": "Katie (voice)", "kind": "known"}
+    assert out["unknown"]["text"] == "unrecognized voice"
+    assert out["short"]["kind"] == "short"
+    assert out["none"] == {"text": "voice", "kind": ""}
+    assert out["tapUnknown"] and out["tapShort"]
+    assert not out["tapKnown"] and not out["tapOff"]
