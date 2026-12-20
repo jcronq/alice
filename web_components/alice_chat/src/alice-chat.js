@@ -145,6 +145,8 @@ import {
   vadInit,
   vadStep,
   transcriptVerdict,
+  readAloudLabel,
+  setAudioSession,
   speakerLabel,
   convNeedsTap,
   speakableChunks,
@@ -1028,6 +1030,8 @@ const STYLE = `
 .sheet-body .sheet-err { color: #e06060; font-size: 0.85rem; margin: 0; }
 .sheet-btn {
   width: 100%;
+  min-height: 46px;          /* same height for every item, even if a label is late */
+  line-height: 1.3;
   text-align: left;
   background: rgba(255,255,255,0.05);
   color: var(--ac-fg);
@@ -2818,7 +2822,9 @@ export class AliceChatElement extends HTMLElement {
     const mine = row.from === "jason";
     const items = [];
     if (this._canRead(row)) {
-      const b = this._btn("", "", () => this._toggleReadAloud(row), "read-aloud");
+      // Labelled at creation: painting can't wait for the sheet to be in the
+      // DOM (the old isConnected guard left it blank on iOS until a repaint).
+      const b = this._btn(readAloudLabel(false), "", () => this._toggleReadAloud(row), "read-aloud");
       this._readBtn = b;
       this._paintReadBtn();
       items.push(b);
@@ -2857,9 +2863,9 @@ export class AliceChatElement extends HTMLElement {
 
   _paintReadBtn() {
     const b = this._readBtn;
-    if (!b || !b.isConnected || !this._sheetRow) return;
+    if (!b || !this._sheetRow) return;
     const on = this._speakingNow && this._readingKey === spokenKey(this._sheetRow);
-    b.textContent = on ? "■ Stop reading" : "🔊 Read aloud";
+    b.textContent = readAloudLabel(on);
     b.dataset.state = on ? "playing" : "";
     b.setAttribute("aria-pressed", on ? "true" : "false");
   }
@@ -3130,7 +3136,7 @@ export class AliceChatElement extends HTMLElement {
     let ctx = this._keepCtx;
     this._keepCtx = null;
     if (!ctx || ctx.state === "closed") ctx = new AC();   // inside the gesture (iOS)
-    try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch {}
+    setAudioSession("play-and-record");    // before getUserMedia, always (iOS)
     const mic = {ctx, stream: null, rate: ctx.sampleRate, ring: [], live: false, idle: 0, aec};
     this._mic = mic;
     try { ctx.resume(); } catch {}
@@ -3177,7 +3183,7 @@ export class AliceChatElement extends HTMLElement {
     try { mic.stream && mic.stream.getTracks().forEach(t => t.stop()); } catch {}
     if (keepCtx) this._keepCtx = mic.ctx;
     else { try { mic.ctx.close(); } catch {} }
-    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
+    setAudioSession("playback");           // mic released: loudspeaker again
   }
 
   _armMicIdle() {

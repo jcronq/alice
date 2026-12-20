@@ -106,3 +106,16 @@ def test_conversation_speech_while_thinking_is_never_lost(tmp_path):
     if "Executable doesn't exist" in out or "playwright install" in out:
         pytest.skip("chromium not installed for playwright")
     assert r.returncode == 0, out[-4000:]
+
+
+SESSION_SCRIPT = SCRIPT.parent / "verify_audio_session.py"
+
+
+def test_ios_audio_session_never_blocks_capture(tmp_path):
+    """Enrollment / PTT capture under a page left in 'playback' (iOS), silent-mic diagnostics."""
+    r = subprocess.run([sys.executable, str(SESSION_SCRIPT), "--out", str(tmp_path)],
+                       capture_output=True, text=True, timeout=300)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]
