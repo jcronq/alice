@@ -296,15 +296,19 @@ async def run_podman(base: str, out: Path, wav: Path, conv_dir: Path, chat_log: 
             n_spoken_long = len(await page.evaluate("window.__speak")) - n_before
             if n_spoken_long > 12:
                 fails.append("barge-in: whole long reply was synthesised anyway")
-        # …and that utterance transcribes to garbage → held, not sent.
+        # …and that utterance transcribes to garbage → held in the chat
+        # (greyed, Tap to send), not sent, and not stuffed into the composer.
+        held = chat.locator(".voice-held", has_text=GARBAGE)
         try:
-            await chat.locator(".composer-error", has_text="Not sent").wait_for(timeout=8000)
+            await held.wait_for(timeout=8000)
         except Exception:
-            fails.append("garbage transcript was not held with a 'Not sent' note")
+            fails.append("garbage transcript was not held in the chat")
         await page.wait_for_timeout(300)
         await page.screenshot(path=str(out / "conv-held.png"))
-        if await chat.locator("textarea").input_value() != GARBAGE:
-            fails.append("held transcript not put in the composer")
+        if "Not sent" not in await held.locator(".held-why").inner_text():
+            fails.append("held bubble doesn't say why it wasn't sent")
+        if await chat.locator("textarea").input_value():
+            fails.append("conversation-mode hold should not fill the composer")
         prompts = [json.loads(ln) for ln in (conv_dir / "prompts.jsonl").read_text().splitlines()]
         if len(prompts) != 2 or any(GARBAGE in pr for pr in prompts):
             fails.append(f"garbage reached Alice or turn count wrong: {len(prompts)} prompts")

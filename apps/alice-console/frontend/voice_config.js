@@ -377,10 +377,37 @@
     renderSpeakers();
   }
 
+  // ───────────── Voice clips (backend/clips.py) ─────────────
+  const fmtBytes = (n) => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : n >= 1e6 ? (n / 1e6).toFixed(1) + " MB"
+    : Math.round(n / 1e3) + " KB";
+  async function loadClips() {
+    const box = $("#clipStats");
+    if (!box) return;
+    try {
+      const r = await fetch("/api/voice/clips", { credentials: "same-origin" });
+      if (!r.ok) throw new Error(r.status + " " + r.statusText);
+      const j = await r.json();
+      box.textContent = j.count
+        ? `${j.count} clip${j.count === 1 ? "" : "s"} · ${fmtBytes(j.bytes)} of ${fmtBytes(j.cap_bytes)} · ${j.path}`
+        : `No clips stored · cap ${fmtBytes(j.cap_bytes)} · ${j.path}`;
+      $("#clipsDeleteBtn").disabled = !j.count;
+    } catch (e) {
+      box.textContent = "Clip log unavailable: " + e.message;
+    }
+  }
+  $("#clipsDeleteBtn")?.addEventListener("click", async () => {
+    if (!window.confirm("Delete every stored voice clip? This can't be undone.")) return;
+    const r = await fetch("/api/voice/clips", { method: "DELETE", credentials: "same-origin" });
+    let j = {};
+    try { j = await r.json(); } catch {}
+    flash(r.ok, r.ok ? `Deleted ${j.deleted} clip(s).` : "Delete failed: " + r.status);
+    loadClips();
+  });
+
   $("#voiceReloadBtn")?.addEventListener("click", load);
   const _loadVoices = load;
   window.aliceVoiceConfig = {
-    load: () => { _loadVoices(); loadSpeakers(); },
+    load: () => { _loadVoices(); loadSpeakers(); loadClips(); },
     stopPreview,
   };
 })();
