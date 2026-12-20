@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -440,6 +442,56 @@ def _num(v: Any, default: float | None) -> float | None:
 
 
 router = APIRouter(prefix="/api/voice/counsel")
+
+# Warm the speech-emotion model when a session starts: the GPU worker loads
+# on first use (~3.7-4.3 s) and the first real clip would miss the 2 s affect
+# budget. One second of silence through /emotion makes alice-voice-gpu load
+# it; its own idle reaper (5 min) still unloads it, nothing pins it here.
+WARM_CLIP_S = 1.0
+WARM_DEDUPE_S = 30.0
+_warm_lock = threading.Lock()
+_warm_state = {"running": False, "at": 0.0}
+
+
+def _warm_emotion() -> None:
+    from . import gpu_voice as _gpu
+    from .voice import wav_bytes
+
+    t0 = time.perf_counter()
+    try:
+        _gpu.emotion(wav_bytes([0.0] * int(16000 * WARM_CLIP_S), 16000))
+        log.info("counsel: speech-emotion model warm (%.1f s)", time.perf_counter() - t0)
+    except _gpu.GpuVoiceUnavailable as e:
+        log.info("counsel: speech-emotion warm skipped (%s)", e)
+    except Exception as e:  # never surfaces: warming is best-effort
+        log.warning("counsel: speech-emotion warm failed: %s", e)
+    finally:
+        with _warm_lock:
+            _warm_state["running"] = False
+
+
+def warm(*, start=None) -> str:
+    """Kick off a background warm; → "started" | "running" | "recent" | "off".
+    ``start`` (tests) replaces the thread start."""
+    from . import gpu_voice as _gpu
+
+    if not _gpu.configured():
+        return "off"
+    now = time.monotonic()
+    with _warm_lock:
+        if _warm_state["running"]:
+            return "running"
+        if _warm_state["at"] and now - _warm_state["at"] < WARM_DEDUPE_S:
+            return "recent"
+        _warm_state.update(running=True, at=now)
+    (start or (lambda fn: threading.Thread(target=fn, name="counsel-warm", daemon=True).start()))(_warm_emotion)
+    return "started"
+
+
+@router.post("/warm")
+async def counsel_warm() -> JSONResponse:
+    """Fire-and-forget: returns at once, the load runs in a thread."""
+    return JSONResponse({"ok": True, "warm": warm()}, status_code=202)
 
 
 @router.post("/decide")
