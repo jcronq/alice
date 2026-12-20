@@ -32,9 +32,10 @@ import wave
 from pathlib import Path
 from typing import Any, Protocol
 
-from fastapi import APIRouter, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from . import clips as _clips
 from . import speaker as _speaker
 
 log = logging.getLogger("alice-console.voice")
@@ -442,6 +443,12 @@ def start_warmup() -> None:
     threading.Thread(target=_warm, name="voice-warmup", daemon=True).start()
 
 
+def _clips_on() -> bool:
+    """Keep every clip (backend/clips.py) on real hosts; fakes don't, unless
+    a test points ALICE_CONSOLE_VOICE_CLIPS_DIR somewhere."""
+    return VOICE_BACKEND == "local" or bool(os.environ.get("ALICE_CONSOLE_VOICE_CLIPS_DIR"))
+
+
 # One job of each kind at a time: CPU inference, a burst of taps shouldn't
 # fan out into N parallel model runs.
 _STT_SEM = asyncio.Semaphore(1)
@@ -531,7 +538,7 @@ async def voice_preview(vid: str) -> Response:
 
 
 @router.post("/transcribe")
-async def voice_transcribe(audio: UploadFile) -> JSONResponse:
+async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> JSONResponse:
     stt, _ = _require()
     suffix = Path(audio.filename or "clip.webm").suffix[:8] or ".webm"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
@@ -562,6 +569,7 @@ async def voice_transcribe(audio: UploadFile) -> JSONResponse:
 
     try:
         (text, ms), who = await asyncio.gather(_stt(), _who())
+        wav = path.read_bytes() if _clips_on() else b""
     except HTTPException:
         raise
     except Exception as e:  # decode failure, model load failure
@@ -569,9 +577,17 @@ async def voice_transcribe(audio: UploadFile) -> JSONResponse:
         raise HTTPException(status_code=500, detail=f"transcription failed ({type(e).__name__})")
     finally:
         path.unlink(missing_ok=True)
+    clip_id = None
+    if wav:
+        rec: dict[str, Any] = {"text": text, "stt_ms": ms, "suffix": suffix, **_clips.client_meta(meta)}
+        if who is not None:
+            rec["speaker"] = {k: who[k] for k in ("speaker", "score", "speech_s") if k in who}
+        clip_id = await asyncio.to_thread(_clips.save, wav, rec)
     # ``ms``: model time only (no upload / queueing) — the browser's
     # conversation mode reports it in its latency breakdown.
     out: dict[str, Any] = {"text": text, "bytes": n, "ms": ms}
+    if clip_id:
+        out["clip_id"] = clip_id
     if who is not None:
         # The verdict itself stays server-side behind a single-use token;
         # /api/chat resolves it. The copy here is for the UI only.
