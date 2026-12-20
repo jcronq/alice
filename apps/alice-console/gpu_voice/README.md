@@ -39,6 +39,7 @@ WG round trip (`/health`): 40–63 ms. Warm separation, 2-speaker mixes (Kokoro 
 | 8 s | 177–179 ms | 241–248 ms |
 | 10 s | 213–227 ms | 282–303 ms |
 
-Cold start (first call after unload): ~32 s the first time (model download), then see PR.
-VRAM: 1376 MB for the worker after 10 s clips. Quality: SI-SNR from ~0 dB (mix) to 11–16 dB per stem
+Cold start (first call after unload): 2.8 s end to end (2.5 s model load); 34 s the very first
+time (model download). VRAM: 1184–1376 MB for the worker process after 2–10 s clips; unloading
+returns all of it. Quality: SI-SNR from ~0 dB (mix) to 11–16 dB per stem
 on the 10 s mix.
