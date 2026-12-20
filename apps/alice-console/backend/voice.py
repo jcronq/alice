@@ -654,6 +654,7 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
             tmp.write(chunk)
     stt_path = path
     x = vinfo = None
+    x_raw = kept = None    # the untrimmed clip + what trim kept: laughter lives in the cut-outs
     private = _clips.client_meta(meta).get("mode") == "counsel"
     try:
         # Silero first (~20-30 ms): a squeal / laugh / TV clip never reaches
@@ -672,6 +673,8 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
                 vinfo["noise"] = True
                 vinfo["continuation_noise"] = True
         if not vinfo["noise"]:
+            x_raw = x
+            kept = _vad.kept_spans(len(x), vinfo["segments"]) if vinfo["segments"] else None
             x = await asyncio.to_thread(_vad.trim, x, vinfo["segments"])
             stt_path = path.with_name(path.stem + "-speech.wav")
             stt_path.write_bytes(wav_bytes(x, STT_RATE))
@@ -759,7 +762,8 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
     # emotion), one entry per line of ``text``. Never costs the transcript.
     if x is not None and text and private:
         try:
-            out["affect"] = await _counsel_affect(x, who, text)
+            out["affect"], marks = await _counsel_affect(x, who, text, raw=x_raw, kept=kept, words=words)
+            text = out["text"] = _laugh_marks(text, marks, diarized=bool((who or {}).get("turns")))
         except Exception as e:
             log.warning("voice: affect failed: %s", e)
     if vinfo is not None:
@@ -783,12 +787,20 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
 
 
 AFFECT_SER_BUDGET_S = 2.0
+LAUGH_MARK_P = 0.25    # laugh score that earns "(laughs)" in the transcript (softer ones: cue line only)
 
 
-async def _counsel_affect(x, who: dict[str, Any] | None, text: str) -> list[dict[str, Any]]:
+async def _counsel_affect(x, who: dict[str, Any] | None, text: str, *, raw=None,
+                          kept: list[list[int]] | None = None,
+                          words: list[tuple[str, float, float]] | None = None
+                          ) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
     """Per line of ``text`` (the diarized turns, or the one-speaker clip):
-    prosody from backend/affect.py, plus arousal / valence / dominance from
-    alice-voice-gpu when configured and back within AFFECT_SER_BUDGET_S."""
+    prosody from backend/affect.py, plus arousal / valence / dominance and
+    laughter from alice-voice-gpu when configured and back within
+    AFFECT_SER_BUDGET_S (both run at once). Laughter is looked for in the
+    untrimmed clip ``raw`` (Silero cuts most of a laugh out), mapped onto
+    the trimmed timeline through ``kept``. → (affect per line, "(laughs)"
+    marks as (line index, words before it))."""
     from . import affect as _affect
     from . import gpu_voice as _gpu
 
@@ -800,20 +812,88 @@ async def _counsel_affect(x, who: dict[str, Any] | None, text: str) -> list[dict
     else:
         spans = [(0.0, dur, len(text.split()))]
     feats = await asyncio.to_thread(_affect.prosody, x, spans)
+    laughs: list[dict[str, Any]] = []
     if _gpu.configured():
-        try:
-            wav = wav_bytes(x, STT_RATE)
-            scores = await asyncio.wait_for(asyncio.to_thread(
-                _gpu.emotion, wav, [(a, b) for a, b, _ in spans], timeout=AFFECT_SER_BUDGET_S + 1),
-                AFFECT_SER_BUDGET_S)
-            for f, sc in zip(feats, scores):
+        async def _ser():
+            return await asyncio.to_thread(_gpu.emotion, wav_bytes(x, STT_RATE), [(a, b) for a, b, _ in spans],
+                                           timeout=AFFECT_SER_BUDGET_S + 1)
+
+        async def _laugh():
+            src = raw if raw is not None else x
+            return await asyncio.to_thread(_gpu.laughter, wav_bytes(src, STT_RATE),
+                                           timeout=AFFECT_SER_BUDGET_S + 1)
+
+        res = await asyncio.gather(*(asyncio.wait_for(c(), AFFECT_SER_BUDGET_S) for c in (_ser, _laugh)),
+                                   return_exceptions=True)
+        for name, r in zip(("speech emotion", "laughter"), res):
+            if isinstance(r, BaseException):   # off / busy / slow / any client error: prosody only
+                log.info("voice: %s skipped (%s: %r)", name, type(r).__name__, r)
+        if not isinstance(res[0], BaseException):
+            for f, sc in zip(feats, res[0]):
                 if sc:
                     f.update(sc)
-        except Exception as e:  # off / busy / slow / any client error: prosody only
-            log.info("voice: speech emotion skipped (%s: %r)", type(e).__name__, e)
+        if not isinstance(res[1], BaseException):
+            laughs = [{**lg, "ts": _vad.to_trimmed(lg["s"], kept), "te": _vad.to_trimmed(lg["e"], kept)}
+                      for lg in res[1]]
+    marks: list[tuple[int, int]] = []
+    for lg in laughs:
+        i = _nearest_span(lg["ts"], lg["te"], spans)
+        _affect.add_laugh(feats[i], lg)
+        if lg["p"] >= LAUGH_MARK_P:
+            k = _words_before(lg["ts"], spans[i], words, dur)
+            if len(spans) > 1:
+                marks.append((i, k))
+            else:   # one span, maybe several lines: find the line holding word k
+                li = 0
+                while li < len(lines) - 1 and k > len(lines[li].split()):
+                    k -= len(lines[li].split())
+                    li += 1
+                marks.append((li, k))
     if len(spans) == 1 and len(lines) > 1:   # undiarized multi-line text: same reading each
         feats = feats * len(lines)
-    return feats
+    return feats, marks
+
+
+def _nearest_span(a: float, b: float, spans: list[tuple[float, float, int]]) -> int:
+    """The line a laugh at [a, b] (trimmed seconds) belongs to: most overlap,
+    else the closest."""
+    def score(sp):
+        s, e, _ = sp
+        ov = min(b, e) - max(a, s)
+        return (ov, -min(abs(a - e), abs(b - s))) if ov > 0 else (0.0, -min(abs(a - e), abs(b - s)))
+    return max(range(len(spans)), key=lambda i: score(spans[i]))
+
+
+def _words_before(t: float, span: tuple[float, float, int], words, dur: float) -> int:
+    """How many of the line's words come before time ``t``: from the STT
+    word timings when there are any, else by the line's length share."""
+    s, e, n = span
+    if words:
+        return sum(1 for _, ws, _ in words if s - 0.05 <= ws < min(t, e))
+    return round(n * min(1.0, max(0.0, (t - s) / max(e - s, 1e-3))))
+
+
+def _laugh_marks(text: str, marks: list[tuple[int, int]], diarized: bool = False) -> str:
+    """Put "(laughs)" into ``text`` after the given word of the given line
+    (a "Name:" prefix on a diarized line isn't a word). One per spot."""
+    if not marks:
+        return text
+    lines = [ln for ln in text.split("\n") if ln.strip()]
+    for li in sorted({li for li, _ in marks}):
+        if li >= len(lines):
+            continue
+        ln = lines[li]
+        prefix = ""
+        m = re.match(r"^([^:\n]{1,60}:)\s", ln)
+        if m and diarized:
+            prefix, ln = m.group(1) + " ", ln[m.end():]
+        toks = ln.split()
+        for k in sorted({min(max(0, k), len(toks)) for l2, k in marks if l2 == li}, reverse=True):
+            if (k > 0 and toks[k - 1] == "(laughs)") or (k < len(toks) and toks[k] == "(laughs)"):
+                continue
+            toks.insert(k, "(laughs)")
+        lines[li] = prefix + " ".join(toks)
+    return "\n".join(lines)
 
 
 def _identify_and_diarize(x, path: Path, speech_s: float | None = None) -> dict[str, Any] | None:
