@@ -45,7 +45,7 @@ CLIPS_DIR = Path(os.environ.get(
     str(Path.home() / ".local/share/alice-console/voice-clips"))).expanduser()
 CAP_BYTES = 2 * 1024 ** 3
 ID_RE = re.compile(r"^\d{8}T\d{6}-[0-9a-f]{8}$")
-OUTCOMES = {"sent", "held", "dropped", "tap-sent", "discarded"}
+OUTCOMES = {"sent", "held", "dropped", "tap-sent", "discarded", "intro"}
 META_KEYS = {"mode": str, "speech_ms": int, "preroll_ms": int, "trail_ms": int,
              "total_ms": int, "cut": str, "merge_at_ms": int}
 _lock = threading.Lock()
@@ -193,5 +193,8 @@ async def clip_outcome(clip_id: str, request: Request) -> JSONResponse:
 @router.delete("")
 async def clip_delete_all() -> JSONResponse:
     n = delete_all()
+    from . import clusters  # samples are gone, and the clusters were learned from them
+
+    clusters.clear()
     log.info("clips: deleted all (%d)", n)
     return JSONResponse({"ok": True, "deleted": n})

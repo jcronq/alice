@@ -36,6 +36,7 @@ from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import clips as _clips
+from . import clusters as _clusters
 from . import vad as _vad
 from . import speaker as _speaker
 
@@ -635,11 +636,10 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
         try:
             async with _speaker._SEM:
                 return await asyncio.to_thread(
-                    lambda: _speaker.identify(x if x is not None else _speaker.decode(path))
-                    if _speaker.enrolled() else None)
+                    lambda: _speaker.identify(x if x is not None else _speaker.decode(path)))
         except Exception as e:
             log.warning("voice: speaker id failed: %s", e)
-            return {"speaker": "unknown", "error": type(e).__name__}
+            return {"speaker": "unknown", "error": type(e).__name__, "id_on": bool(_speaker.enrolled())}
 
     try:
         if vinfo is not None and vinfo["noise"]:
@@ -663,7 +663,14 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
             rec["vad"] = vinfo
         if who is not None:
             rec["speaker"] = {k: who[k] for k in ("speaker", "score", "speech_s") if k in who}
+            if who.get("emb") is not None:
+                rec["emb"] = [round(float(v), 5) for v in who["emb"]]
         clip_id = await asyncio.to_thread(_clips.save, wav, rec)
+    if who is not None and _clips_on():   # learn only where clips are kept
+        try:
+            await asyncio.to_thread(_learn, who, clip_id, _clips.client_meta(meta).get("mode"))
+        except Exception as e:  # learning never costs the message
+            log.warning("voice: clustering failed: %s", e)
     # ``ms``: model time only (no upload / queueing) — the browser's
     # conversation mode reports it in its latency breakdown.
     out: dict[str, Any] = {"text": text, "bytes": n, "ms": ms}
@@ -675,13 +682,41 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
                 out["continuation_noise"] = True
     if clip_id:
         out["clip_id"] = clip_id
-    if who is not None:
+    if who is not None and who.get("id_on"):
         # The verdict itself stays server-side behind a single-use token;
         # /api/chat resolves it. The copy here is for the UI only.
-        out["speaker"] = {k: who[k] for k in ("speaker", "display", "score", "speech_s", "ms")
-                          if k in who}
+        out["speaker"] = {k: who[k] for k in ("speaker", "display", "score", "speech_s", "ms",
+                                              "cluster", "ask", "ignored") if k in who}
+        who["clip_id"] = clip_id
         out["voice_token"] = _speaker.issue_token(who)
     return JSONResponse(out)
+
+
+def _learn(who: dict[str, Any], clip_id: str | None, mode: str | None = None) -> None:
+    """After identification: refine a confidently-recognised person's
+    voiceprint, or put an unrecognized voice in its cluster (and say whether
+    to ask who it is). Mutates ``who`` with the cluster verdict."""
+    emb = who.get("emb")
+    sp = float(who.get("speech_s") or 0)
+    name = who.get("speaker")
+    if emb is None or name == "short":
+        return
+    if name != "unknown":
+        _speaker.refine(name, emb, float(who.get("score") or 0), sp)
+        return
+    cl = _clusters.observe(emb, clip_id, sp)
+    if not cl:
+        return
+    who["cluster"] = cl["cid"]
+    if cl["ignored"]:
+        who["ignored"] = True      # marked "not a person" (TV, radio…)
+    elif cl["label"]:
+        who["speaker"] = "unconfirmed:" + cl["label"]["name"]
+        who["display"] = cl["label"]["display"]
+    elif who.get("id_on") and mode == "conv" and _clusters.should_ask(cl["cid"]):
+        # Only conversation mode asks out loud; a push-to-talk clip mustn't
+        # use up the cluster's ask.
+        who["ask"] = True
 
 
 @router.post("/speak")

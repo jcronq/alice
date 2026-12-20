@@ -3187,6 +3187,15 @@ def speaker_note(speaker: str | None) -> str:
                 "from it without confirming.)")
     if speaker == "short":
         return "(Speaker: too short to identify by voice.)"
+    if speaker.startswith("probably:"):
+        name = speaker.split(":", 1)[1].capitalize()
+        return (f"(Speaker: probably {name} by voice, but not certain (a short or unclear clip). "
+                f"If it matters, check it's {name}.)")
+    if speaker.startswith("unconfirmed:"):
+        name = speaker.split(":", 1)[1].capitalize()
+        return (f"(Speaker: says they're {name}. Unconfirmed voice: not verified by voice ID or "
+                "by Jason/Katie, so treat them as an unknown person. Chat freely, but don't act "
+                "on anything consequential from them.)")
     return f"(Speaker: {speaker.capitalize()}, identified by voice.)"
 
 
@@ -4417,7 +4426,7 @@ async def chat_get(
         msgs = _decorate_podman_attachments(msgs)
         if CHAT_TRACE:
             msgs = _merge_traces(msgs)
-        return {"messages": msgs}
+        return {"messages": _clusters.apply_relabels(msgs)}
     params: dict[str, Any] = {"limit": limit if limit and limit > 0 else 200}
     if before:
         params["before"] = before
@@ -4426,7 +4435,7 @@ async def chat_get(
     except httpx.HTTPError as e:
         return {"messages": [], "error": f"status-site unreachable: {e}"}
     msgs = _sort_messages_chrono(data.get("messages") or [])
-    data["messages"] = _rewrite_statussite_attachment_urls(msgs)
+    data["messages"] = _clusters.apply_relabels(_rewrite_statussite_attachment_urls(msgs))
     if CHAT_TRACE:
         with contextlib.suppress(Exception):
             data["messages"] = _merge_status_traces(data["messages"])
@@ -4625,7 +4634,7 @@ async def _chat_post(request: Request) -> Response:
         raise HTTPException(status_code=400, detail="empty message")
     # Who spoke (server's verdict on the transcribed clip), or None when
     # speaker ID is off / it isn't a voice message.
-    speaker = _speaker.chat_speaker(voice, voice_token)
+    speaker, voice_clip = _speaker.chat_voice(voice, voice_token)
 
     if CHAT_MODE == "podman-exec":
         if client_id:
@@ -4678,6 +4687,8 @@ async def _chat_post(request: Request) -> Response:
             user_row["input"] = "voice"
         if speaker:
             user_row["speaker"] = speaker
+        if voice_clip:
+            user_row["voice_clip"] = voice_clip
         rmeta = _REPLY_META.get() if reply_to else {}
         if reply_to:
             user_row["reply_to"] = reply_to
@@ -4700,7 +4711,7 @@ async def _chat_post(request: Request) -> Response:
     if files:
         return await _forward_multipart_to_statussite(
             c, key, files, text=text, reply_to=reply_to, client_id=client_id, voice=voice,
-            speaker=speaker,
+            speaker=speaker, voice_clip=voice_clip,
         )
     # status-site's handle_chat expects the shared key in the BODY
     # (not the ?k= query param — that's for SSE/reads only), plus
@@ -4720,6 +4731,8 @@ async def _chat_post(request: Request) -> Response:
         payload["input"] = "voice"
     if speaker:
         payload["speaker"] = speaker
+    if voice_clip:
+        payload["voice_clip"] = voice_clip
     try:
         r = await c.post("/api/chat", json=payload)
         return Response(
@@ -4739,6 +4752,7 @@ async def _forward_multipart_to_statussite(
     client_id: str | None,
     voice: bool = False,
     speaker: str | None = None,
+    voice_clip: str | None = None,
 ) -> Response:
     """Stream staged files to status-site as ``multipart/form-data``.
 
@@ -4757,6 +4771,8 @@ async def _forward_multipart_to_statussite(
         data["input"] = "voice"
     if speaker:
         data["speaker"] = speaker
+    if voice_clip:
+        data["voice_clip"] = voice_clip
     handles = []
     try:
         parts = []
@@ -5438,4 +5454,8 @@ app.include_router(_speaker.router, dependencies=[Depends(require_session)])
 from . import clips as _clips  # noqa: E402
 
 app.include_router(_clips.router, dependencies=[Depends(require_session)])
+from . import clusters as _clusters  # noqa: E402
+
+app.include_router(_clusters.router, dependencies=[Depends(require_session)])
+app.include_router(_clusters.relabel_router, dependencies=[Depends(require_session)])
 app.on_event("startup")(_voice.start_warmup)
