@@ -70,6 +70,8 @@ def translate_send_body(body: Any) -> dict:
     cid = body.get("client_id")
     if isinstance(cid, str) and cid.strip():
         out["client_id"] = cid.strip()
+    if body.get("input") == "voice":   # transcribed speech (voice mode)
+        out["input"] = "voice"
     return out
 
 
