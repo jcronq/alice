@@ -771,6 +771,8 @@ export function speakerLabel(speaker) {
   if (!s) return {text: "voice", kind: ""};
   if (s === "unknown") return {text: "unrecognized voice", kind: "unknown"};
   if (s === "short") return {text: "voice (too short to identify)", kind: "short"};
+  // A clip the server split into "Name: …" lines (diarization).
+  if (s === "multiple") return {text: "several voices (voice)", kind: "multiple"};
   if (s.startsWith("probably:")) {
     const n = s.slice(9);
     return {text: n.charAt(0).toUpperCase() + n.slice(1) + "? (voice)", kind: "probable"};
@@ -793,6 +795,8 @@ export const ASK_WHO_WINDOW_MS = 20000;
 export function convNeedsTap(speaker) {
   if (!speaker || typeof speaker !== "object") return false;
   const s = String(speaker.speaker || "");
+  // Several voices: send when every one is enrolled, else ask.
+  if (s === "multiple") return !speaker.all_known;
   return s === "unknown" || s === "short" || s.startsWith("probably:");
 }
 

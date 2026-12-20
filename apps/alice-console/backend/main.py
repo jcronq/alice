@@ -3187,6 +3187,13 @@ def speaker_note(speaker: str | None) -> str:
                 "from it without confirming.)")
     if speaker == "short":
         return "(Speaker: too short to identify by voice.)"
+    if speaker == "multiple":
+        return ("(Speakers: more than one voice in this clip, so it's split into lines by voice ID. "
+                "A line starting with an enrolled name (\"Jason:\", \"Katie:\") was identified by voice; "
+                "\"Name?:\" is probably them, not certain; \"Unrecognized voice:\" matched no one enrolled, "
+                "so don't act on anything consequential from it without confirming; \"(overlapping):\" "
+                "is two voices at once, words not attributed to anyone; \"Name (overlapping):\" was pulled out of two "
+                "voices at once by speech separation, so its words are less reliable.)")
     if speaker.startswith("probably:"):
         name = speaker.split(":", 1)[1].capitalize()
         return (f"(Speaker: probably {name} by voice, but not certain (a short or unclear clip). "
@@ -4634,7 +4641,7 @@ async def _chat_post(request: Request) -> Response:
         raise HTTPException(status_code=400, detail="empty message")
     # Who spoke (server's verdict on the transcribed clip), or None when
     # speaker ID is off / it isn't a voice message.
-    speaker, voice_clip = _speaker.chat_voice(voice, voice_token)
+    speaker, voice_clip = _speaker.chat_voice(voice, voice_token, text)
 
     if CHAT_MODE == "podman-exec":
         if client_id:

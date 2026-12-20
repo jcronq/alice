@@ -845,6 +845,7 @@ const STYLE = `
 .chat-bubble .ts .voice-tag[data-speaker="known"] { font-style: normal; font-weight: 600; }
 .chat-bubble .ts .voice-tag[data-speaker="unknown"] { color: #e0a060; }
 .chat-bubble .ts .voice-tag[data-speaker="unconfirmed"] { color: #c9a0e0; }
+.chat-bubble .ts .voice-tag[data-speaker="multiple"] { color: #9ec7e8; }
 .chat-bubble .ts .voice-tag[data-speaker="probable"] { color: #d8c46a; }
 .chat-bubble .ts .voice-tag.who-btn {
   cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px;
