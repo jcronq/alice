@@ -3786,6 +3786,10 @@ def _store_alice_row(text: str, **extra: Any) -> dict[str, Any]:
         "text": text,
         "at": _now_iso(),
         "source": "podman-exec",
+        # Every podman-exec Alice row comes out of one of his turns (there is
+        # no unprompted feed here): voice modes read replies aloud, never
+        # ``kind: "status"`` posts.
+        "kind": "reply",
     }
     row.update({k: v for k, v in extra.items() if v is not None})
     _chat_podman_append(row)
@@ -3805,13 +3809,22 @@ class _TurnState:
         self.done = False  # saw the daemon's "done" (vs. connection lost)
 
 
+# The Jason row Alice's running turn last took in (its own message, or one
+# steered into it). Reply rows carry it as ``in_reply_to_id`` so voice modes
+# know which of his messages a reply answers (a superseded one's answer is
+# never read aloud). One daemon turn at a time per console conversation.
+_LAST_INGESTED_ROW: str | None = None
+
+
 def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
     """Map one alice-client wire event to stored rows / browser events."""
     t = ev.get("type")
     tid = ev.get("turn_id") or st.turn_id
+    global _LAST_INGESTED_ROW
     if t == "turn_start":
         # A queued message that rolled over into its own turn: read now.
         _set_row_queued(st, False)
+        _LAST_INGESTED_ROW = st.user_row_id or _LAST_INGESTED_ROW
         st.turn_id = ev.get("turn_id") or st.turn_id
         _CHAT_HUB.publish({
             "type": "chat.turn", "turn_id": st.turn_id, "phase": "start", "since": time.time(),
@@ -3841,6 +3854,7 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
         _store_alice_row(
             str(ev.get("text") or ""), turn_id=tid, reply_index=ev.get("reply_index"),
             attachments=atts, files=[a["name"] for a in atts] if atts else None,
+            in_reply_to_id=_LAST_INGESTED_ROW,
         )
     elif t == "chunk":
         # Daemons without ``reply`` events: the joined chunks are the reply.
@@ -3880,6 +3894,7 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
     elif t == "steered":
         st.steered = True
         _set_row_queued(st, False)
+        _LAST_INGESTED_ROW = st.user_row_id or _LAST_INGESTED_ROW
     elif t == "error":
         st.error = str(ev.get("message") or "unspecified")[:500]
 
@@ -4310,6 +4325,25 @@ def _voice_mode(raw: Any) -> str | None:
     return v if v in VOICE_MODES else None
 
 
+# Conversation mode: one message stitched from several clips →
+# ``[{token, inherit?}]`` (speaker.chat_voice_multi). Same ContextVar trick.
+_VOICE_TOKENS: contextvars.ContextVar[list[dict[str, Any]]] = contextvars.ContextVar("voice_tokens", default=[])
+
+
+def _voice_tokens(raw: Any) -> list[dict[str, Any]]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return []
+    out = []
+    for t in (raw if isinstance(raw, list) else [])[:8]:
+        if isinstance(t, dict) and isinstance(t.get("token"), str):
+            inh = t.get("inherit")
+            out.append({"token": t["token"][:64], "inherit": str(inh)[:80] if inh else None})
+    return out
+
+
 def _reply_meta(quote: Any, label: Any) -> dict[str, str]:
     out: dict[str, str] = {}
     q = " ".join(str(quote or "").split())[:200]
@@ -4368,6 +4402,7 @@ async def _parse_chat_post(
         # ``isinstance`` on the fastapi alias skips real uploads.
         _REPLY_META.set(_reply_meta(form.get("reply_quote"), form.get("reply_label")))
         _VOICE_MODE.set(_voice_mode(form.get("voice_mode")))
+        _VOICE_TOKENS.set(_voice_tokens(form.get("voice_tokens")))
         uploads = [
             v
             for v in form.getlist("attachments")
@@ -4379,6 +4414,7 @@ async def _parse_chat_post(
     body = await request.json()
     _REPLY_META.set(_reply_meta(body.get("reply_quote"), body.get("reply_label")))
     _VOICE_MODE.set(_voice_mode(body.get("voice_mode")))
+    _VOICE_TOKENS.set(_voice_tokens(body.get("voice_tokens")))
     text = (body.get("text") or "").strip()
     reply_to = (body.get("reply_to") or "").strip() or None
     client_id = str(body.get("client_id") or "").strip()[:64] or None
@@ -4731,7 +4767,11 @@ async def _chat_post(request: Request) -> Response:
         raise HTTPException(status_code=400, detail="empty message")
     # Who spoke (server's verdict on the transcribed clip), or None when
     # speaker ID is off / it isn't a voice message.
-    speaker, voice_clip = _speaker.chat_voice(voice, voice_token, text)
+    vtoks = _VOICE_TOKENS.get()
+    if vtoks:
+        speaker, voice_clip = _speaker.chat_voice_multi(voice, vtoks, text)
+    else:
+        speaker, voice_clip = _speaker.chat_voice(voice, voice_token, text)
 
     if CHAT_MODE == "podman-exec":
         if client_id:

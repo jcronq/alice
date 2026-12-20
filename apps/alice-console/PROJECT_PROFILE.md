@@ -146,34 +146,59 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   transcript lands as a normal bubble tagged *voice*. Ends after **2 min** of quiet, when the
   tab hides, on typing a message, or on a push-to-talk press. The speaker toggle doesn't apply
   (conversation mode always speaks).
-  - **Barge-in (desktop):** `getUserMedia` with echoCancellation + noiseSuppression +
-    autoGainControl; while Alice talks the VAD needs +16 dB over the floor (not +10) for 250 ms,
-    so leftover echo doesn't interrupt her, but talking over her does.
-  - **iOS / iPadOS:** an open mic routes playback to the earpiece at call volume, and the
-    echo canceller forces call-mode audio. So on iOS the mic is **paused while Alice speaks**
-    (no voice barge-in: tap ■ to interrupt) and runs without the canceller. The AudioContext
-    made in the toggle tap is kept across pauses (iOS only starts one inside a gesture), and
-    the mic reopens by itself when she's done. WebKit re-prompts for the mic after ~1 min with
-    no capture and can fail a re-open (NotReadableError); then the bar says "Tap the
-    conversation button to keep talking" and one tap resumes. Desktop Safari keeps barge-in.
-  - **Safety:** `transcriptVerdict` drops filler/letter-free transcripts and **holds** (puts in
-    the composer, unsent, with a "Not sent: heard …" note) repeated-word ones ("All in. All
-    in.") and ≤2-word ones from under 0.5 s of speech; push-to-talk applies the same rules
-    (except the duration one). Every voice message carries `input: "voice"` (console → stored
-    row → status-site surface frontmatter `input: voice`), and Alice's prompt/surface gets a
-    one-line note that it's a speech transcript that may be misheard and that a short or
-    garbled one isn't approval for anything consequential. Speaking's tools are unchanged.
-  - **Never drops speech:** anything said while Alice is Thinking (or while the previous clip
-    is still uploading/transcribing) gets its own provisional bubble at once and goes out as a
-    follow-up message (status-site / the daemon take mid-turn messages). Playback never starts
-    while Jason is mid-utterance (it waits), and if the iOS mic must pause anyway, what was
-    captured is sent, not discarded. After playback the mic (iOS) stays closed and the VAD keeps
-    its raised bar for `CONV_REOPEN_GRACE_MS` (300 ms) so her tail can't become his message.
-    Held transcripts (repeated / too short / unrecognized voice) show in the chat greyed with
-    **Tap to send** instead of being put in the composer. Each held clip keeps its own bubble
-    (also across history reloads) until tapped or ×: a newer one never replaces an older one. Browser pass (fake-mic bursts during
-    Thinking, during the STT upload, and with the reply landing mid-utterance; desktop + iPhone;
-    both backends): `python3 apps/alice-console/scripts/verify_conv_followup.py --out /tmp/followup-shots`.
+  - **Turn-taking** (`web_components/alice_chat/src/turn-machine.js`, 2026-12-20): one pure
+    state machine (no DOM, no timers, time injected) owns every rule; the UI and audio code only
+    dispatch events (VAD start/end, clip transcribed, window elapsed, reply arrived, TTS
+    started/ended, stop / End / Undo taps) and carry out its effects. States: per speaker
+    silent → speaking → pausing → done; Alice idle → thinking → reply_queued → speaking; the floor.
+    Double-tap the bar (or `localStorage["alice-chat:turn-debug"]="1"`) for a debug strip.
+    - **Never held:** every clip is sent, labelled: the name, "low confidence: <guess>"
+      (`probably:`), or "unrecognized" (Speaking still gets the "(Speaker: unrecognized…)" note).
+      No greyed Tap-to-send bubbles, no spoken "Was that you?" / "Who's this?" in conversation
+      mode (naming a voice: Config → Voice → Who is this?).
+    - **Clips, not merges:** each VAD segment is transcribed on its own and the utterance is the
+      clips stitched by **capture start** (a slow head can't land after its tail). The POST
+      carries `voice_tokens: [{token, inherit?}]`; the console resolves them together
+      (`speaker.chat_voice_multi`: one name and nothing that disagrees → that name; plus an
+      unmatched clip → `probably:`).
+    - **Inheritance:** a short / unmatched clip starting ≤ 5 s after a confidently identified one,
+      no other voice in between, is that person at low confidence. The client proposes it; the
+      server accepts only if its own issue-order record agrees (≤ 15 s, no other verdict between).
+    - **Adaptive end of turn:** per speaker, ≈ p90 of his own pauses + 150 ms, clamped
+      1.2–3.5 s, default 1.5 s until 4 pauses are known (kept in localStorage across sessions);
+      a transcript that trails off (`awaitsMore`: "…kind of", "…is", "…and") waits ≥ 3 s.
+    - **Soft send:** when the window fires the message goes out, but his bubble stays dashed
+      "still listening…" and the bar says "Thinking · keep talking to add more" until Alice's
+      reply starts arriving. A pause never looks like a send.
+    - **Supersede:** if he carries on while Alice is still thinking, that turn is abandoned and
+      the stitched text goes out as `(continues your previous message: "…")\n<full text>` (one
+      bubble; the earlier one is hidden, in history too). There is **no daemon interrupt** (the
+      CLI wire has only message/context; status-site none), so the abandoned turn runs on: its
+      answer is shown collapsed ("Interrupted reply · tap to show") and never spoken, and its
+      side effects aren't undone. Replies name the message they answer (podman-exec
+      `in_reply_to_id`, status-site `in_reply_to`); without that, a reply belongs to the abandoned
+      turn until the continuation is ingested (its row is no longer `queued`).
+    - **Barge-in, every platform (iOS too):** the mic stays open while Alice talks
+      (`getUserMedia` echoCancellation + noiseSuppression + autoGainControl on). While she plays
+      the VAD needs +16 dB over the floor (and ≥ -42 dBFS) for ≥ 300 ms, so her own audio leaking
+      past the canceller doesn't count; sustained speech stops playback (browser pass: 325 ms after
+      onset) and becomes his next message. The mic is never cut because she's talking.
+    - **Never talks over him:** read-aloud never starts while he's speaking or inside his
+      end-of-turn window; it waits for the floor.
+    - **Only replies speak:** chat rows carry `kind: reply|status` (podman-exec: every Alice row
+      is a reply; status-site `status-chat` stamps `reply` + `in_reply_to` while a chat turn is
+      open, else `status`). Status posts, worker milestones, and a superseded turn's answer are
+      shown, never read aloud. Caveat: a background worker's status-chat during an open chat turn
+      still reads as a reply.
+    - **Bar:** while Alice speaks, the whole left label area ("Speaking · tap to stop") is the stop
+      target; End is small on the far right (✕, ≥ 16 px away) and shows "Conversation ended ·
+      Undo" for 4 s instead of a confirm. The toolbar wraps instead of overlapping (Attach is an
+      icon; Send hides in a voice mode while the composer is empty).
+    - Tests: `pytest -q web_components/alice_chat/tests/test_turn_machine.py` (every scenario
+      above, table-driven) + `test_composer_toolbar_playwright.py` (no overlap at 320/375/390/430
+      px in every mode state). Browser pass (fake mic/STT/TTS, desktop + iPhone UA):
+      `python3 apps/alice-console/scripts/verify_turn_taking.py --out /tmp/turn-shots`.
+    - Table and counselor modes still use their own open-mic loop (iOS pauses the mic there).
   - **Noise gate** (`backend/vad.py`): every `/transcribe` clip goes through **Silero VAD**
     (MIT, sherpa-onnx, CPU, ~15-35 ms) before STT. Under 0.3 s of speech ⇒ `noise: true`, no STT,
     quietly dropped (outcome `dropped/noise`). Otherwise the clip is **trimmed to Silero's speech
@@ -182,17 +207,6 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     scores the trimmed clip. Silero threshold **0.2** (not 0.5: 0.5 lost real words under noise).
     `scripts/voice_noise_eval.py`: speech kept 23/24 (the one loss: a breathy voice at SNR 0 dB),
     squeal / laugh / noise gated 14/14. Synthetic squeals are a proxy for a real baby.
-  - **Adaptive end of turn:** the normal 800 ms end-of-turn transcript is the probe. If it
-    trails off (`awaitsMore`: last word a filler / conjunction / article / modal / pronoun, a
-    filler in a ≤6-word phrase, or no final punctuation), it waits for up to **1.8 s** of total
-    silence. If he carries on, the two segments go out as **one** message (re-transcribed as one
-    clip). If the part after the join is only noise (server: `continuation_noise`), the first part
-    goes alone. Finished sentences wait **1.5 s** (`CONV_MERGE_SILENCE_MS`; hands-free pauses
-    mid-thought run 0.4–1.3 s), and speech that resumes in the window — even while the first
-    part is still transcribing — joins it (≤ `CONV_MAX_MERGES` = 5 joins per message), so one
-    utterance is one message and speaker ID judges the whole joined clip. Eval on Parakeet output: cut-offs caught 36/44,
-    complete sentences delayed 0/40; misses are STT mishearings ("to" → "too.") and dropped
-    fillers. Browser pass: `python3 apps/alice-console/scripts/verify_conv_endpointing.py --out /tmp/endpoint-shots`.
   - **Clip log** (`backend/clips.py`): every `/transcribe` clip is kept with its transcript, STT
     ms, speaker verdict, the client's segment timings (mode, speech/preroll/trail ms, why it was
     cut) and its outcome (sent / held / dropped / tap-sent / discarded, reported by the client).
@@ -200,7 +214,7 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     `ALICE_CONSOLE_VOICE_CLIPS_DIR`), capped at 2 GB (oldest first), behind the session, no
     route serves the audio. Config → Voice → Voice clips shows the count/size and **Delete all
     clips**. Fake backends keep none unless the knob is set.
-  - **Latency** (end of speech → first audio) = end-of-turn wait (1.5 s; 1.8 s when it trails off) + upload + STT
+  - **Latency** (end of speech → first audio) = end-of-turn wait (his window, 1.2–3.5 s; STT runs inside it) + upload
     (~0.1–0.15 s) + Alice's turn + first-sentence TTS (~0.25–0.3 s) + download. Each turn's
     breakdown is in `<alice-chat>._voiceMetrics`, the `alice-chat-voice-metrics` event, and a
     `console.info` line. `/transcribe` returns `ms` and `/speak` an `X-Voice-Ms` header (model
@@ -261,9 +275,8 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   - **Policy:** no one enrolled ⇒ ID is off and voice messages look as before. Under **1.0 s of
     speech** ⇒ `short`, not identified (in the eval, sub-second clips would be rejected 50% of
     the time at the threshold). Best score ≥ **0.62** ⇒ that person, else `unknown`.
-    Push-to-talk **always sends** (tagged). Conversation mode sends known voices as before, and
-    shows `unknown`/`short` greyed out with **Tap to send** / ×. A speaker-ID failure never costs
-    the transcript.
+    Push-to-talk **always sends** (tagged), and so does conversation mode (labelled, see
+    Turn-taking). A speaker-ID failure never costs the transcript.
   - **Enrollment:** Config → Voice → Speakers → Enroll (or Re-enroll / Delete) per name; Jason and
     Katie are always listed, anyone else via **+ Add person** (name → slug, display name kept). Read 5
     prompts (tap Record / Stop, ≥1.5 s each); Save posts the clips. The server keeps only the
@@ -280,11 +293,10 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   - **Calibration (real phone audio):** Jason's real clips scored 0.73 / 0.75 at 3.6 / 6.4 s but
     0.59 / 0.57 at 1.7 / 1.2 s (him, rejected at a flat 0.62). The bar now depends on length:
     **0.55 under 2.5 s of speech, 0.62 above** (`threshold_for`). A best score from 0.50 up to the
-    bar is **`probably:<name>`**: chip "Jason? (voice)", Speaking is told "probably Jason … not
-    certain"; conversation mode holds it ("Was that you, Jason?" out loud, once per person per
-    conversation) with a one-tap **It's Jason** that confirms + sends. On Kokoro the rule accepts
+    bar is **`probably:<name>`**: chip "low confidence: Jason (voice)", Speaking is told "probably
+    Jason … not certain"; conversation mode sends it like any other. On Kokoro the rule accepts
     100% of genuine clips at 0.9% false accepts overall (1.1% under 2.5 s, 3.2% same-sex
-    same-accent; another 2–6% of impostors land in "probably" and get asked). With only one person
+    same-accent; another 2–6% of impostors land in "probably"). With only one person
     enrolled there's no impostor contrast yet, so long clips keep 0.62.
   - **"Who said this?"** — every voice message's chip is a button (rows carry `voice_clip`): pick
     Jason / Katie / … / Someone else. A tap in this logged-in console is a confirmation (a spoken
@@ -297,11 +309,10 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     centroid) or starts one, enrolled or not (`voice-clusters.json`, mode 600). Config → Voice →
     *Who is this?* lists them: ▶ sample (the clearest clip, served only through the gated route),
     a name box (**This is…** enrolls / merges), **Not a person** (TV, radio: those clips are then
-    dropped in conversation mode). In conversation mode an unknown voice's message is held and
-    Alice asks out loud "Hi, I don't think we've met. Who's this?" (canned, no Speaking turn;
-    once per cluster per 30 min, only for conversation clips). The answer from that same voice
-    (the claim needs that clip's token) labels the cluster **unconfirmed** ("Nice to meet you,
-    Junie."); a name that matches an enrolled person ("I'm Jason") is refused. Unconfirmed voices'
+    dropped in conversation mode). `POST /api/voice/clusters/<cid>/claim` (a spoken "I'm Junie"
+    with that clip's token) labels a cluster **unconfirmed**; a name that matches an enrolled
+    person is refused. Conversation mode no longer asks "Who's this?" out loud (since 2026-12-20
+    an unknown voice is sent, not held, and Speaking hears it's unrecognized). Unconfirmed voices'
     messages go through, tagged "Junie (unconfirmed voice)", and Speaking is told to treat them as
     an unknown person until Jason / Katie confirm them in Config → Voice.
   - **Per-word speakers** (`backend/diarize.py`): with ID on, clips over **2 s** of audio (or a
@@ -316,7 +327,7 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     ("Jason: …\nKatie: …\n(overlapping): …"), and the row's speaker is `multiple` (chip "several
     voices"). Speaking gets a note on what each label means. The lines are trusted only while the
     text is exactly what the server wrote: an edited text → `unknown`. Conversation mode sends a
-    split clip only when every voice is enrolled, else Tap to send. A mixed clip refines no
+    split clip like any other (stitched with other clips, its speaker becomes `unknown`). A mixed clip refines no
     voiceprint and joins no cluster. `unknown` / `short` / `multiple` / `overlapping` can't be
     enrolled as names.
     - **Overlap separation** (aimax1 only: `ALICE_CONSOLE_GPU_VOICE_URL`; constant

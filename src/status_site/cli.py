@@ -167,6 +167,27 @@ def store_chat_attachments(paths: list[str], root: Path) -> list[dict]:
     return out
 
 
+def _chat_post_kind(d: Path) -> dict:
+    """``kind: "reply"`` (+ ``in_reply_to`` = the Jason message's ``at``) when
+    this post lands while a chat turn is open, else ``kind: "status"`` (worker
+    milestones, surface posts, anything unprompted). <alice-chat>'s voice
+    modes read only replies aloud. A post from another process during an open
+    chat turn still reads as a reply: the sidecar can't tell them apart."""
+    try:
+        from status_site import chat_status as cs
+
+        rows = cs.read_status_rows(d)
+        for g in reversed(cs.build_groups(rows)):
+            if g.get("active"):
+                tid = str(g.get("turn_id") or "")
+                msg_at = next((r.get("msg_at") or r.get("message_at") for r in reversed(rows)
+                               if r.get("kind") == "read" and str(r.get("turn_id")) == tid), None)
+                return {"kind": "reply", **({"in_reply_to": msg_at} if msg_at else {})}
+    except Exception:  # noqa: BLE001 — tagging must never block a post
+        pass
+    return {"kind": "status"}
+
+
 def main_chat(argv: list[str] | None = None) -> int:
     """status-chat "text" [--attach PATH]... — post Alice's reply into the Chat tab."""
     parsed = _parse_chat_args(sys.argv[1:] if argv is None else argv)
@@ -190,6 +211,7 @@ def main_chat(argv: list[str] | None = None) -> int:
         record["attachments"] = files
     d = status_dir()
     d.mkdir(parents=True, exist_ok=True)
+    record.update(_chat_post_kind(d))
     with open(d / ".chat.jsonl", "a") as f:
         f.write(json.dumps(record) + "\n")
     n = len(record.get("attachments") or [])

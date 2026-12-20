@@ -439,3 +439,23 @@ def test_chat_snapshot_drops_working_groups_older_than_window(site):
     msgs = chat_page.render(cfg)["a2ui"][-1]["value"]
     groups = [m["turn_id"] for m in msgs if m.get("variant") == "working-group"]
     assert groups == ["new"]
+
+
+def test_status_chat_cli_tags_reply_vs_status(tmp_path, monkeypatch):
+    """Posts during an open chat turn are that turn's reply (with the Jason
+    message they answer); anything else is a status post, which <alice-chat>'s
+    voice modes never read aloud."""
+    from status_site.chat_status import ChatStatusWriter
+
+    monkeypatch.setenv("STATUS_DIR", str(tmp_path))
+    assert cli.main_chat(["worker milestone"]) == 0
+    w = ChatStatusWriter(tmp_path, "t-1")
+    w.turn_start()
+    w.read("2026-12-20T10:00:00+00:00")
+    assert cli.main_chat(["here's your answer"]) == 0
+    w.turn_end()
+    assert cli.main_chat(["later update"]) == 0
+    rows = [json.loads(x) for x in (tmp_path / ".chat.jsonl").read_text().splitlines()]
+    assert [r["kind"] for r in rows] == ["status", "reply", "status"]
+    assert rows[1]["in_reply_to"] == "2026-12-20T10:00:00+00:00"
+    assert "in_reply_to" not in rows[0]
