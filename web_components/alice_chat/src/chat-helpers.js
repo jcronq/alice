@@ -1274,3 +1274,44 @@ export function median(xs) {
   const m = a.length >> 1;
   return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
 }
+
+// Discard rewinds Alice's context to just before the session's first
+// message (turn boundaries only), so anything else she got meanwhile
+// (Signal, tasks, other chats) goes too. From the rewind preview: how many
+// of those, and the confirm text. null preview (couldn't check) → count
+// unknown, still warned.
+export function counselDiscardImpact(preview) {
+  const plan = (preview && preview.plan) || null;
+  const raw = plan ? Number(plan.other_channel_turns_dropped) : NaN;
+  const others = Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : null;
+  if (others === 0) return {others, confirm: false, text: ""};
+  const what = others == null
+    ? "Any other messages Alice received during the session (Signal, tasks…)"
+    : (others === 1 ? "1 other message" : others + " other messages")
+      + " Alice received during the session (Signal, tasks…)";
+  return {
+    others, confirm: true,
+    text: what + (others === 1 ? " is" : " are") + " also dropped from her context. "
+      + "Discard can only cut her memory back to where the session started; "
+      + "it can't keep what came in between.",
+  };
+}
+
+// The reload offer for a session left open (tab closed without choosing).
+// ``st`` is the COUNSEL_OPEN_KEY record; ``now`` ms.
+export function counselRecoverText(st, now = Date.now()) {
+  const who = (st && Array.isArray(st.partners) && st.partners.length)
+    ? st.partners.slice(0, 2).join(" & ") : "";
+  let when = "";
+  const at = Number(st && st.at);
+  if (Number.isFinite(at) && at > 0) {
+    const min = Math.max(0, Math.round((now - at) / 60000));
+    when = min < 1 ? "just now" : min < 60 ? min + " min ago"
+      : min < 60 * 48 ? Math.round(min / 60) + " h ago" : Math.round(min / 1440) + " days ago";
+  }
+  const head = "Unfinished counselor session" + (who ? " (" + who + ")" : "");
+  const body = "It was " + (when ? "started " + when + " and " : "")
+    + "never saved or discarded, so it's still in this chat and in Alice's context. "
+    + "For privacy, discarding it is recommended.";
+  return {head, body};
+}
