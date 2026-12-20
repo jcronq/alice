@@ -78,3 +78,32 @@ def test_voice_helpers():
     assert o["speak"] and o["speakNumericAt"] and o["skew"]
     for k in ("off", "typed", "jason", "old", "empty", "repeat"):
         assert o[k] is False, k
+
+
+AUDIO_SESSION_SCRIPT = r"""
+import * as ux from %(mod)s;
+const log = [];
+const nav = {audioSession: {_t: "playback", get type() { return this._t; }, set type(v) { log.push(v); this._t = v; }}};
+const out = {
+  capture: ux.setAudioSession("play-and-record", nav),
+  again: ux.setAudioSession("play-and-record", nav),   // no redundant write
+  release: ux.setAudioSession("playback", nav),
+  none: ux.setAudioSession("playback", {}),
+  throws: ux.setAudioSession("playback", {audioSession: {set type(v) { throw new Error("x"); }, get type() { return "auto"; }}}),
+  log, label: [ux.readAloudLabel(false), ux.readAloudLabel(true)],
+};
+console.log(JSON.stringify(out));
+"""
+
+
+def test_audio_session_helper_and_read_aloud_label(tmp_path):
+    import json
+    import subprocess
+
+    js = tmp_path / "s.mjs"
+    js.write_text(AUDIO_SESSION_SCRIPT % {"mod": json.dumps((SRC / "chat-helpers.js").as_uri())})
+    out = json.loads(subprocess.run(["node", str(js)], capture_output=True, text=True, check=True, timeout=30).stdout)
+    assert out["capture"] == "play-and-record" and out["again"] == "play-and-record"
+    assert out["release"] == "playback" and out["log"] == ["play-and-record", "playback"]
+    assert out["none"] is None and out["throws"] is None
+    assert out["label"] == ["🔊 Read aloud", "■ Stop reading"]

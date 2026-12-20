@@ -93,6 +93,24 @@ async def _login(page, base):
     await page.wait_for_selector(".tabs", timeout=10000)
 
 
+async def check_menu_items(chat, tag: str) -> list[str]:
+    """Right after the menu opens (no repaint yet): every item has a visible
+    label and the same height. Jason's iPhone showed Read aloud as a blank,
+    shorter first item."""
+    rows = await chat.locator(".sheet-body .sheet-btn").evaluate_all(
+        "bs => bs.map(b => [b.dataset.action, b.innerText.trim(), b.getBoundingClientRect().height])")
+    fails = []
+    for action, text, _h in rows:
+        if not text:
+            fails.append(f"{tag}: menu item {action!r} has no label")
+    if rows and rows[0][0] == "read-aloud" and rows[0][1] != "🔊 Read aloud":
+        fails.append(f"{tag}: read-aloud label {rows[0][1]!r}")
+    hs = [round(h) for _a, t, h in rows if t]
+    if rows and hs and abs(round(rows[0][2]) - max(set(hs), key=hs.count)) > 2:
+        fails.append(f"{tag}: first item height {rows[0][2]:.0f}px vs others {hs}")
+    return fails
+
+
 async def run(base: str, out: Path) -> list[str]:
     from playwright.async_api import async_playwright
 
@@ -118,6 +136,7 @@ async def run(base: str, out: Path) -> list[str]:
         acts = await chat.locator(".sheet-body .sheet-btn").evaluate_all("bs => bs.map(b => b.dataset.action)")
         if acts != ["read-aloud", "rewind", "edit", "delete", "cancel"]:
             fails.append(f"desktop menu items: {acts!r}")
+        fails += await check_menu_items(chat, "desktop")
         await page.screenshot(path=str(out / "read-menu-desktop.png"))
         await read.click()
         try:
@@ -207,6 +226,7 @@ async def run(base: str, out: Path) -> list[str]:
         sel = await page.evaluate("String(window.getSelection())")
         if sel:
             fails.append(f"touch-and-hold selected text: {sel[:40]!r}")
+        fails += await check_menu_items(chat, "phone")
         await page.screenshot(path=str(out / "read-menu-phone.png"))
         await chat.locator('.sheet-btn[data-action="read-aloud"]').tap()
         await page.wait_for_timeout(400)
@@ -218,9 +238,34 @@ async def run(base: str, out: Path) -> list[str]:
     return fails
 
 
+async def run_webkit(base: str, out: Path) -> list[str]:
+    """WebKit, iPhone 13 profile: open the menu (contextmenu, which the
+    long-press path also ends in) and check the items as Safari renders them."""
+    from playwright.async_api import async_playwright
+
+    fails: list[str] = []
+    async with async_playwright() as p:
+        browser = await p.webkit.launch()
+        ctx = await browser.new_context(**p.devices["iPhone 13"])
+        page = await ctx.new_page()
+        await _login(page, base)
+        chat = page.locator("alice-chat")
+        alice = chat.locator(".chat-bubble.alice", has_text="deploy plan").first
+        await alice.wait_for(timeout=10000)
+        await alice.evaluate("el => { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent("
+                             "'contextmenu', {bubbles: true, composed: true, cancelable: true, "
+                             "clientX: r.x + 20, clientY: r.y + 20})); }")
+        await chat.locator('.sheet-btn[data-action="read-aloud"]').wait_for(timeout=5000)
+        fails += await check_menu_items(chat, "webkit-iphone")
+        await page.screenshot(path=str(out / "read-menu-webkit-iphone.png"))
+        await browser.close()
+    return fails
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="/tmp/read-shots")
+    ap.add_argument("--webkit", action="store_true", help="only the WebKit iPhone menu check")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -234,7 +279,7 @@ def main() -> int:
         bindir.mkdir()
         proc, base = vlb.start_console(root, "statussite", ports, bindir)
         try:
-            fails = asyncio.run(run(base, out))
+            fails = asyncio.run(run_webkit(base, out) if args.webkit else run(base, out))
         finally:
             proc.terminate()
             proc.wait(10)
