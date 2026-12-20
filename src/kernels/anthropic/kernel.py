@@ -102,8 +102,12 @@ def _thinking_to_sdk_dict(level: Optional[ThinkingLevel]) -> Optional[dict]:
     used to pass ``{"type": "adaptive", "display": "summarized"}``
     now pass ``"medium"`` and the dict is reconstructed here.
     """
-    if level is None or level == "off":
+    if level is None:
         return None
+    if level == "off":
+        # Explicitly disabled: omitting the flag leaves the CLI's own
+        # default (adaptive thinking on current models) in force.
+        return {"type": "disabled"}
     if level == "minimal":
         return {"type": "adaptive", "display": "minimal"}
     if level in ("low", "medium"):
@@ -396,6 +400,10 @@ class AnthropicKernel:
         thinking_dict = _thinking_to_sdk_dict(spec.thinking)
         if thinking_dict is not None:
             kwargs["thinking"] = thinking_dict
+        if spec.thinking == "low":
+            # Adaptive thinking's depth follows effort; "low" would
+            # otherwise be identical to "medium" (same ThinkingConfig).
+            kwargs["effort"] = "low"
         if spec.add_dirs:
             kwargs["add_dirs"] = [str(p) for p in spec.add_dirs]
         if spec.append_system_prompt:

@@ -960,6 +960,10 @@ def attachment_lines(files: list[dict] | None) -> str:
     return "\n".join(lines)
 
 
+#: alice-console open-mic voice modes a chat send may carry (``voice_mode``).
+CHAT_VOICE_MODES = ("conversation", "table", "counselor")
+
+
 def render_chat_surface(
     cfg: Config,
     *,
@@ -970,8 +974,13 @@ def render_chat_surface(
     voice: bool = False,
     speaker: str | None = None,
     reply: dict[str, str] | None = None,
+    voice_mode: str | None = None,
 ) -> str:
     """Build the ``type: status-chat`` surface document (no thread/item fields).
+
+    ``voice_mode``: alice-console's open-mic mode for this send (one of
+    :data:`CHAT_VOICE_MODES`), written as frontmatter so Speaking can
+    lower the turn's thinking level. Omitted for typed / push-to-talk.
 
     ``message_at`` is the chat-log ``at`` of the message; it lets the
     queue deep-link to ``?p=chat#msg-<at>``. Omitted → plain chat link.
@@ -981,6 +990,8 @@ def render_chat_surface(
         message_line += "input: voice\n"
     if voice and speaker:
         message_line += f"speaker: {speaker}\n"
+    if voice_mode in CHAT_VOICE_MODES:
+        message_line += f"voice_mode: {voice_mode}\n"
     voice_line = f"{CHAT_VOICE_NOTE}\n" if voice else ""
     if voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
@@ -1084,7 +1095,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
 
         doc = render_chat_surface(
             cfg, text=text, prior=prior, files=files, message_at=at, voice=voice,
-            speaker=speaker, reply=reply,
+            speaker=speaker, reply=reply, voice_mode=d.get("voice_mode"),
         )
         cfg.surface_dir.mkdir(parents=True, exist_ok=True)
         fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-chat.md"
@@ -5378,6 +5389,7 @@ class Handler(BaseHTTPRequestHandler):
             "input": fields.get("input", ""),
             "speaker": fields.get("speaker", ""),
             "voice_clip": fields.get("voice_clip", ""),
+            "voice_mode": fields.get("voice_mode", ""),
         }
         try:
             return self._json(200, handle_chat(self.cfg, body, uploads=uploads))

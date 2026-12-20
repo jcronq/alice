@@ -2578,9 +2578,10 @@ export class AliceChatElement extends HTMLElement {
 
   // ``input: "voice"`` marks a transcribed (push-to-talk / conversation)
   // message: stored on the row and passed to Alice, so Speaking knows it
-  // may be misheard.
+  // may be misheard. ``voiceMode`` ("conversation" | "table" | "counselor")
+  // marks an open-mic send; Speaking answers those with less thinking.
   async _doSend(text, {files = [], replyTo = null, reply = undefined, clientId: retryId = null, input = "",
-                       voiceToken = null, speaker = null} = {}) {
+                       voiceToken = null, speaker = null, voiceMode = ""} = {}) {
     // Sending from scrolled-up history brings you to the conversation.
     if (!this._stickToBottom) this.jumpToLatest({smooth: false});
     // optimistic echo — include a blob-URL preview per attachment so the
@@ -2647,6 +2648,7 @@ export class AliceChatElement extends HTMLElement {
       fd.append("client_id", clientId);
       if (input) fd.append("input", input);
       if (voiceToken) fd.append("voice_token", voiceToken);
+      if (voiceMode) fd.append("voice_mode", voiceMode);
       files.forEach((f, i) => {
         fd.append("attachments", f, attachmentName(f, i));
       });
@@ -2657,6 +2659,7 @@ export class AliceChatElement extends HTMLElement {
       if (reply) { body.reply_quote = reply.quote; body.reply_label = reply.label; }
       if (input) body.input = input;
       if (voiceToken) body.voice_token = voiceToken;
+      if (voiceMode) body.voice_mode = voiceMode;
       fetchInit = {
         method: "POST",
         credentials: "same-origin",
@@ -4488,7 +4491,7 @@ export class AliceChatElement extends HTMLElement {
     this._emit("alice-chat-voice", {text, speaker: res.speaker});
     m.send_start = performance.now();
     this._clipOutcome(res, "sent", "");
-    await this._doSend(text, {input: "voice", voiceToken: res.voiceToken,
+    await this._doSend(text, {input: "voice", voiceToken: res.voiceToken, voiceMode: "conversation",
       speaker: res.speaker && res.speaker.speaker});
     m.sent = performance.now();
   }
@@ -4547,7 +4550,8 @@ export class AliceChatElement extends HTMLElement {
         } catch {}
         this._voiceSentAt = Date.now() / 1000;
         if (this._conv) { this._conv.awaitingReply = true; this._conv.note = ""; this._convPaint(); }
-        await this._doSend(text, {input: "voice", voiceToken: res.voiceToken, speaker: sp.slice(9)});
+        await this._doSend(text, {input: "voice", voiceToken: res.voiceToken, speaker: sp.slice(9),
+          voiceMode: "conversation"});
       });
       bar.insertBefore(yes, send);
     }
@@ -4556,7 +4560,7 @@ export class AliceChatElement extends HTMLElement {
       this._clipOutcome(res, "tap-sent", "");
       this._voiceSentAt = Date.now() / 1000;
       if (this._conv) { this._conv.awaitingReply = true; this._conv.note = ""; this._convPaint(); }
-      await this._doSend(text, {input: "voice", voiceToken: res.voiceToken,
+      await this._doSend(text, {input: "voice", voiceToken: res.voiceToken, voiceMode: "conversation",
         speaker: (res.speaker && res.speaker.speaker) || "unknown"});
     });
     drop.addEventListener("click", () => {
@@ -5146,7 +5150,7 @@ export class AliceChatElement extends HTMLElement {
     this._tableRenderLive(L);
     this._tablePaint();
     try {
-      await this._doSend(tableMessage({gameLabel: L.label, trigger, lines: win}), {});
+      await this._doSend(tableMessage({gameLabel: L.label, trigger, lines: win}), {voiceMode: "table"});
     } finally {
       L.asking = false;
       this._tablePaint();
@@ -5444,7 +5448,7 @@ export class AliceChatElement extends HTMLElement {
           JSON.stringify({client_id: clientId, partners: S.partners, at: Date.now()}));
       } catch {}
     }
-    await this._doSend(text, {clientId, reply: null});
+    await this._doSend(text, {clientId, reply: null, voiceMode: "counselor"});
   }
 
   _counselOnReply(row, S) {
