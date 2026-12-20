@@ -222,8 +222,12 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   rewrites checklists/tables/lists/links for the ear; the client fills the first queue slot
   with sentence one, so audio starts before the rewrite ends. No first sentence in 1.5 s, an
   API error or no credential → deterministic `cleanup()` (✅ → "Done:", table rows → sentences,
-  links/paths/code → "on screen"). Cached by text hash. Live conversation-mode draft chunks go
-  straight to `/speak`, which applies `cleanup()` only (no model latency). Fake voice never
+  links/paths/code → "on screen"). Cached by text hash. Live conversation-mode drafts go
+  through `draftSpeech` (chat-helpers.js): prose sentences straight to `/speak` (no added
+  latency); a list/table/checklist/code/emoji-led block is held until it ends (blank line,
+  prose resumes, or the final reply), then that block alone goes to `/speakable` with
+  `context` = the sentence spoken before it; its sentences are inserted in order ahead of any
+  prose queued meanwhile. `/speak` itself applies `cleanup()` only. Fake voice never
   calls the API. Measured (2026-12, aimax1 container): fast path ~0 ms, Haiku first sentence
   520-950 ms, fallback ~0.1 ms plus the failed call's time.
 - **Audio attachments** (wav/mp3/m4a/ogg/opus/aac/flac) render as an inline `<audio controls>`

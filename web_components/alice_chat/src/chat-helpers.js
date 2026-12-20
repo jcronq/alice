@@ -877,13 +877,8 @@ export function commonPrefixLen(a, b) {
   return i;
 }
 const SENT_END = /([.!?…]+["')\]]*|\n+)(\s+|$)/g;
-export function speakableChunks(text, from = 0, {final = false, first = from === 0, maxChars = 220, minFirst = 12} = {}) {
-  // Closed code blocks become one short phrase; nothing from an unclosed
-  // fence on is spoken. Both only touch text at/after a fence, so offsets
-  // before it are stable as the draft grows.
-  const t = ttsSource(text);
-  if (from >= t.length) return {chunks: [], next: from};
-  const rest = t.slice(from);
+// Sentence-sized pieces of ``rest`` → {pieces, used} (``used`` = chars consumed).
+function chunkSentences(rest, {final, first, maxChars, minFirst}) {
   const ends = [];
   SENT_END.lastIndex = 0;
   let m;
@@ -892,7 +887,7 @@ export function speakableChunks(text, from = 0, {final = false, first = from ===
     if (m[0].length === 0) SENT_END.lastIndex++;
   }
   if (final && (!ends.length || ends[ends.length - 1] < rest.length)) ends.push(rest.length);
-  const chunks = [];
+  const pieces = [];
   let start = 0, isFirst = first;
   for (let i = 0; i < ends.length; i++) {
     let end = ends[i];
@@ -902,11 +897,96 @@ export function speakableChunks(text, from = 0, {final = false, first = from ===
     while (i + 1 < ends.length && (isFirst ? end - start < limit : ends[i + 1] - start <= limit)) end = ends[++i];
     if (isFirst && end - start < limit && !final) break;   // wait for more text
     const piece = rest.slice(start, end).trim();
-    if (piece) chunks.push(piece);
+    if (piece) pieces.push(piece);
     start = end;
     isFirst = false;
   }
-  return {chunks, next: from + start};
+  return {pieces, used: start};
+}
+export function speakableChunks(text, from = 0, {final = false, first = from === 0, maxChars = 220, minFirst = 12} = {}) {
+  // Closed code blocks become one short phrase; nothing from an unclosed
+  // fence on is spoken. Both only touch text at/after a fence, so offsets
+  // before it are stable as the draft grows.
+  const t = ttsSource(text);
+  if (from >= t.length) return {chunks: [], next: from};
+  const {pieces, used} = chunkSentences(t.slice(from), {final, first, maxChars, minFirst});
+  return {chunks: pieces, next: from + used};
+}
+
+// A streamed draft → what to speak next, in order. Plain prose comes out as
+// sentence chunks (straight to TTS, no added latency); a non-prose block
+// (list, table, checklist, code, emoji-led line) is held until it ends
+// (blank line, prose resumes, or ``final``) and comes out whole as
+// {block, context} for the speakable rewrite (context = the sentence
+// spoken just before it). Offsets are into the raw ``text``.
+const BLOCK_START = /^[ \t]*(?:[-*+•][ \t]|\d+[.)][ \t]|\||```|>|\[[ xX]\][ \t]|[\u2190-\u21ff\u2300-\u23ff\u25a0-\u27bf\u2b00-\u2bff]|\p{Extended_Pictographic})/u;
+const FENCE = /^[ \t]*```/;
+export function isBlockLine(line) {
+  const l = String(line || "");
+  return BLOCK_START.test(l) || (l.match(/\p{Extended_Pictographic}/gu) || []).length >= 2;
+}
+// An unfinished last line: block, prose, or too short to tell yet.
+function lineKind(l, complete) {
+  if (isBlockLine(l)) return "block";
+  if (!complete && l.trim().length < 3) return "unknown";
+  return "prose";
+}
+function lastSentence(before) {
+  const parts = ttsSource(before.slice(-400)).split(/(?<=[.!?…:])\s+|\n+/).map(x => x.trim()).filter(Boolean);
+  return (parts[parts.length - 1] || "").slice(-200);
+}
+export function draftSpeech(text, from = 0, {final = false, first = from === 0, maxChars = 220, minFirst = 12} = {}) {
+  const t = String(text || "");
+  const lines = [];   // {s, start, end (past its newline), complete}
+  for (let p = from; p < t.length;) {
+    const nl = t.indexOf("\n", p);
+    const end = nl === -1 ? t.length : nl + 1;
+    lines.push({s: t.slice(p, nl === -1 ? t.length : nl), start: p, end, complete: nl !== -1 || final});
+    p = end;
+  }
+  const items = [];
+  let pos = from, isFirst = first, last = "", i = 0;
+  while (i < lines.length) {
+    const L = lines[i];
+    const kind = L.s.trim() ? lineKind(L.s, L.complete) : "blank";
+    if (kind === "unknown") break;
+    if (kind === "block") {
+      let j = i, fence = false, ended = false;
+      for (; j < lines.length; j++) {
+        const M = lines[j];
+        if (fence) { if (!M.complete) break; if (FENCE.test(M.s)) fence = false; continue; }
+        if (FENCE.test(M.s)) { if (!M.complete) break; fence = true; continue; }
+        const k = M.s.trim() ? lineKind(M.s, M.complete) : "blank";
+        if (k === "prose" || (k === "blank" && M.complete)) { ended = true; break; }
+        if (k !== "block" || !M.complete) break;   // can't tell / line still growing
+      }
+      if (!ended && !(final && j === lines.length)) break;   // block still open: wait
+      const end = j < lines.length ? lines[j].start : t.length;
+      items.push({block: t.slice(L.start, end).replace(/\s+$/, ""), context: last || lastSentence(t.slice(0, L.start))});
+      pos = end; isFirst = false; i = j;
+      continue;
+    }
+    // Prose (and blank lines) up to the next block line.
+    let j = i;
+    while (j < lines.length) {
+      const M = lines[j];
+      const k = M.s.trim() ? lineKind(M.s, M.complete) : "blank";
+      if (k === "block" || k === "unknown") break;
+      j++;
+    }
+    const segEnd = j < lines.length ? lines[j].start : t.length;
+    const blockNext = j < lines.length && lineKind(lines[j].s, lines[j].complete) === "block";
+    const seg = t.slice(L.start, segEnd);
+    const {pieces, used} = chunkSentences(seg, {final: final || blockNext, first: isFirst, maxChars, minFirst});
+    for (const pc of pieces) {
+      const said = ttsSource(pc).trim();
+      if (said) { items.push({text: said}); last = said.slice(-200); isFirst = false; }
+    }
+    pos = L.start + used;
+    if (used < seg.length && seg.slice(used).trim()) break;   // sentence still growing
+    pos = segEnd; i = j;
+  }
+  return {items, next: pos};
 }
 
 // iOS / iPadOS WebKit: an open mic routes playback to the earpiece at

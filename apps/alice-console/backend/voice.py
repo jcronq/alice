@@ -924,7 +924,8 @@ def _learn(who: dict[str, Any], clip_id: str | None, mode: str | None = None) ->
 
 @router.post("/speakable")
 async def voice_speakable(request: Request) -> StreamingResponse:
-    """A whole reply → the sentences to speak, as NDJSON lines
+    """A whole reply (or one block of a streamed one, with ``context`` = the
+    sentence spoken just before it) → the sentences to speak, as NDJSON lines
     ``{"text": "..."}`` streamed as they're ready, then
     ``{"done": true, "source": fast|cache|model|fallback, "first_ms", "ms"}``.
     The browser feeds each line to ``/speak``. See backend/speakable.py."""
@@ -935,13 +936,14 @@ async def voice_speakable(request: Request) -> StreamingResponse:
         raise HTTPException(status_code=400, detail="json body required")
     text = str((body or {}).get("text") or "")
     mid = str((body or {}).get("id") or "")[:80]
+    context = str((body or {}).get("context") or "")
     backend = _speakable.active_backend(VOICE_BACKEND)
 
     async def lines():
         t0 = time.perf_counter()
         res = _speakable.Result()
         n = 0
-        async for s in _speakable.stream(text, res, backend=backend):
+        async for s in _speakable.stream(text, res, backend=backend, context=context):
             n += 1
             yield json.dumps({"text": s}) + "\n"
         ms = round((time.perf_counter() - t0) * 1000, 1)
