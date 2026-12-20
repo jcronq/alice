@@ -1,0 +1,416 @@
+#!/usr/bin/env python3
+"""Playwright pass for counselor mode — local temp root, fakes only.
+
+Chromium's fake mic plays a speech-like burst every 10 s; the test answers
+``/api/voice/transcribe`` with scripted diarized two-voice clips (with
+per-line affect), the local model is a fake OpenAI-compatible server, Alice
+is a fake ``alice-client`` (podman-exec) whose fake container also answers
+the speaking daemon's context route (so Discard's rewind runs end to end).
+No live Alice, STT, TTS, LLM, GPU.
+
+Checks (desktop):
+  * mode sheet → Counselor → partners sheet → Start: the bar shows the
+    "Mic on · private" pill; read-aloud is ON; the opening turn is sent at once
+    (ground rules, asks what each wants) and read aloud
+  * clips are posted with mode=counsel; a calm exchange → decider holds,
+    nothing is sent; talk shows in one "Session talk · not saved" block
+  * a missed bid (+ affect) → decider (fake model) says reflect → ONE turn with
+    the framing, talk-time stats, voice summary, reason + window; compact bubble
+  * "Alice, …" → sent at once (respond), no decider call
+  * Wrap up → closing turn (needs / agreements / next step) → Save / Discard
+    sheet → Discard → the session's rows are rewound out of the chat (fake
+    daemon got a rewind for the session's first message)
+iPhone (390×844): setup sheet, listening bar, Save summary → save turn →
+  "Keep in chat"; a reload mid-session offers to discard the open session.
+
+    python3 apps/alice-console/scripts/verify_counselor_mode.py --out /tmp/counsel-shots
+
+Exit 0 = all checks passed.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import textwrap
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_local_backends as vlb  # noqa: E402
+import verify_voice_conversation as vvc  # noqa: E402
+import verify_voice_modes as vvm  # noqa: E402
+from verify_voice_modes import _until, attr_is, count_ge, _shot, _layout_ok, _prompts  # noqa: E402
+
+PERIOD_S = 10.0
+
+
+def C(lines: list[tuple[str, str]], affect: list[dict] | None = None) -> dict:
+    """A scripted two-voice clip: ``/transcribe``'s answer."""
+    text = "\n".join(f"{w}: {t}" for w, t in lines)
+    sp = {"speaker": "multiple", "display": " + ".join(dict.fromkeys(w for w, _ in lines)),
+          "all_known": True}
+    out = {"text": text, "bytes": 1, "ms": 5, "speech_s": 2.4, "speaker": sp}
+    if affect:
+        out["affect"] = affect
+    return out
+
+
+CALM = {"rms_db": -25, "f0": 150, "f0_range": 4, "rate": 3, "words": 8}
+NOISE = {"text": "", "noise": True, "bytes": 1, "ms": 1}
+SCRIPT = [
+    NOISE,    # heard while the opening is read aloud (echo) — the talk starts after
+    C([("Jason", "I think we should plan a date night this month."),
+       ("Katie", "That sounds nice. Maybe a Friday?")], [CALM, CALM]),
+    C([("Katie", "I feel really alone on weeknights since the new job."),
+       ("Jason", "Well, the job pays for the house.")],
+      [{**CALM, "rms_db": -21, "a": 0.6, "v": 0.3}, {**CALM, "rms_db": -20}]),
+    C([("Jason", "Okay."), ("Katie", "Alice, what do you think we should do?")], [CALM, CALM]),
+    C([("Katie", "We agreed on Fridays and no phones at dinner.")], [CALM]),
+]
+
+REPLIES = {
+    "open": "Welcome, Jason and Katie. One at a time, speak for yourselves, and I'll mostly listen. "
+            "What would each of you like to talk about?",
+    "reflect": "Katie, it sounds like weeknights feel lonely. Jason, what do you hear in that?",
+    "respond": "Jason and Katie, what would one small step toward each other look like this week?",
+    "closing": "Katie, you said you need more connection on weeknights; Jason, you need the job "
+               "to be seen too. You agreed on Fridays. Next step: try one phone-free dinner.",
+    "save": "Saved a short summary of what you each need and your Friday plan.",
+}
+
+FAKE_PODMAN = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    import json, os, re, sys, time
+    d = os.environ["FAKE_CONV_DIR"]
+    if "-c" in sys.argv and any("viewer-chat" in a for a in sys.argv):
+        # The speaking daemon's context route (chat rewind): drop from target.
+        req = json.loads(sys.stdin.read() or "{}")
+        with open(os.path.join(d, "context.jsonl"), "a") as f:
+            f.write(json.dumps(req) + "\\n")
+        plan = {"display_drop_from": req.get("target"), "resend": True, "target_turn": 0}
+        sys.stdout.write(json.dumps({"status": 200, "body": {"ok": True, "plan": plan,
+                                                            "busy": False}}))
+        sys.exit(0)
+    if not ("-p" in sys.argv and "--json" in sys.argv):
+        sys.exit(0)
+    prompt = sys.stdin.read()
+    with open(os.path.join(d, "prompts.jsonl"), "a") as f:
+        f.write(json.dumps(prompt) + "\\n")
+    m = re.match(r"\\[counsel: ([a-z]+)", prompt.split("\\n", 1)[0].split("] ", 1)[-1]) or \\
+        re.search(r"\\[counsel: ([a-z]+)", prompt)
+    replies = json.loads(os.environ["FAKE_COUNSEL_REPLIES"])
+    final = replies.get(m.group(1) if m else "", "Okay.")
+    def out(ev):
+        sys.stdout.write(json.dumps(ev) + "\\n"); sys.stdout.flush()
+    out({"type": "ack"})
+    out({"type": "turn_start", "turn_id": "t"})
+    time.sleep(0.8)
+    out({"type": "reply", "turn_id": "t", "reply_index": 0, "text": final})
+    out({"type": "chunk", "text": final})
+    out({"type": "turn_end"})
+    out({"type": "done"})
+''')
+
+
+def fake_llm(calls: list[str]) -> FastAPI:
+    app = FastAPI()
+
+    @app.get("/v1/models")
+    async def models():
+        return {"data": [{"id": "swift-fake"}]}
+
+    @app.post("/v1/chat/completions")
+    async def completions(req: Request):
+        d = await req.json()
+        system, user = d["messages"][0]["content"], d["messages"][1]["content"]
+        calls.append(user)
+        allowed = next((ln for ln in user.splitlines() if ln.startswith("Allowed actions:")), "")
+        act = "reflect" if "reflect" in allowed else "deescalate" if "deescalate" in allowed else "hold"
+        if "couples counselor" not in system:
+            act = "hold"
+        return {"choices": [{"message": {"content": json.dumps({"action": act, "why": "fake judgment"})}}]}
+
+    return app
+
+
+INIT_JS = vvc.INIT_JS + """
+window.__decide = [];
+window.__tmeta = [];
+const _f3 = window.fetch;
+window.fetch = function (url, opts) {
+  if (String(url).endsWith('/transcribe')) {
+    try { const m = opts.body.get('meta'); window.__tmeta.push(JSON.parse(m).mode); } catch (e) {}
+  }
+  const p = _f3.apply(this, arguments);
+  if (String(url).endsWith('/counsel/decide')) {
+    p.then(r => r.clone().json()).then(j => window.__decide.push(j)).catch(() => {});
+  }
+  return p;
+};
+"""
+
+
+async def _browser(p, wav, base, viewport, ua=None):
+    vvm.INIT_JS = INIT_JS          # the shared launcher adds vvm.INIT_JS
+    return await vvm._browser(p, wav, base, viewport, ua)
+
+
+def _ctx_calls(conv_dir: Path) -> list[dict]:
+    f = conv_dir / "context.jsonl"
+    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+async def _n_prompts(conv_dir, n):
+    return len(_prompts(conv_dir)) >= n
+
+
+async def _start(chat, page, out, tag, fails):
+    await vvm._open_modes(chat)
+    await chat.locator('.sheet-btn[data-action="mode-counsel"]').click()
+    if await chat.locator('.sheet-input[data-field="partner-a"]').input_value() != "Jason":
+        fails.append(f"{tag}: partner A not prefilled")
+    await _shot(page, out, f"counsel-setup-{tag}")
+    await chat.locator('.sheet-btn[data-action="counsel-start"]').click()
+
+
+async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls: list[str]) -> list[str]:
+    from playwright.async_api import async_playwright
+
+    fails: list[str] = []
+    async with async_playwright() as p:
+        browser, ctx = await _browser(p, wav, base, {"width": 1280, "height": 860})
+        page = await ctx.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        counter = {"n": 0}
+        await vvm._scripted(page, SCRIPT, counter)
+        await vvc._login(page, base)
+        chat = page.locator("alice-chat")
+        await chat.locator(".voice-btn.modes").wait_for(state="visible", timeout=10000)
+        await vvm._open_modes(chat)
+        if not await chat.locator('.sheet-btn[data-action="mode-counsel"]').is_visible():
+            fails.append("no Counselor item in the modes sheet")
+        await _shot(page, out, "counsel-modes-sheet-desktop")
+        await chat.locator('.sheet-btn[data-action="cancel"]').last.click()
+        await _start(chat, page, out, "desktop", fails)
+        bar = chat.locator(".table-bar")
+        if not await _until(page, lambda: bar.is_visible(), 3):
+            fails.append("counselor bar not shown")
+        pill = bar.locator(".tb-pill")
+        if not await pill.is_visible() or "Mic on" not in await pill.inner_text():
+            fails.append("no 'Mic on · private' indicator")
+        if not await attr_is(bar.locator(".table-tts"), "aria-pressed", "true"):
+            fails.append("read-aloud not on by default")
+        if await bar.locator(".table-end").inner_text() != "Wrap up":
+            fails.append("end button is not 'Wrap up'")
+        # Opening turn at once.
+        if not await _until(page, lambda: _n_prompts(conv_dir, 1), 8):
+            fails.append("opening turn never sent")
+        else:
+            p0 = _prompts(conv_dir)[0]
+            for want in ("[counsel: open]", "couples counselor", "Jason and Katie", "ground rules",
+                         "what each of them wants to talk about", "PRIVATE SESSION", "never take sides"):
+                if want not in p0:
+                    fails.append(f"opening prompt missing {want!r}")
+        if not await _until(page, lambda: page.evaluate("window.__speak.length > 0"), 12):
+            fails.append("opening reply was not read aloud (read-aloud default on)")
+        await _until(page, lambda: attr_is(bar, "data-state", "listening"), 10)
+        await _shot(page, out, "counsel-listening-desktop")
+
+        # Clip 1: calm → decider holds; nothing sent. (Cooldown after the
+        # opening is real; the test shifts the clock instead of waiting 45 s.)
+        await page.evaluate("document.querySelector('alice-chat')._listen.lastAskAt = performance.now() - 120000")
+        if not await _until(page, lambda: page.evaluate("window.__decide.length >= 1"), PERIOD_S + 8):
+            fails.append("decider never ran after the calm exchange")
+        d = await page.evaluate("window.__decide")
+        if d and d[0].get("action") != "hold":
+            fails.append(f"calm exchange not held: {d[0]}")
+        if len(_prompts(conv_dir)) != 1:
+            fails.append("something was sent after a calm exchange")
+        tmeta = await page.evaluate("window.__tmeta")
+        if not tmeta or set(tmeta) != {"counsel"}:
+            fails.append(f"clips not posted with mode=counsel: {tmeta}")
+        live = chat.locator(".table-live")
+        if not await live.is_visible() or "not saved" not in await live.inner_text():
+            fails.append("no 'Session talk · not saved' block")
+
+        # Clip 2: missed bid → reflect → one turn with stats + voice + reason.
+        await page.evaluate("document.querySelector('alice-chat')._listen.lastAskAt = performance.now() - 120000")
+        if not await _until(page, lambda: _n_prompts(conv_dir, 2), PERIOD_S + 10):
+            fails.append(f"missed bid never reached Alice; decider said {await page.evaluate('window.__decide')}")
+        else:
+            p1 = _prompts(conv_dir)[1]
+            for want in ("[counsel: reflect", "mirror back", "Talk time this session:", "Since you last spoke:",
+                         "Why now:", "Katie: I feel really alone on weeknights since the new job.",
+                         "Jason: Well, the job pays for the house."):
+                if want not in p1:
+                    fails.append(f"reflect prompt missing {want!r}")
+            if not any("Allowed actions: hold, reflect" in c for c in llm_calls):
+                fails.append("the model wasn't offered reflect")
+        if not await _until(page, lambda: count_ge(chat.locator(".chat-bubble.alice", has_text="weeknights feel lonely"), 1), 10):
+            fails.append("reflect reply never showed")
+        cb = chat.locator(".chat-bubble.counsel")
+        if await cb.count() < 2:
+            fails.append(f"expected counselor bubbles, got {await cb.count()}")
+        else:
+            s = await cb.nth(1).locator("summary").inner_text()
+            if not s.startswith("Counselor · reflect"):
+                fails.append(f"counselor bubble summary {s!r}")
+            if "(Counselor mode" in await cb.nth(1).inner_text():
+                fails.append("framing shown in the bubble")
+        await _shot(page, out, "counsel-reflect-desktop")
+
+        # Clip 3: "Alice, …" → respond at once, no decider call.
+        n_dec = len(await page.evaluate("window.__decide"))
+        if not await _until(page, lambda: _n_prompts(conv_dir, 3), PERIOD_S + 10):
+            fails.append("'Alice, …' was never sent")
+        else:
+            p2 = _prompts(conv_dir)[2]
+            if "[counsel: respond" not in p2 or "Katie: Alice, what do you think we should do?" not in p2:
+                fails.append(f"respond prompt wrong: {p2[:200]!r}")
+            if len(await page.evaluate("window.__decide")) != n_dec:
+                fails.append("decider ran for a by-name question")
+        await _until(page, lambda: count_ge(chat.locator(".chat-bubble.alice", has_text="one small step"), 1), 10)
+        # Clip 4 lands, then Wrap up.
+        await _until(page, lambda: vvm.counter_ge(counter, 5), PERIOD_S + 6)
+        await page.wait_for_timeout(1500)
+        await _layout_ok(page, chat, "counsel desktop", fails)
+        await _shot(page, out, "counsel-live-desktop")
+        n_before = len(_prompts(conv_dir))
+        await bar.locator(".table-end").click()
+        sheet = chat.locator(".msg-sheet-backdrop")
+        if not await _until(page, lambda: chat.locator('.sheet-btn[data-action="counsel-discard"]').is_visible(), 3):
+            fails.append("no Save / Discard sheet on wrap up")
+        if not await _until(page, lambda: _n_prompts(conv_dir, n_before + 1), 8):
+            fails.append("closing turn never sent")
+        else:
+            pc = _prompts(conv_dir)[-1]
+            for want in ("[counsel: closing", "what each of them said they need", "agreements",
+                         "suggested next step", "Katie: I feel really alone", "We agreed on Fridays"):
+                if want not in pc:
+                    fails.append(f"closing prompt missing {want!r}")
+        if await bar.is_visible():
+            fails.append("bar still shown after wrap up")
+        await _until(page, lambda: count_ge(chat.locator(".chat-bubble.alice", has_text="You agreed on Fridays"), 1), 10)
+        await _shot(page, out, "counsel-close-sheet-desktop")
+        await chat.locator('.sheet-btn[data-action="counsel-discard"]').click()
+        if not await _until(page, lambda: asyncio.sleep(0, len(_ctx_calls(conv_dir)) >= 1), 20):
+            fails.append("Discard never reached the daemon context route")
+        else:
+            c0 = _ctx_calls(conv_dir)[0]
+            tgt = c0["rows"][c0["target"]] if c0.get("rows") else {}
+            if c0.get("action") != "rewind" or not str(tgt.get("text", "")).startswith("[counsel: open]"):
+                fails.append(f"rewind target wrong: {c0.get('action')} {str(tgt)[:120]}")
+        if not await _until(page, lambda: page.evaluate(
+                "document.querySelector('alice-chat').shadowRoot.querySelectorAll('.chat-bubble.counsel').length === 0"), 10):
+            fails.append("counselor rows still in the chat after Discard")
+        if await page.evaluate("localStorage.getItem('alice-chat:counsel-open')"):
+            fails.append("open-session marker left after Discard")
+        await page.wait_for_timeout(500)
+        if await sheet.is_visible():
+            fails.append("sheet still open after Discard")
+        await _shot(page, out, "counsel-discarded-desktop")
+        if errors:
+            fails.append(f"page errors: {errors[:3]}")
+        await browser.close()
+
+        # ── iPhone: Save summary, then reload-recovery ──
+        browser, ctx = await _browser(p, wav, base, {"width": 390, "height": 844}, vvc.IPHONE_UA)
+        page = await ctx.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        counter = {"n": 4}
+        await vvm._scripted(page, SCRIPT, counter)
+        await vvc._login(page, base)
+        chat = page.locator("alice-chat")
+        await chat.locator(".voice-btn.modes").wait_for(state="visible", timeout=10000)
+        n0 = len(_prompts(conv_dir))
+        await _start(chat, page, out, "iphone", fails)
+        bar = chat.locator(".table-bar")
+        await _until(page, lambda: _n_prompts(conv_dir, n0 + 1), 8)
+        await _until(page, lambda: count_ge(chat.locator(".chat-bubble.alice", has_text="Welcome, Jason"), 1), 10)
+        await _until(page, lambda: vvm.counter_ge(counter, 5), PERIOD_S * 2 + 6)
+        await page.wait_for_timeout(1000)
+        await _layout_ok(page, chat, "iphone counsel", fails)
+        await _shot(page, out, "counsel-listening-iphone")
+        await bar.locator(".table-end").click()
+        await _until(page, lambda: _n_prompts(conv_dir, n0 + 2), 8)
+        await _until(page, lambda: chat.locator('.sheet-btn[data-action="counsel-save"]').is_visible(), 3)
+        await _shot(page, out, "counsel-close-sheet-iphone")
+        await chat.locator('.sheet-btn[data-action="counsel-save"]').click()
+        if not await _until(page, lambda: chat.locator('.sheet-btn[data-action="counsel-keep"]').is_visible(), 25):
+            fails.append("iphone: no 'Keep in chat' after saving")
+        ps = _prompts(conv_dir)[-1]
+        if "[counsel: save" not in ps or "explicitly asked to save" not in ps:
+            fails.append(f"iphone: save prompt wrong {ps[:160]!r}")
+        await _shot(page, out, "counsel-saved-iphone")
+        await chat.locator('.sheet-btn[data-action="counsel-keep"]').click()
+        if await chat.locator(".chat-bubble.counsel").count() < 2:
+            fails.append("iphone: kept session's rows missing")
+        if await page.evaluate("localStorage.getItem('alice-chat:counsel-open')"):
+            fails.append("iphone: open-session marker left after Keep")
+        # Reload mid-session → offered to discard it.
+        await _start(chat, page, out, "iphone-2", fails)
+        await _until(page, lambda: page.evaluate("!!localStorage.getItem('alice-chat:counsel-open')"), 8)
+        await page.wait_for_timeout(2500)
+        await page.reload()
+        await chat.locator(".voice-btn.modes").wait_for(state="visible", timeout=10000)
+        if not await _until(page, lambda: chat.locator('.sheet-btn[data-action="counsel-discard"]').is_visible(), 6):
+            fails.append("iphone: no recovery offer after reload mid-session")
+        await _shot(page, out, "counsel-recover-iphone")
+        if errors:
+            fails.append(f"iphone page errors: {errors[:3]}")
+        await browser.close()
+    return fails
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="/tmp/counsel-shots")
+    args = ap.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    os.environ["ALICE_CONSOLE_VOICE"] = "fake"
+    os.environ["FAKE_COUNSEL_REPLIES"] = json.dumps(REPLIES)
+    llm_calls: list[str] = []
+    rows: list[dict] = []
+    sends: list[dict] = []
+    ports = {"status": vlb.free_port(), "llama": vlb.free_port(), "llm": vlb.free_port()}
+    assert vlb.serve(vvc.fake_status_site(rows, sends), ports["status"])
+    assert vlb.serve(fake_llm(llm_calls), ports["llm"])
+    extra = {"ALICE_CONSOLE_LLM_PROXY_URL": f"http://127.0.0.1:{ports['llm']}"}
+    fails: list[str] = []
+    with tempfile.TemporaryDirectory() as td:
+        wav = Path(td) / "mic.wav"
+        vvc.make_wav(wav, seconds=PERIOD_S)
+        bindir = Path(td) / "bin"
+        bindir.mkdir()
+        (bindir / "podman").write_text(FAKE_PODMAN)
+        (bindir / "podman").chmod(0o755)
+        conv_dir = Path(td) / "conv"
+        conv_dir.mkdir()
+        os.environ["FAKE_CONV_DIR"] = str(conv_dir)
+        root = Path(td) / "podman-exec"
+        root.mkdir()
+        proc, base = vlb.start_console(root, "podman-exec", ports, bindir, extra)
+        try:
+            fails += asyncio.run(run_desktop(base, out, wav, conv_dir, llm_calls))
+        finally:
+            proc.terminate()
+            proc.wait(10)
+        if fails:
+            print((root / "console.log").read_text()[-3000:])
+    for f in fails:
+        print("FAIL", f)
+    print(f"screenshots: {out}")
+    print("OK" if not fails else f"{len(fails)} failure(s)")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

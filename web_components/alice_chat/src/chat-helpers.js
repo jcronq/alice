@@ -1074,3 +1074,203 @@ export function fmtClock(iso) {
   if (!Number.isFinite(t)) return "";
   return new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 }
+
+// ── counselor mode (a couples counselor in the room; silent by default) ──
+// The decider (backend/counselor.py) runs on a rolling window, never per
+// fragment: after COUNSEL_MIN_NEW_LINES fresh lines (debounced), or after a
+// long quiet. The server owns the cooldown / back-off; the client adds a
+// floor so it can't fire twice in a row on its own.
+export const COUNSEL_MIN_NEW_LINES = 2;
+export const COUNSEL_DECIDE_DEBOUNCE_MS = 2500;
+export const COUNSEL_QUIET_CHECK_MS = 80000;   // a silence this long → ask the decider once
+export const COUNSEL_CLIENT_FLOOR_MS = 20000;  // never two auto turns closer than this
+export const COUNSEL_DECIDE_LINES = 24;        // lines posted to the decider
+export const COUNSEL_WINDOW_LINES = 30;        // lines since Alice last spoke, sent with a turn
+export const COUNSEL_CLOSE_LINES = 120;        // the closing pass sees up to this much
+export const COUNSEL_LOUD_DB = 6;              // a clip this much louder than the session median
+export const COUNSEL_OPEN_KEY = "alice-chat:counsel-open";
+
+// Spoken TO Alice ("Alice, …", "hey Alice", "…, Alice?"), not about her.
+// Same rule as counselor.py's _ALICE.
+const COUNSEL_ALICE_RE = /^\W*(?:(?:hey|hi|ok|okay|so|um|uh)\W+)?alice\b|\balice\s*[,?!]|,\s*alice\b/i;
+export function counselAddressed(text) {
+  return COUNSEL_ALICE_RE.test(String(text || ""));
+}
+
+// One clip's speech time split over its lines by word share (talk time).
+export function splitClipMs(lines, clipMs) {
+  const w = (lines || []).map(l => (String(l.text || "").match(/[A-Za-z0-9']+/g) || []).length);
+  const total = w.reduce((a, b) => a + b, 0) || 1;
+  return (lines || []).map((l, i) => ({...l, ms: Math.round((Number(clipMs) || 0) * w[i] / total)}));
+}
+
+// "Jason (overlapping)" / "Jason?" → "Jason"; "(overlapping)" → "".
+export function baseSpeaker(sp) {
+  return String(sp || "").replace(/\(.*?\)/g, "").trim().replace(/\?$/, "").trim();
+}
+
+// Talk time per partner over lines: {name: {ms, share}}, total ms.
+export function counselTalk(lines, partners) {
+  const per = {};
+  for (const p of partners || []) per[p] = 0;
+  for (const l of lines || []) {
+    const n = baseSpeaker(l.speaker).toLowerCase();
+    const key = (partners || []).find(p => p.toLowerCase() === n);
+    if (key) per[key] += Number(l.ms) || 0;
+  }
+  const total = Object.values(per).reduce((a, b) => a + b, 0);
+  const out = {};
+  for (const p of partners || []) out[p] = {ms: per[p], share: total ? per[p] / total : 0};
+  return {per: out, total};
+}
+
+function fmtDur(ms) {
+  const s = Math.round((Number(ms) || 0) / 1000);
+  return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s` : `${s}s`;
+}
+
+export function counselTalkText(lines, partners) {
+  const t = counselTalk(lines, partners);
+  if (!t.total) return "";
+  return (partners || []).map(p => `${p} ${fmtDur(t.per[p].ms)} (${Math.round(t.per[p].share * 100)}%)`).join(", ");
+}
+
+export const COUNSEL_ACTIONS = {
+  open: "opening",
+  reflect: "reflect",
+  deescalate: "de-escalate",
+  rebalance: "rebalance",
+  checkin: "check-in",
+  close: "wrapping up",
+  respond: "asked by name",
+  manual: "asked",
+  safety: "safety",
+  closing: "closing",
+  save: "save summary",
+};
+export const COUNSEL_HEADER_RE = /^\[counsel: ([a-z]{3,12})(?: · ([^\]\n]{1,80}))?\]\n/;
+
+function counselMove(action, {a, b, reason, quiet, dominant}) {
+  const why = reason ? ` (The decider's reason: ${reason}.)` : "";
+  switch (action) {
+    case "open":
+      return `Open the session: welcome ${a} and ${b}, set two or three ground rules in a sentence `
+        + "(one person at a time; speak for yourself; you'll mostly listen and only step in now and then), "
+        + "and ask what each of them wants to talk about today.";
+    case "reflect":
+      return `Reflect: briefly mirror back what each of them just said, especially a feeling or need that `
+        + `was missed or that just landed, then hand it back to them with a question.${why}`;
+    case "deescalate":
+      return "Slow things down: gently name that it's getting heated (no blame, no verdict on who's right), "
+        + `suggest a breath or a short pause, and invite one of them to say what they need, one at a time.${why}`;
+    case "rebalance":
+      return `Rebalance: warmly invite ${quiet || "the quieter partner"} to share their side, without `
+        + `criticising ${dominant || "the other"} for talking.${why}`;
+    case "checkin":
+      return "It's been quiet for a while. Check in softly: how are they each doing, and do they want to "
+        + "stay on this or move on?";
+    case "close":
+      return "They sound like they're wrapping up. Ask if they'd like to close with a short summary; "
+        + "don't end the session yourself.";
+    case "respond":
+      return "One of them spoke to you by name: answer what they asked, as their counselor (still brief, "
+        + "still neutral).";
+    case "manual":
+      return "Someone tapped Ask: offer one helpful counselor move for where the conversation is now.";
+    case "safety":
+      return "SAFETY: the window may describe abuse, threats, danger or self-harm. Do NOT do a joint "
+        + "counselling move or ask them to work it out together. Gently pause the conversation, say that "
+        + "safety comes first, and offer individual support: each can talk to someone privately (US: call "
+        + "or text 988 for a crisis; National Domestic Violence Hotline 1-800-799-7233, or text START to "
+        + "88788; 911 if anyone is in immediate danger). Don't diagnose or assign blame." + why;
+    case "closing":
+      return "Close the session (they tapped Wrap up). In 3-5 short spoken sentences: what each of them "
+        + "said they need, any agreements they made, and one gentle suggested next step. Then thank them. "
+        + "If they made no agreements, say so kindly; don't invent any.";
+    case "save":
+      return `${a} and ${b} explicitly asked to save a summary of this session. Save ONE short note: what `
+        + "each needs, the agreements, the next step. No transcript, no quotes, nothing else. Then confirm "
+        + "in one sentence.";
+    default:
+      return "Offer one brief counselor move.";
+  }
+}
+
+// The message Speaking gets for one counselor turn. Line 1 is a marker the
+// chat UI reads; line 2 frames the turn; then talk-time stats + decider
+// reason; then the transcript window ("Name: words" lines).
+export function counselMessage({action = "manual", reason = "", partners = [], lines = [],
+                                sessionLines = [], quiet = "", dominant = "", voice = ""}) {
+  const [a = "the first partner", b = "the second partner"] = partners;
+  const label = COUNSEL_ACTIONS[action] || COUNSEL_ACTIONS.manual;
+  const r = String(reason || "").replace(/[\]\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  const note = `(Counselor mode: you're sitting with ${a} and ${b} as a couples counselor while they talk `
+    + "to each other. Be warm and neutral; never take sides. Speak to both of them by name. 1-3 short "
+    + "sentences, spoken aloud (no lists, no markdown). Ask rather than prescribe. The transcript is from "
+    + "speech: words may be misheard and speaker labels come from voice ID and can be wrong. PRIVATE "
+    + "SESSION: do not write anything from it to memory, notes, the vault, tasks or any log, and don't "
+    + "mention it elsewhere, unless they explicitly ask you to save. If anything suggests abuse, threats, "
+    + "danger or self-harm, stop joint counselling: pause gently and offer individual resources. "
+    + "Voice cues (energy, pitch, pace, emotion) are rough machine estimates: let them guide your tone "
+    + "and you may gently name what you notice (\"it feels like things are heating up\"), but never "
+    + "recite the numbers or label anyone's emotions for them. "
+    + counselMove(action, {a, b, reason: r, quiet, dominant}) + ")";
+  const stats = [];
+  const sess = counselTalkText(sessionLines, partners);
+  if (sess) stats.push(`Talk time this session: ${sess}.`);
+  const recent = counselTalkText(lines.filter(l => l.fresh !== false), partners);
+  if (recent && lines.length) stats.push(`Since you last spoke: ${recent}.`);
+  const vtxt = String(voice || "").replace(/[\n()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
+  if (vtxt) stats.push(`Voice, vs each person's own usual: ${vtxt}.`);
+  if (r) stats.push(`Why now: ${r}.`);
+  const body = (lines || []).map(l => `${l.speaker || "Speaker"}: ${String(l.text || "").replace(/\s*\n\s*/g, " ")}`);
+  return `[counsel: ${action}${r ? " · " + r : ""}]\n${note}\n`
+    + (stats.length ? `(${stats.join(" ")})\n` : "") + body.join("\n");
+}
+
+export function parseCounselMessage(text) {
+  const t = String(text || "");
+  const m = t.match(COUNSEL_HEADER_RE);
+  if (!m) return null;
+  let rest = t.slice(m[0].length);
+  for (const pre of ["(Counselor mode", "(Talk time", "(Since you", "(Voice", "(Why now"]) {
+    if (rest.startsWith(pre)) {
+      const nl = rest.indexOf("\n");
+      rest = nl === -1 ? "" : rest.slice(nl + 1);
+    }
+  }
+  const lines = rest.split("\n").map(s => s.trim()).filter(Boolean).map(s => {
+    const mm = s.match(LINE_LABEL_RE);
+    return mm ? {speaker: mm[1].trim(), text: mm[2].trim()} : {speaker: "", text: s};
+  });
+  return {action: m[1], label: COUNSEL_ACTIONS[m[1]] || m[1], reason: (m[2] || "").trim(), lines};
+}
+
+// Lines posted to the decider: the newest COUNSEL_DECIDE_LINES, each with
+// ``fresh`` (heard since Alice last spoke). Echo (Alice's own voice picked
+// up by the mic) never reaches it.
+export function counselDecideLines(lines, sentUpto, max = COUNSEL_DECIDE_LINES) {
+  const out = [];
+  (lines || []).forEach((l, i) => {
+    if (l.echo) return;
+    out.push({speaker: l.speaker, text: l.text, ms: l.ms || 0, loud: !!l.loud, fresh: i >= sentUpto,
+              ...(l.affect ? {affect: l.affect} : {})});
+  });
+  return out.slice(-max);
+}
+
+// Earlier utterances' affect (everything before the posted window): what
+// the decider builds each speaker's own baseline from.
+export function counselHistory(lines, windowLen, max = 200) {
+  const heard = (lines || []).filter(l => !l.echo);
+  return heard.slice(0, Math.max(0, heard.length - windowLen))
+    .filter(l => l.affect).slice(-max).map(l => ({speaker: l.speaker, affect: l.affect}));
+}
+
+// Median of a list (the session's clip-loudness baseline).
+export function median(xs) {
+  const a = (xs || []).filter(Number.isFinite).slice().sort((x, y) => x - y);
+  if (!a.length) return null;
+  const m = a.length >> 1;
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}

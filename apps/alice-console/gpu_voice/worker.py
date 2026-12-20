@@ -1,6 +1,6 @@
 """The GPU model in its own process (spawned by server.py, killed on idle).
 
-    python worker.py sepformer
+    python worker.py sepformer | ser
 
 A separate process makes "unload" exact: killing it gives every byte of
 VRAM back, which matters on a card shared with test ComfyUI.
@@ -11,6 +11,8 @@ original stdout (libraries' prints are pushed to stderr → journal):
     → {"ready": true, "sr": 8000, "load_s": 4.1}                  once, after load
     ← {"op": "separate", "path": "/tmp/x.wav"}
     → {"done": true, "sr": 8000, "stems": ["<b64 wav>", "<b64 wav>"], "gen_s": 0.2}
+    ← {"op": "emotion", "path": "/tmp/x.wav", "segments": [[0.0, 1.2], ...]}
+    → {"done": true, "sr": 16000, "scores": [{"a":…, "v":…, "d":…} | null, ...], "gen_s": 0.1}
     → {"error": "...", "oom": false}                               on failure
 """
 from __future__ import annotations
@@ -80,7 +82,77 @@ class SepFormer:
         return stems
 
 
-ENGINES = {"sepformer": SepFormer}
+class SER:
+    """Dimensional speech emotion: audeering wav2vec2-large-robust-12-ft-
+    emotion-msp-dim (CC-BY-NC-SA-4.0: personal / non-commercial use).
+    16 kHz in; arousal, dominance, valence out (~0-1). fp16 on the GPU."""
+
+    REPO = "audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim"
+    SR = 16000
+    MIN_S = 0.4
+
+    def __init__(self) -> None:
+        import torch
+        import torch.nn as nn
+        from transformers import Wav2Vec2FeatureExtractor
+        from transformers.models.wav2vec2.modeling_wav2vec2 import (
+            Wav2Vec2Model, Wav2Vec2PreTrainedModel)
+
+        class RegressionHead(nn.Module):
+            def __init__(self, config):
+                super().__init__()
+                self.dense = nn.Linear(config.hidden_size, config.hidden_size)
+                self.dropout = nn.Dropout(config.final_dropout)
+                self.out_proj = nn.Linear(config.hidden_size, config.num_labels)
+
+            def forward(self, x):
+                x = self.dropout(x)
+                x = torch.tanh(self.dense(x))
+                return self.out_proj(self.dropout(x))
+
+        class EmotionModel(Wav2Vec2PreTrainedModel):
+            def __init__(self, config):
+                super().__init__(config)
+                self.config = config
+                self.wav2vec2 = Wav2Vec2Model(config)
+                self.classifier = RegressionHead(config)
+                self.init_weights()
+
+            def forward(self, input_values):
+                h = self.wav2vec2(input_values)[0]
+                return self.classifier(torch.mean(h, dim=1))
+
+        cache = os.path.join(MODEL_DIR, "ser")
+        self.proc = Wav2Vec2FeatureExtractor.from_pretrained(self.REPO, cache_dir=cache)
+        self.m = EmotionModel.from_pretrained(self.REPO, cache_dir=cache).to("cuda").half().eval()
+        self.sr = self.SR
+
+    def emotion(self, path: str, segments: list) -> list:
+        import numpy as np
+        import soundfile as sf
+        import torch
+        import torchaudio.functional as F
+
+        x, sr = sf.read(path, dtype="float32", always_2d=True)
+        y = torch.from_numpy(x.mean(axis=1))
+        if sr != self.SR:
+            y = F.resample(y.unsqueeze(0), sr, self.SR)[0]
+        y = y.numpy()
+        segs = segments or [[0.0, len(y) / self.SR]]
+        out = []
+        for a, b in segs[:16]:
+            s = y[max(0, int(float(a) * self.SR)):max(0, int(float(b) * self.SR))]
+            if len(s) < self.MIN_S * self.SR:
+                out.append(None)
+                continue
+            iv = self.proc(s, sampling_rate=self.SR, return_tensors="np")["input_values"]
+            with torch.inference_mode():
+                adv = self.m(torch.from_numpy(np.asarray(iv)).to("cuda").half())[0].float().cpu().tolist()
+            out.append({"a": round(adv[0], 3), "d": round(adv[1], 3), "v": round(adv[2], 3)})
+        return out
+
+
+ENGINES = {"sepformer": SepFormer, "ser": SER}
 
 
 def main() -> None:
@@ -90,13 +162,17 @@ def main() -> None:
     for line in sys.stdin:
         try:
             req = json.loads(line)
-            if req.get("op") != "separate":
-                emit({"error": "unknown op"})
-                continue
             t = time.perf_counter()
-            stems = m.separate(req["path"])
-            emit({"done": True, "sr": m.sr, "gen_s": round(time.perf_counter() - t, 3),
-                  "stems": [base64.b64encode(s).decode() for s in stems]})
+            if req.get("op") == "separate" and hasattr(m, "separate"):
+                stems = m.separate(req["path"])
+                emit({"done": True, "sr": m.sr, "gen_s": round(time.perf_counter() - t, 3),
+                      "stems": [base64.b64encode(s).decode() for s in stems]})
+            elif req.get("op") == "emotion" and hasattr(m, "emotion"):
+                scores = m.emotion(req["path"], req.get("segments") or [])
+                emit({"done": True, "sr": m.sr, "gen_s": round(time.perf_counter() - t, 3),
+                      "scores": scores})
+            else:
+                emit({"error": "unknown op"})
         except Exception as e:  # keep the model loaded; report and carry on
             import torch
 

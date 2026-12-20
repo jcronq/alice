@@ -2,6 +2,8 @@
 
     GET  /health                    → {"ok", "gpu", "free_mb", "loaded", ...}
     POST /separate  multipart audio → {"sr", "stems": [b64 wav, b64 wav], "ms", ...}
+    POST /emotion   multipart audio + segments (JSON [[s, e], ...]) →
+                    {"scores": [{"a", "v", "d"} | null, ...], "ms", ...}
 
 Runs on the grandparents' 3070 box (10.200.0.2), listening only on the
 WireGuard address; every route needs ``Authorization: Bearer <token>``
@@ -29,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 GPU = os.environ.get("ALICE_VOICE_GPU", "0")
@@ -46,6 +48,9 @@ MAX_AUDIO_S = 15.0           # SepFormer memory grows with length; clips are sec
 # Headroom to start the model: weights ~0.11 GB + CUDA context + activations
 # for a 15 s clip at 8 kHz (a 10 s clip peaks ~1.4 GB). See README.
 NEED_MB = int(os.environ.get("ALICE_VOICE_SEP_NEED_MB", "2000"))
+# SER: wav2vec2-large in fp16 (~0.65 GB) + activations for a 30 s clip.
+SER_NEED_MB = int(os.environ.get("ALICE_VOICE_SER_NEED_MB", "2500"))
+MAX_SER_AUDIO_S = 30.0
 
 
 def read_token(path: Path | None = None) -> str:
@@ -164,6 +169,11 @@ class Worker:
 
 
 SEP = Worker("sepformer", NEED_MB)
+SER = Worker("ser", SER_NEED_MB)
+
+
+def workers() -> dict[str, Worker]:
+    return {"separate": SEP, "emotion": SER}
 _TOKEN: str | None = None
 
 
@@ -184,14 +194,16 @@ async def lifespan(_app: FastAPI):
     async def reaper() -> None:
         while True:
             await asyncio.sleep(30)
-            await SEP.reap_if_idle()
+            for w in workers().values():
+                await w.reap_if_idle()
 
     task = asyncio.create_task(reaper())
     try:
         yield
     finally:
         task.cancel()
-        await SEP.stop()
+        for w in workers().values():
+            await w.stop()
 
 
 app = FastAPI(title="alice-voice-gpu", docs_url=None, redoc_url=None, openapi_url=None,
@@ -201,18 +213,75 @@ app = FastAPI(title="alice-voice-gpu", docs_url=None, redoc_url=None, openapi_ur
 @app.get("/health", dependencies=[Depends(require_token)])
 async def health() -> JSONResponse:
     loaded: dict[str, Any] = {}
-    if SEP.alive:
-        pid = SEP.info.get("pid")
-        loaded["separate"] = {
-            "engine": SEP.engine, "pid": pid,
+    for name, w in workers().items():
+        if not w.alive:
+            continue
+        pid = w.info.get("pid")
+        loaded[name] = {
+            "engine": w.engine, "pid": pid,
             "vram_mb": await asyncio.to_thread(proc_vram_mb, pid) if pid else None,
-            "idle_s": round(time.monotonic() - SEP.last_used, 1) if SEP.last_used else None,
-            "load_s": SEP.info.get("load_s"),
+            "idle_s": round(time.monotonic() - w.last_used, 1) if w.last_used else None,
+            "load_s": w.info.get("load_s"),
         }
     return JSONResponse({"ok": True, "gpu": int(GPU), "free_mb": await asyncio.to_thread(gpu_free_mb),
-                         "need_mb": {"separate": SEP.need_mb}, "idle_unload_s": IDLE_S,
-                         "loaded": loaded, "jobs_running": int(SEP.lock.locked()),
-                         "endpoints": ["separate"]})
+                         "need_mb": {k: w.need_mb for k, w in workers().items()}, "idle_unload_s": IDLE_S,
+                         "loaded": loaded,
+                         "jobs_running": sum(int(w.lock.locked()) for w in workers().values()),
+                         "endpoints": list(workers())})
+
+
+async def _upload(audio: UploadFile, max_s: float) -> tuple[Path, float]:
+    """Spool an upload to a temp file (caller unlinks); → (path, seconds)."""
+    suffix = Path(audio.filename or "clip.wav").suffix[:8] or ".wav"
+    fd, name = tempfile.mkstemp(suffix=suffix, prefix="alice-voice-")
+    path = Path(name)
+    try:
+        n = 0
+        with os.fdopen(fd, "wb") as fh:
+            while chunk := await audio.read(1 << 20):
+                n += len(chunk)
+                if n > MAX_AUDIO_BYTES:
+                    raise HTTPException(status_code=413, detail="clip too large")
+                fh.write(chunk)
+        dur = await asyncio.to_thread(_duration_s, path)
+        if dur is None:
+            raise HTTPException(status_code=400, detail="undecodable audio (wav/flac/ogg)")
+        if dur > max_s:
+            raise HTTPException(status_code=413, detail=f"clip over {max_s:.0f} s")
+        return path, dur
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+@app.post("/emotion", dependencies=[Depends(require_token)])
+async def emotion(audio: UploadFile, segments: str | None = Form(None)) -> JSONResponse:
+    """Arousal / valence / dominance per segment (seconds; whole clip when
+    none). Segments under 0.4 s score null."""
+    t0 = time.perf_counter()
+    try:
+        segs = json.loads(segments) if segments else []
+        segs = [[float(a), float(b)] for a, b in segs][:16]
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="segments: JSON [[start, end], ...]")
+    path, dur = await _upload(audio, MAX_SER_AUDIO_S)
+    try:
+        try:
+            msg = await SER.call({"op": "emotion", "path": str(path), "segments": segs})
+        except Busy as e:
+            raise HTTPException(status_code=503, detail=f"busy: {e}")
+        except (asyncio.TimeoutError, RuntimeError) as e:
+            raise HTTPException(status_code=502, detail=f"worker failed ({type(e).__name__})")
+        if "error" in msg:
+            if msg.get("oom"):
+                raise HTTPException(status_code=503, detail="busy: gpu out of memory")
+            raise HTTPException(status_code=500, detail=msg["error"])
+        return JSONResponse({"scores": msg["scores"], "duration_s": round(dur, 3),
+                             "gen_ms": round(msg["gen_s"] * 1000, 1), "cold": msg["cold"],
+                             "model": "audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim",
+                             "ms": round((time.perf_counter() - t0) * 1000, 1)})
+    finally:
+        path.unlink(missing_ok=True)
 
 
 @app.post("/separate", dependencies=[Depends(require_token)])
