@@ -247,6 +247,34 @@ SCENARIOS: dict[str, list[dict]] = {
         {"type": "fire", "at": 9000},
     ],
     # 6b. noise while Alice is thinking never drops her reply
+    # live 2026-12-20 15:53: the stitched message went out again, unchanged.
+    # A resume that repeats the sent words doesn't supersede…
+    "resume_repeats_sent_words": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
+        {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "Tell me about the trip.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 3600},
+        {"type": "vad_start", "at": 4500}, {"type": "vad_end", "at": 5000},
+        {"type": "clip_transcribed", "at": 5200, "capture_start": 4500, "text": "About the trip.",
+         "speaker": "unknown", "confidence": "none"},
+        {"type": "fire", "at": 9000},
+        {"type": "reply_arrived", "at": 9100, "kind": "reply", "key": "real"},
+    ],
+    # …and a continuation left with no new words (its clip re-heard as noise)
+    # is never sent: the supersede is undone and the earlier turn stands.
+    "continuation_without_new_words": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
+        {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "Tell me about the trip.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 3600},
+        {"type": "vad_start", "at": 4500}, {"type": "vad_end", "at": 5000},
+        {"type": "clip_transcribed", "at": 5200, "capture_start": 4500, "text": "Especially the hotel.",
+         "speaker": "unknown", "confidence": "none"},
+        {"type": "clip_transcribed", "at": 5300, "capture_start": 4500, "text": "", "noise": True},
+        {"type": "fire", "at": 9000},
+        {"type": "snap", "at": 9010},
+        {"type": "reply_arrived", "at": 9100, "kind": "reply", "key": "real"},
+    ],
     "noise_while_thinking_keeps_turn": [
         {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
         {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "Tell me about the trip.",
@@ -376,6 +404,9 @@ out.windows = {
 };
 out.labels = [tm.tmLabel("jason", "high"), tm.tmLabel("jason", "low"), tm.tmLabel("unknown", "none"),
               tm.tmLabel("short", "none"), tm.tmLabel("you", "none")];
+out.newWords = [tm.tmNewWords("Tell me about the trip.", "Tell me about the trip."),
+                tm.tmNewWords("Tell me about the trip.", "Um, the trip. The hotel."),
+                tm.tmNewWords("Tell me about the trip.", "uh, um")];
 out.cont = tm.parseContinuation(tm.continuationText("Tell me about the trip.", "Tell me about the trip. Especially the hotel."));
 console.log(JSON.stringify(out));
 """
@@ -557,6 +588,24 @@ def test_noise_while_thinking_does_not_supersede(out):
     assert o["snaps"][0]["alice"] == "thinking"
     assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"real": "speak"}
     assert o["turns"]["1"]["status"] == "answered"
+
+
+def test_resume_repeating_sent_words_keeps_turn(out):
+    o = out["resume_repeats_sent_words"]
+    assert not _fx(o, "supersede") and len(_fx(o, "send")) == 1
+    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"real": "speak"}
+
+
+def test_continuation_without_new_words_is_not_sent(out):
+    o = out["continuation_without_new_words"]
+    assert len(_fx(o, "supersede")) == 1
+    assert len(_fx(o, "send")) == 1                           # never re-sent
+    un = _fx(o, "unsupersede")
+    assert len(un) == 1 and un[0]["turn"] == 1
+    assert o["snaps"][0]["alice"] == "thinking" and o["snaps"][0]["utt"] == "soft"
+    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"real": "speak"}
+    assert o["turns"]["1"]["status"] == "answered"
+    assert out["newWords"] == [[], ["hotel"], []]
 
 
 def test_reply_beats_tentative_resume(out):

@@ -239,6 +239,7 @@ import {
 } from "./chat-helpers.js";
 import {
   tmInit,
+  TM_WINDOW_CONV_MS,
   tmStep,
   tmCanSpeak,
   tmDebug,
@@ -4282,7 +4283,7 @@ export class AliceChatElement extends HTMLElement {
     try { pauses = JSON.parse(localStorage.getItem(TM_PAUSES_KEY) || "null"); } catch {}
     const c = {
       state: "starting", vad: vadInit(), ring: [], utter: null,
-      tm: resume || tmInit({at: performance.now(), pauses}),
+      tm: resume || tmInit({at: performance.now(), pauses, windowDefaultMs: TM_WINDOW_CONV_MS}),
       timers: new Set(), verdicts: new Map(), replies: new Map(),
       turnClient: new Map(), clientTurn: new Map(), soft: new Set(), superseded: new Set(),
       clipRes: new Map(), inflight: 0, idle: 0, metric: null, micPaused: false, note: "",
@@ -4360,6 +4361,7 @@ export class AliceChatElement extends HTMLElement {
       case "bubble": this._convBubble(c, e); break;
       case "send": this._convSend(c, e); break;
       case "supersede": this._convSupersede(c, e); break;
+      case "unsupersede": this._convUnsupersede(c, e); break;
       case "commit": this._convCommit(c, e); break;
       case "play":
         if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
@@ -4426,6 +4428,17 @@ export class AliceChatElement extends HTMLElement {
       voiceToken: single ? e.tokens[0].token : null,
       voiceTokens: single ? null : e.tokens, speaker: sp, voiceMode: "conversation"})
       .then(() => { if (c.metric) c.metric.sent = performance.now(); });
+  }
+
+  // The resumed speech added nothing: the earlier turn is live again.
+  _convUnsupersede(c, e) {
+    const cid = c.turnClient.get(e.turn);
+    this._removeLiveBubble(e.utt);
+    if (!cid) return;
+    c.superseded.delete(cid);
+    c.soft.add(cid);
+    const el = this._rowElByClient(cid);
+    if (el) el.classList.remove("superseded");
   }
 
   _convSupersede(c, e) {
@@ -4659,7 +4672,7 @@ export class AliceChatElement extends HTMLElement {
     // fast; the rest of what he says is the next clip of the same utterance.
     const tent = !!c.tm.tentative;
     const {st, event} = vadStep(c.vad, frameDb(chunk), frameMs, {playing,
-      flat: c.vad.inSpeech ? null : frameFlatness(chunk, mic.rate),
+      flat: frameFlatness(chunk, mic.rate),   // in speech too: a breath is silence
       maxMs: tent ? CONV_TENTATIVE_CUT_MS : undefined,
       endSilenceMs: tent ? CONV_TENTATIVE_END_SILENCE_MS : undefined});
     c.vad = st;

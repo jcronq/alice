@@ -663,7 +663,7 @@ export const CONV_END_SILENCE_MS = 800;   // trailing silence that ends a turn
 export const CONV_PREROLL_MS = 500;       // audio kept from before speech onset
 export const CONV_TRAIL_KEEP_MS = 300;    // trailing silence kept in the clip
 export const CONV_MIN_SPEECH_MS = 300;    // voiced time below this = noise, dropped
-export const CONV_MAX_UTTER_MS = 60000;   // force-end a run-on utterance
+export const CONV_MAX_UTTER_MS = 30000;   // force-end a run-on utterance (backstop; the turn machine joins the next clip)
 export const CONV_IDLE_MS = 120000;       // no speech for this long → exit
 export const VAD_ONSET_MS = 120;          // voiced run needed to start an utterance
 export const VAD_ONSET_PLAYING_MS = 300;  // …while Alice is talking (barge-in: sustained speech only)
@@ -795,44 +795,109 @@ export function frameFlatness(chunk, rate) {
   return Math.exp(logSum / cnt) / (sum / cnt);
 }
 
+// Noise floor = a low percentile of the recent background, not a minimum
+// tracker: real room tone (and what the browser's noise suppressor leaves
+// of it) jumps 5–15 dB frame to frame, and a floor that hugs the troughs
+// put ordinary room sound "over the floor", so an utterance never ended
+// (Jason's room, 2026-12-20: clips ran 9–12 s past his last word).
+export const VAD_FLOOR_WIN_MS = 4000;     // background history window
+export const VAD_FLOOR_PCT = 0.2;         // floor = this percentile of it
+export const VAD_NOISE_PCT = 0.9;         // the room's own loud end…
+export const VAD_NOISE_PAD_DB = 3;        // …voiced must clear it by this much
+export const VAD_NOISE_SPAN_MAX_DB = 12;  // …counted at most this far over the floor
+// End of an utterance is judged against his own voice, too: once he's
+// spoken, sound this far under his speech level is not him (a baby
+// breathing on his shoulder, a fridge, the room) and counts as silence.
+export const VAD_END_DROP_DB = 20;
+export const VAD_PEAK_DECAY_DB_S = 1.5;   // speech reference sags this fast in a pause
+// …and a sound right after he stops (a reopen that would join the message)
+// must come within this much of his voice to count as him again (stricter
+// than VAD_END_DROP_DB, so a sound between the two can't flap end/start);
+// the bar relaxes back to the room's at VAD_PEAK_DECAY_DB_S.
+export const VAD_REOPEN_DROP_DB = 16;
+// In speech, a frame whose spectrum is noise-flat (breath, hiss, rustle) is
+// not voice, however loud. Per-frame and looser than the onset gate: his
+// consonants are flat too, but they are short and VAD_RESUME_MS bridges them.
+export const VAD_FLAT_FRAME_MAX = 0.12;
+// In a pause, a voiced blip shorter than this doesn't restart the silence
+// clock (a click, one breath frame); real speech resuming is a syllable.
+export const VAD_RESUME_MS = 120;
+
 export function vadInit() {
-  return {floor: null, inSpeech: false, onsetMs: 0, speechMs: 0, silenceMs: 0, totalMs: 0,
-          onE: 0, onF: 0};
+  return {floor: null, noise: null, hist: [], lift: 0, ref: null,
+          inSpeech: false, onsetMs: 0, speechMs: 0, silenceMs: 0, totalMs: 0,
+          runMs: 0, onE: 0, onF: 0, pend: []};
+}
+
+function pctOf(sorted, p) {
+  return sorted[Math.min(sorted.length - 1, Math.floor(p * (sorted.length - 1) + 0.5))];
 }
 
 // One frame of the VAD. Returns ``{st, event}``; event is "start" (speech
-// began — includes the onset run), "end" (CONV_END_SILENCE_MS of silence
-// after speech, or the max length) or null. ``playing``: Alice's TTS is
-// audible, so the bar is higher (echo the canceller missed must not
-// barge in on her). ``flat``: the frame's spectral flatness (frameFlatness;
-// only needed while not in speech); when given, the onset run must also be
-// speech-shaped (energy-weighted flatness ≤ VAD_FLAT_MAX), so clatter /
-// hiss / rustle that is merely loud doesn't start an utterance.
+// began — includes the onset run), "end" (``endSilenceMs`` of silence after
+// speech, or ``maxMs``) or null. ``playing``: Alice's TTS is audible, so the
+// bar is higher (echo the canceller missed must not barge in on her).
+// ``flat``: the frame's spectral flatness (frameFlatness). When given, the
+// onset run must be speech-shaped (energy-weighted flatness ≤ VAD_FLAT_MAX),
+// so clatter / hiss that is merely loud doesn't start an utterance, and in
+// speech a noise-flat frame counts as silence.
 export function vadStep(prev, db, frameMs, {playing = false, flat = null,
     endSilenceMs = CONV_END_SILENCE_MS, maxMs = CONV_MAX_UTTER_MS} = {}) {
   const st = {...prev};
-  if (st.floor === null) st.floor = Math.max(db, -90);
+  if (!Number.isFinite(db)) db = -120;
+  const hist = prev.hist || [];
+  const sorted = hist.length ? [...hist].sort((a, b) => a - b) : null;
+  const base = sorted ? pctOf(sorted, VAD_FLOOR_PCT) : Math.max(db, -90);
+  const noise = sorted ? pctOf(sorted, VAD_NOISE_PCT) : base;
+  // ``lift``: a sound that never stops (the TV comes on) rides the floor up
+  // at VAD_FLOOR_RISE_DB_S even while it reads as voiced, so it can't hold
+  // "speech" forever; speech has gaps that pull it straight back down.
+  let lift = Math.min(prev.lift || 0, Math.max(0, db - base));
+  const floor = base + lift;
+  st.floor = floor; st.noise = noise;
   const margin = playing ? VAD_MARGIN_PLAYING_DB : VAD_MARGIN_DB;
   const minDb = playing ? VAD_MIN_PLAYING_DB : VAD_MIN_DB;
-  let thr = Math.max(st.floor + margin, minDb);
-  if (st.inSpeech) thr -= VAD_HANGOVER_DB;
-  const voiced = db > thr;
-  // Adaptive noise floor: falls fast, rises slowly — a steady fan / TV /
-  // dishwasher becomes floor in a few seconds; a word does not (the gaps
-  // between syllables pull it back down).
-  if (db < st.floor) st.floor = st.floor * 0.7 + db * 0.3;
-  else if (!voiced) st.floor += (db - st.floor) * 0.02;
-  else st.floor = Math.min(db, st.floor + VAD_FLOOR_RISE_DB_S * frameMs / 1000);
+  const roomThr = Math.max(floor + margin, Math.min(noise, base + VAD_NOISE_SPAN_MAX_DB) + VAD_NOISE_PAD_DB, minDb);
+  let thr = roomThr;
+  // His voice as reference: decays in a pause; set by his speech.
+  let ref = prev.ref == null ? null : prev.ref - VAD_PEAK_DECAY_DB_S * frameMs / 1000;
+  if (ref != null && ref < floor + margin) ref = null;
+  if (st.inSpeech) thr = Math.max(thr - VAD_HANGOVER_DB, ref == null ? -Infinity : ref - VAD_END_DROP_DB);
+  else if (ref != null) thr = Math.max(thr, ref - VAD_REOPEN_DROP_DB);
+  const loud = db > thr;
+  const noisy = st.inSpeech && flat != null && flat > VAD_FLAT_FRAME_MAX;
+  const voiced = loud && !noisy;
+  if (db < floor) lift = Math.max(0, lift - (floor - db) * 0.3);
+  else if (voiced) lift = Math.min(Math.max(0, db - base), lift + VAD_FLOOR_RISE_DB_S * frameMs / 1000);
+  st.lift = lift;
+  // Background history: frames that are not part of an utterance. An onset
+  // run's frames wait in ``pend`` and join it only if the run never starts
+  // one (a clatter, a breath), so his first words don't read as "room".
+  // A run that lasted an onset but was gated (a clatter, a wordless sound)
+  // is an event, not room tone, and is dropped; so is anything loud by the
+  // room's own standard inside an utterance (his quieter words).
+  const cap = Math.max(8, Math.round(VAD_FLOOR_WIN_MS / Math.max(1, frameMs)));
+  const push = (xs) => { const h = [...hist, ...xs]; st.hist = h.length > cap ? h.slice(h.length - cap) : h; };
+  if (st.inSpeech) { if (db <= roomThr) push([db]); }
+  else if (voiced) st.pend = [...(prev.pend || []), db];
+  else {
+    const pend = prev.pend || [];
+    push(pend.length * frameMs < VAD_ONSET_MS ? [...pend, db] : [db]);
+    st.pend = [];
+  }
   let event = null;
   if (!st.inSpeech) {
     st.onsetMs = voiced ? st.onsetMs + frameMs : 0;
     // Shape of the onset run so far: energy-weighted flatness, decaying
     // over VAD_FLAT_TAU_MS (a door slam just before he speaks fades out).
-    if (!voiced) { st.onE = 0; st.onF = 0; }
-    else if (flat != null && flat >= 0) {
-      const d = Math.exp(-frameMs / VAD_FLAT_TAU_MS), e = Math.pow(10, db / 10);
-      st.onE = (st.onE || 0) * d + e;
-      st.onF = (st.onF || 0) * d + e * flat;
+    if (!voiced) { st.onE = 0; st.onF = 0; st.onPk = -Infinity; }
+    else {
+      st.onPk = Math.max(st.onPk == null ? -Infinity : st.onPk, db);
+      if (flat != null && flat >= 0) {
+        const d = Math.exp(-frameMs / VAD_FLAT_TAU_MS), e = Math.pow(10, db / 10);
+        st.onE = (st.onE || 0) * d + e;
+        st.onF = (st.onF || 0) * d + e * flat;
+      }
     }
     const shaped = !(st.onE > 0) || st.onF / st.onE <= VAD_FLAT_MAX;
     if (shaped && st.onsetMs >= (playing ? VAD_ONSET_PLAYING_MS : VAD_ONSET_MS)) {
@@ -840,19 +905,31 @@ export function vadStep(prev, db, frameMs, {playing = false, flat = null,
       st.speechMs = st.onsetMs;
       st.totalMs = st.onsetMs;
       st.silenceMs = 0;
+      st.runMs = st.onsetMs;
       st.onsetMs = 0;
       st.onE = 0; st.onF = 0;
+      ref = Math.max(ref == null ? -Infinity : ref, st.onPk);
+      st.onPk = -Infinity;
+      st.pend = [];
       event = "start";
     }
   } else {
     st.totalMs += frameMs;
-    if (voiced) { st.speechMs += frameMs; st.silenceMs = 0; }
-    else st.silenceMs += frameMs;
-    if (st.silenceMs >= endSilenceMs || st.totalMs >= maxMs) {
+    st.runMs = voiced ? (st.runMs || 0) + frameMs : 0;
+    if (voiced) {
+      st.speechMs += frameMs;
+      ref = Math.max(ref == null ? -Infinity : ref, db);
+      // A pause ends only on a sustained voiced run: blips keep it going.
+      if (!st.silenceMs || st.runMs >= VAD_RESUME_MS) st.silenceMs = 0;
+      else st.silenceMs += frameMs;
+    } else st.silenceMs += frameMs;
+    // Never on a voiced frame: a run in progress may be him resuming.
+    if ((st.silenceMs >= endSilenceMs && !voiced) || st.totalMs >= maxMs) {
       st.inSpeech = false;
       event = "end";
     }
   }
+  st.ref = ref;
   return {st, event};
 }
 

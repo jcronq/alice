@@ -30,6 +30,8 @@
 //   bubble {utt, text, status}    paint his live bubble: hearing|listening|soft|committed|dropped
 //   send {turn, utt, text, label, speaker, tokens, continues}
 //   supersede {turn, utt}         abandon an in-flight turn (interrupt it if the backend can)
+//   unsupersede {turn, utt}       undo a supersede: the resumed speech added no
+//                                 words, so the earlier turn stands again
 //   commit {utt, turn}            the reply started arriving: his bubble is a normal message now
 //   play                          the floor is free and a reply is queued: start read-aloud
 //   stop_tts {why}                stop playback now (barge-in / stop tap)
@@ -49,6 +51,9 @@
 // "wait", "Alice"). A stop tap / the bar still stops her at once.
 
 export const TM_WINDOW_DEFAULT_MS = 1500;   // = the old CONV_MERGE_SILENCE_MS
+// Conversation mode's window before his own pauses are known: 1.5 s soft-sent
+// him mid-thought live (2026-12-20). Adapts from there (TM_PAUSE_PCTL).
+export const TM_WINDOW_CONV_MS = 2000;
 export const TM_WINDOW_MIN_MS = 1200;
 export const TM_WINDOW_MAX_MS = 3500;
 export const TM_UNFINISHED_MS = 3000;       // "…my wife is kind of" waits this long
@@ -166,6 +171,15 @@ export function tmUttText(utt) {
   return utt.clips.filter(c => !c.pending && c.text)
     .sort((a, b) => a.start - b.start)
     .map(c => c.text.trim()).filter(Boolean).join(" ");
+}
+
+// Non-filler words of ``text`` that ``prev`` doesn't contain: what a
+// continuation actually adds (a re-hearing of what was sent adds nothing).
+export function tmNewWords(prev, text) {
+  const words = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9' ]+/g, " ").split(/\s+/)
+    .map(w => w.replace(/'/g, "")).filter(w => w && !TM_FILLERS.has(w));
+  const have = new Set(words(prev));
+  return words(text).filter(w => !have.has(w));
 }
 
 // The text Alice gets for a continuation of a superseded turn.
@@ -287,9 +301,14 @@ function softSend(st, fx) {
   }
   const who = tmUttSpeaker(u.clips);
   u.speaker = who.speaker === TM_DEFAULT_SPEAKER ? (u.speaker || TM_DEFAULT_SPEAKER) : who.speaker;
-  const turn = ++st.turnSeq;
   const prev = u.continues ? st.turns[u.continues] : null;
   const prevText = prev ? prev.text : "";
+  // A "continuation" that adds no words (the resumed sound was noise, or a
+  // re-hearing of what was already sent) must not go out again: undo the
+  // supersede, the earlier turn stands (live 2026-12-20 15:53: the whole
+  // stitched message was re-sent, unchanged, as "unknown voice").
+  if (prev && !tmNewWords(prevText, text).length) { unsupersede(st, fx); return; }
+  const turn = ++st.turnSeq;
   const tokens = u.clips.filter(c => !c.pending && c.text && c.token).sort((a, b) => a.start - b.start)
     .map(c => ({token: c.token, inherit: c.inherited ? c.inheritFrom : null}));
   u.status = "soft";
@@ -304,6 +323,28 @@ function softSend(st, fx) {
            shown: text, label: tmLabel(who.speaker, who.confidence),
            speaker: who.speaker, confidence: who.confidence, tokens, continues: u.continues || 0,
            starts: u.clips.filter(c => !c.pending && c.text).map(c => c.start)});
+  bubble(st, fx);
+}
+
+function unsupersede(st, fx) {
+  const u = st.utt;
+  const turn = u.continues;
+  const tr = st.turns[turn];
+  for (const s of Object.values(st.speakers)) if (s.state === "pausing") s.state = "done";
+  if (!tr || tr.status !== "superseded" || tr.replied) {   // too late: its reply is already shown
+    fx.push({do: "bubble", utt: u.id, text: "", status: "dropped"});
+    st.utt = null;
+    maybePlay(st, fx);
+    return;
+  }
+  tr.status = "inflight";
+  u.status = "soft";
+  u.turn = turn;
+  u.continues = tr.continues || 0;
+  u.deadline = null;
+  u.clips = u.clips.filter(c => c.text);
+  if (st.alice.state === "idle") st.alice = {state: "thinking", turn};
+  fx.push({do: "unsupersede", turn, utt: u.id});
   bubble(st, fx);
 }
 
@@ -386,7 +427,12 @@ function resolveTentative(st, fx) {
   const probes = u.clips.filter(c => c.start >= t.start);
   const text = probes.filter(c => !c.pending && c.text).sort((a, b) => a.start - b.start)
     .map(c => c.text.trim()).join(" ");
-  if (tmConfirms(text)) { confirmTentative(st, fx); return; }
+  // A resume must say something new: the sent words heard again (echo,
+  // pre-roll) don't abandon the turn Alice is answering.
+  const sent = t.kind === "supersede" && st.turns[t.turn] ? st.turns[t.turn].text : "";
+  if (tmConfirms(text) && (t.kind !== "supersede" || tmNewWords(sent, text).length)) {
+    confirmTentative(st, fx); return;
+  }
   if (probes.some(c => c.pending) || anySpeaking(st)) return;    // still listening
   rejectTentative(st, fx);
 }
