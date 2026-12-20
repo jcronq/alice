@@ -225,8 +225,76 @@ def test_podman_error_and_steered_rows(podman):
     podman.post("/api/chat", json={"text": "b"})
     podman.settle()
     texts = [m["text"] for m in podman.get("/api/chat").json()["messages"] if m["from"] == "alice"]
-    assert texts[0] == "[alice error: boom]"
-    assert texts[1] == main.STEERED_NOTICE
+    # Steered into the running turn: no "Delivered" notice bubble.
+    assert texts == ["[alice error: boom]"]
+
+
+def _hub_rows(q) -> list[dict]:
+    out = []
+    while not q.empty():
+        ev = q.get_nowait()
+        if ev.get("type") == "chat.message":
+            out.append(ev["row"])
+    return out
+
+
+@pytest.mark.parametrize("ingest", [
+    [{"type": "steered"}, {"type": "done"}],               # steer at her next step
+    [{"type": "turn_start", "turn_id": "t9"}] + _wire("ok", "t9")[2:],  # became next turn
+])
+def test_podman_queued_row_flips_in_place_on_ingest(podman, ingest):
+    """``queued`` → Jason's own row is marked queued (no Alice notice);
+    the daemon's ingest signal clears it on the same row (same client_id)."""
+    q = main._CHAT_HUB.subscribe()
+    podman.reply["events"] = [{"type": "ack"}, {"type": "queued"}] + ingest
+    r = podman.post("/api/chat", json={"text": "also this", "client_id": "cid-q"})
+    assert r.status_code == 202
+    podman.settle()
+    pushed = [x for x in _hub_rows(q) if x.get("client_id") == "cid-q"]
+    assert [bool(x.get("queued")) for x in pushed] == [True, False]
+    assert len({x["id"] for x in pushed}) == 1
+    msgs = podman.get("/api/chat").json()["messages"]
+    mine = [m for m in msgs if m.get("client_id") == "cid-q"]
+    assert len(mine) == 1 and "queued" not in mine[0]
+    assert not any(m.get("variant") == "notice" for m in msgs)
+    stored = [json.loads(ln) for ln in main.CHAT_PODMAN_LOG.read_text().splitlines()]
+    assert sum(1 for x in stored if x.get("client_id") == "cid-q") == 1
+    assert not any(x.get("queued") for x in stored)
+
+
+def test_podman_queued_survives_reload_until_ingest(podman):
+    """While the send waits, GET /api/chat (a reload) still says queued;
+    after ``steered`` it doesn't."""
+    import time
+
+    podman.reply["events"] = [{"type": "ack"}, {"type": "queued"},
+                              {"type": "steered"}, {"type": "done"}]
+    podman.reply["delay"] = 0.4  # per wire line: queued at ~0.8 s, steered at ~1.2 s
+    podman.post("/api/chat", json={"text": "later", "client_id": "cid-r"})
+    seen = False
+    end = time.time() + 5
+    while time.time() < end and not seen:
+        mine = [m for m in podman.get("/api/chat").json()["messages"]
+                if m.get("client_id") == "cid-r"]
+        seen = bool(mine and mine[0].get("queued") is True)
+        time.sleep(0.05)
+    assert seen, "queued state never visible to a fresh history fetch"
+    podman.settle()
+    mine = [m for m in podman.get("/api/chat").json()["messages"] if m.get("client_id") == "cid-r"]
+    assert len(mine) == 1 and "queued" not in mine[0]
+
+
+def test_podman_stale_queued_flag_not_shown_after_restart(podman):
+    """A row stored queued by a console that died mid-wait isn't stuck."""
+    main.CHAT_PODMAN_LOG.write_text(json.dumps(
+        {"id": "r1", "from": "jason", "text": "x", "at": "2026-12-20T00:00:00+00:00",
+         "queued": True, "client_id": "c1"}) + "\n" + json.dumps(
+        {"id": "r2", "from": "alice", "variant": "notice", "queued": True,
+         "text": "↪ Delivered — queued for Alice's running turn. She'll read it after her current step.",
+         "at": "2026-12-20T00:00:01+00:00"}) + "\n")
+    msgs = podman.get("/api/chat").json()["messages"]
+    assert [m["id"] for m in msgs] == ["r1"]
+    assert "queued" not in msgs[0]
 
 
 def test_podman_attachment_path_mapped_into_container(podman):

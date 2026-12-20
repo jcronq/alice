@@ -290,3 +290,40 @@ def test_flush_emits_event_with_count() -> None:
     ]
     assert len(flushed) == 1
     assert flushed[0]["message_count"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Signal: ⏳ while queued → 👀 once the turn actually reads it
+
+
+def test_signal_steer_delivery_swaps_reaction_to_eyes() -> None:
+    from alice_speaking.infra.signal_rpc import SignalEnvelope
+    from alice_speaking.transports.signal import SignalEvent
+
+    stub = _StubDaemon()
+    calls: list[tuple] = []
+
+    class _Sig:
+        async def set_message_state(self, channel, ts, state):
+            calls.append((channel.address, ts, state))
+
+    stub.signal_transport = _Sig()
+    ev = SignalEvent(
+        envelope=SignalEnvelope(timestamp=4242, source="+15551234567", body="also"),
+        sender_name="Jason",
+    )
+
+    async def run():
+        stub._mid_turn_delivered("signal:+15551234567", [("also", ev, "e1")], "pi-steer")
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
+    assert calls == [("+15551234567", 4242, "received")]
+
+
+def test_stitch_ack_default_is_hourglass_and_received_is_eyes() -> None:
+    from alice_speaking.infra.config import SPEAKING_DEFAULTS
+    from alice_speaking.transports.signal import _STATE_EMOJI
+
+    assert SPEAKING_DEFAULTS["inbound_stitch_ack_emoji"] == "⏳"
+    assert _STATE_EMOJI["received"] == "\U0001f440"

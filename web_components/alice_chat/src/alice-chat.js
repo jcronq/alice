@@ -81,6 +81,12 @@
 // server history for its ``client_id`` before declaring failure, and a
 // failed bubble offers "Retry" with the same ``client_id`` (idempotent).
 //
+// Queued: a user row with ``queued: true`` (sent while Alice's turn is
+// running, not yet read by her) renders dashed/muted with "⏳ Queued ·
+// waiting for current step". The backend clears the flag on the same row
+// once she ingests it (steered in at her next step, or the next turn
+// starts) and the bubble switches to a normal one in place.
+//
 // No globals. Component is independent per instance.
 
 import {
@@ -990,6 +996,22 @@ const STYLE = `
 .chat-bubble.draft.interrupted .body > :last-child::after,
 .chat-bubble.draft.interrupted .body:empty::after { content: none; }
 .chat-bubble.partial .ts::after { content: "partial"; font-style: italic; margin-left: 6px; }
+/* Sent while Alice's turn is running: waits until she reads it, then the
+   same bubble turns normal in place (row.queued cleared by the backend). */
+.chat-bubble.jason.queued {
+  background: transparent;
+  border: 1px dashed var(--ac-muted);
+  opacity: 0.72;
+}
+.chat-bubble .queued-tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  margin-left: 6px; font-size: 0.7rem; color: var(--ac-muted); font-style: italic;
+}
+.chat-bubble .queued-tag .queued-icon { font-style: normal; }
+@media (prefers-reduced-motion: no-preference) {
+  .chat-bubble .queued-tag .queued-icon { animation: ac-queued-pulse 1.6s ease-in-out infinite; }
+}
+@keyframes ac-queued-pulse { 50% { opacity: 0.35; } }
 .chat-bubble.error { border-color: rgba(220, 80, 80, 0.6); }
 .chat-working.lost .working-dot { background: #d9534f; animation: none; }
 .chat-bubble .send-failed {
@@ -1667,7 +1689,19 @@ export class AliceChatElement extends HTMLElement {
       this._emit("alice-chat-reply", {row});
       return;
     }
-    if (this._rendered.has(key)) return;
+    if (this._rendered.has(key)) {
+      // Queued → read: the backend clears ``queued`` on the same row once
+      // Alice ingests it; swap that bubble in place (never a second one).
+      const old = this._rendered.get(key);
+      if (old && old._row && row.from === "jason" && !row._pending
+          && !!old._row.queued !== !!row.queued) {
+        const el = this._makeRowElement(row);
+        el._row = row;
+        this._rendered.set(key, el);
+        old.replaceWith(el);
+      }
+      return;
+    }
     const at = parseAt(row.at);
     if (at && this._cutoff && at < this._cutoff) return;
 
@@ -2018,6 +2052,17 @@ export class AliceChatElement extends HTMLElement {
       }
       if (lab.kind === "unknown") el.classList.add("voice-unrecognized");
       ts.appendChild(vt);
+    }
+    if (row.queued && row.from === "jason") {
+      el.classList.add("queued");
+      const qt = document.createElement("span");
+      qt.className = "queued-tag";
+      qt.setAttribute("part", "queued-tag");
+      qt.setAttribute("role", "status");
+      qt.title = "Alice will read this after her current step";
+      qt.innerHTML = '<span class="queued-icon" aria-hidden="true">⏳</span>'
+        + '<span>Queued · waiting for current step</span>';
+      ts.appendChild(qt);
     }
     if (row.edited_at) {
       const ed = document.createElement("span");

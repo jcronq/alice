@@ -533,15 +533,14 @@ def test_console_shows_tool_progress_and_queued(console) -> None:
     m._handle_client_event({"type": "tool_call_end", "name": "x"}, st)
     assert "detail" not in hub.snapshot()
 
-    # A follow-up sent mid-turn: "queued" notice now, no second notice
-    # once it's steered in.
+    # A follow-up sent mid-turn: no Alice notice bubble — Jason's own
+    # bubble carries the queued state (see test_alice_console_chat_backends).
     st2 = m._TurnState()
     m._handle_client_event({"type": "queued"}, st2)
     m._handle_client_event({"type": "steered"}, st2)
     m._handle_client_event({"type": "done"}, st2)
     m._finish_turn(st2, 0, "")
-    notices = [r for r in rows if r.get("variant") == "notice"]
-    assert [r["text"] for r in notices] == [m.QUEUED_NOTICE]
+    assert [r for r in rows if r.get("variant") == "notice"] == []
 
 
 # ---------------------------------------------------------------------------

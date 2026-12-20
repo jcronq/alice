@@ -187,6 +187,7 @@ class SurfaceWatcher:
                         continue
                     self._dispatched.add(path.name)
                     log.info("surface detected: %s", path.name)
+                    _mark_chat_queued_if_busy(ctx, path)
                     await ctx._queue.put(SurfaceEvent(path=path))
             except OSError as exc:
                 log.warning("surface poll error: %s", exc)
@@ -529,6 +530,30 @@ class SurfaceWatcher:
         dest.write_text(body + trailer)
         path.unlink()
         log.info("auto-archived unresolved surface: %s", path.name)
+
+
+def _mark_chat_queued_if_busy(ctx: DaemonContext, path: pathlib.Path) -> None:
+    """A Chat-tab message (``type: status-chat``) that lands while a turn
+    holds the lock, or behind other queued work, waits: tell the Chat tab
+    so its bubble reads "Queued" until the turn that loads it starts
+    (``read`` row). Best-effort; never blocks the watcher."""
+    try:
+        lock = getattr(ctx, "_turn_lock", None)
+        queue = getattr(ctx, "_queue", None)
+        busy = (lock is not None and lock.locked()) or (
+            queue is not None and not queue.empty()
+        )
+        if not busy:
+            return
+        head = (_read_frontmatter_head(path) or "").split("\n---", 1)[0]
+        if not re.search(r"^type:\s*status-chat\s*$", head, re.M):
+            return
+        m = re.search(r"^message_at:\s*(\S+)\s*$", head, re.M)
+        runner = getattr(ctx, "turn_runner", None)
+        if m and runner is not None and hasattr(runner, "mark_chat_queued"):
+            runner.mark_chat_queued(m.group(1))
+    except Exception:  # noqa: BLE001 — cosmetic
+        log.debug("chat queued mark failed for %s", path.name, exc_info=True)
 
 
 def _read_surface_type(path: pathlib.Path) -> Optional[str]:

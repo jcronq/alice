@@ -166,6 +166,37 @@ def test_host():
   <script type="module" src="/shared/alice-chat/alice-chat.js"></script>
 </body></html>"""
 
+    # Queued-bubble backend: the POST stores the row ``queued: true`` (Alice
+    # busy); ``/api/qq/ingest`` clears it (she read it), like status-site /
+    # the podman console do on the daemon's ingest signal.
+    qqrows: list[dict] = []
+
+    @app.get("/api/qq")
+    async def qq_hist():
+        return JSONResponse({"messages": [dict(r) for r in qqrows]})
+
+    @app.post("/api/qq")
+    async def qq_send(payload: dict = Body(...)):
+        body = payload or {}
+        row = {"from": "jason", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+               "text": body.get("text", ""), "client_id": body.get("client_id"), "queued": True}
+        qqrows.append(row)
+        return {"ok": True, "user": row}
+
+    @app.post("/api/qq/ingest")
+    async def qq_ingest():
+        for r in qqrows:
+            r.pop("queued", None)
+        return {"ok": True}
+
+    @app.get("/qq", response_class=HTMLResponse)
+    async def qqindex():
+        return """<!doctype html><html><body>
+  <alice-chat id="ac" endpoint="/api/qq" history="/api/qq"
+    stream="/api/chat/stream" poll-ms="300" style="display:block;height:500px;"></alice-chat>
+  <script type="module" src="/shared/alice-chat/alice-chat.js"></script>
+</body></html>"""
+
     @app.get("/q/{kind}", response_class=HTMLResponse)
     async def qindex(kind: str):
         return f"""<!doctype html><html><body>
@@ -388,3 +419,39 @@ def test_resend_of_old_text_keeps_fresh_echo(test_host):
         browser.close()
     assert during == ["hello", "hello"], during
     assert after == ["hello", "hello"], after
+
+
+def test_queued_bubble_switches_in_place_on_ingest(test_host):
+    """A row stored ``queued: true`` renders as a dashed "Queued" bubble;
+    once the backend clears the flag the SAME element slot turns normal —
+    one bubble throughout, no notice bubble, state survives a reload."""
+    import httpx
+    from playwright.sync_api import sync_playwright
+
+    state = """() => [...document.querySelector('alice-chat').shadowRoot
+        .querySelectorAll('.chat-bubble.jason')].map(b => ({q: b.classList.contains('queued'),
+          tag: b.querySelector('.queued-tag')?.textContent || '',
+          text: b.querySelector('.body').textContent.trim()}))"""
+    with sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+        except Exception as e:
+            pytest.skip(f"chromium unavailable: {e}")
+        page = browser.new_page()
+        page.goto(f"{test_host}/qq", wait_until="domcontentloaded")
+        page.wait_for_function("() => document.querySelector('alice-chat')?.shadowRoot?.querySelector('.chat-log')")
+        page.evaluate("""() => { const sr = document.querySelector('alice-chat').shadowRoot;
+            sr.querySelector('textarea').value = 'while busy'; sr.querySelector('form').requestSubmit(); }""")
+        page.wait_for_function(f"() => ({state})().some(b => b.q)", timeout=10_000)
+        queued = page.evaluate(state)
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function(f"() => ({state})().some(b => b.q)", timeout=10_000)
+        after_reload = page.evaluate(state)
+        httpx.post(f"{test_host}/api/qq/ingest")
+        page.wait_for_function(f"() => ({state})().length && !({state})().some(b => b.q)", timeout=10_000)
+        page.wait_for_timeout(700)  # more polls: still one bubble
+        ingested = page.evaluate(state)
+        browser.close()
+    assert queued == [{"q": True, "tag": "⏳Queued · waiting for current step", "text": "while busy"}]
+    assert after_reload == queued
+    assert ingested == [{"q": False, "tag": "", "text": "while busy"}]
