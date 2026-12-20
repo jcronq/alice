@@ -209,6 +209,7 @@ _ALICE_CHAT_BUNDLE_DIR = _resolve_alice_chat_bundle_dir()
 _ALICE_CHAT_FILES = {
     "alice-chat.js",
     "chat-helpers.js",
+    "turn-machine.js",
     "marked.min.js",
     "manifest.json",
 }

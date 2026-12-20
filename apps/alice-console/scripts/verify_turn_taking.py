@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Playwright: conversation-mode turn-taking (web_components/alice_chat/src/
+turn-machine.js) against the real console, fakes only.
+
+Chromium's fake mic plays a WAV per case (synthetic voiced bursts); every
+/transcribe goes to the real console (fake STT) and its response is rewritten
+per clip, so the scripted transcript / speaker verdict is what the clip
+would give. A fake status-site answers each message after ``think`` seconds
+(queued while an earlier turn is still open, like the real one) and can post
+an unprompted ``kind: status`` message. No live Alice / STT / TTS / GPU.
+
+  pause_merge     "Yeah, uh" · 1.2 s · "another idea." → ONE message
+  unfinished      "...my wife is kind of" · 2.6 s · "Distant and cold." → ONE
+                  message (a trailing-off clip waits ~3 s; it went out as two
+                  messages 6 s apart on 2026-12-20)
+  capture_order   two clips 1 s apart, the head's STT lands 2 s after the
+                  tail's → ONE message, head first
+  supersede       a 2.8 s pause (window fires, soft send), then he carries on
+                  while Alice is thinking → the stitched text goes out as a
+                  continuation; one visible bubble; the first turn's answer is
+                  collapsed and never spoken; the continuation's answer is
+  soft_send       his bubble is "still listening" until the reply arrives
+  short_sent      a "too short to identify" clip is sent (no held bubble)
+  unknown_sent    an unrecognized voice is sent, labelled
+  inherit         a short clip 3 s after a confident one goes out with
+                  voice_tokens[{inherit: <that clip>}]
+  status_quiet    a status post (worker milestone) during the conversation is
+                  shown, never read aloud
+  barge_user      he talks over a long spoken reply (loud, sustained) → playback
+                  stops ≤ 500 ms after his speech onset; that speech is the next
+                  message (desktop + iPhone UA)
+  echo_quiet      the same, but the burst is quiet like Alice's own voice leaking
+                  past the canceller → no barge-in, nothing sent (desktop + iPhone UA)
+  squeal_gap      "Yeah, uh" · a squeal in the pause → the squeal (server: noise)
+                  neither joins nor becomes a message
+  end_undo        End → "Conversation ended · Undo" toast, Undo resumes; no confirm
+
+    python3 apps/alice-console/scripts/verify_turn_taking.py --out /tmp/turn-shots [--cases a,b]
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import os
+import random
+import struct
+import sys
+import tempfile
+import time
+import wave
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_local_backends as vlb  # noqa: E402
+
+PERIOD_S = 22.0
+IPHONE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
+             "(KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1")
+LONG_REPLY = " ".join(f"Sentence number {i} of a long spoken answer that keeps going for a while." for i in range(1, 9))
+ECHO_GAIN = 0.012     # ≈ -50 dBFS: her voice leaking past the canceller
+STATE = {"think": 30.0, "reply": "Okay.", "gen": 0}
+
+# name: (bursts [(at, len, gain)], per-clip [(text, speaker|None, delay_s)], think_s, reply, iphone)
+CASES: dict[str, dict] = {
+    "pause_merge": dict(bursts=[(1.0, 1.0, 1), (3.2, 1.4, 1)],
+                        clips=[("Yeah, uh", None, 0), ("another idea for the lights.", None, 0)]),
+    "unfinished": dict(bursts=[(1.0, 1.4, 1), (5.0, 1.2, 1)],
+                       clips=[("I think my wife is kind of", None, 0), ("Distant and cold.", None, 0)]),
+    "capture_order": dict(bursts=[(1.0, 1.4, 1), (3.4, 1.2, 1)],
+                          clips=[("Yes, it was. But when you get these um", None, 2.0),
+                                 ("you realise it's late.", None, 0)]),
+    "supersede": dict(bursts=[(1.0, 1.4, 1), (5.3, 1.4, 1)], think=6.0,
+                      clips=[("Tell me about the trip.", None, 0), ("Especially the hotel.", None, 0)]),
+    "short_sent": dict(bursts=[(1.0, 0.8, 1)], clips=[("Yes please.", {"speaker": "short", "speech_s": 0.6}, 0)]),
+    "unknown_sent": dict(bursts=[(1.0, 1.6, 1)],
+                         clips=[("Turn off the lights.", {"speaker": "unknown", "score": 0.3}, 0)]),
+    "inherit": dict(bursts=[(1.0, 2.4, 1), (6.6, 0.7, 1)], think=0.3,
+                    clips=[("Can you add milk to the list?", {"speaker": "jason", "score": 0.8}, 0),
+                           ("Thanks.", {"speaker": "short", "speech_s": 0.5}, 0)]),
+    "status_quiet": dict(bursts=[(1.0, 1.4, 1)], think=0.5, status_at=5.0,
+                         clips=[("What's the weather?", None, 0)]),
+    "barge_user": dict(bursts=[(1.0, 1.4, 1), (7.5, 1.6, 1)], think=0.5, reply=LONG_REPLY,
+                       clips=[("Read me something long.", None, 0), ("Stop, that's enough.", None, 0)]),
+    "echo_quiet": dict(bursts=[(1.0, 1.4, 1), (7.5, 1.6, ECHO_GAIN)], think=0.5, reply=LONG_REPLY,
+                       clips=[("Read me something long.", None, 0), ("ECHO", None, 0)]),
+    "squeal_gap": dict(bursts=[(1.0, 1.0, 1), (2.9, 0.6, 1, "squeal")],
+                       clips=[("Yeah, uh", None, 0), ("Yeah, yeah, yeah.", None, 0)]),
+    "end_undo": dict(bursts=[], clips=[]),
+}
+IPHONE_TOO = {"barge_user", "echo_quiet", "supersede"}
+
+
+def make_wav(path: Path, bursts: list[tuple[float, float, float]], rate: int = 48000) -> None:
+    rnd = random.Random(7)
+    frames = bytearray()
+    ph = 0.0
+    for i in range(int(rate * PERIOD_S)):
+        t_abs = i / rate
+        s = rnd.uniform(-1, 1) * 0.002
+        for at, ln, gain, *kind in bursts:
+            if at <= t_abs < at + ln:
+                t = t_abs - at
+                edge = min(1.0, t / 0.03, (ln - t) / 0.03)
+                if kind and kind[0] == "squeal":   # a warbling ~3.4 kHz tone (fake VAD: not speech)
+                    ph += 2 * math.pi * (3400 * (1 + 0.05 * math.sin(2 * math.pi * 6 * t))) / rate
+                    s += 0.25 * edge * math.sin(ph)
+                    continue
+                ph += 2 * math.pi * (140 + 25 * math.sin(2 * math.pi * 0.7 * t)) / rate
+                env = 0.55 + 0.45 * math.sin(2 * math.pi * 4.0 * t) ** 2
+                s += 0.22 * gain * env * edge * sum(math.sin(k * ph) / k for k in range(1, 9))
+        frames += struct.pack("<h", int(max(-1, min(1, s)) * 32767))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+
+
+def fake_status_site(rows: list[dict], sends: list[dict]) -> FastAPI:
+    """Replies after STATE["think"] s. A message sent while an earlier one is
+    unanswered is stored ``queued`` until that answer lands (status-site
+    semantics: Alice ingests it in the next turn)."""
+    app = FastAPI()
+    pending: list[dict] = []
+
+    def now() -> str:
+        return datetime.now(timezone.utc).isoformat()
+
+    @app.get("/api/chat")
+    async def get_chat(limit: int = 200):
+        return {"messages": rows[-limit:]}
+
+    @app.post("/api/chat")
+    async def post_chat(req: Request):
+        d = await req.json()
+        sends.append({**d, "_t": time.time()})
+        row = {"from": "jason", "at": now(), "text": d["text"]}
+        for k in ("client_id", "input", "speaker"):
+            if d.get(k):
+                row[k] = d[k]
+        if pending:
+            row["queued"] = True
+        rows.append(row)
+        pending.append(row)
+
+        gen = STATE["gen"]
+
+        async def reply():
+            await asyncio.sleep(STATE["think"])
+            if gen != STATE["gen"]:       # a previous case's turn: never leaks into the next
+                pending.clear()
+                return
+            first = d["text"].split("\n")[-1][:80]
+            rows.append({"from": "alice", "at": now(), "kind": "reply", "in_reply_to": row["at"],
+                         "text": STATE["reply"] if STATE["reply"] != "Okay." else f"Re: {first}"})
+            if row in pending:
+                pending.remove(row)
+            for r in rows:            # the next queued message is ingested now
+                if r.get("queued"):
+                    r["queued"] = False
+                    break
+        asyncio.get_running_loop().create_task(reply())
+        return {"ok": True}
+
+    @app.get("/api/events")
+    async def events():
+        async def gen():
+            yield b'data: {"type":"snapshot"}\n\n'
+            while True:
+                await asyncio.sleep(15)
+                yield b": keepalive\n\n"
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    return app
+
+
+async def _login(page, base):
+    await page.goto(f"{base}/login")
+    await page.fill("#username", "jason")
+    await page.fill("#password", vlb.PASSWORD)
+    await page.click('.login-form button[type="submit"]')
+    await page.wait_for_selector(".tabs", timeout=10000)
+
+
+# Records every effect the turn machine asks for, with page time.
+INSTRUMENT = """
+(async () => {
+  await customElements.whenDefined('alice-chat');
+  const P = customElements.get('alice-chat').prototype;
+  window.__tm = [];
+  const eff = P._convEffect;
+  P._convEffect = function (c, e) { window.__tm.push({...e, t: performance.now()}); return eff.call(this, c, e); };
+  const disp = P._convDispatch;
+  P._convDispatch = function (ev) {
+    if (ev.type === 'vad_start' || ev.type === 'vad_end' || ev.type === 'tts_started' || ev.type === 'tts_ended')
+      window.__tm.push({ev: ev.type, at: ev.at, t: performance.now(), playing: this._speakingNow});
+    return disp.call(this, ev);
+  };
+})();
+"""
+
+
+async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> list[str]:
+    tag = name + ("-iphone" if iphone else "")
+    fails: list[str] = []
+    STATE.update(think=case.get("think", 30.0), reply=case.get("reply", "Okay."), gen=STATE["gen"] + 1)
+    browser = await p.chromium.launch(headless=True, args=[
+        "--no-sandbox", "--disable-dev-shm-usage", "--autoplay-policy=no-user-gesture-required",
+        "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+        f"--use-file-for-fake-audio-capture={wav}"])
+    kw = dict(viewport=vlb.PHONE, user_agent=IPHONE_UA, has_touch=True, is_mobile=True) if iphone \
+        else dict(viewport={"width": 1280, "height": 860})
+    ctx = await browser.new_context(**kw)
+    await ctx.grant_permissions(["microphone"], origin=base)
+    page = await ctx.new_page()
+    await page.add_init_script(INSTRUMENT)
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    clip_n = {"i": 0}
+    seen: list[dict] = []
+    spoken: list[str] = []
+    posts: list[dict] = []
+
+    async def on_transcribe(route):
+        r = await route.fetch()
+        j = await r.json()
+        i = clip_n["i"]
+        clip_n["i"] += 1
+        if i < len(case["clips"]) and not j.get("noise"):
+            text, sp, delay = case["clips"][i]
+            j["text"] = text
+            j["clip_id"] = f"clip-{i}"
+            if sp:
+                j["speaker"] = sp
+                j["voice_token"] = f"tok-{i}"
+            if delay:
+                await asyncio.sleep(delay)
+        seen.append({"i": i, "text": j.get("text"), "noise": bool(j.get("noise"))})
+        await route.fulfill(status=200, content_type="application/json", body=json.dumps(j))
+
+    whole: list[str] = []    # whole messages read aloud (/speakable), vs sentence chunks (/speak)
+
+    async def on_speak(route):
+        try:
+            t = json.loads(route.request.post_data or "{}").get("text", "")
+            (whole if route.request.url.endswith("/speakable") else spoken).append(t)
+        except ValueError:
+            pass
+        await route.continue_()
+
+    async def on_chat(route):
+        if route.request.method == "POST":
+            try:
+                posts.append(json.loads(route.request.post_data or "{}"))
+            except ValueError:
+                pass
+        await route.continue_()
+
+    await page.route("**/api/voice/transcribe", on_transcribe)
+    await page.route("**/api/voice/speak", on_speak)
+    await page.route("**/api/voice/speakable", on_speak)
+    await page.route("**/api/chat", on_chat)
+    await _login(page, base)
+    chat = page.locator("alice-chat")
+    conv = chat.locator(".voice-btn.conv")
+    await conv.wait_for(state="visible", timeout=10000)
+    n0 = len(sends)
+    vis0 = await chat.locator(".chat-bubble.jason.voice:not(.superseded):not(.voice-live)").count()
+    soft_seen = False
+    t0 = time.monotonic()
+    await conv.click()
+
+    if name == "end_undo":
+        await page.wait_for_timeout(800)
+        await chat.locator(".conv-end").click()
+        toast = chat.locator(".conv-toast")
+        if not await toast.is_visible() or "Undo" not in await toast.inner_text():
+            fails.append(f"{tag}: no Undo toast after End")
+        if await conv.get_attribute("aria-pressed") != "false":
+            fails.append(f"{tag}: End didn't end the mode")
+        await page.screenshot(path=str(out / f"turn-{tag}-toast.png"))
+        await chat.locator(".conv-undo").click()
+        await page.wait_for_timeout(300)
+        if await conv.get_attribute("aria-pressed") != "true":
+            fails.append(f"{tag}: Undo didn't resume")
+        await chat.locator(".conv-end").click()
+        await page.wait_for_timeout(4500)
+        if await toast.is_visible():
+            fails.append(f"{tag}: toast still up after 4.5 s")
+        await browser.close()
+        return fails + [f"{tag}: page errors {errors[:3]}"] * bool(errors)
+
+    status_posted = False
+    while time.monotonic() - t0 < PERIOD_S - 1:
+        if case.get("status_at") and not status_posted and time.monotonic() - t0 > case["status_at"]:
+            rows.append({"from": "alice", "at": datetime.now(timezone.utc).isoformat(), "kind": "status",
+                         "text": "Worker milestone: the build finished."})
+            status_posted = True
+        if not soft_seen and await chat.locator(".chat-bubble.jason.soft-sent").count():
+            soft_seen = True
+            await page.screenshot(path=str(out / f"turn-{tag}-soft.png"))
+        await page.wait_for_timeout(100)
+    await page.screenshot(path=str(out / f"turn-{tag}.png"))
+    tm = await page.evaluate("window.__tm || []")
+    got = [s for s in sends[n0:] if s.get("input") == "voice"]
+    texts = [s["text"] for s in got]
+    held = await chat.locator(".chat-bubble.voice-held").count()
+    visible_voice = await chat.locator(".chat-bubble.jason.voice:not(.superseded):not(.voice-live)").count() - vis0
+    print(f"  {tag}: sent={texts} spoken={[x[:30] for x in spoken]} transcribes={len(seen)}", flush=True)
+    clips = case["clips"]
+
+    def want(cond, msg):
+        if not cond:
+            fails.append(f"{tag}: {msg} (sent={texts}, spoken={[x[:30] for x in spoken]})")
+
+    if name == "pause_merge":
+        want(texts == [f"{clips[0][0]} {clips[1][0]}"], "want one stitched message")
+    elif name == "unfinished":
+        want(texts == [f"{clips[0][0]} {clips[1][0]}"], "a trailing-off clip must wait for the rest")
+    elif name == "capture_order":
+        want(texts == [f"{clips[0][0]} {clips[1][0]}"], "clips must be ordered by capture start")
+    elif name == "supersede":
+        want(len(texts) == 2 and texts[0] == clips[0][0], "want the first send, then a continuation")
+        if len(texts) == 2:
+            want(texts[1].startswith('(continues your previous message: "Tell me about the trip.")\n'),
+                 "the second send must be a continuation")
+            want(texts[1].endswith(f"{clips[0][0]} {clips[1][0]}"), "continuation carries the stitched text")
+        want(visible_voice == 1, f"want one visible bubble, got {visible_voice}")
+        want(any(tm_e.get("do") == "supersede" for tm_e in tm), "no supersede effect")
+        want("Re: Tell me about the trip." not in whole, f"the superseded turn's answer was spoken: {whole}")
+        want(any("Especially the hotel" in x for x in whole), f"the continuation's answer wasn't spoken: {whole}")
+        want(await chat.locator(".chat-bubble.alice.reply-superseded").count() >= 1,
+             "the superseded answer isn't collapsed")
+        want(soft_seen, "his bubble never showed as still listening")
+    elif name == "squeal_gap":
+        want(texts == [clips[0][0]], "a squeal in the pause must neither merge nor send")
+    elif name in ("short_sent", "unknown_sent"):
+        want(texts == [clips[0][0]], "want it sent")
+        want(held == 0, "a held bubble came back")
+    elif name == "inherit":
+        want(len(posts) >= 2, "want two sends")
+        if len(posts) >= 2:
+            want(posts[1].get("voice_tokens") == [{"token": "tok-1", "inherit": "clip-0"}],
+                 f"voice_tokens {posts[1].get('voice_tokens')}")
+            want(posts[0].get("voice_token") == "tok-0", "first send keeps the single token")
+    elif name == "status_quiet":
+        want(status_posted, "status post not injected")
+        want(not any("Worker milestone" in x for x in whole + spoken), "a status post was read aloud")
+        want(any("Re: What's the weather" in x for x in whole), "the reply wasn't read aloud")
+    elif name == "barge_user":
+        stops = [e for e in tm if e.get("do") == "stop_tts" and e.get("why") == "barge-in"]
+        starts = [e for e in tm if e.get("ev") == "vad_start" and e.get("playing")]
+        want(stops and starts, "no barge-in")
+        if stops and starts:
+            lat = stops[0]["t"] - starts[0]["at"]
+            print(f"  {tag}: barge-in stop {lat:.0f} ms after speech onset", flush=True)
+            want(lat <= 500, f"barge-in took {lat:.0f} ms (want ≤ 500)")
+        want(len(texts) == 2 and texts[1] == clips[1][0], "the barge-in speech must be the next message")
+    elif name == "echo_quiet":
+        want(not any(e.get("do") == "stop_tts" for e in tm), "echo barged in")
+        want(texts == [clips[0][0]], "echo became a message")
+        want(sum(1 for e in tm if e.get("ev") == "tts_started") >= 1, "never spoke")
+    if errors:
+        fails.append(f"{tag}: page errors {errors[:3]}")
+    await conv.click()
+    await browser.close()
+    return fails
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="/tmp/turn-shots")
+    ap.add_argument("--cases", default=",".join(CASES))
+    args = ap.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    os.environ["ALICE_CONSOLE_VOICE"] = "fake"
+    rows: list[dict] = []
+    sends: list[dict] = []
+    ports = {"status": vlb.free_port(), "llama": vlb.free_port()}
+    assert vlb.serve(fake_status_site(rows, sends), ports["status"])
+    names = [n for n in args.cases.split(",") if n]
+    fails: list[str] = []
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        root = td / "console"
+        root.mkdir()
+        bindir = td / "bin"
+        bindir.mkdir()
+        proc, base = vlb.start_console(root, "statussite", ports, bindir)
+
+        async def run() -> list[str]:
+            from playwright.async_api import async_playwright
+
+            f: list[str] = []
+            async with async_playwright() as p:
+                for n in names:
+                    wav = td / f"{n}.wav"
+                    make_wav(wav, CASES[n]["bursts"])
+                    for iphone in ((False, True) if n in IPHONE_TOO else (False,)):
+                        f += await one_case(p, base, out, n, CASES[n], wav, rows, sends, iphone=iphone)
+            return f
+        try:
+            fails = asyncio.run(run())
+        finally:
+            proc.terminate()
+            proc.wait(10)
+    for f in fails:
+        print("FAIL", f)
+    print(f"screenshots: {out}")
+    print("OK" if not fails else f"{len(fails)} failure(s)")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

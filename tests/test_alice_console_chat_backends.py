@@ -341,6 +341,7 @@ def test_podman_slow_turn_is_never_killed_and_reply_lands(podman):
     assert not podman.procs[0].killed
     last = podman.get("/api/chat").json()["messages"][-1]
     assert last["from"] == "alice" and last["text"] == "pong" and not last.get("error")
+    assert last["kind"] == "reply"   # voice modes speak replies, never status posts
     assert main._CHAT_HUB.snapshot()["working"] is False
 
 

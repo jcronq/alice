@@ -666,7 +666,7 @@ export const CONV_MIN_SPEECH_MS = 300;    // voiced time below this = noise, dro
 export const CONV_MAX_UTTER_MS = 60000;   // force-end a run-on utterance
 export const CONV_IDLE_MS = 120000;       // no speech for this long → exit
 export const VAD_ONSET_MS = 120;          // voiced run needed to start an utterance
-export const VAD_ONSET_PLAYING_MS = 250;  // …while Alice is talking (barge-in)
+export const VAD_ONSET_PLAYING_MS = 300;  // …while Alice is talking (barge-in: sustained speech only)
 export const VAD_MARGIN_DB = 10;          // over the noise floor = voiced
 export const VAD_MARGIN_PLAYING_DB = 16;  // raised while Alice is talking
 export const VAD_HANGOVER_DB = 4;         // easier to stay voiced once in speech
@@ -782,7 +782,7 @@ export function speakerLabel(speaker) {
   if (s === "multiple") return {text: "several voices (voice)", kind: "multiple"};
   if (s.startsWith("probably:")) {
     const n = s.slice(9);
-    return {text: n.charAt(0).toUpperCase() + n.slice(1) + "? (voice)", kind: "probable"};
+    return {text: "low confidence: " + n.charAt(0).toUpperCase() + n.slice(1) + " (voice)", kind: "probable"};
   }
   if (s.startsWith("unconfirmed:")) {
     const n = s.slice(12);
@@ -1002,12 +1002,15 @@ export const CONV_LABELS = {
   starting: "Starting mic…",
   listening: "Listening",
   hearing: "Hearing you…",
+  pausing: "Listening · take your time",
   thinking: "Thinking…",
-  speaking: "Speaking",
-  paused: "Tap the conversation button to keep talking",
+  speaking: "Speaking · tap to stop",
+  paused: "Tap here to keep talking",
 };
-export function convLabel(state, {bargeIn = true} = {}) {
-  if (state === "speaking") return bargeIn ? "Speaking · talk to interrupt" : "Speaking · tap ■ to interrupt";
+// ``soft``: his message went out at the end of his pause, but it's still his
+// turn until Alice's reply starts arriving: carrying on adds to it.
+export function convLabel(state, {soft = false} = {}) {
+  if (state === "thinking" && soft) return "Thinking · keep talking to add more";
   return CONV_LABELS[state] || "";
 }
 
