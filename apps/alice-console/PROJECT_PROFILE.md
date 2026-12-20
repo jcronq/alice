@@ -214,6 +214,18 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   `-webkit-touch-callout: none` + `user-select: none` on touch so the hold opens the menu, not
   iOS's callout/selection. Browser pass:
   `python3 apps/alice-console/scripts/verify_read_aloud.py --out /tmp/read-shots`.
+- **Speakable rewrite** (`backend/speakable.py`, `POST /api/voice/speakable` → NDJSON sentences):
+  every whole-message read (Read aloud, spoken replies, conversation final reply, table,
+  counselor) goes through it before `/speak`; on-screen text is unchanged. Plain prose → fast
+  path, no model. Otherwise `claude-haiku-5-5` (streamed, credential from the console's env /
+  `ALICE_CONSOLE_ENV_FILE`; OAuth tokens need the Claude Code identity block first in `system`)
+  rewrites checklists/tables/lists/links for the ear; the client fills the first queue slot
+  with sentence one, so audio starts before the rewrite ends. No first sentence in 1.5 s, an
+  API error or no credential → deterministic `cleanup()` (✅ → "Done:", table rows → sentences,
+  links/paths/code → "on screen"). Cached by text hash. Live conversation-mode draft chunks go
+  straight to `/speak`, which applies `cleanup()` only (no model latency). Fake voice never
+  calls the API. Measured (2026-12, aimax1 container): fast path ~0 ms, Haiku first sentence
+  520-950 ms, fallback ~0.1 ms plus the failed call's time.
 - **Audio attachments** (wav/mp3/m4a/ogg/opus/aac/flac) render as an inline `<audio controls>`
   in the bubble (caption + Download button; starting one clip pauses the others; a format the
   browser can't decode, e.g. Ogg on older iOS, says "use Download"). The src is the normal
