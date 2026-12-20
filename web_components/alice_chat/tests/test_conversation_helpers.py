@@ -41,6 +41,43 @@ out.echoLoud = run([[-70, 40], [-45, 60]], {playing: true});             // her 
 out.maxLen = run([[-70, 10], [-25, 400]], {maxMs: 5000}).map(e => e[0]);
 out.db = [Math.round(ux.frameDb(new Float32Array(100).fill(0.1))), ux.frameDb(new Float32Array(10)) < -150];
 
+// Spectral flatness: harmonic speech-like frames vs broadband noise / clatter.
+const R = 48000; let seed = 7; const rnd = () => { seed = (seed * 16807) %% 2147483647; return seed / 2147483647 * 2 - 1; };
+const vowel = (f0, n = 2048, ph = 0) => Float32Array.from({length: n}, (_, i) => {
+  let y = 0; const t = (i + ph) / R;
+  for (let k = 1; k * f0 < 4000; k++) {
+    const f = k * f0;
+    const g = Math.exp(-((f - 700) ** 2) / 45000) + 0.5 * Math.exp(-((f - 1200) ** 2) / 80000) + 0.05 / k;
+    y += g * Math.sin(2 * Math.PI * f * t);
+  }
+  return 0.1 * y;
+});
+const white = (n = 2048, a = 0.1) => Float32Array.from({length: n}, () => rnd() * a);
+const clatter = (n = 2048) => Float32Array.from({length: n}, (_, i) => rnd() * 0.3 * Math.exp(-i / 600));
+out.flat = {male: ux.frameFlatness(vowel(110), R), female: ux.frameFlatness(vowel(210), R),
+            white: ux.frameFlatness(white(), R), clatter: ux.frameFlatness(clatter(), R),
+            short: ux.frameFlatness(new Float32Array(100), R), silent: ux.frameFlatness(new Float32Array(2048), R)};
+// VAD fed real frames: loud broadband noise never starts; speech-shaped sound at the same level does.
+function runPcm(frames, opts = {}) {
+  let st = ux.vadInit(); const ev = [];
+  frames.forEach((c, i) => {
+    const r = ux.vadStep(st, ux.frameDb(c), 2048 / R * 1000, {...opts, flat: st.inSpeech ? null : ux.frameFlatness(c, R)});
+    st = r.st; if (r.event) ev.push([r.event, i]);
+  });
+  return ev;
+}
+const quiet = Array.from({length: 40}, () => white(2048, 0.0005));
+out.pcmNoise = runPcm([...quiet, ...Array.from({length: 20}, () => white(2048, 0.2)), ...quiet]);
+out.pcmClatter = runPcm([...quiet, ...Array.from({length: 20}, () => clatter()), ...quiet]);
+out.pcmSpeech = runPcm([...quiet, ...Array.from({length: 20}, (_, k) => vowel(120, 2048, k * 2048)), ...quiet]);
+out.pcmSpeechPlaying = runPcm([...quiet, ...Array.from({length: 20}, (_, k) => vowel(120, 2048, k * 2048)), ...quiet], {playing: true});
+// A TV / dishwasher switched on (speech-shaped, never stops): the floor rides
+// up under it and the utterance ends; it doesn't hold "speech" for a minute.
+out.tvOn = run([[-70, 40], [-30, 600]], {flat: 0.01});
+// Tentative cut (turn-machine undecided): clips are cut short for a fast verdict.
+out.tentCut = run([[-70, 40], [-25, 100]], {playing: true, maxMs: ux.CONV_TENTATIVE_CUT_MS});
+out.tentConsts = [ux.CONV_DUCK_VOLUME, ux.CONV_TENTATIVE_CUT_MS, ux.CONV_TENTATIVE_END_SILENCE_MS];
+
 const v = (t, ms) => ux.transcriptVerdict(t, {speechMs: ms}).action;
 out.verdict = {
   allIn: v("All in. All in.", 700), allInPtt: ux.transcriptVerdict("All in. All in.").action,
@@ -164,3 +201,29 @@ def test_ios_detection_and_labels(o):
 def test_tts_source_strips_markdown(o):
     assert o["md"] == "Here is bold and ls see the doc or (link).\nitem one\nHead\n\n(code omitted)\n\ndone"
     assert o["mdOpen"] == "Run:\n"
+
+
+def test_spectral_flatness_separates_speech_from_noise(o):
+    f = o["flat"]
+    assert f["male"] < 0.06 and f["female"] < 0.06       # harmonic: well under VAD_FLAT_MAX
+    assert f["white"] > 0.3 and f["clatter"] > 0.3
+    assert f["short"] == -1 and f["silent"] == -1
+
+
+def test_vad_rejects_loud_broadband_noise_onsets(o):
+    assert o["pcmNoise"] == [] and o["pcmClatter"] == []
+    assert [e[0] for e in o["pcmSpeech"]] == ["start", "end"]
+    assert [e[0] for e in o["pcmSpeechPlaying"]] == ["start", "end"]
+
+
+def test_vad_floor_rides_up_under_constant_noise(o):
+    ev = o["tvOn"]
+    assert [e[0] for e in ev] == ["start", "end"]          # once, then quiet: the TV became floor
+    assert (ev[1][1] - 40) * 42.7 < 10000                   # ends within ~10 s, not CONV_MAX_UTTER_MS
+
+
+def test_tentative_cut_is_short(o):
+    duck, cut, end = o["tentConsts"]
+    assert 0.1 <= duck <= 0.5 and 1000 <= cut <= 2000 and 300 <= end <= 800
+    (s, s_i, _), (e, e_i, _) = o["tentCut"][:2]
+    assert (s, e) == ("start", "end") and (e_i - s_i) * 42.7 <= cut

@@ -283,16 +283,30 @@ async def run_podman(base: str, out: Path, wav: Path, conv_dir: Path, chat_log: 
         n_before = len(await page.evaluate("window.__speak"))
         await page.wait_for_timeout(1500)
         await page.screenshot(path=str(out / "conv-speaking-long.png"))
-        # Barge-in: the third burst arrives while she is still talking.
-        if not await _wait_state(page, chat, "hearing", PERIOD_S + 3):
-            fails.append(f"barge-in: speech during playback not heard (state={await _state(chat)!r})")
+        # Barge-in: the third burst arrives while she is still talking. The
+        # onset only ducks her (tentative); its transcript has words, so
+        # then she stops.
+        ducked = False
+        end = time.monotonic() + PERIOD_S + 3
+        while time.monotonic() < end and not ducked:
+            ducked = await page.evaluate(
+                "(() => { const c = document.querySelector('alice-chat'); return !!(c._conv && c._conv.tm.tentative)"
+                " && !!c._audio && c._audio.volume < 1; })()")
+            await page.wait_for_timeout(40)
+        if not ducked:
+            fails.append(f"barge-in: speech during playback never ducked her (state={await _state(chat)!r})")
         else:
-            await page.wait_for_timeout(200)
+            await page.screenshot(path=str(out / "conv-barge-in-ducked.png"))
+            paused = False
+            end = time.monotonic() + 4
+            while time.monotonic() < end and not paused:
+                paused = await page.evaluate(
+                    "(() => { const c = document.querySelector('alice-chat'); const a = c._audio;"
+                    " return (!a || a.paused) && !c._speakingNow; })()")
+                await page.wait_for_timeout(40)
             await page.screenshot(path=str(out / "conv-barge-in.png"))
-            paused = await page.evaluate(
-                "(() => { const a = document.querySelector('alice-chat')._audio; return !a || a.paused; })()")
             if not paused:
-                fails.append("barge-in did not stop playback")
+                fails.append("barge-in: confirmed words did not stop playback")
             n_spoken_long = len(await page.evaluate("window.__speak")) - n_before
             if n_spoken_long > 12:
                 fails.append("barge-in: whole long reply was synthesised anyway")
