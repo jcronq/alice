@@ -535,7 +535,8 @@ def test_dns_rebinding_host_refused(auth):
     assert evil.get("/login").status_code == 421
     assert _login(evil).status_code == 421
     for ok in ("http://10.20.30.177:8089", "http://aimax1:8089", "http://localhost:8089",
-               "https://console.jcronq.com", "https://console-home.jcronq.com", "http://[::1]:8089"):
+               "https://console.jcronq.com", "https://console-home.jcronq.com",
+               "https://console-bazzite.jcronq.com:8443", "http://[::1]:8089"):
         assert _client(LAN, base=ok).get("/login").status_code == 200, ok
 
 
@@ -623,7 +624,8 @@ def test_sessions_revoke_kills_other_cookies(auth):
 
 def test_passkeys_only_on_tunnel_hostname_over_https(auth):
     # LAN https name, and the tunnel name over plain http (spoofed Host).
-    for base in ("https://console-home.jcronq.com", "http://console.jcronq.com"):
+    for base in ("https://console-home.jcronq.com", "https://console-bazzite.jcronq.com:8443",
+                 "http://console.jcronq.com"):
         c = _client(LAN, base=base)
         _login(c)
         assert c.post("/api/account/passkeys/register/options").status_code == 400, base

@@ -29,3 +29,30 @@ propagated, the authoritative edge caches the NXDOMAIN for up to 30 minutes (the
 and the challenge then "never propagates". The Caddyfile waits `propagation_delay 2m` before its
 first check. If issuance is stuck in this state, stop the container for about 30 minutes, then
 start it again.
+
+## Bazzite (experimental console)
+
+`https://console-bazzite.jcronq.com:8443` → Caddy on Bazzite :8443 → `127.0.0.1:8189`.
+
+Same image and Caddyfile, same LAN-only scheme: the A record is DNS-only (not proxied) and points
+at `10.20.30.199`. Differences, all forced by the host:
+
+- **Port 8443, not 443.** Bazzite runs Caddy under rootless podman, and there's no passwordless
+  sudo to lower `net.ipv4.ip_unprivileged_port_start`. The redirect listener is on 8180. Both are
+  covered by the default Fedora zone, which allows 1025-65535.
+- **Quadlet, not compose:** `bazzite/alice-console-tls.container`, a user unit like the MUD pods.
+  It runs with host networking, so uvicorn sees 127.0.0.1 and trusts `X-Forwarded-Proto`.
+- **Token:** `~/.config/alice-console/tls.env` on Bazzite, which is a copy of aimax1's.
+
+```bash
+# from a jcronq/alice checkout on the alice container (ssh aimax1 works)
+B="ssh aimax1 ssh cronqj@10.20.30.199"
+git archive origin/master apps/alice-console/tls | $B 'rm -rf /tmp/console-tls && mkdir -p /tmp/console-tls && tar -x -C /tmp/console-tls'
+$B 'cd /tmp/console-tls/apps/alice-console/tls && podman build -t localhost/alice-console-tls:local . \
+  && cp bazzite/alice-console-tls.container ~/.config/containers/systemd/ \
+  && systemctl --user daemon-reload && systemctl --user restart alice-console-tls'
+$B 'podman logs alice-console-tls 2>&1 | grep -i "certificate obtained"'
+```
+
+Nothing else on Bazzite changes: the console unit and ComfyUI (8188), manga-ui (8200), Sunshine,
+and the MUD pods are left alone, so restarting Caddy only drops open SSE streams on this console.

@@ -508,6 +508,8 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   - **LAN:** `https://console-home.jcronq.com`. A real Let's Encrypt cert via Cloudflare DNS-01,
     served by Caddy (`tls/`) on aimax1 :443 → :8089. The A record is the LAN IP, so it is not
     internet-reachable, and devices need no setup. See `tls/README.md`.
+  - **LAN, Bazzite (experimental):** `https://console-bazzite.jcronq.com:8443`. The same Caddy
+    image runs as a rootless-podman Quadlet on :8443 → :8189 (no sudo for <1024).
   - **Internet:** `tunnel/` (Cloudflare Tunnel behind Cloudflare Access). Not live yet; see
     `tunnel/README.md`.
 - **GPU speech separation** (`backend/gpu_voice.py` → `gpu_voice/`, the `alice-voice-gpu`
@@ -583,6 +585,7 @@ Never run chat/e2e passes against a live Alice beyond one short "ping".
 
 - **8089** aimax1 console, **8189** Bazzite console (bind 0.0.0.0)
 - **443 / 80** aimax1 — `alice-console-tls` Caddy (https://console-home.jcronq.com → :8089; 80 only redirects)
+- **8443 / 8180** Bazzite — `alice-console-tls` Quadlet Caddy (https://console-bazzite.jcronq.com:8443 → :8189; 8180 only redirects)
 - 8095 — status-site (statussite chat backend)
 - 4000 — LiteLLM (Models tab, read-only); 4100 — alice-llm-proxy
 - 9621 — alice-hostinfo on each llama host (GPU pills, progress, cache, spend log)

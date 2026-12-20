@@ -1,0 +1,27 @@
+# Quadlet: HTTPS front for the Bazzite (experimental) alice-console.
+#   https://console-bazzite.jcronq.com:8443 → Caddy → 127.0.0.1:8189
+# Same image + Caddyfile as aimax1 (../); only the env differs. Rootless
+# podman can't bind <1024 (no sudo on Bazzite), hence 8443 (+8180, which
+# only redirects). Install + build: see ../README.md "Bazzite".
+[Unit]
+Description=alice-console-experimental LAN HTTPS (Caddy, console-bazzite.jcronq.com:8443)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=alice-console-tls
+Image=localhost/alice-console-tls:local
+Network=host
+EnvironmentFile=%h/.config/alice-console/tls.env
+Environment=CONSOLE_TLS_HOST=console-bazzite.jcronq.com
+Environment=CONSOLE_UPSTREAM_PORT=8189
+Environment=CONSOLE_TLS_PORT=8443
+Environment=CONSOLE_HTTP_PORT=8180
+Volume=alice-console-tls-data:/data:Z
+Volume=alice-console-tls-config:/config:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
