@@ -140,6 +140,7 @@ import {
   CONV_PREROLL_MS,
   CONV_TRAIL_KEEP_MS,
   CONV_REOPEN_GRACE_MS,
+  CONV_CONTINUE_SILENCE_MS,
   CONV_MIN_SPEECH_MS,
   CONV_IDLE_MS,
   frameDb,
@@ -150,6 +151,7 @@ import {
   setAudioSession,
   speakerLabel,
   convNeedsTap,
+  awaitsMore,
   speakableChunks,
   ttsSource,
   commonPrefixLen,
@@ -3470,7 +3472,7 @@ export class AliceChatElement extends HTMLElement {
     }
     this._voiceBusy = false;
     this._paintMic();
-    const v = transcriptVerdict(text);
+    const v = res.noise ? {action: "drop", reason: "noise"} : transcriptVerdict(text);
     if (v.action === "drop") {
       this._clipOutcome(res, "dropped", v.reason || "empty");
       this._showComposerError("Didn't catch that. Try again.");
@@ -3674,7 +3676,8 @@ export class AliceChatElement extends HTMLElement {
     if (u && this._mic) {
       const pcm = concatF32(u.chunks);
       this._convUtterance(pcm, u.rate, c.vad.speechMs || 0, performance.now(),
-                          {id: u.id, prerollMs: u.prerollMs, trailMs: 0, cut: "mic-paused"});
+                          {id: u.id, prerollMs: u.prerollMs, trailMs: 0, cut: "mic-paused",
+                           merge: u.merge || null});
     }
     this._releaseMic({keepCtx: true});
   }
@@ -3707,6 +3710,12 @@ export class AliceChatElement extends HTMLElement {
   _convStop(reason) {
     const c = this._conv;
     if (!c) return;
+    if (c.pending) {           // never lose a heard utterance on the way out
+      const item = c.pending;
+      c.pending = null;
+      clearTimeout(item.timer);
+      this._convFinish(item);
+    }
     this._conv = null;
     clearTimeout(c.idle);
     this._stopSpeaking();
@@ -3733,7 +3742,7 @@ export class AliceChatElement extends HTMLElement {
     c.idle = setTimeout(() => {
       if (this._conv !== c) return;
       // Still mid-exchange (Alice working / talking, Jason talking): wait.
-      if (c.utter || c.transcribing || this._speakingNow || (c.awaitingReply && this._working)) {
+      if (c.utter || c.pending || c.transcribing || this._speakingNow || (c.awaitingReply && this._working)) {
         this._convArmIdle();
         return;
       }
@@ -3790,6 +3799,11 @@ export class AliceChatElement extends HTMLElement {
       const preroll = c.ring.reduce((a, x) => a + x.length, 0);
       c.utter = {chunks: [...c.ring, chunk], rate: mic.rate, id: "u" + c.seq,
                  prerollMs: Math.round(preroll / mic.rate * 1000)};
+      if (c.pending) {           // he carried on after "…uh": same message
+        clearTimeout(c.pending.timer);
+        c.utter.merge = c.pending;
+        c.pending = null;
+      }
       c.ring = [];
       c.note = "";
       if (this._speakingNow || this._convMidReply()) {   // barge-in
@@ -3813,7 +3827,7 @@ export class AliceChatElement extends HTMLElement {
         const clip = drop ? pcm.subarray(0, Math.max(0, pcm.length - drop)) : pcm;
         const endedAt = performance.now() - st.silenceMs;   // last voiced frame
         this._convUtterance(clip, mic.rate, st.speechMs, endedAt, {
-          id: u.id, prerollMs: u.prerollMs,
+          id: u.id, prerollMs: u.prerollMs, merge: u.merge || null,
           trailMs: Math.min(st.silenceMs, CONV_TRAIL_KEEP_MS), cut: "vad"});
         if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
       }
@@ -3826,21 +3840,31 @@ export class AliceChatElement extends HTMLElement {
     const c = this._conv;
     if (!c) return;
     const key = seg.id || "";
+    const merge = seg.merge || null;   // an earlier segment that sounded unfinished
     this._convArmIdle();
-    if (speechMs < CONV_MIN_SPEECH_MS) {      // a cough, a door
+    if (speechMs < CONV_MIN_SPEECH_MS && !merge) {      // a cough, a door
       this._removeLiveBubble(key);
       this._convPaint();
       if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
       return;
     }
-    const m = {end_of_speech: endedAt, vad_end: performance.now(), speech_ms: Math.round(speechMs)};
+    // Resumed after a filler ("Yeah, uh … another idea"): one clip, one message.
+    let mergeAtMs = 0;
+    if (merge) {
+      const gap = new Float32Array(Math.round(rate * 0.3));
+      mergeAtMs = Math.round((merge.pcm.length + gap.length) / rate * 1000);
+      pcm = concatF32([merge.pcm, gap, pcm]);
+      speechMs += merge.speechMs;
+    }
+    const m = merge ? merge.m : {end_of_speech: endedAt, vad_end: performance.now(), speech_ms: Math.round(speechMs)};
     c.transcribing += 1;
-    this._showLiveBubble("Transcribing…", key);
+    this._showLiveBubble(merge ? merge.text + " …" : "Transcribing…", key);
     this._convPaint();
     let res = null;
     try {
       res = await this._transcribe(pcm, rate, {mode: "conv", speech_ms: Math.round(speechMs),
-        preroll_ms: seg.prerollMs || 0, trail_ms: Math.round(seg.trailMs || 0), cut: seg.cut || "vad"});
+        preroll_ms: seg.prerollMs || 0, trail_ms: Math.round(seg.trailMs || 0),
+        cut: merge ? "merged" : (seg.cut || "vad"), ...(merge ? {merge_at_ms: mergeAtMs} : {})});
     } catch (err) {
       if (this._conv === c) this._showComposerError(`Transcription failed: ${err.message || err}`);
     }
@@ -3849,10 +3873,45 @@ export class AliceChatElement extends HTMLElement {
     m.stt_done = performance.now();
     m.stt_server_ms = res && res.ms;
     const text = res ? res.text : "";
-    const v = transcriptVerdict(text, {speechMs});
+    // The resumed part was only noise (a squeal, the TV): send the first part as heard.
+    if (merge && (!res || res.noise || !text)) {
+      this._removeLiveBubble(key);
+      if (res) this._clipOutcome(res, "dropped", "noise");
+      await this._convFinish(merge);
+      return;
+    }
+    if (merge) { this._clipOutcome(merge.res, "dropped", "merged"); this._removeLiveBubble(merge.key); }
+    const item = {text, res, pcm, rate, speechMs, m, key, seg, merges: merge ? merge.merges + 1 : 0};
+    // Adaptive end of turn: a transcript that trails off ("…and", "…you can uh",
+    // no final punctuation) waits up to CONV_CONTINUE_SILENCE_MS of total silence
+    // for the rest of the thought before it goes out.
+    if (res && !res.noise && seg.cut !== "mic-paused" && item.merges < 3
+        && transcriptVerdict(text, {speechMs}).action === "send" && awaitsMore(text)) {
+      const wait = Math.max(0, CONV_CONTINUE_SILENCE_MS - (performance.now() - endedAt));
+      this._showLiveBubble(text + " …", key);
+      c.pending = item;
+      item.timer = setTimeout(() => {
+        if (this._conv !== c || c.pending !== item) return;
+        c.pending = null;
+        this._convFinish(item);
+      }, wait);
+      this._convPaint();
+      return;
+    }
+    await this._convFinish(item);
+  }
+
+  // Send / hold / drop one transcribed utterance (after any merge).
+  async _convFinish(item) {
+    const c = this._conv;
+    if (!c) return;
+    const {text, res, speechMs, m, key} = item;
     this._removeLiveBubble(key);
-    if (!res || v.action !== "send") {
-      if (res && v.action === "hold") {
+    const v = transcriptVerdict(text, {speechMs});
+    if (!res || res.noise || v.action !== "send") {
+      if (res && res.noise) {
+        this._clipOutcome(res, "dropped", "noise");   // squeal / laugh / TV: quietly ignored
+      } else if (res && v.action === "hold") {
         // Shown in the chat (greyed, Tap to send), not hidden in the composer.
         this._convHoldUnrecognized(text, res, v.reason);
         c.note = "last one not sent";
