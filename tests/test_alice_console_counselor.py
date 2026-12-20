@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import io
 import json
 import sys
+import wave
 from pathlib import Path
 
 import pytest
@@ -166,7 +168,6 @@ def test_warm_is_fire_and_forget_and_deduped(client, monkeypatch):
     assert cz.warm(start=started.append) == "running"     # one warm at a time
     started[0]()                                          # the thread body
     assert len(sent) == 1 and sent[0][0][:4] == b"RIFF" and sent[0][1] is None
-    import io, wave
     with wave.open(io.BytesIO(sent[0][0])) as w:
         assert w.getframerate() == 16000 and abs(w.getnframes() / 16000 - cz.WARM_CLIP_S) < 1e-6
     assert cz.warm(start=started.append) == "recent"      # just warmed: no repeat
