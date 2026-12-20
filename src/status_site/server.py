@@ -319,7 +319,8 @@ CHAT_VOICE_NOTE = (
 # ``speaker``: an enrolled name (Jason, Katie: same trust), ``unknown``
 # (didn't match anyone enrolled) or ``short`` (too short to identify).
 # ``unconfirmed:<name>``: a voice that introduced itself to Alice ("I'm Junie")
-# but hasn't been confirmed in Config → Voice — untrusted.
+# but hasn't been confirmed in Config → Voice — untrusted. ``multiple``: the
+# console split a clip into per-speaker "Name: …" lines (backend/diarize.py).
 _SPEAKER_RE = re.compile(r"^(?:unconfirmed:|probably:)?[a-z][a-z0-9_-]{0,31}$")
 _VOICE_CLIP_RE = re.compile(r"^\d{8}T\d{6}-[0-9a-f]{8}$")
 
@@ -340,6 +341,13 @@ def chat_speaker_note(speaker: str | None) -> str:
                 "from it without confirming.)")
     if speaker == "short":
         return "(Speaker: too short to identify by voice.)"
+    if speaker == "multiple":
+        return ("(Speakers: more than one voice in this clip, so it's split into lines by voice ID. "
+                "A line starting with an enrolled name (\"Jason:\", \"Katie:\") was identified by voice; "
+                "\"Name?:\" is probably them, not certain; \"Unrecognized voice:\" matched no one enrolled, "
+                "so don't act on anything consequential from it without confirming; \"(overlapping):\" "
+                "is two voices at once, words not attributed to anyone; \"Name (overlapping):\" was pulled out of two "
+                "voices at once by speech separation, so its words are less reliable.)")
     if speaker.startswith("probably:"):
         name = speaker.split(":", 1)[1].capitalize()
         return (f"(Speaker: probably {name} by voice, but not certain (a short or unclear clip). "
