@@ -35,6 +35,8 @@ from typing import Any, Protocol
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from . import speaker as _speaker
+
 log = logging.getLogger("alice-console.voice")
 
 VOICE_BACKEND = os.environ.get("ALICE_CONSOLE_VOICE", "local").strip().lower() or "local"
@@ -430,6 +432,10 @@ def start_warmup() -> None:
                 if v["live"] and not preview_path(v["id"]).exists():
                     render_preview(e[1], v["id"])
             log.info("voice: previews ready")
+            emb = _speaker.embedder()
+            if isinstance(emb, _speaker.SherpaEmbedder):
+                emb._load()
+                log.info("voice: speaker model loaded")
         except Exception as ex:  # missing deps / offline: endpoints report it per call
             log.warning("voice: warm-up failed: %s", ex)
 
@@ -537,11 +543,25 @@ async def voice_transcribe(audio: UploadFile) -> JSONResponse:
                 path.unlink(missing_ok=True)
                 raise HTTPException(status_code=413, detail="recording too long")
             tmp.write(chunk)
-    try:
+    async def _stt() -> tuple[str, float]:
         async with _STT_SEM:
             t0 = time.perf_counter()
             text = await asyncio.to_thread(stt.transcribe, path)
-            ms = round((time.perf_counter() - t0) * 1000, 1)
+            return text, round((time.perf_counter() - t0) * 1000, 1)
+
+    async def _who() -> dict[str, Any] | None:
+        # Speaker ID on the same clip, alongside STT. A failure here never
+        # costs the transcript: the message just goes out unidentified.
+        try:
+            async with _speaker._SEM:
+                return await asyncio.to_thread(
+                    lambda: _speaker.identify(_speaker.decode(path)) if _speaker.enrolled() else None)
+        except Exception as e:
+            log.warning("voice: speaker id failed: %s", e)
+            return {"speaker": "unknown", "error": type(e).__name__}
+
+    try:
+        (text, ms), who = await asyncio.gather(_stt(), _who())
     except HTTPException:
         raise
     except Exception as e:  # decode failure, model load failure
@@ -551,7 +571,14 @@ async def voice_transcribe(audio: UploadFile) -> JSONResponse:
         path.unlink(missing_ok=True)
     # ``ms``: model time only (no upload / queueing) — the browser's
     # conversation mode reports it in its latency breakdown.
-    return JSONResponse({"text": text, "bytes": n, "ms": ms})
+    out: dict[str, Any] = {"text": text, "bytes": n, "ms": ms}
+    if who is not None:
+        # The verdict itself stays server-side behind a single-use token;
+        # /api/chat resolves it. The copy here is for the UI only.
+        out["speaker"] = {k: who[k] for k in ("speaker", "display", "score", "speech_s", "ms")
+                          if k in who}
+        out["voice_token"] = _speaker.issue_token(who)
+    return JSONResponse(out)
 
 
 @router.post("/speak")

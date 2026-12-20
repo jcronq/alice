@@ -222,7 +222,7 @@ async def check_voice_config(browser, base, out, fails, *, phone=False):
     page.on("console", lambda m: console.append(m.text))
     await page.click('.config-section-btn[data-section="voice"]')
     try:
-        await page.locator(".voice-card").first.wait_for(timeout=10000)
+        await page.locator("#voiceCards .voice-card").first.wait_for(timeout=10000)
     except Exception:
         await page.screenshot(path=str(out / f"voice-config-{tag}-FAILED.png"))
         fails.append(f"{tag}: no voice cards; errors={errors[:3]} console={console[-5:]} "
@@ -231,10 +231,10 @@ async def check_voice_config(browser, base, out, fails, *, phone=False):
                      f"scripts={await page.evaluate('[...document.scripts].map(s => s.src)')}")
         await ctx.close()
         return
-    cards = page.locator(".voice-card")
+    cards = page.locator("#voiceCards .voice-card")
     if await cards.count() != 11:
         fails.append(f"{tag}: {await cards.count()} voice cards, want 11")
-    gpu = page.locator(".voice-card--preview")
+    gpu = page.locator("#voiceCards .voice-card--preview")
     if await gpu.count() != 4:
         fails.append(f"{tag}: {await gpu.count()} preview-only cards")
     if await gpu.locator(".voice-use").count():
@@ -242,7 +242,7 @@ async def check_voice_config(browser, base, out, fails, *, phone=False):
     for i in range(await gpu.count()):
         if "needs GPU — preview only" not in await gpu.nth(i).inner_text():
             fails.append(f"{tag}: GPU card {i} missing label")
-    current = page.locator(".voice-card--current")
+    current = page.locator("#voiceCards .voice-card--current")
     if await current.get_attribute("data-voice") != ("af_bella" if phone else "af_sarah"):
         fails.append(f"{tag}: current card {await current.get_attribute('data-voice')}")
     await page.screenshot(path=str(out / f"voice-config-{tag}.png"), full_page=True)

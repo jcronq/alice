@@ -75,3 +75,21 @@ def test_audio_attachments_and_voice_picker_in_browser(tmp_path):
     shots = {p.name for p in tmp_path.glob("*.png")}
     assert {"audio-chat-desktop.png", "audio-chat-phone.png", "voice-config-desktop.png",
             "voice-config-phone.png", "voice-config-previewing.png", "voice-config-selected.png"} <= shots
+
+
+SPEAKER_SCRIPT = SCRIPT.parent / "verify_speaker_id.py"
+
+
+def test_speaker_id_in_browser(tmp_path):
+    """Enroll via Config → Voice, chips, conversation-mode hold for an unknown voice."""
+    pytest.importorskip("numpy")
+    r = subprocess.run([sys.executable, str(SPEAKER_SCRIPT), "--out", str(tmp_path)],
+                       capture_output=True, text=True, timeout=600)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]
+    shots = {p.name for p in tmp_path.glob("*.png")}
+    assert {"speakers-enrolling.png", "speakers-enrolled.png", "chat-katie-ptt.png",
+            "chat-stranger-ptt-phone.png", "chat-stranger-conv-held-phone.png",
+            "speakers-both-phone.png"} <= shots

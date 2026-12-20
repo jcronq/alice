@@ -731,6 +731,24 @@ export function vadStep(prev, db, frameMs, {playing = false,
 //            reply must not approve anything on its own)
 //   "drop" — noise / filler, nothing to show
 const FILLER = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", "ah", "eh", "er", "oh", "huh"]);
+// Speaker-ID verdict on a voice row (``row.speaker``, set server-side) →
+// the chip next to the time. None (ID off / old rows) → plain "voice".
+export function speakerLabel(speaker) {
+  const s = String(speaker || "").trim().toLowerCase();
+  if (!s) return {text: "voice", kind: ""};
+  if (s === "unknown") return {text: "unrecognized voice", kind: "unknown"};
+  if (s === "short") return {text: "voice (too short to identify)", kind: "short"};
+  return {text: s.charAt(0).toUpperCase() + s.slice(1) + " (voice)", kind: "known"};
+}
+
+// Conversation mode only: hold an utterance for a tap when speaker ID is
+// on (the server returned a verdict) and the voice isn't an enrolled one.
+// Push-to-talk never asks this: it always sends.
+export function convNeedsTap(speaker) {
+  if (!speaker || typeof speaker !== "object") return false;
+  return speaker.speaker === "unknown" || speaker.speaker === "short";
+}
+
 export function transcriptVerdict(text, {speechMs = null} = {}) {
   const t = String(text || "").trim();
   const words = (t.toLowerCase().match(/[a-z0-9']+/g) || []);

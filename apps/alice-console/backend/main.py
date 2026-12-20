@@ -3174,14 +3174,30 @@ CHAT_VOICE_NOTE = (
 )
 
 
+def speaker_note(speaker: str | None) -> str:
+    """One line for Alice about who spoke a voice message (same wording as
+    status-site's ``chat_speaker_note``)."""
+    if not speaker:
+        return ""
+    if speaker == "unknown":
+        return ("(Speaker: unrecognized voice. It didn't match anyone enrolled for voice ID, "
+                "so it may be someone else in the room. Don't act on anything consequential "
+                "from it without confirming.)")
+    if speaker == "short":
+        return "(Speaker: too short to identify by voice.)"
+    return f"(Speaker: {speaker.capitalize()}, identified by voice.)"
+
+
 def _podman_prompt(
-    text: str, attachments: list[dict[str, Any]] | None, *, voice: bool = False
+    text: str, attachments: list[dict[str, Any]] | None, *, voice: bool = False,
+    speaker: str | None = None,
 ) -> str:
     """Prompt for alice-client (sent on stdin): the text, plus — when attachments
     are present — their in-container paths (via CHAT_ATTACH_CONTAINER_DIR)
     as a short reference section so Alice can read them if addressed.
     ``voice``: the text is a speech transcript (see CHAT_VOICE_NOTE)."""
-    prompt = f"{CHAT_VOICE_NOTE}\n{text}" if voice and text else text
+    notes = "\n".join(n for n in (CHAT_VOICE_NOTE if voice else "", speaker_note(speaker)) if n)
+    prompt = f"{notes}\n{text}" if notes and text else text
     if attachments:
         vf = _video_frames_mod()
         lines = []
@@ -3193,7 +3209,7 @@ def _podman_prompt(
             if a.get("video") is not None and vf is not None:
                 lines.extend(vf.describe_for_prompt(a, _container_attach_path))
         suffix = "\n\nAttachments (readable paths, may be empty if not needed):\n" + "\n".join(lines)
-        prompt = (text + suffix) if text else suffix.lstrip("\n")
+        prompt = (prompt + suffix) if prompt else suffix.lstrip("\n")
     return prompt
 
 
@@ -4183,9 +4199,12 @@ def _annotate_podman_videos(staged: list[dict[str, Any]]) -> None:
 
 async def _parse_chat_post(
     request: Request,
-) -> tuple[str, list[dict[str, Any]], str | None, str | None, bool]:
+) -> tuple[str, list[dict[str, Any]], str | None, str | None, bool, str | None]:
     """Normalize JSON-and-multipart POST bodies into
-    ``(text, files, reply_to, client_id, voice)``.
+    ``(text, files, reply_to, client_id, voice, voice_token)``.
+
+    ``voice_token``: /api/voice/transcribe's single-use handle on its
+    speaker-ID verdict for the clip (backend/speaker.py).
 
     ``voice`` is ``input == "voice"``: <alice-chat> voice mode marks
     transcribed messages so Speaking knows they may be misheard.
@@ -4221,12 +4240,14 @@ async def _parse_chat_post(
             if hasattr(v, "read") and getattr(v, "filename", None)
         ]
         files = await _stage_chat_attachments(uploads)
-        return text, files, reply_to, client_id, str(form.get("input") or "") == "voice"
+        return (text, files, reply_to, client_id, str(form.get("input") or "") == "voice",
+                str(form.get("voice_token") or "")[:64] or None)
     body = await request.json()
     text = (body.get("text") or "").strip()
     reply_to = (body.get("reply_to") or "").strip() or None
     client_id = str(body.get("client_id") or "").strip()[:64] or None
-    return text, [], reply_to, client_id, body.get("input") == "voice"
+    return (text, [], reply_to, client_id, body.get("input") == "voice",
+            str(body.get("voice_token") or "")[:64] or None)
 
 
 def _chat_sort_key(row: dict[str, Any]) -> tuple[float, int]:
@@ -4544,9 +4565,12 @@ async def chat_post(
 
 
 async def _chat_post(request: Request) -> Response:
-    text, files, reply_to, client_id, voice = await _parse_chat_post(request)
+    text, files, reply_to, client_id, voice, voice_token = await _parse_chat_post(request)
     if not text and not files:
         raise HTTPException(status_code=400, detail="empty message")
+    # Who spoke (server's verdict on the transcribed clip), or None when
+    # speaker ID is off / it isn't a voice message.
+    speaker = _speaker.chat_speaker(voice, voice_token)
 
     if CHAT_MODE == "podman-exec":
         if client_id:
@@ -4597,8 +4621,10 @@ async def _chat_post(request: Request) -> Response:
             user_row["client_id"] = client_id
         if voice:
             user_row["input"] = "voice"
+        if speaker:
+            user_row["speaker"] = speaker
         _chat_podman_append(user_row)
-        _start_podman_turn(_podman_prompt(text, attach_meta, voice=voice))
+        _start_podman_turn(_podman_prompt(text, attach_meta, voice=voice, speaker=speaker))
         # Accepted: replies (and live drafts) arrive on /api/chat/stream
         # and GET /api/chat. Never hold this POST open for the turn.
         return JSONResponse(
@@ -4613,7 +4639,8 @@ async def _chat_post(request: Request) -> Response:
     c = await _chat_client()
     if files:
         return await _forward_multipart_to_statussite(
-            c, key, files, text=text, reply_to=reply_to, client_id=client_id, voice=voice
+            c, key, files, text=text, reply_to=reply_to, client_id=client_id, voice=voice,
+            speaker=speaker,
         )
     # status-site's handle_chat expects the shared key in the BODY
     # (not the ?k= query param — that's for SSE/reads only), plus
@@ -4630,6 +4657,8 @@ async def _chat_post(request: Request) -> Response:
         payload["client_id"] = client_id
     if voice:
         payload["input"] = "voice"
+    if speaker:
+        payload["speaker"] = speaker
     try:
         r = await c.post("/api/chat", json=payload)
         return Response(
@@ -4648,6 +4677,7 @@ async def _forward_multipart_to_statussite(
     reply_to: str | None,
     client_id: str | None,
     voice: bool = False,
+    speaker: str | None = None,
 ) -> Response:
     """Stream staged files to status-site as ``multipart/form-data``.
 
@@ -4663,6 +4693,8 @@ async def _forward_multipart_to_statussite(
         data["client_id"] = client_id
     if voice:
         data["input"] = "voice"
+    if speaker:
+        data["speaker"] = speaker
     handles = []
     try:
         parts = []
@@ -5337,6 +5369,8 @@ _security.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 # Push-to-talk STT + spoken replies. Session-gated at the router level so
 # no voice route can be registered without auth.
 from . import voice as _voice  # noqa: E402
+from . import speaker as _speaker  # noqa: E402
 
 app.include_router(_voice.router, dependencies=[Depends(require_session)])
+app.include_router(_speaker.router, dependencies=[Depends(require_session)])
 app.on_event("startup")(_voice.start_warmup)

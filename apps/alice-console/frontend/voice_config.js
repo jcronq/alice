@@ -142,6 +142,245 @@
     }
   }
 
+  // ───────────── Speakers: voice ID enrollment (backend/speaker.py) ─────────────
+  // Per name: read each prompt aloud (tap to start, tap to stop), then Save
+  // posts the clips; the server stores only an averaged embedding. Capture
+  // matches push-to-talk (16 kHz mono WAV, noise suppression + AGC, no AEC),
+  // so enrollment hears what identification will.
+  let spk = { speakers: [], prompts: [], defaults: [], enabled: false };
+  let enrolling = null;  // {name, clips: [Blob|null], idx, rec}
+
+  const RATE = 16000;
+  function resample(x, inRate) {
+    if (inRate === RATE) return x;
+    const n = Math.floor(x.length * RATE / inRate);
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = i * inRate / RATE, j = Math.floor(t), f = t - j;
+      out[i] = (x[j] || 0) * (1 - f) + (x[j + 1] || 0) * f;
+    }
+    return out;
+  }
+  function wavBlob(x) {
+    const buf = new ArrayBuffer(44 + x.length * 2), v = new DataView(buf);
+    const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+    w(0, "RIFF"); v.setUint32(4, 36 + x.length * 2, true); w(8, "WAVE"); w(12, "fmt ");
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, RATE, true); v.setUint32(28, RATE * 2, true); v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, x.length * 2, true);
+    for (let i = 0; i < x.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x[i])) * 32767, true);
+    return new Blob([buf], { type: "audio/wav" });
+  }
+
+  async function startRec() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AC();                    // inside the tap (iOS)
+    try { await ctx.resume(); } catch {}
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(2048, 1, 1);
+    const sink = ctx.createGain(); sink.gain.value = 0;
+    const rec = { ctx, stream, chunks: [], t0: Date.now() };
+    proc.onaudioprocess = (e) => rec.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    src.connect(proc); proc.connect(sink); sink.connect(ctx.destination);
+    return rec;
+  }
+  async function stopRec(rec) {
+    await new Promise((r) => setTimeout(r, 200));   // tail of the last word
+    rec.stream.getTracks().forEach((t) => t.stop());
+    const n = rec.chunks.reduce((a, c) => a + c.length, 0);
+    const x = new Float32Array(n);
+    let o = 0; for (const c of rec.chunks) { x.set(c, o); o += c.length; }
+    const rate = rec.ctx.sampleRate;
+    try { await rec.ctx.close(); } catch {}
+    return { blob: wavBlob(resample(x, rate)), secs: n / rate };
+  }
+
+  // Jason + Katie always listed; anyone else (Junie, …) is added by name.
+  const added = new Map();   // slug → display, not yet saved
+  function speakerNames() {
+    const names = new Set(spk.defaults);
+    spk.speakers.forEach((s) => names.add(s.name));
+    added.forEach((_, k) => names.add(k));
+    return [...names];
+  }
+  const slugOf = (display) => display.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+
+  function addPersonRow() {
+    const input = el("input", { class: "form-input add-person-name", type: "text",
+      placeholder: "Name (e.g. Junie)", maxlength: "40", "aria-label": "New person's name" });
+    const go = () => {
+      const display = input.value.trim().replace(/\s+/g, " ");
+      const slug = slugOf(display);
+      if (!display || !/^[a-z]/.test(slug)) { flash(false, "Type a name that starts with a letter."); return; }
+      if (speakerNames().includes(slug)) { flash(false, `${display} is already listed.`); return; }
+      added.set(slug, display);
+      beginEnroll(slug);
+    };
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+    return el("div", { class: "voice-actions add-person" }, [input,
+      el("button", { class: "btn-primary add-person-btn", type: "button", text: "+ Add person", onclick: go })]);
+  }
+
+  function renderSpeakers() {
+    const box = $("#speakerCards");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!spk.enabled) {
+      box.appendChild(el("p", { class: "muted", text: "Voice is off on this host." }));
+      return;
+    }
+    for (const name of speakerNames()) {
+      const s = spk.speakers.find((x) => x.name === name);
+      const display = (s && s.display) || added.get(name) || name.charAt(0).toUpperCase() + name.slice(1);
+      const status = !s ? "Not enrolled"
+        : s.stale ? "Enrolled with an older model: re-enroll"
+        : `Enrolled ${String(s.enrolled_at || "").slice(0, 10)} · ${s.clips} clips`;
+      const c = el("div", { class: "voice-card speaker-card", "data-speaker": name }, [
+        el("div", { class: "voice-card-head" }, [
+          el("h3", { text: display }),
+          s && !s.stale ? el("span", { class: "voice-tag voice-tag--current", text: "Enrolled" }) : null,
+        ]),
+        el("p", { class: "muted voice-meta", text: status }),
+      ]);
+      if (enrolling && enrolling.name === name) c.appendChild(enrollPanel());
+      else {
+        const acts = el("div", { class: "voice-actions" }, [
+          el("button", { class: "btn-primary speaker-enroll", type: "button",
+            text: s ? "Re-enroll" : "Enroll", onclick: () => beginEnroll(name) }),
+        ]);
+        if (s) acts.appendChild(el("button", { class: "btn-link btn-danger speaker-delete", type: "button",
+          text: "Delete", onclick: () => deleteSpeaker(name, display) }));
+        c.appendChild(acts);
+      }
+      box.appendChild(c);
+    }
+    if (!enrolling) box.appendChild(addPersonRow());
+  }
+
+  function beginEnroll(name) {
+    if (enrolling && enrolling.rec) return;
+    enrolling = { name, clips: spk.prompts.map(() => null), idx: 0, rec: null, err: "" };
+    renderSpeakers();
+  }
+
+  function enrollPanel() {
+    const e = enrolling;
+    const done = e.clips.filter(Boolean).length;
+    const clip = e.clips[e.idx];
+    const panel = el("div", { class: "enroll-panel" }, [
+      el("p", { class: "enroll-step muted", text: `Prompt ${e.idx + 1} of ${spk.prompts.length} · ${done} recorded` }),
+      el("p", { class: "enroll-prompt", text: `“${spk.prompts[e.idx]}”` }),
+    ]);
+    const recBtn = el("button", {
+      class: "btn-primary enroll-rec" + (e.rec ? " recording" : ""), type: "button",
+      text: e.rec ? "■ Stop" : clip ? "● Re-record" : "● Record",
+      onclick: () => toggleRec(),
+    });
+    const row = el("div", { class: "voice-actions" }, [recBtn]);
+    if (clip && !e.rec) row.appendChild(el("span", { class: "enroll-got muted", text: `✓ ${clip.secs.toFixed(1)} s` }));
+    if (!e.rec) {
+      if (e.idx > 0) row.appendChild(el("button", { class: "btn-link", type: "button", text: "‹ Back",
+        onclick: () => { e.idx -= 1; renderSpeakers(); } }));
+      if (e.idx < spk.prompts.length - 1) row.appendChild(el("button", {
+        class: "btn-link enroll-next", type: "button", text: "Next ›",
+        onclick: () => { e.idx += 1; renderSpeakers(); } }));
+      const save = el("button", { class: "btn-primary enroll-save", type: "button",
+        text: e.saving ? "Saving…" : "Save", onclick: () => saveEnroll() });
+      if (done < spk.prompts.length || e.saving) save.disabled = true;
+      row.appendChild(save);
+      row.appendChild(el("button", { class: "btn-link enroll-cancel", type: "button", text: "Cancel",
+        onclick: () => { added.delete(e.name); enrolling = null; renderSpeakers(); } }));
+    }
+    panel.appendChild(row);
+    if (e.err) panel.appendChild(el("p", { class: "err enroll-err", text: e.err }));
+    return panel;
+  }
+
+  async function toggleRec() {
+    const e = enrolling;
+    if (!e) return;
+    e.err = "";
+    if (!e.rec) {
+      try { e.rec = await startRec(); } catch (err) {
+        e.err = "Mic unavailable: " + (err && err.message || err); e.rec = null;
+      }
+      renderSpeakers();
+      return;
+    }
+    const rec = e.rec;
+    e.rec = null;
+    const clip = await stopRec(rec);
+    if (clip.secs < 1.5) e.err = "That was short. Read the whole sentence, then tap Stop.";
+    else {
+      e.clips[e.idx] = clip;
+      const next = e.clips.findIndex((c) => !c);
+      if (next >= 0) e.idx = next;
+    }
+    renderSpeakers();
+  }
+
+  async function saveEnroll() {
+    const e = enrolling;
+    if (!e) return;
+    e.saving = true; e.err = ""; renderSpeakers();
+    const fd = new FormData();
+    e.clips.forEach((c, i) => fd.append("clips", c.blob, `clip${i + 1}.wav`));
+    if (added.has(e.name)) fd.append("display", added.get(e.name));
+    try {
+      const r = await fetch(`/api/voice/speakers/${encodeURIComponent(e.name)}`,
+        { method: "PUT", body: fd, credentials: "same-origin" });
+      let j = {};
+      try { j = await r.json(); } catch {}
+      if (!r.ok) {
+        e.saving = false;
+        e.err = j.detail || r.statusText;
+        const m = /clip (\d+)/.exec(e.err);
+        if (m) { e.idx = Number(m[1]) - 1; e.clips[e.idx] = null; }
+        renderSpeakers();
+        return;
+      }
+      enrolling = null;
+      const shown = added.get(e.name) || e.name.charAt(0).toUpperCase() + e.name.slice(1);
+      added.delete(e.name);
+      flash(true, `Enrolled ${shown}'s voice (${j.clips} clips).`);
+      await loadSpeakers();
+    } catch (err) {
+      e.saving = false; e.err = "Save failed: " + err.message; renderSpeakers();
+    }
+  }
+
+  async function deleteSpeaker(name, display) {
+    if (!window.confirm(`Delete ${display}'s voice enrollment? Voice messages from ${display} will show as unrecognized until re-enrolled.`)) return;
+    const r = await fetch(`/api/voice/speakers/${encodeURIComponent(name)}`,
+      { method: "DELETE", credentials: "same-origin" });
+    if (r.ok) flash(true, `Deleted ${display}'s voice enrollment.`);
+    else flash(false, "Delete failed: " + r.status);
+    await loadSpeakers();
+  }
+
+  async function loadSpeakers() {
+    try {
+      const r = await fetch("/api/voice/speakers", { credentials: "same-origin" });
+      if (!r.ok) throw new Error(r.status + " " + r.statusText);
+      spk = await r.json();
+      $("#speakersNote").textContent =
+        `Voice messages are tagged with who spoke. Each person reads ${spk.prompts.length} short sentences once. `
+        + `Clips under ${spk.min_speech_s} s of speech aren't identified. Stored as an averaged voiceprint in ${spk.path} (never served).`;
+    } catch (e) {
+      spk = { speakers: [], prompts: [], defaults: [], enabled: false };
+      $("#speakerCards").textContent = "Speaker list unavailable: " + e.message;
+      return;
+    }
+    renderSpeakers();
+  }
+
   $("#voiceReloadBtn")?.addEventListener("click", load);
-  window.aliceVoiceConfig = { load, stopPreview };
+  const _loadVoices = load;
+  window.aliceVoiceConfig = {
+    load: () => { _loadVoices(); loadSpeakers(); },
+    stopPreview,
+  };
 })();

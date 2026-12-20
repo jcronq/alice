@@ -144,6 +144,8 @@ import {
   vadInit,
   vadStep,
   transcriptVerdict,
+  speakerLabel,
+  convNeedsTap,
   speakableChunks,
   ttsSource,
   commonPrefixLen,
@@ -828,6 +830,19 @@ const STYLE = `
 @keyframes ac-conv-breathe { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.8); } }
 @media (prefers-reduced-motion: reduce) { .conv-dot { animation: none !important; } }
 .chat-bubble .ts .voice-tag { margin-left: 6px; font-style: italic; }
+.chat-bubble .ts .voice-tag[data-speaker="known"] { font-style: normal; font-weight: 600; }
+.chat-bubble .ts .voice-tag[data-speaker="unknown"] { color: #e0a060; }
+.chat-bubble.voice-held { opacity: 0.55; border-style: dashed; }
+.chat-bubble.voice-held .held-bar {
+  display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 0.78rem;
+}
+.chat-bubble.voice-held .held-why { flex: 1 1 auto; color: var(--ac-muted); }
+.chat-bubble.voice-held button {
+  min-height: 44px; min-width: 44px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--ac-border); background: rgba(255,255,255,0.08); color: var(--ac-fg);
+  padding: 0 14px; font: inherit;
+}
+.chat-bubble.voice-held .held-send { font-weight: 600; }
 .chat-bubble.voice-live { opacity: 0.75; font-style: italic; }
 /* Attach left, Send right. The keyboard hint is a tooltip on the Send
    button — desktop only (fine pointer + hover). Touch devices never see
@@ -1940,7 +1955,11 @@ export class AliceChatElement extends HTMLElement {
       el.classList.add("voice");
       const vt = document.createElement("span");
       vt.className = "voice-tag";
-      vt.textContent = "voice";
+      vt.setAttribute("part", "voice-tag");
+      const lab = speakerLabel(row.speaker);
+      vt.textContent = lab.text;
+      if (lab.kind) vt.dataset.speaker = lab.kind;
+      if (lab.kind === "unknown") el.classList.add("voice-unrecognized");
       ts.appendChild(vt);
     }
     if (row.edited_at) {
@@ -2212,7 +2231,8 @@ export class AliceChatElement extends HTMLElement {
   // ``input: "voice"`` marks a transcribed (push-to-talk / conversation)
   // message: stored on the row and passed to Alice, so Speaking knows it
   // may be misheard.
-  async _doSend(text, {files = [], replyTo = null, clientId: retryId = null, input = ""} = {}) {
+  async _doSend(text, {files = [], replyTo = null, clientId: retryId = null, input = "",
+                       voiceToken = null, speaker = null} = {}) {
     // Sending from scrolled-up history brings you to the conversation.
     if (!this._stickToBottom) this.jumpToLatest({smooth: false});
     // optimistic echo — include a blob-URL preview per attachment so the
@@ -2243,6 +2263,7 @@ export class AliceChatElement extends HTMLElement {
       id: "local:" + clientId,
       client_id: clientId,
       ...(input ? {input} : {}),
+      ...(speaker ? {speaker} : {}),
       _pending: true,
     });
     this.setWorking(true);
@@ -2272,6 +2293,7 @@ export class AliceChatElement extends HTMLElement {
       fd.append("channel", this._channel);
       fd.append("client_id", clientId);
       if (input) fd.append("input", input);
+      if (voiceToken) fd.append("voice_token", voiceToken);
       files.forEach((f, i) => {
         fd.append("attachments", f, attachmentName(f, i));
       });
@@ -2280,6 +2302,7 @@ export class AliceChatElement extends HTMLElement {
       const body = {text, files: [], channel: this._channel, client_id: clientId};
       if (replyTo) body.reply_to = replyTo;
       if (input) body.input = input;
+      if (voiceToken) body.voice_token = voiceToken;
       fetchInit = {
         method: "POST",
         credentials: "same-origin",
@@ -3245,7 +3268,8 @@ export class AliceChatElement extends HTMLElement {
     let data = {};
     try { data = await r.json(); } catch {}
     if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
-    return {text: String(data.text || "").trim(), ms: Number(data.ms) || null};
+    return {text: String(data.text || "").trim(), ms: Number(data.ms) || null,
+      speaker: data.speaker || null, voiceToken: data.voice_token || null};
   }
 
   // A transcript that isn't safe to send as-is goes into the composer
@@ -3274,8 +3298,10 @@ export class AliceChatElement extends HTMLElement {
     this._voiceBusy = true;
     this._paintMic();
     let text = "";
+    let res = null;
     try {
-      text = (await this._transcribe(pcm, rate)).text;
+      res = await this._transcribe(pcm, rate);
+      text = res.text;
     } catch (err) {
       this._voiceBusy = false;
       this._paintMic();
@@ -3288,8 +3314,11 @@ export class AliceChatElement extends HTMLElement {
     if (v.action === "drop") { this._showComposerError("Didn't catch that. Try again."); return; }
     if (v.action === "hold") { this._holdTranscript(text, v.reason); return; }
     this._voiceSentAt = Date.now() / 1000;
-    this._emit("alice-chat-voice", {text});
-    await this._doSend(text, {input: "voice"});
+    this._emit("alice-chat-voice", {text, speaker: res.speaker});
+    // Push-to-talk always sends, whoever spoke; the server tags the row
+    // ("Katie (voice)", "unrecognized voice") from the token.
+    await this._doSend(text, {input: "voice", voiceToken: res.voiceToken,
+      speaker: res.speaker && res.speaker.speaker});
   }
 
   _maybeSpeak(row) {
@@ -3638,15 +3667,75 @@ export class AliceChatElement extends HTMLElement {
       if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
       return;
     }
+    // Hands-free + a voice that isn't enrolled (or too short to tell):
+    // don't send on its own. It waits greyed out until tapped.
+    if (convNeedsTap(res.speaker)) {
+      this._convHoldUnrecognized(text, res);
+      c.note = "unrecognized voice: tap to send";
+      this._convPaint();
+      if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
+      return;
+    }
     this._voiceSentAt = Date.now() / 1000;
     c.awaitingReply = true;
     c.metric = m;
     this._convPaint();
     if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
-    this._emit("alice-chat-voice", {text});
+    this._emit("alice-chat-voice", {text, speaker: res.speaker});
     m.send_start = performance.now();
-    await this._doSend(text, {input: "voice"});
+    await this._doSend(text, {input: "voice", voiceToken: res.voiceToken,
+      speaker: res.speaker && res.speaker.speaker});
     m.sent = performance.now();
+  }
+
+  // Conversation mode heard a voice it doesn't recognise (or a clip too
+  // short to identify): show it greyed out at the end of the log; one tap
+  // sends it (still tagged "unrecognized voice"), × drops it. A newer one
+  // replaces it. Never used for push-to-talk.
+  _convHoldUnrecognized(text, res) {
+    this._dropUnrecognized();
+    const box = document.createElement("div");
+    box.className = "chat-bubble jason voice voice-held";
+    box.setAttribute("part", "voice-held");
+    const body = document.createElement("div");
+    body.className = "body";
+    body.textContent = text;
+    box.appendChild(body);
+    const bar = document.createElement("div");
+    bar.className = "held-bar";
+    const why = document.createElement("span");
+    why.className = "held-why";
+    why.textContent = res.speaker && res.speaker.speaker === "short"
+      ? "Too short to recognise the voice." : "Unrecognized voice.";
+    const send = document.createElement("button");
+    send.type = "button";
+    send.className = "held-send";
+    send.textContent = "Tap to send";
+    const drop = document.createElement("button");
+    drop.type = "button";
+    drop.className = "held-drop";
+    drop.setAttribute("aria-label", "Discard");
+    drop.textContent = "×";
+    bar.append(why, send, drop);
+    box.appendChild(bar);
+    send.addEventListener("click", async () => {
+      this._dropUnrecognized();
+      this._voiceSentAt = Date.now() / 1000;
+      if (this._conv) { this._conv.awaitingReply = true; this._conv.note = ""; this._convPaint(); }
+      await this._doSend(text, {input: "voice", voiceToken: res.voiceToken,
+        speaker: (res.speaker && res.speaker.speaker) || "unknown"});
+    });
+    drop.addEventListener("click", () => {
+      this._dropUnrecognized();
+      if (this._conv) { this._conv.note = ""; this._convPaint(); }
+    });
+    this._heldBubble = box;
+    this._log.appendChild(box);
+    this._repin();
+  }
+
+  _dropUnrecognized() {
+    if (this._heldBubble) { this._heldBubble.remove(); this._heldBubble = null; }
   }
 
   // Live replies: speak each sentence as soon as the draft completes it.
