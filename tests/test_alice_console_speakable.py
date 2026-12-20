@@ -268,3 +268,31 @@ def test_speak_cleans_draft_chunks(client):
 def test_speak_leaves_plain_prose_alone(client):
     client.post("/api/voice/speak", json={"text": PROSE})
     assert client.tts.calls[-1] == PROSE
+
+
+# ─── streamed-reply blocks: context hint ─────────────────────────────────
+
+class ContextModel(FakeModel):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.contexts: list[str] = []
+
+    async def __call__(self, text, context=""):
+        self.contexts.append(context)
+        async for d in super().__call__(text):
+            yield d
+
+
+def test_context_reaches_model_and_keys_cache():
+    m = ContextModel()
+    run(CHECKLIST, m, context="Here's where things stand.")
+    run(CHECKLIST, m, context="Here's where things stand.")
+    run(CHECKLIST, m, context="Something else.")
+    assert m.contexts == ["Here's where things stand.", "Something else."]
+
+
+def test_speakable_route_passes_context(client, monkeypatch):
+    m = ContextModel()
+    monkeypatch.setattr(sp, "_backend", m)
+    rows = _lines(client.post("/api/voice/speakable", json={"text": BULLETS, "context": "The plan."}))
+    assert rows[-1]["source"] == "model" and m.contexts == ["The plan."]
