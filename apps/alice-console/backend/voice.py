@@ -726,6 +726,11 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
             log.warning("voice: per-word speakers failed: %s", e)
         if x is not None and any(t["speaker"] == _diarize.OVERLAPPING for t in who.get("turns") or []):
             text = await _separate_overlaps(who, x, stt, text)
+    try:   # "Annie" → "Addie": household names Parakeet mishears
+        from . import names as _names
+        text = _names.correct(text)
+    except Exception as e:  # never costs the transcript
+        log.warning("voice: name correction skipped (%s)", type(e).__name__)
     clip_id = None
     if wav:
         rec: dict[str, Any] = {"text": raw_text, "stt_ms": ms, "suffix": suffix, **_clips.client_meta(meta)}
@@ -804,8 +809,8 @@ async def _counsel_affect(x, who: dict[str, Any] | None, text: str) -> list[dict
             for f, sc in zip(feats, scores):
                 if sc:
                     f.update(sc)
-        except (asyncio.TimeoutError, _gpu.GpuVoiceUnavailable) as e:
-            log.info("voice: speech emotion skipped (%s)", e)
+        except Exception as e:  # off / busy / slow / any client error: prosody only
+            log.info("voice: speech emotion skipped (%s: %r)", type(e).__name__, e)
     if len(spans) == 1 and len(lines) > 1:   # undiarized multi-line text: same reading each
         feats = feats * len(lines)
     return feats

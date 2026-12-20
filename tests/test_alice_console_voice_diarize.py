@@ -340,3 +340,20 @@ def test_counsel_affect_survives_ser_down(client, env, monkeypatch):
     j = say(client, sig(220, 2.0), mode="counsel")
     assert j["text"] and len(j["affect"]) == 1
     assert "rms_db" in j["affect"][0] and "a" not in j["affect"][0]
+
+
+def test_counsel_affect_keeps_prosody_on_any_ser_error(client, env, monkeypatch, caplog):
+    """Live 2026-12-20: "speech emotion skipped ()" — the SER error was
+    stringified empty, and non-Unavailable errors dropped prosody too."""
+    gpu = importlib.import_module("backend.gpu_voice")
+
+    def boom(*a, **k):
+        raise RuntimeError()
+
+    monkeypatch.setattr(gpu, "configured", lambda: True)
+    monkeypatch.setattr(gpu, "emotion", boom)
+    with caplog.at_level("INFO", logger="alice-console.voice"):
+        j = say(client, sig(220, 2.0), mode="counsel")
+    assert len(j["affect"]) == 1 and "rms_db" in j["affect"][0] and "a" not in j["affect"][0]
+    msg = [r.getMessage() for r in caplog.records if "speech emotion skipped" in r.getMessage()]
+    assert msg and "RuntimeError" in msg[0]

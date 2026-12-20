@@ -110,3 +110,46 @@ def test_discard_impact_and_recover_text():
     assert "discarding it is recommended" in a["body"]
     assert b["head"] == "Unfinished counselor session" and "started 3 h ago" in b["body"]
     assert c["body"].startswith("It was never saved or discarded")
+
+
+SESSION_SCRIPT = r"""
+import * as ux from %(mod)s;
+const out = {};
+const win = [{speaker: "Jason", text: "I feel stretched thin", ms: 3000, fresh: true},
+             {speaker: "Unrecognized voice 2", text: "juice", ms: 500, fresh: true}];
+out.solo = ux.counselMessage({action: "respond", partners: ["Jason"], lines: win, sessionLines: win,
+  voice: "Jason: quieter (−4 dB), slower", mode: "solo", background: ["Unrecognized voice 2"]});
+out.soloNoVoice = ux.counselMessage({action: "respond", partners: ["Jason"], lines: win, mode: "solo"});
+out.couple = ux.counselMessage({action: "respond", partners: ["Jason", "Katie"], lines: win,
+  voice: "voices near their usual levels", background: ["Unrecognized voice 2"]});
+out.parsedSolo = ux.parseCounselMessage(out.solo);
+out.dir = ["Sounds hard. [[counsel:solo]]", "ok [[counsel:couple]] [[counsel:solo]]", "plain", "x [[counsel:nope]]"]
+  .map(ux.counselDirective);
+out.strip = ["Sounds hard. [[counsel:solo]]", "Sounds hard. [[coun", "Sounds hard. [[counsel:sol", "a [b] c", "plain"]
+  .map(ux.stripCounselDirectives);
+out.tts = ux.ttsSource("Take your time. [[counsel:solo]]");
+out.voices = ux.counselVoices([{speaker: "Jason", ms: 1000}, {speaker: "Jason?", ms: 500},
+  {speaker: "Unrecognized voice 2", ms: 300}, {speaker: "Katie", ms: 9, echo: true}, {speaker: "(overlapping)", ms: 5}]);
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def test_counselor_session_helpers():
+    mod = json.dumps((SRC / "chat-helpers.js").as_uri())
+    r = subprocess.run(["node", "--input-type=module", "-e", SESSION_SCRIPT % {"mod": mod}],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    o = json.loads(r.stdout)
+    solo = o["solo"]
+    assert solo.startswith("[counsel: respond]\n(Counselor mode, 1:1: you're sitting with Jason as their therapist")
+    assert "Voice, vs their own usual: Jason: quieter" in solo        # the voice line reaches Speaking
+    assert "[[counsel:solo]]" in solo and "[[counsel:couple]]" in solo  # marker documented
+    assert "\nOther voice (possibly a child): juice" in solo and "Unrecognized voice 2:" not in solo
+    assert "Talk time this session: Jason 3s (100%)" in solo            # background excluded
+    assert "Voice, vs" not in o["soloNoVoice"]
+    assert "couples counselor" in o["couple"] and "Voice, vs each person's own usual: voices near" in o["couple"]
+    assert o["parsedSolo"]["action"] == "respond" and o["parsedSolo"]["lines"][0]["speaker"] == "Jason"
+    assert o["dir"] == ["solo", "solo", "", ""]
+    assert o["strip"] == ["Sounds hard.", "Sounds hard.", "Sounds hard.", "a [b] c", "plain"]
+    assert "counsel" not in o["tts"]
+    assert o["voices"] == {"Jason": {"n": 2, "ms": 1500}, "Unrecognized voice 2": {"n": 1, "ms": 300}}

@@ -30,6 +30,16 @@ Three stages, so the local model runs on a cue, never per utterance:
 
 Talk time per speaker comes from the lines' ``ms`` (the client splits each
 clip's speech time by word share) or word counts.
+
+Session state (``session`` in the request; kept by the browser in memory
+only, never persisted here): the roster (who has actually spoken all
+session), the mode (``solo`` = a 1:1 session with one person, ``couple``),
+standing instructions people gave ("it's just me", "only speak when we
+ask", "jump in more"; ``instructions``) and Alice's last replies. Solo mode
+answers each finished thought (endpointed by the client: a pause after the
+utterance, never mid-thought); a second adult voice reverts to couple rules.
+Unrecognized short / child voices are background: never a partner, never in
+talk-time balance.
 """
 from __future__ import annotations
 
@@ -118,6 +128,42 @@ _CLOSE = re.compile(
 # A safety phrase in a joking line ("I'll kill you if you spoil it, haha")
 # is only a weak cue: the model decides, the heuristic never acts on it.
 _JOKING = re.compile(r"\b(haha+|lol|lmao|kidding|joking|i swear|jk)\b|😂", re.I)
+
+# Standing instructions people give Alice mid-session (session memory only).
+_INSTR = {
+    "solo": re.compile(
+        r"\b(?:it'?s|it is) (?:just|only) (?:me|you and (?:me|i)|me and you)\b"
+        r"|\b(?:just|only) (?:you and (?:me|i)|me and you)\b"
+        r"|\bi'?m (?:here )?(?:alone|by myself|on my own)\b"
+        r"|\bno ?one else(?:'s| is) here\b|\bone[- ]on[- ]one\b|\bjust the two of us\b", re.I),
+    "quiet": re.compile(
+        r"\bonly (?:speak|talk|respond|answer|chime in|jump in|say something|pipe up)(?: up)? "
+        r"(?:when|if) (?:we|i|someone|one of us) (?:ask|call|say your name|address)"
+        r"|\b(?:don'?t|do not) (?:interrupt|jump in|chime in|butt in)\b"
+        r"|\b(?:stay|keep) quiet\b|\bwait (?:until|till) (?:we|i) ask\b", re.I),
+    "active": re.compile(
+        r"\b(?:jump|chime|step|speak) (?:in|up) more\b|\bfeel free to (?:jump|chime|step|speak) (?:in|up)\b"
+        r"|\byou can (?:jump|chime|step) in\b|\bdecide for yourself\b"
+        r"|\bdon'?t wait (?:for (?:us|me) )?to (?:ask|be asked)\b|\byou don'?t have to wait\b", re.I),
+}
+_OPPOSITE = {"quiet": "active", "active": "quiet", "solo": "couple", "couple": "solo"}
+INSTRUCTIONS = ("solo", "couple", "quiet", "active")
+# Instruction-ish words in a line spoken to Alice that no regex caught: the
+# local model classifies it (on demand, one line per decide).
+_INSTR_LOOSE = re.compile(
+    r"\b(only|just|don'?t|stop|wait|jump|chime|speak|respond|reply|listen|interrupt|quiet|"
+    r"alone|yourself|joining|here)\b", re.I)
+# A thought that isn't finished: trails off on a conjunction / filler.
+_MID_THOUGHT = re.compile(
+    r"(?:\b(?:and|but|so|because|cause|or|like|um+|uh+|then|if|which|that|the|a|to|with|of|"
+    r"i mean|you know)|,|-|…|\.\.\.)\s*$", re.I)
+SOLO_AUTO_S = 20.0          # auto 1:1 after this long with one voice…
+SOLO_SHARE = 0.95           # …holding this share of the adult talk
+SOLO_PENDING_MS = 6000.0    # an unknown voice with this much talk may be a partner: no auto 1:1
+SECOND_VOICE_N = 3          # an unrecognized voice counts as a partner after this many clips…
+SECOND_VOICE_MS = 10000.0   # …and this much talk
+SOLO_PAUSE_S = 8.0          # a trailing-off line still gets an answer after this long a pause
+BACKGROUND = "Other voice (possibly a child)"
 
 
 def _words(text: str) -> int:
@@ -297,11 +343,13 @@ def required_gap(interventions: int) -> float:
     return min(MAX_GAP_S, MIN_GAP_S * (BACKOFF ** max(0, interventions)))
 
 
-def gate(c: dict[str, str], since_last_s: float | None, interventions: int) -> tuple[dict[str, str], str]:
-    """Drop the cues the cooldown doesn't allow. Returns (cues, note)."""
+def gate(c: dict[str, str], since_last_s: float | None, interventions: int,
+         scale: float = 1.0) -> tuple[dict[str, str], str]:
+    """Drop the cues the cooldown doesn't allow. Returns (cues, note).
+    ``scale`` < 1: they asked her to jump in more."""
     if since_last_s is None:
         return c, ""
-    gap = required_gap(interventions)
+    gap = required_gap(interventions) * scale
     if since_last_s >= gap:
         return c, ""
     urgent = {k: v for k, v in c.items()
@@ -349,15 +397,24 @@ def _signals(f: dict[str, Any], c: dict[str, str]) -> str:
 
 
 async def _ask_model(lines: list[dict[str, Any]], fresh_from: int, f: dict[str, Any],
-                     c: dict[str, str], partners: list[str]) -> dict[str, Any]:
+                     c: dict[str, str], partners: list[str], sess: dict[str, Any] | None = None,
+                     instr: list[str] | None = None) -> dict[str, Any]:
     allowed = ["hold"] + [k for k in c if k not in ("respond", "checkin")]
     out = []
     for i, l in enumerate(lines):
         mark = "  " if i < fresh_from else "> "
         out.append(f"{mark}{l['speaker']}: {l['text']}")
+    ctx = ""
+    if instr:
+        ctx += "Standing instructions from them this session: " + ", ".join(
+            INSTR_TEXT[i] for i in instr if i in INSTR_TEXT) + "\n"
+    recent = (sess or {}).get("alice_recent") or []
+    if recent:
+        ctx += "The counselor's last replies (a dialogue may be under way):\n" + "\n".join(
+            f"  Counselor: {r}" for r in recent) + "\n"
     user = (f"Partners: {' and '.join(partners) or 'two people'}\n"
             f"Allowed actions: {', '.join(allowed)}\n"
-            f"Signals: {_signals(f, c)}\n"
+            f"Signals: {_signals(f, c)}\n" + ctx +
             "Transcript (oldest first; lines marked > are new since the counselor last spoke; "
             "speaker labels come from voice ID and may be wrong; '(overlapping)' means both "
             "talked at once):\n" + "\n".join(out))
@@ -368,6 +425,146 @@ async def _ask_model(lines: list[dict[str, Any]], fresh_from: int, f: dict[str, 
     if act not in allowed:
         act = "hold"
     return {"action": act, "why": " ".join(str(obj.get("why") or "").split())[:140]}
+
+
+INSTR_TEXT = {
+    "solo": "it's just one person with the counselor (1:1)",
+    "couple": "both partners are here",
+    "quiet": "only speak when asked by name",
+    "active": "feel free to jump in more",
+}
+INSTR_SYSTEM = (
+    "Someone in a counseling session said a line to their counselor, Alice. Does it set a "
+    "standing instruction for how she should behave for the rest of the session? Options: "
+    "solo (only one person is here with her: 'it's just me'), couple (a second partner is "
+    "joining / is here), quiet (only speak when asked), active (speak up / jump in more), none. "
+    'Reply with JSON only: {"instruction": "<one option>"}'
+)
+
+
+def clean_session(raw: Any) -> dict[str, Any]:
+    """The browser's per-session state (memory only, never stored here)."""
+    raw = raw if isinstance(raw, dict) else {}
+    mode = str(raw.get("mode") or "auto").lower()
+    voices: dict[str, dict[str, float]] = {}
+    if isinstance(raw.get("voices"), dict):
+        for k, v in list(raw["voices"].items())[:20]:
+            name = _base_name(" ".join(str(k or "").split())[:40])
+            if name and isinstance(v, dict):
+                cur = voices.setdefault(name, {"n": 0.0, "ms": 0.0})
+                cur["n"] += _num(v.get("n"), 0.0) or 0.0
+                cur["ms"] += _num(v.get("ms"), 0.0) or 0.0
+    instr = [i for i in (raw.get("instructions") or []) if i in INSTRUCTIONS] \
+        if isinstance(raw.get("instructions"), list) else []
+    recent = [" ".join(str(r or "").split())[:300] for r in (raw.get("alice_recent") or [])
+              if str(r or "").strip()][-2:] if isinstance(raw.get("alice_recent"), list) else []
+    return {"mode": mode if mode in ("solo", "couple") else "auto", "voices": voices,
+            "instructions": instr[-4:], "alice_recent": recent,
+            "elapsed_s": _num(raw.get("elapsed_s"), 0.0) or 0.0,
+            "pause_s": _num(raw.get("pause_s"), 0.0) or 0.0}
+
+
+def _add_instr(cur: list[str], new: str) -> list[str]:
+    out = [i for i in cur if i not in (new, _OPPOSITE.get(new))]
+    return out + [new]
+
+
+async def instructions(fresh: list[dict[str, Any]], prior: list[str], *,
+                       use_model: bool = True) -> list[str]:
+    """Standing instructions so far: ``prior`` plus any in the fresh lines
+    (regex first; one model call on demand for an instruction-ish line
+    spoken to Alice that no regex caught). Latest wins on conflicts."""
+    cur = list(prior)
+    unsure = None
+    for l in fresh:
+        hit = False
+        for k, rx in _INSTR.items():
+            if rx.search(l["text"]):
+                cur, hit = _add_instr(cur, k), True
+        if not hit and _ALICE.search(l["text"]) and _INSTR_LOOSE.search(l["text"]):
+            unsure = l
+    if unsure is not None and use_model and unsure is fresh[-1]:
+        try:
+            reply = await _llm.chat(INSTR_SYSTEM, unsure["text"][:MAX_LINE_CHARS], max_tokens=20,
+                                    timeout=LLM_TIMEOUT_S)
+            k = str(_llm.parse_json_object(reply).get("instruction") or "").strip().lower()
+            if k in INSTRUCTIONS:
+                cur = _add_instr(cur, k)
+        except (_llm.LocalLLMUnavailable, ValueError) as e:
+            log.info("counsel: instruction check skipped (%s)", type(e).__name__)
+    return cur
+
+
+def roster(voices: dict[str, dict[str, float]], partners: list[str],
+           lines: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Who is really in the session. A partner / enrolled name counts on its
+    first line; an unrecognized voice only once it keeps talking
+    (≥ SECOND_VOICE_N clips and > SECOND_VOICE_MS). Everything else —
+    short clips, a toddler's "Unrecognized voice" — is background."""
+    try:
+        from . import speaker as _speaker
+        known = {str(v.get("display") or k).lower() for k, v in (_speaker.enrolled() or {}).items()
+                 if isinstance(v, dict)} | {k.lower() for k in (_speaker.enrolled() or {})}
+    except Exception:  # speaker module unavailable: partners only
+        known = set()
+    known |= {p.lower() for p in partners}
+    v = {k: dict(x) for k, x in voices.items()}
+    if not v:   # older client: what the posted window shows
+        for l in lines:
+            n = _base_name(l["speaker"])
+            if n and not _is_overlap(l["speaker"]):
+                x = v.setdefault(n, {"n": 0.0, "ms": 0.0})
+                x["n"] += 1
+                x["ms"] += l.get("ms") or 0.0
+    people, background, pending, adult_ms = [], [], 0.0, {}
+    for name, x in sorted(v.items(), key=lambda kv: -kv[1]["ms"]):
+        if name.lower() in known or (x["n"] >= SECOND_VOICE_N and x["ms"] > SECOND_VOICE_MS):
+            who = next((p for p in partners if p.lower() == name.lower()), name)
+            if who not in people:
+                people.append(who)
+            adult_ms[who] = adult_ms.get(who, 0.0) + x["ms"]
+        else:
+            background.append(name)
+            pending = max(pending, x["ms"])
+    return {"people": people, "background": background, "pending_ms": pending,
+            "adult_ms": adult_ms}
+
+
+def session_mode(ro: dict[str, Any], sess: dict[str, Any], instr: list[str]) -> str:
+    """solo | couple. A second adult voice always means couple (whatever was
+    said or flagged before); otherwise an explicit flag / instruction; else
+    auto: one voice ≥ SOLO_SHARE of the talk after SOLO_AUTO_S."""
+    if len(ro["people"]) >= 2:
+        return "couple"
+    said = next((i for i in reversed(instr) if i in ("solo", "couple")), None)
+    if said:
+        return said
+    if sess["mode"] in ("solo", "couple"):
+        return sess["mode"]
+    ms = ro["adult_ms"]
+    total = sum(ms.values())
+    if (len(ro["people"]) == 1 and sess["elapsed_s"] >= SOLO_AUTO_S and total
+            and max(ms.values()) / total >= SOLO_SHARE and ro["pending_ms"] < SOLO_PENDING_MS):
+        return "solo"
+    return "couple"
+
+
+def solo_decide(fresh: list[dict[str, Any]], person: list[str], c: dict[str, str],
+                instr: list[str], pause_s: float) -> tuple[str, str, str]:
+    """1:1: answer each finished thought; never mid-thought."""
+    if c.get("safety") == "strong":
+        return "safety", "prefilter", ""
+    if "respond" in c:
+        return "respond", "prefilter", ""
+    if "quiet" in instr:
+        return "hold", "prefilter", "1:1, asked to speak only when asked"
+    who = person[0].lower() if person else ""
+    mine = [l for l in fresh if _base_name(l["speaker"]).lower() == who]
+    if not mine:
+        return "hold", "prefilter", "1:1, nothing new from them"
+    if _MID_THOUGHT.search(mine[-1]["text"]) and pause_s < SOLO_PAUSE_S:
+        return "hold", "prefilter", "1:1, mid-thought"
+    return "respond", "prefilter", "1:1, they finished a thought"
 
 
 REASONS = {
@@ -386,22 +583,42 @@ _HEURISTIC_ORDER = ("safety", "respond", "deescalate", "rebalance", "checkin")
 async def decide(lines: list[dict[str, Any]], *, partners: list[str], fresh_from: int = 0,
                  since_last_s: float | None = None, interventions: int = 0,
                  quiet_s: float = 0.0, use_model: bool = True,
-                 history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    f = features(lines, fresh_from, partners, history)
+                 history: list[dict[str, Any]] | None = None,
+                 session: dict[str, Any] | None = None) -> dict[str, Any]:
+    sess = clean_session(session)
+    fresh = lines[max(0, min(fresh_from, len(lines))):]
+    instr = await instructions(fresh, sess["instructions"], use_model=use_model)
+    ro = roster(sess["voices"], partners, lines)
+    mode = session_mode(ro, sess, instr)
+    people = ro["people"] or partners
+    # Background voices (unrecognized short / child clips) are context only.
+    bg = set(ro["background"])
+    lines = [({**l, "speaker": BACKGROUND} if _base_name(l["speaker"]) in bg else l) for l in lines]
+    talkers = (people[:1] if mode == "solo" else partners)
+    f = features(lines, fresh_from, talkers, history)
     c_all = cues(f, quiet_s)
-    c, gate_note = gate(c_all, since_last_s, interventions)
+    if mode == "solo":   # 1:1: talk share / silent partner mean nothing
+        c_all.pop("rebalance", None)
+    if "quiet" in instr:  # "only speak when we ask": by name or safety, nothing else
+        c_all = {k: v for k, v in c_all.items() if k in ("respond", "safety")}
+    gap_scale = 0.5 if "active" in instr else 1.0
+    c, gate_note = gate(c_all, since_last_s, interventions, scale=gap_scale)
     base = {"talk": f["talk"], "signals": {k: f[k] for k in (
         "criticism", "contempt", "defensive", "stonewall", "overlap", "loud", "bursts",
         "missed_bids", "landed", "dominant", "dominant_share", "silent_partner", "acoustic",
         "withdrawn")},
         "cues": c_all, "gate": gate_note,
         "affect": (f["affect"] or {}).get("text", ""),
-        "affect_detail": (f["affect"] or {}).get("per", {})}
+        "affect_detail": (f["affect"] or {}).get("per", {}),
+        "session": {"mode": mode, "instructions": instr, "people": ro["people"],
+                    "background": ro["background"]}}
 
     def result(action: str, via: str, why: str = "") -> dict[str, Any]:
         return {**base, "action": action, "speak": action in SPEAK, "via": via,
                 "reason": why or REASONS.get(action, "")}
 
+    if mode == "solo":
+        return result(*solo_decide(fresh, people[:1], c, instr, sess["pause_s"] or quiet_s))
     if not c:
         return result("hold", "cooldown" if gate_note else "prefilter",
                       gate_note or "nothing calls for the counselor")
@@ -411,7 +628,7 @@ async def decide(lines: list[dict[str, Any]], *, partners: list[str], fresh_from
         return result("checkin", "prefilter")
     if use_model:
         try:
-            m = await _ask_model(lines, fresh_from, f, c, partners)
+            m = await _ask_model(lines, fresh_from, f, c, partners, sess, instr)
             # A safety cue the model waves off still shapes the framing if
             # anything else is said, but doesn't force a turn on its own.
             return result(m["action"], "llm", m["why"])
@@ -511,4 +728,30 @@ async def counsel_decide(request: Request) -> JSONResponse:
         interventions=int(_num(body.get("interventions"), 0) or 0),
         quiet_s=_num(body.get("quiet_s"), 0.0) or 0.0,
         history=clean_history(body.get("history")),
+        session=body.get("session"),
     ))
+
+
+@router.post("/voice")
+async def counsel_voice(request: Request) -> JSONResponse:
+    """The voice-cue line for a turn the decider didn't pick (spoken to by
+    name, Ask, opening, closing): prosody + speech emotion vs each speaker's
+    own baseline, no model call."""
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="json body required")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="json object required")
+    lines = clean_lines(body.get("lines"))
+    return JSONResponse({"affect": voice_text(lines, first_fresh(lines), _partners(body.get("partners")),
+                                              clean_history(body.get("history")))})
+
+
+def voice_text(lines: list[dict[str, Any]], fresh_from: int, partners: list[str],
+               history: list[dict[str, Any]] | None = None) -> str:
+    fresh = lines[max(0, min(fresh_from, len(lines))):]
+    if not any(l.get("affect") for l in fresh):
+        return ""
+    older = [{"speaker": l["speaker"], "affect": l["affect"]} for l in lines[:fresh_from] if l.get("affect")]
+    return _affect.summarize(fresh, (history or []) + older, partners)["text"]
