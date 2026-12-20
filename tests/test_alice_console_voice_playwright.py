@@ -119,3 +119,16 @@ def test_ios_audio_session_never_blocks_capture(tmp_path):
     if "Executable doesn't exist" in out or "playwright install" in out:
         pytest.skip("chromium not installed for playwright")
     assert r.returncode == 0, out[-4000:]
+
+
+REPLY_SCRIPT = SCRIPT.parent / "verify_reply.py"
+
+
+def test_reply_in_browser(tmp_path):
+    """Message menu → Reply strip → send carries reply_to + quote; swipe right on touch."""
+    r = subprocess.run([sys.executable, str(REPLY_SCRIPT), "--out", str(tmp_path)],
+                       capture_output=True, text=True, timeout=300)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]
