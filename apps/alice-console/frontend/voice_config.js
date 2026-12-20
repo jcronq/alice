@@ -198,10 +198,30 @@
     return { blob: wavBlob(resample(x, rate)), secs: n / rate };
   }
 
+  // Jason + Katie always listed; anyone else (Addie, …) is added by name.
+  const added = new Map();   // slug → display, not yet saved
   function speakerNames() {
     const names = new Set(spk.defaults);
     spk.speakers.forEach((s) => names.add(s.name));
+    added.forEach((_, k) => names.add(k));
     return [...names];
+  }
+  const slugOf = (display) => display.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+
+  function addPersonRow() {
+    const input = el("input", { class: "form-input add-person-name", type: "text",
+      placeholder: "Name (e.g. Addie)", maxlength: "40", "aria-label": "New person's name" });
+    const go = () => {
+      const display = input.value.trim().replace(/\s+/g, " ");
+      const slug = slugOf(display);
+      if (!display || !/^[a-z]/.test(slug)) { flash(false, "Type a name that starts with a letter."); return; }
+      if (speakerNames().includes(slug)) { flash(false, `${display} is already listed.`); return; }
+      added.set(slug, display);
+      beginEnroll(slug);
+    };
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+    return el("div", { class: "voice-actions add-person" }, [input,
+      el("button", { class: "btn-primary add-person-btn", type: "button", text: "+ Add person", onclick: go })]);
   }
 
   function renderSpeakers() {
@@ -214,7 +234,7 @@
     }
     for (const name of speakerNames()) {
       const s = spk.speakers.find((x) => x.name === name);
-      const display = (s && s.display) || name.charAt(0).toUpperCase() + name.slice(1);
+      const display = (s && s.display) || added.get(name) || name.charAt(0).toUpperCase() + name.slice(1);
       const status = !s ? "Not enrolled"
         : s.stale ? "Enrolled with an older model: re-enroll"
         : `Enrolled ${String(s.enrolled_at || "").slice(0, 10)} · ${s.clips} clips`;
@@ -237,6 +257,7 @@
       }
       box.appendChild(c);
     }
+    if (!enrolling) box.appendChild(addPersonRow());
   }
 
   function beginEnroll(name) {
@@ -271,7 +292,7 @@
       if (done < spk.prompts.length || e.saving) save.disabled = true;
       row.appendChild(save);
       row.appendChild(el("button", { class: "btn-link enroll-cancel", type: "button", text: "Cancel",
-        onclick: () => { enrolling = null; renderSpeakers(); } }));
+        onclick: () => { added.delete(e.name); enrolling = null; renderSpeakers(); } }));
     }
     panel.appendChild(row);
     if (e.err) panel.appendChild(el("p", { class: "err enroll-err", text: e.err }));
@@ -307,6 +328,7 @@
     e.saving = true; e.err = ""; renderSpeakers();
     const fd = new FormData();
     e.clips.forEach((c, i) => fd.append("clips", c.blob, `clip${i + 1}.wav`));
+    if (added.has(e.name)) fd.append("display", added.get(e.name));
     try {
       const r = await fetch(`/api/voice/speakers/${encodeURIComponent(e.name)}`,
         { method: "PUT", body: fd, credentials: "same-origin" });
@@ -321,7 +343,9 @@
         return;
       }
       enrolling = null;
-      flash(true, `Enrolled ${e.name.charAt(0).toUpperCase() + e.name.slice(1)}'s voice (${j.clips} clips).`);
+      const shown = added.get(e.name) || e.name.charAt(0).toUpperCase() + e.name.slice(1);
+      added.delete(e.name);
+      flash(true, `Enrolled ${shown}'s voice (${j.clips} clips).`);
       await loadSpeakers();
     } catch (err) {
       e.saving = false; e.err = "Save failed: " + err.message; renderSpeakers();
