@@ -2914,6 +2914,112 @@ except Exception as _e:  # pragma: no cover — logged, non-fatal
 
 
 # ---------- static ----------
+#
+# Cache policy (an unversioned alice-chat.js once outlived a deploy on
+# Jason's iPhone: no Cache-Control → Safari / Cloudflare heuristic caching):
+#   * index.html / login.html — ``no-cache``, and every same-origin
+#     ``src=``/``href=`` .js/.css URL in them carries ``?v=<sha256[:12]>``
+#     of the file's current bytes (computed at serve time).
+#   * a .js/.css request WITH ``?v=`` — ``private, max-age=1y, immutable``
+#     (the URL changes whenever the bytes do; ``private`` keeps it out of
+#     Cloudflare's edge cache).
+#   * the shared ``alice-chat.js`` module is served with its own relative
+#     imports versioned the same way (``from "./chat-helpers.js?v=…"``), so
+#     a new page never pulls a stale helper module from any cache — the
+#     Cloudflare token can't purge, so every URL a new page loads is new.
+#   * a .js/.css request WITHOUT ``?v=`` (old pages, marked.min.js) —
+#     ``no-cache``: revalidated by ETag on every load, so never stale.
+
+_ALICE_CHAT_PREFIX = "/shared/alice-chat/"
+_ASSET_URL_RE = re.compile(r'((?:src|href)=")(/[A-Za-z0-9_./-]+\.(?:js|css))(")')
+_ASSET_VERSIONS: dict[tuple[str, int, int], str] = {}
+
+
+def _asset_path(url: str) -> Path | None:
+    """Static asset URL → its file (frontend dir or the shared <alice-chat> bundle)."""
+    if url.startswith(_ALICE_CHAT_PREFIX):
+        base = Path(__file__).resolve().parents[3] / "web_components" / "alice_chat" / "src"
+        rel = url[len(_ALICE_CHAT_PREFIX):]
+    else:
+        base, rel = FRONTEND_DIR, url.lstrip("/")
+    p = (base / rel).resolve()
+    if p.is_file() and base.resolve() in p.parents:
+        return p
+    return None
+
+
+def asset_version(path: Path) -> str:
+    """sha256[:12] of the file's bytes (memoised on mtime + size)."""
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    v = _ASSET_VERSIONS.get(key)
+    if v is None:
+        v = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+        _ASSET_VERSIONS[key] = v
+    return v
+
+
+def versioned_html(name: str) -> str:
+    """A frontend page with ``?v=<content hash>`` on its .js/.css URLs."""
+    html = (FRONTEND_DIR / name).read_text(encoding="utf-8")
+
+    def sub(m: re.Match) -> str:
+        p = _asset_path(m.group(2))
+        return m.group(0) if p is None else f"{m.group(1)}{m.group(2)}?v={asset_version(p)}{m.group(3)}"
+
+    return _ASSET_URL_RE.sub(sub, html)
+
+
+_JS_IMPORT_RE = re.compile(r'(\bfrom\s*")(\./[A-Za-z0-9_.-]+\.js)(")')
+_VERSIONED_MODULES = {_ALICE_CHAT_PREFIX + "alice-chat.js"}
+
+
+def versioned_module(url: str) -> bytes | None:
+    """A shared ES module with ``?v=<content hash>`` on its relative imports."""
+    p = _asset_path(url)
+    if p is None:
+        return None
+    src = p.read_text(encoding="utf-8")
+
+    def sub(m: re.Match) -> str:
+        dep = (p.parent / m.group(2)).resolve()
+        if not dep.is_file() or p.parent not in dep.parents:
+            return m.group(0)
+        return f"{m.group(1)}{m.group(2)}?v={asset_version(dep)}{m.group(3)}"
+
+    return _JS_IMPORT_RE.sub(sub, src).encode("utf-8")
+
+
+_NO_CACHE = "no-cache"
+_IMMUTABLE = "private, max-age=31536000, immutable"
+
+
+@app.middleware("http")
+async def _asset_cache_headers(request: Request, call_next):
+    path = request.url.path
+    resp = await call_next(request)
+    if "cache-control" not in resp.headers and path.endswith((".js", ".mjs", ".css")):
+        versioned = bool(request.query_params.get("v")) and resp.status_code == 200
+        resp.headers["Cache-Control"] = _IMMUTABLE if versioned else _NO_CACHE
+    return resp
+
+
+@app.get(_ALICE_CHAT_PREFIX + "alice-chat.js", include_in_schema=False)
+async def alice_chat_module(request: Request) -> Response:
+    body = versioned_module(_ALICE_CHAT_PREFIX + "alice-chat.js")
+    if body is None:
+        raise HTTPException(status_code=404)
+    versioned = bool(request.query_params.get("v"))
+    return Response(
+        content=body, media_type="application/javascript",
+        headers={"Cache-Control": _IMMUTABLE if versioned else _NO_CACHE,
+                 "ETag": '"' + hashlib.sha256(body).hexdigest()[:32] + '"'},
+    )
+
+
+# Ahead of the /shared/alice-chat static mount (registered earlier), so
+# this route — not StaticFiles — answers for the bundle's entry module.
+app.router.routes.insert(0, app.router.routes.pop())
 
 
 @app.get("/", include_in_schema=False)
@@ -2924,12 +3030,12 @@ async def index(
     # form; the SPA otherwise 401s every /api call and shows nothing.
     if not _session_ok(session):
         return RedirectResponse(url="/login", status_code=302)
-    return FileResponse(FRONTEND_DIR / "index.html")
+    return HTMLResponse(versioned_html("index.html"), headers={"Cache-Control": _NO_CACHE})
 
 
 @app.get("/login", include_in_schema=False)
 async def login_form() -> Response:
-    return FileResponse(FRONTEND_DIR / "login.html")
+    return HTMLResponse(versioned_html("login.html"), headers={"Cache-Control": _NO_CACHE})
 
 
 app_mount_static = StaticFiles(directory=FRONTEND_DIR)

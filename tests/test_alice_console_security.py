@@ -108,7 +108,9 @@ def test_every_route_needs_a_session_except_allowlist(auth):
             continue
         concrete = re.sub(r"\{[^}]+\}", "x", path)
         for method in methods - {"HEAD", "OPTIONS"}:
-            if concrete in PUBLIC:
+            # PUBLIC_PREFIXES (the shared chat bundle) — e.g. the
+            # alice-chat.js route that versions its module imports.
+            if concrete in PUBLIC or concrete.startswith(sec.PUBLIC_PREFIXES):
                 continue
             seen += 1
             r = c.request(method, concrete)
