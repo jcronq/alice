@@ -24,10 +24,22 @@ export const ACCEPT = [
   "application/pdf", "text/plain",
   "application/zip", "application/x-tar", "application/gzip", "application/x-gzip",
   ".tar", ".tgz", ".gz",
+  "audio/*", ".wav", ".mp3", ".m4a", ".ogg", ".oga", ".opus", ".aac", ".flac",
 ].join(",");
 export const STICK_THRESHOLD_PX = 40;
 
 const VIDEO_EXT_RE = /\.(mp4|m4v|mov|webm)$/i;
+const AUDIO_EXT_RE = /\.(wav|mp3|m4a|ogg|oga|opus|aac|flac)$/i;
+
+// True for an audio attachment (wav/mp3/m4a/ogg…) → inline <audio> player.
+// By declared type, or by extension when the type is missing/generic
+// (iOS declares some files as application/octet-stream).
+export function isAudioAttachment(a) {
+  if (!a) return false;
+  const type = String(a.content_type || a.type || "").toLowerCase().split(";")[0].trim();
+  if (type.startsWith("audio/")) return true;
+  return (!type || type === "application/octet-stream") && AUDIO_EXT_RE.test(String(a.name || ""));
+}
 
 // True for a video attachment (``File`` or attachment row object).
 export function isVideoAttachment(a) {

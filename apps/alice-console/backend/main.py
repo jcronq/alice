@@ -216,9 +216,15 @@ _DEFAULT_CHAT_MIME_ALLOW = (
     "application/pdf,text/plain,text/markdown,application/json,"
     "application/zip,application/x-zip-compressed,application/x-tar,"
     "application/gzip,application/x-gzip,application/x-compressed-tar,"
-    "video/mp4,video/quicktime,video/webm,video/x-m4v"
+    "video/mp4,video/quicktime,video/webm,video/x-m4v,"
+    "audio/wav,audio/x-wav,audio/wave,audio/vnd.wave,audio/mpeg,audio/mp3,audio/mp4,"
+    "audio/x-m4a,audio/m4a,audio/aac,audio/x-aac,audio/ogg,audio/opus,audio/flac,"
+    "audio/x-flac,audio/webm"
 )
 for _ext, _mime in (
+    (".wav", "audio/wav"), (".m4a", "audio/mp4"), (".mp3", "audio/mpeg"),
+    (".ogg", "audio/ogg"), (".oga", "audio/ogg"), (".opus", "audio/ogg"),
+    (".aac", "audio/aac"), (".flac", "audio/flac"),
     (".mov", "video/quicktime"), (".m4v", "video/x-m4v"), (".webm", "video/webm"),
     (".heic", "image/heic"), (".heif", "image/heif"),
 ):
@@ -3049,6 +3055,11 @@ async def app_js() -> Response:
 @app.get("/pi_models_form.js", include_in_schema=False)
 async def pi_models_form_js() -> Response:
     return FileResponse(FRONTEND_DIR / "pi_models_form.js", media_type="application/javascript")
+
+
+@app.get("/voice_config.js", include_in_schema=False)
+async def voice_config_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "voice_config.js", media_type="application/javascript")
 
 
 @app.get("/style.css", include_in_schema=False)

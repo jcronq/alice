@@ -107,6 +107,7 @@ import {
   rowIsActionable,
   describeMutation,
   isVideoAttachment,
+  isAudioAttachment,
   attachmentDownloadHref,
   formatBytes,
   uploadProgressLabel,
@@ -467,6 +468,33 @@ const STYLE = `
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.chat-bubble .attachment-audio {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: min(320px, 100%);
+}
+.chat-bubble .attachment-audio audio {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+}
+.chat-bubble .attachment-audio .audio-caption {
+  font-size: 0.72rem;
+  color: var(--ac-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-bubble .attachment-audio .audio-unplayable {
+  font-size: 0.72rem;
+  color: #e0a060;
+}
+.chat-bubble .att-item.att-audio { flex-direction: column; width: min(320px, 100%); }
+.chat-bubble .att-item.att-audio .att-row {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.chat-bubble .att-item.att-audio .audio-caption { flex: 1 1 auto; min-width: 0; }
 .chat-bubble .upload-progress {
   display: flex;
   flex-direction: column;
@@ -1965,6 +1993,19 @@ export class AliceChatElement extends HTMLElement {
         || (!ctype && _looksLikeImageName(name));
       const item = document.createElement("div");
       item.setAttribute("part", "attachment-item");
+      if (href && isAudioAttachment({name, content_type: ctype})) {
+        item.className = "att-item att-audio";
+        const tile = this._audioTile(a, href, name);
+        const rowEl = document.createElement("div");
+        rowEl.className = "att-row";
+        rowEl.appendChild(tile.querySelector(".audio-caption"));
+        rowEl.appendChild(this._downloadButton(a, href, name));
+        tile.appendChild(rowEl);
+        item.appendChild(tile);
+        strip.appendChild(item);
+        rendered += 1;
+        continue;
+      }
       if (href && isVideoAttachment({name, content_type: ctype})) {
         item.className = "att-item att-video";
         const tile = this._videoTile(a, href, name);
@@ -2078,6 +2119,48 @@ export class AliceChatElement extends HTMLElement {
     const back = this._lbReturn;
     this._lbReturn = null;
     if (back && typeof back.focus === "function") back.focus({preventScroll: true});
+  }
+
+  // Inline player for an audio attachment (wav/mp3/m4a/ogg). The src is
+  // the same session-gated URL as every attachment (cookie rides along,
+  // same origin), and both backends answer Range with 206, which iOS
+  // Safari's <audio> requires. A format the browser can't decode (Ogg on
+  // older iOS) says so and leaves the Download button.
+  _audioTile(a, href, name) {
+    const box = document.createElement("div");
+    box.className = "attachment-audio";
+    box.setAttribute("part", "attachment-audio");
+    const au = document.createElement("audio");
+    au.controls = true;
+    au.preload = "metadata";
+    au.src = href;
+    au.setAttribute("aria-label", name);
+    // One clip at a time: starting one pauses any other in this chat.
+    au.addEventListener("play", () => {
+      for (const other of this._shadow.querySelectorAll(".attachment-audio audio")) {
+        if (other !== au && !other.paused) other.pause();
+      }
+    });
+    au.addEventListener("error", () => {
+      if (box.querySelector(".audio-unplayable")) return;
+      const note = document.createElement("span");
+      note.className = "audio-unplayable";
+      note.textContent = "Can't play this format here — use Download.";
+      box.insertBefore(note, au.nextSibling);
+    });
+    box.appendChild(au);
+    const cap = document.createElement("a");
+    cap.className = "audio-caption";
+    cap.href = href;
+    cap.target = "_blank";
+    cap.rel = "noopener noreferrer";
+    const bits = ["🎵 " + name];
+    const dur = a.audio && a.audio.duration_s;
+    if (dur) bits.push(_fmtDuration(dur));
+    if (Number.isFinite(a.bytes) && a.bytes > 0) bits.push(formatBytes(a.bytes));
+    cap.textContent = bits.join(" · ");
+    box.appendChild(cap);
+    return box;
   }
 
   // Inline player for a video attachment. ``poster_url`` is the first
@@ -2541,7 +2624,7 @@ export class AliceChatElement extends HTMLElement {
       const chip = document.createElement("span");
       chip.className = "attachment-chip";
       const label = document.createElement("span");
-      label.textContent = (isVideoAttachment(f) ? "🎬 " : "")
+      label.textContent = (isAudioAttachment(f) ? "🎵 " : isVideoAttachment(f) ? "🎬 " : "")
         + (f.name || "file") + " · " + formatBytes(f.size || 0);
       const rm = document.createElement("button");
       rm.type = "button";

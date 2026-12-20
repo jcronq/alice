@@ -59,3 +59,19 @@ def test_read_aloud_in_browser(tmp_path):
     shots = {p.name for p in tmp_path.glob("*.png")}
     assert {"read-menu-desktop.png", "read-playing-desktop.png", "read-menu-phone.png",
             "read-playing-phone.png", "read-menu-voice-only.png"} <= shots
+
+
+PICKER_SCRIPT = SCRIPT.parent / "verify_voice_picker.py"
+
+
+def test_audio_attachments_and_voice_picker_in_browser(tmp_path):
+    """Inline <audio> in chat bubbles + Config → Voice (preview, use, persist)."""
+    r = subprocess.run([sys.executable, str(PICKER_SCRIPT), "--out", str(tmp_path)],
+                       capture_output=True, text=True, timeout=400)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]
+    shots = {p.name for p in tmp_path.glob("*.png")}
+    assert {"audio-chat-desktop.png", "audio-chat-phone.png", "voice-config-desktop.png",
+            "voice-config-phone.png", "voice-config-previewing.png", "voice-config-selected.png"} <= shots

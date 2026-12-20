@@ -273,7 +273,7 @@ html.ac-fit-viewport .chat-shell-shared {
   display: flex; flex-direction: column; gap: 1rem;
 }
 .config-sections {
-  display: flex; gap: 0.3rem;
+  display: flex; flex-wrap: wrap; gap: 0.3rem;
   border-bottom: 1px solid var(--border);
   padding-bottom: 0.4rem;
 }
@@ -475,6 +475,30 @@ table.channels-table input[type="text"],
 table.channels-table select {
   width: 100%;
 }
+
+/* --- Voice (Config → Voice) --- */
+.voice-cards { display: flex; flex-direction: column; gap: 0.7rem; }
+.voice-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.8rem 1rem;
+  display: flex; flex-direction: column; gap: 0.4rem;
+}
+.voice-card--current { border-color: var(--accent, #4caf7d); }
+.voice-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.voice-card-head h3 { margin: 0; font-size: 1rem; color: var(--text); flex: 1 1 auto; }
+.voice-card-head h3 code { font-size: 0.75rem; margin-left: 0.3rem; }
+.voice-meta { margin: 0; font-size: 0.8rem; }
+.voice-tag {
+  font-size: 0.72rem; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--text-muted); white-space: nowrap;
+}
+.voice-tag--current { color: var(--accent, #4caf7d); border-color: currentColor; }
+.voice-tag--gpu { color: #d6a85a; border-color: currentColor; }
+.voice-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.voice-actions button { min-height: 44px; min-width: 44px; }
+.voice-actions .voice-use[disabled] { opacity: 0.55; cursor: default; filter: none; }
 
 /* --- Principals --- */
 .principal-cards {

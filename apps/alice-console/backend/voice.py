@@ -19,7 +19,9 @@ Engines run in-process on the CPU (``ALICE_CONSOLE_VOICE``):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
+import json
 import logging
 import os
 import re
@@ -31,7 +33,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 log = logging.getLogger("alice-console.voice")
 
@@ -231,11 +233,122 @@ def _fetch(url: str, dest: Path) -> None:
     tmp.replace(dest)
 
 
+# ─── voice catalog + the live voice setting ─────────────────────────────
+
+# Kokoro v1.0 shortlist by its own quality grades (hexgrad/Kokoro-82M
+# VOICES.md). ``live``: usable as the console's speaking voice (CPU).
+VOICES: list[dict[str, Any]] = [
+    {"id": "af_heart", "label": "Heart", "grade": "A", "accent": "American", "gender": "female"},
+    {"id": "af_bella", "label": "Bella", "grade": "A-", "accent": "American", "gender": "female"},
+    {"id": "af_nicole", "label": "Nicole", "grade": "B-", "accent": "American", "gender": "female"},
+    {"id": "bf_emma", "label": "Emma", "grade": "B-", "accent": "British", "gender": "female"},
+    {"id": "am_michael", "label": "Michael", "grade": "C+", "accent": "American", "gender": "male"},
+    {"id": "bm_george", "label": "George", "grade": "C", "accent": "British", "gender": "male"},
+    {"id": "af_sarah", "label": "Sarah", "grade": "C+", "accent": "American", "gender": "female"},
+]
+for _v in VOICES:
+    _v.update(engine="kokoro", live=True)
+# GPU engines: recorded samples only (the hosts' GPUs are the live LLM
+# resource, so these can't be the console's voice). Shipped as AAC/m4a
+# (plays on iOS) under assets/, served only through the session-gated
+# preview route.
+PREVIEW_ASSETS = Path(__file__).resolve().parents[1] / "assets" / "voice-previews"
+VOICES += [
+    {"id": "chatterbox", "label": "Chatterbox", "engine": "chatterbox", "file": "chatterbox.m4a"},
+    {"id": "chatterbox-turbo", "label": "Chatterbox Turbo", "engine": "chatterbox",
+     "file": "chatterbox-turbo.m4a"},
+    {"id": "qwen3-serena", "label": "Serena", "engine": "qwen3-tts 0.6B", "gender": "female",
+     "file": "qwen3-tts-0.6b-serena.m4a"},
+    {"id": "qwen3-aiden", "label": "Aiden", "engine": "qwen3-tts 0.6B", "gender": "male",
+     "file": "qwen3-tts-0.6b-aiden.m4a"},
+]
+for _v in VOICES:
+    _v.setdefault("live", False)
+VOICES_BY_ID = {v["id"]: v for v in VOICES}
+# The same sentence the GPU samples read, so previews compare like for like.
+PREVIEW_TEXT = (
+    "Hi Jason, the red team run finished, and nothing serious turned up. "
+    "Your dentist appointment is tomorrow at ten, so I moved the gym session "
+    "to the evening. Kitchen lights are off. Want me to set the thermostat "
+    "to 68 for the night?"
+)
+# Next to auth.json / passkeys.json (per-host state, outside the tree).
+SETTINGS_FILE = Path(
+    os.environ.get("ALICE_CONSOLE_AUTH", str(Path.home() / ".config/alice-console/auth.json"))
+).expanduser().with_name("voice.json")
+_settings_lock = threading.Lock()
+_current_voice: str | None = None
+
+
+def current_voice() -> str:
+    """The live TTS voice: ``voice.json`` → ``tts_voice``, else af_sarah."""
+    global _current_voice
+    if _current_voice is None:
+        v = TTS_VOICE
+        try:
+            saved = json.loads(SETTINGS_FILE.read_text()).get("tts_voice")
+            if saved in VOICES_BY_ID and VOICES_BY_ID[saved]["live"]:
+                v = saved
+        except (OSError, ValueError, AttributeError):
+            pass
+        _current_voice = v
+    return _current_voice
+
+
+def set_voice(vid: str) -> None:
+    """Persist the live voice (mode 600, atomic replace) and switch to it."""
+    global _current_voice
+    if vid not in VOICES_BY_ID or not VOICES_BY_ID[vid]["live"]:
+        raise ValueError(vid)
+    with _settings_lock:
+        data: dict[str, Any] = {}
+        try:
+            data = json.loads(SETTINGS_FILE.read_text())
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            pass
+        data["tts_voice"] = vid
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SETTINGS_FILE.with_suffix(".json.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(data, fh, indent=2)
+        os.chmod(tmp, 0o600)
+        tmp.replace(SETTINGS_FILE)
+        _current_voice = vid
+
+
+def preview_path(vid: str) -> Path:
+    """Cache file for a Kokoro voice's rendered preview. Keyed by the
+    sentence too, so changing PREVIEW_TEXT re-renders."""
+    tag = hashlib.sha256(PREVIEW_TEXT.encode()).hexdigest()[:10]
+    prefix = "" if VOICE_BACKEND == "local" else VOICE_BACKEND + "-"
+    return VOICE_DIR / "previews" / f"{prefix}{vid}-{tag}.wav"
+
+
+_preview_lock = threading.Lock()
+
+
+def render_preview(tts: "TTS", vid: str) -> Path:
+    """Render (once) and cache a Kokoro voice's preview; returns the file."""
+    path = preview_path(vid)
+    with _preview_lock:
+        if not path.exists():
+            wav = tts.synth(PREVIEW_TEXT, voice=vid)  # type: ignore[call-arg]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".part")
+            tmp.write_bytes(wav)
+            tmp.replace(path)
+    return path
+
+
 class KokoroTTS:
-    def __init__(self, voice: str = TTS_VOICE) -> None:
-        self._voice = voice
+    def __init__(self, voice: str | None = None) -> None:
+        self._voice = voice  # None = follow the live setting (current_voice())
         self._k = None
         self._lock = threading.Lock()
+        self._run = threading.Lock()  # one synth at a time (warm-up previews vs /speak)
 
     def _load(self):
         with self._lock:
@@ -252,8 +365,11 @@ class KokoroTTS:
                 self._k = Kokoro(str(d / "kokoro-v1.0.onnx"), str(d / "voices-v1.0.bin"))
         return self._k
 
-    def synth(self, text: str) -> bytes:
-        samples, rate = self._load().create(text, voice=self._voice, speed=1.0, lang="en-us")
+    def synth(self, text: str, voice: str | None = None) -> bytes:
+        k = self._load()
+        with self._run:
+            samples, rate = k.create(text, voice=voice or self._voice or current_voice(),
+                                     speed=1.0, lang="en-us")
         return wav_bytes(samples, rate)
 
 
@@ -267,14 +383,16 @@ class FakeSTT:
 
 
 class FakeTTS:
-    """A short 440 Hz beep, length scaled to the text (max 1.5 s)."""
+    """A short beep, length scaled to the text (max 1.5 s). 440 Hz for
+    the live voice; a per-voice pitch when one is named (previews)."""
 
-    def synth(self, text: str) -> bytes:
+    def synth(self, text: str, voice: str | None = None) -> bytes:
         import math
 
         rate = 16000
+        hz = 440 if voice is None else 300 + 40 * (sum(map(ord, voice)) % 10)
         n = int(rate * min(1.5, 0.2 + 0.01 * len(text)))
-        return wav_bytes([0.2 * math.sin(2 * math.pi * 440 * i / rate) for i in range(n)], rate)
+        return wav_bytes([0.2 * math.sin(2 * math.pi * hz * i / rate) for i in range(n)], rate)
 
 
 _ENGINES: dict[str, Any] = {}
@@ -306,6 +424,12 @@ def start_warmup() -> None:
             e[0]._load()
             e[1]._load()
             log.info("voice: models loaded")
+            # Pre-render the Voice picker's previews (cached on disk, so
+            # only the first boot pays ~2-4 s CPU per voice).
+            for v in VOICES:
+                if v["live"] and not preview_path(v["id"]).exists():
+                    render_preview(e[1], v["id"])
+            log.info("voice: previews ready")
         except Exception as ex:  # missing deps / offline: endpoints report it per call
             log.warning("voice: warm-up failed: %s", ex)
 
@@ -333,6 +457,71 @@ def _require() -> tuple[STT, TTS]:
 @router.get("/status")
 async def voice_status() -> JSONResponse:
     return JSONResponse({"enabled": VOICE_BACKEND != "off", "backend": VOICE_BACKEND})
+
+
+@router.get("/voices")
+async def voice_list() -> JSONResponse:
+    """The Voice picker's catalog (Config → Voice)."""
+    out = []
+    for v in VOICES:
+        item = {k: v[k] for k in ("id", "label", "engine", "live", "grade", "accent", "gender")
+                if k in v}
+        item["preview_url"] = f"/api/voice/preview/{v['id']}"
+        if not v["live"]:
+            item["note"] = "needs GPU — preview only"
+        out.append(item)
+    return JSONResponse({"current": current_voice(), "voices": out,
+                         "sample": PREVIEW_TEXT, "path": str(SETTINGS_FILE)})
+
+
+@router.post("/voice")
+async def voice_select(request: Request) -> JSONResponse:
+    """Set the live TTS voice (persists in voice.json next to auth.json)."""
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="json body required")
+    vid = str((body or {}).get("voice") or "")
+    v = VOICES_BY_ID.get(vid)
+    if v is None:
+        raise HTTPException(status_code=404, detail="unknown voice")
+    if not v["live"]:
+        raise HTTPException(status_code=400, detail="preview only (needs GPU)")
+    try:
+        await asyncio.to_thread(set_voice, vid)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"could not save ({type(e).__name__})")
+    log.info("voice: live TTS voice → %s", vid)
+    return JSONResponse({"ok": True, "current": vid})
+
+
+@router.get("/preview/{vid}")
+async def voice_preview(vid: str) -> Response:
+    """The fixed sample sentence in one voice. Kokoro: rendered once,
+    cached on disk. GPU engines: the shipped recording. FileResponse, so
+    Range → 206 (iOS Safari's <audio> needs it)."""
+    v = VOICES_BY_ID.get(vid)
+    if v is None:
+        raise HTTPException(status_code=404, detail="unknown voice")
+    if v["live"]:
+        path = preview_path(vid)
+        if not path.exists():
+            _, tts = _require()
+            try:
+                async with _TTS_SEM:
+                    path = await asyncio.to_thread(render_preview, tts, vid)
+            except Exception as e:
+                log.warning("voice: preview %s failed: %s", vid, e)
+                raise HTTPException(status_code=500, detail=f"preview failed ({type(e).__name__})")
+        media = "audio/wav"
+    else:
+        path = PREVIEW_ASSETS / v["file"]
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="sample missing")
+        media = "audio/mp4"
+    return FileResponse(path, media_type=media,
+                        headers={"Cache-Control": "private, no-cache",
+                                 "X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/transcribe")
