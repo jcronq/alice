@@ -1,0 +1,241 @@
+"""alice-voice-gpu: the separation service (apps/alice-console/gpu_voice/server.py)
+and the console's client (backend/gpu_voice.py).
+
+No GPU, no model: the server runs a fake worker process that speaks the
+same stdin/stdout protocol, and the client talks to a fake service via
+httpx.MockTransport.
+"""
+from __future__ import annotations
+
+import base64
+import importlib
+import importlib.util
+import io
+import json
+import sys
+import textwrap
+import wave
+from pathlib import Path
+
+import pytest
+
+_CONSOLE_DIR = Path(__file__).resolve().parents[1] / "apps" / "alice-console"
+sys.path.insert(0, str(_CONSOLE_DIR))
+
+try:
+    import httpx
+    from fastapi.testclient import TestClient
+
+    gv = importlib.import_module("backend.gpu_voice")
+    _spec = importlib.util.spec_from_file_location("alice_voice_gpu_server",
+                                                   _CONSOLE_DIR / "gpu_voice" / "server.py")
+    server = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(server)
+except ImportError as e:
+    pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
+
+TOKEN = "t" * 43
+
+
+def wav(seconds: float = 0.1, sr: int = 8000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(b"\0\0" * int(seconds * sr))
+    return buf.getvalue()
+
+
+# ─── server, with a fake worker process ─────────────────────────────────
+
+FAKE_WORKER = textwrap.dedent("""
+    import base64, io, json, os, sys, wave
+    def wav():
+        b = io.BytesIO()
+        with wave.open(b, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000); w.writeframes(b"\\0\\0" * 80)
+        return base64.b64encode(b.getvalue()).decode()
+    with open(os.environ["FAKE_LOG"], "a") as f:
+        f.write(json.dumps({"argv": sys.argv[1:], "gpu": os.environ.get("CUDA_VISIBLE_DEVICES")}) + "\\n")
+    print(json.dumps({"ready": True, "sr": 8000, "load_s": 0.01}), flush=True)
+    for line in sys.stdin:
+        req = json.loads(line)
+        if os.environ.get("FAKE_OOM"):
+            print(json.dumps({"error": "OutOfMemoryError: x", "oom": True}), flush=True)
+        else:
+            print(json.dumps({"done": True, "sr": 8000, "gen_s": 0.002, "stems": [wav(), wav()]}), flush=True)
+""")
+
+
+@pytest.fixture
+def srv(monkeypatch, tmp_path):
+    tok = tmp_path / "token"
+    tok.write_text(TOKEN + "\n")
+    tok.chmod(0o600)
+    worker = tmp_path / "fake_worker.py"
+    worker.write_text(FAKE_WORKER)
+    log = tmp_path / "spawns.jsonl"
+    log.touch()
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    monkeypatch.setattr(server, "TOKEN_FILE", tok)
+    monkeypatch.setattr(server, "_TOKEN", None)
+    monkeypatch.setattr(server, "WORKER", worker)
+    monkeypatch.setattr(server, "PYTHON", sys.executable)
+    monkeypatch.setattr(server, "gpu_free_mb", lambda gpu=server.GPU: 6000)
+    monkeypatch.setattr(server, "proc_vram_mb", lambda pid: 1376)
+    monkeypatch.setattr(server, "SEP", server.Worker("sepformer", 2000))
+    with TestClient(server.app) as c:
+        c.spawns = lambda: [json.loads(x) for x in log.read_text().splitlines()]
+        yield c
+
+
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def test_every_route_needs_the_token(srv):
+    assert srv.get("/health").status_code == 401
+    assert srv.get("/health", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert srv.post("/separate", files={"audio": ("a.wav", wav())}).status_code == 401
+    assert srv.spawns() == []  # nothing loaded for an unauthenticated caller
+
+
+def test_health_before_and_after_lazy_load(srv):
+    h = srv.get("/health", headers=AUTH).json()
+    assert h["ok"] and h["loaded"] == {} and h["jobs_running"] == 0 and h["free_mb"] == 6000
+    assert srv.spawns() == []  # lazy: health doesn't load the model
+
+    r = srv.post("/separate", headers=AUTH, files={"audio": ("a.wav", wav(2.0))})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["sr"] == 8000 and j["cold"] is True and j["duration_s"] == 2.0
+    assert [base64.b64decode(s)[:4] for s in j["stems"]] == [b"RIFF", b"RIFF"]
+
+    r2 = srv.post("/separate", headers=AUTH, files={"audio": ("a.wav", wav(2.0))})
+    assert r2.json()["cold"] is False
+    assert srv.spawns() == [{"argv": ["sepformer"], "gpu": server.GPU}]  # one process, reused
+
+    h = srv.get("/health", headers=AUTH).json()
+    assert h["loaded"]["separate"]["vram_mb"] == 1376
+
+
+def test_unloads_after_idle_and_reloads_on_demand(srv, monkeypatch):
+    srv.post("/separate", headers=AUTH, files={"audio": ("a.wav", wav())})
+    assert server.SEP.alive
+    monkeypatch.setattr(server, "IDLE_S", 0.0)
+    srv.portal.call(server.SEP.reap_if_idle)
+    assert not server.SEP.alive
+    assert srv.get("/health", headers=AUTH).json()["loaded"] == {}
+    assert srv.post("/separate", headers=AUTH, files={"audio": ("a.wav", wav())}).json()["cold"]
+    assert len(srv.spawns()) == 2
+
+
+def test_busy_when_vram_short(srv, monkeypatch):
+    monkeypatch.setattr(server, "gpu_free_mb", lambda gpu=server.GPU: 900)
+    r = srv.post("/separate", headers=AUTH, files={"audio": ("a.wav", wav())})
+    assert r.status_code == 503 and r.json()["detail"].startswith("busy")
+    assert srv.spawns() == []  # never started a model on a full card
+
+
+def test_oom_mid_job_is_busy(srv, monkeypatch):
+    monkeypatch.setenv("FAKE_OOM", "1")
+    r = srv.post("/separate", headers=AUTH, files={"audio": ("a.wav", wav())})
+    assert r.status_code == 503 and "out of memory" in r.json()["detail"]
+
+
+def test_rejects_bad_and_long_clips(srv):
+    assert srv.post("/separate", headers=AUTH, files={"audio": ("a.wav", b"not audio")}).status_code == 400
+    long = wav(server.MAX_AUDIO_S + 1)
+    assert srv.post("/separate", headers=AUTH, files={"audio": ("a.wav", long)}).status_code == 413
+    assert srv.spawns() == []
+
+
+def test_loose_token_file_refused(tmp_path):
+    p = tmp_path / "token"
+    p.write_text(TOKEN)
+    p.chmod(0o644)
+    with pytest.raises(SystemExit, match="600"):
+        server.read_token(p)
+
+
+# ─── console client, against a fake service ─────────────────────────────
+
+
+@pytest.fixture
+def cfg(monkeypatch, tmp_path):
+    tok = tmp_path / "gpu-voice.token"
+    tok.write_text(TOKEN + "\n")
+    tok.chmod(0o600)
+    monkeypatch.setenv("ALICE_CONSOLE_GPU_VOICE_URL", "http://10.200.0.2:8790/")
+    monkeypatch.setenv("ALICE_CONSOLE_GPU_VOICE_TOKEN_FILE", str(tok))
+    return tok
+
+
+def fake_service(status: int = 200, body: dict | None = None, seen: list | None = None):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(req)
+        if req.headers.get("authorization") != f"Bearer {TOKEN}":
+            return httpx.Response(401, json={"detail": "unauthorized"})
+        if req.url.path == "/health":
+            return httpx.Response(200, json={"ok": True, "gpu": 0, "free_mb": 6000})
+        if status != 200:
+            return httpx.Response(status, json={"detail": "busy: gpu 0 has 900 MB free"})
+        stems = [base64.b64encode(wav()).decode()] * 2
+        return httpx.Response(200, json=body if body is not None else {"sr": 8000, "stems": stems})
+    return httpx.MockTransport(handler)
+
+
+def test_client_separate_returns_two_wavs(cfg):
+    seen: list = []
+    stems = gv.separate(wav(2.0), transport=fake_service(seen=seen))
+    assert len(stems) == 2 and all(s[:4] == b"RIFF" for s in stems)
+    (req,) = seen
+    assert str(req.url) == "http://10.200.0.2:8790/separate"
+    assert b'name="audio"' in req.content
+
+
+def test_client_health_reports_rtt(cfg):
+    h = gv.health(transport=fake_service())
+    assert h["ok"] and isinstance(h["rtt_ms"], float)
+
+
+def test_client_busy_is_flagged(cfg):
+    with pytest.raises(gv.GpuVoiceUnavailable) as e:
+        gv.separate(wav(), transport=fake_service(503))
+    assert e.value.busy
+
+
+@pytest.mark.parametrize("body", [{"sr": 8000}, {"stems": ["!!"]},
+                                  {"stems": [base64.b64encode(b"junk").decode()] * 2}])
+def test_client_bad_reply(cfg, body):
+    with pytest.raises(gv.GpuVoiceUnavailable) as e:
+        gv.separate(wav(), transport=fake_service(body=body))
+    assert not e.value.busy
+
+
+def test_client_unreachable(cfg):
+    def down(req):
+        raise httpx.ConnectError("no route", request=req)
+    with pytest.raises(gv.GpuVoiceUnavailable, match="unreachable"):
+        gv.separate(wav(), transport=httpx.MockTransport(down))
+
+
+def test_client_off_when_unconfigured(monkeypatch):
+    monkeypatch.delenv("ALICE_CONSOLE_GPU_VOICE_URL", raising=False)
+    assert not gv.configured()
+    with pytest.raises(gv.GpuVoiceUnavailable, match="not configured"):
+        gv.separate(wav())
+
+
+def test_client_refuses_loose_token(cfg):
+    cfg.chmod(0o644)
+    with pytest.raises(gv.GpuVoiceUnavailable, match="600"):
+        gv.health(transport=fake_service())
+
+
+def test_client_wrong_token_is_not_busy(cfg):
+    cfg.write_text("wrong")
+    with pytest.raises(gv.GpuVoiceUnavailable, match="401") as e:
+        gv.separate(wav(), transport=fake_service())
+    assert not e.value.busy
