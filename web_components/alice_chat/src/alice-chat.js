@@ -188,7 +188,7 @@ import {
   ASK_WHO_WINDOW_MS,
   awaitsMore,
   speakableChunks,
-  ttsSource,
+  draftSpeech,
   commonPrefixLen,
   pausesMicForPlayback,
   convLabel,
@@ -3950,8 +3950,10 @@ export class AliceChatElement extends HTMLElement {
   // no tables/emoji/markdown, NDJSON, one sentence per line as it's
   // ready) → the speech queue. The first queue slot is taken right away
   // and filled by the first sentence, so the queue can't drain early.
-  // Any failure falls back to the local sentence chunker.
-  async _speakMessage(text, id) {
+  // Later sentences go right after this message's previous one, so
+  // anything queued meanwhile (a streamed reply's next prose) stays after
+  // it. Any failure falls back to the local sentence chunker.
+  async _speakMessage(text, id, context = "") {
     if (!speakableChunks(text, 0, {final: true}).chunks.length) return;
     const gen = this._speakGen;
     let fill, drop;
@@ -3960,12 +3962,19 @@ export class AliceChatElement extends HTMLElement {
       .then(t => { slot.text = t; slot.res = null; return this._fetchSpeech(slot); });
     slot.res.catch(() => {});
     this._enqueueSpeech(slot.text, slot);
-    let n = 0;
-    const put = (t) => { if (gen === this._speakGen && t) { if (n++) this._enqueueSpeech(t); else fill(t); } };
+    let n = 0, prev = slot;
+    const put = (t) => {
+      if (gen !== this._speakGen || !t) return;
+      if (!n++) { fill(t); return; }
+      const item = {text: t};
+      this._speakQ.splice(this._speakQ.indexOf(prev) + 1, 0, item);   // -1 (already playing) → front
+      prev = item;
+      if (!this._speakingNow && !(this._conv && this._conv.utter) && !(this._listen && this._listen.utter)) this._drainSpeech();
+    };
     try {
       const r = await fetch(this._voiceUrl + "/speakable", {
         method: "POST", credentials: "same-origin",
-        headers: {"Content-Type": "application/json"}, body: JSON.stringify({text, id}),
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify({text, id, context}),
       });
       if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
       const rd = r.body.getReader(), dec = new TextDecoder();
@@ -4605,12 +4614,12 @@ export class AliceChatElement extends HTMLElement {
     let r = c.replies.get(key);
     if (!r) { r = {next: 0, src: ""}; c.replies.set(key, r); }
     if (r.muted) return;
-    const res = speakableChunks(text, r.next);
-    if (!res.chunks.length) return;
+    const res = draftSpeech(text, r.next);   // prose now; list/table blocks once they end
+    if (!res.items.length) return;
     r.next = res.next;
-    r.src = ttsSource(text).slice(0, r.next);
+    r.src = text.slice(0, r.next);
     this._convGotReply();
-    res.chunks.forEach(t => this._enqueueSpeech(t));
+    this._speakDraftItems(res.items);
   }
 
   _convOnReply(row) {
@@ -4626,12 +4635,19 @@ export class AliceChatElement extends HTMLElement {
       if (r.muted) return;
       // The stored text normally extends the streamed draft; if it was
       // reworded, carry on from where they still agree.
-      from = Math.min(r.next, commonPrefixLen(ttsSource(row.text), r.src));
+      from = Math.min(r.next, commonPrefixLen(String(row.text || ""), r.src));
       if (from < r.next) from = r.next;
     }
     this._convGotReply();
     if (from === 0) { this._speakMessage(row.text, spokenKey(row)); return; }
-    speakableChunks(row.text, from, {final: true, first: false}).chunks.forEach(t => this._enqueueSpeech(t));
+    this._speakDraftItems(draftSpeech(row.text, from, {final: true, first: false}).items);
+  }
+
+  _speakDraftItems(items) {
+    for (const it of items) {
+      if (it.block != null) this._speakMessage(it.block, "", it.context);
+      else this._enqueueSpeech(it.text);
+    }
   }
 
   _convGotReply() {
