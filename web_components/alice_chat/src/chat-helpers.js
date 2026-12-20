@@ -1211,6 +1211,13 @@ export function counselVoices(lines) {
   return out;
 }
 
+// Partners with at least one line in ``lines`` (sheet order).
+export function counselHeard(lines, partners) {
+  const v = counselVoices(lines);
+  const said = new Set(Object.keys(v).filter(n => v[n].n > 0).map(n => n.toLowerCase()));
+  return (partners || []).filter(p => said.has(String(p).toLowerCase()));
+}
+
 export const COUNSEL_BACKGROUND = "Other voice (possibly a child)";
 
 // One clip's speech time split over its lines by word share (talk time).
@@ -1315,6 +1322,15 @@ function counselMove(action, {a, b, reason, quiet, dominant}) {
 // The message Speaking gets for one counselor turn. Line 1 is a marker the
 // chat UI reads; line 2 frames the turn; then talk-time stats + decider
 // reason; then the transcript window ("Name: words" lines).
+// Laughter isn't speech: STT drops it, and pitch / emotion models read it as
+// distress. The console marks it ("(laughs)" in the transcript, "laughed
+// (…)" in the voice line) and this tells Alice how to weigh it.
+const COUNSEL_LAUGH_NOTE = "Laughter is an important cue: \"(laughs)\" in the transcript and "
+  + "\"laughed\" in the voice line mark where someone laughed. A laugh can be warmth or amusement, relief, "
+  + "nervousness or softening something painful, politeness, or sarcasm; the kind given is a machine "
+  + "guess, so read it from what was being said. Laughing together is connection. You may gently "
+  + "notice a laugh that doesn't seem to match the words, and never treat laughter as anger or distress. ";
+
 const COUNSEL_MARKER_NOTE = "If it becomes clear it's just one person with you, or that a second "
   + "partner has joined, end your reply with [[counsel:solo]] or [[counsel:couple]] (hidden from "
   + "them, never read aloud) and the session switches. ";
@@ -1329,6 +1345,17 @@ export function counselMessage({action = "manual", reason = "", partners = [], l
   lines = (lines || []).map(l => bg.has(baseSpeaker(l.speaker).toLowerCase())
     ? {...l, speaker: COUNSEL_BACKGROUND} : l);
   sessionLines = (sessionLines || []).filter(l => !bg.has(baseSpeaker(l.speaker).toLowerCase()));
+  // Opening before anyone's been heard ("auto": the sheet named two, but
+  // who's actually in the room is unknown): greet whoever's here.
+  if (action === "open" && mode !== "couple" && mode !== "solo" && partners.length > 1) {
+    return counselSoloMessage({action, r, a: "whoever is here", lines, sessionLines, voice, unsure: partners});
+  }
+  // Closing / save follow the session as it actually went: only one partner
+  // ever heard → 1:1 framing for them, whatever the sheet said.
+  if (mode !== "solo" && (action === "closing" || action === "save")) {
+    const heard = counselHeard(sessionLines.length ? sessionLines : lines, partners);
+    if (heard.length === 1) return counselSoloMessage({action, r, a: heard[0], lines, sessionLines, voice});
+  }
   if (mode === "solo") return counselSoloMessage({action, r, a, lines, sessionLines, voice});
   const note = `(Counselor mode: you're sitting with ${a} and ${b} as a couples counselor while they talk `
     + "to each other. Be warm and neutral; never take sides. Speak to both of them by name. 1-3 short "
@@ -1339,7 +1366,7 @@ export function counselMessage({action = "manual", reason = "", partners = [], l
     + "danger or self-harm, stop joint counselling: pause gently and offer individual resources. "
     + "Voice cues (energy, pitch, pace, emotion) are rough machine estimates: let them guide your tone "
     + "and you may gently name what you notice (\"it feels like things are heating up\"), but never "
-    + "recite the numbers or label anyone's emotions for them. "
+    + "recite the numbers or label anyone's emotions for them. " + COUNSEL_LAUGH_NOTE
     + `Lines labelled "${COUNSEL_BACKGROUND}" are someone else in the room, not a partner. `
     + COUNSEL_MARKER_NOTE
     + counselMove(action, {a, b, reason: r, quiet, dominant}) + ")";
@@ -1348,7 +1375,7 @@ export function counselMessage({action = "manual", reason = "", partners = [], l
   if (sess) stats.push(`Talk time this session: ${sess}.`);
   const recent = counselTalkText(lines.filter(l => l.fresh !== false), partners);
   if (recent && lines.length) stats.push(`Since you last spoke: ${recent}.`);
-  const vtxt = String(voice || "").replace(/[\n()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
+  const vtxt = String(voice || "").replace(/[\n()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 360);
   if (vtxt) stats.push(`Voice, vs each person's own usual: ${vtxt}.`);
   if (r) stats.push(`Why now: ${r}.`);
   const body = (lines || []).map(l => `${l.speaker || "Speaker"}: ${String(l.text || "").replace(/\s*\n\s*/g, " ")}`);
@@ -1358,11 +1385,15 @@ export function counselMessage({action = "manual", reason = "", partners = [], l
 
 // 1:1 framing: one person with Alice as their therapist; she answers each
 // finished thought (the console decides when they've finished).
-function counselSoloMessage({action, r, a, lines, sessionLines, voice}) {
+function counselSoloMessage({action, r, a, lines, sessionLines, voice, unsure = null}) {
   const who = a === "the first partner" ? "them" : a;
   const move = {
-    open: `Open the session: welcome ${who}, say in a sentence that you'll listen and they can take `
-      + "their time, and ask what they'd like to talk about today.",
+    open: unsure
+      ? "Open the session: warmly welcome whoever is here without naming anyone, say in a sentence that "
+        + "you'll mostly listen and they can take their time (if it's both of them, add two ground rules: "
+        + "one person at a time, speak for yourself), and ask what they'd like to talk about today."
+      : `Open the session: welcome ${who}, say in a sentence that you'll listen and they can take `
+        + "their time, and ask what they'd like to talk about today.",
     closing: `Close the session (they tapped Wrap up). In 3-5 short spoken sentences: what ${who} said `
       + "they need, anything they decided, and one gentle suggested next step. Then thank them.",
     save: `${who} explicitly asked to save a summary of this session. Save ONE short note: what they `
@@ -1370,19 +1401,23 @@ function counselSoloMessage({action, r, a, lines, sessionLines, voice}) {
     safety: counselMove("safety", {a, b: a, reason: r}),
   }[action] || `${who} just finished a thought: reflect briefly what you heard (a feeling or need), `
     + "then ask one open question. Don't rush to fix it.";
-  const note = `(Counselor mode, 1:1: you're sitting with ${who} as their therapist. Warm, curious, `
+  const note = (unsure
+    ? `(Counselor mode: you're opening a counseling session. The setup named ${unsure.join(" and ")}, but `
+      + "you haven't heard anyone yet: don't assume they're both here, it may be just one of them. If it's "
+      + "both, you're their couples counselor and never take sides; if it's one, their therapist. Warm, curious, "
+    : `(Counselor mode, 1:1: you're sitting with ${who} as their therapist. Warm, curious, `)
     + "non-judgmental. 1-3 short sentences, spoken aloud (no lists, no markdown). Reflect and ask; "
     + "don't prescribe. The transcript is from speech: words may be misheard. PRIVATE SESSION: do not "
     + "write anything from it to memory, notes, the vault, tasks or any log, and don't mention it "
     + "elsewhere, unless they explicitly ask you to save. If anything suggests abuse, danger or "
     + "self-harm, pause gently and offer resources (US: call or text 988). Voice cues (energy, pitch, "
     + "pace, emotion) are rough machine estimates: let them guide your tone; never recite the numbers. "
-    + `Lines labelled "${COUNSEL_BACKGROUND}" are someone else in the room (often a child), not part `
+    + COUNSEL_LAUGH_NOTE + `Lines labelled "${COUNSEL_BACKGROUND}" are someone else in the room (often a child), not part `
     + "of the session. " + COUNSEL_MARKER_NOTE + move + ")";
   const stats = [];
   const sess = counselTalkText(sessionLines, [a]);
   if (sess) stats.push(`Talk time this session: ${sess}.`);
-  const vtxt = String(voice || "").replace(/[\n()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
+  const vtxt = String(voice || "").replace(/[\n()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 360);
   if (vtxt) stats.push(`Voice, vs their own usual: ${vtxt}.`);
   if (r) stats.push(`Why now: ${r}.`);
   const body = (lines || []).map(l => `${l.speaker || "Speaker"}: ${String(l.text || "").replace(/\s*\n\s*/g, " ")}`);

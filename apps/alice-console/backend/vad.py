@@ -145,6 +145,18 @@ def speech_after(segments: list[tuple[float, float]], t: float) -> float:
     return round(sum(max(0.0, b - max(a, t)) for a, b in segments), 2)
 
 
+def kept_spans(n: int, segments: list[tuple[float, float]], pad: float = PAD_S) -> list[list[int]]:
+    """The sample ranges ``trim`` keeps of an ``n``-sample clip."""
+    spans: list[list[int]] = []
+    for a, b in segments:
+        s, e = max(0, int((a - pad) * RATE)), min(n, int((b + pad) * RATE))
+        if spans and s <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], e)
+        else:
+            spans.append([s, e])
+    return spans
+
+
 def trim(x, segments: list[tuple[float, float]], pad: float = PAD_S):
     """Keep only the speech segments (± pad, overlapping spans merged)."""
     import numpy as np
@@ -152,11 +164,20 @@ def trim(x, segments: list[tuple[float, float]], pad: float = PAD_S):
     x = np.asarray(x, dtype="float32")
     if not segments:
         return x
-    spans: list[list[int]] = []
-    for a, b in segments:
-        s, e = max(0, int((a - pad) * RATE)), min(len(x), int((b + pad) * RATE))
-        if spans and s <= spans[-1][1]:
-            spans[-1][1] = max(spans[-1][1], e)
-        else:
-            spans.append([s, e])
-    return np.concatenate([x[s:e] for s, e in spans])
+    return np.concatenate([x[s:e] for s, e in kept_spans(len(x), segments, pad)])
+
+
+def to_trimmed(t: float, spans: list[list[int]] | None) -> float:
+    """A time in the original clip → the same moment in the trimmed clip
+    (a time inside a cut-out stretch → the join where it was cut)."""
+    if not spans:
+        return t
+    off = 0.0
+    for s, e in spans:
+        a, b = s / RATE, e / RATE
+        if t < a:
+            return round(off, 3)
+        if t < b:
+            return round(off + t - a, 3)
+        off += b - a
+    return round(off, 3)
