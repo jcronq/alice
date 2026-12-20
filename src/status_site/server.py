@@ -127,6 +127,7 @@ from status_site.sources import (
 )
 from status_site.sources import chat_shim as _chat_shim
 from status_site import multipart_stream as _multipart
+from status_site import chat_status as _chat_status
 from status_site.sources.bugs import (
     format_pricing_segment as _format_pricing_segment,
     format_usd_local as _format_usd_local,
@@ -730,6 +731,9 @@ def read_chat(
                 guess, _ = mimetypes.guess_type(str(name))
                 if guess:
                     att["content_type"] = guess
+    # ``queued`` = still waiting for the turn that reads it (speaking's
+    # ``.chat-status.jsonl`` queued / read rows); cleared on ingest.
+    msgs = _chat_status.apply_queued(msgs, _chat_status.read_status_rows(cfg.status_dir))
     return merge_reactions(msgs, cfg.chat_reactions_log)
 
 
@@ -1063,6 +1067,10 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         client_id = d.get("client_id")
         if isinstance(client_id, str) and client_id.strip():
             record["client_id"] = client_id.strip()[:64]
+        # A chat turn is running: this message waits for the next one.
+        # Rendered queued until speaking's ``read`` row for it lands.
+        if _chat_status.chat_turn_active(_chat_status.read_status_rows(cfg.status_dir)):
+            record["queued"] = True
         voice = d.get("input") == "voice"
         speaker = chat_speaker(d.get("speaker")) if voice else None
         if voice:

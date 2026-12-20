@@ -161,6 +161,11 @@ class ChatStatusWriter:
         Alice's inbound context)."""
         self._append("read", event="read", msg_at=message_at, read_at=now_iso())
 
+    def queued(self, message_at: str) -> None:
+        """Mark the Jason message at ``message_at`` as waiting behind a
+        running turn. Its ``read`` row (the turn that picks it up) clears it."""
+        self._append("queued", msg_at=message_at)
+
     def tool_start(self, name: str, tool_input: Any, tool_use_id: str) -> None:
         label, category, significant = describe_tool(name, tool_input)
         self._append(
@@ -202,6 +207,47 @@ def read_message_ats(rows: list[dict]) -> set[str]:
     }
 
 
+def chat_turn_active(rows: list[dict], now: float | None = None) -> bool:
+    """True while a chat turn's group is still open (no ``turn_end``)."""
+    return any(g.get("active") for g in build_groups(rows, now))
+
+
+def apply_queued(messages: list[dict], rows: list[dict], now: float | None = None) -> list[dict]:
+    """Set ``queued: true`` on each Jason message still waiting for Alice.
+
+    A message is queued when it was stored queued (status-site saw a chat
+    turn running at send time) or speaking wrote a ``queued`` row for it
+    (busy with any turn when the surface arrived), and no ``read`` row
+    (the turn that loaded it) exists yet. Anything else has ``queued``
+    removed. Older than :data:`STALE_AFTER_SECONDS` never counts as
+    queued: a lost surface mustn't pin the badge forever.
+    """
+    now = time.time() if now is None else now
+    read_ats = read_message_ats(rows)
+    marked = {
+        str(r["msg_at"]) for r in rows if r.get("kind") == "queued" and r.get("msg_at")
+    }
+    out = []
+    for m in messages:
+        if not isinstance(m, dict) or m.get("from") != "jason":
+            out.append(m)
+            continue
+        at = str(m.get("at") or "")
+        ts = _parse_ts(at)
+        waiting = (
+            (m.get("queued") is True or at in marked)
+            and at not in read_ats
+            and ts is not None and now - ts <= STALE_AFTER_SECONDS
+        )
+        if waiting:
+            out.append({**m, "queued": True})
+        elif "queued" in m:
+            out.append({k: v for k, v in m.items() if k != "queued"})
+        else:
+            out.append(m)
+    return out
+
+
 def _parse_ts(s: object) -> float | None:
     try:
         return datetime.fromisoformat(str(s)).timestamp()
@@ -228,7 +274,7 @@ def build_groups(rows: list[dict], now: float | None = None) -> list[dict]:
     now = time.time() if now is None else now
     turns: dict[str, dict] = {}
     for r in rows:
-        if r.get("kind") == "read":
+        if r.get("kind") in ("read", "queued"):
             continue
         tid = str(r.get("turn_id"))
         g = turns.setdefault(

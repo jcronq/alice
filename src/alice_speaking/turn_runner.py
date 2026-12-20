@@ -421,6 +421,13 @@ class TurnRunner:
             self.chat_trace = ChatTraceWriter(self._chat_status_dir, turn_id, message_at)
             self.chat_trace.begin()
 
+    def mark_chat_queued(self, message_at: str) -> None:
+        """A Chat-tab message arrived while a turn is running: its bubble
+        shows "Queued" until the turn that loads it writes ``read``."""
+        if self._chat_status_dir is None or not message_at:
+            return
+        ChatStatusWriter(self._chat_status_dir, "queued").queued(message_at)
+
     def end_chat_status(self, error: Optional[str] = None) -> None:
         if self.chat_status is not None:
             self.chat_status.turn_end(error)
