@@ -871,11 +871,10 @@ export function vadStep(prev, db, frameMs, {playing = false, flat = null,
   else if (voiced) lift = Math.min(Math.max(0, db - base), lift + VAD_FLOOR_RISE_DB_S * frameMs / 1000);
   st.lift = lift;
   // Background history: frames that are not part of an utterance. An onset
-  // run's frames wait in ``pend`` and join it only if the run never starts
-  // one (a clatter, a breath), so his first words don't read as "room".
-  // A run that lasted an onset but was gated (a clatter, a wordless sound)
-  // is an event, not room tone, and is dropped; so is anything loud by the
-  // room's own standard inside an utterance (his quieter words).
+  // run's frames wait in ``pend``: a blip shorter than an onset joins the
+  // history (the room fluctuating); a longer run that was gated (a clatter,
+  // a wordless sound) is an event and is dropped, as are his first words.
+  // In speech, only frames quiet by the room's own standard join.
   const cap = Math.max(8, Math.round(VAD_FLOOR_WIN_MS / Math.max(1, frameMs)));
   const push = (xs) => { const h = [...hist, ...xs]; st.hist = h.length > cap ? h.slice(h.length - cap) : h; };
   if (st.inSpeech) { if (db <= roomThr) push([db]); }

@@ -275,6 +275,15 @@ SCENARIOS: dict[str, list[dict]] = {
         {"type": "snap", "at": 9010},
         {"type": "reply_arrived", "at": 9100, "kind": "reply", "key": "real"},
     ],
+    # a wordless sound in his pause (the baby) doesn't push the send out
+    "noise_in_pause_does_not_hold_turn": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
+        {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "Tell me about the trip.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "vad_start", "at": 2600}, {"type": "vad_end", "at": 4800},
+        {"type": "clip_transcribed", "at": 5000, "capture_start": 2600, "text": "", "noise": True},
+        {"type": "fire", "at": 9000},
+    ],
     "noise_while_thinking_keeps_turn": [
         {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
         {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "Tell me about the trip.",
@@ -606,6 +615,13 @@ def test_continuation_without_new_words_is_not_sent(out):
     assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"real": "speak"}
     assert o["turns"]["1"]["status"] == "answered"
     assert out["newWords"] == [[], ["hotel"], []]
+
+
+def test_noise_in_pause_does_not_hold_turn(out):
+    s = _fx(out["noise_in_pause_does_not_hold_turn"], "send")
+    # sent as soon as the noise verdict lands (2000 + 1500 window already
+    # passed), not 1.5 s after the noise ended
+    assert len(s) == 1 and s[0]["text"] == "Tell me about the trip." and s[0]["_at"] == 5000
 
 
 def test_reply_beats_tentative_resume(out):

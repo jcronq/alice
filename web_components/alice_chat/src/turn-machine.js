@@ -551,6 +551,14 @@ export function tmStep(prev, ev) {
         resolveTentative(st, fx);
         if (st.utt !== u) break;                  // noise over Alice: the utterance is gone
       }
+      if (u.status === "open" && !c.text && !st.tentative && u.clips.some(x => x !== c && x.text)) {
+        // A wordless clip (a breath, the baby, a scream) inside his pause
+        // doesn't hold his turn open: forget it, the window runs from his
+        // last words again.
+        u.clips = u.clips.filter(x => x !== c);
+        const ends = u.clips.filter(x => x.end != null).map(x => x.end);
+        if (ends.length) u.lastEnd = Math.max(...ends);
+      }
       if (u.status === "open") {
         if (!u.clips.some(x => x.pending || x.text) && !Object.values(st.speakers).some(s => s.state === "speaking")) {
           if (!u.continues) {   // only noise was heard: no bubble, nothing sent
