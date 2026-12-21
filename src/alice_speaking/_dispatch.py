@@ -1388,7 +1388,11 @@ def _claim_chat_surface(path: pathlib.Path, body: str) -> bool:
     try:
         from status_site import chat_claim
 
-        return chat_claim.claim(path.parent, m.group(1), chat_claim.DELIVERED)
+        if chat_claim.claim(path.parent, m.group(1), chat_claim.DELIVERED):
+            return True
+        # Speaking's own claim (a Send-now injection that fell back to
+        # this turn and couldn't release it) still means deliver it.
+        return chat_claim.claimed_as(path.parent, m.group(1)) == chat_claim.DELIVERED
     except Exception:  # noqa: BLE001
         log.debug("chat claim failed for %s", path.name, exc_info=True)
         return True

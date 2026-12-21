@@ -43,6 +43,15 @@ pytest -q web_components/alice_chat/tests/
   editor opens and is re-queued on Save / ✕; the delivered race falls back to
   rewind/edit; at 390x844 with a simulated keyboard the input and strip stay in
   the visual viewport. Desktop 1440 + phone 390 touch, local fake backend.
+- `test_send_now_playwright.py` — queued bubble's visible "⚡ Send now" / "✎ Edit"
+  buttons (≥40px), POST to `send-now-url` (default: `cancel-url` →
+  `/send-now`), "Sending now…" state, 409/error handling, the menu item; and
+  the touch composer's typing collapse (iPhone 13 390x844: focused box →
+  textarea + inline Send only, attach / voice toolbar / "Alice is speaking…"
+  hidden but kept; blur empty → back; desktop never collapses). Pure rules in
+  `test_send_now_helpers.py`. Server half: `tests/test_chat_send_now.py`
+  (status-site `/api/chat/send-now` → `inner/surface/.inject-*.json` → the
+  speaking daemon's mid-turn inbox, `alice_speaking/internal/chat_inject.py`).
 - `test_fit_viewport_vv_playwright.py` — the fit-viewport manager against a
   FAKE `window.visualViewport` (iOS event order real browsers can't produce):
   keyboard closes with vv still shrunk/offset and no settled event → full

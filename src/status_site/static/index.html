@@ -4921,6 +4921,8 @@ function App() {
       history: "/api/chat",
       stream: "/api/chat/stream?k=" + kq,
       "instance-id": "status-site",
+      // Queued bubbles get "Send now" (jump into the running turn).
+      "send-now-url": "/api/chat/send-now?k=" + kq,
       "poll-ms": "4000",
       // App-like page: header pinned, composer pinned, only the log
       // scrolls (see the html.ac-fit-viewport rules in <style>).

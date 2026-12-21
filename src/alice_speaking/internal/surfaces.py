@@ -177,6 +177,13 @@ class SurfaceWatcher:
             # doesn't skip the heartbeat. NOT wrapped in try/except: if
             # /state/worker isn't writable, the probe SHOULD fire.
             _touch_liveness(SPEAKING_LIVENESS_PATH)
+            # Chat-tab "Send now" requests (see internal/chat_inject.py).
+            try:
+                from . import chat_inject
+
+                chat_inject.process_requests(ctx, self._surface_dir)
+            except Exception:  # noqa: BLE001 — never stall the watcher
+                log.exception("chat inject poll failed")
             try:
                 for path in sorted(self._surface_dir.glob("*.md")):
                     if path.name.startswith(".") or path.name in self._dispatched:
