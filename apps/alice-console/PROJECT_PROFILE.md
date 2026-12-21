@@ -679,8 +679,15 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   `ALICE_CONSOLE_HOUSEHOLD_NAMES` (default Junie, Katie, Jason) + enrolled voices. Clips keep the
   raw text. Set the fixes knob empty to turn aliases off.
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
-  live LLM resource. STT is NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via onnx-asr, 8 threads,
-  CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to faster-whisper `small.en`. Clips
+  live LLM resource. STT is NVIDIA Parakeet TDT 0.6B **v2, English-only** (int8 ONNX via
+  onnx-asr, 8 threads, CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to
+  faster-whisper `small.en`. Transcription language: `stt_lang` in `voice.json` (beside
+  auth.json; re-read per clip, no restart), else `ALICE_CONSOLE_STT_LANG`, else `en`. Any
+  non-`en` code switches to the multilingual model (Parakeet v3, which auto-detects; Whisper
+  `small` with `language=<code>`), loaded on its first clip. Switch it from the alice
+  container: `apps/alice-console/scripts/stt-lang.sh <aimax1|bazzite|all> [en|es]` (no lang =
+  show). v3 is not the English default because it answered a clipped "status update" in
+  French. Clips
   are padded with 0.5 s of silence, a silent clip never reaches the model, and output with no
   English letters is dropped. TTS is kokoro-onnx, voice from Config → Voice (default `af_sarah`). Models load in a background thread
   at startup and download once into `~/.cache/alice-console/voice/` (Parakeet ~650 MB, Kokoro
