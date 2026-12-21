@@ -3080,6 +3080,29 @@ async def favicon() -> Response:
     return Response(status_code=204)
 
 
+# Home-screen app (PWA). Public: browsers fetch these before / without a
+# console session (security.PUBLIC_PATHS). ``no-cache`` = ETag revalidation,
+# so an icon or manifest change shows up on the next launch.
+_PWA_FILES = {
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png"),
+    "/icons/icon-192.png": ("icons/icon-192.png", "image/png"),
+    "/icons/icon-512.png": ("icons/icon-512.png", "image/png"),
+    "/icons/icon-maskable-512.png": ("icons/icon-maskable-512.png", "image/png"),
+}
+
+
+def _pwa_route(rel: str, ctype: str):
+    async def serve() -> Response:
+        return FileResponse(FRONTEND_DIR / rel, media_type=ctype,
+                            headers={"Cache-Control": _NO_CACHE})
+    return serve
+
+
+for _url, (_rel, _ctype) in _PWA_FILES.items():
+    app.add_api_route(_url, _pwa_route(_rel, _ctype), methods=["GET"], include_in_schema=False)
+
+
 # ---------- auth ----------
 
 
