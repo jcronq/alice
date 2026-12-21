@@ -255,6 +255,7 @@ import {
 } from "./chat-helpers.js";
 import {
   tmInit,
+  TM_WINDOW_CONV_MS,
   tmStep,
   tmCanSpeak,
   tmNoisy,
@@ -4724,7 +4725,7 @@ export class AliceChatElement extends HTMLElement {
     const c = {
       state: "starting", vad: vadInit(), ring: [], utter: null,
       // Word mode only once this session's socket is open (Undo resumes in VAD mode until then).
-      tm: resume ? {...resume, words: false} : tmInit({at: performance.now(), pauses}),
+      tm: resume ? {...resume, words: false} : tmInit({at: performance.now(), pauses, windowDefaultMs: TM_WINDOW_CONV_MS}),
       timers: new Set(), verdicts: new Map(), replies: new Map(),
       turnClient: new Map(), clientTurn: new Map(), soft: new Set(), superseded: new Set(),
       clipRes: new Map(), inflight: 0, idle: 0, metric: null, micPaused: false, note: "",
@@ -5036,6 +5037,7 @@ export class AliceChatElement extends HTMLElement {
       .then(() => { if (c.metric) c.metric.sent = performance.now(); });
   }
 
+  // The resumed speech added nothing: the earlier turn is live again.
   _convSupersede(c, e) {
     const cid = c.turnClient.get(e.turn);
     if (!cid) return;
@@ -5048,10 +5050,16 @@ export class AliceChatElement extends HTMLElement {
 
   // Her answer to that turn arrived before his continuation went out: the
   // turn stands after all (his bubble is back, her reply speaks).
+  // The superseded turn stands again (turn-machine ``unsupersede``). drop:
+  // the continuation added no words — its live bubble goes and the turn is
+  // soft-sent again; otherwise her answer landed first and what he's saying
+  // now carries on as a new utterance (its bubble stays).
   _convUnsupersede(c, e) {
     const cid = c.turnClient.get(e.turn);
+    if (e.drop) this._removeLiveBubble(e.utt);
     if (!cid) return;
     c.superseded.delete(cid);
+    if (e.drop) c.soft.add(cid);
     this._rowElByClient(cid)?.classList.remove("superseded");
     for (const r of c.replies.values()) r.muted = false;
   }
@@ -5299,7 +5307,7 @@ export class AliceChatElement extends HTMLElement {
     if (c.wantWords && !c.tm.utt && !c.utter && c.wsOpen) this._convWordsOn(c);
     const words = !!c.tm.words;
     const {st, event} = vadStep(c.vad, frameDb(chunk), frameMs, {playing,
-      flat: c.vad.inSpeech ? null : frameFlatness(chunk, mic.rate),
+      flat: frameFlatness(chunk, mic.rate),   // in speech too: a breath is silence
       // Word mode: the VAD only finds onsets (and quiet, for wordless
       // streams); a stream is never cut by loudness.
       maxMs: words ? Infinity : tent ? CONV_TENTATIVE_CUT_MS : undefined,
