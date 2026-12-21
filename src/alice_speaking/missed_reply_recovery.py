@@ -20,9 +20,19 @@ before firing the apology. Two advisory signals, cheapest first:
   for a Bash ``curl`` to the signal-cli JSON-RPC daemon whose
   payload targets the current inbound sender.
 * :func:`scan_signal_log_for_delivery_receipt` tails the signal-cli
-  daemon log for a delivery receipt from the inbound sender dated
-  inside the turn window — the recipient's phone acknowledging
-  that it got a message we sent.
+  daemon log for a delivery receipt from the inbound sender that acks
+  one of OUR message sends made during this turn — the recipient's
+  phone acknowledging that it got the reply.
+
+The receipt check used to accept any acked timestamp ``>= turn start``.
+That was a false positive (turn ``b812a9c43245``, 2026-12-21): the
+turn's own "received" emoji *reaction* goes out ~15 ms after turn
+start, the recipient's phone acks reactions with delivery receipts
+too, and the apology was suppressed though no reply was ever sent.
+Receipts now only count when the acked timestamp is one the daemon's
+signal client got back from a ``send`` RPC to this recipient during
+the turn (``sent_timestamps``). Reactions, typing indicators and
+earlier turns' sends are never in that set.
 
 :func:`detect_oob_recovery` composes both and returns a structured
 :class:`OutOfBandRecovery` or ``None``. A positive hit on either
@@ -38,7 +48,7 @@ import json
 import logging
 import pathlib
 import re
-from typing import Any, Iterable, Optional
+from typing import Any, Collection, Iterable, Optional
 
 
 log = logging.getLogger(__name__)
@@ -141,8 +151,10 @@ def scan_signal_log_for_delivery_receipt(
     *,
     sender: str,
     since_ms: int,
+    sent_timestamps: Collection[int],
 ) -> Optional[OutOfBandRecovery]:
-    """Return evidence of a Signal delivery receipt from ``sender``.
+    """Return evidence of a Signal delivery receipt from ``sender``
+    acking one of our own message sends from this turn.
 
     A receipt in the signal-cli daemon log looks like::
 
@@ -152,15 +164,22 @@ def scan_signal_log_for_delivery_receipt(
          "account": "+15555550110"}
 
     where ``timestamps`` are the message timestamps the recipient is
-    acknowledging. If any acknowledged timestamp is ``>= since_ms``,
-    that's a message *we* sent during the current turn and the
-    recipient's device confirmed receipt — regardless of whether
-    the MCP tool or the curl fallback produced it.
+    acknowledging. A receipt only counts when an acked timestamp is in
+    ``sent_timestamps`` (the ``send`` RPC timestamps our signal client
+    recorded for this recipient during the turn) AND ``>= since_ms``.
+    A bare time-window check is not enough: reactions and other sends
+    near the turn boundary are acked too. Curl-fallback sends are
+    covered by :func:`has_oob_curl_send` instead.
 
     ``log_path`` may be ``None`` (no signal log wired, e.g. in tests);
-    the scan short-circuits to ``None`` without raising.
+    the scan short-circuits to ``None`` without raising. An empty
+    ``sent_timestamps`` also short-circuits — nothing we sent can be
+    acked, so there is no reply to find.
     """
     if log_path is None or not sender:
+        return None
+    own = {int(t) for t in (sent_timestamps or ()) if int(t) >= since_ms}
+    if not own:
         return None
     try:
         p = pathlib.Path(log_path)
@@ -201,7 +220,7 @@ def scan_signal_log_for_delivery_receipt(
             continue
         timestamps = receipt.get("timestamps") or []
         for ts in timestamps:
-            if isinstance(ts, (int, float)) and ts >= since_ms:
+            if isinstance(ts, (int, float)) and int(ts) in own:
                 return OutOfBandRecovery(
                     source="signal_log",
                     detail=(
@@ -218,6 +237,7 @@ def detect_oob_recovery(
     signal_log_path: Optional[pathlib.Path],
     recipient: str,
     turn_start_ms: int,
+    sent_timestamps: Collection[int] = (),
 ) -> Optional[OutOfBandRecovery]:
     """Composite detector — tool-call evidence first, log scan second.
 
@@ -226,12 +246,20 @@ def detect_oob_recovery(
     read, only reached when the tool-call check missed. Either
     matching suppresses the apology; both missing means the turn
     truly produced no reply and the guardrail should fire.
+
+    ``sent_timestamps`` are the Signal timestamps of messages the
+    daemon's signal client sent to ``recipient`` since turn start
+    (see ``SignalRPC.sent_message_timestamps``). Without them the
+    receipt scan can never match.
     """
     tc_hit = has_oob_curl_send(tool_calls, recipient=recipient)
     if tc_hit is not None:
         return tc_hit
     return scan_signal_log_for_delivery_receipt(
-        signal_log_path, sender=recipient, since_ms=turn_start_ms
+        signal_log_path,
+        sender=recipient,
+        since_ms=turn_start_ms,
+        sent_timestamps=sent_timestamps,
     )
 
 

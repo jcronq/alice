@@ -231,7 +231,10 @@ def test_scan_signal_log_detects_delivery_receipt(tmp_path) -> None:
     ]
     log_path.write_text("\n".join(lines) + "\n")
     hit = recovery_module.scan_signal_log_for_delivery_receipt(
-        log_path, sender=JASON, since_ms=1_797_310_000_000
+        log_path,
+        sender=JASON,
+        since_ms=1_797_310_000_000,
+        sent_timestamps={1_797_310_357_937},
     )
     assert hit is not None
     assert hit.source == "signal_log"
@@ -251,10 +254,114 @@ def test_scan_signal_log_ignores_pre_window_receipts(tmp_path) -> None:
     log_path.write_text("\n".join(lines) + "\n")
     assert (
         recovery_module.scan_signal_log_for_delivery_receipt(
-            log_path, sender=JASON, since_ms=1_797_310_000_000
+            log_path,
+            sender=JASON,
+            since_ms=1_797_310_000_000,
+            sent_timestamps={1_000_000_000_000},
         )
         is None
     )
+
+
+# Turn b812a9c43245 (2026-12-21): dispatch ``started`` = ...532.707,
+# the turn's own "received" reaction went out at ...532.721, the
+# context-checkpoint start was ...533.316, and Jason's phone acked the
+# reaction. No reply was ever sent, yet the old ``ts >= since_ms``
+# check suppressed the apology.
+_B812_DISPATCH_START_MS = 1_797_862_532_707
+_B812_REACTION_TS = 1_797_862_532_721
+_B812_RECEIPT = json.dumps({
+    "envelope": {
+        "source": JASON, "sourceNumber": JASON, "sourceDevice": 1,
+        "timestamp": 1_797_862_534_840,
+        "receiptMessage": {
+            "when": 1_797_862_534_840, "isDelivery": True, "isRead": False,
+            "isViewed": False, "timestamps": [_B812_REACTION_TS],
+        },
+    },
+    "account": "+15555550110",
+})
+
+
+def test_b812_receipt_for_reaction_after_dispatch_start_does_not_recover(
+    tmp_path,
+) -> None:
+    """Regression: a receipt 0.6 s before the checkpoint start but after
+    dispatch start, acking a timestamp we never ``send``-ed this turn,
+    must NOT count as a reply."""
+    log_path = tmp_path / "signal-daemon.log"
+    log_path.write_text(_B812_RECEIPT + "\n")
+    # No message sends this turn (the reaction is not a send).
+    assert (
+        recovery_module.scan_signal_log_for_delivery_receipt(
+            log_path,
+            sender=JASON,
+            since_ms=_B812_DISPATCH_START_MS,
+            sent_timestamps=set(),
+        )
+        is None
+    )
+    # Composite entry point, no curl either -> guardrail must fire.
+    assert (
+        recovery_module.detect_oob_recovery(
+            tool_calls=[],
+            signal_log_path=log_path,
+            recipient=JASON,
+            turn_start_ms=_B812_DISPATCH_START_MS,
+            sent_timestamps=set(),
+        )
+        is None
+    )
+
+
+def test_receipt_for_other_send_in_window_does_not_recover(tmp_path) -> None:
+    """Even with a real send this turn, a receipt acking a DIFFERENT
+    timestamp (reaction / someone else's send) is not evidence."""
+    log_path = tmp_path / "signal-daemon.log"
+    log_path.write_text(_B812_RECEIPT + "\n")
+    assert (
+        recovery_module.scan_signal_log_for_delivery_receipt(
+            log_path,
+            sender=JASON,
+            since_ms=_B812_DISPATCH_START_MS,
+            sent_timestamps={_B812_REACTION_TS + 5_000},
+        )
+        is None
+    )
+
+
+def test_own_send_before_turn_start_does_not_recover(tmp_path) -> None:
+    """A send from the previous turn (ts < turn start) is filtered even
+    if the caller passes it in and the receipt acks it."""
+    log_path = tmp_path / "signal-daemon.log"
+    log_path.write_text(_B812_RECEIPT + "\n")
+    assert (
+        recovery_module.scan_signal_log_for_delivery_receipt(
+            log_path,
+            sender=JASON,
+            since_ms=_B812_REACTION_TS + 1,
+            sent_timestamps={_B812_REACTION_TS},
+        )
+        is None
+    )
+
+
+def test_receipt_acking_own_send_this_turn_recovers(tmp_path) -> None:
+    """Positive case: the receipt acks a timestamp our signal client got
+    back from a ``send`` during the turn (MCP reply that landed even
+    though the tool transport flaked)."""
+    log_path = tmp_path / "signal-daemon.log"
+    log_path.write_text(_B812_RECEIPT + "\n")
+    hit = recovery_module.detect_oob_recovery(
+        tool_calls=[],
+        signal_log_path=log_path,
+        recipient=JASON,
+        turn_start_ms=_B812_DISPATCH_START_MS,
+        sent_timestamps={_B812_REACTION_TS},
+    )
+    assert hit is not None
+    assert hit.source == "signal_log"
+    assert str(_B812_REACTION_TS) in hit.detail
 
 
 def test_scan_signal_log_missing_file_is_safe(tmp_path) -> None:
@@ -265,12 +372,13 @@ def test_scan_signal_log_missing_file_is_safe(tmp_path) -> None:
             tmp_path / "does-not-exist.log",
             sender=JASON,
             since_ms=0,
+            sent_timestamps={1},
         )
         is None
     )
     assert (
         recovery_module.scan_signal_log_for_delivery_receipt(
-            None, sender=JASON, since_ms=0
+            None, sender=JASON, since_ms=0, sent_timestamps={1}
         )
         is None
     )
@@ -295,6 +403,7 @@ def test_detect_oob_recovery_prefers_tool_call_over_log(tmp_path) -> None:
     hit = recovery_module.detect_oob_recovery(
         tool_calls=calls, signal_log_path=log_path,
         recipient=JASON, turn_start_ms=1_797_310_000_000,
+        sent_timestamps={1_797_310_357_937},
     )
     assert hit is not None
     assert hit.source == "tool_call"
@@ -529,3 +638,79 @@ def test_recovered_surface_fields(cfg, monkeypatch, tmp_path) -> None:
     assert "Bash#0 matched recipient +15555550100" in body
     # The filename carries the recovered tag — easy to grep/count.
     assert "mcp-flake-recovered" in surface_path.name
+
+
+def test_scenario_d_receipt_for_reaction_does_not_suppress(
+    cfg, monkeypatch
+) -> None:
+    """End-to-end b812a9c43245 regression: a delivery receipt from the
+    sender acking a timestamp inside the turn window, but NOT one of our
+    message sends (it's the "received" reaction), must not suppress the
+    fallback apology."""
+    import time as _time
+
+    monkeypatch.delenv("ALICE_INSTANCE_NAME", raising=False)
+    monkeypatch.setattr(
+        missed_reply_module, "resolve_instance_name", lambda: "main-alice"
+    )
+    d = _make_daemon(cfg, monkeypatch)
+    _patch_query(monkeypatch, _no_reply_msgs)
+    # Acked ts lands after turn start (pre-fix code accepted it).
+    acked = int(_time.time() * 1000) + 60_000
+    pathlib.Path(cfg.signal_log_path).write_text(json.dumps({"envelope": {
+        "source": JASON, "receiptMessage": {
+            "isDelivery": True, "timestamps": [acked],
+        }}}) + "\n")
+
+    event = SignalEvent(
+        envelope=SignalEnvelope(timestamp=400, source=JASON, body="hm"),
+        sender_name="Jason",
+    )
+    ctx = _dispatch_module.DaemonContext(d)
+    asyncio.run(_dispatch_module.handle_signal(ctx, [event]))
+
+    assert len(d.signal.sent) == 1, d.signal.sent
+    kinds = {e["event"] for e in _read_events(cfg.event_log_path)}
+    assert "fallback_reply_sent" in kinds
+    assert "guardrail_suppressed" not in kinds
+
+
+def test_scenario_e_receipt_for_own_send_suppresses(cfg, monkeypatch) -> None:
+    """When the signal client recorded a send this turn and the
+    recipient acked exactly that timestamp, the apology is suppressed."""
+    import time as _time
+
+    monkeypatch.delenv("ALICE_INSTANCE_NAME", raising=False)
+    monkeypatch.setattr(
+        missed_reply_module, "resolve_instance_name", lambda: "main-alice"
+    )
+    d = _make_daemon(cfg, monkeypatch)
+    _patch_query(monkeypatch, _no_reply_msgs)
+    own_ts = int(_time.time() * 1000) + 60_000
+    seen: list[tuple[str, int]] = []
+
+    def fake_sent(recipient: str, since_ms: int) -> set[int]:
+        seen.append((recipient, since_ms))
+        return {own_ts} if own_ts >= since_ms else set()
+
+    d.signal.sent_message_timestamps = fake_sent  # type: ignore[attr-defined]
+    pathlib.Path(cfg.signal_log_path).write_text(json.dumps({"envelope": {
+        "source": JASON, "receiptMessage": {
+            "isDelivery": True, "timestamps": [own_ts],
+        }}}) + "\n")
+
+    event = SignalEvent(
+        envelope=SignalEnvelope(timestamp=500, source=JASON, body="hm"),
+        sender_name="Jason",
+    )
+    ctx = _dispatch_module.DaemonContext(d)
+    asyncio.run(_dispatch_module.handle_signal(ctx, [event]))
+
+    assert seen and seen[0][0] == JASON
+    assert d.signal.sent == []
+    suppressed = [
+        e for e in _read_events(cfg.event_log_path)
+        if e["event"] == "guardrail_suppressed"
+    ]
+    assert len(suppressed) == 1
+    assert suppressed[0]["recovery_source"] == "signal_log"
