@@ -1,0 +1,305 @@
+"""Streaming partial STT for conversation mode (``WS /api/voice/stream``).
+
+Jason, 2026-12-20: "The countdown timer should be off of voices detected. If
+no new words are being transcribed, then you're done. The transcription
+should be a stream." The browser's energy VAD only *opens* a stream at
+speech onset; from then on it sends every mic frame (16 kHz int16) and the
+end of turn is decided from words, not loudness, so a baby breathing or
+screaming near the mic (no words) can't hold a turn open.
+
+Protocol (one socket per conversation; one utterance stream at a time)
+
+  client → {"type": "start", "id": <str>}        a new utterance stream
+  client → binary int16 LE mono 16 kHz          audio for the current stream
+  client → {"type": "final", "id", "meta"}      end of turn: full re-transcribe
+  client → {"type": "cancel", "id"}             no words came: forget it
+  server → {"type": "partial", "id", "seq", "text", "words": [[w, s, e]],
+            "audio_ms", "ms", "speech_s"}       about every PARTIAL_STEP_S
+  server → {"type": "final", "id", "result": <the /transcribe JSON>}
+  server → {"type": "error", "id", "detail"}
+
+Partials: every PARTIAL_STEP_S of new audio (and never two at once; the
+STT semaphore is shared with /transcribe) the last WINDOW_S of the stream
+goes through Silero, everything outside its speech segments is zeroed (the
+timeline is kept, so word times stay true), and the recogniser (Parakeet,
+or Whisper with ALICE_CONSOLE_STT=whisper) returns words with timestamps.
+Words that ended before the window began are kept from earlier partials.
+Silero zeroing is what keeps a scream or a breath from becoming "Yeah."
+(the same gate /transcribe uses), so a stretch with no speech returns no
+words at all.
+
+Final: the whole stream goes through ``voice.transcribe_file`` once (the
+same pipeline as /transcribe: Silero trim, STT, speaker ID, diarization,
+clip log, voice token), so the message, the speaker chip and the affect
+come from the full clip, never from a partial.
+
+CPU budget (aimax1, Parakeet int8, 8 threads): a partial over a 1-10 s
+window costs ~60-250 ms of model time, so at one per 400 ms the
+recogniser is busy well under half the time while he talks, and not at
+all while nobody does (a stream only exists between onset and end of
+turn; no-speech windows skip the model after Silero's ~10-30 ms).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import statistics
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+from . import vad as _vad
+from . import voice as _voice
+
+log = logging.getLogger("alice-console.stream")
+
+RATE = 16000
+PARTIAL_STEP_S = 0.4         # new audio between partials (→ ~400 ms cadence)
+WINDOW_S = 10.0              # a pass never looks further back than this
+CONTEXT_S = 1.0              # lead-in before the uncommitted audio (words in it are dropped)
+STABLE_FORCE_S = 1.5         # a word ended this long before the pass's end is committed regardless
+MASK_PAD_S = 0.2             # kept around each Silero speech segment
+# Less Silero speech than /transcribe's own gate (vad.MIN_SPEECH_S, 0.3 s) in
+# the window → no words, no model run. (0.15 let a breath through as a
+# hallucinated word on a real clip, 20261220T205303.)
+MIN_PARTIAL_SPEECH_S = _vad.MIN_SPEECH_S
+MAX_STREAM_S = 120.0         # audio past this is ignored (the client caps a turn at 60 s)
+
+router = APIRouter(prefix="/api/voice")
+
+
+def _norm(w: str) -> str:
+    return "".join(ch for ch in w.lower() if ch.isalnum() or ch == "'")
+
+
+class StreamSession:
+    """One utterance's audio + its partial transcripts. Not thread-safe on
+    its own: ``add`` runs on the event loop, ``partial`` in a worker thread
+    while ``busy`` is set (the loop never mutates ``words`` meanwhile, and
+    ``add`` only appends)."""
+
+    def __init__(self, sid: str, stt: Any, vad: Any = None) -> None:
+        import numpy as np
+
+        self.id = sid
+        self._stt = stt
+        self._vad = vad
+        self._np = np
+        self._chunks: list[Any] = []
+        self.n = 0                      # samples received
+        self.partial_n = 0              # samples covered by the last partial started
+        self.words: list[tuple[str, float, float]] = []      # committed + tail (what the bubble shows)
+        self.committed: list[tuple[str, float, float]] = []  # agreed on; never changes
+        self.tail: list[tuple[str, float, float]] = []       # the last pass's uncommitted words
+        self.seq = 0
+        self.busy = False
+        self.partial_ms: list[float] = []
+        self.closed = False
+
+    def add(self, pcm16: bytes) -> None:
+        if self.closed or self.n >= MAX_STREAM_S * RATE:
+            return
+        a = self._np.frombuffer(pcm16[: len(pcm16) // 2 * 2], dtype="<i2").astype("float32") / 32768.0
+        self._chunks.append(a)
+        self.n += len(a)
+
+    def add_float(self, x: Any) -> None:
+        a = self._np.asarray(x, dtype="float32")
+        self._chunks.append(a)
+        self.n += len(a)
+
+    def audio(self) -> Any:
+        if len(self._chunks) > 1:
+            self._chunks = [self._np.concatenate(self._chunks)]
+        return self._chunks[0] if self._chunks else self._np.zeros(0, dtype="float32")
+
+    def due(self) -> bool:
+        return (not self.busy and not self.closed
+                and self.n - self.partial_n >= int(PARTIAL_STEP_S * RATE))
+
+    def partial(self) -> dict[str, Any]:
+        """One pass over the uncommitted tail (blocking; run in a thread).
+
+        Pseudo-streaming with the offline recogniser: each pass transcribes
+        only the audio after the last *committed* word (plus CONTEXT_S of
+        lead-in), never the whole utterance. A word is committed once two
+        consecutive passes agree on it (the longest common prefix of their
+        tails), or once it ended STABLE_FORCE_S before the pass's end (a word
+        that keeps flickering can't stall the commit). Committed words never
+        change; ``stable`` says how many lead the list, and only they count
+        as new words for the end of turn. A burst of noise the recogniser
+        turns into a word once ("Yeah.") is gone on the next pass and never
+        committed.
+        """
+        np = self._np
+        t0 = time.perf_counter()
+        end = self.n
+        stable_ms = round(self.partial_n / RATE * 1000)   # audio every committed word has had two passes over
+        self.partial_n = end
+        x = self.audio()[:end]
+        force = end / RATE - STABLE_FORCE_S
+        k = 0                                 # an old tail word (the model fell behind) is kept, not lost
+        while k < len(self.tail) and self.tail[k][2] <= force:
+            k += 1
+        self.committed += self.tail[:k]
+        self.tail = self.tail[k:]
+        cend = self.committed[-1][2] if self.committed else 0.0
+        w0 = max(0, end - int(WINDOW_S * RATE), int((cend - CONTEXT_S) * RATE))
+        win = x[w0:]
+        off = w0 / RATE
+        segs = self._vad.segments(win) if self._vad is not None else [(0.0, len(win) / RATE)]
+        speech_s = round(sum(b - a for a, b in segs), 2)
+        lead = cend - off                     # the committed end, on the window's clock
+        new = [(max(a, lead), b) for a, b in segs if b > lead]
+        fresh: list[tuple[str, float, float]] = []
+        model_s = 0.0
+        if sum(b - a for a, b in new) >= MIN_PARTIAL_SPEECH_S:
+            # Start CONTEXT_S before the first new speech: after a long pause
+            # the silence in between is never fed to the model.
+            m0 = int(max(0.0, new[0][0] - CONTEXT_S) * RATE)
+            y = np.zeros(len(win) - m0, dtype="float32")
+            for s, e in _vad.kept_spans(len(win), segs, MASK_PAD_S):
+                s, e = max(s, m0), max(e, m0)
+                y[s - m0:e - m0] = win[s:e]
+            model_s = len(y) / RATE
+            _text, ws = self._stt.words_of(y)
+            o = off + m0 / RATE
+            # Words re-heard in the lead-in belong to the committed list.
+            fresh = [(w, round(s + o, 3), round(e + o, 3)) for w, s, e in ws
+                     if w and (s + e) / 2 + o > cend]
+        k = 0
+        while k < min(len(self.tail), len(fresh)) and _norm(self.tail[k][0]) == _norm(fresh[k][0]):
+            k += 1
+        while k < len(fresh) and fresh[k][2] <= force:
+            k += 1
+        self.committed += fresh[:k]
+        self.tail = fresh[k:]
+        self.words = self.committed + self.tail
+        self.seq += 1
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        self.partial_ms.append(ms)
+        return {"type": "partial", "id": self.id, "seq": self.seq,
+                "text": " ".join(w for w, _, _ in self.words),
+                "words": [[w, s, e] for w, s, e in self.words],
+                "stable": len(self.committed), "stable_ms": stable_ms,
+                "audio_ms": round(end / RATE * 1000), "ms": ms,
+                "model_s": round(model_s, 2), "speech_s": speech_s}
+
+    def stats(self) -> dict[str, int]:
+        out = {"partials": self.seq}
+        if self.partial_ms:
+            out["partial_ms"] = int(statistics.median(self.partial_ms))
+        if self.words:
+            out["last_word_ms"] = int(self.words[-1][2] * 1000)
+        return out
+
+
+def _merge_meta(raw: Any, extra: dict[str, Any]) -> str:
+    d = raw if isinstance(raw, dict) else {}
+    return json.dumps({**d, **extra})
+
+
+@router.websocket("/stream")
+async def voice_stream(ws: WebSocket) -> None:
+    e = _voice.engines()
+    await ws.accept()
+    if e is None:
+        await ws.close(code=1013)
+        return
+    stt = e[0]
+    if not hasattr(stt, "words_of"):
+        await ws.send_text(json.dumps({"type": "error", "id": None, "detail": "engine can't stream"}))
+        await ws.close(code=1013)
+        return
+    send_lock = asyncio.Lock()
+    tasks: set[asyncio.Task] = set()
+    cur: StreamSession | None = None
+
+    async def send(obj: dict[str, Any]) -> None:
+        async with send_lock:
+            try:
+                await ws.send_text(json.dumps(obj))
+            except Exception:  # closed under us: the client fell back already
+                pass
+
+    def spawn(coro) -> None:
+        t = asyncio.create_task(coro)
+        tasks.add(t)
+        t.add_done_callback(tasks.discard)
+
+    async def run_partial(s: StreamSession) -> None:
+        try:
+            async with _voice._STT_SEM:
+                if s.closed:
+                    return
+                out = await asyncio.to_thread(s.partial)
+            if not s.closed:
+                await send(out)
+        except Exception as ex:   # a failed partial costs nothing; the final still runs
+            log.warning("stream: partial failed: %s", ex)
+        finally:
+            s.busy = False
+        if s.due():               # audio piled up while the model ran
+            s.busy = True
+            spawn(run_partial(s))
+
+    async def run_final(s: StreamSession, meta: Any) -> None:
+        try:
+            x = s.audio()
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                tmp.write(_voice.wav_bytes(x, RATE))
+                path = Path(tmp.name)
+            m = _merge_meta(meta, {"total_ms": int(len(x) / RATE * 1000), **s.stats()})
+            res = await _voice.transcribe_file(path, ".wav", path.stat().st_size, m)
+            await send({"type": "final", "id": s.id, "result": res})
+        except Exception as ex:
+            detail = getattr(ex, "detail", None) or type(ex).__name__
+            log.warning("stream: final failed: %s", detail)
+            await send({"type": "error", "id": s.id, "detail": str(detail)})
+
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            if msg.get("bytes") is not None:
+                if cur is not None:
+                    cur.add(msg["bytes"])
+                    if cur.due():
+                        cur.busy = True
+                        spawn(run_partial(cur))
+                continue
+            try:
+                d = json.loads(msg.get("text") or "{}")
+            except ValueError:
+                continue
+            kind, sid = d.get("type"), str(d.get("id") or "")[:40]
+            if kind == "start":
+                if cur is not None:
+                    cur.closed = True
+                # Per utterance: whatever recogniser voice.py picks now (the
+                # STT language can change mid-conversation).
+                e = _voice.engines()
+                if e is not None and hasattr(e[0], "words_of"):
+                    stt = e[0]
+                cur = StreamSession(sid, stt, _vad.vad())
+            elif kind in ("final", "cancel") and cur is not None and cur.id == sid:
+                s, cur = cur, None
+                s.closed = True
+                if kind == "final":
+                    spawn(run_final(s, d.get("meta")))
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if cur is not None:
+            cur.closed = True
+        for t in list(tasks):
+            if not t.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(t), timeout=10)
+                except Exception:
+                    pass

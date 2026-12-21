@@ -225,6 +225,29 @@ async def run_podman(base: str, out: Path, wav: Path, conv_dir: Path, chat_log: 
             else:
                 await route.continue_()
         await page.route("**/api/voice/transcribe", on_transcribe)
+        # Streaming STT (word mode): the third utterance's final pass comes
+        # back as garbage over the socket instead.
+        n_fin = {"n": 0}
+        stream_msgs: list[dict] = []
+
+        def on_stream(ws):
+            server = ws.connect_to_server()
+
+            def from_server(msg):
+                try:
+                    d = json.loads(msg)
+                except (TypeError, ValueError):
+                    ws.send(msg)
+                    return
+                stream_msgs.append({"type": d.get("type"), "text": d.get("text"),
+                                    "t": time.monotonic()})
+                if d.get("type") == "final":
+                    n_fin["n"] += 1
+                    if n_fin["n"] == 3:
+                        d["result"]["text"] = GARBAGE
+                ws.send(json.dumps(d))
+            server.on_message(from_server)
+        await page.route_web_socket("**/api/voice/stream", on_stream)
         await _login(page, base)
         chat = page.locator("alice-chat")
         conv = chat.locator(".voice-btn.conv")
@@ -243,8 +266,20 @@ async def run_podman(base: str, out: Path, wav: Path, conv_dir: Path, chat_log: 
         if not await _wait_state(page, chat, "hearing", PERIOD_S + 3):
             fails.append("VAD never detected the speech burst (hearing)")
         else:
-            await page.wait_for_timeout(500)
+            # Streaming STT: the live bubble shows the partial words while he talks.
+            live_words = ""
+            end = time.monotonic() + 2
+            while time.monotonic() < end and not live_words:
+                live_words = (await chat.locator(".voice-live").first.inner_text()
+                              if await chat.locator(".voice-live").count() else "").strip(" …\n")
+                if live_words and not any(w in live_words for w in FAKE_TEXT.split()):
+                    live_words = ""
+                await page.wait_for_timeout(40)
             await page.screenshot(path=str(out / "conv-hearing.png"))
+            if not live_words:
+                fails.append("no partial words in the live bubble while hearing")
+            if not await page.evaluate("!!document.querySelector('alice-chat')._conv.tm.words"):
+                fails.append("conversation mode did not switch to streaming (word mode)")
         if not await _wait_state(page, chat, "thinking", 6):
             fails.append(f"never reached thinking after speech (state={await _state(chat)!r})")
         else:
@@ -330,6 +365,11 @@ async def run_podman(base: str, out: Path, wav: Path, conv_dir: Path, chat_log: 
         if len(prompts) != 3 or len(g) != 1 or "misheard" not in g[0]:
             fails.append(f"garbage turn wrong: {len(prompts)} prompts, {len(g)} with it, note in it: "
                          f"{bool(g) and 'misheard' in g[0]}")
+        parts = [x for x in stream_msgs if x["type"] == "partial"]
+        finals = [x for x in stream_msgs if x["type"] == "final"]
+        print(f"stream: {len(parts)} partials, {len(finals)} finals")
+        if len(parts) < 3 or len(finals) < 3:
+            fails.append(f"streaming STT barely used: {len(parts)} partials, {len(finals)} finals")
         m = await page.evaluate("document.querySelector('alice-chat')._voiceMetrics")
         print("latency:", json.dumps(m))
         if len(m) < 2 or not all(x.get("total_ms") and x["total_ms"] > 0 for x in m):

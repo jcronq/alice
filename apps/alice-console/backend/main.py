@@ -76,6 +76,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
+from starlette.requests import HTTPConnection
 
 from . import security as _security
 
@@ -457,7 +458,7 @@ def _b64d(s: str) -> bytes:
 
 
 def require_session(
-    request: Request,
+    request: HTTPConnection,   # Request or WebSocket (/api/voice/stream)
     session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
 ) -> dict[str, Any]:
     if session is None:
@@ -5592,6 +5593,11 @@ from . import voice as _voice  # noqa: E402
 from . import speaker as _speaker  # noqa: E402
 
 app.include_router(_voice.router, dependencies=[Depends(require_session)])
+from . import stream_stt as _stream_stt  # noqa: E402
+
+# WS /api/voice/stream: streaming partial STT for conversation mode. The
+# SecurityMiddleware also refuses any socket without a session / same origin.
+app.include_router(_stream_stt.router, dependencies=[Depends(require_session)])
 app.include_router(_speaker.router, dependencies=[Depends(require_session)])
 from . import clips as _clips  # noqa: E402
 

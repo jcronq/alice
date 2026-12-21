@@ -247,12 +247,36 @@ import {
   tmUttText,
   tmPausesOf,
   tmSpeakerOf,
+  tmUttLiveText,
+  tmPartialEvent,
+  tmHearing,
   parseContinuation,
 } from "./turn-machine.js";
+
+// /transcribe's JSON (or a stream's final pass, same shape) → the client's view.
+function voiceResult(data) {
+  return {text: String(data.text || "").trim(), ms: Number(data.ms) || null,
+    speaker: data.speaker || null, voiceToken: data.voice_token || null,
+    clipId: data.clip_id || null, noise: !!data.noise,
+    speechS: data.speech_s == null ? null : Number(data.speech_s),
+    ...(Array.isArray(data.affect) ? {affect: data.affect} : {})};
+}
+
+// Float32 [-1, 1] → little-endian int16 bytes (the stream socket's audio frames).
+function pcm16(x) {
+  const out = new Int16Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    const v = Math.max(-1, Math.min(1, x[i]));
+    out[i] = v < 0 ? v * 32768 : v * 32767;
+  }
+  return out.buffer;
+}
 
 // Per-speaker pause history (adaptive end of turn) across sessions, and the
 // debug strip toggle.
 const TM_PAUSES_KEY = "alice-chat:turn-pauses";
+// Word mode: no partial for this long on an open stream → the server is stuck.
+const CONV_STREAM_STALL_MS = 3000;
 const TM_DEBUG_KEY = "alice-chat:turn-debug";
 
 // Voice-mode icons (static markup; no emoji font needed).
@@ -4050,10 +4074,7 @@ export class AliceChatElement extends HTMLElement {
     let data = {};
     try { data = await r.json(); } catch {}
     if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
-    return {text: String(data.text || "").trim(), ms: Number(data.ms) || null,
-      speaker: data.speaker || null, voiceToken: data.voice_token || null,
-      clipId: data.clip_id || null, noise: !!data.noise,
-      ...(Array.isArray(data.affect) ? {affect: data.affect} : {})};
+    return voiceResult(data);
   }
 
   // A transcript that isn't safe to send as-is goes into the composer
@@ -4317,11 +4338,14 @@ export class AliceChatElement extends HTMLElement {
     try { pauses = JSON.parse(localStorage.getItem(TM_PAUSES_KEY) || "null"); } catch {}
     const c = {
       state: "starting", vad: vadInit(), ring: [], utter: null,
-      tm: resume || tmInit({at: performance.now(), pauses}),
+      // Word mode only once this session's socket is open (Undo resumes in VAD mode until then).
+      tm: resume ? {...resume, words: false} : tmInit({at: performance.now(), pauses}),
       timers: new Set(), verdicts: new Map(), replies: new Map(),
       turnClient: new Map(), clientTurn: new Map(), soft: new Set(), superseded: new Set(),
       clipRes: new Map(), inflight: 0, idle: 0, metric: null, micPaused: false, note: "",
       lastEndAt: 0,
+      // Streaming STT (word mode): one socket per conversation, one open stream.
+      ws: null, wsOpen: false, wantWords: false, stream: null, streamSeq: 0, finals: new Map(),
     };
     this._conv = c;
     this._convBtn.setAttribute("aria-pressed", "true");
@@ -4334,7 +4358,128 @@ export class AliceChatElement extends HTMLElement {
     // and nothing he says while she talks is lost.
     try { if (this._turnDebugEl) this._turnDebugEl.hidden = localStorage.getItem(TM_DEBUG_KEY) !== "1"; } catch {}
     this._convOpenMic();
+    this._convOpenStream(c);
     this._emit("alice-chat-conversation", {on: true});
+  }
+
+  // ── streaming STT (word mode, backend/stream_stt.py) ──
+  // While he talks the audio streams to the server, which sends partial
+  // transcripts about every 400 ms; the turn ends a window after the last
+  // new word (turn-machine word mode), and the whole clip is re-transcribed
+  // once for the message. No socket (old server, voice off) → VAD clips.
+  _convOpenStream(c) {
+    if (!this._voiceUrl || typeof WebSocket === "undefined") return;
+    let ws;
+    try {
+      const u = new URL(this._voiceUrl + "/stream", location.href);
+      u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(u.href);
+    } catch { return; }
+    ws.binaryType = "arraybuffer";
+    c.ws = ws;
+    ws.onopen = () => {
+      if (this._conv !== c || c.ws !== ws) { try { ws.close(); } catch {} return; }
+      c.wsOpen = true;
+      if (!c.tm.utt && !c.utter) this._convWordsOn(c);
+      else c.wantWords = true;
+      this._convPaint();
+    };
+    ws.onmessage = (ev) => this._convStreamMsg(c, ev.data);
+    ws.onclose = () => this._convStreamLost(c, ws);
+    ws.onerror = () => this._convStreamLost(c, ws);
+  }
+
+  _convWordsOn(c) {
+    c.tm = {...c.tm, words: true};
+    c.wantWords = false;
+  }
+
+  _convStreamSend(c, s, chunk, rate) {
+    s.chunks.push(chunk);                      // kept for the HTTP fallback
+    if (!c.ws || !c.wsOpen) return;
+    try { c.ws.send(pcm16(resampleTo(chunk, rate))); } catch {}
+  }
+
+  _convStreamMsg(c, data) {
+    if (this._conv !== c) return;
+    let m;
+    try { m = JSON.parse(data); } catch { return; }
+    if (m.type === "partial") {
+      const s = c.stream;
+      if (!s || s.id !== m.id) return;
+      s.partials += 1;
+      s.lastPartialAt = performance.now();
+      const ev = tmPartialEvent(m, s);
+      if (ev.spans.length) c.lastEndAt = ev.spans[ev.spans.length - 1][1];
+      this._convDispatch(ev);
+    } else if (m.type === "final") {
+      const f = c.finals.get(m.id);
+      if (!f) return;
+      c.finals.delete(m.id);
+      clearTimeout(f.timer);
+      const res = voiceResult(m.result || {});
+      this._convClipResult(c, f.start, res, res.speechS != null ? res.speechS * 1000 : f.speechMs, {words: true});
+    } else if (m.type === "error") {
+      const f = c.finals.get(m.id);
+      if (f) this._convStreamFallback(c, f);
+    }
+  }
+
+  // The socket died: what's streaming / awaiting its final pass goes
+  // through /transcribe instead, and the rest of the session uses VAD clips.
+  _convStreamLost(c, ws) {
+    if (c.ws !== ws) return;
+    c.ws = null;
+    c.wsOpen = false;
+    c.wantWords = false;
+    if (this._conv !== c) return;
+    const s = c.stream;
+    c.stream = null;
+    if (c.tm.words) this._convDispatch({type: "stream_lost"});
+    if (s) this._convStreamFallback(c, s);
+    for (const f of [...c.finals.values()]) this._convStreamFallback(c, f);
+  }
+
+  _convStreamFallback(c, s) {
+    c.finals.delete(s.id);
+    clearTimeout(s.timer);
+    if (this._conv !== c || s.fellBack) return;
+    s.fellBack = true;
+    this._convClip(c, concatF32(s.chunks), s.rate, Math.max(s.speechMs || 0, CONV_MIN_SPEECH_MS),
+      {start: s.start, prerollMs: s.prerollMs}, {trailMs: 0, cut: "stream-fallback"});
+  }
+
+  // A stream ended (final pass or dropped): the VAD must be able to open the
+  // next one even if loudness (a breath) never dropped, and the next one
+  // gets the last moment of this one as pre-roll.
+  _convAfterStream(c, s) {
+    const keep = Math.round(s.rate * CONV_PREROLL_MS / 1000);
+    c.ring = trimPreroll(s.chunks.slice(-8), keep);
+    c.vad = {...c.vad, inSpeech: false, onsetMs: 0, onE: 0, onF: 0};
+  }
+
+  _convFinalize(c, e) {
+    const s = c.stream;
+    if (!s || s.start !== e.capture_start) return;
+    c.stream = null;
+    this._convAfterStream(c, s);
+    if (!c.ws || !c.wsOpen) { this._convStreamFallback(c, s); return; }
+    c.finals.set(s.id, s);
+    // The final pass is the full /transcribe pipeline; give up on the socket
+    // after 20 s and post the clip instead.
+    s.timer = setTimeout(() => { if (c.finals.has(s.id)) this._convStreamFallback(c, s); }, 20000);
+    const meta = {mode: "conv", cut: "words", preroll_ms: s.prerollMs || 0,
+                  speech_ms: Math.round(s.speechMs || 0), partials: s.partials};
+    try { c.ws.send(JSON.stringify({type: "final", id: s.id, meta})); }
+    catch { this._convStreamFallback(c, s); }
+  }
+
+  _convCancelStream(c, e) {
+    const s = c.stream;
+    if (!s || s.start !== e.capture_start) return;
+    c.stream = null;
+    this._convAfterStream(c, s);
+    if (c.ws && c.wsOpen) { try { c.ws.send(JSON.stringify({type: "cancel", id: s.id})); } catch {} }
   }
 
   _convOpenMic() {
@@ -4413,6 +4558,14 @@ export class AliceChatElement extends HTMLElement {
         if (e.verdict === "superseded") this._convMarkSuperseded(e.key);
         break;
       case "end": this._convEnded(c, e); break;
+      case "finalize": this._convFinalize(c, e); break;
+      case "cancel_stream": this._convCancelStream(c, e); break;
+      case "clips_dropped":
+        for (const s of e.starts || []) {
+          const res = c.clipRes.get(s);
+          if (res) { this._clipOutcome(res, "dropped", e.why || ""); c.clipRes.delete(s); }
+        }
+        break;
       default: break;
     }
   }
@@ -4611,8 +4764,10 @@ export class AliceChatElement extends HTMLElement {
     for (const t of c.timers) clearTimeout(t);
     // Never lose a heard utterance on the way out: what's transcribed goes.
     const u = c.tm.utt;
+    if (c.ws) { const ws = c.ws; c.ws = null; try { ws.close(); } catch {} }
+    for (const f of c.finals.values()) clearTimeout(f.timer);
     if (u && u.status === "open" && reason !== "off") {
-      const text = tmUttText(u);
+      const text = c.tm.words ? tmUttLiveText(u) : tmUttText(u);
       if (text) this._doSend(text, {input: "voice", voiceMode: "conversation"});
     }
     try { localStorage.setItem(TM_PAUSES_KEY, JSON.stringify(tmPausesOf(c.tm))); } catch {}
@@ -4645,7 +4800,7 @@ export class AliceChatElement extends HTMLElement {
     c.idle = setTimeout(() => {
       if (this._conv !== c) return;
       // Still mid-exchange (Alice working / talking, Jason talking): wait.
-      if (c.utter || c.tm.utt || c.inflight || this._speakingNow
+      if (c.utter || c.stream || c.tm.utt || c.inflight || this._speakingNow
           || (c.tm.alice.state === "thinking" && this._working)) {
         this._convArmIdle();
         return;
@@ -4662,7 +4817,7 @@ export class AliceChatElement extends HTMLElement {
     // Ducked under a possible barge-in: she is still talking, and the bar
     // must stay the stop target.
     if (this._speakingNow && tm.tentative && tm.tentative.kind === "barge") return "speaking";
-    if (Object.values(tm.speakers).some(s => s.state === "speaking")) return "hearing";
+    if (tmHearing(tm)) return "hearing";
     if (this._speakingNow || tm.alice.state === "speaking" || this._convMidReply()) return "speaking";
     if (tm.utt && tm.utt.status === "open") return "pausing";
     if (c.inflight || tm.alice.state === "thinking" || tm.alice.state === "reply_queued") return "thinking";
@@ -4700,11 +4855,16 @@ export class AliceChatElement extends HTMLElement {
     // Noise (a crying baby) is cut short too: each short clip that comes back
     // wordless keeps the room "noisy" (turn-machine TM_NOISE_HOLD_MS).
     const tent = !!c.tm.tentative || tmNoisy(c.tm);
+    if (c.wantWords && !c.tm.utt && !c.utter && c.wsOpen) this._convWordsOn(c);
+    const words = !!c.tm.words;
     const {st, event} = vadStep(c.vad, frameDb(chunk), frameMs, {playing,
       flat: c.vad.inSpeech ? null : frameFlatness(chunk, mic.rate),
-      maxMs: tent ? CONV_TENTATIVE_CUT_MS : undefined,
-      endSilenceMs: tent ? CONV_TENTATIVE_END_SILENCE_MS : undefined});
+      // Word mode: the VAD only finds onsets (and quiet, for wordless
+      // streams); a stream is never cut by loudness.
+      maxMs: words ? Infinity : tent ? CONV_TENTATIVE_CUT_MS : undefined,
+      endSilenceMs: !words && tent ? CONV_TENTATIVE_END_SILENCE_MS : undefined});
     c.vad = st;
+    if (words) { this._convPcmWords(c, mic, chunk, st, event); return; }
     if (event === "start") {
       const preroll = c.ring.reduce((a, x) => a + x.length, 0);
       const start = performance.now() - st.speechMs;
@@ -4736,6 +4896,41 @@ export class AliceChatElement extends HTMLElement {
     c.ring = trimPreroll([...c.ring, chunk], Math.round(mic.rate * CONV_PREROLL_MS / 1000));
   }
 
+  _convPcmWords(c, mic, chunk, st, event) {
+    const s = c.stream;
+    // No partial for CONV_STREAM_STALL_MS on an open stream: the server is
+    // stuck; drop the socket (→ /transcribe fallback, VAD clips from here on).
+    if (s && c.wsOpen && performance.now() - (s.lastPartialAt || s.openedAt) > CONV_STREAM_STALL_MS) {
+      try { c.ws.close(); } catch {}
+      this._convStreamLost(c, c.ws);
+      return;
+    }
+    if (s) {
+      this._convStreamSend(c, s, chunk, mic.rate);
+      if (st.inSpeech) s.speechMs = (s.speechMs || 0) + chunk.length / mic.rate * 1000;
+    }
+    if (event === "start") {
+      const start = performance.now() - st.speechMs;
+      if (!s) {
+        const chunks = [...c.ring, chunk];
+        const n = chunks.reduce((a, x) => a + x.length, 0);
+        const ns = {id: `s${++c.streamSeq}-${Math.round(start)}`, start, rate: mic.rate, openedAt: performance.now(),
+                    t0: performance.now() - n / mic.rate * 1000, chunks: [], partials: 0,
+                    prerollMs: Math.round((n - chunk.length) / mic.rate * 1000), speechMs: st.speechMs};
+        c.stream = ns;
+        c.ring = [];
+        if (c.ws && c.wsOpen) { try { c.ws.send(JSON.stringify({type: "start", id: ns.id})); } catch {} }
+        for (const x of chunks) this._convStreamSend(c, ns, x, mic.rate);
+      }
+      c.note = "";
+      clearTimeout(c.idle);
+      this._convDispatch({type: "vad_start", at: start});
+      return;
+    }
+    if (event === "end") this._convDispatch({type: "vad_end", at: performance.now() - st.silenceMs});
+    if (!c.stream) c.ring = trimPreroll([...c.ring, chunk], Math.round(mic.rate * CONV_PREROLL_MS / 1000));
+  }
+
   // One VAD segment → /transcribe → clip_transcribed. Segments of one
   // utterance are transcribed on their own and stitched by capture start
   // (turn-machine), so a slow head can't land after its tail.
@@ -4756,6 +4951,11 @@ export class AliceChatElement extends HTMLElement {
     }
     c.inflight -= 1;
     if (this._conv !== c) return;
+    this._convClipResult(c, at, res, speechMs);
+  }
+
+  // A clip's transcript (VAD clip, or a stream's final pass) → clip_transcribed.
+  _convClipResult(c, at, res, speechMs, {words = false} = {}) {
     const text = res ? res.text : "";
     const sp = res && res.speaker;
     let noise = !res || !!res.noise || !text || transcriptVerdict(text, {speechMs}).action === "drop";
@@ -4765,7 +4965,10 @@ export class AliceChatElement extends HTMLElement {
     const who = tmSpeakerOf(sp);
     this._convDispatch({type: "clip_transcribed", capture_start: at, text: noise ? "" : text, noise,
       speaker: who.speaker, confidence: who.confidence, token: res && res.voiceToken,
-      clip: res && res.clipId, unfinished: !noise && awaitsMore(text)});
+      clip: res && res.clipId,
+      // Word mode: partials already said whether he trailed off; the final
+      // pass must not stretch a turn that has ended.
+      ...(words ? {} : {unfinished: !noise && awaitsMore(text)})});
   }
 
   // Tell the server's clip log what became of a clip (sent / dropped /

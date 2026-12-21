@@ -136,8 +136,27 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   playback.
 - **Conversation mode** (the waveform button next to the mic; push-to-talk stays): hands-free,
   like ChatGPT voice. The mic stays open; an energy VAD with an adaptive noise floor
-  (`chat-helpers.js vadStep`) starts an utterance after ~120 ms of voice and ends it after
-  **800 ms** of silence, keeping **500 ms of pre-roll**. Each utterance is transcribed and sent
+  (`chat-helpers.js vadStep`) starts an utterance after ~120 ms of voice, keeping **500 ms of
+  pre-roll**. **Streaming STT (word-based end of turn, 2026-12-20):** from that onset the mic
+  PCM streams over `WS /api/voice/stream` (`backend/stream_stt.py`, 16 kHz int16). Every
+  400 ms of audio the server runs the current STT engine (whatever `voice.engines()` picks,
+  language included) on **only the uncommitted tail** (audio after the last committed word +
+  1 s lead-in, Silero-masked; no speech after the committed words → no model run). A word is
+  **committed** when two consecutive passes agree (longest common prefix) or it ended 1.5 s
+  before the pass's end. Partials carry `words`, `stable` (committed count) and `stable_ms`;
+  his bubble shows all words live. His turn ends **`TM_WORD_END_MS` = 2.5 s after the last new
+  committed non-filler word** (one constant, no knob; an uncommitted real word holds it ≤ 1 s
+  more). Loudness never ends, holds or reopens a turn: breath / baby / hiss make no words; a
+  stream with no word is dropped once the VAD goes quiet, or after 6 s. At the end the whole
+  stream goes once through the `/transcribe` pipeline (`voice.transcribe_file`: Silero trim,
+  STT, speaker ID, diarization, clip log, voice token), so the message and speaker chip come
+  from the full clip. No socket / socket dies / no partial for 3 s → back to VAD clips
+  (`/transcribe`, 800 ms silence end) for the rest of the session. CPU on aimax1 (Parakeet
+  int8, 8 threads, 271 s replay of real clips): per pass p50 113 ms / p90 155 ms, model input
+  p50 2.1 s / max 6.2 s, recogniser busy 29% of real time (one pass over the whole 271 s: 9.5 s).
+  Tests: `tests/test_alice_console_voice_stream.py`,
+  `web_components/alice_chat/tests/test_turn_machine_words.py`; real-engine replay:
+  `scripts/conv_stream_replay.mjs`. Each utterance is transcribed and sent
   (marked `input: "voice"`), and Alice's reply is spoken **sentence by sentence**: from live
   drafts as they stream (podman-exec / Bazzite), or the whole reply split into sentences
   (statussite / aimax1, no drafts there). The next sentence is synthesised while the current
