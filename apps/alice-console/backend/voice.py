@@ -10,7 +10,7 @@ normal ``POST /api/chat`` path, so a voice message is byte-for-byte a
 typed one.
 
 Engines run in-process on the CPU (``ALICE_CONSOLE_VOICE``):
-  * ``local`` (default) — Parakeet TDT 0.6B v3 (onnx-asr int8; fp32 if int8 fails its start-up self-test) for STT (``ALICE_CONSOLE_STT=whisper`` → faster-whisper ``small.en``),
+  * ``local`` (default) — Parakeet TDT 0.6B (onnx-asr int8; fp32 if int8 fails its start-up self-test) for STT (``ALICE_CONSOLE_STT=whisper`` → faster-whisper),
     kokoro-onnx for TTS. CPU only: the hosts' GPUs are the live LLM
     resource. Models load lazily on first use; Kokoro's two model files
     download once into ``ALICE_CONSOLE_VOICE_DIR``.
@@ -52,8 +52,18 @@ VOICE_DIR = Path(
 # STT engine: ``parakeet`` (default) or ``whisper``. See scripts/stt_eval.py
 # for the numbers behind the default.
 STT_ENGINE = os.environ.get("ALICE_CONSOLE_STT", "parakeet").strip().lower() or "parakeet"
-PARAKEET_MODEL = "nemo-parakeet-tdt-0.6b-v3"
+# Transcription language: ``en`` (default) runs an English-only model, so
+# a short or clipped English clip can't come back in French ("status
+# update" → "C'était la sautée." on v3). Any other ISO 639-1 code (``es``
+# for a Spanish lesson) runs a multilingual model, loaded only once picked.
+# Runtime switch: ``stt_lang`` in voice.json (scripts/stt-lang.sh), read
+# on every clip, so no restart; else ALICE_CONSOLE_STT_LANG, else ``en``.
+PARAKEET_MODEL = "nemo-parakeet-tdt-0.6b-v2"         # English only
+PARAKEET_MODEL_MULTI = "nemo-parakeet-tdt-0.6b-v3"   # 25 European languages, auto-detected
 WHISPER_MODEL = "small.en"
+WHISPER_MODEL_MULTI = "small"                        # told the language explicitly
+STT_LANG = os.environ.get("ALICE_CONSOLE_STT_LANG", "en").strip().lower() or "en"
+LANG_RE = re.compile(r"^[a-z]{2}$")
 STT_RATE = 16000
 PAD_S = 0.5             # silence added on each side of a clip
 SILENCE_RMS = 0.003     # loudest 30 ms window below this = no speech (~-50 dBFS)
@@ -160,15 +170,16 @@ _LATIN = re.compile(r"[A-Za-z0-9]")
 
 def clean_transcript(text: str) -> str:
     """Collapse whitespace; "" for output with no English letters or digits
-    (a lone "." on noise, or Parakeet v3 — multilingual — answering a
-    clipped "hello" in Cyrillic)."""
+    (a lone "." on noise, or multilingual Parakeet v3 answering a clipped
+    "hello" in Cyrillic)."""
     text = " ".join((text or "").split())
     return text if _LATIN.search(text) else ""
 
 
 class FasterWhisperSTT:
-    def __init__(self, model: str = WHISPER_MODEL) -> None:
+    def __init__(self, model: str = WHISPER_MODEL, language: str = "en") -> None:
         self._name = model
+        self.language = language
         self._model = None
         self._lock = threading.Lock()
 
@@ -190,7 +201,7 @@ class FasterWhisperSTT:
         # No vad_filter: the user already delimited speech with the button,
         # and Silero drops a clipped first word outright.
         segments, _info = self._load().transcribe(
-            x, language="en", beam_size=5, vad_filter=False,
+            x, language=self.language, beam_size=5, vad_filter=False,
             condition_on_previous_text=False, without_timestamps=True,
         )
         kept = [s.text.strip() for s in segments
@@ -507,6 +518,10 @@ class KokoroTTS:
 class FakeSTT:
     """Returns ``ALICE_CONSOLE_VOICE_FAKE_TEXT`` (default fixed phrase)."""
 
+    def __init__(self, language: str = "en") -> None:
+        self._name = f"fake-{language}"
+        self.language = language
+
     def transcribe(self, path: Path) -> str:
         if path.stat().st_size == 0:
             return ""
@@ -577,16 +592,59 @@ def idle_s() -> float:
     return round(time.monotonic() - _LAST_ACTIVITY[0], 1)
 
 
+_lang_cache: tuple[float, str] | None = None   # (voice.json mtime, its stt_lang)
+
+
+def stt_lang() -> str:
+    """The transcription language now: voice.json ``stt_lang`` (re-read when
+    the file changes), else ALICE_CONSOLE_STT_LANG, else ``en``."""
+    global _lang_cache
+    lang = STT_LANG
+    try:
+        mtime = SETTINGS_FILE.stat().st_mtime
+        if _lang_cache is None or _lang_cache[0] != mtime:
+            saved = json.loads(SETTINGS_FILE.read_text()).get("stt_lang")
+            _lang_cache = (mtime, str(saved or "").strip().lower())
+        lang = _lang_cache[1] or lang
+    except (OSError, ValueError, AttributeError):
+        pass
+    return lang if LANG_RE.match(lang) else "en"
+
+
+def _stt_key(lang: str) -> str:
+    """Engines that can be shared: every non-English language runs the
+    same multilingual Parakeet (it auto-detects); Whisper is told which."""
+    if lang == "en":
+        return "en"
+    return "multi" if VOICE_BACKEND == "local" and STT_ENGINE != "whisper" else lang
+
+
+def _new_stt(lang: str) -> STT:
+    if VOICE_BACKEND == "fake":
+        return FakeSTT(lang)
+    if STT_ENGINE == "whisper":
+        return FasterWhisperSTT(WHISPER_MODEL if lang == "en" else WHISPER_MODEL_MULTI, lang)
+    return ParakeetSTT(PARAKEET_MODEL if lang == "en" else PARAKEET_MODEL_MULTI)
+
+
+def stt_for(lang: str) -> STT:
+    """The recogniser for ``lang``, built on first use (constructors are
+    lazy: the model loads on the first clip, so the other language's model
+    costs nothing until it's picked)."""
+    k = _stt_key(lang)
+    key = "stt" if k == "en" else "stt:" + k   # "stt": the default engine (tests seed it)
+    if key not in _ENGINES:
+        _ENGINES[key] = _new_stt(lang)
+    return _ENGINES[key]
+
+
 def engines() -> tuple[STT, TTS] | None:
+    """(STT for the current language, TTS)."""
     if VOICE_BACKEND == "off":
         return None
-    if not _ENGINES:
-        if VOICE_BACKEND == "fake":
-            _ENGINES.update(stt=FakeSTT(), tts=FakeTTS())
-        else:
-            stt = FasterWhisperSTT() if STT_ENGINE == "whisper" else ParakeetSTT()
-            _ENGINES.update(stt=stt, tts=KokoroTTS())
-    return _ENGINES["stt"], _ENGINES["tts"]
+    if "tts" not in _ENGINES:
+        _ENGINES["tts"] = FakeTTS() if VOICE_BACKEND == "fake" else KokoroTTS()
+    return stt_for(stt_lang()), _ENGINES["tts"]
 
 
 def start_warmup() -> None:
@@ -653,7 +711,11 @@ def _require() -> tuple[STT, TTS]:
 
 @router.get("/status")
 async def voice_status() -> JSONResponse:
-    return JSONResponse({"enabled": VOICE_BACKEND != "off", "backend": VOICE_BACKEND})
+    if VOICE_BACKEND == "off":
+        return JSONResponse({"enabled": False, "backend": VOICE_BACKEND})
+    lang = stt_lang()
+    return JSONResponse({"enabled": True, "backend": VOICE_BACKEND, "stt_lang": lang,
+                         "stt_model": getattr(stt_for(lang), "_name", None)})
 
 
 @router.get("/voices")
@@ -827,7 +889,8 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> 
         log.warning("voice: name correction skipped (%s)", type(e).__name__)
     clip_id = None
     if wav:
-        rec: dict[str, Any] = {"text": raw_text, "stt_ms": ms, "suffix": suffix, **_clips.client_meta(meta)}
+        rec: dict[str, Any] = {"text": raw_text, "stt_ms": ms, "suffix": suffix,
+                               "stt_model": getattr(stt, "_name", None), **_clips.client_meta(meta)}
         if who is not None and who.get("diar"):
             rec["diar"] = {k: who["diar"][k] for k in ("segments", "overlaps", "ms") if k in who["diar"]}
             if who.get("sep"):
