@@ -29,6 +29,7 @@ from pathlib import Path
 
 from status_site.server import Config, archive_done, now_iso, thread_id
 from status_site.sources.common import (
+    DEFAULT_LINK_LABEL,
     asks_path as _asks_path,
     new_ask_id,
     read_asks,
@@ -256,13 +257,34 @@ def _write_asks(path: Path, records: list[dict]) -> None:
     tmp.replace(path)
 
 
+def _parse_link_arg(raw: str) -> dict | None:
+    """``URL`` or ``LABEL=URL`` → ``{"label", "url"}`` (``None`` if the
+    URL isn't http(s)). A bare URL may itself contain ``=`` (query
+    strings), so only split on ``=`` when the arg doesn't start with a
+    scheme."""
+    raw = raw.strip()
+    label = ""
+    url = raw
+    if not raw.lower().startswith(("http://", "https://")) and "=" in raw:
+        label, url = (p.strip() for p in raw.split("=", 1))
+    if not url.lower().startswith(("http://", "https://")) or any(c.isspace() for c in url):
+        return None
+    return {"label": label or DEFAULT_LINK_LABEL, "url": url}
+
+
 def main_waiting_ask(argv: list[str] | None = None) -> int:
     """Append / resolve / list waiting-on-you asks.
 
     Usage:
       waiting-ask "<text>"           append a new pending ask (prints id)
+      waiting-ask "<text>" --step "do X" --step "do Y" --link "Open=https://…"
       waiting-ask --resolve <id>     mark an ask resolved
       waiting-ask --list             print unresolved asks, oldest first
+
+    ``<text>`` may contain real newlines: line 1 is the bullet
+    (``**Verb object**: short context``), further lines nest under it
+    (``1. step`` → numbered sub-list, ``- detail`` → sub-bullets, plain
+    lines → indented paragraph). JSON-encoding keeps them as ``\n``.
     """
     parser = argparse.ArgumentParser(
         prog="waiting-ask",
@@ -286,7 +308,26 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "text",
         nargs="?",
-        help="Ask text. Required unless --resolve or --list is used.",
+        help=(
+            "Ask text. Required unless --resolve or --list is used. Line 1 "
+            "is the bullet; further lines (real newlines) render nested "
+            "under it: '1. step' -> numbered list, '- x' -> sub-bullet."
+        ),
+    )
+    parser.add_argument(
+        "--step",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="Append a numbered step (repeatable): rendered as '1. TEXT', '2. …'.",
+    )
+    parser.add_argument(
+        "--link",
+        metavar="[LABEL=]URL",
+        help=(
+            "Attach a tappable link, shown after the ask as 'Open →' "
+            "(or LABEL). http(s) URLs only."
+        ),
     )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
 
@@ -301,7 +342,13 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
             print("(no pending asks)")
             return 0
         for r in pending:
-            print(f"{r.get('id', '?')}: {r.get('text', '').strip()}")
+            first, *rest = (str(r.get("text") or "").strip() or "?").splitlines()
+            print(f"{r.get('id', '?')}: {first}")
+            for ln in rest:
+                print(f"    {ln}")
+            link = r.get("link") if isinstance(r.get("link"), dict) else None
+            if link and link.get("url"):
+                print(f"    [{link.get('label') or 'link'}] {link['url']}")
         return 0
 
     if args.resolve:
@@ -338,12 +385,28 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
     if not text:
         parser.print_help(sys.stderr)
         return 2
+    steps = [st.strip() for st in args.step if st and st.strip()]
+    if steps:
+        text += "\n" + "\n".join(
+            f"{i}. {' '.join(st.split())}" for i, st in enumerate(steps, 1)
+        )
+    link = None
+    if args.link:
+        link = _parse_link_arg(args.link)
+        if link is None:
+            print(
+                f"waiting-ask: --link needs an http(s) URL, got {args.link!r}",
+                file=sys.stderr,
+            )
+            return 2
     record = {
         "id": new_ask_id(),
         "text": text,
         "created": now_iso(),
         "resolved": False,
     }
+    if link:
+        record["link"] = link
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as f:
         f.write(json.dumps(record, sort_keys=True) + "\n")

@@ -27,7 +27,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
-from status_site.sources.common import read_asks, staleness_footer
+from status_site.sources.common import (
+    _LIST_LINE_RE,
+    ask_details_markdown,
+    ask_link,
+    ask_title_display,
+    read_asks,
+    render_ask_item,
+    split_ask_text,
+    staleness_footer,
+)
 
 SOURCE_NAME = "asks-jsonl"
 
@@ -59,7 +68,12 @@ def unresolved_asks(records: Sequence[dict]) -> list[dict]:
 
 
 def render_structured(records: Sequence[dict]) -> str:
-    """Render unresolved ``[ ]`` lines from the asks list.
+    """Render unresolved ``[ ]`` items from the asks list.
+
+    Each ask's first line is the bullet; further lines nest under it
+    (numbered sub-list / sub-bullets / indented paragraph) and a
+    ``link`` field renders as a trailing ``[Open →](url)``. Single-line
+    asks stay ``- [ ] <text>``. See :func:`common.render_ask_item`.
 
     Empty input returns ``""`` (caller decides whether to show the
     "no asks" string or just omit the section).
@@ -67,25 +81,25 @@ def render_structured(records: Sequence[dict]) -> str:
     pending = unresolved_asks(records)
     if not pending:
         return ""
-    return "\n".join(f"- [ ] {r.get('text', '').strip()}" for r in pending)
+    return "\n".join(
+        render_ask_item(str(r.get("text") or ""), " ", ask_link(r)) for r in pending
+    )
 
 
 def _split_title_gist(text: str) -> tuple[str, str]:
     """Extract (title, gist) from an ask's ``text`` body.
 
     Title = first non-empty line, gist = remaining lines flattened
-    to one space-separated line. Both are returned stripped. Empty
-    input → ``("", "")``.
+    to one space-separated line (list markers dropped — the gist is a
+    one-line ellipsis preview). Both are returned stripped. Empty
+    input → ``("", "")``. The nested-markdown body for the expanded
+    card comes from :func:`common.ask_details_markdown` instead.
     """
-    body = (text or "").strip()
-    if not body:
+    title, body = split_ask_text(text)
+    if not title:
         return "", ""
-    lines = [ln.strip() for ln in body.splitlines()]
-    non_empty = [ln for ln in lines if ln]
-    if not non_empty:
-        return "", ""
-    title = non_empty[0]
-    gist = " ".join(non_empty[1:]).strip()
+    parts = [_LIST_LINE_RE.sub("", ln.strip()) for ln in body]
+    gist = " ".join(p for p in parts if p).strip()
     return title, gist
 
 
@@ -144,12 +158,18 @@ def build_card_rows(
         return []
     out: list[dict] = []
     for rec in pending:
-        title, gist = _split_title_gist(str(rec.get("text", "")))
-        if not title:
+        text = str(rec.get("text", ""))
+        head, _ = _split_title_gist(text)
+        if not head:
             continue
+        title, links = ask_title_display(head)
+        link = ask_link(rec)
+        if link:
+            links.append(link)
+        details = ask_details_markdown(text)
         card: dict = {
             "id": str(rec.get("id") or ""),
-            "title": title,
+            "title": title or head,
             "status": "waiting_on_you",
             "kind": "ask",
             "when": _time_ago(str(rec.get("created") or ""), now),
@@ -158,8 +178,10 @@ def build_card_rows(
             "messageCount": 0,
             "unreadCount": 0,
         }
-        if gist:
-            card["detailsExcerpt"] = gist
+        if details:
+            card["detailsExcerpt"] = details
+        if links:
+            card["links"] = links
         out.append(card)
     return out
 
@@ -191,17 +213,26 @@ def render_cards(
         return ""
     parts: list[str] = ['<ul class="todo-list" data-woy-cards="1">']
     for rec in pending:
-        title, gist = _split_title_gist(str(rec.get("text", "")))
-        if not title:
+        head, gist = _split_title_gist(str(rec.get("text", "")))
+        if not head:
             continue
+        title, links = ask_title_display(head)
+        link = ask_link(rec)
+        if link:
+            links.append(link)
         age = _time_ago(str(rec.get("created") or ""), now)
         pieces = [
             '<li class="todo-card">',
             '<div class="todo-row">',
             '<button class="todo-header" type="button">',
-            f"<strong>{html.escape(title)}</strong>",
+            f"<strong>{html.escape(title or head)}</strong>",
             "</button>",
         ]
+        for ln in links:
+            pieces.append(
+                f'<a class="pill-btn todo-link" href="{html.escape(ln["url"], quote=True)}"'
+                f' target="_blank" rel="noopener">{html.escape(ln["label"])}</a>'
+            )
         if gist:
             pieces.append(f'<span class="todo-gist">{html.escape(gist)}</span>')
         if age:

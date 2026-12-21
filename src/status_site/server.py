@@ -135,6 +135,8 @@ from status_site.sources.bugs import (
 )
 from status_site.sources.common import (
     asks_path as _asks_path,
+    ask_link as _ask_link,
+    ask_markdown_block as _ask_markdown_block,
     read_asks as _read_asks,
 )
 from status_site import urgency as _urgency
@@ -2600,14 +2602,17 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         rows: list[dict] = []
         for r in pending:
             rank = _urgency.classify(r)
-            rows.append(
-                {
-                    "id": r.get("id", ""),
-                    "text": str(r.get("text") or "").strip(),
-                    "created": r.get("created", ""),
-                    "urgency": rank,
-                }
-            )
+            row = {
+                "id": r.get("id", ""),
+                "text": str(r.get("text") or "").strip(),
+                "created": r.get("created", ""),
+                "urgency": rank,
+            }
+            link = _ask_link(r)
+            if link:
+                row["link"] = link
+            row["md"] = _ask_markdown_block(row["text"], link)
+            rows.append(row)
         # Stable NOW-first sort (NOW rises above UNSET rises above
         # TODAY, oldest within a rank); existing markdown render keeps
         # its own ordering for /index.md parity.
@@ -2772,6 +2777,8 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
                 "id": r.get("id", ""),
                 "text": str(r.get("text") or "").strip(),
                 "resolved_at": r.get("resolved_at", ""),
+                **({"link": _ask_link(r)} if _ask_link(r) else {}),
+                "md": _ask_markdown_block(str(r.get("text") or "").strip(), _ask_link(r)),
             }
             for r in resolved
         ]
