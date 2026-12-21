@@ -271,7 +271,7 @@ import {
   tmHearing,
   parseContinuation,
 } from "./turn-machine.js";
-import { MediaViewer, guardAppNavigation } from "./lightbox.js";
+import { MediaViewer, guardAppNavigation, wireShareSave } from "./lightbox.js";
 
 // /transcribe's JSON (or a stream's final pass, same shape) → the client's view.
 function voiceResult(data) {
@@ -824,6 +824,8 @@ const STYLE = `
   --ac-dl-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v12M6.5 10.5 12 16l5.5-5.5M4 20h16'/%3E%3C/svg%3E");
 }
 .chat-bubble .attachment-link { cursor: zoom-in; }
+/* Long-press an inline image → iOS Save to Photos (the bubble sets none). */
+.chat-bubble .att-image img.attachment { -webkit-touch-callout: default; -webkit-user-select: auto; user-select: auto; }
 .working-group {
   align-self: center;
   color: var(--ac-muted);
@@ -2685,10 +2687,26 @@ export class AliceChatElement extends HTMLElement {
         // middle-click / open-in-new-tab.
         item.className = "att-item att-image";
         const anchor = document.createElement("a");
-        anchor.href = href;
-        anchor.target = "_blank";
-        anchor.rel = "noopener noreferrer";
+        if (_isTouchScreen()) {
+          // No href on touch: long-press on a linked image gets iOS's link
+          // menu; on a bare <img> it gets Save to Photos / Copy / Share.
+          anchor.setAttribute("role", "button");
+          anchor.tabIndex = 0;
+        } else {
+          anchor.href = href;
+          anchor.target = "_blank";
+          anchor.rel = "noopener noreferrer";
+        }
         anchor.className = "attachment-link";
+        // Long-press on the picture is the OS's (save it), not the bubble menu.
+        anchor.addEventListener("pointerdown", (e) => e.stopPropagation());
+        anchor.addEventListener("contextmenu", (e) => e.stopPropagation());
+        anchor.addEventListener("keydown", (e) => {
+          if (!anchor.hasAttribute("href") && (e.key === "Enter" || e.key === " ")) {
+            e.preventDefault();
+            this._openViewer(item);
+          }
+        });
         anchor.setAttribute("aria-label", "Open " + name + " full size");
         anchor.addEventListener("click", (e) => {
           if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
@@ -2741,6 +2759,9 @@ export class AliceChatElement extends HTMLElement {
     dl.setAttribute("aria-label", "Download " + name);
     dl.title = "Download " + name;
     dl.innerHTML = '<span class="dl-icon" aria-hidden="true"></span><span class="dl-label">Download</span>';
+    // Phones: native share sheet (Save to Files / Save Image) instead of the
+    // "open with" sheet the attachment URL lands on (lightbox.js).
+    wireShareSave(dl, () => ({src: href, name, bytes: a && a.bytes}));
     return dl;
   }
 
@@ -7173,6 +7194,10 @@ function _fmtDuration(s) {
 }
 
 const _IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
+function _isTouchScreen() {
+  try { return window.matchMedia("(hover: none) and (pointer: coarse)").matches; } catch { return false; }
+}
+
 function _looksLikeImageName(name) {
   return _IMAGE_EXT_RE.test(String(name || ""));
 }

@@ -55,6 +55,112 @@ export function guardAppNavigation(root, win) {
   return () => root.removeEventListener("click", onClick);
 }
 
+// ── Save via the native share sheet ──
+// On a phone, Download → ``Content-Disposition: attachment`` opens iOS's
+// "open with" sheet, and in the home-screen app there is no way back from it
+// (Jason, 2026-12-21, after the viewer landed). Instead, Download fetches the
+// bytes and hands a File to ``navigator.share`` → the native share sheet
+// (Save Image / Save to Files / AirDrop), which always returns to the app.
+// Desktop browsers keep the plain download.
+export const SHARE_MAX_BYTES = 64 * 1024 * 1024;
+
+export function prefersShareSave(win) {
+  const nav = win && win.navigator;
+  if (!nav || typeof nav.share !== "function" || typeof nav.canShare !== "function") return false;
+  if (isStandaloneDisplay(win)) return true;
+  try {
+    return typeof win.matchMedia === "function"
+      && win.matchMedia("(hover: none) and (pointer: coarse)").matches;
+  } catch (_) { return false; }
+}
+
+// A user dismissing the sheet is not a failure.
+export function shareWasCancelled(err) {
+  return !!err && err.name === "AbortError";
+}
+
+// src -> Promise<File|null> (``.settled`` once known), shared by the bubble
+// buttons and the viewer.
+const _shareFiles = new Map();
+
+export function shareFileFor(win, src, name, {bytes} = {}) {
+  if (!src) return Promise.resolve(null);
+  if (_shareFiles.has(src)) return _shareFiles.get(src);
+  const nav = win.navigator;
+  const FileCtor = win.File || (typeof File !== "undefined" ? File : null);
+  const p = (!FileCtor || (Number.isFinite(bytes) && bytes > SHARE_MAX_BYTES))
+    ? Promise.resolve(null)
+    : win.fetch(src, {credentials: "same-origin"})
+      .then((r) => {
+        const len = Number(r.headers && r.headers.get && r.headers.get("content-length"));
+        if (!r.ok || (len > 0 && len > SHARE_MAX_BYTES)) return null;
+        return r.blob();
+      })
+      .then((b) => {
+        if (!b || b.size > SHARE_MAX_BYTES) return null;
+        const f = new FileCtor([b], name || "file", {type: b.type || "application/octet-stream"});
+        return nav.canShare({files: [f]}) ? f : null;
+      })
+      .catch(() => null);
+  p.then((f) => { p.settled = f; });
+  _shareFiles.set(src, p);
+  return p;
+}
+
+// Make ``a`` (a Download link) save through the share sheet where that is the
+// better path. ``getItem()`` → {src, name, bytes?} of what to save (``src`` =
+// the inline URL, so the File keeps its real image/* type). Falls back to the
+// link's own download when the bytes can't be had (too big, fetch failed,
+// files not shareable). Returns an uninstall function.
+export function wireShareSave(a, getItem, win) {
+  const w = win || window;
+  const label = a.querySelector(".dl-label, .lb-label");
+  const setState = (state) => {
+    a.dataset.share = state;
+    if (state === "preparing") a.setAttribute("aria-busy", "true");
+    else a.removeAttribute("aria-busy");
+    if (label) {
+      if (!label.dataset.orig) label.dataset.orig = label.textContent;
+      label.textContent = state === "preparing" ? "Preparing…"
+        : state === "ready" ? "Save" : label.dataset.orig;
+    }
+  };
+  const share = (f) => w.navigator.share({files: [f], title: f.name}).then(
+    () => setState(""),
+    (err) => {
+      if (shareWasCancelled(err)) { setState(""); return; }
+      // Typically NotAllowedError: the tap's activation lapsed while the bytes
+      // came down. They're cached now — the next tap shares instantly.
+      setState("ready");
+    });
+  const warm = () => {
+    if (!prefersShareSave(w)) return;
+    const it = getItem();
+    if (it && it.src) shareFileFor(w, it.src, it.name, it);
+  };
+  const onClick = (e) => {
+    if (e.defaultPrevented || !prefersShareSave(w)) return;
+    const it = getItem();
+    if (!it || !it.src) return;
+    const p = shareFileFor(w, it.src, it.name, it);
+    if (p.settled === null) return;            // known unshareable → plain download
+    e.preventDefault();
+    if (p.settled) { share(p.settled); return; }
+    if (a.dataset.share === "preparing") return;
+    setState("preparing");
+    p.then((f) => {
+      if (f) share(f);
+      else setState("failed");                 // next tap: plain download
+    });
+  };
+  a.addEventListener("pointerdown", warm, {passive: true});
+  a.addEventListener("click", onClick);
+  return () => {
+    a.removeEventListener("pointerdown", warm);
+    a.removeEventListener("click", onClick);
+  };
+}
+
 // ── gesture maths ──
 export const GESTURE = {
   lockPx: 10,        // movement before a touch commits to an axis
@@ -294,6 +400,9 @@ export class MediaViewer {
     q(".lb-prev").addEventListener("click", () => this.prev());
     q(".lb-next").addEventListener("click", () => this.next());
     q(".lb-share").addEventListener("click", () => this._share());
+    // Phones: Download = fetch + native share sheet (Save Image), never the
+    // "open with" sheet; desktop: plain download.
+    wireShareSave(q(".lb-dl"), () => this.current(), this.win);
     // Tap on the backdrop (not the picture / player) closes.
     this.stage.addEventListener("click", (e) => {
       if (Date.now() < this._noClickUntil) return;
@@ -308,7 +417,9 @@ export class MediaViewer {
       if (e.target.classList && e.target.classList.contains("lb-img")) this._toggleZoom();
     });
     const share = q(".lb-share");
-    share.hidden = !(this.win.navigator && typeof this.win.navigator.share === "function");
+    // Where Download already opens the share sheet, a second Share is noise.
+    share.hidden = !(this.win.navigator && typeof this.win.navigator.share === "function")
+      || prefersShareSave(this.win);
   }
 
   _key(e) {
@@ -370,6 +481,10 @@ export class MediaViewer {
     // Never navigate the app window, whatever the display mode says.
     if (isStandaloneDisplay(this.win)) { dl.target = "_blank"; dl.rel = "noopener"; }
     else { dl.removeAttribute("target"); dl.removeAttribute("rel"); }
+    dl.dataset.share = "";
+    dl.removeAttribute("aria-busy");
+    const lab = dl.querySelector(".lb-label");
+    if (lab.dataset.orig) lab.textContent = lab.dataset.orig;
     this._prefetchShare(it);
   }
 
@@ -382,18 +497,11 @@ export class MediaViewer {
 
   // Web Share with the actual file (iOS: Save Image / Save to Files) needs
   // the bytes in hand at tap time (transient activation), so fetch on open.
+  // Videos are fetched only when Download / Share is actually pressed.
   _prefetchShare(it) {
     const nav = this.win.navigator;
-    if (!nav || typeof nav.canShare !== "function" || it.kind !== "image" || it._file !== undefined) return;
-    it._file = null;
-    fetch(it.src, {credentials: "same-origin"})
-      .then((r) => (r.ok ? r.blob() : null))
-      .then((b) => {
-        if (!b || b.size > 30 * 1024 * 1024) return;
-        const f = new File([b], it.name || "image", {type: b.type || "application/octet-stream"});
-        if (nav.canShare({files: [f]})) it._file = f;
-      })
-      .catch(() => {});
+    if (!nav || typeof nav.canShare !== "function" || it.kind !== "image") return;
+    shareFileFor(this.win, it.src, it.name, it);
   }
 
   _share() {
@@ -401,7 +509,8 @@ export class MediaViewer {
     const nav = this.win.navigator;
     if (!it || !nav || typeof nav.share !== "function") return;
     let p;
-    if (it._file) p = nav.share({files: [it._file], title: it.name});
+    const ready = typeof nav.canShare === "function" ? shareFileFor(this.win, it.src, it.name, it).settled : null;
+    if (ready) p = nav.share({files: [ready], title: it.name});
     else {
       const raw = it.downloadHref || it.src;
       if (/^(blob|data):/i.test(raw)) return;
