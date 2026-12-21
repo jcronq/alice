@@ -18,6 +18,7 @@
                    models: "Models", credentials: "Credentials", account: "Profile" };
   let pages = [];
   let currentPage = null;
+  let owner = true;   // set from /api/me; Activity polling is owner-only
 
   // iOS home-screen app (navigator.standalone is iOS-only): style.css gives
   // <html> a screen-tall min-height there, which is what makes iOS 26 grow
@@ -297,6 +298,34 @@
   const pipeCard = (p) => `<li class="task-card"><div class="task-main"><div class="task-title">${link(p.link, p.title)}</div>
     ${p.reason ? `<div class="task-ctx">${esc(p.reason)}</div>` : ""}
     <div class="task-meta">${p.state ? `<span class="status st-${esc(p.state)}">${esc(p.state)}</span>` : ""}<span class="dim">${esc(ref(p))}${p.age_seconds != null ? ` · ${agoS(p.age_seconds)}` : ""}</span></div></div></li>`;
+  // Plain-English duration: 45s / 12m / 1h 05m.
+  const dur = (sec) => {
+    if (sec == null || !isFinite(sec)) return "";
+    sec = Math.max(0, Math.round(sec));
+    if (sec < 60) return `${sec}s`;
+    if (sec < 3600) return `${Math.floor(sec / 60)}m`;
+    return `${Math.floor(sec / 3600)}h ${String(Math.floor((sec % 3600) / 60)).padStart(2, "0")}m`;
+  };
+  // Speaking's background workers (bg-<hex>): age ticks from started_at.
+  const workerCard = (w) => {
+    const age = w.started_at ? Date.now() / 1000 - w.started_at : w.age_seconds;
+    return `<li class="task-card worker-card" data-handle="${esc(w.handle)}"><div class="task-main">
+      <div class="task-title"><span class="live-dot" title="Running"></span>${esc(w.title)}</div>
+      <div class="task-meta"><span class="status st-building">running</span><span class="dim">${esc(["for " + dur(age), w.steers ? `steered ${w.steers}×` : ""].filter(x => x && x !== "for ").join(" · "))}</span></div></div></li>`;
+  };
+  const OUTCOME = { done: ["done", "st-merged"], failed: ["failed", "st-blocked"], cancelled: ["stopped", "st-ready"] };
+  const prPills = (prs) => (prs || []).filter(p => /^https:\/\//.test(p.url || ""))
+    .map(p => `<a class="task-link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.label || "PR")}</a>`).join("");
+  const doneWorkerCard = (w) => {
+    const [label, cls] = OUTCOME[w.outcome] || [w.outcome || "done", "st-ready"];
+    const when = w.finished_at ? new Date(w.finished_at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+    const pills = prPills(w.prs);
+    return `<li class="task-card worker-card done"><div class="task-main"><div class="task-title">${esc(w.title)}</div>
+      ${pills ? `<div class="task-links">${pills}</div>` : ""}
+      <div class="task-meta"><span class="status ${cls}">${esc(label)}</span><span class="dim">${esc([when, w.duration_seconds != null ? `took ${dur(w.duration_seconds)}` : ""].filter(Boolean).join(" · "))}</span></div></div></li>`;
+  };
+  const waitCard = (t) => `<li class="task-card wait-card"><div class="task-main"><a class="task-title wait-link" href="#tasks" data-goto="tasks">${mdInline(t.title)}</a>
+    <div class="task-meta"><span class="dim">${esc([t.id, t.when ? `${t.when} old` : ""].filter(Boolean).join(" · "))}</span></div></div></li>`;
   const doneCard = (p) => `<li class="task-card"><div class="task-main"><div class="task-title">${link(p.link, p.title)}</div><div class="task-meta"><span class="dim">${esc(ref(p))}</span></div></div></li>`;
   async function loadActivity() {
     let d;
@@ -304,18 +333,33 @@
     catch (e) { $("#activityErr").hidden = false; $("#activityErr").textContent = `Couldn't load activity: ${e.message}`; return; }
     $("#activityErr").hidden = d.available !== false;
     if (d.available === false) $("#activityErr").textContent = `Activity unavailable: ${d.reason || "status site unreachable"}`;
-    const running = d.running.length + d.surfaces.length;
+    const workers = d.workers || [], waiting = d.waiting || [], doneWorkers = d.done_workers || [];
+    const running = workers.length + d.running.length + d.surfaces.length;
     $("#activityLive").hidden = !d.live; setCount("#activityCount", d.live);
     $("#activityLiveMobile").hidden = !d.live;
     setCount("#runCount", running);
-    $("#runList").innerHTML = (d.running.map(runCard).join("") + d.surfaces.map(surfaceCard).join("")) || `<li class="empty">No agents running right now.</li>`;
+    $("#runList").innerHTML = (workers.map(workerCard).join("") + d.running.map(runCard).join("") + d.surfaces.map(surfaceCard).join("")) || `<li class="empty">Nothing running right now.</li>`;
+    $("#waitGroup").hidden = !waiting.length; setCount("#waitCount", waiting.length);
+    $("#waitList").innerHTML = waiting.map(waitCard).join("");
     setCount("#pipeCount", d.pipeline.length);
     $("#pipeList").innerHTML = d.pipeline.map(pipeCard).join("") || `<li class="empty">Nothing in flight.</li>`;
     setCount("#blockedCount", d.blocked.length);
     $("#blockedList").innerHTML = d.blocked.map(pipeCard).join("") || `<li class="empty">Nothing blocked.</li>`;
-    setCount("#doneCount", d.done_today.length);
-    $("#doneList").innerHTML = d.done_today.map(doneCard).join("") || `<li class="empty">Nothing finished yet today.</li>`;
+    setCount("#doneCount", doneWorkers.length + d.done_today.length);
+    $("#doneList").innerHTML = (doneWorkers.map(doneWorkerCard).join("") + d.done_today.map(doneCard).join("")) || `<li class="empty">Nothing finished yet today.</li>`;
     $("#activityFoot").textContent = d.ts ? `Same data as the status site Overview · as of ${new Date(d.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
+  }
+
+  // Activity is live while it's on screen: every 10 s while the tab is
+  // open and the page visible (at once on becoming visible); the 30 s
+  // background poll keeps the badge fresh otherwise. Same shape as Pages.
+  const ACTIVITY_POLL_MS = 10000;
+  let activityTimer = null;
+  function syncActivityPolling() {
+    clearInterval(activityTimer); activityTimer = null;
+    if (document.hidden || document.body.dataset.tab !== "activity") return;
+    loadActivity();
+    activityTimer = setInterval(loadActivity, ACTIVITY_POLL_MS);
   }
 
   // ─── subscription usage (server-side fetch; token never reaches the browser) ───
@@ -382,7 +426,7 @@
     const sys = ["config", "services", "inference", "models", "credentials", "account", "about"].includes(name);
     $("#profileBtn")?.classList.toggle("active", sys);
     if (name === "tasks") loadTasks();
-    if (name === "activity") loadActivity();
+    if (owner) syncActivityPolling();
     if (name === "about") loadAbout();
   });
 
@@ -417,9 +461,12 @@
     $("#pagesSheet").addEventListener("click", (e) => { if (e.target.id === "pagesSheet" || e.target.closest(".menu-item")) closeMenus(); });
     $("#pageBody").addEventListener("click", (e) => { const i = e.target.closest("img.md-thumb"); if (i) openLightbox(i); });
     $("#woyList").addEventListener("click", (e) => { const b = e.target.closest("button[data-act]"); if (b) taskAction(b); });
+    $("#waitList").addEventListener("click", (e) => {
+      const a = e.target.closest("[data-goto]"); if (!a) return;
+      e.preventDefault(); document.querySelector(`.tab[data-tab="${a.dataset.goto}"]`)?.click();
+    });
     // Phones hide <alice-chat>'s own header (style.css); its Clear view lives here.
     $("#clearChatBtn")?.addEventListener("click", () => { closeMenus(); $("#aliceChat")?.clear?.(); });
-    let owner = true;
     try {
       const me = await getJSON("/api/me");
       owner = me.role === "owner";
@@ -437,5 +484,7 @@
     setInterval(() => { loadTasks(); loadActivity(); }, 30000);
     if (!document.hidden) pagesTimer = setInterval(pollPages, PAGES_POLL_MS);
     document.addEventListener("visibilitychange", syncPagesPolling);
+    document.addEventListener("visibilitychange", syncActivityPolling);
+    syncActivityPolling();
   });
 })();

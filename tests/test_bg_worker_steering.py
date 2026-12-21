@@ -583,3 +583,104 @@ def test_running_now_parses_inbox_row_without_rc_endpoint():
     assert od.steer_kind == "inbox"
     assert od.handle == "bg-x"
     assert od.session_name is None  # → steerable_endpoint stays None
+
+
+# ---------------------------------------------------------------------------
+# inner/state/workers.json — Activity-tab feed (worker_state hooks)
+
+
+def _ws_rows(path: pathlib.Path) -> dict[str, dict]:
+    return {w["handle"]: w for w in json.loads(path.read_text())["workers"]}
+
+
+def test_workers_json_tracks_dispatch_steer_finish(daemon, monkeypatch, tmp_path):
+    from alice_speaking.internal.worker_state import WorkerStateFile
+
+    path = tmp_path / "mind" / "inner" / "state" / "workers.json"
+    daemon._worker_state = WorkerStateFile(path)
+
+    async def go():
+        daemon._queue = asyncio.Queue()
+        gate = asyncio.Event()
+
+        class _Reporting(_FakeClaudeKernel):
+            async def run(self, prompt, spec, handlers=None):
+                await super().run(prompt, spec, handlers)
+                return KernelResult(
+                    text='ok\n```json\n{"kind": "code", "pr_url": '
+                    '"https://github.com/jcronq/cozyhem-engine/pull/88"}\n```',
+                    session_id=None, usage=None, duration_ms=1,
+                    cost_usd=None, is_error=False, num_turns=1,
+                )
+
+        kernel = _Reporting(gate)
+        _install_kernel(monkeypatch, kernel)
+        handle = await daemon._dispatch_subagent("Fix the lights", "p")
+        await kernel.started.wait()
+        mid = _ws_rows(path)[handle]
+        await daemon._steer_worker(handle, "narrow it")
+        steered = _ws_rows(path)[handle]["steers"]
+        gate.set()
+        await daemon._subagent_tasks[handle]
+        return handle, mid, steered
+
+    handle, mid, steered = asyncio.run(go())
+    assert mid["status"] == "running" and mid["description"] == "Fix the lights"
+    assert steered == 1
+    done = _ws_rows(path)[handle]
+    assert done["status"] == "finished" and done["outcome"] == "done"
+    assert done["pr_urls"] == ["https://github.com/jcronq/cozyhem-engine/pull/88"]
+
+
+def test_workers_json_cancelled_and_failed(daemon, monkeypatch, tmp_path):
+    from alice_speaking.internal.worker_state import WorkerStateFile
+
+    path = tmp_path / "workers.json"
+    daemon._worker_state = WorkerStateFile(path)
+
+    async def go():
+        daemon._queue = asyncio.Queue()
+        gate = asyncio.Event()
+        kernel = _FakeClaudeKernel(gate)
+        _install_kernel(monkeypatch, kernel)
+        h_cancel = await daemon._dispatch_subagent("will be cancelled", "p")
+        await kernel.started.wait()
+        task = daemon._subagent_tasks[h_cancel]
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        class _Crash:
+            async def run(self, *a, **k):
+                raise RuntimeError("boom")
+
+        _install_kernel(monkeypatch, _Crash())
+        h_fail = await daemon._dispatch_subagent("will crash", "p")
+        await daemon._subagent_tasks[h_fail]
+        return h_cancel, h_fail
+
+    h_cancel, h_fail = asyncio.run(go())
+    rows = _ws_rows(path)
+    assert rows[h_cancel]["outcome"] == "cancelled"
+    assert rows[h_fail]["outcome"] == "failed"
+    assert "boom" not in path.read_text()  # metadata only
+
+
+def test_workers_json_write_failure_never_blocks_dispatch(daemon, monkeypatch, tmp_path):
+    from alice_speaking.internal.worker_state import WorkerStateFile
+
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("")
+    daemon._worker_state = WorkerStateFile(blocker / "workers.json")
+
+    async def go():
+        daemon._queue = asyncio.Queue()
+        gate = asyncio.Event()
+        gate.set()
+        _install_kernel(monkeypatch, _FakeClaudeKernel(gate, tool_calls=1))
+        handle = await daemon._dispatch_subagent("d", "p")
+        await daemon._subagent_tasks[handle]
+        return daemon._queue.get_nowait()
+
+    completion = asyncio.run(go())
+    assert completion.result_text == "done" and not completion.is_error

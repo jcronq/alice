@@ -113,6 +113,14 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   (cached 10 s) — Tasks = `your_todo` (kind=woy tasks, PRs/designs to review, hand-zone /
   review-TODO bullets), Activity = `in_flight` + `blocked` + `done_today`. Disjoint by
   construction (the status site splits by who owns the next action).
+- **Activity = what Alice is actually doing.** "Running now" leads with Speaking's in-process
+  background workers (`bg-<hex>` Agent dispatches): Speaking writes `~/alice-mind/inner/state/workers.json`
+  (`src/alice_speaking/internal/worker_state.py`, metadata only), the status site reads it
+  (`src/status_site/sources/bg_workers.py`, via its read-only `/srv/state` mount) into
+  `in_flight.workers` / `done_today.workers`. Finished workers show outcome + PR links from their
+  REQUIRED-REPORT (any repo). The Activity badge counts them. Also echoes "Waiting on you" (links to Tasks).
+  Polls every 10 s while Activity is open and the page visible; 30 s badge poll otherwise.
+  Test: `python3 apps/alice-console/scripts/verify_activity_workers.py --out /tmp/activity-shots`.
 - **Done / Snooze** → `POST /api/nav/task-action` → status-site `/api/woy/action`
   (`task-close` / `task-snooze`, tomorrow 9 AM).
 - **Pages** = status-site `pages.json` (hidden + `index` filtered; >4 → More) rendered from
