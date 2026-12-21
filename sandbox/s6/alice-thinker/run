@@ -25,6 +25,7 @@ CONFIG_JSON=/home/alice/alice-mind/config/alice.config.json
 NOTES_DIR=/home/alice/alice-mind/inner/notes
 DEFAULT_REM_CADENCE_MIN=5
 DEFAULT_ACTIVE_CADENCE_MIN=5
+MIN_WAKE_SPACING_S=30
 
 mkdir -p "$(dirname "$LOCK")" "$NOTES_DIR"
 touch "$LOCK"
@@ -105,7 +106,17 @@ while true; do
         # waiting up to ``$remainder`` seconds.
         if [ -d "$NOTES_DIR" ] && find "$NOTES_DIR" -mindepth 1 -maxdepth 1 -type f \
                 \( -name '*.md' -o -name '*.markdown' \) -print -quit 2>/dev/null | grep -q .; then
-            :
+            # Floor between back-to-back wakes. A wake that exits in
+            # under a second (thinking.enabled=false, unknown model,
+            # import error) would otherwise re-fire in a tight loop for
+            # as long as the inbox is non-empty — 2026-12-21 an unknown
+            # pi model relaunched python ~1.4x/s. Normal wakes run
+            # minutes, so this never delays a real drain.
+            floor_wait=$(( MIN_WAKE_SPACING_S - elapsed ))
+            if [ "$floor_wait" -gt 0 ]; then
+                sleep "$floor_wait" &
+                wait $! 2>/dev/null || true
+            fi
         elif command -v inotifywait >/dev/null 2>&1 && [ -d "$NOTES_DIR" ]; then
             inotifywait -q -e create -e moved_to -t "$remainder" "$NOTES_DIR" \
                 >/dev/null 2>&1 &

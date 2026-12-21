@@ -797,6 +797,23 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"alice-thinker-watchdog: tick failed: {exc}", file=sys.stderr)
         return 1
 
+    # Out-of-band inbox-drain stall alert. Lives here because this tick
+    # runs even when thinking / the memory worker are disabled — the
+    # in-wake vault_health liveness check can't see its own outage.
+    try:
+        from alice_thinking import inbox_stall
+
+        inbox_stall.check(
+            pathlib.Path(args.mind),
+            pathlib.Path(args.state_dir),
+            events_log=events_log,
+        )
+    except Exception as exc:  # noqa: BLE001 — advisory; never fail the tick
+        print(
+            f"alice-thinker-watchdog: inbox stall check failed: {exc}",
+            file=sys.stderr,
+        )
+
     if args.echo:
         sys.stderr.write(
             f"watchdog: decision={state.decision.value} pid={state.pid} "
