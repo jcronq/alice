@@ -148,8 +148,8 @@ its own cookie jar). `frontend/manifest.webmanifest` (name "Alice", standalone,
 that isn't signed in to Access; the manifest link is
 `crossorigin="use-credentials"` so the CF_Authorization cookie rides along
 (manifests are fetched cookieless by default), and iOS installs from the apple-*
-tags regardless. No service worker (not needed for install on iOS or current
-Chrome; nothing cached → no stale UI after a deploy). Safe areas: the header
+tags regardless. The only service worker is `/sw.js`, for push (below): no
+fetch handler, nothing cached → no stale UI after a deploy. Safe areas: the header
 carries `env(safe-area-inset-top)` as a top border (its colour runs under the
 black-translucent status bar), `body.app-page::before` keeps that strip opaque
 while a view scrolls, the bottom bar pads `safe-area-inset-bottom` (the only
@@ -166,6 +166,48 @@ Browser passes (390x844, iPhone insets, standalone):
 full-screen / no band / keyboard (390x844 + 430x932 with the iOS short-innerHeight
 quirk simulated, + 1440):
 `python3 apps/alice-console/scripts/verify_ios_fullscreen.py --out /tmp/ios-fs-shots`.
+
+## Push notifications (Web Push)
+
+Jason's iPhone gets a notification when Alice posts in the chat and no console
+page of his is in view. `backend/push.py` + `frontend/push.js` + `frontend/sw.js`.
+
+- **Turn on (iPhone):** the home-screen app (iOS doesn't allow web push in Safari
+  tabs) → avatar → Profile & sign-in → Notifications → **Turn on** → Allow →
+  **Send test**. Permission can only be asked from a tap. For Safari, denied,
+  plain-http and unsupported, the UI explains the situation and shows no button.
+- **Worker:** `/sw.js`, scope `/` (`Service-Worker-Allowed: /`, `no-cache`),
+  public like `app.js` so update checks never trip on the session. Handles
+  `push` (title "Alice", body = plain-text preview ≤140 chars, `tag:
+  alice-chat` so a newer one replaces the older) and `notificationclick`
+  (focus an open console and `postMessage` it, else open `/?m=<row id>#chat`;
+  `push.js` switches to Chat and scrolls to that row). **No fetch handler.**
+- **VAPID key:** generated on first use, `vapid.json` next to the auth file
+  (mode 600, never in git): aimax1 `~/.config/alice-console/`, Bazzite
+  `~/.config/alice-console-experimental/`. The public half is served at
+  `GET /api/push/vapid-public-key` (public route). Deleting the file means every
+  device has to turn notifications on again.
+- **Subscriptions:** `push-subscriptions.json` next to the auth file (mode 600):
+  `{id, user, endpoint, keys, label, created, last_ok}`. Owner-scoped routes
+  under `/api/push/` (list, subscribe, unsubscribe, `subscriptions/<id>/delete`,
+  `test`). Endpoints must be a real push service (`*.push.apple.com`,
+  `fcm.googleapis.com`, Mozilla, WNS). The server POSTs to them, so this blocks
+  SSRF. A 404/410 from the push service prunes the device.
+- **When it sends:** while any subscription exists, a watcher in the console
+  process polls the newest 30 chat rows every 4 s (status-site `/api/chat` paged,
+  or the podman-exec log). The first poll only seeds. Each new finished Alice
+  row (replies and status posts; not trace cards or drafts) triggers a push,
+  **unless** a console page of that user reported `visible` within 40 s. Pages
+  post `/api/push/presence` on visibilitychange / pagehide, and every 15 s while
+  visible. **At most one push per device per 30 s.** Replies inside the window
+  replace the pending one, which goes out when the window closes if he still
+  isn't looking. Send test skips both gates.
+- **Per host:** each console is its own push origin with its own key and
+  devices. Push needs https. On a plain-http URL (Bazzite LAN, aimax1
+  `http://10.20.30.177:8089`) the section says so and shows no button. The
+  watcher idles when nobody is subscribed.
+- Browser pass (fakes, 390 + 1440, no real push service):
+  `python3 apps/alice-console/scripts/verify_push.py --out /tmp/push-shots`
 
 ## Chat rewind / edit / delete
 
