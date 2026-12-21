@@ -363,7 +363,7 @@ def test_config_from_env(tmp_path):
     assert cfg.upload_dir_alias == "/u"
 
 
-def test_serves_page_images_under_assets_only(site, tmp_path):
+def test_serves_page_images_under_assets_only(site, tmp_path, monkeypatch):
     """Published-page thumbnails (assets/<dir>/…/<name>.webp) are served; nothing else under assets/."""
     cfg, port = site
     d = cfg.status_dir / "assets" / "style-bible" / "rooms"
@@ -371,6 +371,7 @@ def test_serves_page_images_under_assets_only(site, tmp_path):
     (d / "winds_rest_inn.webp").write_bytes(b"RIFF0000WEBP")
     (cfg.status_dir / "assets" / "notes.md").write_text("no")
     (cfg.status_dir / "assets" / "link.webp").symlink_to(tmp_path / "secret.txt")
+    monkeypatch.setattr("mimetypes.guess_type", lambda *a, **k: (None, None))  # prod image: no .webp
     status, body, h = req(port, "GET", "/assets/style-bible/rooms/winds_rest_inn.webp")
     assert status == 200 and body == b"RIFF0000WEBP" and h["Content-Type"] == "image/webp"
     for bad in ("/assets/notes.md", "/assets/../pages.json", "/assets/%2e%2e/pages.json",
