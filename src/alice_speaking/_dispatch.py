@@ -518,6 +518,12 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 getattr(getattr(ctx, "_personae", None), "user", None), "name", ""
             )
             or "",
+            readable_paths=frozenset(
+                att.path
+                for ev in batch
+                for att in (getattr(ev.envelope, "attachments", None) or ())
+                if getattr(att, "path", None)
+            ),
         )
         if is_group
         else None

@@ -173,6 +173,10 @@ class SignalEvent:
 
 log = logging.getLogger(__name__)
 
+# Retry interval for a group-name lookup that missed (listGroups failure
+# or an unknown group id).
+GROUP_NAME_RETRY_S = 300.0
+
 
 # Per-message state -> emoji. The daemon transitions an inbound through
 # received -> replied | abandoned and the transport renders the state as
@@ -225,6 +229,17 @@ class SignalTransport:
         self.group_rate_limiter = signal_group.GroupRateLimiter()
         # (group_id, source) pairs already logged as group-only principals.
         self._group_principals_seen: set[tuple[str, str]] = set()
+        # group id -> display name ("The Cult of Ghibbles"), from the
+        # envelope or signal-cli ``listGroups``. Lookups on a miss are
+        # throttled to one per GROUP_NAME_RETRY_S.
+        self._group_names: dict[str, str] = {}
+        self._group_names_tried_at: float = 0.0
+        # Our own account's uuid (mentions/quotes may carry only that).
+        self._self_uuid: Optional[str] = None
+        self._self_uuid_tried: bool = False
+        # Signal number/uuid -> last seen profile name (group members the
+        # address book doesn't know), for rendering @mentions.
+        self._member_names: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Lifecycle (no-op — SignalClient lifecycle stays on the daemon)
@@ -299,6 +314,64 @@ class SignalTransport:
             capability=capability_prompt_fragment("signal", SIGNAL_CAPS),
         )
 
+    def group_label(self, group_id: str) -> str:
+        """Human label for a group: its name, else a short id."""
+        name = self._group_names.get(group_id or "")
+        return name or f"group {(group_id or '')[:8]}"
+
+    async def _ensure_group_meta(self, ctx: DaemonContext, env: SignalEnvelope) -> None:
+        """Best-effort: cache the group's name and our own uuid before
+        routing. Never raises; only queries for allowlisted groups."""
+        import time as _time
+
+        gid = env.group_id or ""
+        allowed = getattr(getattr(ctx, "cfg", None), "signal_groups", ()) or ()
+        if gid not in allowed:
+            return
+        if env.group_name:
+            self._group_names[gid] = env.group_name
+        if gid not in self._group_names:
+            now = _time.monotonic()
+            lister = getattr(self._signal, "list_groups", None)
+            if lister is not None and (
+                not self._group_names_tried_at
+                or now - self._group_names_tried_at >= GROUP_NAME_RETRY_S
+            ):
+                self._group_names_tried_at = now
+                try:
+                    for g in await lister():
+                        gid_ = g.get("id") or g.get("groupId")
+                        name = g.get("name") or g.get("title")
+                        if isinstance(gid_, str) and isinstance(name, str) and name.strip():
+                            self._group_names[gid_] = name.strip()
+                except Exception as exc:  # noqa: BLE001
+                    log.info("listGroups failed (group name lookup): %s", exc)
+        if self._self_uuid is None and not self._self_uuid_tried:
+            self._self_uuid_tried = True
+            getter = getattr(self._signal, "self_uuid", None)
+            if getter is not None:
+                with contextlib.suppress(Exception):
+                    self._self_uuid = await getter()
+
+    def _self_ids(self) -> tuple[str, ...]:
+        acct = getattr(self._signal, "account", "") or ""
+        return tuple(i for i in (acct, self._self_uuid or "") if i)
+
+    def _mention_name(self, ctx: DaemonContext, span: dict, agent_name: str) -> str:
+        if signal_group.span_is_self(span, self._self_ids()):
+            return agent_name or "Alice"
+        book = getattr(ctx, "address_book", None)
+        for key in ("number", "uuid"):
+            addr = span.get(key) or ""
+            if not addr:
+                continue
+            rec = book.lookup_by_native("signal", addr) if book is not None else None
+            if rec is not None and getattr(rec, "display_name", ""):
+                return rec.display_name
+            if addr in self._member_names:
+                return self._member_names[addr]
+        return span.get("number") or "someone"
+
     def build_group_prompt(
         self,
         *,
@@ -321,9 +394,22 @@ class SignalTransport:
         messages = []
         for ev in batch:
             env = ev.envelope
+            quote = ""
+            if getattr(env, "quote_text", ""):
+                q = " ".join(env.quote_text.split())
+                if len(q) > 200:
+                    q = q[:199] + "…"
+                author = getattr(env, "quote_author", None) or ""
+                who = (
+                    "you"
+                    if author and author in self._self_ids()
+                    else self._member_names.get(author) or "someone"
+                )
+                quote = f'{who}: "{q}"'
             messages.append(
                 {
                     "body": env.body or "(no text — attachment only)",
+                    "quote": quote,
                     "attachments": [
                         {
                             "path": att.path,
@@ -337,7 +423,7 @@ class SignalTransport:
             )
         return load_prompt(
             "speaking.turn.signal_group",
-            group_label=f"group {gid[:8]}",
+            group_label=self.group_label(gid),
             sender_name=sender_name,
             stamp=stamp,
             actionable=actionable,
@@ -424,6 +510,7 @@ class SignalTransport:
 
         async for env in self._signal.receive():
             if getattr(env, "group_id", None) is not None:
+                await self._ensure_group_meta(ctx, env)
                 event = self._route_group_envelope(ctx, env)
                 if event is not None:
                     await self._inbox.put(event)
@@ -573,6 +660,10 @@ class SignalTransport:
         else:
             sender_name = env.source_name or env.source
         account = getattr(self._signal, "account", "") or ""
+        if env.source_name:
+            self._member_names[env.source] = env.source_name
+        if record is not None:
+            self._member_names.setdefault(env.source, record.display_name)
 
         # Cheap pre-checks before dedup / addressed detection.
         if gid not in allowed_groups:
@@ -582,6 +673,16 @@ class SignalTransport:
             log.debug("duplicate group ts=%d; skipping", env.timestamp)
             return None
         ctx.dedup.mark(env.timestamp)
+
+        # Signal sends @mentions as U+FFFC placeholders + a span list; put
+        # the names back so the turn (and history) read "hi @Alice".
+        spans = getattr(env, "mention_spans", None) or []
+        if spans or signal_group.MENTION_PLACEHOLDER in (env.body or ""):
+            env.body = signal_group.resolve_mentions(
+                env.body or "",
+                spans,
+                lambda sp: self._mention_name(ctx, sp, agent_name),
+            )
 
         if record is None and (gid, env.source) not in self._group_principals_seen:
             self._group_principals_seen.add((gid, env.source))
@@ -605,6 +706,7 @@ class SignalTransport:
             mentions=env.mentions,
             quote_author=env.quote_author,
             alice_spoke_at=self.group_history.alice_spoke_at(gid),
+            self_ids=self._self_ids(),
         )
         decision = signal_group.decide(
             group_id=gid,

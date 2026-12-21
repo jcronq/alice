@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import collections
 import datetime as dt
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -91,6 +92,55 @@ def normalize_group_ids(raw: object) -> tuple[str, ...]:
 
 
 # ---------------------------------------------------------------------------
+# Mentions
+
+
+MENTION_PLACEHOLDER = "\ufffc"
+
+
+def resolve_mentions(
+    body: str,
+    spans: Iterable[dict],
+    name_for: "callable[[dict], str]",  # type: ignore[valid-type]
+) -> str:
+    """Put @names back where Signal left U+FFFC placeholders.
+
+    ``spans`` carry ``start``/``length`` in UTF-16 code units (Signal's
+    wire format). ``name_for(span)`` returns the bare display name. Spans
+    that don't land on the text are skipped; any placeholder still left
+    afterwards becomes ``@someone`` so the turn never sees a bare U+FFFC.
+    """
+    text = body or ""
+    units = text.encode("utf-16-le")
+    n_units = len(units) // 2
+    ordered = sorted(
+        (sp for sp in spans if isinstance(sp, dict)),
+        key=lambda sp: sp.get("start", 0),
+        reverse=True,
+    )
+    last_start = None
+    for sp in ordered:
+        start = sp.get("start")
+        length = sp.get("length", 1)
+        if not isinstance(start, int) or not isinstance(length, int):
+            continue
+        end = start + max(length, 0)
+        if start < 0 or end > n_units or (last_start is not None and end > last_start):
+            continue  # out of range or overlapping
+        name = (name_for(sp) or "").strip() or "someone"
+        repl = ("@" + name.lstrip("@")).encode("utf-16-le")
+        units = units[: start * 2] + repl + units[end * 2 :]
+        last_start = start
+    out = units.decode("utf-16-le", errors="replace")
+    return out.replace(MENTION_PLACEHOLDER, "@someone")
+
+
+def span_is_self(span: dict, self_ids: Iterable[str]) -> bool:
+    ids = {i.strip() for i in self_ids if i and i.strip()}
+    return any((span.get(k) or "").strip() in ids for k in ("number", "uuid")) if ids else False
+
+
+# ---------------------------------------------------------------------------
 # Addressed detection
 
 
@@ -107,6 +157,7 @@ def is_addressed(
     quote_author: Optional[str] = None,
     alice_spoke_at: Optional[float] = None,
     now: Optional[float] = None,
+    self_ids: Iterable[str] = (),
 ) -> Optional[str]:
     """Return why the message addresses Alice, or ``None`` when it doesn't.
 
@@ -115,10 +166,10 @@ def is_addressed(
     text), ``"question"`` (a question while she's in an active exchange —
     she spoke in this group within :data:`ACTIVE_EXCHANGE_S`).
     """
-    acct = (account or "").strip()
-    if acct and any((m or "").strip() == acct for m in mentions):
+    ids = {i.strip() for i in (account, *self_ids) if i and i.strip()}
+    if ids and any((m or "").strip() in ids for m in mentions):
         return "mention"
-    if acct and quote_author and quote_author.strip() == acct:
+    if ids and quote_author and quote_author.strip() in ids:
         return "quote"
     text = body or ""
     if agent_name and _name_pattern(agent_name).search(text):
@@ -327,14 +378,25 @@ class GroupTurnACL:
     sender_name: str = ""
     principal_name: str = ""
     denied: list[str] = field(default_factory=list)
+    # Attachment files posted by the members driving this turn. A
+    # conversation-only turn may ``Read`` exactly these paths (so Alice
+    # can see a photo she's asked about) and nothing else.
+    readable_paths: frozenset[str] = frozenset()
 
-    def tool_allowed(self, tool_name: str) -> bool:
+    def tool_allowed(self, tool_name: str, tool_input: Optional[dict] = None) -> bool:
         if self.actionable:
             return True
         name = tool_name or ""
-        return name == SEND_MESSAGE_TOOL_SUFFIX or name.endswith(
+        if name == SEND_MESSAGE_TOOL_SUFFIX or name.endswith(
             "__" + SEND_MESSAGE_TOOL_SUFFIX
-        )
+        ):
+            return True
+        if name == "Read" and self.readable_paths and isinstance(tool_input, dict):
+            path = tool_input.get("file_path")
+            return isinstance(path, str) and os.path.normpath(path) in {
+                os.path.normpath(p) for p in self.readable_paths
+            }
+        return False
 
     def recipient_allowed(self, *, is_self: bool, transport: str, address: str) -> bool:
         """Conversation-only turns may only reply to the originating group."""
@@ -349,7 +411,8 @@ class GroupTurnACL:
         return (
             f"Blocked: this is a group-chat turn driven by {self.sender_name or 'a group member'}, "
             f"who is not {who}. In the group you only take actions for {who}; everyone else "
-            f"gets conversation only. Tool {tool_name!r} is not available — reply in the group "
+            f"gets conversation only. Tool {tool_name!r} is not available (only send_message, "
+            f"and Read of files posted in this turn) — reply in the group "
             f"with send_message(recipient='self', ...) or stay quiet."
         )
 

@@ -620,3 +620,170 @@ def test_config_parses_signal_groups(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("ALICE_CONFIG", str(env))
     cfg = config_module.load()
     assert cfg.signal_groups == (GID,)
+
+
+# ------------------------------------------------------------------ polish: mentions, names, quotes, attachments
+
+
+CODY_UUID = "f4c8a671-4048-4e94-b339-f398379cd3ac"
+
+
+def test_resolve_mentions_utf16_offsets_and_leftovers() -> None:
+    # Emoji before the placeholder is 2 UTF-16 code units — offsets are
+    # in code units, not code points.
+    body = "😀 hi ￼ and ￼"
+    spans = [
+        {"start": 6, "length": 1, "number": ACCOUNT, "uuid": ""},
+        {"start": 12, "length": 1, "number": "", "uuid": "u-bob"},
+    ]
+    names = {ACCOUNT: "Alice", "u-bob": "Bob"}
+    out = sg.resolve_mentions(body, spans, lambda sp: names[sp["number"] or sp["uuid"]])
+    assert out == "😀 hi @Alice and @Bob"
+    # Out-of-range span is skipped; a stray placeholder never survives.
+    assert sg.resolve_mentions("x ￼", [{"start": 99, "length": 1}], lambda sp: "Z") == "x @someone"
+
+
+def test_parse_mention_spans_quote_text_and_group_name() -> None:
+    env = _parse_envelope(
+        _group_line(
+            CODY,
+            "hi ￼",
+            mentions=[{"number": ACCOUNT, "uuid": "u-alice", "start": 3, "length": 1, "name": ACCOUNT}],
+            quote={"id": 5, "authorNumber": ACCOUNT, "text": "earlier thing"},
+        )
+    )
+    assert env.mention_spans == [
+        {"start": 3, "length": 1, "number": ACCOUNT, "uuid": "u-alice", "name": ACCOUNT}
+    ]
+    assert env.quote_text == "earlier thing"
+    raw = json.loads(_group_line(CODY, "yo"))
+    raw["envelope"]["dataMessage"]["groupInfo"]["groupName"] = "The Cult of Ghibbles"
+    assert _parse_envelope(json.dumps(raw)).group_name == "The Cult of Ghibbles"
+
+
+def test_route_resolves_mentions_and_counts_self_mention_as_addressed() -> None:
+    t = SignalTransport(signal_client=_FakeRPC())
+    ctx = _ctx(_book())
+    # Live repro: Cody (uuid-only sender) sends "hi @alice"; signal-cli
+    # delivered "hi ￼" + a mention of our account.
+    ev = t._route_group_envelope(
+        ctx,
+        _env(
+            CODY_UUID,
+            "hi ￼",
+            1,
+            source_name="Cody Heffner",
+            mentions=[{"number": ACCOUNT, "uuid": "u-alice", "start": 3, "length": 1}],
+        ),
+    )
+    assert ev is not None and not ev.actionable
+    assert ev.envelope.body == "hi @Alice"
+    inbound = [kw for n, kw in ctx._events_list if n == "signal_group_inbound"]
+    assert inbound[-1]["addressed_by"] == "mention"
+    # Mention of a known member (Jason) and of a member we've seen speak.
+    t.group_rate_limiter = sg.GroupRateLimiter(min_gap_s=0.0)
+    ev = t._route_group_envelope(
+        ctx,
+        _env(
+            MIKE,
+            "￼ ￼ Alice look",
+            2,
+            mentions=[
+                {"number": JASON, "uuid": "u-j", "start": 0, "length": 1},
+                {"number": "", "uuid": CODY_UUID, "start": 2, "length": 1},
+            ],
+        ),
+    )
+    assert ev is not None and ev.envelope.body == "@Jason @Cody Heffner Alice look"
+
+
+def test_route_self_mention_by_uuid_only() -> None:
+    t = SignalTransport(signal_client=_FakeRPC())
+    t._self_uuid = "u-alice"
+    ctx = _ctx(_book())
+    ev = t._route_group_envelope(
+        ctx,
+        _env(CODY, "￼ yo", 1, mentions=[{"uuid": "u-alice", "start": 0, "length": 1}]),
+    )
+    assert ev is not None and ev.envelope.body == "@Alice yo"
+
+
+def test_group_name_lookup_cached_and_used_in_prompt() -> None:
+    calls: list = []
+
+    class RPC(_FakeRPC):
+        async def list_groups(self):
+            calls.append(1)
+            return [{"id": GID, "name": "The Cult of Ghibbles"}, {"id": "x", "name": None}]
+
+        async def self_uuid(self):
+            return "u-alice"
+
+    t = SignalTransport(signal_client=RPC())
+    ctx = _ctx(_book())
+    env = _env(CODY, "Alice hi", 1)
+    asyncio.run(t._ensure_group_meta(ctx, env))
+    asyncio.run(t._ensure_group_meta(ctx, _env(CODY, "Alice again", 2)))
+    assert calls == [1]
+    assert t._self_uuid == "u-alice"
+    assert t.group_label(GID) == "The Cult of Ghibbles"
+    prompt = t.build_group_prompt(
+        sender_name="Cody", stamp="now", batch=[SignalEvent(envelope=env, sender_name="Cody")], owner_name="Jason"
+    )
+    assert '"The Cult of Ghibbles"' in prompt and "group E8Tm" not in prompt
+    # Non-allowlisted groups never trigger an RPC lookup.
+    t2 = SignalTransport(signal_client=RPC())
+    calls.clear()
+    asyncio.run(t2._ensure_group_meta(ctx, _env(CODY, "x", 3, gid=OTHER_GID)))
+    assert calls == []
+
+
+def test_group_name_lookup_failure_falls_back_and_throttles() -> None:
+    calls: list = []
+
+    class RPC(_FakeRPC):
+        async def list_groups(self):
+            calls.append(1)
+            raise RuntimeError("rpc down")
+
+    t = SignalTransport(signal_client=RPC())
+    ctx = _ctx(_book())
+    asyncio.run(t._ensure_group_meta(ctx, _env(CODY, "a", 1)))
+    asyncio.run(t._ensure_group_meta(ctx, _env(CODY, "b", 2)))
+    assert calls == [1]
+    assert t.group_label(GID) == f"group {GID[:8]}"
+
+
+def test_group_prompt_shows_quote_context() -> None:
+    t = SignalTransport(signal_client=_FakeRPC())
+    env = _env(CODY, "what did you mean?", 5, quote={"id": 1, "authorNumber": ACCOUNT, "text": "I'm a teapot"})
+    prompt = t.build_group_prompt(
+        sender_name="Cody", stamp="now", batch=[SignalEvent(envelope=env, sender_name="Cody")], owner_name="Jason"
+    )
+    assert '(replying to you: "I\'m a teapot")' in prompt
+
+
+def test_acl_member_may_read_only_turn_attachments() -> None:
+    acl = sg.GroupTurnACL(group_id=GID, actionable=False, readable_paths=frozenset({"/att/photo.jpg"}))
+    assert acl.tool_allowed("Read", {"file_path": "/att/photo.jpg"})
+    assert not acl.tool_allowed("Read", {"file_path": "/att/../att/other.jpg"})
+    assert not acl.tool_allowed("Read", {"file_path": "/home/alice/alice-mind/cortex-memory/people/jason.md"})
+    assert not acl.tool_allowed("Read", None)
+    assert not acl.tool_allowed("Bash", {"file_path": "/att/photo.jpg"})
+    # No attachments → Read stays blocked entirely.
+    assert not sg.GroupTurnACL(group_id=GID, actionable=False).tool_allowed("Read", {"file_path": "/att/photo.jpg"})
+
+
+def test_pretooluse_hook_allows_member_attachment_read(cfg, monkeypatch) -> None:
+    d = _daemon(cfg, monkeypatch)
+    d._current_group_acl = sg.GroupTurnACL(
+        group_id=GID, actionable=False, readable_paths=frozenset({"/att/p.jpg"})
+    )
+    ok = asyncio.run(
+        d._pretooluse_hook({"tool_name": "Read", "tool_input": {"file_path": "/att/p.jpg"}}, "t", None)
+    )
+    assert ok == {}
+    denied = asyncio.run(
+        d._pretooluse_hook({"tool_name": "Read", "tool_input": {"file_path": "/etc/passwd"}}, "t", None)
+    )
+    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"

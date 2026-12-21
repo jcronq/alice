@@ -2071,7 +2071,9 @@ class SpeakingDaemon:
         # Checked BEFORE Task interception so a denied Agent call never
         # dispatches a background worker as a side effect.
         acl = getattr(self, "_current_group_acl", None)
-        if acl is not None and not acl.tool_allowed(tool_name):
+        if acl is not None and not acl.tool_allowed(
+            tool_name, input_data.get("tool_input")
+        ):
             acl.denied.append(tool_name)
             with contextlib.suppress(Exception):
                 self.events.emit(
