@@ -304,13 +304,17 @@ def test_engines_stream_words_on_the_array_timeline(monkeypatch):
 def test_healthz_idle_s_tracks_voice_and_chat_activity(client, monkeypatch):
     """deploy.sh restarts only after 60 s with no chat / voice activity."""
     import time as _t
+
+    from fastapi.testclient import TestClient
+
+    host = TestClient(main.app, client=("127.0.0.1", 50000))   # deploy.sh's curl on the host
     monkeypatch.setattr(voice, "_LAST_ACTIVITY", [_t.monotonic() - 100])
-    assert client.get("/healthz").json()["idle_s"] >= 100
+    assert host.get("/healthz").json()["idle_s"] >= 100
     with client.websocket_connect("/api/voice/stream") as ws:
         ws.send_text(json.dumps({"type": "start", "id": "z"}))
         ws.send_bytes(pcm16(silence(0.1)))
         ws.send_text(json.dumps({"type": "cancel", "id": "z"}))
-    assert client.get("/healthz").json()["idle_s"] < 5
+    assert host.get("/healthz").json()["idle_s"] < 5
     voice._LAST_ACTIVITY[0] = _t.monotonic() - 100
     client.post("/api/voice/transcribe")                # any voice / chat POST counts, even a bad one
-    assert client.get("/healthz").json()["idle_s"] < 5
+    assert host.get("/healthz").json()["idle_s"] < 5

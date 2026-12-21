@@ -101,9 +101,11 @@ def test_group_words_takes_off_the_pad():
     ws = voice.group_words([" Turn", " off", " the", " ligh", "ts."], [0.5, 0.9, 1.1, 1.3, 1.5],
                            [0.9, 1.1, 1.3, 1.5, 1.8], offset=0.5)
     assert ws == [("Turn", 0.0, 0.4), ("off", 0.4, 0.6), ("the", 0.6, 0.8), ("lights.", 0.8, 1.3)]
-    # onnx-asr 0.12 (aimax1): no end timestamps → a token ends where the next starts.
+    # onnx-asr 0.12 (aimax1): no end timestamps → a token ends where the next
+    # starts; the last timed token gets LAST_TOKEN_S (#1036: ~a syllable, not
+    # one 80 ms frame — streaming end-of-turn runs from the last word's end).
     ws = voice.group_words([" Turn", " off", " ligh", "ts."], [0.5, 0.9, 1.1, 1.3], None, offset=0.5)
-    assert ws == [("Turn", 0.0, 0.4), ("off", 0.4, 0.6), ("lights.", 0.6, 0.88)]
+    assert ws == [("Turn", 0.0, 0.4), ("off", 0.4, 0.6), ("lights.", 0.6, round(0.8 + voice.LAST_TOKEN_S, 3))]
 
 
 def test_assign_tags_overlap_and_merges_same_person():

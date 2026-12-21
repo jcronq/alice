@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Playwright: conversation-mode turn-taking (web_components/alice_chat/src/
-turn-machine.js) against the real console, fakes only.
+turn-machine.js) against the real console, fakes only. VAD-clip path: the
+streaming socket is refused, so the page falls back to per-clip /transcribe.
 
 Chromium's fake mic plays a WAV per case (synthetic voiced bursts); every
 /transcribe goes to the real console (fake STT) and its response is rewritten
@@ -294,6 +295,12 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
                 pass
         await route.continue_()
 
+    # These cases script each VAD clip's transcript via /transcribe. Streaming
+    # word mode (#1036) transcribes over WS /api/voice/stream instead, where
+    # the fake STT turns any sound into words — so the socket is refused and
+    # the page runs the VAD-clip fallback these cases describe. Word mode is
+    # covered by test_turn_machine_words.py + verify_voice_conversation.py.
+    await page.route_web_socket("**/api/voice/stream", lambda ws: ws.close())
     await page.route("**/api/voice/transcribe", on_transcribe)
     await page.route("**/api/voice/speak", on_speak)
     await page.route("**/api/voice/speakable", on_speak)

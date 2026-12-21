@@ -42,8 +42,10 @@ import verify_local_backends as vlb  # noqa: E402
 from _nav import open_tab  # noqa: E402
 
 FAKE_TEXT = "Turn on the porch light, please."  # finished: adaptive end-of-turn mustn't merge
-PERIOD_S, SPEECH_AT_S, SPEECH_S = 4.5, 0.6, 3.0
-RECORD_S = 4.7  # one enrollment / PTT take always holds a whole burst
+# 3 s between bursts: past conversation mode's 2 s end-of-turn window
+# (TM_WINDOW_CONV_MS, #1029), so each burst is its own turn.
+PERIOD_S, SPEECH_AT_S, SPEECH_S = 6.0, 0.6, 3.0
+RECORD_S = 6.2  # ≥ PERIOD_S: one enrollment / PTT take always holds a whole burst
 
 FAKE_PODMAN = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -103,6 +105,11 @@ async def _browser(p, wav: Path, base: str, viewport, **kw):
     ctx = await browser.new_context(viewport=viewport, **kw)
     await ctx.grant_permissions(["microphone"], origin=base)
     page = await ctx.new_page()
+    # The cases below rewrite /transcribe responses (speaker verdicts). In
+    # conversation mode streaming (#1036) the final pass runs over WS
+    # /api/voice/stream instead; refuse it so the page uses per-clip
+    # /transcribe (its own fallback) and the rewrites apply.
+    await page.route_web_socket("**/api/voice/stream", lambda ws: ws.close())
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))

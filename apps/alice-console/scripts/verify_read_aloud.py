@@ -134,7 +134,7 @@ async def run(base: str, out: Path) -> list[str]:
         await alice.click(button="right")
         await read.wait_for(timeout=3000)
         acts = await chat.locator(".sheet-body .sheet-btn").evaluate_all("bs => bs.map(b => b.dataset.action)")
-        if acts != ["copy", "read-aloud", "reply", "rewind", "edit", "delete", "cancel"]:
+        if acts != ["copy", "copy-code", "read-aloud", "reply", "rewind", "edit", "delete", "cancel"]:  # her reply has a code block
             fails.append(f"desktop menu items: {acts!r}")
         fails += await check_menu_items(chat, "desktop")
         await page.screenshot(path=str(out / "read-menu-desktop.png"))
@@ -191,7 +191,7 @@ async def run(base: str, out: Path) -> list[str]:
         await alice.click(button="right")
         await read.wait_for(timeout=3000)
         acts = await chat.locator(".sheet-body .sheet-btn").evaluate_all("bs => bs.map(b => b.dataset.action)")
-        if acts != ["copy", "read-aloud", "reply", "cancel"]:
+        if acts != ["copy", "copy-code", "read-aloud", "reply", "cancel"]:
             fails.append(f"menu without mutate-url: {acts!r}")
         await page.screenshot(path=str(out / "read-menu-voice-only.png"))
         if errors:

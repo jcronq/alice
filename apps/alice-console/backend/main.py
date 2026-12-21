@@ -6063,13 +6063,22 @@ async def _inference_shutdown() -> None:
 # ---------- health ----------
 
 
+_PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "forwarded",
+                  "cf-connecting-ip", "cf-ray")
+
+
 @app.get("/healthz")
-async def healthz() -> dict[str, Any]:
+async def healthz(request: Request) -> dict[str, Any]:
     # Unauthenticated: liveness + what deploy.sh's idle-wait needs, nothing
     # about the host's config (that's on /api/me behind the session).
+    out: dict[str, Any] = {"ok": True, "chat_inflight": _CHAT_INFLIGHT}
     # idle_s: since the last chat / voice POST or streamed audio; deploy.sh
-    # restarts only after 60 s of it (Jason may be mid-conversation).
-    return {"ok": True, "chat_inflight": _CHAT_INFLIGHT, "idle_s": _voice.idle_s()}
+    # restarts only after 60 s of it (Jason may be mid-conversation). It says
+    # when someone is using the console, so only a direct loopback caller
+    # (deploy.sh's curl on the host) gets it — never via Caddy / the tunnel.
+    if _security._peer_is_loopback(request) and not any(h in request.headers for h in _PROXY_HEADERS):
+        out["idle_s"] = _voice.idle_s()
+    return out
 
 
 # ---------- inference cache panel (backend/inference_cache.py) ----------
