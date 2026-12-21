@@ -1009,18 +1009,60 @@ async def _openai_model_ids(base_url: str, key: str) -> tuple[list[str], str | N
     return ids, err
 
 
-def _pi_registered_models() -> list[str]:
-    """``<provider>/<id>`` for every model in pi-models.json."""
-    out: list[str] = []
+def _pi_registry() -> tuple[set[str], list[str], str | None]:
+    """(providers, ``<provider>/<id>`` models, read error) from pi-models.json."""
     try:
         data = json.loads(PI_MODELS_JSON.read_text())
-    except Exception:
-        return out
-    for prov, body in ((data or {}).get("providers") or {}).items():
-        for mo in (body or {}).get("models") or []:
+        provs = (data or {}).get("providers") or {}
+        if not isinstance(provs, dict):
+            raise ValueError("providers is not an object")
+    except Exception as e:
+        return set(), [], f"{PI_MODELS_JSON}: {type(e).__name__}: {e}"
+    out: list[str] = []
+    for prov, body in provs.items():
+        models = (body.get("models") or []) if isinstance(body, dict) else []
+        for mo in models:
             if isinstance(mo, dict) and mo.get("id"):
                 out.append(f"{prov}/{mo['id']}")
-    return out
+    return set(provs), out, None
+
+
+def _pi_registered_models() -> list[str]:
+    """``<provider>/<id>`` for every model in pi-models.json."""
+    return _pi_registry()[1]
+
+
+def _is_pi_backed(harness: str | None, backend: str | None) -> bool:
+    """The runtime routes ``backend: pi`` through pi-coding-agent
+    (src/core/config/model.py); ``harness: pi`` / ``pi-mono`` imply it."""
+    return (backend or "").strip() == "pi" or (harness or "").strip() in {"pi", "pi-mono"}
+
+
+def _pi_model_problem(model: str | None) -> str | None:
+    """Why pi can't run ``model``, or None.
+
+    pi only knows a local provider's models if pi-models.json registers
+    them — an unregistered ``llm-proxy/<id>`` crashes every wake at
+    startup (2026-12-21: thinking relaunched ~1.4×/s). Local providers =
+    the console's live sources (``litellm``, ``LLM_PROXY_PROVIDER``) plus
+    any provider pi-models.json defines. Anything else (``openai-codex/…``,
+    a bare id → openai-codex) is a pi built-in and passes.
+    """
+    model = (model or "").strip()
+    if "/" not in model:
+        return None
+    prov, mid = model.split("/", 1)
+    provs, models, err = _pi_registry()
+    if prov not in provs | {"litellm", LLM_PROXY_PROVIDER}:
+        return None
+    if err:
+        return f"can't verify {model}: {err}"
+    if model in models:
+        return None
+    where = (f"provider {prov!r} has no model {mid!r}" if prov in provs
+             else f"provider {prov!r} isn't defined")
+    return (f"{model} isn't registered in pi-models.json ({where}); pi would "
+            "fail on every start. Add it under Providers first.")
 
 
 def _claude_options() -> tuple[list[dict[str, Any]], list[str], str]:
@@ -1042,7 +1084,10 @@ def _claude_options() -> tuple[list[dict[str, Any]], list[str], str]:
     return opts, errs, str(cat["source"])
 
 
-async def _local_options() -> tuple[list[dict[str, Any]], list[str], str]:
+PI_UNREGISTERED_GROUP = "Not in pi-models.json (pi can't use these)"
+
+
+async def _local_options(pi: bool = False) -> tuple[list[dict[str, Any]], list[str], str]:
     opts: list[dict[str, Any]] = []
     errs: list[str] = []
     seen: dict[str, dict[str, Any]] = {}
@@ -1067,27 +1112,42 @@ async def _local_options() -> tuple[list[dict[str, Any]], list[str], str]:
         if o.get("also"):
             o["label"] = f"{o['value']}  ·  also {', '.join(g.split(' ')[0] for g in o.pop('also'))}"
     errs.extend(e for e in (e1,) if e)  # proxy may simply not be running
+    if pi:
+        # Live /v1/models ids pi-models.json doesn't register stay visible
+        # (so it's clear why they're missing) but can't be picked.
+        for o in opts:
+            if _pi_model_problem(o["value"]):
+                o["unavailable"] = True
+                o["group"] = PI_UNREGISTERED_GROUP
+                o["label"] = f"{o['value']}  ·  not registered"
+        opts.sort(key=lambda o: bool(o.get("unavailable")))  # stable
     return opts, errs, "live"
 
 
-async def _model_options(backend: str, current: str) -> dict[str, Any]:
+async def _model_options(backend: str, current: str, harness: str = "") -> dict[str, Any]:
     backend = (backend or "").strip()
     current = (current or "").strip()
+    pi = _is_pi_backed(harness, backend)
     if backend in CLAUDE_MODEL_BACKENDS:
         kind = "claude"
         opts, errs, source = _claude_options()
     elif backend in LOCAL_MODEL_BACKENDS:
         kind = "local"
-        opts, errs, source = await _local_options()
+        opts, errs, source = await _local_options(pi=pi)
     else:
         kind, opts, errs, source = "free", [], [], "none"
-    in_list = (not current) or any(o["value"] == current for o in opts)
+    in_list = (not current) or any(
+        o["value"] == current and not o.get("unavailable") for o in opts)
+    problem = _pi_model_problem(current) if pi and current else None
+    if problem:
+        errs = [problem, *errs]
     return {
         "backend": backend,
         "kind": kind,
         "options": opts,
         "current": current,
         "current_in_list": in_list,
+        "current_unavailable": bool(problem),
         "errors": errs,
         "source": source,
     }
@@ -1316,6 +1376,16 @@ def _apply_hemisphere(hemi: str, patch: dict[str, Any]) -> dict[str, Any]:
                 del subtree["enabled"]
         else:
             subtree["enabled"] = bool(enabled_val)
+
+    # Refuse to point a pi-backed hemisphere at a model pi can't load
+    # (2026-12-21 thinking crash loop). Checked on the merged result, and
+    # only when this apply chooses the model or turns the hemisphere on —
+    # a disable-only save must always go through.
+    if any(f in patch for f in ("harness", "backend", "model")) or patch.get("enabled") is True:
+        if _is_pi_backed(subtree.get("harness"), subtree.get("backend")):
+            problem = _pi_model_problem(subtree.get("model"))
+            if problem:
+                return {"ok": False, "stage": "validate", "error": problem}
 
     import io as _io
 
@@ -5849,11 +5919,12 @@ async def structured_model_yml_get(
 async def model_options_get(
     backend: str = "",
     current: str = "",
+    harness: str = "",
     _s: dict[str, Any] = Depends(require_session),
 ) -> dict[str, Any]:
     """Dropdown options for a hemisphere card's Model field, keyed by
     the card's selected backend. See :func:`_model_options`."""
-    return await _model_options(backend, current)
+    return await _model_options(backend, current, harness)
 
 
 @app.post("/api/config/model-yml/apply-hemisphere")
