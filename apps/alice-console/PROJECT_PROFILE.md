@@ -89,7 +89,15 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
 - **Done / Snooze** → `POST /api/nav/task-action` → status-site `/api/woy/action`
   (`task-close` / `task-snooze`, tomorrow 9 AM).
 - **Pages** = status-site `pages.json` (hidden + `index` filtered; >4 → More) rendered from
-  `/<slug>.md` (markdown, active HTML stripped client-side).
+  `/<slug>.md` (markdown, active HTML stripped client-side). **Live:** the list and the open
+  page re-poll every 5 s while the tab is visible (none while hidden; at once on visible);
+  the nav re-renders only when slugs/titles change, the open page only when its markdown
+  changes (scroll kept, no "Loading…"). Rendering extras: inline-code `#RRGGBB` gets a colour
+  chip (▇ cells in that table row take the colour), tables scroll sideways, and relative
+  `assets/…` images load via `/api/nav/asset/<path>` (status-site `STATUS_DIR/assets/`,
+  images only) as thumbnails that open full size on tap. The status site's own tab row
+  polls `pages.json` the same way.
+  Test: `python3 apps/alice-console/scripts/verify_live_pages.py --out /tmp/live-pages`.
 - **About you** = `$ALICE_MIND/cortex-memory/people/<user>.md`, read-only.
 - **Usage** = Anthropic `/api/oauth/usage`, fetched server-side (token never reaches the browser).
   Token: first non-expired (`expiresAt`) of `ALICE_CONSOLE_CLAUDE_CREDENTIALS` (default

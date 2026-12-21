@@ -141,3 +141,36 @@ def test_tasks_view_passes_ask_links_http_only():
     [w] = nav.tasks_view(snap)["waiting"]
     assert w["links"] == [{"label": "Open", "url": "https://x.test/a"}, {"label": "Open →", "url": "https://y.test"}]
     assert w["detail"] == "1. a\n2. b"
+
+
+@pytest.fixture
+def asset_client(monkeypatch, tmp_path):
+    seen: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.url.path)
+        if req.url.path == "/assets/style-bible/rooms/inn.webp":
+            return httpx.Response(200, content=b"RIFFWEBP", headers={"content-type": "text/html"})
+        return httpx.Response(404)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(nav.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    app = FastAPI()
+    app.include_router(nav.build_router(lambda: {"u": "jason"}, tmp_path, "http://status", lambda: "k1"))
+    c = TestClient(app)
+    c.seen = seen  # type: ignore[attr-defined]
+    return c
+
+
+def test_asset_proxy_serves_status_site_images_as_images(asset_client):
+    r = asset_client.get("/api/nav/asset/style-bible/rooms/inn.webp")
+    assert r.status_code == 200 and r.content == b"RIFFWEBP"
+    assert r.headers["content-type"] == "image/webp"  # type from the extension, never upstream's
+    assert asset_client.get("/api/nav/asset/style-bible/rooms/missing.webp").status_code == 404
+
+
+@pytest.mark.parametrize("path", ["x.svg", "x.html", "a/../b.webp", ".x.webp", "a/b/c/d/e.webp"])
+def test_asset_proxy_rejects_non_images_and_traversal(asset_client, path):
+    assert asset_client.get(f"/api/nav/asset/{path}").status_code in (400, 404)
+    assert not [p for p in asset_client.seen if not p.endswith(".webp") or ".." in p]
