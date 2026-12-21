@@ -548,6 +548,11 @@ def _mark_chat_queued_if_busy(ctx: DaemonContext, path: pathlib.Path) -> None:
         head = (_read_frontmatter_head(path) or "").split("\n---", 1)[0]
         if not re.search(r"^type:\s*status-chat\s*$", head, re.M):
             return
+        # A principal's own console thread (``chat_thread: katie``): the
+        # queued row would land in Jason's status sidecar. Skip.
+        th = re.search(r"^chat_thread:\s*(\S+)\s*$", head, re.M)
+        if th and th.group(1).strip("\"'") not in ("", "jason"):
+            return
         m = re.search(r"^message_at:\s*(\S+)\s*$", head, re.M)
         runner = getattr(ctx, "turn_runner", None)
         if m and runner is not None and hasattr(runner, "mark_chat_queued"):
