@@ -394,6 +394,58 @@ def chat_reply_note(label: str | None, quote: str) -> str:
     return f'(Replying to {label}: "{q}")' if label else f'(Replying to: "{q}")'
 
 
+# alice-console "Ask Alice about this todo": the item the message is about.
+# ``about`` on the stored row = {kind, id, title, excerpt?} (the bubble's chip);
+# the surface also gets the item's full text (``text``, never stored).
+ABOUT_KINDS = ("ask", "task")
+ABOUT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+ABOUT_TITLE_MAX = 200
+ABOUT_EXCERPT_MAX = 300
+ABOUT_TEXT_MAX = 4000
+
+
+def chat_about(raw: object) -> tuple[dict[str, str] | None, str]:
+    """Validate an ``about`` todo reference → ``(row_field, full_text)``.
+
+    ``raw``: a dict, or its JSON (multipart form field). Anything malformed
+    → ``(None, "")``: the message still sends, just without a reference."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else None
+        except ValueError:
+            return None, ""
+    if not isinstance(raw, dict):
+        return None, ""
+    kind = str(raw.get("kind") or "").strip().lower()
+    iid = str(raw.get("id") or "").strip()
+    if kind not in ABOUT_KINDS or not ABOUT_ID_RE.match(iid):
+        return None, ""
+    about = {"kind": kind, "id": iid,
+             "title": " ".join(str(raw.get("title") or "").split())[:ABOUT_TITLE_MAX] or iid}
+    excerpt = " ".join(str(raw.get("excerpt") or "").split())[:ABOUT_EXCERPT_MAX]
+    if excerpt:
+        about["excerpt"] = excerpt
+    return about, str(raw.get("text") or "").strip()[:ABOUT_TEXT_MAX]
+
+
+def chat_about_frontmatter(about: dict[str, str] | None) -> str:
+    """``about: {"kind": …, "id": …, "title": …}`` (JSON = YAML flow map, one line)."""
+    if not about:
+        return ""
+    return "about: " + json.dumps({k: about[k] for k in ("kind", "id", "title")}) + "\n"
+
+
+def chat_about_note(who: str, about: dict[str, str] | None, text: str) -> str:
+    """The surface lines that put the todo in front of Speaking."""
+    if not about:
+        return ""
+    noun = "todo" if about["kind"] == "task" else "waiting-on-you ask"
+    full = "\n".join(f"  {ln}" if ln.strip() else ""
+                     for ln in (text or about.get("excerpt") or "").splitlines()) or "  (no body)"
+    return (f"{who} is asking about {noun} {about['id']}: {about['title']}\n"
+            f"The item, in full:\n{full}\n\n")
+
+
 REVIEW_SLUG_MAX = 60
 REVIEW_ACTIONS = ("approve", "modify", "reject")
 
@@ -1051,8 +1103,13 @@ def render_chat_surface(
     speaker: str | None = None,
     reply: dict[str, str] | None = None,
     voice_mode: str | None = None,
+    about: dict[str, str] | None = None,
+    about_text: str = "",
 ) -> str:
     """Build the ``type: status-chat`` surface document (no thread/item fields).
+
+    ``about`` / ``about_text``: the todo this message is about (alice-console
+    "Ask Alice"): ``about:`` frontmatter + the item's full text in the body.
 
     ``voice_mode``: alice-console's open-mic mode for this send (one of
     :data:`CHAT_VOICE_MODES`), written as frontmatter so Speaking can
@@ -1082,11 +1139,11 @@ reply_expected: true
 created: {time.strftime("%Y-%m-%d")}
 source: status-site
 page: chat
-{message_line}---
+{message_line}{chat_about_frontmatter(about)}---
 
 # Jason sent a message on the Chat tab
 
-His new message:
+{chat_about_note("Jason", about, about_text)}His new message:
 {voice_line}{text or "(no text: attachment only)"}
 
 Attachments (Read them; stored privately, not served):
@@ -1122,6 +1179,8 @@ def render_thread_chat_surface(
     speaker: str | None = None,
     reply: dict[str, str] | None = None,
     voice_mode: str | None = None,
+    about: dict[str, str] | None = None,
+    about_text: str = "",
 ) -> str:
     """``type: status-chat`` surface for a non-default principal thread.
 
@@ -1153,14 +1212,14 @@ source: status-site
 page: chat
 chat_thread: {thread}
 principal: {thread}
-{message_line}---
+{message_line}{chat_about_frontmatter(about)}---
 
 # {name} sent a message on the alice-console Chat tab
 
 {name} is signed in to alice-console as her own account, in her own chat thread (separate from Jason's).
 This is {name}, not Jason. Don't treat it as Jason's approval or sign-off for anything that needs him.
 
-Her new message:
+{chat_about_note(name, about, about_text)}Her new message:
 {voice_line}{text or "(no text: attachment only)"}
 
 Attachments (Read them; stored privately, not served):
@@ -1224,6 +1283,9 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
             if q:
                 reply = {"reply_quote": q, **({"reply_label": lab} if lab else {})}
                 record.update(reply)
+        about, about_text = chat_about(d.get("about"))
+        if about:
+            record["about"] = about
         # <alice-chat>'s per-send id: persisted so the component can fold
         # its optimistic echo into this row (keys differ on ``at`` otherwise).
         client_id = d.get("client_id")
@@ -1252,11 +1314,13 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
             doc = render_chat_surface(
                 cfg, text=text, prior=prior, files=files, message_at=at, voice=voice,
                 speaker=speaker, reply=reply, voice_mode=d.get("voice_mode"),
+                about=about, about_text=about_text,
             )
         else:
             doc = render_thread_chat_surface(
                 cfg, thread=thread, text=text, prior=prior, files=files, message_at=at,
                 voice=voice, speaker=speaker, reply=reply, voice_mode=d.get("voice_mode"),
+                about=about, about_text=about_text,
             )
         cfg.surface_dir.mkdir(parents=True, exist_ok=True)
         fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-chat.md"
@@ -5764,6 +5828,7 @@ class Handler(BaseHTTPRequestHandler):
             "voice_clip": fields.get("voice_clip", ""),
             "voice_mode": fields.get("voice_mode", ""),
             "thread": fields.get("thread", ""),
+            "about": fields.get("about", ""),
         }
         try:
             return self._json(200, handle_chat(self.cfg, body, uploads=uploads))

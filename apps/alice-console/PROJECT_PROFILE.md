@@ -123,6 +123,22 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   Test: `python3 apps/alice-console/scripts/verify_activity_workers.py --out /tmp/activity-shots`.
 - **Done / Snooze** → `POST /api/nav/task-action` → status-site `/api/woy/action`
   (`task-close` / `task-snooze`, tomorrow 9 AM).
+- **Ask Alice about a todo**: tap a waiting card (or its **Ask** button; Done/Snooze and links
+  inside the card don't) → Chat with a removable "About: <title>" chip on the composer
+  (`<alice-chat>.setAbout({kind, id, title})`). The next send, typed or spoken, carries
+  `about: {kind, id}`; the console looks the item up in the sender's own Tasks list
+  (`nav.resolve_about`, so title + full text come from the status site, never the browser)
+  and forwards `about: {kind: ask|task, id, title, excerpt, text}`. The status site stores
+  `about` (no `text`) on the chat row and writes the surface with an `about:` frontmatter line
+  (`{"kind", "id", "title"}` JSON) plus "Jason is asking about todo <id>: <title>" and the
+  item's full text. The bubble shows the chip; tapping it fires `alice-chat-about-open` →
+  Tasks, card highlighted. An owner's reference to an item that's gone is kept and marked
+  gone; anyone else's is dropped.
+- **Household Tasks**: items with `for: <principal id>` (woy task frontmatter / ask record)
+  are that person's. Household sessions get `/api/nav/tasks` (their items only, no notes or
+  reviews) and Done/Snooze on those only; the Tasks tab shows once they have any. The owner
+  sees everything. Browser pass (local, real `handle_chat`, desktop + iPhone 13, both people):
+  `python3 apps/alice-console/scripts/verify_todo_chat.py --out /tmp/todo-chat-shots`.
 - **Pages** = status-site `pages.json` (hidden + `index` filtered; >4 → More) rendered from
   `/<slug>.md` (markdown, active HTML stripped client-side). **Live:** the list and the open
   page re-poll every 5 s while the tab is visible (none while hidden; at once on visible);

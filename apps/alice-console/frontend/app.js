@@ -65,7 +65,8 @@
   });
 
   // Tabs a non-owner principal can open (the server enforces the rest).
-  const LIMITED_TABS = ["chat", "account"];
+  // Tasks = their own items only (backend/nav.py scopes it; the tab shows once they have any).
+  const LIMITED_TABS = ["chat", "account", "tasks"];
   let meRole = null;
 
   async function loadMe() {
