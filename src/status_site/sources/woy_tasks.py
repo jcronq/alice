@@ -297,6 +297,11 @@ def scan_woy_tasks(
             "age_seconds": max(0.0, now - ts),
             "created_epoch": ts,
         }
+        # ``for: katie`` → the item belongs to that console principal
+        # (alice-console shows it in her Tasks; nobody else's but the owner's).
+        owner = str(scalars.get("for") or "").strip().lower()
+        if owner:
+            row["for"] = owner
         out.append(row)
     # Oldest first.
     out.sort(key=lambda r: (-r["age_seconds"], r["task_id"]))
@@ -432,6 +437,8 @@ def build_card_rows(rows: Iterable[dict], *, now: float) -> list[dict]:
         }
         if context:
             card["detailsExcerpt"] = context
+        if r.get("for"):
+            card["for"] = str(r["for"])
         out.append(card)
     return out
 
