@@ -328,6 +328,10 @@ class Config:
     signal_dispatch: SignalDispatchConfig = field(
         default_factory=SignalDispatchConfig
     )
+    # Signal group-chat allowlist — group ids from ``signal.groups`` in
+    # ``alice.config.json``. Messages from any other group are dropped.
+    # Empty (default) = group chat off. See :mod:`alice_speaking.signal_group`.
+    signal_groups: tuple[str, ...] = ()
 
 
 def _load_env_file(path: pathlib.Path) -> dict[str, str]:
@@ -422,6 +426,7 @@ def load() -> Config:
 
     speaking = dict(SPEAKING_DEFAULTS)
     signal_dispatch = SignalDispatchConfig()
+    signal_groups: tuple[str, ...] = ()
     config_json = mind_dir / "config" / "alice.config.json"
     if config_json.is_file():
         try:
@@ -451,6 +456,9 @@ def load() -> Config:
                 signal_dispatch = _signal_dispatch_from_mapping(dispatch_block)
             except SignalDispatchConfigError as exc:
                 raise ValueError(f"{config_json}: {exc}") from exc
+            from ..signal_group import normalize_group_ids
+
+            signal_groups = normalize_group_ids(signal_block.get("groups"))
 
     cli_enabled_raw = (from_any("ALICE_CLI_ENABLED", "1") or "1").strip().lower()
     cli_enabled = cli_enabled_raw not in {"0", "false", "no", "off", ""}
@@ -615,6 +623,7 @@ def load() -> Config:
         allowed_senders_fallback=allowed,
         speaking=speaking,
         signal_dispatch=signal_dispatch,
+        signal_groups=signal_groups,
         cli_enabled=cli_enabled,
         cli_socket_path=cli_socket_path,
         discord_bot_token=discord_bot_token,

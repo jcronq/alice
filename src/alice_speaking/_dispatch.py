@@ -27,6 +27,7 @@ from core.sdk_compat import _short
 
 from . import missed_reply as missed_reply_module
 from . import missed_reply_recovery as missed_reply_recovery_module
+from . import signal_group
 from . import signal_outbound
 from . import slash_commands
 from . import stage_run_client as stage_run_client_module
@@ -502,18 +503,42 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     head = batch[0]
     sender_name = head.sender_name
     source = head.envelope.source
+    group_id = getattr(head.envelope, "group_id", None)
+    is_group = group_id is not None
+    # Group turns: ACL is decided per-turn (producer verified the owner
+    # by number); the gate is enforced in the PreToolUse hook and in
+    # ``_send_message`` via ``ctx._current_group_acl``. Conversation-only
+    # unless EVERY message in the batch is from the owner.
+    group_acl = (
+        signal_group.GroupTurnACL(
+            group_id=group_id,
+            actionable=all(getattr(ev, "actionable", False) for ev in batch),
+            sender_name=sender_name,
+            principal_name=getattr(
+                getattr(getattr(ctx, "_personae", None), "user", None), "name", ""
+            )
+            or "",
+        )
+        if is_group
+        else None
+    )
     # Slash-command intercept (issue #624 slice-1). Jason-only;
     # single-message batches only — multi-message batches are
     # conversational flow that the normal pipeline handles. The
     # intercept may short-circuit the turn (direct reply) or rewrite
     # the head body for ``//foo`` escapes before falling through.
-    if len(batch) == 1 and (head.envelope.body or "").startswith("/"):
+    if not is_group and len(batch) == 1 and (head.envelope.body or "").startswith("/"):
         if await _maybe_dispatch_slash(ctx, head):
             return
     # Idle tracking (issue #373): every inbound refreshes the per-channel
     # ``last seen`` timestamp and clears any prior flush flag so the
     # session-close watcher will re-arm on the next quiet window.
-    _touch_inbound(ctx, "signal", source)
+    channel = ChannelRef(
+        transport="signal",
+        address=signal_group.group_address(group_id) if is_group else source,
+        durable=True,
+    )
+    _touch_inbound(ctx, "signal", channel.address)
     quiet = is_quiet_hours(ctx.cfg.speaking)
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
@@ -537,6 +562,8 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         turn_id=turn_id,
         sender_name=sender_name,
         sender_number=source,
+        group_id=group_id,
+        group_actionable=(group_acl.actionable if group_acl else None),
         message_count=len(batch),
         inbound_chars=total_chars,
         inbound=_short(inbound_preview, 600),
@@ -562,8 +589,9 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     prev_kind = ctx._current_turn_kind
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
+    prev_group_acl = getattr(ctx, "_current_group_acl", None)
     ctx._current_turn_kind = "signal"
-    channel = ChannelRef(transport="signal", address=source, durable=True)
+    ctx._current_group_acl = group_acl
     ctx._current_reply_channel = channel
     ctx._current_principal_display_name = sender_name
     # Reset the drain-stopper for this turn — Alice hasn't replied
@@ -587,13 +615,38 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     try:
         now = datetime.datetime.now().astimezone()
         stamp = now.strftime("%A, %B %-d, %Y at %-I:%M %p %Z")
-        prompt = ctx.signal_transport.build_prompt(
-            sender_name=sender_name, stamp=stamp, batch=batch
+        if is_group:
+            personae = getattr(ctx, "_personae", None)
+            prompt = ctx.signal_transport.build_group_prompt(
+                sender_name=sender_name,
+                stamp=stamp,
+                batch=batch,
+                owner_name=getattr(getattr(personae, "user", None), "name", "") or "",
+            )
+        else:
+            prompt = ctx.signal_transport.build_prompt(
+                sender_name=sender_name, stamp=stamp, batch=batch
+            )
+            prompt = _with_outbound_awareness(ctx, prompt, source, turn_id)
+        await ctx._run_turn(
+            prompt, turn_id=turn_id, outbound_recipient=channel.address
         )
-        prompt = _with_outbound_awareness(ctx, prompt, source, turn_id)
-        await ctx._run_turn(prompt, turn_id=turn_id, outbound_recipient=source)
         if ctx._turn_did_send:
             terminal_state = "replied"
+        elif is_group:
+            # Group guardrail: silence is a legitimate choice in a group
+            # chat, and an apology/fallback posted to the whole room is
+            # worse than nothing. Record it; never send a fallback into
+            # the group (and never to the member's DM).
+            with contextlib.suppress(Exception):
+                ctx.events.emit(
+                    "signal_group_no_reply",
+                    turn_id=turn_id,
+                    group_id=group_id,
+                    sender_number=source,
+                    sender_name=sender_name,
+                    actionable=group_acl.actionable if group_acl else False,
+                )
         else:
             # Missed-reply guardrail: turn finished cleanly but Alice
             # never called send_message. Send a principal-aware fallback
@@ -622,15 +675,19 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     except Exception as exc:  # noqa: BLE001
         log.exception("turn failed for %s", sender_name)
         error = f"{type(exc).__name__}: {exc}"
-        with contextlib.suppress(Exception):
-            # Signal turn errors bypass the quiet queue too — same rule
-            # applies to error notices as to replies.
-            await ctx.signal_transport.send(
-                OutboundMessage(
-                    destination=channel,
-                    text=f"Hit an error ({type(exc).__name__}). Session preserved — reply to retry.",
+        # In a group, only the owner's turns get an error notice (in the
+        # group). Members never see internals.
+        notify_error = not is_group or (group_acl is not None and group_acl.actionable)
+        if notify_error:
+            with contextlib.suppress(Exception):
+                # Signal turn errors bypass the quiet queue too — same rule
+                # applies to error notices as to replies.
+                await ctx.signal_transport.send(
+                    OutboundMessage(
+                        destination=channel,
+                        text=f"Hit an error ({type(exc).__name__}). Session preserved — reply to retry.",
+                    )
                 )
-            )
     finally:
         # Drain any messages that arrived for this channel mid-turn
         # but didn't get injected (tool-less turn). They go back onto
@@ -639,6 +696,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
+        ctx._current_group_acl = prev_group_acl
         for ev in batch:
             with contextlib.suppress(Exception):
                 await ctx.signal_transport.set_message_state(

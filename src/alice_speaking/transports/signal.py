@@ -39,6 +39,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Optional
 
+from .. import signal_group
 from ..infra.signal_rpc import SignalEnvelope
 from ..internal.inbound_journal import JournaledQueue
 from ..signal_dispatch import forward_to_a2a, forward_token
@@ -154,6 +155,20 @@ class SignalEvent:
 
     envelope: SignalEnvelope
     sender_name: str
+    # Group turns only: True when the sender is the owner (Jason). A
+    # non-actionable group event drives a conversation-only turn.
+    actionable: bool = False
+
+    @property
+    def group_id(self) -> Optional[str]:
+        return getattr(self.envelope, "group_id", None)
+
+    @property
+    def batch_key(self) -> tuple[Optional[str], str]:
+        """Events batch together only within one (group, sender) pair —
+        a group message never shares a turn with a DM, and two members
+        never share a group turn (so ACL stays per-sender)."""
+        return (self.group_id, self.envelope.source)
 
 
 log = logging.getLogger(__name__)
@@ -205,6 +220,11 @@ class SignalTransport:
         # this for non-gateway tenants sharing an account.
         self._outbound_only: bool = False
         self._consume_task: Optional[asyncio.Task] = None
+        # Group chat state (see :mod:`alice_speaking.signal_group`).
+        self.group_history = signal_group.GroupHistory()
+        self.group_rate_limiter = signal_group.GroupRateLimiter()
+        # (group_id, source) pairs already logged as group-only principals.
+        self._group_principals_seen: set[tuple[str, str]] = set()
 
     # ------------------------------------------------------------------
     # Lifecycle (no-op — SignalClient lifecycle stays on the daemon)
@@ -275,6 +295,54 @@ class SignalTransport:
             "speaking.turn.signal",
             sender_name=sender_name,
             stamp=stamp,
+            messages=messages,
+            capability=capability_prompt_fragment("signal", SIGNAL_CAPS),
+        )
+
+    def build_group_prompt(
+        self,
+        *,
+        sender_name: str,
+        stamp: str,
+        batch: list[SignalEvent],
+        owner_name: str,
+    ) -> str:
+        """Per-turn prompt for a group turn: ACL framing, recent group
+        history (context only), the addressing message(s), etiquette."""
+        from prompts import load as load_prompt
+        from ..domain.render import capability_prompt_fragment
+
+        head = batch[0]
+        gid = head.group_id or ""
+        actionable = all(ev.actionable for ev in batch)
+        history = signal_group.render_history(
+            self.group_history.recent(gid, before=head.envelope.timestamp / 1000.0)
+        )
+        messages = []
+        for ev in batch:
+            env = ev.envelope
+            messages.append(
+                {
+                    "body": env.body or "(no text — attachment only)",
+                    "attachments": [
+                        {
+                            "path": att.path,
+                            "content_type": att.content_type,
+                            "filename": att.filename,
+                        }
+                        for att in env.attachments
+                    ],
+                    "timestamp_str": _format_envelope_time(env.timestamp),
+                }
+            )
+        return load_prompt(
+            "speaking.turn.signal_group",
+            group_label=f"group {gid[:8]}",
+            sender_name=sender_name,
+            stamp=stamp,
+            actionable=actionable,
+            owner_name=owner_name or "the operator",
+            history=history,
             messages=messages,
             capability=capability_prompt_fragment("signal", SIGNAL_CAPS),
         )
@@ -355,6 +423,11 @@ class SignalTransport:
         from .base import ChannelRef
 
         async for env in self._signal.receive():
+            if getattr(env, "group_id", None) is not None:
+                event = self._route_group_envelope(ctx, env)
+                if event is not None:
+                    await self._inbox.put(event)
+                continue
             if not ctx.address_book.is_allowed("signal", env.source):
                 log.info("ignoring envelope from %s", env.source)
                 continue
@@ -474,6 +547,103 @@ class SignalTransport:
                 continue
             await self._inbox.put(event)
 
+    def _route_group_envelope(
+        self, ctx: DaemonContext, env: SignalEnvelope
+    ) -> Optional["SignalEvent"]:
+        """Apply the group policy to one inbound group message.
+
+        Returns a :class:`SignalEvent` when a group turn should run, else
+        ``None`` (dropped, or recorded in the history buffer only). Group
+        messages bypass the 1:1 unknown-number filter (members of an
+        allowlisted group may talk), the A2A forward rules (those are for
+        DMs) and the mid-turn divert (a member's text must never be
+        stitched into another sender's — possibly actionable — turn).
+        """
+        gid = env.group_id or ""
+        cfg = getattr(ctx, "cfg", None)
+        allowed_groups = getattr(cfg, "signal_groups", ()) or ()
+        book = ctx.address_book
+        record = book.lookup_by_native("signal", env.source)
+        personae = getattr(ctx, "_personae", None)
+        owner_name = getattr(getattr(personae, "user", None), "name", None)
+        agent_name = getattr(getattr(personae, "agent", None), "name", None) or ""
+        is_owner = signal_group.is_owner_source(book, owner_name, env.source)
+        if record is not None:
+            sender_name = record.display_name
+        else:
+            sender_name = env.source_name or env.source
+        account = getattr(self._signal, "account", "") or ""
+
+        # Cheap pre-checks before dedup / addressed detection.
+        if gid not in allowed_groups:
+            log.info("ignoring group message from non-allowlisted group %s", gid)
+            return None
+        if ctx.dedup.seen(env.timestamp):
+            log.debug("duplicate group ts=%d; skipping", env.timestamp)
+            return None
+        ctx.dedup.mark(env.timestamp)
+
+        if record is None and (gid, env.source) not in self._group_principals_seen:
+            self._group_principals_seen.add((gid, env.source))
+            log.info(
+                "group-only principal: %s (%s) in group %s",
+                sender_name, env.source, gid,
+            )
+            with contextlib.suppress(Exception):
+                ctx.events.emit(
+                    "signal_group_principal",
+                    group_id=gid,
+                    source=env.source,
+                    display_name=sender_name,
+                    scope="group-only",
+                )
+
+        addressed_by = signal_group.is_addressed(
+            body=env.body,
+            agent_name=agent_name,
+            account=account,
+            mentions=env.mentions,
+            quote_author=env.quote_author,
+            alice_spoke_at=self.group_history.alice_spoke_at(gid),
+        )
+        decision = signal_group.decide(
+            group_id=gid,
+            allowed_groups=allowed_groups,
+            source=env.source,
+            account=account,
+            is_owner=is_owner,
+            blocked=record is not None and not record.allowed,
+            addressed_by=addressed_by,
+            quiet=signal_group.in_group_quiet_hours(),
+            rate_ok=lambda: self.group_rate_limiter.allow(gid),
+        )
+        with contextlib.suppress(Exception):
+            ctx.events.emit(
+                "signal_group_inbound",
+                group_id=gid,
+                source=env.source,
+                sender_name=sender_name,
+                action=decision.action,
+                reason=decision.reason,
+                addressed_by=decision.addressed_by,
+                actionable=decision.actionable,
+            )
+        if decision.action == "drop":
+            log.info("dropping group message from %s: %s", env.source, decision.reason)
+            return None
+        # Every non-dropped message becomes context for later group turns.
+        body = env.body or ""
+        if env.attachments:
+            body = (body + f" [+{len(env.attachments)} attachment(s)]").strip()
+        self.group_history.add(
+            gid, sender_name, body, at=env.timestamp / 1000.0
+        )
+        if decision.action != "turn":
+            return None
+        return SignalEvent(
+            envelope=env, sender_name=sender_name, actionable=decision.actionable
+        )
+
     async def _consume(self, ctx: DaemonContext) -> None:
         """Drain the inbox in same-sender bursts and run one turn per burst."""
         from .._dispatch import handle_signal
@@ -534,7 +704,7 @@ class SignalTransport:
             except asyncio.QueueEmpty:
                 break
             self._inbox.task_done()
-            if ev.envelope.source == head.envelope.source:
+            if ev.batch_key == head.batch_key:
                 batch.append(ev)
             else:
                 held.append(ev)
@@ -585,6 +755,11 @@ class SignalTransport:
             return 0
 
         recipient = out.destination.address
+        group_id = signal_group.parse_group_address(recipient)
+        if group_id is not None:
+            # Alice's own group replies are context for later group turns
+            # (and open the "active exchange" window for follow-up questions).
+            self.group_history.add(group_id, "", out.text, from_alice=True)
         attachments = list(out.attachments) if out.attachments else None
         total = len(chunks)
         for i, chunk in enumerate(chunks, start=1):
@@ -638,6 +813,10 @@ class SignalTransport:
         Unknown states are logged and skipped. Reactions are cosmetic;
         any RPC failure is swallowed rather than failing the turn.
         """
+        if signal_group.parse_group_address(channel.address) is not None:
+            # No 👀/✅ state reactions in group chats — noisy for everyone
+            # else in the room, and the author isn't the channel address.
+            return
         emoji = _STATE_EMOJI.get(state)
         if not emoji:
             log.warning("unknown signal message state %r; skipping", state)
