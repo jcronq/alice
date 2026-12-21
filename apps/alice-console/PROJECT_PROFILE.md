@@ -82,12 +82,22 @@ elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
 - Add a person: `scripts/add_principal.py katie --email <her CF Access email>`
   → prints a one-time **setup link**. More links / recovery:
   `scripts/setup_link.py <id> [--append ~/.alice-secrets/console-setup-links.txt]`.
-  Home links work only at `https://console-home.jcronq.com` on the home network.
-- Home HTTPS = the cozyhem-tls Caddy (jcronq/cozyhem-engine `deploy/tls/Caddyfile`,
-  `console-home.jcronq.com` block → `127.0.0.1:8089`). `tls/` here is retired.
+  Links are `https://console.jcronq.com/setup#…` and work only from the home
+  network (`--break-glass` = a console-home link, for an internet outage).
+- **One address, home and away (split-horizon DNS):** `console.jcronq.com`.
+  Away: Cloudflare tunnel (Access + passkey). Home: UniFi local DNS record
+  (UDM 10.20.30.1) → cozyhem-tls Caddy (jcronq/cozyhem-engine `deploy/tls/Caddyfile`)
+  → the console's loopback **home-proxy listener 127.0.0.1:8088** (passkey only,
+  no Cloudflare). `backend/serve.py` binds both listeners; `security.via_home_proxy`
+  / `via_tunnel` / `is_lan_request` decide the path by the listener, never by
+  Host (both paths send `console.jcronq.com`). One RP ID, so one passkey per
+  device works both ways. Phones with iCloud Private Relay / private DNS (or
+  any client not using the UDM for DNS) take the tunnel at home: still works.
+  `console-home.jcronq.com` (public A → LAN IP) = break-glass, its own RP; not
+  handed out. `tls/` here is retired.
 - `ALICE_CONSOLE_PASSKEY_ONLY=1` in console.env = no passwords anywhere and plain
-  http → the https home address. Only flip it once the owner has a passkey on
-  console-home (`jq '.credentials[].rp_id' passkeys.json`).
+  http → https://console.jcronq.com. Only flip it once the owner has a passkey on
+  console.jcronq.com (`jq '.credentials[].rp_id' passkeys.json`).
 - Details + invariants: `security/RED_TEAM.md` → "Multi-user".
 
 ## Navigation
@@ -718,13 +728,11 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   accuracy per variant and latency. CPU only.
 - **Secure context:** browsers only grant the mic on https (or localhost). Plain
   `http://10.20.30.177:8089` shows "Voice needs a secure (https) page".
-  - **LAN:** `https://console-home.jcronq.com`. A real Let's Encrypt cert via Cloudflare DNS-01,
-    served by Caddy (`tls/`) on aimax1 :443 → :8089. The A record is the LAN IP, so it is not
-    internet-reachable, and devices need no setup. See `tls/README.md`.
+  - **Everywhere:** `https://console.jcronq.com`. At home (UniFi local DNS) a real Let's
+    Encrypt cert via Cloudflare DNS-01 on the cozyhem-tls Caddy :443 → 127.0.0.1:8088; away
+    the Cloudflare tunnel (`tunnel/`, behind Access). Break-glass: `https://console-home.jcronq.com`.
   - **LAN, Bazzite (experimental):** `https://console-bazzite.jcronq.com:8443`. The same Caddy
     image runs as a rootless-podman Quadlet on :8443 → :8189 (no sudo for <1024).
-  - **Internet:** `tunnel/` (Cloudflare Tunnel behind Cloudflare Access). Not live yet; see
-    `tunnel/README.md`.
 - **GPU speech separation** (`backend/gpu_voice.py` → `gpu_voice/`, the `alice-voice-gpu`
   service on the grandparents' 3070 box over WireGuard): `separate(wav) → [wav, wav]` with
   SepFormer, for a later diarization worker. Not wired into STT; TTS stays Kokoro. Any failure
@@ -796,8 +804,9 @@ Never run chat/e2e passes against a live Alice beyond one short "ping".
 
 ## Ports
 
-- **8089** aimax1 console, **8189** Bazzite console (bind 0.0.0.0)
-- **443 / 80** aimax1 — `alice-console-tls` Caddy (https://console-home.jcronq.com → :8089; 80 only redirects)
+- **8089** aimax1 console, **8189** Bazzite console (bind 0.0.0.0; cloudflared → 127.0.0.1:8089)
+- **8088** console home-proxy listener (bind 127.0.0.1 only; the home Caddy's upstream)
+- **443** aimax1 — `cozyhem-tls` Caddy (console.jcronq.com at home + console-home → 127.0.0.1:8088)
 - **8443 / 8180** Bazzite — `alice-console-tls` Quadlet Caddy (https://console-bazzite.jcronq.com:8443 → :8189; 8180 only redirects)
 - 8095 — status-site (statussite chat backend)
 - 4000 — LiteLLM (Models tab, read-only); 4100 — alice-llm-proxy

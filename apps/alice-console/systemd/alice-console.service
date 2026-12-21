@@ -12,12 +12,16 @@ Type=simple
 Environment=PYTHONUNBUFFERED=1
 Environment=HOME=%h
 Environment=ALICE_CONSOLE_PORT=8089
+Environment=ALICE_CONSOLE_HOME_PROXY_PORT=8088
 EnvironmentFile=-%h/.config/alice-console/console.env
 WorkingDirectory=@ROOT@/apps/alice-console
-# --proxy-headers trusts X-Forwarded-Proto/-For ONLY from 127.0.0.1
-# (cloudflared): tunnel requests get Secure cookies + the real client IP
-# for login rate limiting; a LAN client can't spoof either.
-ExecStart=@ROOT@/apps/alice-console/venv/bin/uvicorn backend.main:app --host 0.0.0.0 --port ${ALICE_CONSOLE_PORT} --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-server-header --log-level info
+# backend/serve.py = uvicorn on two listeners: 0.0.0.0:$ALICE_CONSOLE_PORT
+# (LAN http + cloudflared's ingress) and 127.0.0.1:$ALICE_CONSOLE_HOME_PROXY_PORT
+# (only the home https Caddy; split-horizon console.jcronq.com). Proxy
+# headers (X-Forwarded-Proto/-For) are trusted ONLY from 127.0.0.1:
+# tunnel/Caddy requests get Secure cookies + the real client IP; a LAN
+# client can't spoof either.
+ExecStart=@ROOT@/apps/alice-console/venv/bin/python -m backend.serve
 Restart=on-failure
 RestartSec=3
 

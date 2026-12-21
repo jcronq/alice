@@ -80,7 +80,7 @@ def home(tmp_path, monkeypatch):
     (d / "auth.json").write_text(json.dumps(jason))
     (d / "passkeys.json").write_text(json.dumps({
         "user_id": _b64(b"j" * 32),
-        "credentials": [{"id": "JASONCRED", "public_key": "x", "sign_count": 3,
+        "credentials": [{"id": "SkFTT05DUkVE", "public_key": "x", "sign_count": 3,  # id = b64url("JASONCRED")
                          "rp_id": "console.jcronq.com", "label": "Jason's iPhone",
                          "created": "2026-12-20", "last_used": None}],
     }))
@@ -111,7 +111,7 @@ def _add_katie(d: Path, *extra: str) -> str:
     assert out.returncode == 0, out.stderr
     pr.REGISTRY.clear()
     url = next(ln for ln in out.stdout.splitlines() if ln.startswith("https://"))
-    assert url.startswith("https://console-home.jcronq.com/setup#")
+    assert url.startswith("https://console.jcronq.com/setup#")
     return url.split("#", 1)[1]
 
 
@@ -126,6 +126,38 @@ def _cookie_for(d: Path, pid: str, at: float | None = None) -> str:
 
 def _client(peer=LAN, base="http://10.20.30.177:8089") -> TestClient:
     return TestClient(main.app, base_url=base, client=peer)
+
+
+class _OnSocket:
+    """ASGI wrapper: the request arrived on this local socket (scope
+    ``server``), the way uvicorn reports the listener it accepted on."""
+
+    def __init__(self, app, server):
+        self.app, self.server = app, server
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            scope = {**scope, "server": self.server}
+        await self.app(scope, receive, send)
+
+
+HOME_PROXY = ("127.0.0.1", 8088)
+
+
+def _home_client(peer=LAN, base="https://console.jcronq.com") -> TestClient:
+    """At home on the one address: UniFi local DNS → cozyhem-tls Caddy →
+    the console's 127.0.0.1:8088 listener; ``peer`` = the client address
+    uvicorn took from Caddy's X-Forwarded-For."""
+    return TestClient(_OnSocket(main.app, HOME_PROXY), base_url=base, client=peer)
+
+
+def _proxied_client(server, peer=LOOPBACK, base="http://127.0.0.1:8089") -> TestClient:
+    """The real uvicorn proxy-header handling in front of the app (trusts
+    X-Forwarded-* from 127.0.0.1 only), on a given listener."""
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    return TestClient(_OnSocket(ProxyHeadersMiddleware(main.app, trusted_hosts="127.0.0.1"), server),
+                      base_url=base, client=peer)
 
 
 def _login(c, user, pw, **kw):
@@ -253,22 +285,28 @@ def _setup(c, token, a, origin, label="Katie's iPhone"):
 
 def test_home_setup_link_enrolls_passkey_and_signs_in(home, soft):
     token = _add_katie(home["dir"])
-    c = _client(LAN, base=HOME)
-    r = _setup(c, token, soft, HOME)
+    c = _home_client(LAN)
+    r = _setup(c, token, soft, TUNNEL)
     assert r.status_code == 200, r.text
     me = c.get("/api/me").json()
-    assert me["principal"] == "katie" and me["role"] == "household"
+    assert me["principal"] == "katie" and me["role"] == "household" and me["lan"] is True
     store = json.loads((home["dir"] / "users/katie/passkeys.json").read_text())
-    assert [x["rp_id"] for x in store["credentials"]] == ["console-home.jcronq.com"]
+    assert [x["rp_id"] for x in store["credentials"]] == ["console.jcronq.com"]
     assert (home["dir"] / "users/katie/passkeys.json").stat().st_mode & 0o077 == 0
     # Single use.
-    again = _setup(_client(("10.20.30.70", 1), base=HOME), token, SoftAuthenticator(), HOME)
+    again = _setup(_home_client(("10.20.30.70", 1)), token, SoftAuthenticator(), TUNNEL)
     assert again.status_code == 401
-    # Her passkey now signs her in at home.
-    fresh = _client(("10.20.30.71", 1), base=HOME)
+    # Her passkey now signs her in at home…
+    fresh = _home_client(("10.20.30.71", 1))
     lo = fresh.post("/login/passkey/options").json()
-    assert fresh.post("/login/passkey/verify", json=soft.get(lo, HOME)).status_code == 200
+    assert fresh.post("/login/passkey/verify", json=soft.get(lo, TUNNEL)).status_code == 200
     assert fresh.get("/api/me").json()["principal"] == "katie"
+    # …and away, through the tunnel: same address, same RP, same passkey.
+    away = _client(PUBLIC_IP, base=TUNNEL)
+    lo = away.post("/login/passkey/options").json()
+    assert away.post("/login/passkey/verify", json=soft.get(lo, TUNNEL)).status_code == 200
+    me = away.get("/api/me").json()
+    assert me["principal"] == "katie" and me["lan"] is False
     # Jason's files untouched throughout.
     for n, b in home["before"].items():
         assert (home["dir"] / n).read_bytes() == b
@@ -277,18 +315,91 @@ def test_home_setup_link_enrolls_passkey_and_signs_in(home, soft):
 def test_home_setup_link_refused_off_lan_or_wrong_host(home, soft):
     token = _add_katie(home["dir"])
     cases = [
-        _client(PUBLIC_IP, base=HOME),                         # public client IP
-        _client(LAN, base="http://console-home.jcronq.com"),   # plain http
+        _home_client(PUBLIC_IP),                               # public client IP via Caddy
+        _client(PUBLIC_IP, base=TUNNEL),                       # the tunnel: same name, not home
+        _client(LAN, base=TUNNEL),                             # main listener, tunnel host
+        _client(LAN, base="http://console.jcronq.com"),        # plain http
         _client(LAN, base="http://10.20.30.177:8089"),         # LAN http
-        _client(PUBLIC_IP, base=TUNNEL),                       # wrong address
+        _client(LAN, base=HOME),                               # break-glass name: other RP
+        _home_client(LAN, base=HOME),
     ]
     for c in cases:
         assert c.post("/setup/passkey/options", json={"token": token}).status_code in (400, 403), c.base_url
-    cf = _client(LAN, base=HOME)
-    assert cf.post("/setup/passkey/options", json={"token": token},
-                   headers={"cf-ray": "x"}).status_code == 403
+    # A LAN request through Caddy carrying forged Cloudflare headers: not "home".
+    for hdr in ({"cf-ray": "x"}, {"cf-access-jwt-assertion": "forged"},
+                {"cf-access-authenticated-user-email": "katie@example.com", "cf-connecting-ip": "10.20.30.50"}):
+        assert _home_client(LAN).post("/setup/passkey/options", json={"token": token},
+                                      headers=hdr).status_code == 403, hdr
     # Still unused after all that.
-    assert _setup(_client(LAN, base=HOME), token, soft, HOME).status_code == 200
+    assert _setup(_home_client(LAN), token, soft, TUNNEL).status_code == 200
+
+
+def test_break_glass_setup_link_still_works_at_home(home, soft):
+    from backend import setup_links as sl
+
+    _add_katie(home["dir"])
+    token = sl.mint(main.AUTH_FILE, "katie", sec.HOME_RP_ID, 3600, "test")
+    assert _client(PUBLIC_IP, base=HOME).post("/setup/passkey/options", json={"token": token}).status_code == 403
+    assert _setup(_home_client(LAN, base=HOME), token, soft, HOME).status_code == 200
+
+
+def test_legacy_link_entries_keep_their_meaning(home):
+    from backend import setup_links as sl
+
+    assert sl.link_via({"rp": "console.jcronq.com"}) == "away"
+    assert sl.link_via({"rp": "console-home.jcronq.com"}) == "home"
+    assert sl.link_via({"rp": "console.jcronq.com", "via": "home"}) == "home"
+    with pytest.raises(ValueError):
+        sl.mint(main.AUTH_FILE, "jason", sec.TUNNEL_RP_ID, 60, "test", via="anywhere")
+
+
+def test_spoofed_forwarding_headers(home, soft):
+    """Through uvicorn's real proxy-header handling: X-Forwarded-* only
+    counts from 127.0.0.1, and the listener decides home vs tunnel."""
+    token = _add_katie(home["dir"])
+    # LAN client straight at :8089 pretending to be cloudflared/Caddy.
+    direct = _proxied_client(("10.20.30.177", 8089), peer=LAN, base="http://console.jcronq.com")
+    fake = {"x-forwarded-proto": "https", "x-forwarded-for": "127.0.0.1",
+            "cf-access-authenticated-user-email": "katie@example.com"}
+    assert direct.post("/setup/passkey/options", json={"token": token}, headers=fake).status_code == 400
+    # An internet client via the tunnel claiming a LAN address: cloudflared
+    # appends the real one; uvicorn takes the right-most; Cloudflare headers too.
+    tunnel = _proxied_client(("127.0.0.1", 8089), base="http://console.jcronq.com")
+    hdr = {"x-forwarded-proto": "https", "x-forwarded-for": "10.20.30.50, 203.0.113.9",
+           "cf-ray": "x", "cf-connecting-ip": "203.0.113.9"}
+    assert tunnel.post("/setup/passkey/options", json={"token": token}, headers=hdr).status_code == 403
+    # Same claim without any Cloudflare header still isn't home: wrong listener.
+    hdr = {"x-forwarded-proto": "https", "x-forwarded-for": "10.20.30.50"}
+    assert tunnel.post("/setup/passkey/options", json={"token": token}, headers=hdr).status_code == 403
+    # Caddy on the home listener with a public X-Forwarded-For: refused.
+    caddy = _proxied_client(HOME_PROXY, base="http://console.jcronq.com")
+    hdr = {"x-forwarded-proto": "https", "x-forwarded-for": "203.0.113.9"}
+    assert caddy.post("/setup/passkey/options", json={"token": token}, headers=hdr).status_code == 403
+    # Caddy on the home listener with the phone's LAN address: home.
+    hdr = {"x-forwarded-proto": "https", "x-forwarded-for": "10.20.30.50"}
+    assert _setup(_WithHeaders(caddy, hdr), token, soft, TUNNEL).status_code == 200
+
+
+class _WithHeaders:
+    def __init__(self, c, headers):
+        self.c, self.h = c, headers
+
+    def post(self, url, **kw):
+        return self.c.post(url, headers={**self.h, **kw.pop("headers", {})}, **kw)
+
+
+def test_tunnel_enrolled_passkey_signs_in_at_home(home, soft):
+    """Jason's existing console.jcronq.com passkey (enrolled away) works on
+    the home path unchanged: one RP, two routes."""
+    from backend import setup_links as sl
+
+    token = sl.mint(main.AUTH_FILE, "jason", sec.TUNNEL_RP_ID, 3600, "test")
+    assert _setup(_home_client(LAN), token, soft, TUNNEL, "Jason iPhone").status_code == 200
+    for c in (_home_client(("10.20.30.88", 1)), _client(PUBLIC_IP, base=TUNNEL)):
+        lo = c.post("/login/passkey/options").json()
+        assert lo["rpId"] == "console.jcronq.com"
+        assert c.post("/login/passkey/verify", json=soft.get(lo, TUNNEL)).status_code == 200
+        assert c.get("/api/me").json()["principal"] == "jason"
 
 
 def test_bad_tokens_rate_limited_per_ip(home):
@@ -313,13 +424,13 @@ def test_expired_link_refused(home, soft, monkeypatch):
 def test_jason_setup_link_adds_to_his_store_without_rewriting_existing(home, soft):
     from backend import setup_links as sl
 
-    token = sl.mint(main.AUTH_FILE, "jason", sec.HOME_RP_ID, 3600, "test")
-    c = _client(LAN, base=HOME)
-    assert _setup(c, token, soft, HOME, "Jason home").status_code == 200
+    token = sl.mint(main.AUTH_FILE, "jason", sec.TUNNEL_RP_ID, 3600, "test")
+    c = _home_client(LAN)
+    assert _setup(c, token, soft, TUNNEL, "Jason home").status_code == 200
     store = json.loads((home["dir"] / "passkeys.json").read_text())
     old = json.loads(home["before"]["passkeys.json"])
     assert store["user_id"] == old["user_id"] and store["credentials"][0] == old["credentials"][0]
-    assert store["credentials"][1]["rp_id"] == "console-home.jcronq.com"
+    assert store["credentials"][1]["rp_id"] == "console.jcronq.com"
     assert c.get("/api/me").json()["principal"] == "jason"
 
 
@@ -329,7 +440,10 @@ def test_remote_link_needs_fresh_home_session_and_matching_access_email(home, so
     assert stale.post("/api/account/setup-link/remote").status_code == 403
     off_home = _katie_session(home, PUBLIC_IP, TUNNEL)
     assert off_home.post("/api/account/setup-link/remote").status_code == 403
-    c = _katie_session(home, LAN, HOME)
+    lan_on_tunnel = _katie_session(home, LAN, TUNNEL)   # main listener: not home
+    assert lan_on_tunnel.post("/api/account/setup-link/remote").status_code == 403
+    c = _home_client(LAN)
+    c.cookies.set(main.SESSION_COOKIE, _cookie_for(home["dir"], "katie"))
     r = c.post("/api/account/setup-link/remote")
     assert r.status_code == 200, r.text
     url = r.json()["url"]
@@ -339,7 +453,11 @@ def test_remote_link_needs_fresh_home_session_and_matching_access_email(home, so
     for hdr in ({}, {"cf-access-authenticated-user-email": "jcronq@gmail.com"}):
         t = _client(PUBLIC_IP, base=TUNNEL)
         assert t.post("/setup/passkey/options", json={"token": token}, headers=hdr).status_code == 403
-    # It's not a home link either.
+    # Forged Access email on the home listener: no Cloudflare there, refused.
+    forged = _home_client(LAN)
+    assert forged.post("/setup/passkey/options", json={"token": token},
+                       headers={"cf-access-authenticated-user-email": "katie@example.com"}).status_code == 403
+    # Not for the break-glass name.
     assert _client(LAN, base=HOME).post("/setup/passkey/options", json={"token": token}).status_code == 400
     t = _client(PUBLIC_IP, base=TUNNEL)
     t.headers["cf-access-authenticated-user-email"] = "katie@example.com"
@@ -409,7 +527,7 @@ def test_passkey_only_plain_http_redirects_never_logs_in(home, passkey_only):
     c = _client(LAN, base="http://10.20.30.177:8089")
     for path in ("/", "/login", "/api/me", "/setup"):
         r = c.get(path + "?x=1", follow_redirects=False)
-        assert r.status_code == 308 and r.headers["location"] == HOME + path + "?x=1", path
+        assert r.status_code == 308 and r.headers["location"] == TUNNEL + path + "?x=1", path
     assert c.post("/login", data={"username": "jason", "password": JASON_PW}).status_code == 403
     assert c.post("/login/passkey/options").status_code == 403
     # Even a valid cookie gets nothing over plain LAN http.
@@ -422,8 +540,8 @@ def test_passkey_only_plain_http_redirects_never_logs_in(home, passkey_only):
 
 def test_passkey_only_https_home_works(home, passkey_only, soft):
     token = _add_katie(home["dir"])
-    c = _client(LAN, base=HOME)
-    assert _setup(c, token, soft, HOME).status_code == 200
+    c = _home_client(LAN)
+    assert _setup(c, token, soft, TUNNEL).status_code == 200
     assert c.get("/api/me").json()["passkey_only"] is True
 
 
@@ -562,7 +680,7 @@ def test_unknown_user_same_response(home):
 def test_passkey_stores_are_per_principal(home):
     c = _katie_session(home)
     assert c.get("/api/account/passkeys").json()["passkeys"] == []
-    assert c.post("/api/account/passkeys/JASONCRED/delete").status_code == 404
+    assert c.post("/api/account/passkeys/SkFTT05DUkVE/delete").status_code == 404
     assert (home["dir"] / "passkeys.json").read_bytes() == home["before"]["passkeys.json"]
 
 
@@ -738,10 +856,26 @@ def test_katie_chat_refused_on_podman_host(home, monkeypatch):
 def test_is_lan_request():
     from starlette.requests import Request
 
-    def req(host, peer, headers=()):
+    def req(host, peer, headers=(), server=("10.20.30.177", 8089), scheme="http"):
         hs = [(b"host", host.encode())] + [(k.encode(), v.encode()) for k, v in headers]
         return Request({"type": "http", "method": "POST", "path": "/login", "headers": hs,
-                        "client": peer, "scheme": "http", "query_string": b""})
+                        "client": peer, "server": server, "scheme": scheme, "query_string": b""})
+
+    home = dict(server=HOME_PROXY, scheme="https")
+    tun = dict(server=("127.0.0.1", 8089), scheme="https")
+    # Home path on the one name: the listener says home, the client address agrees.
+    assert sec.is_lan_request(req("console.jcronq.com", ("10.20.30.50", 1), **home))
+    assert sec.via_home_proxy(req("console.jcronq.com", ("10.20.30.50", 1), **home))
+    assert not sec.via_tunnel(req("console.jcronq.com", ("10.20.30.50", 1), **home))
+    assert not sec.is_lan_request(req("console.jcronq.com", ("203.0.113.9", 1), **home))
+    assert not sec.is_lan_request(req("console.jcronq.com", ("10.20.30.50", 1), [("cf-access-jwt-assertion", "x")], **home))
+    # The tunnel: main listener + https + the name. Never LAN, whatever address it claims.
+    assert sec.via_tunnel(req("console.jcronq.com", ("203.0.113.9", 1), **tun))
+    assert sec.via_tunnel(req("CONSOLE.jcronq.com.", ("203.0.113.9", 1), **tun))
+    assert not sec.is_lan_request(req("console.jcronq.com", ("10.20.30.50", 1), **tun))
+    assert not sec.via_tunnel(req("console.jcronq.com", ("10.20.30.50", 1)))  # plain http: not cloudflared
+    # Home-proxy port must be loopback-bound to count.
+    assert not sec.via_home_proxy(req("console.jcronq.com", ("10.20.30.50", 1), server=("10.20.30.177", 8088)))
 
     assert sec.is_lan_request(req("10.20.30.177:8089", ("10.20.30.50", 1)))
     assert sec.is_lan_request(req("console-home.jcronq.com", ("127.0.0.1", 1)))

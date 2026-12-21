@@ -5,8 +5,10 @@ or recovery after losing a phone). Run on the console host as its user.
     setup_link.py jason                      # print the link
     setup_link.py katie --append ~/.alice-secrets/console-setup-links.txt
 
-The link (https://console-home.jcronq.com/setup#<token>) works once, only
+The link (https://console.jcronq.com/setup#<token>) works once, only
 on the home network over https, until it expires (default 72 h, max 7 d).
+``--break-glass`` makes it for https://console-home.jcronq.com instead (the
+internet-outage address; its passkey only works there).
 Opening it enrolls a passkey for that person on that device and signs
 them in. ``--revoke`` drops every unused link for the person.
 """
@@ -29,6 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--hours", type=float, default=72.0)
     ap.add_argument("--append", help="also append 'id  expires  url' to this file (created 600)")
     ap.add_argument("--revoke", action="store_true", help="drop the person's unused links instead")
+    ap.add_argument("--break-glass", action="store_true", help=f"link for {sec.BREAK_GLASS_URL} (outage address)")
     ap.add_argument(
         "--auth",
         default=os.environ.get("ALICE_CONSOLE_AUTH", str(Path.home() / ".config/alice-console/auth.json")),
@@ -49,8 +52,9 @@ def main(argv: list[str] | None = None) -> int:
     if not 0 < args.hours <= sl.HOME_TTL_MAX_S / 3600:
         print("refuse: --hours must be in (0, 168]", file=sys.stderr)
         return 2
-    token = sl.mint(auth_file, p.id, sec.HOME_RP_ID, args.hours * 3600, "cli")
-    url = sl.url_for(sec.HOME_RP_ID, token)
+    rp_id = sec.HOME_RP_ID if args.break_glass else sec.TUNNEL_RP_ID
+    token = sl.mint(auth_file, p.id, rp_id, args.hours * 3600, "cli", via="home")
+    url = sl.url_for(rp_id, token)
     from datetime import datetime, timedelta, timezone  # noqa: PLC0415
 
     exp = (datetime.now(timezone.utc) + timedelta(hours=args.hours)).isoformat(timespec="minutes")
