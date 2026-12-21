@@ -53,7 +53,8 @@ container). One command per host; it:
    processes (a podman-exec send is a child for the whole Alice turn).
 5. **Verifies by hash** — sha256 of every deployed file on disk, plus the
    bytes the running service serves for `/app.js`, `/style.css`, `/login`,
-   `/inference_cache.{js,css}`, `/shared/alice-chat/alice-chat.js`, must
+   `/inference_cache.{js,css}`, `/shared/alice-chat/alice-chat.js`, the PWA
+   manifest + icons, must
    match the commit. Then writes the deployed-commit marker.
 
 Only the console unit is restarted — never Alice, llama, ComfyUI, manga-ui.
@@ -67,10 +68,70 @@ for the byte compare and checks each `/login` version against the commit. The
 Cloudflare token in `~/.alice-secrets/cloudflare-access.token` has **no Cache Purge**
 permission, which is why every URL a new page loads is a fresh one.
 
-After deploying, run the live check (every tab, Inference data, one "ping"):
+After deploying, run the live check (every view incl. System menu, Inference data, one "ping"):
 `python3 apps/alice-console/scripts/verify_live.py --host <host> --out /tmp/shots --ping`.
 The Inference header badge says `unknown` on hosts whose llama-servers run
 elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
+
+## Navigation
+
+Top bar = daily use: **Chat · Tasks · Activity · Alice's published pages**. Everything
+else sits behind the avatar menu (`#profileBtn`): Claude plan usage, Profile & sign-in,
+What Alice knows about you, then **System** → Config / Services / Inference / Models /
+Credentials, then Sign out. Phones (≤720px): slim title bar + bottom tab bar
+(Chat / Tasks / Activity / Pages sheet), hidden while the keyboard is up.
+Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`).
+- **Tasks / Activity are the status site's own Overview tiers**, not a second model: the
+  backend reads the snapshot frame of status-site `GET /api/events?k=<status key>`
+  (cached 10 s) — Tasks = `your_todo` (kind=woy tasks, PRs/designs to review, hand-zone /
+  review-TODO bullets), Activity = `in_flight` + `blocked` + `done_today`. Disjoint by
+  construction (the status site splits by who owns the next action).
+- **Done / Snooze** → `POST /api/nav/task-action` → status-site `/api/woy/action`
+  (`task-close` / `task-snooze`, tomorrow 9 AM).
+- **Pages** = status-site `pages.json` (hidden + `index` filtered; >4 → More) rendered from
+  `/<slug>.md` (markdown, active HTML stripped client-side).
+- **About you** = `$ALICE_MIND/cortex-memory/people/<user>.md`, read-only.
+- **Usage** = Anthropic `/api/oauth/usage`, fetched server-side (token never reaches the browser).
+- Hosts without a status site (Bazzite) show "Tasks unavailable" instead of empty lists.
+- Verify scripts open views with `scripts/_nav.py::open_tab(page, name)` (goes through
+  the avatar menu for System views) and wait on `#profileBtn`, not `.tabs`.
+- Browser pass (desktop + phone, full page, every view): fakes —
+  `python3 apps/alice-console/scripts/verify_nav_redesign.py --out /tmp/nav-shots`; real
+  data (read-only) — add `--live-status http://10.20.30.177:8095`.
+
+## Profile picture
+
+Avatar menu → **Profile & sign-in** → *Choose picture* (iPhone offers camera / photo
+library) / *Remove* (back to the letter). `backend/avatar.py`: jpg/png/webp, plus
+heic/heif via `pillow-heif` (without it HEIC gets a "pick a JPEG" 415); declared type
+*and* decoded format are checked, 15 MB / 50 MP caps, EXIF-rotated, center-cropped,
+256 px webp. Stored at `<dir of ALICE_CONSOLE_AUTH>/avatars/<user>.webp` (mode 600) —
+aimax1 `~/.config/alice-console/avatars/`, Bazzite
+`~/.config/alice-console-experimental/avatars/`. **Each host has its own picture;
+nothing syncs them** (upload on each console you use). Served session-gated at
+`GET /api/account/avatar?v=<sha256[:12]>`; `/api/me.avatar_version` carries the hash.
+`<alice-chat>` renders no user avatars, so the picture is top bar + menu only.
+Browser pass (1440 + 390): `python3 apps/alice-console/scripts/verify_avatar.py --out /tmp/avatar-shots`.
+
+## Home-screen app (PWA)
+
+iPhone: Safari → Share → Add to Home Screen (log in once inside the app; it has
+its own cookie jar). `frontend/manifest.webmanifest` (name "Alice", standalone,
+`start_url`/`scope` `/`) + icons in `frontend/icons/` (regenerate with
+`scripts/make_icons.py`, Pillow, committed PNGs) + apple-* meta tags in both
+`index.html` and `login.html`. Manifest + icons are public
+(`backend/main.py:_PWA_FILES`, `security.PUBLIC_PATHS`, deploy.sh `SERVED`).
+**Cloudflare Access** still answers them with a login redirect for a browser
+that isn't signed in to Access; the manifest link is
+`crossorigin="use-credentials"` so the CF_Authorization cookie rides along
+(manifests are fetched cookieless by default), and iOS installs from the apple-*
+tags regardless. No service worker (not needed for install on iOS or current
+Chrome; nothing cached → no stale UI after a deploy). Safe areas: the header
+carries `env(safe-area-inset-top)` as a top border (its colour runs under the
+black-translucent status bar), `body.app-page::before` keeps that strip opaque
+while a view scrolls, the bottom bar pads `safe-area-inset-bottom`.
+Browser pass (390x844, iPhone insets, standalone):
+`python3 apps/alice-console/scripts/verify_pwa_standalone.py --out /tmp/pwa-shots`.
 
 ## Chat rewind / edit / delete
 

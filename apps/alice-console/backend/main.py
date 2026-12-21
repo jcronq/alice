@@ -3052,6 +3052,11 @@ async def app_js() -> Response:
     return FileResponse(FRONTEND_DIR / "app.js", media_type="application/javascript")
 
 
+@app.get("/nav.js", include_in_schema=False)
+async def nav_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "nav.js", media_type="application/javascript")
+
+
 @app.get("/pi_models_form.js", include_in_schema=False)
 async def pi_models_form_js() -> Response:
     return FileResponse(FRONTEND_DIR / "pi_models_form.js", media_type="application/javascript")
@@ -3073,6 +3078,29 @@ async def favicon() -> Response:
     if p.exists():
         return FileResponse(p)
     return Response(status_code=204)
+
+
+# Home-screen app (PWA). Public: browsers fetch these before / without a
+# console session (security.PUBLIC_PATHS). ``no-cache`` = ETag revalidation,
+# so an icon or manifest change shows up on the next launch.
+_PWA_FILES = {
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png"),
+    "/icons/icon-192.png": ("icons/icon-192.png", "image/png"),
+    "/icons/icon-512.png": ("icons/icon-512.png", "image/png"),
+    "/icons/icon-maskable-512.png": ("icons/icon-maskable-512.png", "image/png"),
+}
+
+
+def _pwa_route(rel: str, ctype: str):
+    async def serve() -> Response:
+        return FileResponse(FRONTEND_DIR / rel, media_type=ctype,
+                            headers={"Cache-Control": _NO_CACHE})
+    return serve
+
+
+for _url, (_rel, _ctype) in _PWA_FILES.items():
+    app.add_api_route(_url, _pwa_route(_rel, _ctype), methods=["GET"], include_in_schema=False)
 
 
 # ---------- auth ----------
@@ -3119,6 +3147,7 @@ async def me(session: dict[str, Any] = Depends(require_session)) -> dict[str, An
         "instance": ALICE_CONSOLE_INSTANCE,
         "chat_mode": CHAT_MODE,
         "chat_trace": CHAT_TRACE,
+        "avatar_version": _avatar.avatar_version(_sys_ic.modules[__name__], session["u"]),
     }
 
 
@@ -5584,6 +5613,11 @@ _inference_cache.register(app, _sys_ic.modules[__name__], require_session, FRONT
 # ---------- account: change password + passkeys (backend/security.py) ----------
 _security.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 
+# ---------- account: profile picture (backend/avatar.py) ----------
+from . import avatar as _avatar  # noqa: E402
+
+_avatar.register(app, _sys_ic.modules[__name__])
+
 # ---------- voice mode (backend/voice.py) ----------
 #
 # Push-to-talk STT + spoken replies. Session-gated at the router level so
@@ -5611,4 +5645,8 @@ _local_llm.configure(LLM_PROXY_URL, LITELLM_MASTER_KEY)
 app.include_router(_table_mode.router, dependencies=[Depends(require_session)])
 app.include_router(_counselor.router, dependencies=[Depends(require_session)])
 app.include_router(_transcripts.router, dependencies=[Depends(require_session)])
+
+# Primary nav: Tasks / Activity (status-site Overview tiers) / Pages / About-you / usage.
+from . import nav as _nav  # noqa: E402
+app.include_router(_nav.build_router(require_session, ALICE_MIND, STATUS_SITE_URL, _status_key))
 app.on_event("startup")(_voice.start_warmup)

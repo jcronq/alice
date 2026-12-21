@@ -74,8 +74,10 @@ def _login(c: TestClient, password: str = PASSWORD, **kw):
 PUBLIC = {
     "/", "/login", "/login.js", "/passkey.js", "/login/passkey/options",
     "/login/passkey/verify", "/logout", "/healthz", "/favicon.ico",
-    "/style.css", "/app.js", "/account.js", "/voice_config.js", "/pi_models_form.js",
+    "/style.css", "/app.js", "/nav.js", "/account.js", "/voice_config.js", "/pi_models_form.js",
     "/inference_cache.js", "/inference_cache.css",
+    "/manifest.webmanifest", "/apple-touch-icon.png", "/icons/icon-192.png",
+    "/icons/icon-512.png", "/icons/icon-maskable-512.png",
 }
 
 

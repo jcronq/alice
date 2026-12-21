@@ -150,11 +150,18 @@ PUBLIC_PATHS = frozenset(
         "/favicon.ico",
         "/style.css",
         "/app.js",
+        "/nav.js",
         "/account.js",
         "/voice_config.js",
         "/pi_models_form.js",
         "/inference_cache.js",
         "/inference_cache.css",
+        # Home-screen app (PWA): fetched before login.
+        "/manifest.webmanifest",
+        "/apple-touch-icon.png",
+        "/icons/icon-192.png",
+        "/icons/icon-512.png",
+        "/icons/icon-maskable-512.png",
     }
 )
 PUBLIC_PREFIXES = ("/shared/alice-chat/",)

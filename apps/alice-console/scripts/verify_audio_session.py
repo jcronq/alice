@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_local_backends as vlb  # noqa: E402
 import verify_read_aloud as vra  # noqa: E402
+from _nav import open_tab  # noqa: E402
 
 IOS_SESSION_JS = """
 (() => {
@@ -84,7 +85,7 @@ async def run(base: str, out: Path, webkit: bool) -> list[str]:
         await vra._login(page, base)
         # What the chat does when it releases its mic: the session is now "playback".
         await page.evaluate("navigator.audioSession.type = 'playback'")
-        await page.click('.tab[data-tab="config"]')
+        await open_tab(page, 'config')
         await page.click('.config-section-btn[data-section="voice"]')
         card = page.locator('.speaker-card[data-speaker="katie"]')
         await card.wait_for(timeout=10000)
@@ -131,7 +132,7 @@ async def run(base: str, out: Path, webkit: bool) -> list[str]:
 
         # Push-to-talk still captures after all that.
         await page.evaluate("navigator.audioSession.type = 'playback'")
-        await page.click('.tab[data-tab="chat"]')
+        await open_tab(page, 'chat')
         chat = page.locator("alice-chat")
         mic = chat.locator(".voice-btn.mic")
         await mic.wait_for(state="visible", timeout=10000)
