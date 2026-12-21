@@ -400,9 +400,13 @@ class AnthropicKernel:
         thinking_dict = _thinking_to_sdk_dict(spec.thinking)
         if thinking_dict is not None:
             kwargs["thinking"] = thinking_dict
-        if spec.thinking == "low":
+        if spec.thinking in ("off", "low"):
             # Adaptive thinking's depth follows effort; "low" would
             # otherwise be identical to "medium" (same ThinkingConfig).
+            # "off" needs it too: models flagged rejects_disabled_thinking
+            # (claude-opus-5-5) make the CLI silently rewrite
+            # ``--thinking disabled`` to adaptive, so effort is the only
+            # knob that actually cuts thinking ("low" is the floor).
             kwargs["effort"] = "low"
         if spec.add_dirs:
             kwargs["add_dirs"] = [str(p) for p in spec.add_dirs]

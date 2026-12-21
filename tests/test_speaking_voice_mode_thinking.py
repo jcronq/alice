@@ -142,7 +142,9 @@ def test_anthropic_off_disables_thinking():
 @pytest.mark.parametrize(
     "level,thinking,effort",
     [
-        ("off", {"type": "disabled"}, None),
+        # "off" must also cap effort: on models that reject disabled
+        # thinking the CLI rewrites ``disabled`` to adaptive.
+        ("off", {"type": "disabled"}, "low"),
         ("low", {"type": "adaptive", "display": "summarized"}, "low"),
         ("medium", {"type": "adaptive", "display": "summarized"}, None),
     ],
@@ -153,6 +155,33 @@ def test_anthropic_build_options(level, thinking, effort):
     )
     assert opts.thinking == thinking
     assert opts.effort == effort
+
+
+@pytest.mark.parametrize(
+    "level,want,unwanted",
+    [
+        ("off", ["--thinking", "disabled", "--effort", "low"], []),
+        ("low", ["--thinking", "adaptive", "--effort", "low"], []),
+        ("medium", ["--thinking", "adaptive"], ["--effort"]),
+    ],
+)
+def test_anthropic_off_reaches_cli_argv(level, want, unwanted):
+    """The level must survive into the actual CLI argv the SDK builds —
+    a dict on ClaudeAgentOptions is not proof the CLI sees it."""
+    from claude_agent_sdk._internal.transport.subprocess_cli import (
+        SubprocessCLITransport,
+    )
+
+    opts = AnthropicKernel(CapturingEmitter())._build_options(
+        KernelSpec(model="m", thinking=level)
+    )
+    opts.cli_path = "/bin/true"
+    cmd = SubprocessCLITransport(prompt="x", options=opts)._build_command()
+    pairs = list(zip(cmd, cmd[1:]))
+    for flag, val in zip(want[::2], want[1::2]):
+        assert (flag, val) in pairs, cmd
+    for flag in unwanted:
+        assert flag not in cmd, cmd
 
 
 # ─── transports carry the field ─────────────────────────────────────
