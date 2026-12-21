@@ -47,6 +47,7 @@ import secrets
 import shutil
 import subprocess
 import time
+from urllib.parse import urlsplit
 import uuid
 from collections import deque
 from datetime import datetime, timezone
@@ -76,8 +77,10 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
+from starlette.requests import HTTPConnection
 
 from . import security as _security
+from . import principals as _principals
 
 # ─────────────────────────────────────────────────────────────────────
 # 1. Config
@@ -390,26 +393,112 @@ def _b64e(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
 
-def _session_ok(cookie: str | None) -> bool:
-    """Valid, unexpired session cookie signed with the current key."""
-    if not cookie:
-        return False
+def _principals_map() -> dict[str, "_principals.Principal"]:
+    return _principals.REGISTRY.load(AUTH_FILE)
+
+
+def _load_auth_for(p: "_principals.Principal") -> dict[str, Any]:
+    """Credentials for one principal: the primary's are the original
+    ``auth.json``; everyone else's live under ``users/<id>/``."""
+    if p.primary:
+        return _load_auth()
+    return json.loads(_principals.auth_path(AUTH_FILE, p).read_text())
+
+
+def _auth_file_for(p: "_principals.Principal") -> Path:
+    return _principals.auth_path(AUTH_FILE, p)
+
+
+def _session_payload(cookie: str | None) -> dict[str, Any] | None:
+    """The verified session, or None. Adds ``p`` (principal id) and
+    ``role``, both resolved now from principals.yaml (a removed or
+    demoted principal takes effect on the next request).
+
+    The unverified body only picks *whose* key to check: the MAC must
+    verify with that principal's own ``session_key`` and the signed
+    ``u`` must be that principal's login username. A cookie with no
+    ``p`` claim (every cookie minted before multi-user) is checked only
+    against the primary's ``auth.json``, exactly as before."""
+    if not cookie or not isinstance(cookie, str):
+        return None
     try:
-        return _verify_session(_b64d(_load_auth()["session_key"]), cookie) is not None
+        claimed = json.loads(_b64d(cookie.split(".", 1)[0]))
+        if not isinstance(claimed, dict):
+            return None
+        ps = _principals_map()
+        pid = claimed.get("p")
+        if pid is None:
+            p = _principals.primary(ps)
+        elif isinstance(pid, str) and pid in ps:
+            p = ps[pid]
+        else:
+            return None
+        auth = _load_auth_for(p)
+        payload = _verify_session(_b64d(auth["session_key"]), cookie)
+        if payload is None or payload.get("u") != auth.get("username"):
+            return None
+        payload["p"], payload["role"] = p.id, p.role
+        return payload
     except Exception:
-        return False
+        return None
 
 
-def _issue_session(request: Request, resp: Response, auth: dict[str, Any]) -> None:
+def passkey_only() -> bool:
+    """``ALICE_CONSOLE_PASSKEY_ONLY=1`` (console.env): no password sign-in
+    on any path, plain http → the https home address. Flip only once the
+    owner has a passkey on the home address (scripts/setup_link.py)."""
+    return os.environ.get("ALICE_CONSOLE_PASSKEY_ONLY", "").strip() == "1"
+
+
+def _session_ok(cookie: str | None) -> bool:
+    """Valid, unexpired session cookie signed with its principal's current key."""
+    return _session_payload(cookie) is not None
+
+
+def _session_principal(s: dict[str, Any]) -> "_principals.Principal":
+    """The principal of a verified session (``require_session`` payload)."""
+    ps = _principals_map()
+    p = ps.get(str(s.get("p") or ""))
+    if p is None:
+        if "p" in s:
+            raise HTTPException(status_code=401, detail="bad session")
+        p = _principals.primary(ps)  # tests that override require_session
+    return p
+
+
+def _session_route_allowed(cookie: str | None, method: str, path: str) -> bool:
+    return _principals.route_allowed(_session_payload(cookie), method, path)
+
+
+def _issue_session(
+    request: Request,
+    resp: Response,
+    auth: dict[str, Any],
+    principal: "_principals.Principal | None" = None,
+    auth_at: float | None = None,
+) -> None:
     """Sign a fresh session and set the cookie. ``Secure`` only when the
     browser is on https (the tunnel) — plain-http LAN access must keep
-    working, and a Secure cookie would never be sent back over http."""
+    working, and a Secure cookie would never be sent back over http.
+    ``principal`` None = the primary (pre-multi-user callers).
+    ``auth_at``: when the person last actually proved who they are
+    (password / passkey / setup link) → ``at`` claim, for the actions
+    that need a fresh sign-in (security.require_fresh). A re-issued
+    cookie carries the old value; None = 0 (never fresh).
+    Passkey-only mode: never a session over plain http (localhost tests
+    excepted)."""
+    if passkey_only() and not _session_transport_ok(request):
+        raise HTTPException(status_code=403, detail="sign in over https")
+    if principal is None:
+        principal = _principals.primary(_principals_map())
     now = int(time.time())
     payload = {
         "u": auth["username"],
+        "p": principal.id,
         "iat": now,
         "exp": now + SESSION_TTL_SECONDS,
         "nonce": secrets.token_urlsafe(8),
+        "at": int(auth_at or 0),
     }
     resp.set_cookie(
         SESSION_COOKIE,
@@ -420,6 +509,29 @@ def _issue_session(request: Request, resp: Response, auth: dict[str, Any]) -> No
         secure=_security.is_https(request),
         path="/",
     )
+
+
+def _session_transport_ok(request: Request) -> bool:
+    if _security.is_https(request):
+        return True
+    host = (urlsplit(f"//{request.headers.get('host') or ''}").hostname or "").lower()
+    return host == "localhost" and _security._peer_is_loopback(request)
+
+
+def _plain_http_gate(request: Request) -> Response | None:
+    """Passkey-only mode: plain http from anywhere but loopback (deploy.sh's
+    hash checks, cloudflared/Caddy arrive as https) never reaches a route.
+    GET/HEAD → 308 to the https home address; anything else 403."""
+    if not passkey_only() or _security.is_https(request) or _security._peer_is_loopback(request):
+        return None
+    if request.url.path == "/healthz":
+        return None
+    if request.method in ("GET", "HEAD"):
+        q = request.url.query
+        return RedirectResponse(
+            _security.HOME_URL + request.url.path + (f"?{q}" if q else ""), status_code=308
+        )
+    return JSONResponse({"detail": "use " + _security.HOME_URL}, status_code=403)
 
 
 def _sign_session(session_key: bytes, payload: dict[str, Any]) -> str:
@@ -457,14 +569,12 @@ def _b64d(s: str) -> bytes:
 
 
 def require_session(
-    request: Request,
+    request: HTTPConnection,   # Request or WebSocket (/api/voice/stream)
     session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
 ) -> dict[str, Any]:
     if session is None:
         raise HTTPException(status_code=401, detail="no session")
-    auth = _load_auth()
-    key = _b64d(auth["session_key"])
-    payload = _verify_session(key, session)
+    payload = _session_payload(session)
     if payload is None:
         raise HTTPException(status_code=401, detail="bad session")
     return payload
@@ -2887,6 +2997,9 @@ app.add_middleware(
     session_ok=_session_ok,
     cookie_name=SESSION_COOKIE,
     bypass=lambda: require_session in app.dependency_overrides,
+    # Role gate: household principals reach only principals.HOUSEHOLD_ROUTES.
+    authorize=_session_route_allowed,
+    plain_http=_plain_http_gate,
     # Same ceiling _parse_chat_post enforces for the biggest legit body.
     max_body=CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000,
     too_large_detail=f"upload too large (limit {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB per file)",
@@ -3041,7 +3154,10 @@ async def index(
 
 @app.get("/login", include_in_schema=False)
 async def login_form() -> Response:
-    return HTMLResponse(versioned_html("login.html"), headers={"Cache-Control": _NO_CACHE})
+    html = versioned_html("login.html")
+    if passkey_only():
+        html = html.replace('<body class="login-page">', '<body class="login-page" data-passkey-only="1">', 1)
+    return HTMLResponse(html, headers={"Cache-Control": _NO_CACHE})
 
 
 app_mount_static = StaticFiles(directory=FRONTEND_DIR)
@@ -3050,6 +3166,11 @@ app_mount_static = StaticFiles(directory=FRONTEND_DIR)
 @app.get("/app.js", include_in_schema=False)
 async def app_js() -> Response:
     return FileResponse(FRONTEND_DIR / "app.js", media_type="application/javascript")
+
+
+@app.get("/nav.js", include_in_schema=False)
+async def nav_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "nav.js", media_type="application/javascript")
 
 
 @app.get("/pi_models_form.js", include_in_schema=False)
@@ -3075,7 +3196,52 @@ async def favicon() -> Response:
     return Response(status_code=204)
 
 
+# Home-screen app (PWA). Public: browsers fetch these before / without a
+# console session (security.PUBLIC_PATHS). ``no-cache`` = ETag revalidation,
+# so an icon or manifest change shows up on the next launch.
+_PWA_FILES = {
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png"),
+    "/icons/icon-192.png": ("icons/icon-192.png", "image/png"),
+    "/icons/icon-512.png": ("icons/icon-512.png", "image/png"),
+    "/icons/icon-maskable-512.png": ("icons/icon-maskable-512.png", "image/png"),
+}
+
+
+def _pwa_route(rel: str, ctype: str):
+    async def serve() -> Response:
+        return FileResponse(FRONTEND_DIR / rel, media_type=ctype,
+                            headers={"Cache-Control": _NO_CACHE})
+    return serve
+
+
+for _url, (_rel, _ctype) in _PWA_FILES.items():
+    app.add_api_route(_url, _pwa_route(_rel, _ctype), methods=["GET"], include_in_schema=False)
+
+
 # ---------- auth ----------
+
+
+# Fixed dummy so an unknown username still pays the full scrypt cost.
+_DUMMY_AUTH = {
+    "salt": "AAAAAAAAAAAAAAAAAAAAAA",
+    "hash": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+}
+
+
+def _principal_for_username(username: str) -> "_principals.Principal | None":
+    """Login username → principal: the primary's is ``auth.json``'s
+    ``username``; everyone else's is their id."""
+    ps = _principals_map()
+    prim = _principals.primary(ps)
+    try:
+        prim_user = str(_load_auth().get("username") or "")
+    except Exception:
+        prim_user = ""
+    if prim_user and hmac.compare_digest(username.encode(), prim_user.encode()):
+        return prim
+    p = ps.get(username)
+    return p if p is not None and not p.primary else None
 
 
 @app.post("/login")
@@ -3084,18 +3250,34 @@ async def login_post(
     username: str = Form(...),
     password: str = Form(...),
 ) -> Response:
-    ip = _security.LIMITER.guard(request)
-    auth = _load_auth()
+    if passkey_only():
+        raise HTTPException(status_code=403, detail="password sign-in is off: use your passkey")
+    # Per-IP and per-attempted-username buckets; no global bucket (a spray
+    # from many addresses must not lock everyone out).
+    ip = _security.LIMITER.guard(request, global_cap=False)
+    ukey = _security.guard_principal(username)
+    p = _principal_for_username(username)
+    auth: dict[str, Any] | None = None
+    if p is not None:
+        try:
+            auth = _load_auth_for(p)
+        except (OSError, ValueError):
+            auth = None
     # Always pay the scrypt cost, so a wrong username isn't faster.
-    user_ok = hmac.compare_digest(username.encode(), auth["username"].encode())
-    pw_ok = _password_ok(auth, password)
+    pw_ok = _password_ok(auth or _DUMMY_AUTH, password)
+    user_ok = auth is not None and hmac.compare_digest(
+        username.encode(), str(auth.get("username") or "").encode()
+    )
     if not (user_ok and pw_ok):
-        _security.LIMITER.fail(ip)
+        _security.LIMITER.fail(ip, global_cap=False)
+        _security.PRINCIPAL_LIMITER.fail(ukey, global_cap=False)
         log.warning("login failed from %s", ip)
         raise HTTPException(status_code=401, detail="bad credentials")
     _security.LIMITER.success(ip)
+    _security.PRINCIPAL_LIMITER.success(ukey)
     resp = JSONResponse({"ok": True, "redirect": "/"})
-    _issue_session(request, resp, auth)
+    _issue_session(request, resp, auth, p, auth_at=time.time())
+    log.info("login ok: %s (password)", p.id)
     return resp
 
 
@@ -3111,14 +3293,20 @@ async def logout(request: Request) -> Response:
 
 @app.get("/api/me")
 async def me(session: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
+    p = _session_principal(session)
     return {
         "username": session["u"],
+        "principal": p.id,
+        "display_name": p.display_name,
+        "role": p.role,
+        "passkey_only": passkey_only(),
         "exp": session["exp"],
         "app": APP_NAME,
         "version": APP_VERSION,
         "instance": ALICE_CONSOLE_INSTANCE,
         "chat_mode": CHAT_MODE,
-        "chat_trace": CHAT_TRACE,
+        "chat_trace": CHAT_TRACE and p.is_owner,
+        "avatar_version": _avatar.avatar_version(_sys_ic.modules[__name__], session["u"]),
     }
 
 
@@ -3773,6 +3961,8 @@ _CHAT_TASKS: set[asyncio.Task] = set()
 # still live, so a console restart (which ends every send) never leaves a
 # bubble stuck on "Queued".
 _QUEUED_ROWS: set[str] = set()
+# Live podman-exec sends by Jason's row id (for /api/chat/cancel-queued).
+_LIVE_SENDS: dict[str, "_TurnState"] = {}
 
 
 def _now_iso() -> str:
@@ -3806,6 +3996,8 @@ class _TurnState:
         self.steered = False
         self.queued = False  # daemon diverted it into the running turn
         self.user_row_id: str | None = None  # Jason's stored row for this send
+        self.prompt: str = ""  # exactly what alice-client sent (retract key)
+        self.retracted = False  # taken back while queued (Edit): no reply
         self.done = False  # saw the daemon's "done" (vs. connection lost)
 
 
@@ -3891,6 +4083,10 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
         if not st.queued:
             st.queued = True
             _set_row_queued(st, True)
+    elif t == "retracted":
+        # Jason took this queued message back (Edit) before Alice saw it.
+        st.retracted = True
+        _QUEUED_ROWS.discard(st.user_row_id or "")
     elif t == "steered":
         st.steered = True
         _set_row_queued(st, False)
@@ -4033,6 +4229,9 @@ async def _podman_turn(prompt: str, user_row_id: str | None = None) -> None:
     """
     st = _TurnState()
     st.user_row_id = user_row_id
+    st.prompt = prompt
+    if user_row_id:
+        _LIVE_SENDS[user_row_id] = st
     run_id = uuid.uuid4().hex
     _CHAT_HUB.begin_run(run_id, time.time())
     try:
@@ -4081,6 +4280,8 @@ async def _podman_turn(prompt: str, user_row_id: str | None = None) -> None:
         _finish_turn(st, proc.returncode, err)
     finally:
         _CHAT_HUB.end_run(run_id)
+        if user_row_id and _LIVE_SENDS.get(user_row_id) is st:
+            _LIVE_SENDS.pop(user_row_id, None)
         if proc.returncode is None:
             # The console itself is going down mid-turn: leave the daemon's
             # turn alone, just stop reading.
@@ -4104,6 +4305,11 @@ def _keep_partial_drafts(st: _TurnState) -> int:
 
 
 def _finish_turn(st: _TurnState, returncode: int | None, err: str) -> None:
+    if st.retracted:
+        # Taken back before delivery: no reply, no "empty response" row.
+        with contextlib.suppress(Exception):
+            _set_row_queued(st, False)
+        return
     lost = not st.done and not st.steered
     outcome = "lost" if lost else ("error" if st.error else "done")
     # Never leave the bubble on "Queued" once this send is over.
@@ -4548,12 +4754,71 @@ async def _statussite_history(params: dict[str, Any]) -> dict[str, Any]:
         _HISTORY_INFLIGHT.pop(key, None)
 
 
+# ---------- per-principal chat threads ----------
+#
+# The primary principal (Jason) has the default thread — status-site's
+# ``.chat.jsonl``, unchanged. Every other principal has their own
+# (``?thread=<id>`` on status-site: ``.chat-<id>.jsonl``), so nobody sees
+# anyone else's conversation, and status-site tags the Speaking surface
+# with who sent it. Rows in a non-default thread are stored ``from: <id>``;
+# <alice-chat> only knows "the local user" (``jason``/``user``) vs Alice,
+# so the console maps them to ``user`` on the way out.
+
+_THREAD_UNAVAILABLE = "not available on this account's chat"
+
+
+def _chat_thread(s: dict[str, Any]) -> str:
+    """'' = the default (primary's) thread; else the session principal's own."""
+    return _session_principal(s).chat_thread
+
+
+def _require_default_thread(s: dict[str, Any]) -> None:
+    if _chat_thread(s):
+        raise HTTPException(status_code=400, detail=_THREAD_UNAVAILABLE)
+
+
+def _thread_rows_for_client(msgs: list[Any], thread: str) -> list[Any]:
+    for m in msgs:
+        if isinstance(m, dict) and m.get("from") == thread:
+            m["from"] = "user"
+    return msgs
+
+
+def _thread_frame_for_client(frame: bytes, thread: str) -> bytes:
+    """One SSE frame from status-site's thread stream, sender mapped."""
+    if not frame.startswith(b"data: "):
+        return frame
+    try:
+        ev = json.loads(frame[6:].strip())
+    except ValueError:
+        return frame
+    row = ev.get("row") if isinstance(ev, dict) else None
+    if isinstance(row, dict) and row.get("from") == thread:
+        row["from"] = "user"
+        return b"data: " + json.dumps(ev, ensure_ascii=False).encode() + b"\n\n"
+    return frame
+
+
 @app.get("/api/chat")
 async def chat_get(
     _s: dict[str, Any] = Depends(require_session),
     before: str | None = None,
     limit: int | None = None,
 ) -> dict[str, Any]:
+    thread = _chat_thread(_s)
+    if thread:
+        if CHAT_MODE == "podman-exec":
+            raise HTTPException(status_code=403, detail=_THREAD_UNAVAILABLE + " on this host")
+        tparams: dict[str, Any] = {"thread": thread, "limit": limit if limit and limit > 0 else 200}
+        if before:
+            tparams["before"] = before
+        try:
+            data = copy.deepcopy(await _statussite_history(tparams))
+        except httpx.HTTPError as e:
+            return {"messages": [], "error": f"status-site unreachable: {e}"}
+        msgs = _sort_messages_chrono(data.get("messages") or [])
+        data["messages"] = _thread_rows_for_client(_rewrite_statussite_attachment_urls(msgs), thread)
+        return data
     if CHAT_MODE == "podman-exec":
         msgs = _sort_messages_chrono(_chat_podman_read(limit=limit if limit and limit > 0 else 200))
         msgs = _live_queued(_decorate_podman_attachments(msgs))
@@ -4683,6 +4948,26 @@ async def chat_attachment_proxy(
     if ".." in path.split("/"):
         raise HTTPException(status_code=404, detail="not found")
     want_dl = bool(download) and download != "0"
+    thread = _chat_thread(_s)
+    if thread:
+        # Uploads share one store: a non-default thread may fetch only the
+        # files its own messages reference (never Jason's, by guessed name).
+        if CHAT_MODE == "podman-exec":
+            raise HTTPException(status_code=404, detail="not found")
+        try:
+            own = await _statussite_history({"thread": thread})
+        except httpx.HTTPError:
+            raise HTTPException(status_code=502, detail="status-site unreachable")
+        own_msgs = _rewrite_statussite_attachment_urls(copy.deepcopy(own.get("messages") or []))
+        want = _CHAT_ATTACHMENT_PROXY_PREFIX + path
+        refs = {
+            a.get(k)
+            for msg in own_msgs if isinstance(msg, dict)
+            for a in (msg.get("attachments") or []) if isinstance(a, dict)
+            for k in ("url", "poster_url")
+        }
+        if want not in refs:
+            raise HTTPException(status_code=404, detail="not found")
 
     if CHAT_MODE == "podman-exec":
         if "/" in path:
@@ -4756,15 +5041,28 @@ async def chat_post(
     global _CHAT_INFLIGHT
     _CHAT_INFLIGHT += 1
     try:
-        return await _chat_post(request)
+        return await _chat_post(request, _chat_thread(_s), _session_principal(_s))
     finally:
         _CHAT_INFLIGHT -= 1
 
 
-async def _chat_post(request: Request) -> Response:
+async def _chat_post(
+    request: Request, thread: str = "", principal: "_principals.Principal | None" = None
+) -> Response:
+    if thread and CHAT_MODE == "podman-exec":
+        raise HTTPException(status_code=403, detail=_THREAD_UNAVAILABLE + " on this host")
     text, files, reply_to, client_id, voice, voice_token = await _parse_chat_post(request)
     if not text and not files:
+        _discard_staged(files)
         raise HTTPException(status_code=400, detail="empty message")
+    if thread and reply_to:
+        # <alice-chat> labels the local user's bubbles "Jason"; in someone
+        # else's thread that would tell Alice the quote was Jason's.
+        rm = dict(_REPLY_META.get() or {})
+        lab = str(rm.get("reply_label") or "")
+        if lab.startswith("Jason") and principal is not None:
+            rm["reply_label"] = principal.display_name + lab[len("Jason"):]
+            _REPLY_META.set(rm)
     # Who spoke (server's verdict on the transcribed clip), or None when
     # speaker ID is off / it isn't a voice message.
     vtoks = _VOICE_TOKENS.get()
@@ -4848,7 +5146,7 @@ async def _chat_post(request: Request) -> Response:
     if files:
         return await _forward_multipart_to_statussite(
             c, key, files, text=text, reply_to=reply_to, client_id=client_id, voice=voice,
-            speaker=speaker, voice_clip=voice_clip, voice_mode=_VOICE_MODE.get(),
+            speaker=speaker, voice_clip=voice_clip, voice_mode=_VOICE_MODE.get(), thread=thread,
         )
     # status-site's handle_chat expects the shared key in the BODY
     # (not the ?k= query param — that's for SSE/reads only), plus
@@ -4858,6 +5156,8 @@ async def _chat_post(request: Request) -> Response:
         "text": text,
         "source": "alice-console",
     }
+    if thread:
+        payload["thread"] = thread
     if reply_to:
         payload["reply_to"] = reply_to
         payload.update(_REPLY_META.get())
@@ -4893,6 +5193,7 @@ async def _forward_multipart_to_statussite(
     speaker: str | None = None,
     voice_clip: str | None = None,
     voice_mode: str | None = None,
+    thread: str = "",
 ) -> Response:
     """Stream staged files to status-site as ``multipart/form-data``.
 
@@ -4902,6 +5203,8 @@ async def _forward_multipart_to_statussite(
     status-site owns the durable copy (statussite mode only).
     """
     data: dict[str, str] = {"text": text}
+    if thread:
+        data["thread"] = thread
     if reply_to:
         data["reply_to"] = reply_to
         data.update(_REPLY_META.get())
@@ -5043,6 +5346,7 @@ async def chat_mutate(
     model's real context. Body: ``{action: preview|rewind|edit|delete|
     restore, op?, target: {id?, client_id?, from, at, text?}, text?}``.
     409 while a chat send or Alice turn is in flight."""
+    _require_default_thread(_s)
     from web_components.alice_chat import history_ops
 
     try:
@@ -5085,6 +5389,166 @@ async def chat_mutate(
     return JSONResponse(result)
 
 
+def _chat_podman_remove(row_id: str) -> dict[str, Any] | None:
+    """Drop one stored row (atomic replace). Returns it, or None."""
+    if not row_id or not CHAT_PODMAN_LOG.exists():
+        return None
+    lines = CHAT_PODMAN_LOG.read_text(encoding="utf-8").splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if row_id not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("id") == row_id:
+            del lines[i]
+            tmp = CHAT_PODMAN_LOG.with_name(CHAT_PODMAN_LOG.name + ".tmp")
+            tmp.write_text("".join(lines), encoding="utf-8")
+            os.replace(tmp, CHAT_PODMAN_LOG)
+            return row
+    return None
+
+
+def _delivered(detail: str = "Already delivered to Alice") -> JSONResponse:
+    return JSONResponse({"detail": detail, "delivered": True}, status_code=409)
+
+
+@app.post("/api/chat/cancel-queued")
+async def chat_cancel_queued(
+    request: Request, _s: dict[str, Any] = Depends(require_session)
+) -> Response:
+    """Take back one of Jason's queued messages (Edit on a queued bubble)
+    so it is never delivered while he edits. Body: ``{target: {id?,
+    client_id?, at?}}``. Only his own rows. 200 ``{cancelled: true, row}``
+    = Alice will never see it and the row is gone from the log; 409
+    ``{delivered: true}`` = it reached her first (the component falls back
+    to rewind/edit). Never gated on a running turn: a queued message was
+    never delivered."""
+    _require_default_thread(_s)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad json")
+    target = body.get("target") if isinstance(body, dict) else None
+    if not isinstance(target, dict):
+        raise HTTPException(status_code=400, detail="target must be an object")
+    want_id = str(target.get("id") or "")
+    want_cid = str(target.get("client_id") or "")
+    if CHAT_MODE == "podman-exec":
+        row = next(
+            (r for r in reversed(_chat_podman_read(limit=500))
+             if isinstance(r, dict) and (
+                 (want_id and r.get("id") == want_id)
+                 or (want_cid and r.get("client_id") == want_cid))),
+            None,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="message not found")
+        if row.get("from") != "jason":
+            raise HTTPException(status_code=403, detail="only your own messages can be taken back")
+        rid = str(row.get("id") or "")
+        st = _LIVE_SENDS.get(rid)
+        if st is None or st.steered or rid not in _QUEUED_ROWS:
+            return _delivered()
+        status, data = await asyncio.to_thread(
+            _daemon_context_call, {"action": "retract_queued", "text": st.prompt}
+        )
+        if status == 409:
+            return _delivered()
+        if status != 200:
+            raise HTTPException(
+                status_code=502 if status < 500 else status,
+                detail=str(data.get("error") or f"daemon {status}"),
+            )
+        st.retracted = True
+        _QUEUED_ROWS.discard(rid)
+        removed = _chat_podman_remove(rid) or row
+        _CHAT_HUB.publish({"type": "chat.removed", "id": rid, "client_id": row.get("client_id")})
+        log.info("chat: queued message taken back for editing")
+        return JSONResponse({"ok": True, "cancelled": True, "row": removed})
+    key = _status_key()
+    if not key:
+        raise HTTPException(status_code=503, detail="status-site key missing")
+    c = await _chat_client()
+    try:
+        r = await c.post(
+            "/api/chat/cancel-queued",
+            json={"key": key, "target": {"id": want_id, "client_id": want_cid,
+                                         "at": str(target.get("at") or "")}},
+        )
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"status-site: {e}")
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    if r.status_code == 409:
+        return _delivered()
+    if r.status_code != 200:
+        raise HTTPException(status_code=r.status_code, detail=str(data.get("error") or f"status-site {r.status_code}"))
+    return JSONResponse({"ok": True, "cancelled": True, "row": data.get("row")})
+
+
+@app.post("/api/chat/send-now")
+async def chat_send_now(
+    request: Request, _s: dict[str, Any] = Depends(require_session)
+) -> Response:
+    """"Send now" on one of Jason's queued messages: deliver it into
+    Alice's running turn as a mid-turn correction instead of waiting for
+    the next turn. Body: ``{target: {id?, client_id?, at?}}``. 202
+    ``{requested: true}``; 409 ``{delivered: true}`` when she already has
+    it. Never drops the message: with no turn to inject into it stays
+    queued and becomes the next turn."""
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad json")
+    target = body.get("target") if isinstance(body, dict) else None
+    if not isinstance(target, dict):
+        raise HTTPException(status_code=400, detail="target must be an object")
+    want_id = str(target.get("id") or "")
+    want_cid = str(target.get("client_id") or "")
+    if CHAT_MODE == "podman-exec":
+        # Here a queued message was already diverted into the running
+        # turn (daemon ``queued`` event): it reaches Alice at her next
+        # step through the mid-turn inbox. Nothing more to do.
+        row = next(
+            (r for r in reversed(_chat_podman_read(limit=500))
+             if isinstance(r, dict) and (
+                 (want_id and r.get("id") == want_id)
+                 or (want_cid and r.get("client_id") == want_cid))),
+            None,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="message not found")
+        if str(row.get("id") or "") not in _QUEUED_ROWS:
+            return _delivered()
+        return JSONResponse({"ok": True, "requested": True, "already": "mid-turn"}, status_code=202)
+    key = _status_key()
+    if not key:
+        raise HTTPException(status_code=503, detail="status-site key missing")
+    c = await _chat_client()
+    try:
+        r = await c.post(
+            "/api/chat/send-now",
+            json={"key": key, "target": {"id": want_id, "client_id": want_cid,
+                                         "at": str(target.get("at") or "")}},
+        )
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"status-site: {e}")
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    if r.status_code == 409:
+        return _delivered()
+    if r.status_code != 200:
+        raise HTTPException(status_code=r.status_code, detail=str(data.get("error") or f"status-site {r.status_code}"))
+    log.info("chat: send-now requested for a queued message")
+    return JSONResponse({"ok": True, "requested": True}, status_code=202)
+
+
 @app.get("/api/chat/stream")
 async def chat_stream(
     _s: dict[str, Any] = Depends(require_session),
@@ -5094,7 +5558,37 @@ async def chat_stream(
 
     The component re-fetches /api/chat on ``snapshot`` and keeps a
     belt-and-braces poll, so a dropped stream only loses the live drafts.
+
+    A non-default thread never gets status-site's ``/api/events`` (that
+    is Jason's whole status page): only its own thread's chat tail.
     """
+    thread = _chat_thread(_s)
+    if thread:
+        if CHAT_MODE == "podman-exec":
+            raise HTTPException(status_code=403, detail=_THREAD_UNAVAILABLE + " on this host")
+        tkey = _status_key()
+        if not tkey:
+            raise HTTPException(status_code=503, detail="status-site key missing")
+
+        async def thread_gen():
+            buf = b""
+            async with httpx.AsyncClient(base_url=STATUS_SITE_URL, timeout=None) as c:
+                async with c.stream(
+                    "GET", "/api/chat/stream", params={"k": tkey, "thread": thread}
+                ) as r:
+                    if r.status_code != 200:
+                        return
+                    async for chunk in r.aiter_bytes():
+                        buf += chunk
+                        while b"\n\n" in buf:
+                            frame, buf = buf.split(b"\n\n", 1)
+                            yield _thread_frame_for_client(frame + b"\n\n", thread)
+
+        return StreamingResponse(
+            thread_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        )
     if CHAT_MODE == "podman-exec":
 
         async def live() -> Any:
@@ -5571,7 +6065,9 @@ async def _inference_shutdown() -> None:
 async def healthz() -> dict[str, Any]:
     # Unauthenticated: liveness + what deploy.sh's idle-wait needs, nothing
     # about the host's config (that's on /api/me behind the session).
-    return {"ok": True, "chat_inflight": _CHAT_INFLIGHT}
+    # idle_s: since the last chat / voice POST or streamed audio; deploy.sh
+    # restarts only after 60 s of it (Jason may be mid-conversation).
+    return {"ok": True, "chat_inflight": _CHAT_INFLIGHT, "idle_s": _voice.idle_s()}
 
 
 # ---------- inference cache panel (backend/inference_cache.py) ----------
@@ -5583,6 +6079,36 @@ _inference_cache.register(app, _sys_ic.modules[__name__], require_session, FRONT
 
 # ---------- account: change password + passkeys (backend/security.py) ----------
 _security.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+from . import setup_links as _setup_links  # noqa: E402
+
+_setup_links.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+
+# ---------- account: profile picture (backend/avatar.py) ----------
+from . import avatar as _avatar  # noqa: E402
+
+_avatar.register(app, _sys_ic.modules[__name__])
+
+
+# ---------- web push: notify on Alice replies (backend/push.py) ----------
+#
+# Far-future ``before`` = status-site's paged mode, so ``limit`` applies
+# (without ``before`` it returns the whole history).
+_PUSH_BEFORE = "9999-12-31T00:00:00+00:00"
+
+
+async def push_recent_rows() -> list[dict[str, Any]]:
+    """Newest chat rows, for the push watcher (either chat backend)."""
+    if CHAT_MODE == "podman-exec":
+        return _chat_podman_read(limit=_push.WATCH_ROWS)
+    c = await _chat_client()
+    r = await c.get("/api/chat", params={"before": _PUSH_BEFORE, "limit": _push.WATCH_ROWS})
+    r.raise_for_status()
+    return list(r.json().get("messages") or [])
+
+
+from . import push as _push  # noqa: E402
+
+_push.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 
 # ---------- voice mode (backend/voice.py) ----------
 #
@@ -5592,6 +6118,19 @@ from . import voice as _voice  # noqa: E402
 from . import speaker as _speaker  # noqa: E402
 
 app.include_router(_voice.router, dependencies=[Depends(require_session)])
+from . import stream_stt as _stream_stt  # noqa: E402
+
+
+@app.middleware("http")
+async def _note_activity(request: Request, call_next):
+    if request.method != "GET" and request.url.path.startswith(("/api/chat", "/api/voice")):
+        _voice.mark_activity()
+    return await call_next(request)
+
+
+# WS /api/voice/stream: streaming partial STT for conversation mode. The
+# SecurityMiddleware also refuses any socket without a session / same origin.
+app.include_router(_stream_stt.router, dependencies=[Depends(require_session)])
 app.include_router(_speaker.router, dependencies=[Depends(require_session)])
 from . import clips as _clips  # noqa: E402
 
@@ -5611,4 +6150,8 @@ _local_llm.configure(LLM_PROXY_URL, LITELLM_MASTER_KEY)
 app.include_router(_table_mode.router, dependencies=[Depends(require_session)])
 app.include_router(_counselor.router, dependencies=[Depends(require_session)])
 app.include_router(_transcripts.router, dependencies=[Depends(require_session)])
+
+# Primary nav: Tasks / Activity (status-site Overview tiers) / Pages / About-you / usage.
+from . import nav as _nav  # noqa: E402
+app.include_router(_nav.build_router(require_session, ALICE_MIND, STATUS_SITE_URL, _status_key))
 app.on_event("startup")(_voice.start_warmup)

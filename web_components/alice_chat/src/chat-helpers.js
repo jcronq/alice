@@ -353,15 +353,41 @@ export function chatTextToHtml(text, repo = "jcronq/alice") {
   const inline = seg => esc(seg)
     .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
     .replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]]/g,
-      u => '<a href="' + u + '" target="_blank" rel="noopener">' + u + "</a>")
+      u => '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + u + "</a>")
     .replace(/(^|[\s(])(\?p=[\w.\-]+)/g, '$1<a href="$2">$2</a>')
     .replace(/(^|[\s(])#(\d+)\b/g,
       (_, p, n) => p + '<a href="https://github.com/' + repo + "/issues/" + n +
-        '" target="_blank" rel="noopener">#' + n + "</a>");
+        '" target="_blank" rel="noopener noreferrer">#' + n + "</a>");
   return String(text || "").replace(/^([-*]) /gm, "• ").split(/(`[^`\n]+`)/)
     .map(part => /^`[^`\n]+`$/.test(part)
       ? "<code>" + esc(part.slice(1, -1)) + "</code>" : inline(part))
     .join("");
+}
+
+// Bare, scheme-less web addresses in plain text ("console.cloud.google.com/
+// apis/credentials") → [{start, end, text, href: "https://…"}]. Conservative:
+// a dotted host ending in a common TLD, optional path; trailing punctuation
+// isn't part of it; emails, "file.py", "e.g." and anything already carrying a
+// scheme (marked autolinks those) are left alone.
+const BARE_TLDS = "com|org|net|io|dev|app|ai|co|gov|edu|me|us|uk|de|ca|so|sh|ly|tv|gg|xyz|cloud|info|page|site|tech|to";
+const BARE_URL_RE = new RegExp(
+  String.raw`(^|[\s(\[<"'])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:` + BARE_TLDS
+  + String.raw`)(?::\d{2,5})?(?:/[^\s<>"']*)?)`, "gi");
+export function bareUrlLinks(text) {
+  const out = [];
+  const t = String(text || "");
+  BARE_URL_RE.lastIndex = 0;
+  let m;
+  while ((m = BARE_URL_RE.exec(t))) {
+    let url = m[2];
+    const start = m.index + m[1].length;
+    const before = t.slice(Math.max(0, start - 3), start);
+    if (/[@/:]$/.test(t.slice(0, start)) || /:\/\/$/.test(before)) continue;   // email / part of a URL
+    url = url.replace(/[.,;:!?)\]}'"]+$/, "");
+    if (!url.includes(".") || /^\d+(\.\d+)+$/.test(url)) continue;
+    out.push({start, end: start + url.length, text: url, href: "https://" + url});
+  }
+  return out;
 }
 
 // ── message actions (rewind / edit / delete) ──────────────────────────
@@ -1174,12 +1200,32 @@ export const CONV_LABELS = {
   thinking: "Thinking…",
   speaking: "Speaking · tap to stop",
   paused: "Tap here to keep talking",
+  muted: "Muted",
 };
 // ``soft``: his message went out at the end of his pause, but it's still his
 // turn until Alice's reply starts arriving: carrying on adds to it.
 export function convLabel(state, {soft = false} = {}) {
   if (state === "thinking" && soft) return "Thinking · keep talking to add more";
   return CONV_LABELS[state] || "";
+}
+
+// ── headset mute (Media Session) ──
+// A headset's mute gesture (AirPods Max Digital Crown press, AirPods stem
+// press) arrives as the Media Session "togglemicrophone" action — but only
+// in browsers that route the OS mute gesture to the page. Every call is
+// feature-detected and guarded: an unsupported action throws in some
+// browsers, and the missing API must never break conversation mode.
+// ``ms`` is ``navigator.mediaSession`` (or a fake in tests).
+export function micSessionBind(ms, onToggle) {
+  if (!ms || typeof ms.setActionHandler !== "function") return false;
+  try { ms.setActionHandler("togglemicrophone", onToggle || null); return true; }
+  catch { return false; }
+}
+
+export function micSessionActive(ms, active) {
+  if (!ms || typeof ms.setMicrophoneActive !== "function") return false;
+  try { ms.setMicrophoneActive(!!active); return true; }
+  catch { return false; }
 }
 
 // ── table mode + transcript mode (open mic, no reply per utterance) ──
@@ -1679,4 +1725,46 @@ export function counselRecoverText(st, now = Date.now()) {
     + "never saved or discarded, so it's still in this chat and in Alice's context. "
     + "For privacy, discarding it is recommended.";
   return {head, body};
+}
+
+// ── "Send now" on a queued message ──
+// A queued Jason message (sent while Alice's turn runs) can jump the queue:
+// the backend injects it into her running turn as a mid-turn correction
+// (or, with no turn to inject into, it stays queued for the next turn).
+// Text-only: attachments wait for their own turn.
+export const SEND_NOW_LABEL = "⚡ Send now";
+
+export function canSendNow(row, url) {
+  return !!url && !!row && row.from === "jason" && !!row.queued
+    && !row._pending && !row._failed && !row.variant
+    && !(row.attachments && row.attachments.length);
+}
+
+// ``/api/chat/send-now`` reply → {state, note}. 200/202 = requested;
+// 409 / delivered = Alice already has it (the poll clears "Queued").
+export function sendNowOutcome(status, data) {
+  if (status === 200 || status === 202) return {state: "requested", note: ""};
+  if (status === 409 || (data && data.delivered)) return {state: "delivered", note: ""};
+  const why = (data && (data.detail || data.error)) || (status ? "HTTP " + status : "network error");
+  return {state: "error", note: `Couldn't send now (${why}).`};
+}
+
+// The queued bubble's tag + button for a Send-now state
+// (undefined | "sending" | "requested" | "error").
+export function sendNowView(state) {
+  if (state === "sending") {
+    return {tag: "Sending now…", btn: "Sending…", disabled: true};
+  }
+  if (state === "requested") {
+    return {tag: "Sending now · Alice sees it at her next step", btn: "⚡ Sent", disabled: true};
+  }
+  return {tag: "Queued · waiting for current step", btn: SEND_NOW_LABEL, disabled: false};
+}
+
+// Typing on a touch device collapses the composer to the text box + Send
+// (attach + voice toolbar + "Alice is speaking…" hide; their state is kept).
+// Never while a voice mode or a recording owns the composer.
+export function composerTyping({touch = false, focused = false, hasText = false,
+                                voiceActive = false} = {}) {
+  return !!touch && !voiceActive && (!!focused || !!hasText);
 }

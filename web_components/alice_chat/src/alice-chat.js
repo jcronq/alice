@@ -110,7 +110,16 @@
 // running, not yet read by her) renders dashed/muted with "⏳ Queued ·
 // waiting for current step". The backend clears the flag on the same row
 // once she ingests it (steered in at her next step, or the next turn
-// starts) and the bubble switches to a normal one in place.
+// starts) and the bubble switches to a normal one in place. With
+// ``send-now-url`` set (default: ``cancel-url`` with ``/send-now``), a
+// queued bubble shows a visible "⚡ Send now" button (plus "✎ Edit" when
+// Edit can take it out of the queue): POST ``{target}`` → the backend
+// injects it into Alice's running turn as a mid-turn correction.
+//
+// Typing on a touch device (box focused or not empty) collapses the
+// composer to the text box + an inline Send: attach, the voice toolbar
+// and its status line hide (CSS only — their state carries on) and come
+// back on blur with an empty box. Not while a voice mode is running.
 //
 // No globals. Component is independent per instance.
 
@@ -196,6 +205,8 @@ import {
   commonPrefixLen,
   pausesMicForPlayback,
   convLabel,
+  micSessionBind,
+  micSessionActive,
   CONV_END_SILENCE_MS,
   LISTEN_MAX_UTTER_MS,
   TABLE_GAMES,
@@ -226,6 +237,7 @@ import {
   counselRecoverText,
   counselAddressed,
   splitClipMs,
+  bareUrlLinks,
   baseSpeaker,
   counselTalk,
   counselMessage,
@@ -236,26 +248,57 @@ import {
   counselVoices,
   stripCounselDirectives,
   median,
+  canSendNow,
+  sendNowOutcome,
+  sendNowView,
+  composerTyping,
 } from "./chat-helpers.js";
 import {
   tmInit,
   TM_WINDOW_CONV_MS,
   tmStep,
   tmCanSpeak,
+  tmNoisy,
   tmDebug,
   tmUttText,
   tmPausesOf,
   tmSpeakerOf,
+  tmUttLiveText,
+  tmPartialEvent,
+  tmHearing,
   parseContinuation,
 } from "./turn-machine.js";
+import { MediaViewer, guardAppNavigation } from "./lightbox.js";
+
+// /transcribe's JSON (or a stream's final pass, same shape) → the client's view.
+function voiceResult(data) {
+  return {text: String(data.text || "").trim(), ms: Number(data.ms) || null,
+    speaker: data.speaker || null, voiceToken: data.voice_token || null,
+    clipId: data.clip_id || null, noise: !!data.noise,
+    speechS: data.speech_s == null ? null : Number(data.speech_s),
+    ...(Array.isArray(data.affect) ? {affect: data.affect} : {})};
+}
+
+// Float32 [-1, 1] → little-endian int16 bytes (the stream socket's audio frames).
+function pcm16(x) {
+  const out = new Int16Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    const v = Math.max(-1, Math.min(1, x[i]));
+    out[i] = v < 0 ? v * 32768 : v * 32767;
+  }
+  return out.buffer;
+}
 
 // Per-speaker pause history (adaptive end of turn) across sessions, and the
 // debug strip toggle.
 const TM_PAUSES_KEY = "alice-chat:turn-pauses";
+// Word mode: no partial for this long on an open stream → the server is stuck.
+const CONV_STREAM_STALL_MS = 3000;
 const TM_DEBUG_KEY = "alice-chat:turn-debug";
 
 // Voice-mode icons (static markup; no emoji font needed).
 const MIC_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>';
+const MIC_OFF_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/><path class="slash" d="M3 3l18 18"/></svg>';
 const SPEAKER_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M19 5a10 10 0 0 1 0 14"/><path class="mute" d="M22 9l-6 6M16 9l6 6"/></svg>';
 const END_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 const CLIP_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/></svg>';
@@ -327,6 +370,13 @@ const HTML = `
     <span class="working-label">Alice is working…</span>
   </div>
   <form class="chat-composer" part="composer" autocomplete="off">
+    <div class="edit-strip" part="edit-strip" hidden>
+      <span class="edit-strip-body">
+        <span class="edit-strip-head"><b>✎ Editing</b> <span class="edit-strip-quote"></span></span>
+        <span class="edit-strip-note" aria-live="polite"></span>
+      </span>
+      <button type="button" class="edit-strip-x" aria-label="Cancel edit" title="Cancel edit">✕</button>
+    </div>
     <div class="reply-strip" part="reply-strip" hidden>
       <span class="reply-strip-body"></span>
       <button type="button" class="reply-strip-x" aria-label="Cancel reply" title="Cancel reply">✕</button>
@@ -338,6 +388,8 @@ const HTML = `
         <span class="conv-dot" aria-hidden="true"></span>
         <span class="conv-label" part="conv-label" aria-live="polite"></span>
       </button>
+      <button type="button" class="conv-mute" part="btn-conv-mute" aria-pressed="false"
+              aria-label="Mute microphone" title="Mute microphone (headset mute button too, where the browser supports it)">${MIC_OFF_SVG}<span>Mute</span></button>
       <button type="button" class="conv-end" part="btn-conv-end" aria-label="End conversation"
               title="End conversation">${END_SVG}<span>End</span></button>
     </div>
@@ -379,8 +431,8 @@ const HTML = `
         <button type="button" class="voice-btn modes" part="btn-modes" aria-haspopup="dialog"
                 aria-label="Voice modes" title="Voice modes: conversation, table (rules expert), transcribe">${MODES_SVG}</button>
         <button type="button" class="voice-btn speaker" part="btn-speaker"
-                aria-pressed="false" aria-label="Speak Alice's replies"
-                title="Speak Alice's replies to voice messages">${SPEAKER_SVG}</button>
+                aria-pressed="false" aria-label="Read Alice's replies aloud"
+                title="Read Alice's replies aloud (off: text only)">${SPEAKER_SVG}</button>
         <button type="button" class="voice-btn stop" part="btn-stop-audio"
                 aria-label="Stop speaking" title="Stop speaking" hidden>${STOP_SVG}</button>
         <span class="voice-status" part="voice-status" aria-live="polite"></span>
@@ -393,16 +445,6 @@ const HTML = `
   </form>
 </section>
 <p class="offscreen" aria-live="polite" data-role="status"></p>
-<div class="lightbox" part="lightbox" role="dialog" aria-modal="true" aria-label="Image" hidden>
-  <div class="lb-bar">
-    <span class="lb-name"></span>
-    <a class="att-dl lb-dl" part="attachment-download" role="button">
-      <span class="dl-icon" aria-hidden="true"></span><span class="dl-label">Download</span>
-    </a>
-    <button type="button" class="lb-close" aria-label="Close">✕</button>
-  </div>
-  <img class="lb-img" alt="">
-</div>
 <div class="msg-sheet-backdrop" part="sheet-backdrop" hidden>
   <div class="msg-sheet" part="sheet" role="dialog" aria-modal="true" aria-label="Message actions">
     <div class="sheet-excerpt"></div>
@@ -722,6 +764,20 @@ const STYLE = `
   display: flex; align-items: center; gap: 6px; min-width: 0;
 }
 .chat-bubble .att-item.att-video .video-caption { flex: 1 1 auto; min-width: 0; }
+.chat-bubble .att-item.att-video .video-caption { cursor: zoom-in; }
+.chat-bubble .att-full {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  min-width: 44px; min-height: 44px;
+  border-radius: 22px;
+  border: 1px solid var(--ac-border);
+  background: rgba(127,127,127,0.18);
+  color: var(--ac-fg);
+  font: inherit; font-size: 1.1rem; line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.chat-bubble .att-full:focus-visible { outline: 2px solid #7aa5d6; outline-offset: 2px; }
 .att-dl {
   box-sizing: border-box;
   min-width: 44px;
@@ -754,69 +810,7 @@ const STYLE = `
 :host {
   --ac-dl-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v12M6.5 10.5 12 16l5.5-5.5M4 20h16'/%3E%3C/svg%3E");
 }
-/* On an image thumbnail: icon-only, pinned to the corner, high contrast
-   over any picture. */
-.chat-bubble .att-image .att-dl {
-  position: absolute;
-  right: 6px;
-  bottom: 6px;
-  padding: 0;
-  width: 44px;
-  background: rgba(0,0,0,0.62);
-  border-color: rgba(255,255,255,0.35);
-  color: #fff;
-}
-.chat-bubble .att-image .att-dl .dl-label {
-  position: absolute; width: 1px; height: 1px; overflow: hidden;
-  clip: rect(0 0 0 0); white-space: nowrap;
-}
 .chat-bubble .attachment-link { cursor: zoom-in; }
-.lightbox {
-  position: fixed;
-  inset: 0;
-  z-index: 1100;
-  background: rgba(0,0,0,0.95);
-  display: flex;
-  flex-direction: column;
-  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
-           env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
-}
-.lightbox[hidden] { display: none; }
-.lightbox .lb-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  color: #fff;
-}
-.lightbox .lb-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.85rem;
-  opacity: 0.85;
-}
-.lightbox .att-dl { color: #fff; border-color: rgba(255,255,255,0.35); background: rgba(255,255,255,0.12); }
-.lightbox .lb-close {
-  min-width: 44px; min-height: 44px;
-  border-radius: 22px;
-  border: 1px solid rgba(255,255,255,0.35);
-  background: rgba(255,255,255,0.12);
-  color: #fff;
-  font-size: 1.1rem;
-  cursor: pointer;
-}
-.lightbox .lb-img {
-  flex: 1 1 auto;
-  min-height: 0;
-  width: 100%;
-  object-fit: contain;
-  /* Long-press → native Save Image / Share on iOS (the bubble's own
-     long-press opens the message-actions sheet instead). */
-  -webkit-touch-callout: default;
-}
 .working-group {
   align-self: center;
   color: var(--ac-muted);
@@ -826,6 +820,9 @@ const STYLE = `
   padding: 4px 10px;
   background: rgba(255,255,255,0.03);
 }
+/* Voice modes (conversation / table / counselor): no thinking or tool-step
+   blocks in the thread; the bar says "Thinking…". Back when the mode ends. */
+.voice-quiet .trace, .voice-quiet .working-group { display: none; }
 .working-group .steps { display: flex; flex-direction: column; gap: 2px; padding: 6px 0 0 8px; }
 .working-group .step { font-family: var(--ac-mono); font-size: 0.75rem; }
 .trace {
@@ -949,8 +946,25 @@ const STYLE = `
 .btn-attach { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; text-decoration: none; padding: 0 4px; }
 .btn-attach .attach-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .chat-composer.empty.voice-on .send-wrap { display: none; }
+/* Typing on a phone (.typing, set in _paintComposerTools): only the text
+   box and an inline Send — attach, the voice toolbar and "Alice is
+   speaking…" hide until the box is blurred empty (state is kept). */
+.chat-composer.typing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  row-gap: 6px;
+  align-items: end;
+}
+.chat-composer.typing > * { grid-column: 1 / -1; }
+.chat-composer.typing > textarea { grid-column: 1; min-height: 44px; }
+.chat-composer.typing > .composer-row { grid-column: 2; flex-wrap: nowrap; }
+.chat-composer.typing .btn-attach,
+.chat-composer.typing .voice-ctl { display: none; }
+.chat-composer.typing .send-wrap { margin-left: 0; }
+.chat-composer.typing .send-wrap .btn-primary { min-height: 44px; }
 .chat-composer.conv-on .voice-btn.stop { display: none; }
-@media (max-width: 360px) { .conv-end span { display: none; } .conv-end { padding: 0 9px; } }
+@media (max-width: 360px) { .conv-end span, .conv-mute span { display: none; } .conv-end, .conv-mute { padding: 0 9px; } }
 /* Voice mode: mic (push-to-talk), speaker toggle, stop. ≥44px targets. */
 .voice-ctl { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; flex: 0 1 auto; }
 .voice-ctl[hidden] { display: none; }
@@ -1009,6 +1023,17 @@ const STYLE = `
   color: var(--ac-muted); font: inherit; font-size: 0.8rem; cursor: pointer;
 }
 .conv-bar[data-state="pausing"] .conv-dot { background: #2e9d57; }
+/* Mute: no audio reaches VAD / STT. Off = outlined, slash hidden; on = solid red. */
+.conv-mute {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 10px;
+  border-radius: 8px; border: 1px solid var(--ac-border, rgba(127,127,127,0.35)); background: transparent;
+  color: inherit; font: inherit; font-size: 0.8rem; cursor: pointer;
+}
+.conv-mute .slash { display: none; }
+.conv-mute[aria-pressed="true"] { background: #d93a3a; border-color: #d93a3a; color: #fff; font-weight: 600; }
+.conv-mute[aria-pressed="true"] .slash { display: inline; }
+.conv-bar[data-state="muted"] { border-color: #d93a3a; }
+.conv-bar[data-state="muted"] .conv-dot { background: #d93a3a; }
 .turn-debug { font: 0.72rem/1.3 ui-monospace, Menlo, monospace; color: var(--ac-muted); margin: -2px 0 4px; overflow-wrap: anywhere; }
 .turn-debug[hidden], .conv-toast[hidden] { display: none; }
 .conv-toast {
@@ -1023,11 +1048,12 @@ const STYLE = `
 .chat-bubble.jason.soft-sent::after { content: "still listening…"; display: block; font-size: 0.72rem; color: var(--ac-muted); margin-top: 2px; }
 .chat-bubble.voice-live[data-state="listening"] { opacity: 0.85; }
 .chat-bubble.jason.superseded { display: none; }
-/* The answer to a turn he carried on from: collapsed, never read aloud. */
-.chat-bubble.alice.reply-superseded:not(.expanded) > * { display: none; }
-.chat-bubble.alice.reply-superseded:not(.expanded) { padding: 6px 12px; opacity: 0.7; cursor: pointer; }
-.chat-bubble.alice.reply-superseded:not(.expanded)::before {
-  content: "Interrupted reply · you kept talking (tap to show)"; font-size: 0.78rem; color: var(--ac-muted); font-style: italic;
+/* The answer to a turn he carried on from (it arrived after his continuation
+   went out): shown in full, never hidden, just not read aloud. */
+.chat-bubble.alice.reply-superseded { border-left: 3px solid var(--ac-muted); }
+.chat-bubble.alice.reply-superseded::before {
+  content: "Not read aloud · you kept talking"; display: block; font-size: 0.72rem; color: var(--ac-muted);
+  font-style: italic; margin-bottom: 2px;
 }
 .tb-btn { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
 .conv-dot, .tb-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--ac-muted); flex: none; }
@@ -1324,6 +1350,24 @@ const STYLE = `
   .chat-bubble .queued-tag .queued-icon { animation: ac-queued-pulse 1.6s ease-in-out infinite; }
 }
 @keyframes ac-queued-pulse { 50% { opacity: 0.35; } }
+/* Queued bubble actions: always visible (no hover on a phone), ≥40px. */
+.chat-bubble .queued-actions {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center;
+  gap: 6px; margin-top: 6px;
+}
+.chat-bubble .queued-actions button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-height: 40px; padding: 0 12px; border-radius: 999px;
+  font: inherit; font-size: 0.8rem; font-weight: 600; font-style: normal;
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+  border: 1px solid var(--ac-border); background: var(--ac-bg); color: var(--ac-fg);
+}
+.chat-bubble .queued-actions .send-now-btn {
+  background: var(--ac-primary); border-color: var(--ac-primary); color: var(--ac-primary-fg, #fff);
+}
+.chat-bubble .queued-actions button:disabled { opacity: 0.6; cursor: default; }
+.chat-bubble .queued-actions .send-now-note { flex-basis: 100%; text-align: right; font-size: 0.75rem; color: #e57373; }
+.chat-bubble.jason.queued.sending-now { border-style: solid; border-color: var(--ac-primary); opacity: 0.9; }
 .chat-bubble.error { border-color: rgba(220, 80, 80, 0.6); }
 .chat-working.lost .working-dot { background: #d9534f; animation: none; }
 .chat-bubble .send-failed {
@@ -1398,6 +1442,23 @@ const STYLE = `
   background: rgba(255,255,255,0.05); border-radius: 6px; font-size: 0.82rem;
 }
 .reply-strip[hidden] { display: none; }
+/* Editing one of the messages in the normal composer (Signal / iMessage
+   style): who + snippet of the original, a status note, ✕ cancels. */
+.edit-strip {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 6px;
+  padding: 6px 6px 6px 10px; border-left: 3px solid #e0a040;
+  background: rgba(224,160,64,0.10); border-radius: 6px; font-size: 0.82rem;
+}
+.edit-strip[hidden] { display: none; }
+.edit-strip-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.edit-strip-head { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ac-muted); }
+.edit-strip-head b { color: var(--ac-fg); font-weight: 600; }
+.edit-strip-note { color: var(--ac-muted); font-size: 0.78rem; line-height: 1.3; }
+.edit-strip-note:empty { display: none; }
+.edit-strip-note.err { color: #e06060; }
+.edit-strip-x { min-width: 44px; min-height: 44px; border: 0; background: transparent;
+  color: var(--ac-fg); font-size: 1rem; cursor: pointer; border-radius: 6px; flex: 0 0 auto; }
+.chat-bubble.editing { opacity: 0.55; outline: 2px dashed #e0a040; outline-offset: 2px; }
 .reply-strip-body { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; color: var(--ac-muted); }
 .reply-strip-body b { color: var(--ac-fg); font-weight: 600; }
@@ -1506,6 +1567,41 @@ function renderBody(text, markedRef) {
   return chatTextToHtml(rest);
 }
 
+// Every link in a rendered message opens in a new tab (the console runs in a
+// wrapper where long-press is taken, so "open in new tab" isn't available),
+// and a bare scheme-less address ("console.cloud.google.com/apis") becomes
+// an https link. Runs on the rendered DOM: raw-HTML escaping is untouched,
+// and only text nodes outside links / code are linkified.
+function fixLinks(root) {
+  if (!root || !root.querySelectorAll) return;
+  const doc = root.ownerDocument || document;
+  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+  const hits = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.parentElement && n.parentElement.closest("a, code, pre")) continue;
+    const links = bareUrlLinks(n.nodeValue);
+    if (links.length) hits.push([n, links]);
+  }
+  for (const [n, links] of hits) {
+    const frag = doc.createDocumentFragment();
+    let pos = 0;
+    for (const l of links) {
+      if (l.start > pos) frag.append(n.nodeValue.slice(pos, l.start));
+      const a = doc.createElement("a");
+      a.href = l.href;
+      a.textContent = l.text;
+      frag.append(a);
+      pos = l.end;
+    }
+    if (pos < n.nodeValue.length) frag.append(n.nodeValue.slice(pos));
+    n.replaceWith(frag);
+  }
+  for (const a of root.querySelectorAll("a[href]")) {
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+  }
+}
+
 // Normalize a message row to the component's internal shape.
 //   {from: "jason"|"alice", at, text, id, attachments, variant, steps, turn_id}
 function normalizeRow(row) {
@@ -1548,7 +1644,7 @@ export class AliceChatElement extends HTMLElement {
     return [
       "endpoint", "history", "stream", "react-url",
       "instance-id", "channel", "max-files", "poll-ms", "mutate-url",
-      "fit-viewport", "voice-url",
+      "fit-viewport", "voice-url", "send-now-url",
     ];
   }
 
@@ -1563,6 +1659,11 @@ export class AliceChatElement extends HTMLElement {
         this._shadow.querySelector("style")?.remove();
       } catch {}
     }
+    // Full-screen gallery for image / video attachments (the only place their
+    // Download / Share live), and — in the installed home-screen app — no
+    // link in the chat may replace the app window (lightbox.js).
+    this._viewer = new MediaViewer(this._shadow);
+    guardAppNavigation(this._shadow);
     this._rendered = new Map(); // key -> element
     this._pending = [];         // optimistic echoes awaiting their server row
     this._cutoff = 0;           // epoch-seconds for "clear view"
@@ -1665,6 +1766,11 @@ export class AliceChatElement extends HTMLElement {
     // Event wiring
     this._form.addEventListener("submit", this._onSubmit.bind(this));
     this._textarea.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && this._edit) {
+        e.preventDefault();
+        this._cancelEdit();
+        return;
+      }
       if (shouldSubmitOnKey(e)) {
         e.preventDefault();
         this._form.requestSubmit();
@@ -1672,6 +1778,17 @@ export class AliceChatElement extends HTMLElement {
     });
     this._textarea.addEventListener("paste", this._onPaste.bind(this));
     this._textarea.addEventListener("input", () => this._paintComposerTools());
+    // Typing collapse (touch): focus in/out repaints the composer. Leaving
+    // is deferred so the layout doesn't jump under the tap that blurred the
+    // box (the tap must land where the finger is: ✕, a bubble button, …).
+    this._form.addEventListener("focusin", () => {
+      clearTimeout(this._typingBlurT);
+      this._paintComposerTools();
+    });
+    this._form.addEventListener("focusout", () => {
+      clearTimeout(this._typingBlurT);
+      this._typingBlurT = setTimeout(() => this._paintComposerTools(), 350);
+    });
     this._fileInput.addEventListener("change", this._onFiles.bind(this));
     this._clearBtn.addEventListener("click", () => this.clear());
     this._log.addEventListener("scroll", () => {
@@ -1746,6 +1863,7 @@ export class AliceChatElement extends HTMLElement {
 
   disconnectedCallback() {
     _fitUnregister(this);
+    if (this._viewer) this._viewer.close();
     if (this._conv) this._convStop("");
     if (this._listen) this._lsnStop("");
     clearInterval(this._txTimer);
@@ -1790,6 +1908,12 @@ export class AliceChatElement extends HTMLElement {
   get _streamUrl() { return this.getAttribute("stream") || "/api/chat/stream"; }
   get _reactUrl() { return this.getAttribute("react-url") || "/api/chat/react"; }
   get _mutateUrl() { return this.getAttribute("mutate-url") || ""; }
+  get _sendNowUrl() {
+    const a = this.getAttribute("send-now-url");
+    if (a) return a;
+    const c = this.getAttribute("cancel-url") || "";
+    return /\/cancel-queued$/.test(c) ? c.replace(/\/cancel-queued$/, "/send-now") : "";
+  }
   get _voiceUrl() { return (this.getAttribute("voice-url") || "").replace(/\/+$/, ""); }
   get _channel() { return this.getAttribute("channel") || "default"; }
   get _maxFiles() {
@@ -1947,6 +2071,12 @@ export class AliceChatElement extends HTMLElement {
       this._renderRow(payload.row);
       return;
     }
+    if (payload.type === "chat.removed") {
+      // A queued message taken back for editing (maybe in another tab).
+      this._dropRendered(r => (payload.id && r.id === payload.id)
+        || (payload.client_id && r.client_id === payload.client_id));
+      return;
+    }
     if (payload.type === "chat.reset") {
       // The display log was rewritten (rewind / edit / delete, maybe from
       // another tab): drop everything and re-fetch.
@@ -1970,6 +2100,9 @@ export class AliceChatElement extends HTMLElement {
       if (cont) raw = {...raw, text: cont.text, continues_text: cont.prev, _rawText: raw.text};
     }
     const row = normalizeRow(raw);
+    // Taken back for editing (queued): a history poll that raced the
+    // cancel must not bring it back.
+    if (this._removedKeys && this._removedKeys.has(chatRowKey(row))) return;
     if (row.variant === "trace") {
       const at = parseAt(row.at);
       if (at && this._cutoff && at < this._cutoff) return;
@@ -2107,6 +2240,7 @@ export class AliceChatElement extends HTMLElement {
         if (!d.dirty) continue;
         d.dirty = false;
         d.body.innerHTML = renderBody(d.text, this._marked);
+        fixLinks(d.body);
       }
       if (stick) this._log.scrollTop = this._log.scrollHeight;
       this._updateJump();
@@ -2358,6 +2492,7 @@ export class AliceChatElement extends HTMLElement {
       body.replaceChildren(this._tableMsgEl(cm, `Counselor · ${cm.label}`));
     } else {
       body.innerHTML = renderBody(row.text, this._marked);
+      fixLinks(body);
     }
     const ts = document.createElement("span");
     ts.className = "ts";
@@ -2399,8 +2534,10 @@ export class AliceChatElement extends HTMLElement {
       qt.setAttribute("role", "status");
       qt.title = "Alice will read this after her current step";
       qt.innerHTML = '<span class="queued-icon" aria-hidden="true">⏳</span>'
-        + '<span>Queued · waiting for current step</span>';
+        + '<span class="queued-text"></span>';
       ts.appendChild(qt);
+    } else if (this._sendNowState && row.from === "jason") {
+      this._sendNowState.delete(chatRowKey(row));   // delivered: done
     }
     if (row.edited_at) {
       const ed = document.createElement("span");
@@ -2412,6 +2549,11 @@ export class AliceChatElement extends HTMLElement {
     if (rq) el.appendChild(rq);
     el.appendChild(body);
     el.appendChild(ts);
+    if (row.queued && row.from === "jason") {
+      const qa = this._queuedActionsEl(row, el);
+      if (qa) el.appendChild(qa);
+      this._paintSendNow(el, row);
+    }
     if (rowIsActionable(row) || this._canRead(row) || this._canReply(row)) {
       el.classList.add("actionable");
       const btn = document.createElement("button");
@@ -2470,20 +2612,39 @@ export class AliceChatElement extends HTMLElement {
       if (href && isVideoAttachment({name, content_type: ctype})) {
         item.className = "att-item att-video";
         const tile = this._videoTile(a, href, name);
-        // Caption + download share one row under the player.
+        // Inline player; caption + ⤢ open the full-screen viewer, where
+        // Download / Share live (no download button in the bubble).
         const rowEl = document.createElement("div");
         rowEl.className = "att-row";
-        rowEl.appendChild(tile.querySelector(".video-caption"));
-        rowEl.appendChild(this._downloadButton(a, href, name));
+        const cap = tile.querySelector(".video-caption");
+        rowEl.appendChild(cap);
+        const full = document.createElement("button");
+        full.type = "button";
+        full.className = "att-full";
+        full.setAttribute("part", "attachment-fullscreen");
+        full.setAttribute("aria-label", "Open " + name + " full screen");
+        full.title = "Full screen";
+        full.textContent = "⤢";
+        rowEl.appendChild(full);
         tile.appendChild(rowEl);
         item.appendChild(tile);
+        item._acMedia = this._mediaItem("video", a, href, name);
+        for (const el of [cap, full]) {
+          el.addEventListener("click", (e) => {
+            if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+            e.preventDefault();
+            this._openViewer(item);
+          });
+        }
         strip.appendChild(item);
         rendered += 1;
         continue;
       }
       if (isImage && href) {
-        // Tap → full-size lightbox (long-press there = native Save Image).
-        // Real href kept for middle-click / open-in-new-tab.
+        // Tap → full-screen viewer, the bubble's only action: Download /
+        // Share live in the viewer (a download button here is what stranded
+        // the home-screen app on iOS's file viewer). Real href kept for
+        // middle-click / open-in-new-tab.
         item.className = "att-item att-image";
         const anchor = document.createElement("a");
         anchor.href = href;
@@ -2494,7 +2655,7 @@ export class AliceChatElement extends HTMLElement {
         anchor.addEventListener("click", (e) => {
           if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
           e.preventDefault();
-          this._openLightbox(a, href, name);
+          this._openViewer(item);
         });
         const img = document.createElement("img");
         img.className = "attachment";
@@ -2503,7 +2664,7 @@ export class AliceChatElement extends HTMLElement {
         img.alt = name;
         anchor.appendChild(img);
         item.appendChild(anchor);
-        item.appendChild(this._downloadButton(a, href, name));
+        item._acMedia = this._mediaItem("image", a, href, name);
         strip.appendChild(item);
         rendered += 1;
         continue;
@@ -2545,41 +2706,17 @@ export class AliceChatElement extends HTMLElement {
     return dl;
   }
 
-  _openLightbox(a, href, name) {
-    const lb = this._shadow.querySelector(".lightbox");
-    if (!lb) return;
-    if (!this._lbWired) {
-      this._lbWired = true;
-      const close = () => this._closeLightbox();
-      lb.querySelector(".lb-close").addEventListener("click", close);
-      lb.addEventListener("click", (e) => {
-        if (e.target === lb || e.target.classList.contains("lb-img")) close();
-      });
-      this._shadow.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && !lb.hidden) close();
-      });
-    }
-    const img = lb.querySelector(".lb-img");
-    img.src = href;
-    img.alt = name;
-    lb.querySelector(".lb-name").textContent = name;
-    const dl = lb.querySelector(".lb-dl");
-    dl.href = attachmentDownloadHref(a, href);
-    dl.setAttribute("download", name);
-    dl.setAttribute("aria-label", "Download " + name);
-    this._lbReturn = this._shadow.activeElement || null;
-    lb.hidden = false;
-    lb.querySelector(".lb-close").focus({preventScroll: true});
+  _mediaItem(kind, a, href, name) {
+    return {kind, src: href, name, downloadHref: attachmentDownloadHref(a, href),
+            poster: (a && a.poster_url) || ""};
   }
 
-  _closeLightbox() {
-    const lb = this._shadow.querySelector(".lightbox");
-    if (!lb || lb.hidden) return;
-    lb.hidden = true;
-    lb.querySelector(".lb-img").removeAttribute("src");
-    const back = this._lbReturn;
-    this._lbReturn = null;
-    if (back && typeof back.focus === "function") back.focus({preventScroll: true});
+  // Gallery = every image / video attachment in the conversation, in order,
+  // starting at the tapped one.
+  _openViewer(itemEl) {
+    const els = [...this._shadow.querySelectorAll(".chat-bubble .att-item")].filter((el) => el._acMedia);
+    const idx = Math.max(0, els.indexOf(itemEl));
+    this._viewer.open(els.map((el) => el._acMedia), idx, {returnFocus: this._shadow.activeElement || null});
   }
 
   // Inline player for an audio attachment (wav/mp3/m4a/ogg). The src is
@@ -2658,6 +2795,7 @@ export class AliceChatElement extends HTMLElement {
   // ── send path ──
   async _onSubmit(e) {
     e.preventDefault();
+    if (this._edit) { await this._submitEdit(); return; }
     const text = this._textarea.value.trim();
     if (!text && !this._attachments.length) return;
     this._textarea.value = "";
@@ -3101,7 +3239,25 @@ export class AliceChatElement extends HTMLElement {
     if (!f || !this._textarea) return;
     f.classList.toggle("voice-on", !!(this._conv || this._listen));
     f.classList.toggle("conv-on", !!this._conv);   // stop lives on the bar, not the toolbar
+    this._log?.classList.toggle("voice-quiet",
+      !!(this._conv || (this._listen && this._listen.kind !== "transcript")));
     f.classList.toggle("empty", !this._textarea.value.trim() && !(this._attachments || []).length);
+    f.classList.toggle("typing", composerTyping({
+      touch: this._touchUi(),
+      // The box itself, or (already compact) anything left in the composer
+      // — e.g. Send / the reply ✕ — so a tap there doesn't reflow it.
+      focused: this._shadow.activeElement === this._textarea
+        || (f.classList.contains("typing") && !!this._shadow.activeElement
+            && f.contains(this._shadow.activeElement)),
+      hasText: !!this._textarea.value.trim(),
+      voiceActive: !!(this._conv || this._listen || this._rec),
+    }));
+  }
+
+  _touchUi() {
+    try {
+      return !!(window.matchMedia && window.matchMedia("(hover: none) and (pointer: coarse)").matches);
+    } catch { return false; }
   }
 
   _renderAttachments() {
@@ -3255,6 +3411,7 @@ export class AliceChatElement extends HTMLElement {
     if (!this._replyWired) {
       this._replyWired = true;
       this._shadow.querySelector(".reply-strip-x").addEventListener("click", () => this._clearReply());
+      this._shadow.querySelector(".edit-strip-x").addEventListener("click", () => this._cancelEdit());
       this._wireSwipeReply();
     }
     log.classList.toggle("actions-on", this._menuOn);
@@ -3488,10 +3645,21 @@ export class AliceChatElement extends HTMLElement {
     if (this._canReply(row)) {
       items.push(this._btn("↩ Reply", "", () => { const r = row; this._closeMenu(); this._startReply(r); }, "reply"));
     }
+    if (canSendNow(row, this._sendNowUrl)) {
+      items.push(this._btn("⚡ Send now", "", () => {
+        const r = row, el = this._sheetEl;
+        this._closeMenu();
+        this._sendNow(r, el);
+      }, "send-now"));
+    }
     if (this._canMutate(row)) {
       items.push(
         this._btn("↶ Rewind to here", "", () => this._sheetConfirm("rewind"), "rewind"),
-        this._btn(mine ? "✎ Edit & resend" : "✎ Edit", "", () => this._sheetEdit(), "edit"),
+        this._btn(mine ? "✎ Edit & resend" : "✎ Edit", "", () => {
+          const r = row, el = this._sheetEl;
+          this._closeMenu();
+          this._startEdit(r, el);
+        }, "edit"),
         this._btn("✕ Delete", "danger", () => this._sheetConfirm("delete"), "delete"),
       );
     }
@@ -3575,33 +3743,310 @@ export class AliceChatElement extends HTMLElement {
     go.focus({preventScroll: true});
   }
 
-  async _sheetEdit() {
-    const row = this._sheetRow;
-    const ta = document.createElement("textarea");
-    ta.value = String(row.text || "");
-    ta.setAttribute("aria-label", "Edited message");
-    const note = this._note("");
-    const save = this._btn(row.from === "jason" ? "Save & resend" : "Save", "primary",
-      () => {
-        const t = ta.value.trim();
-        if (!t) { note.textContent = "Message can't be empty."; return; }
-        this._apply("edit", t);
-      }, "confirm");
-    const r2 = document.createElement("div");
-    r2.className = "sheet-row";
-    r2.append(this._btn("Back", "", () => this._sheetActions(), "back"), save);
-    this._sheetBody(ta, note, r2);
-    ta.focus({preventScroll: true});
+  // ── Queued bubble: "⚡ Send now" (+ "✎ Edit") ──
+  // Visible buttons, not hidden behind long-press: on a phone the queued
+  // correction has to be one obvious tap. Send now asks the backend to
+  // inject the message into Alice's running turn (mid-turn correction);
+  // the bubble keeps its Queued style until her ``read`` lands.
+  _queuedActionsEl(row, el) {
+    const canNow = canSendNow(row, this._sendNowUrl);
+    const canEdit = this._isQueuedRow(row);
+    if (!canNow && !canEdit) return null;
+    const box = document.createElement("div");
+    box.className = "queued-actions";
+    box.setAttribute("part", "queued-actions");
+    const guard = (b) => {
+      // Keep the bubble's long-press / menu handlers out of these taps.
+      b.addEventListener("pointerdown", (e) => e.stopPropagation());
+      b.addEventListener("contextmenu", (e) => e.stopPropagation());
+    };
+    if (canEdit) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "queued-edit-btn";
+      b.setAttribute("part", "queued-edit-btn");
+      b.textContent = "✎ Edit";
+      b.title = "Take it out of the queue and edit it";
+      guard(b);
+      b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); this._startEdit(row, el); });
+      box.appendChild(b);
+    }
+    if (canNow) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "send-now-btn";
+      b.setAttribute("part", "send-now-btn");
+      b.title = "Interrupt: Alice reads this at her next step instead of after this turn";
+      b.setAttribute("aria-label", "Send now: interrupt Alice's current turn with this message");
+      guard(b);
+      b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); this._sendNow(row, el); });
+      box.appendChild(b);
+    }
+    return box;
+  }
+
+  _paintSendNow(el, row) {
+    if (!el) return;
+    const state = this._sendNowState ? this._sendNowState.get(chatRowKey(row)) : undefined;
+    const st = state && typeof state === "object" ? state : {state};
+    const view = sendNowView(st.state);
+    const qt = el.querySelector(".queued-text");
+    if (qt) qt.textContent = view.tag;
+    el.classList.toggle("sending-now", st.state === "sending" || st.state === "requested");
+    const b = el.querySelector(".send-now-btn");
+    if (b) { b.textContent = view.btn; b.disabled = view.disabled; }
+    const box = el.querySelector(".queued-actions");
+    let note = box && box.querySelector(".send-now-note");
+    if (box && st.note) {
+      if (!note) {
+        note = document.createElement("span");
+        note.className = "send-now-note";
+        note.setAttribute("role", "alert");
+        box.appendChild(note);
+      }
+      note.textContent = st.note;
+    } else if (note) note.remove();
+  }
+
+  async _sendNow(row, el) {
+    if (!this._sendNowState) this._sendNowState = new Map();
+    const key = chatRowKey(row);
+    const cur = this._sendNowState.get(key);
+    if (cur && (cur.state === "sending" || cur.state === "requested")) return;
+    this._sendNowState.set(key, {state: "sending"});
+    this._paintSendNow(el, row);
+    let status = 0, data = {};
     try {
-      const preview = await this._preview("edit", ta.value || "x");
-      if (this._sheetRow !== row) return;
-      note.textContent = describeMutation("edit", row, preview)
-        + (preview.busy ? " Alice is mid-turn — wait until she's done." : "");
-      save.disabled = !!preview.busy;
+      const r = await fetch(this._sendNowUrl, {
+        method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({target: this._targetOf(row)}),
+      });
+      status = r.status;
+      data = await r.json().catch(() => ({}));
     } catch (e) {
-      note.className = "sheet-err";
-      note.textContent = String(e.message || e);
-      save.disabled = true;
+      data = {detail: String(e.message || e)};
+    }
+    const out = sendNowOutcome(status, data);
+    if (out.state === "delivered") this._sendNowState.delete(key);
+    else this._sendNowState.set(key, out);
+    // The bubble may have been re-rendered (poll) while the POST ran.
+    const live = (el && el.isConnected) ? el : this._findRowEl(row);
+    this._paintSendNow(live, row);
+    if (out.state === "requested" && this._status) this._status.textContent = "Sending now. Alice sees it at her next step.";
+    this._emit("alice-chat-send-now", {row, status, state: out.state});
+  }
+
+  _findRowEl(row) {
+    return (this._rendered && this._rendered.get(chatRowKey(row))) || null;
+  }
+
+  // ── Edit in the composer ──
+  // Edit loads the message into the normal input (caret at the end) with an
+  // "✎ Editing" strip above it; Send saves. The draft that was in the input
+  // comes back afterwards (cancel or save).
+  //  * A delivered message: Send = the rewind/edit mutation (Jason's own
+  //    rows are then resent), same as the old sheet's "Save & resend".
+  //  * A queued message (not yet delivered): Edit takes it out of the queue
+  //    at once (POST cancel-url), so it can't reach Alice while he types.
+  //    Send queues the edited text as a normal send; ✕ re-queues the
+  //    original. If it was delivered just as he tapped Edit, the server
+  //    says so and the edit falls back to the delivered path.
+  get _cancelUrl() {
+    const a = this.getAttribute("cancel-url");
+    if (a) return a;
+    const m = this._mutateUrl;
+    return m && /\/mutate$/.test(m) ? m.replace(/\/mutate$/, "/cancel-queued") : "";
+  }
+
+  _isQueuedRow(row) {
+    return !!row && row.from === "jason" && !!row.queued && !row._pending
+      && !(row.attachments && row.attachments.length) && !!this._cancelUrl;
+  }
+
+  _replyOf(row) {
+    return row && row.reply_to
+      ? {at: String(row.reply_to), quote: row.reply_quote || "", label: row.reply_label || ""}
+      : null;
+  }
+
+  async _startEdit(row, el) {
+    if (!row) return;
+    if (this._edit) await this._cancelEdit();
+    this._clearReply();
+    const ta = this._textarea;
+    const edit = {row, el: el || null, draft: ta.value, mode: "delivered", pull: null, busy: false};
+    this._edit = edit;
+    ta.value = String(row.text || "");
+    this._paintComposerTools();
+    ta.dispatchEvent(new Event("input", {bubbles: true}));
+    const strip = this._shadow.querySelector(".edit-strip");
+    const who = row.from === "jason" ? "You" : "Alice";
+    strip.querySelector(".edit-strip-quote").textContent = `${who} · ${fmtWhen(row.at)} “${replyPreview(row, 140)}”`;
+    strip.hidden = false;
+    this._form.classList.add("editing");
+    const send = this._shadow.querySelector('[part="btn-send"]');
+    if (send) send.textContent = "Save";
+    try {
+      ta.focus({preventScroll: true});
+      const n = ta.value.length;
+      ta.setSelectionRange(n, n);
+    } catch {}
+    this._emit("alice-chat-edit-start", {row, queued: !!row.queued});
+    if (this._isQueuedRow(row)) {
+      edit.mode = "pulling";
+      if (edit.el) edit.el.classList.add("editing");
+      this._editNote("Taking it out of the queue…");
+      edit.pull = this._pullQueued(edit);
+      await edit.pull;
+    } else {
+      this._editPreview(edit);
+    }
+  }
+
+  _editNote(text, err = false) {
+    const n = this._shadow.querySelector(".edit-strip-note");
+    if (!n) return;
+    n.textContent = text || "";
+    n.classList.toggle("err", !!err);
+  }
+
+  async _pullQueued(edit) {
+    let status = 0, data = {};
+    try {
+      const r = await fetch(this._cancelUrl, {
+        method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({target: this._targetOf(edit.row)}),
+      });
+      status = r.status;
+      data = await r.json().catch(() => ({}));
+    } catch (e) {
+      data = {detail: String(e.message || e)};
+    }
+    if (this._edit !== edit) {
+      // Cancelled while the pull was in flight: put the original back.
+      if (status === 200) await this._doSend(String(edit.row.text || ""), {reply: this._replyOf(edit.row)});
+      return;
+    }
+    if (status === 200) {
+      edit.mode = "queued";
+      const row = edit.row;
+      this._dropRendered(r => r === row || (row.id && r.id === row.id)
+        || (row.client_id && r.client_id === row.client_id));
+      this._editNote("Out of the queue. Save queues your edit; ✕ puts the original back.");
+      this._emit("alice-chat-queued-cancelled", {row});
+      return;
+    }
+    // Delivered just as Edit was tapped (409), or the cancel failed: the
+    // message is with Alice (or will be) — edit it the delivered way.
+    edit.mode = "delivered";
+    if (edit.el) edit.el.classList.remove("editing");
+    edit.row = {...edit.row, queued: false};
+    const why = status === 409 || (data && data.delivered)
+      ? "Alice got this one just before you tapped Edit."
+      : `Couldn't take it out of the queue (${(data && (data.detail || data.error)) || "HTTP " + status}).`;
+    this._editNote(why + " Save will rewind and resend it once she's done with this turn.");
+    this._emit("alice-chat-queued-delivered", {row: edit.row, status});
+  }
+
+  async _editPreview(edit) {
+    if (!this._mutateUrl) return;
+    try {
+      const r = await fetch(this._mutateUrl, {
+        method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({action: "preview", op: "edit", target: this._targetOf(edit.row),
+                              text: String(edit.row.text || "") || "x"}),
+      });
+      const p = await r.json().catch(() => ({}));
+      if (this._edit !== edit || edit.mode !== "delivered") return;
+      if (!r.ok) { this._editNote(p.detail || p.error || ("HTTP " + r.status), true); return; }
+      this._editNote(describeMutation("edit", edit.row, p)
+        + (p.busy ? " Alice is mid-turn — Save works once she's done." : ""));
+    } catch {}
+  }
+
+  // Leave edit mode and put the pre-edit draft back in the input.
+  _endEdit() {
+    const edit = this._edit;
+    this._edit = null;
+    const strip = this._shadow.querySelector(".edit-strip");
+    if (strip) strip.hidden = true;
+    this._editNote("");
+    this._form?.classList.remove("editing");
+    const send = this._shadow.querySelector('[part="btn-send"]');
+    if (send) send.textContent = "Send";
+    if (edit && edit.el) edit.el.classList.remove("editing");
+    if (edit) {
+      this._textarea.value = edit.draft || "";
+      this._textarea.dispatchEvent(new Event("input", {bubbles: true}));
+    }
+    this._paintComposerTools();
+    return edit;
+  }
+
+  async _cancelEdit() {
+    const edit = this._edit;
+    if (!edit || edit.busy) return;
+    if (edit.mode === "pulling" && edit.pull) await edit.pull;
+    if (this._edit !== edit) return;
+    this._endEdit();
+    this._emit("alice-chat-edit-cancel", {row: edit.row});
+    if (edit.mode === "queued") {
+      // Taken out of the queue for this edit: queue the original again.
+      await this._doSend(String(edit.row.text || ""), {reply: this._replyOf(edit.row)});
+    }
+  }
+
+  async _submitEdit() {
+    const edit = this._edit;
+    if (!edit || edit.busy) return;
+    const text = this._textarea.value.trim();
+    if (!text) { this._editNote("Message can't be empty.", true); return; }
+    if (edit.mode === "pulling" && edit.pull) await edit.pull;
+    if (this._edit !== edit) return;
+    if (edit.mode === "queued") {
+      this._endEdit();
+      this._voiceSentAt = 0;
+      if (this._conv) this._convStop("typed");
+      await this._doSend(text, {reply: this._replyOf(edit.row)});
+      return;
+    }
+    edit.busy = true;
+    this._editNote("Saving…");
+    let data;
+    try {
+      const r = await fetch(this._mutateUrl, {
+        method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({action: "edit", target: this._targetOf(edit.row), text}),
+      });
+      data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || data.error || ("HTTP " + r.status));
+    } catch (e) {
+      edit.busy = false;
+      if (this._edit === edit) this._editNote(`Not saved: ${String(e.message || e)}`, true);
+      this._emit("alice-chat-error", {phase: "mutate", error: String(e)});
+      return;
+    }
+    this._endEdit();
+    this._emit("alice-chat-mutate", {action: "edit", row: edit.row, result: data});
+    await this._reloadAll();
+    if (data.resend) await this._doSend(text);
+  }
+
+  // Remove rendered bubbles whose row matches ``pred`` (and keep a later
+  // poll from re-adding them).
+  _dropRendered(pred) {
+    this._removedKeys = this._removedKeys || new Set();
+    for (const [k, el] of Array.from(this._rendered)) {
+      const r = el && el._row;
+      if (r && pred(r)) {
+        el.remove();
+        this._rendered.delete(k);
+        this._removedKeys.add(k);
+      }
     }
   }
 
@@ -3693,12 +4138,14 @@ export class AliceChatElement extends HTMLElement {
     this._tx = null;            // the transcript session on screen
     this._convLabelEl = r.querySelector(".conv-label");
     this._convMain = r.querySelector(".conv-main");
+    this._convMuteBtn = r.querySelector(".conv-mute");
     this._convToast = r.querySelector(".conv-toast");
     this._turnDebugEl = r.querySelector(".turn-debug");
     this._rec = null;           // {t0, latched, wantStop, mic, chunks, timer}
     this._voiceBusy = false;    // transcribing
     this._voiceSentAt = 0;      // epoch s of this tab's last voice send (0 = typed)
     this._spoken = new Set();
+    this._speakSince = Date.now() / 1000;  // read-aloud covers replies after this, never history
     this._speakQ = [];          // [{text, res?: Promise<{blob, ms, t0, t1}>}]
     this._speakGen = 0;         // bumped by stop; stale fetches drop out
     this._speakingNow = false;
@@ -3733,6 +4180,7 @@ export class AliceChatElement extends HTMLElement {
       if (this._conv) this._convStop("off"); else this._convStart();
     });
     r.querySelector(".conv-end").addEventListener("click", () => this._convEnd());
+    this._convMuteBtn.addEventListener("click", () => this._convSetMuted(!(this._conv && this._conv.muted)));
     this._convMain.addEventListener("click", () => {
       const c = this._conv;
       if (!c) return;
@@ -3783,7 +4231,7 @@ export class AliceChatElement extends HTMLElement {
       this._speakOn = !this._speakOn;
       try { globalThis.localStorage?.setItem(SPEAK_PREF_KEY, this._speakOn ? "1" : "0"); } catch {}
       this._paintSpeaker();
-      if (this._speakOn) this._unlockAudio(); else this._stopSpeaking();
+      if (this._speakOn) { this._speakSince = Date.now() / 1000; this._unlockAudio(); } else this._stopSpeaking();
     });
     this._stopBtn.addEventListener("click", () => this._convUserStop());
     this.addEventListener("alice-chat-reply", (e) => {
@@ -4006,10 +4454,7 @@ export class AliceChatElement extends HTMLElement {
     let data = {};
     try { data = await r.json(); } catch {}
     if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
-    return {text: String(data.text || "").trim(), ms: Number(data.ms) || null,
-      speaker: data.speaker || null, voiceToken: data.voice_token || null,
-      clipId: data.clip_id || null, noise: !!data.noise,
-      ...(Array.isArray(data.affect) ? {affect: data.affect} : {})};
+    return voiceResult(data);
   }
 
   // A transcript that isn't safe to send as-is goes into the composer
@@ -4068,7 +4513,13 @@ export class AliceChatElement extends HTMLElement {
 
   _maybeSpeak(row) {
     if (!this._voiceUrl || !row) return;
-    if (!shouldSpeakRow(row, {speakOn: this._speakOn, voiceSentAt: this._voiceSentAt, spoken: this._spoken})) return;
+    // Speaker on = every new reply is read aloud, typed or voice. A voice
+    // send keeps its 10 s slack; otherwise only replies after page load /
+    // toggle-on, so opening the chat never reads the backlog.
+    const voice = this._voiceSentAt > this._speakSince;
+    if (!shouldSpeakRow(row, {speakOn: this._speakOn,
+        voiceSentAt: voice ? this._voiceSentAt : this._speakSince,
+        spoken: this._spoken, slackSec: voice ? 10 : 0})) return;
     this._spoken.add(spokenKey(row));
     this._speakMessage(row.text, spokenKey(row));
   }
@@ -4195,7 +4646,6 @@ export class AliceChatElement extends HTMLElement {
           a.src = url;
           this._applyDuck(a);
           const p = a.play();
-          if (this._duckPaused) { try { a.pause(); } catch {} }   // ducked on iOS = held
           if (p && p.catch) p.catch((err) => {
             if (err && err.name === "NotAllowedError") {
               this._showComposerError("Tap the speaker button once so the browser lets Alice talk.");
@@ -4221,36 +4671,27 @@ export class AliceChatElement extends HTMLElement {
 
   // Tentative barge-in (turn-machine duck / unduck): her voice drops to
   // CONV_DUCK_VOLUME until his clip's words confirm the interruption.
-  // iOS WebKit ignores HTMLMediaElement.volume (read-only, always 1), so
-  // there "ducked" means held: paused in place, resumed on unduck.
+  // (No-op on iOS, see _applyDuck.)
   _duckSpeech(on) {
     this._ducked = !!on;
     const a = this._audio;
     if (!a) return;
     if (on) this._applyDuck(a);
-    else {
-      try { a.volume = 1; } catch {}
-      if (this._duckPaused) {
-        this._duckPaused = false;
-        if (this._speakingNow) { const p = a.play(); if (p && p.catch) p.catch(() => {}); }
-      }
-    }
+    else { try { a.volume = 1; } catch {} }
   }
 
+  // iOS WebKit ignores HTMLMediaElement.volume (read-only, always 1): there
+  // a duck does nothing and she keeps talking until his words confirm the
+  // interruption. (It used to pause her instead, so any sound — a crying
+  // baby — held her silent until its clip was transcribed.)
   _applyDuck(a) {
-    const want = this._ducked ? CONV_DUCK_VOLUME : 1;
-    try { a.volume = want; } catch {}
-    if (this._ducked && Math.abs(a.volume - want) > 0.01) {    // volume is read-only here
-      if (!a.paused) { try { a.pause(); } catch {} }
-      this._duckPaused = true;
-    }
+    try { a.volume = this._ducked ? CONV_DUCK_VOLUME : 1; } catch {}
   }
 
   _stopSpeaking() {
     this._speakGen += 1;
     this._speakQ = [];
     this._ducked = false;
-    this._duckPaused = false;
     const a = this._audio;
     if (a) {
       try { a.volume = 1; } catch {}
@@ -4283,13 +4724,20 @@ export class AliceChatElement extends HTMLElement {
     try { pauses = JSON.parse(localStorage.getItem(TM_PAUSES_KEY) || "null"); } catch {}
     const c = {
       state: "starting", vad: vadInit(), ring: [], utter: null,
-      tm: resume || tmInit({at: performance.now(), pauses, windowDefaultMs: TM_WINDOW_CONV_MS}),
+      // Word mode only once this session's socket is open (Undo resumes in VAD mode until then).
+      tm: resume ? {...resume, words: false} : tmInit({at: performance.now(), pauses, windowDefaultMs: TM_WINDOW_CONV_MS}),
       timers: new Set(), verdicts: new Map(), replies: new Map(),
       turnClient: new Map(), clientTurn: new Map(), soft: new Set(), superseded: new Set(),
       clipRes: new Map(), inflight: 0, idle: 0, metric: null, micPaused: false, note: "",
-      lastEndAt: 0,
+      lastEndAt: 0, muted: false,
+      // Streaming STT (word mode): one socket per conversation, one open stream.
+      ws: null, wsOpen: false, wantWords: false, stream: null, streamSeq: 0, finals: new Map(),
     };
     this._conv = c;
+    // Headset mute (AirPods crown / stem) → togglemicrophone, where supported.
+    const ms = globalThis.navigator && navigator.mediaSession;
+    micSessionBind(ms, () => this._convSetMuted(!(this._conv && this._conv.muted)));
+    micSessionActive(ms, true);
     this._convBtn.setAttribute("aria-pressed", "true");
     this._convBar.hidden = false;
     this._paintComposerTools();
@@ -4300,7 +4748,128 @@ export class AliceChatElement extends HTMLElement {
     // and nothing he says while she talks is lost.
     try { if (this._turnDebugEl) this._turnDebugEl.hidden = localStorage.getItem(TM_DEBUG_KEY) !== "1"; } catch {}
     this._convOpenMic();
+    this._convOpenStream(c);
     this._emit("alice-chat-conversation", {on: true});
+  }
+
+  // ── streaming STT (word mode, backend/stream_stt.py) ──
+  // While he talks the audio streams to the server, which sends partial
+  // transcripts about every 400 ms; the turn ends a window after the last
+  // new word (turn-machine word mode), and the whole clip is re-transcribed
+  // once for the message. No socket (old server, voice off) → VAD clips.
+  _convOpenStream(c) {
+    if (!this._voiceUrl || typeof WebSocket === "undefined") return;
+    let ws;
+    try {
+      const u = new URL(this._voiceUrl + "/stream", location.href);
+      u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(u.href);
+    } catch { return; }
+    ws.binaryType = "arraybuffer";
+    c.ws = ws;
+    ws.onopen = () => {
+      if (this._conv !== c || c.ws !== ws) { try { ws.close(); } catch {} return; }
+      c.wsOpen = true;
+      if (!c.tm.utt && !c.utter) this._convWordsOn(c);
+      else c.wantWords = true;
+      this._convPaint();
+    };
+    ws.onmessage = (ev) => this._convStreamMsg(c, ev.data);
+    ws.onclose = () => this._convStreamLost(c, ws);
+    ws.onerror = () => this._convStreamLost(c, ws);
+  }
+
+  _convWordsOn(c) {
+    c.tm = {...c.tm, words: true};
+    c.wantWords = false;
+  }
+
+  _convStreamSend(c, s, chunk, rate) {
+    s.chunks.push(chunk);                      // kept for the HTTP fallback
+    if (!c.ws || !c.wsOpen) return;
+    try { c.ws.send(pcm16(resampleTo(chunk, rate))); } catch {}
+  }
+
+  _convStreamMsg(c, data) {
+    if (this._conv !== c) return;
+    let m;
+    try { m = JSON.parse(data); } catch { return; }
+    if (m.type === "partial") {
+      const s = c.stream;
+      if (!s || s.id !== m.id) return;
+      s.partials += 1;
+      s.lastPartialAt = performance.now();
+      const ev = tmPartialEvent(m, s);
+      if (ev.spans.length) c.lastEndAt = ev.spans[ev.spans.length - 1][1];
+      this._convDispatch(ev);
+    } else if (m.type === "final") {
+      const f = c.finals.get(m.id);
+      if (!f) return;
+      c.finals.delete(m.id);
+      clearTimeout(f.timer);
+      const res = voiceResult(m.result || {});
+      this._convClipResult(c, f.start, res, res.speechS != null ? res.speechS * 1000 : f.speechMs, {words: true});
+    } else if (m.type === "error") {
+      const f = c.finals.get(m.id);
+      if (f) this._convStreamFallback(c, f);
+    }
+  }
+
+  // The socket died: what's streaming / awaiting its final pass goes
+  // through /transcribe instead, and the rest of the session uses VAD clips.
+  _convStreamLost(c, ws) {
+    if (c.ws !== ws) return;
+    c.ws = null;
+    c.wsOpen = false;
+    c.wantWords = false;
+    if (this._conv !== c) return;
+    const s = c.stream;
+    c.stream = null;
+    if (c.tm.words) this._convDispatch({type: "stream_lost"});
+    if (s) this._convStreamFallback(c, s);
+    for (const f of [...c.finals.values()]) this._convStreamFallback(c, f);
+  }
+
+  _convStreamFallback(c, s) {
+    c.finals.delete(s.id);
+    clearTimeout(s.timer);
+    if (this._conv !== c || s.fellBack) return;
+    s.fellBack = true;
+    this._convClip(c, concatF32(s.chunks), s.rate, Math.max(s.speechMs || 0, CONV_MIN_SPEECH_MS),
+      {start: s.start, prerollMs: s.prerollMs}, {trailMs: 0, cut: "stream-fallback"});
+  }
+
+  // A stream ended (final pass or dropped): the VAD must be able to open the
+  // next one even if loudness (a breath) never dropped, and the next one
+  // gets the last moment of this one as pre-roll.
+  _convAfterStream(c, s) {
+    const keep = Math.round(s.rate * CONV_PREROLL_MS / 1000);
+    c.ring = trimPreroll(s.chunks.slice(-8), keep);
+    c.vad = {...c.vad, inSpeech: false, onsetMs: 0, onE: 0, onF: 0};
+  }
+
+  _convFinalize(c, e) {
+    const s = c.stream;
+    if (!s || s.start !== e.capture_start) return;
+    c.stream = null;
+    this._convAfterStream(c, s);
+    if (!c.ws || !c.wsOpen) { this._convStreamFallback(c, s); return; }
+    c.finals.set(s.id, s);
+    // The final pass is the full /transcribe pipeline; give up on the socket
+    // after 20 s and post the clip instead.
+    s.timer = setTimeout(() => { if (c.finals.has(s.id)) this._convStreamFallback(c, s); }, 20000);
+    const meta = {mode: "conv", cut: "words", preroll_ms: s.prerollMs || 0,
+                  speech_ms: Math.round(s.speechMs || 0), partials: s.partials};
+    try { c.ws.send(JSON.stringify({type: "final", id: s.id, meta})); }
+    catch { this._convStreamFallback(c, s); }
+  }
+
+  _convCancelStream(c, e) {
+    const s = c.stream;
+    if (!s || s.start !== e.capture_start) return;
+    c.stream = null;
+    this._convAfterStream(c, s);
+    if (c.ws && c.wsOpen) { try { c.ws.send(JSON.stringify({type: "cancel", id: s.id})); } catch {} }
   }
 
   _convOpenMic() {
@@ -4316,6 +4885,7 @@ export class AliceChatElement extends HTMLElement {
       c.micPaused = false;
       c.vad = vadInit();
       c.ring = [];
+      this._convApplyMute(c);     // a reopened stream keeps the mute
       this._convPaint();
     }).catch((err) => {
       c.reopening = false;
@@ -4327,6 +4897,39 @@ export class AliceChatElement extends HTMLElement {
       this._showComposerError(micErrorText(err));
     });
     p.then(() => { c.everOpened = true; }, () => {});
+  }
+
+  // Mute: the track is disabled (silence at the source, and the browser's
+  // mic indicator shows it) AND _convPcm drops every frame, so nothing
+  // reaches VAD or STT. Conversation mode, Alice's playback and her pending
+  // reply carry on. What he said before the press still goes: an
+  // utterance in progress is cut there and transcribed.
+  _convSetMuted(on) {
+    const c = this._conv;
+    if (!c || !!c.muted === !!on) return;
+    c.muted = !!on;
+    if (c.muted && c.utter) {
+      const u = c.utter;
+      c.utter = null;
+      const at = performance.now();
+      this._convDispatch({type: "vad_end", at});
+      this._convClip(c, concatF32(u.chunks), u.rate, c.vad.speechMs, u, {trailMs: 0, cut: "mute"});
+    }
+    // Word mode: the open stream is cut here too (loudness ended now; it is
+    // fed silence while muted, see _convPcm), so it ends on his last word.
+    if (c.muted && c.stream) this._convDispatch({type: "vad_end", at: performance.now()});
+    c.vad = vadInit();
+    c.ring = [];
+    this._convApplyMute(c);
+    micSessionActive(globalThis.navigator && navigator.mediaSession, !c.muted);
+    if (!c.muted) this._convArmIdle();
+    this._convPaint();
+  }
+
+  _convApplyMute(c) {
+    const mic = this._mic;
+    if (!mic || !mic.stream || this._conv !== c) return;
+    try { mic.stream.getAudioTracks().forEach(t => { t.enabled = !c.muted; }); } catch {}
   }
 
   _convResumeMic() {           // the bar / button, tapped in the "paused" state
@@ -4366,10 +4969,6 @@ export class AliceChatElement extends HTMLElement {
       case "play":
         if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
         break;
-      case "unqueue":            // a reply to an older turn: shown, not spoken
-        this._convMuteReplies();
-        if (!this._speakingNow) this._speakQ = [];
-        break;
       case "duck": this._duckSpeech(true); break;
       case "unduck": this._duckSpeech(false); break;
       case "stop_tts":
@@ -4383,6 +4982,14 @@ export class AliceChatElement extends HTMLElement {
         if (e.verdict === "superseded") this._convMarkSuperseded(e.key);
         break;
       case "end": this._convEnded(c, e); break;
+      case "finalize": this._convFinalize(c, e); break;
+      case "cancel_stream": this._convCancelStream(c, e); break;
+      case "clips_dropped":
+        for (const s of e.starts || []) {
+          const res = c.clipRes.get(s);
+          if (res) { this._clipOutcome(res, "dropped", e.why || ""); c.clipRes.delete(s); }
+        }
+        break;
       default: break;
     }
   }
@@ -4431,16 +5038,6 @@ export class AliceChatElement extends HTMLElement {
   }
 
   // The resumed speech added nothing: the earlier turn is live again.
-  _convUnsupersede(c, e) {
-    const cid = c.turnClient.get(e.turn);
-    this._removeLiveBubble(e.utt);
-    if (!cid) return;
-    c.superseded.delete(cid);
-    c.soft.add(cid);
-    const el = this._rowElByClient(cid);
-    if (el) el.classList.remove("superseded");
-  }
-
   _convSupersede(c, e) {
     const cid = c.turnClient.get(e.turn);
     if (!cid) return;
@@ -4449,6 +5046,22 @@ export class AliceChatElement extends HTMLElement {
     const el = this._rowElByClient(cid);
     if (el) el.classList.add("superseded");
     this._convMuteReplies();
+  }
+
+  // Her answer to that turn arrived before his continuation went out: the
+  // turn stands after all (his bubble is back, her reply speaks).
+  // The superseded turn stands again (turn-machine ``unsupersede``). drop:
+  // the continuation added no words — its live bubble goes and the turn is
+  // soft-sent again; otherwise her answer landed first and what he's saying
+  // now carries on as a new utterance (its bubble stays).
+  _convUnsupersede(c, e) {
+    const cid = c.turnClient.get(e.turn);
+    if (e.drop) this._removeLiveBubble(e.utt);
+    if (!cid) return;
+    c.superseded.delete(cid);
+    if (e.drop) c.soft.add(cid);
+    this._rowElByClient(cid)?.classList.remove("superseded");
+    for (const r of c.replies.values()) r.muted = false;
   }
 
   _convCommit(c, e) {
@@ -4477,9 +5090,7 @@ export class AliceChatElement extends HTMLElement {
   }
 
   _collapseSuperseded(el) {
-    if (el.classList.contains("reply-superseded")) return;
     el.classList.add("reply-superseded");
-    el.addEventListener("click", () => el.classList.add("expanded"), {once: true});
   }
 
   // Every rendered row passes through here (stored, echo, or swapped):
@@ -4584,13 +5195,18 @@ export class AliceChatElement extends HTMLElement {
     for (const t of c.timers) clearTimeout(t);
     // Never lose a heard utterance on the way out: what's transcribed goes.
     const u = c.tm.utt;
+    if (c.ws) { const ws = c.ws; c.ws = null; try { ws.close(); } catch {} }
+    for (const f of c.finals.values()) clearTimeout(f.timer);
     if (u && u.status === "open" && reason !== "off") {
-      const text = tmUttText(u);
+      const text = c.tm.words ? tmUttLiveText(u) : tmUttText(u);
       if (text) this._doSend(text, {input: "voice", voiceMode: "conversation"});
     }
     try { localStorage.setItem(TM_PAUSES_KEY, JSON.stringify(tmPausesOf(c.tm))); } catch {}
     this._conv = null;
     clearTimeout(c.idle);
+    const ms = globalThis.navigator && navigator.mediaSession;
+    micSessionBind(ms, null);
+    micSessionActive(ms, false);
     this._stopSpeaking();
     this._releaseMic();
     if (this._keepCtx) { try { this._keepCtx.close(); } catch {} this._keepCtx = null; }
@@ -4618,7 +5234,7 @@ export class AliceChatElement extends HTMLElement {
     c.idle = setTimeout(() => {
       if (this._conv !== c) return;
       // Still mid-exchange (Alice working / talking, Jason talking): wait.
-      if (c.utter || c.tm.utt || c.inflight || this._speakingNow
+      if (c.muted || c.utter || c.stream || c.tm.utt || c.inflight || this._speakingNow
           || (c.tm.alice.state === "thinking" && this._working)) {
         this._convArmIdle();
         return;
@@ -4635,10 +5251,11 @@ export class AliceChatElement extends HTMLElement {
     // Ducked under a possible barge-in: she is still talking, and the bar
     // must stay the stop target.
     if (this._speakingNow && tm.tentative && tm.tentative.kind === "barge") return "speaking";
-    if (Object.values(tm.speakers).some(s => s.state === "speaking")) return "hearing";
+    if (tmHearing(tm)) return "hearing";
     if (this._speakingNow || tm.alice.state === "speaking" || this._convMidReply()) return "speaking";
     if (tm.utt && tm.utt.status === "open") return "pausing";
     if (c.inflight || tm.alice.state === "thinking" || tm.alice.state === "reply_queued") return "thinking";
+    if (c.muted) return "muted";
     if (c.micPaused || !this._mic || !this._mic.live) return "starting";
     return "listening";
   }
@@ -4655,6 +5272,11 @@ export class AliceChatElement extends HTMLElement {
     this._convLabelEl.textContent = label;
     this._convMain.setAttribute("aria-label", st === "speaking" ? "Stop Alice speaking" : label);
     this._convMain.disabled = !(st === "speaking" || st === "paused");
+    if (this._convMuteBtn) {
+      this._convMuteBtn.setAttribute("aria-pressed", c.muted ? "true" : "false");
+      this._convMuteBtn.setAttribute("aria-label", c.muted ? "Unmute microphone" : "Mute microphone");
+      this._convMuteBtn.querySelector("span").textContent = c.muted ? "Unmute" : "Mute";
+    }
     this._setVoiceStatus("");
     if (this._turnDebugEl && !this._turnDebugEl.hidden) this._turnDebugEl.textContent = tmDebug(c.tm);
   }
@@ -4662,6 +5284,15 @@ export class AliceChatElement extends HTMLElement {
   _convPcm(mic, chunk) {
     const c = this._conv;
     if (!c || c.micPaused) return;
+    if (c.muted) {              // muted: nothing he says reaches VAD / STT
+      // An open word-mode stream is fed silence, so the recogniser's coverage
+      // keeps moving and his turn ends on his last word before the press
+      // (without it the stream would wait for audio until unmute).
+      if (c.stream && c.tm.words) {
+        this._convPcmWords(c, mic, new Float32Array(chunk.length), {...c.vad, inSpeech: false}, null);
+      }
+      return;
+    }
     const frameMs = chunk.length / mic.rate * 1000;
     // While Alice plays (and CONV_REOPEN_GRACE_MS after: the room still
     // rings with her last word) the VAD needs a higher bar and a sustained
@@ -4670,12 +5301,19 @@ export class AliceChatElement extends HTMLElement {
     // While an interruption is undecided, cut clips short (and end them on
     // a shorter pause) so their transcript — which decides it — comes back
     // fast; the rest of what he says is the next clip of the same utterance.
-    const tent = !!c.tm.tentative;
+    // Noise (a crying baby) is cut short too: each short clip that comes back
+    // wordless keeps the room "noisy" (turn-machine TM_NOISE_HOLD_MS).
+    const tent = !!c.tm.tentative || tmNoisy(c.tm);
+    if (c.wantWords && !c.tm.utt && !c.utter && c.wsOpen) this._convWordsOn(c);
+    const words = !!c.tm.words;
     const {st, event} = vadStep(c.vad, frameDb(chunk), frameMs, {playing,
       flat: frameFlatness(chunk, mic.rate),   // in speech too: a breath is silence
-      maxMs: tent ? CONV_TENTATIVE_CUT_MS : undefined,
-      endSilenceMs: tent ? CONV_TENTATIVE_END_SILENCE_MS : undefined});
+      // Word mode: the VAD only finds onsets (and quiet, for wordless
+      // streams); a stream is never cut by loudness.
+      maxMs: words ? Infinity : tent ? CONV_TENTATIVE_CUT_MS : undefined,
+      endSilenceMs: !words && tent ? CONV_TENTATIVE_END_SILENCE_MS : undefined});
     c.vad = st;
+    if (words) { this._convPcmWords(c, mic, chunk, st, event); return; }
     if (event === "start") {
       const preroll = c.ring.reduce((a, x) => a + x.length, 0);
       const start = performance.now() - st.speechMs;
@@ -4707,6 +5345,41 @@ export class AliceChatElement extends HTMLElement {
     c.ring = trimPreroll([...c.ring, chunk], Math.round(mic.rate * CONV_PREROLL_MS / 1000));
   }
 
+  _convPcmWords(c, mic, chunk, st, event) {
+    const s = c.stream;
+    // No partial for CONV_STREAM_STALL_MS on an open stream: the server is
+    // stuck; drop the socket (→ /transcribe fallback, VAD clips from here on).
+    if (s && c.wsOpen && performance.now() - (s.lastPartialAt || s.openedAt) > CONV_STREAM_STALL_MS) {
+      try { c.ws.close(); } catch {}
+      this._convStreamLost(c, c.ws);
+      return;
+    }
+    if (s) {
+      this._convStreamSend(c, s, chunk, mic.rate);
+      if (st.inSpeech) s.speechMs = (s.speechMs || 0) + chunk.length / mic.rate * 1000;
+    }
+    if (event === "start") {
+      const start = performance.now() - st.speechMs;
+      if (!s) {
+        const chunks = [...c.ring, chunk];
+        const n = chunks.reduce((a, x) => a + x.length, 0);
+        const ns = {id: `s${++c.streamSeq}-${Math.round(start)}`, start, rate: mic.rate, openedAt: performance.now(),
+                    t0: performance.now() - n / mic.rate * 1000, chunks: [], partials: 0,
+                    prerollMs: Math.round((n - chunk.length) / mic.rate * 1000), speechMs: st.speechMs};
+        c.stream = ns;
+        c.ring = [];
+        if (c.ws && c.wsOpen) { try { c.ws.send(JSON.stringify({type: "start", id: ns.id})); } catch {} }
+        for (const x of chunks) this._convStreamSend(c, ns, x, mic.rate);
+      }
+      c.note = "";
+      clearTimeout(c.idle);
+      this._convDispatch({type: "vad_start", at: start});
+      return;
+    }
+    if (event === "end") this._convDispatch({type: "vad_end", at: performance.now() - st.silenceMs});
+    if (!c.stream) c.ring = trimPreroll([...c.ring, chunk], Math.round(mic.rate * CONV_PREROLL_MS / 1000));
+  }
+
   // One VAD segment → /transcribe → clip_transcribed. Segments of one
   // utterance are transcribed on their own and stitched by capture start
   // (turn-machine), so a slow head can't land after its tail.
@@ -4727,6 +5400,11 @@ export class AliceChatElement extends HTMLElement {
     }
     c.inflight -= 1;
     if (this._conv !== c) return;
+    this._convClipResult(c, at, res, speechMs);
+  }
+
+  // A clip's transcript (VAD clip, or a stream's final pass) → clip_transcribed.
+  _convClipResult(c, at, res, speechMs, {words = false} = {}) {
     const text = res ? res.text : "";
     const sp = res && res.speaker;
     let noise = !res || !!res.noise || !text || transcriptVerdict(text, {speechMs}).action === "drop";
@@ -4736,7 +5414,10 @@ export class AliceChatElement extends HTMLElement {
     const who = tmSpeakerOf(sp);
     this._convDispatch({type: "clip_transcribed", capture_start: at, text: noise ? "" : text, noise,
       speaker: who.speaker, confidence: who.confidence, token: res && res.voiceToken,
-      clip: res && res.clipId, unfinished: !noise && awaitsMore(text)});
+      clip: res && res.clipId,
+      // Word mode: partials already said whether he trailed off; the final
+      // pass must not stretch a turn that has ended.
+      ...(words ? {} : {unfinished: !noise && awaitsMore(text)})});
   }
 
   // Tell the server's clip log what became of a clip (sent / dropped /

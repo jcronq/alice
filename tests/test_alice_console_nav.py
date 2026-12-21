@@ -1,0 +1,176 @@
+"""alice-console primary nav: Tasks / Activity read the status-site snapshot."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apps/alice-console"))
+from backend import nav  # noqa: E402
+
+SNAP = {"type": "snapshot", "ts": "2026-12-20T21:00:00-05:00", "sections": {
+    "your_todo": {
+        "your_todo_cards": [
+            {"id": "task-1113", "title": "Pull dead drive", "kind": "woy", "detailsExcerpt": "sdb", "when": "3d"},
+            {"id": "ask-7", "title": "An ask", "kind": "ask"},
+        ],
+        "your_todo_md": "- [ ] **Pull dead drive**: sdb\n- **Review changes: nursery**: vault write\n  more detail\n",
+        "external_todos_md": "- **Renew passport**: by March",
+        "prs": [{"repo": "jcronq/alice", "number": 783, "title": "fix sandbox", "link": "https://x/783", "ci": "success"}],
+        "design_review": [],
+    },
+    "in_flight": {
+        "running": [{"task_id": "task-1201", "title": "ship nav", "state": "active", "agent_count": 2, "elapsed": "5m"}],
+        "pipeline": [{"repo": "jcronq/alice", "number": 858, "title": "overview vanishes", "state": "reviewing"}],
+        "surfaces": [{"label": "status reply", "type": "status-reply", "age_seconds": 60}],
+    },
+    "blocked": {"rows": [{"repo": "jcronq/alice", "number": 350, "title": "signal view", "state": "blocked",
+                          "blocked_reason": "worker vanished"}]},
+    "done_today": {"prs": [{"title": "voice off", "link": "https://x/1034"}], "asks_resolved": [{"text": "pick paint"}]},
+}}
+
+
+def test_bullets_folds_continuations_and_skips_non_bullets():
+    got = nav.bullets("# head\n- [ ] **A**: one\n  two\n- plain\n- **B** x\n*footer*")
+    assert got == [{"title": "A", "detail": "one two"}, {"title": "B", "detail": "x"}]
+
+
+def test_tasks_view_dedupes_cards_against_markdown():
+    v = nav.tasks_view(SNAP)
+    assert [w["id"] for w in v["waiting"]] == ["task-1113", "ask-7"]
+    # Asks are actionable too (Done → resolve, Snooze → snooze).
+    assert v["waiting"][0]["actionable"] and v["waiting"][1]["actionable"]
+    assert [n["title"] for n in v["notes"]] == ["Review changes: nursery", "Renew passport"]
+    assert v["notes"][0]["detail"] == "vault write more detail"
+    assert v["reviews"][0]["number"] == 783
+    assert v["count"] == 5
+
+
+def test_activity_view_and_disjoint_from_tasks():
+    a = nav.activity_view(SNAP)
+    assert a["running"][0]["agents"] == 2 and a["surfaces"][0]["type"] == "status-reply"
+    assert a["blocked"][0]["reason"] == "worker vanished"
+    assert [d["title"] for d in a["done_today"]] == ["voice off", "pick paint"]
+    assert a["live"] == 3
+    t = nav.tasks_view(SNAP)
+    t_titles = {x["title"] for x in t["waiting"] + t["notes"] + t["reviews"]}
+    assert not t_titles & {x["title"] for x in a["running"] + a["pipeline"] + a["blocked"]}
+
+
+def test_empty_snapshot_is_safe():
+    assert nav.tasks_view({"sections": {}})["count"] == 0
+    assert nav.activity_view({})["live"] == 0
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    calls: list[dict] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/events":
+            if req.url.params.get("k") != "k1":
+                return httpx.Response(403, json={"error": "bad key"})
+            calls.append({"path": "events"})
+            return httpx.Response(200, text=": hi\n\ndata: " + json.dumps(SNAP) + "\n\n")
+        if req.url.path == "/api/woy/action":
+            calls.append(json.loads(req.content))
+            return httpx.Response(200, json={"ok": True})
+        if req.url.path.startswith("/api/todos/"):
+            calls.append({"path": req.url.path, **json.loads(req.content)})
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(404)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(nav.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    key = {"v": "k1"}
+    app = FastAPI()
+    app.include_router(nav.build_router(lambda: {"u": "jason"}, tmp_path, "http://status", lambda: key["v"]))
+    c = TestClient(app)
+    c.calls, c.key = calls, key  # type: ignore[attr-defined]
+    return c
+
+
+def test_tasks_endpoint_reads_snapshot_and_caches(client):
+    assert client.get("/api/nav/tasks").json()["count"] == 5
+    assert client.get("/api/nav/activity").json()["live"] == 3
+    assert sum(1 for c in client.calls if c.get("path") == "events") == 1
+
+
+def test_unavailable_when_key_wrong_or_missing(client):
+    client.key["v"] = "nope"
+    d = client.get("/api/nav/tasks").json()
+    assert d["available"] is False and "403" in d["reason"]
+    client.key["v"] = ""
+    assert client.get("/api/nav/activity").json()["available"] is False
+
+
+def test_task_action_proxies_with_key(client):
+    r = client.post("/api/nav/task-action", json={"task_id": "task-1113", "action": "done"})
+    assert r.status_code == 200
+    assert client.calls[-1] == {"key": "k1", "action": "task-close", "task_id": "task-1113"}
+    client.post("/api/nav/task-action", json={"task_id": "task-1113", "action": "snooze"})
+    assert client.calls[-1]["action"] == "task-snooze"
+
+
+@pytest.mark.parametrize("body", [{"task_id": "../x", "action": "done"}, {"task_id": "task-1113", "action": "rm"}])
+def test_task_action_rejects_bad_input(client, body):
+    assert client.post("/api/nav/task-action", json=body).status_code == 400
+
+
+def test_task_action_on_ask_resolves_and_snoozes(client):
+    r = client.post("/api/nav/task-action", json={"task_id": "15716862", "action": "done", "kind": "ask"})
+    assert r.status_code == 200
+    assert client.calls[-1] == {"path": "/api/todos/15716862/resolve", "key": "k1", "resolution": "resolved"}
+    client.post("/api/nav/task-action", json={"task_id": "15716862", "action": "snooze", "kind": "ask"})
+    assert client.calls[-1] == {"path": "/api/todos/15716862/snooze", "key": "k1"}
+    assert client.post("/api/nav/task-action", json={"task_id": "../x", "action": "done", "kind": "ask"}).status_code == 400
+
+
+def test_tasks_view_passes_ask_links_http_only():
+    snap = {"sections": {"your_todo": {"your_todo_cards": [{
+        "id": "a1", "kind": "ask", "title": "Turn off login", "detailsExcerpt": "1. a\n2. b",
+        "links": [{"label": "Open", "url": "https://x.test/a"}, {"label": "bad", "url": "javascript:x"},
+                  {"url": "https://y.test"}],
+    }]}}}
+    [w] = nav.tasks_view(snap)["waiting"]
+    assert w["links"] == [{"label": "Open", "url": "https://x.test/a"}, {"label": "Open →", "url": "https://y.test"}]
+    assert w["detail"] == "1. a\n2. b"
+
+
+@pytest.fixture
+def asset_client(monkeypatch, tmp_path):
+    seen: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.url.path)
+        if req.url.path == "/assets/style-bible/rooms/inn.webp":
+            return httpx.Response(200, content=b"RIFFWEBP", headers={"content-type": "text/html"})
+        return httpx.Response(404)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(nav.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    app = FastAPI()
+    app.include_router(nav.build_router(lambda: {"u": "jason"}, tmp_path, "http://status", lambda: "k1"))
+    c = TestClient(app)
+    c.seen = seen  # type: ignore[attr-defined]
+    return c
+
+
+def test_asset_proxy_serves_status_site_images_as_images(asset_client):
+    r = asset_client.get("/api/nav/asset/style-bible/rooms/inn.webp")
+    assert r.status_code == 200 and r.content == b"RIFFWEBP"
+    assert r.headers["content-type"] == "image/webp"  # type from the extension, never upstream's
+    assert asset_client.get("/api/nav/asset/style-bible/rooms/missing.webp").status_code == 404
+
+
+@pytest.mark.parametrize("path", ["x.svg", "x.html", "a/../b.webp", ".x.webp", "a/b/c/d/e.webp"])
+def test_asset_proxy_rejects_non_images_and_traversal(asset_client, path):
+    assert asset_client.get(f"/api/nav/asset/{path}").status_code in (400, 404)
+    assert not [p for p in asset_client.seen if not p.endswith(".webp") or ".." in p]

@@ -53,7 +53,8 @@ container). One command per host; it:
    processes (a podman-exec send is a child for the whole Alice turn).
 5. **Verifies by hash** — sha256 of every deployed file on disk, plus the
    bytes the running service serves for `/app.js`, `/style.css`, `/login`,
-   `/inference_cache.{js,css}`, `/shared/alice-chat/alice-chat.js`, must
+   `/inference_cache.{js,css}`, `/shared/alice-chat/alice-chat.js`, the PWA
+   manifest + icons, must
    match the commit. Then writes the deployed-commit marker.
 
 Only the console unit is restarted — never Alice, llama, ComfyUI, manga-ui.
@@ -67,10 +68,174 @@ for the byte compare and checks each `/login` version against the commit. The
 Cloudflare token in `~/.alice-secrets/cloudflare-access.token` has **no Cache Purge**
 permission, which is why every URL a new page loads is a fresh one.
 
-After deploying, run the live check (every tab, Inference data, one "ping"):
+After deploying, run the live check (every view incl. System menu, Inference data, one "ping"):
 `python3 apps/alice-console/scripts/verify_live.py --host <host> --out /tmp/shots --ping`.
 The Inference header badge says `unknown` on hosts whose llama-servers run
 elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
+
+## People & sign-in (multi-user, passkeys)
+
+- `~/.config/alice-console/principals.yaml` (host-only; template
+  `config/principals.yaml.example`): `jason` = primary owner (the original
+  `auth.json`/`passkeys.json`), `katie` = household (chat in her own
+  status-site thread + her own account; everything else 403 server-side).
+- Add a person: `scripts/add_principal.py katie --email <her CF Access email>`
+  → prints a one-time **setup link**. More links / recovery:
+  `scripts/setup_link.py <id> [--append ~/.alice-secrets/console-setup-links.txt]`.
+  Home links work only at `https://console-home.jcronq.com` on the home network.
+- Home HTTPS = the cozyhem-tls Caddy (jcronq/cozyhem-engine `deploy/tls/Caddyfile`,
+  `console-home.jcronq.com` block → `127.0.0.1:8089`). `tls/` here is retired.
+- `ALICE_CONSOLE_PASSKEY_ONLY=1` in console.env = no passwords anywhere and plain
+  http → the https home address. Only flip it once the owner has a passkey on
+  console-home (`jq '.credentials[].rp_id' passkeys.json`).
+- Details + invariants: `security/RED_TEAM.md` → "Multi-user".
+
+## Navigation
+
+Top bar = daily use: **Chat · Tasks · Activity · Alice's published pages**. Everything
+else sits behind the avatar menu (`#profileBtn`): Claude plan usage, Profile & sign-in,
+What Alice knows about you, then **System** → Config / Services / Inference / Models /
+Credentials, then Sign out. Phones (≤720px): slim title bar + bottom tab bar
+(Chat / Tasks / Activity / Pages sheet), hidden while the keyboard is up.
+Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`).
+- **Tasks / Activity are the status site's own Overview tiers**, not a second model: the
+  backend reads the snapshot frame of status-site `GET /api/events?k=<status key>`
+  (cached 10 s) — Tasks = `your_todo` (kind=woy tasks, PRs/designs to review, hand-zone /
+  review-TODO bullets), Activity = `in_flight` + `blocked` + `done_today`. Disjoint by
+  construction (the status site splits by who owns the next action).
+- **Done / Snooze** → `POST /api/nav/task-action` → status-site `/api/woy/action`
+  (`task-close` / `task-snooze`, tomorrow 9 AM).
+- **Pages** = status-site `pages.json` (hidden + `index` filtered; >4 → More) rendered from
+  `/<slug>.md` (markdown, active HTML stripped client-side). **Live:** the list and the open
+  page re-poll every 5 s while the tab is visible (none while hidden; at once on visible);
+  the nav re-renders only when slugs/titles change, the open page only when its markdown
+  changes (scroll kept, no "Loading…"). Rendering extras: inline-code `#RRGGBB` gets a colour
+  chip (▇ cells in that table row take the colour), tables scroll sideways, and relative
+  `assets/…` images load via `/api/nav/asset/<path>` (status-site `STATUS_DIR/assets/`,
+  images only) as thumbnails that open full size on tap. The status site's own tab row
+  polls `pages.json` the same way.
+  Test: `python3 apps/alice-console/scripts/verify_live_pages.py --out /tmp/live-pages`.
+- **About you** = `$ALICE_MIND/cortex-memory/people/<user>.md`, read-only.
+- **Usage** = Anthropic `/api/oauth/usage`, fetched server-side (token never reaches the browser).
+  Token: first non-expired (`expiresAt`) of `ALICE_CONSOLE_CLAUDE_CREDENTIALS` (default
+  `~/.alice-claude/.credentials.json:~/.claude/.credentials.json`), then `CLAUDE_CODE_OAUTH_TOKEN`;
+  a 401/403 marks that token rejected and the next attempt uses the next one. Never refreshes.
+  **Hard floor: ≤1 upstream request per 5 min per process**, success or failure (single-flight lock,
+  attempt stamped before sending); failures back off further (429 `Retry-After`, else 5 min doubling
+  to 1 h, never under 5 min); last good value served `stale: true`. The browser also asks
+  `/api/nav/usage` at most once per 5 min across tabs (localStorage).
+  The panel shows the reason (e.g. "Claude login on this host expired") instead of hiding.
+  Journal: one `usage fetch via <source> → HTTP <code>` line per upstream call.
+- Hosts without a status site (Bazzite) show "Tasks unavailable" instead of empty lists.
+- Verify scripts open views with `scripts/_nav.py::open_tab(page, name)` (goes through
+  the avatar menu for System views) and wait on `#profileBtn`, not `.tabs`.
+- Browser pass (desktop + phone, full page, every view): fakes —
+  `python3 apps/alice-console/scripts/verify_nav_redesign.py --out /tmp/nav-shots`; real
+  data (read-only) — add `--live-status http://10.20.30.177:8095`.
+
+## Profile picture
+
+Avatar menu → **Profile & sign-in** → *Choose picture* (iPhone offers camera / photo
+library; `accept="image/*,.heic,.heif,.avif"`) → **crop dialog** → *Save* / *Cancel*;
+*Remove* goes back to the letter. `backend/avatar.py`, two steps:
+1. `POST /api/account/avatar/preview` — bytes are **sniffed; the declared type is advisory
+   only**. Decoded with Pillow from a fixed opener list (JPEG incl. MPO — iPhone HDR JPEGs
+   carry the gain map as an MPF 2nd image and Pillow calls them MPO; PNG, WebP,
+   HEIC/HEIF via `pillow-heif` incl. 10-bit → 8-bit, AVIF (Pillow ≥11.2 native), GIF/
+   first frame, BMP, TIFF, JPEG 2000; never EPS etc.). EXIF-rotated, 16-bit → 8-bit, ICC
+   (Display P3) → sRGB, ≤1600 px JPEG (PNG if transparent) held **in memory** under a
+   per-user token (15 min, one per user, 6 total; a restart = pick again). 25 MB / 100 MP caps.
+   Rejects log WARNING `avatar rejected:` with ctype, extension, byte count, first 16 bytes
+   hex, detected kind, exception (metadata only) and the message names what was detected.
+2. Dialog shows `GET …/preview/<token>` (works for HEIC on every browser): square stage,
+   circle mask, drag + pinch (touch) / wheel + slider (desktop) / arrows and +/− (keys).
+   `POST /api/account/avatar/save {token, crop:{x,y,w,h}}` (normalized 0-1, clamped) →
+   crop → 256 px webp. Nothing is written before Save.
+`POST /api/account/avatar` (multipart, center crop, one shot) is kept for API clients.
+Stored at `<dir of ALICE_CONSOLE_AUTH>/avatars/<user>.webp` (mode 600) —
+aimax1 `~/.config/alice-console/avatars/`, Bazzite
+`~/.config/alice-console-experimental/avatars/`. **Each host has its own picture;
+nothing syncs them** (upload on each console you use). Served session-gated at
+`GET /api/account/avatar?v=<sha256[:12]>`; `/api/me.avatar_version` carries the hash.
+`<alice-chat>` renders no user avatars, so the picture is top bar + menu only.
+Browser pass (1440 + 390 touch; Cancel, zoom/drag → Save checks the stored crop, HEIC preview when
+`pillow-heif` is installed): `python3 apps/alice-console/scripts/verify_avatar.py --out /tmp/avatar-shots`.
+
+## Home-screen app (PWA)
+
+iPhone: Safari → Share → Add to Home Screen (log in once inside the app; it has
+its own cookie jar). `frontend/manifest.webmanifest` (name "Alice", standalone,
+`start_url`/`scope` `/`) + icons in `frontend/icons/` (regenerate with
+`scripts/make_icons.py`, Pillow, committed PNGs) + apple-* meta tags in both
+`index.html` and `login.html`. Manifest + icons are public
+(`backend/main.py:_PWA_FILES`, `security.PUBLIC_PATHS`, deploy.sh `SERVED`).
+**Cloudflare Access** still answers them with a login redirect for a browser
+that isn't signed in to Access; the manifest link is
+`crossorigin="use-credentials"` so the CF_Authorization cookie rides along
+(manifests are fetched cookieless by default), and iOS installs from the apple-*
+tags regardless. The only service worker is `/sw.js`, for push (below): no
+fetch handler, nothing cached → no stale UI after a deploy. Safe areas: the header
+carries `env(safe-area-inset-top)` as a top border (its colour runs under the
+black-translucent status bar), `body.app-page::before` keeps that strip opaque
+while a view scrolls, the bottom bar pads `safe-area-inset-bottom` (the only
+place the bottom inset is applied). **Full height:** iOS 26 standalone launches with a viewport short by the
+status bar and paints *nothing* below that edge (black band) until the document is
+screen-tall; then it grows the viewport to the full screen and fires `resize`. The
+fitted Chat layout makes `body` position:fixed, so the document was only the short
+viewport (#1045 grew the fixed body by the gap instead → bar pushed into the unpainted
+strip, labels clipped, band kept). `nav.js` sets `html.pwa-standalone` (only when
+`navigator.standalone`, i.e. iOS home-screen) and style.css gives `<html>`
+`min-height: min(100lvh, calc(100% + env(safe-area-inset-top)))` — screen-tall, never
+taller than the viewport once full, so nothing scrolls. On phones `<alice-chat>`'s own header (`::part(header)`) is
+hidden; *Clear chat view* is in the avatar menu while on Chat.
+Browser passes (390x844, iPhone insets, standalone):
+`python3 apps/alice-console/scripts/verify_pwa_standalone.py --out /tmp/pwa-shots`;
+full-screen / no band / keyboard (390x844 + 430x932 with the iOS short-viewport quirk
+simulated for real — short painted viewport, vh/lvh = screen, grows once the document
+is screen-tall; screenshots composited on a black screen — + 1440):
+`python3 apps/alice-console/scripts/verify_ios_fullscreen.py --out /tmp/ios-fs-shots`.
+
+## Push notifications (Web Push)
+
+Jason's iPhone gets a notification when Alice posts in the chat and no console
+page of his is in view. `backend/push.py` + `frontend/push.js` + `frontend/sw.js`.
+
+- **Turn on (iPhone):** the home-screen app (iOS doesn't allow web push in Safari
+  tabs) → avatar → Profile & sign-in → Notifications → **Turn on** → Allow →
+  **Send test**. Permission can only be asked from a tap. For Safari, denied,
+  plain-http and unsupported, the UI explains the situation and shows no button.
+- **Worker:** `/sw.js`, scope `/` (`Service-Worker-Allowed: /`, `no-cache`),
+  public like `app.js` so update checks never trip on the session. Handles
+  `push` (title "Alice", body = plain-text preview ≤140 chars, `tag:
+  alice-chat` so a newer one replaces the older) and `notificationclick`
+  (focus an open console and `postMessage` it, else open `/?m=<row id>#chat`;
+  `push.js` switches to Chat and scrolls to that row). **No fetch handler.**
+- **VAPID key:** generated on first use, `vapid.json` next to the auth file
+  (mode 600, never in git): aimax1 `~/.config/alice-console/`, Bazzite
+  `~/.config/alice-console-experimental/`. The public half is served at
+  `GET /api/push/vapid-public-key` (public route). Deleting the file means every
+  device has to turn notifications on again.
+- **Subscriptions:** `push-subscriptions.json` next to the auth file (mode 600):
+  `{id, user, endpoint, keys, label, created, last_ok}`. Owner-scoped routes
+  under `/api/push/` (list, subscribe, unsubscribe, `subscriptions/<id>/delete`,
+  `test`). Endpoints must be a real push service (`*.push.apple.com`,
+  `fcm.googleapis.com`, Mozilla, WNS). The server POSTs to them, so this blocks
+  SSRF. A 404/410 from the push service prunes the device.
+- **When it sends:** while any subscription exists, a watcher in the console
+  process polls the newest 30 chat rows every 4 s (status-site `/api/chat` paged,
+  or the podman-exec log). The first poll only seeds. Each new finished Alice
+  row (replies and status posts; not trace cards or drafts) triggers a push,
+  **unless** a console page of that user reported `visible` within 40 s. Pages
+  post `/api/push/presence` on visibilitychange / pagehide, and every 15 s while
+  visible. **At most one push per device per 30 s.** Replies inside the window
+  replace the pending one, which goes out when the window closes if he still
+  isn't looking. Send test skips both gates.
+- **Per host:** each console is its own push origin with its own key and
+  devices. Push needs https. On a plain-http URL (Bazzite LAN, aimax1
+  `http://10.20.30.177:8089`) the section says so and shows no button. The
+  watcher idles when nobody is subscribed.
+- Browser pass (fakes, 390 + 1440, no real push service):
+  `python3 apps/alice-console/scripts/verify_push.py --out /tmp/push-shots`
 
 ## Chat rewind / edit / delete
 
@@ -82,7 +247,11 @@ Services tab), which forks the real session (Claude SDK on aimax1, pi on
 Bazzite) at a turn boundary; then the display log is updated — via
 status-site `/api/chat/history-op` in statussite mode (status-site owns
 `.chat.jsonl`), locally in podman-exec mode. 409 while a turn / send is in
-flight. One-deep undo: `{"action": "restore"}`. Browser pass (temp root,
+flight. One-deep undo: `{"action": "restore"}`. **Edit happens in the normal
+composer**: the message loads into the input (caret at the end) under an "✎ Editing"
+strip (quote + status note, ✕ / Escape cancels and restores the pre-edit draft); Send
+(labelled Save) runs the edit (Jason's rows are rewound and resent). There is no edit
+sheet any more. Browser pass (temp root,
 fake session, no live Alice):
 `python3 apps/alice-console/scripts/verify_chat_rewind.py --out /tmp/rewind-shots`.
 
@@ -118,6 +287,24 @@ bubble in place for a normal one, so there's never a second bubble.
   the steer is drained (or the next turn starts, the usual "received").
 - Browser pass (both backends, fakes, desktop + phone, full-page screenshots):
   `python3 apps/alice-console/scripts/verify_chat_queued.py --out /tmp/queued-shots`.
+- **Edit on a queued bubble takes it out of the queue** the moment the editor opens:
+  `POST /api/chat/cancel-queued {target}` (session-gated, Jason's own rows only, never
+  gated on a running turn). Send re-queues the edited text as a normal send; ✕
+  re-queues the original. 409 `{delivered: true}` = Alice got it first → the edit
+  falls back to the rewind/edit path with a note in the strip. Queued messages with
+  attachments use the delivered path (files can't be re-sent).
+  - podman-exec: the console asks the daemon (`/api/viewer-chat/context`
+    `{"action": "retract_queued", "text": <exact prompt>}`) to take the CLI event back
+    from the mid-turn inbox (pi: unlink the unclaimed steer file — the extension's
+    rename-claim is the arbiter) or the dispatcher queue; the waiting `alice-client`
+    gets `retracted` + `done`; the row leaves `chat-podman.jsonl`, SSE `chat.removed`.
+  - statussite: status-site `/api/chat/cancel-queued` and Speaking's surface handler
+    both `O_EXCL`-claim `inner/surface/.claim-<hash(message_at)>`
+    (`src/status_site/chat_claim.py`); the loser backs off. A won cancel archives the
+    surface to `.handled/` and drops the row from `.chat.jsonl`.
+  - Tests: `tests/test_chat_queued_retract.py`, `tests/test_alice_console_chat_backends.py`,
+    `web_components/alice_chat/tests/test_edit_composer_playwright.py` (1440 + 390 touch +
+    simulated iOS keyboard; `ALICE_CHAT_SHOTS=<dir>` for screenshots).
 
 ## Voice mode (push-to-talk + spoken replies)
 
@@ -136,8 +323,27 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   playback.
 - **Conversation mode** (the waveform button next to the mic; push-to-talk stays): hands-free,
   like ChatGPT voice. The mic stays open; an energy VAD with an adaptive noise floor
-  (`chat-helpers.js vadStep`) starts an utterance after ~120 ms of voice and ends it after
-  **800 ms** of silence, keeping **500 ms of pre-roll**. Each utterance is transcribed and sent
+  (`chat-helpers.js vadStep`) starts an utterance after ~120 ms of voice, keeping **500 ms of
+  pre-roll**. **Streaming STT (word-based end of turn, 2026-12-20):** from that onset the mic
+  PCM streams over `WS /api/voice/stream` (`backend/stream_stt.py`, 16 kHz int16). Every
+  400 ms of audio the server runs the current STT engine (whatever `voice.engines()` picks,
+  language included) on **only the uncommitted tail** (audio after the last committed word +
+  1 s lead-in, Silero-masked; no speech after the committed words → no model run). A word is
+  **committed** when two consecutive passes agree (longest common prefix) or it ended 1.5 s
+  before the pass's end. Partials carry `words`, `stable` (committed count) and `stable_ms`;
+  his bubble shows all words live. His turn ends **`TM_WORD_END_MS` = 2.5 s after the last new
+  committed non-filler word** (one constant, no knob; an uncommitted real word holds it ≤ 1 s
+  more). Loudness never ends, holds or reopens a turn: breath / baby / hiss make no words; a
+  stream with no word is dropped once the VAD goes quiet, or after 6 s. At the end the whole
+  stream goes once through the `/transcribe` pipeline (`voice.transcribe_file`: Silero trim,
+  STT, speaker ID, diarization, clip log, voice token), so the message and speaker chip come
+  from the full clip. No socket / socket dies / no partial for 3 s → back to VAD clips
+  (`/transcribe`, 800 ms silence end) for the rest of the session. CPU on aimax1 (Parakeet
+  int8, 8 threads, 271 s replay of real clips): per pass p50 113 ms / p90 155 ms, model input
+  p50 2.1 s / max 6.2 s, recogniser busy 29% of real time (one pass over the whole 271 s: 9.5 s).
+  Tests: `tests/test_alice_console_voice_stream.py`,
+  `web_components/alice_chat/tests/test_turn_machine_words.py`; real-engine replay:
+  `scripts/conv_stream_replay.mjs`. Each utterance is transcribed and sent
   (marked `input: "voice"`), and Alice's reply is spoken **sentence by sentence**: from live
   drafts as they stream (podman-exec / Bazzite), or the whole reply split into sentences
   (statussite / aimax1, no drafts there). The next sentence is synthesised while the current

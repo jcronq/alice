@@ -73,6 +73,10 @@ from .transports import ChannelRef
 
 #: Pseudo-transport of the status-chat trace sidecar streamer.
 STATUS_TRACE_TRANSPORT = "status-chat-trace"
+# Set in Speaking's own kernel env (never a worker's); status_site.cli
+# reads it to decide reply vs status. Keep in sync with
+# ``status_site.cli.SPEAKING_TURN_ENV``.
+SPEAKING_TURN_ENV = "ALICE_SPEAKING_TURN"
 
 
 def status_chat_trace_enabled(cfg: Any) -> bool:
@@ -454,6 +458,13 @@ class TurnRunner:
             return
         ChatStatusWriter(self._chat_status_dir, "queued").queued(message_at)
 
+    def mark_chat_read(self, message_at: str) -> None:
+        """A queued Chat-tab message reached the running turn mid-turn
+        (Send now): its bubble stops reading "Queued"."""
+        if self._chat_status_dir is None or not message_at:
+            return
+        ChatStatusWriter(self._chat_status_dir, "injected").read(message_at)
+
     def end_chat_status(self, error: Optional[str] = None) -> None:
         if self.chat_status is not None:
             self.chat_status.turn_end(error)
@@ -769,6 +780,10 @@ class TurnRunner:
             # path (``alice_thinking/experiments/runner.py``) uses the pi
             # ``--permission-mode dontAsk`` equivalent for the same reason.
             permission_mode="bypassPermissions",
+            # Marks tool calls as Speaking's own: ``status-chat`` tags a
+            # post ``reply`` only with this set (background workers run
+            # in separate kernels without it → ``status``).
+            env={SPEAKING_TURN_ENV: "1"},
             # Incremental deltas only when a live CLI/WS client is
             # watching this turn (see :meth:`_begin_drafts`).
             stream_partial=self.draft_streamer is not None,

@@ -28,6 +28,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify_local_backends import APP_DIR, PASSWORD, PHONE, free_port, make_home  # noqa: E402
+from _nav import open_tab  # noqa: E402
 
 FAKE_PODMAN = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -99,8 +100,8 @@ async def check(base: str, mode: str, out: Path) -> list[str]:
             await page.fill("#username", "jason")
             await page.fill("#password", PASSWORD)
             await page.click('.login-form button[type="submit"]')
-            await page.wait_for_selector(".tabs", timeout=10000)
-            await page.click('.tab[data-tab="services"]')
+            await page.wait_for_selector("#profileBtn", timeout=10000)
+            await open_tab(page, 'services')
             await page.wait_for_selector("#servicesBody tr", timeout=10000)
             await page.wait_for_timeout(500)
             rows = [r.lower() for r in await page.locator("#servicesBody tr").all_inner_texts()]

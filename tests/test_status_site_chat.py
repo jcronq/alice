@@ -448,6 +448,7 @@ def test_status_chat_cli_tags_reply_vs_status(tmp_path, monkeypatch):
     from status_site.chat_status import ChatStatusWriter
 
     monkeypatch.setenv("STATUS_DIR", str(tmp_path))
+    monkeypatch.setenv(cli.SPEAKING_TURN_ENV, "1")
     assert cli.main_chat(["worker milestone"]) == 0
     w = ChatStatusWriter(tmp_path, "t-1")
     w.turn_start()
@@ -459,3 +460,34 @@ def test_status_chat_cli_tags_reply_vs_status(tmp_path, monkeypatch):
     assert [r["kind"] for r in rows] == ["status", "reply", "status"]
     assert rows[1]["in_reply_to"] == "2026-12-20T10:00:00+00:00"
     assert "in_reply_to" not in rows[0]
+
+
+def test_status_chat_worker_post_during_open_turn_is_status(tmp_path, monkeypatch):
+    """A background worker's milestone while Jason's chat turn is open must be
+    ``status`` (never read aloud): workers don't carry Speaking's turn env.
+    Speaking's own post in the same window is the reply; ``--status`` forces
+    status even from Speaking."""
+    from status_site.chat_status import ChatStatusWriter
+
+    monkeypatch.setenv("STATUS_DIR", str(tmp_path))
+    monkeypatch.delenv(cli.SPEAKING_TURN_ENV, raising=False)
+    w = ChatStatusWriter(tmp_path, "t-1")
+    w.turn_start()
+    w.read("2026-12-20T10:00:00+00:00")
+    assert cli.main_chat(["worker: tests green"]) == 0  # worker, no env
+    monkeypatch.setenv(cli.SPEAKING_TURN_ENV, "1")
+    assert cli.main_chat(["--status", "speaking milestone"]) == 0
+    assert cli.main_chat(["here's your answer"]) == 0  # Speaking's reply
+    w.turn_end()
+    rows = [json.loads(x) for x in (tmp_path / ".chat.jsonl").read_text().splitlines()]
+    assert [r["kind"] for r in rows] == ["status", "status", "reply"]
+    assert "in_reply_to" not in rows[0] and "in_reply_to" not in rows[1]
+    assert rows[2]["in_reply_to"] == "2026-12-20T10:00:00+00:00"
+    assert rows[1]["text"] == "speaking milestone"
+
+
+def test_speaking_turn_env_name_matches_status_chat():
+    """turn_runner sets the env var status-chat reads; the names must agree."""
+    from alice_speaking import turn_runner
+
+    assert turn_runner.SPEAKING_TURN_ENV == cli.SPEAKING_TURN_ENV

@@ -28,7 +28,11 @@ The classifier is told to report borderline / suggestive material as
 and ``medium`` lets it through.
 
 Fail CLOSED: any classifier exception, timeout, or unparseable output
-blocks the task with category ``classifier_error``.
+blocks the task with category ``classifier_error``. One exception, in
+``A2ATransport._check_content``: when NO classifier is wired at all, a
+token-authenticated peer's inbound passes with a loud ERROR log + an
+``a2a_content_filter_unconfigured`` event (a missing model is a deploy
+gap, not a verdict). Anonymous callers still fail closed.
 
 Model: a LOCAL model only, via the repo's OpenAI-compatible seam
 (:class:`core.llm_client.LLMClient`). Never route this through a hosted
@@ -42,8 +46,8 @@ content we're rejecting into Postgres. Knobs (``alice.env`` or env):
 
 - ``ALICE_A2A_CONTENT_FILTER_MODEL`` — model name. Default
   :data:`CLASSIFIER_MODEL`. Must be a local instruct model at Q8 or
-  better. When empty, no classifier is wired and every filtered
-  request is rejected (fail closed).
+  better. When empty, no classifier is wired: filtered requests from
+  anonymous callers are rejected; registered peers pass, logged loudly.
 - ``ALICE_A2A_CONTENT_FILTER_ENDPOINT`` — OpenAI-compatible base URL
   (including ``/v1``). Default :data:`CLASSIFIER_ENDPOINT`.
 """

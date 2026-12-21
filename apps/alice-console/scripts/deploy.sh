@@ -4,6 +4,7 @@
 #   apps/alice-console/scripts/deploy.sh <host> [<commit>]     # default origin/master
 #   FORCE=1 ...      overwrite on-host drift (drifted files are tarballed first)
 #   WAIT_IDLE=600    seconds to wait for in-flight chat sends before giving up
+#   QUIET_S=60       …and for this long with no chat / voice activity (/healthz idle_s)
 #
 # Run from a checkout of jcronq/alice on a box where `ssh aimax1` works (the
 # alice container, or anywhere with that ssh alias). What it does:
@@ -146,17 +147,17 @@ set -e
 port=\$(sed -n 's/^ALICE_CONSOLE_PORT=//p' $CONF/console.env | tail -1); port=\${port:-8089}
 deadline=\$((\$(date +%s) + $WAIT_IDLE))
 while :; do
-  inflight=\$(curl -s -m 3 http://127.0.0.1:\$port/healthz | python3 -c 'import json,sys
-try: print(json.load(sys.stdin).get("chat_inflight", 0))
-except Exception: print(0)')
+  read -r inflight idle < <(curl -s -m 3 http://127.0.0.1:\$port/healthz | python3 -c 'import json,sys
+try: d = json.load(sys.stdin); print(d.get("chat_inflight", 0), int(d.get("idle_s", 999999)))
+except Exception: print(0, 999999)')
   pid=\$(systemctl --user show -p MainPID --value $UNIT)
   # A child is a podman-exec send for the whole Alice turn. Python's
   # multiprocessing resource_tracker (started when the voice models load)
   # lives as long as the service and is not work in flight.
   kids=0; [ "\$pid" != 0 ] && kids=\$(pgrep -a -P "\$pid" | grep -vc 'multiprocessing.resource_tracker' || true)
-  [ "\$inflight" = 0 ] && [ "\$kids" = 0 ] && break
+  [ "\$inflight" = 0 ] && [ "\$kids" = 0 ] && [ "\$idle" -ge ${QUIET_S:-60} ] && break
   [ \$(date +%s) -ge \$deadline ] && { echo "✗ chat still in flight after ${WAIT_IDLE}s — not restarting"; exit 1; }
-  echo "  waiting: chat_inflight=\$inflight children=\$kids"; sleep 5
+  echo "  waiting: chat_inflight=\$inflight children=\$kids idle_s=\$idle"; sleep 5
 done
 systemctl --user restart $UNIT
 for i in \$(seq 30); do curl -sf -m 2 http://127.0.0.1:\$port/healthz >/dev/null && break; sleep 1; done
@@ -176,18 +177,27 @@ echo "  ✓ $(wc -l <"$WORK/new") files on disk match $SHA"
 # Served bytes: unauthenticated static routes vs the commit's files.
 declare -A SERVED=(
   [/app.js]=apps/alice-console/frontend/app.js
+  [/nav.js]=apps/alice-console/frontend/nav.js
   [/style.css]=apps/alice-console/frontend/style.css
   [/pi_models_form.js]=apps/alice-console/frontend/pi_models_form.js
   [/login]=apps/alice-console/frontend/login.html
   [/login.js]=apps/alice-console/frontend/login.js
   [/passkey.js]=apps/alice-console/frontend/passkey.js
   [/account.js]=apps/alice-console/frontend/account.js
+  [/push.js]=apps/alice-console/frontend/push.js
+  [/sw.js]=apps/alice-console/frontend/sw.js
   [/voice_config.js]=apps/alice-console/frontend/voice_config.js
   [/inference_cache.js]=apps/alice-console/frontend/inference_cache.js
   [/inference_cache.css]=apps/alice-console/frontend/inference_cache.css
   [/shared/alice-chat/alice-chat.js]=web_components/alice_chat/src/alice-chat.js
   [/shared/alice-chat/chat-helpers.js]=web_components/alice_chat/src/chat-helpers.js
   [/shared/alice-chat/turn-machine.js]=web_components/alice_chat/src/turn-machine.js
+  [/shared/alice-chat/lightbox.js]=web_components/alice_chat/src/lightbox.js
+  [/manifest.webmanifest]=apps/alice-console/frontend/manifest.webmanifest
+  [/apple-touch-icon.png]=apps/alice-console/frontend/icons/apple-touch-icon.png
+  [/icons/icon-192.png]=apps/alice-console/frontend/icons/icon-192.png
+  [/icons/icon-512.png]=apps/alice-console/frontend/icons/icon-512.png
+  [/icons/icon-maskable-512.png]=apps/alice-console/frontend/icons/icon-maskable-512.png
 )
 # Pages carry ?v=<sha256[:12]> on their asset URLs (cache busting): strip
 # them for the byte compare; each version is checked against the commit below.

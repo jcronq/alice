@@ -277,12 +277,14 @@ async def run(out: Path) -> int:
             await sheet.wait_for(state="visible")
             await page.screenshot(path=str(out / "desktop-2-contextmenu.png"))
             await sheet.locator('[data-action="edit"]').click()
-            ta = sheet.locator("textarea")
+            # Edit happens in the normal composer (✎ Editing strip), not a sheet.
+            await chat.locator(".edit-strip").wait_for(state="visible")
+            ta = chat.locator("textarea[part=textarea]")
             await ta.fill("Done — moved to Friday 2pm. (edited)")
             await page.wait_for_timeout(300)
             await page.screenshot(path=str(out / "desktop-3-edit.png"))
             sid1, n1 = world.sid, world.count()
-            await sheet.locator('[data-action="confirm"]').click()
+            await chat.locator("[part=btn-send]").click()
             await chat.locator(".chat-bubble .edited").first.wait_for()
             check(world.sid != sid1 and world.count() == n1,
                   f"desktop: alice edit forked session in place (count {n1} → {world.count()})")

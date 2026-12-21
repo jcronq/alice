@@ -244,6 +244,12 @@ def run(base: str, args: argparse.Namespace) -> Report:
     if args.password_file:
         authed(p, rep, base, Path(args.password_file).expanduser().read_text().strip(), org, https)
 
+    if getattr(args, "passkey_only", False):
+        passkey_only(p, rep, org)
+
+    if getattr(args, "household_file", None):
+        household(p, rep, Path(args.household_file).expanduser().read_text().strip(), org)
+
     if args.lockout:
         print(f"§10 lockout: {PER_IP} wrong passwords, then expect 429 (then STOP)")
         # Its own forwarded client IP, so the §9 login can't clear it.
@@ -315,6 +321,72 @@ def authed(p: Polite, rep: Report, base: str, password: str, org: str, https: bo
     p.req("POST", "/logout", headers={"Origin": org})
 
 
+# Owner-only routes a household principal must get 403 on (read-only or
+# refused-before-handler: nothing here changes state for the owner).
+HOUSEHOLD_DENY = [
+    ("GET", "/api/config"), ("GET", "/api/config/model.yml"), ("POST", "/api/config/model.yml/diff"),
+    ("GET", "/api/credentials"), ("GET", "/api/services"), ("GET", "/api/inference/state"),
+    ("GET", "/api/models"), ("GET", "/api/nav/tasks"), ("GET", "/api/nav/activity"),
+    ("GET", "/api/nav/about"), ("GET", "/api/voice/speakers"), ("GET", "/api/voice/clips"),
+    ("POST", "/api/chat/mutate"), ("POST", "/api/alice/restart"), ("GET", "/api/push/subscriptions"),
+]
+
+
+def household(p: Polite, rep: Report, tok: str, org: str) -> None:
+    """§11: a household principal's session cookie reaches chat + its own
+    account, nothing else (household sign-in is passkey-only)."""
+    print("§11 household principal: role gate (no LLM traffic)")
+    p.c.cookies.clear()
+    p.c.cookies.set("alice_console_session", tok)
+    me = p.req("GET", "/api/me")
+    rep.check(me.status_code == 200 and me.json().get("role") == "household", "household /api/me role")
+    for method, path in HOUSEHOLD_DENY:
+        r = p.req(method, path, headers={"Origin": org, "Content-Type": "application/json"},
+                  content=b"{}" if method == "POST" else None)
+        rep.check(r.status_code == 403, f"household {method} {path} -> {r.status_code}")
+    r = p.req("GET", "/api/account/passkeys")
+    rep.check(r.status_code == 200, f"household own account -> {r.status_code}")
+    p.req("POST", "/logout", headers={"Origin": org})
+    p.c.cookies.clear()
+
+
+def _self_test_household(auth_file: Path, td: Path) -> Path:
+    """Add a household principal the supported way (add_principal.py) and
+    sign a session for it with its own key, exactly as the server does
+    after a passkey sign-in. Returns a file holding the cookie."""
+    import hashlib  # noqa: PLC0415
+    import hmac  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    subprocess.run([sys.executable, str(Path(__file__).with_name("add_principal.py")), "katie",
+                    "--auth", str(auth_file)], capture_output=True, text=True, check=True, timeout=60)
+    key_b64 = json.loads((auth_file.parent / "users/katie/auth.json").read_text())["session_key"]
+    key = base64.urlsafe_b64decode(key_b64 + "=" * (-len(key_b64) % 4))
+    now = int(time.time())
+    body = json.dumps({"u": "katie", "p": "katie", "iat": now, "exp": now + 600, "nonce": "rt", "at": now},
+                      sort_keys=True, separators=(",", ":")).encode()
+    b = base64.urlsafe_b64encode(body).rstrip(b"=")
+    mac = base64.urlsafe_b64encode(hmac.new(key, b, hashlib.sha256).digest()).rstrip(b"=")
+    td.mkdir(parents=True, exist_ok=True)
+    f = td / "household"
+    f.write_text(f"{b.decode()}.{mac.decode()}")
+    return f
+
+
+def passkey_only(p: Polite, rep: Report, org: str) -> None:
+    """§12: passwords are off on every path; no cookie for any attempt."""
+    print("§12 passkey-only mode: no password sign-in")
+    for user in ("jason", "katie"):
+        r = p.req("POST", "/login", data={"username": user, "password": secrets.token_urlsafe(12)},
+                  headers={"Origin": org})
+        rep.check(r.status_code == 403 and "set-cookie" not in r.headers, f"password login {user} -> {r.status_code}")
+    r = p.req("GET", "/login")
+    rep.check('data-passkey-only="1"' in r.text, "login page offers no password form")
+    r = p.req("POST", "/setup/passkey/options", json={"token": "x" * 43}, headers={"Origin": org})
+    rep.check(r.status_code in (400, 401, 403) and "set-cookie" not in r.headers, f"forged setup token -> {r.status_code}")
+
+
 def self_test(args: argparse.Namespace) -> int:
     """Run the probe against a local console with fake backends."""
     import tempfile
@@ -334,7 +406,25 @@ def self_test(args: argparse.Namespace) -> int:
         args.password_file, args.lockout, args.rps = str(pw), True, HARD_MAX_RPS
         proc, base = vlb.start_console(root, "statussite", ports, bindir)
         try:
+            args.household_file = str(_self_test_household(
+                root / "home/.config/alice-console/auth.json", Path(td)))
             rep = run(base, args)
+        finally:
+            proc.terminate()
+            proc.wait(10)
+        # Second console in passkey-only mode (§1-8 + §11 + §12; §9's
+        # password checks don't apply there).
+        root2 = Path(td) / "statussite2"
+        root2.mkdir()
+        proc, base = vlb.start_console(root2, "statussite", ports, bindir,
+                                       extra_env={"ALICE_CONSOLE_PASSKEY_ONLY": "1"})
+        try:
+            args.household_file = str(_self_test_household(
+                root2 / "home/.config/alice-console/auth.json", Path(td) / "s2"))
+            args.password_file, args.lockout, args.passkey_only = None, False, True
+            rep2 = run(base, args)
+            rep.n += rep2.n
+            rep.fails += rep2.fails
         finally:
             proc.terminate()
             proc.wait(10)
@@ -351,6 +441,8 @@ def main() -> int:
     ap.add_argument("--password-file")
     ap.add_argument("--access-token-file")
     ap.add_argument("--lockout", action="store_true")
+    ap.add_argument("--household-file", help="session cookie of a household principal (§11 role gate)")
+    ap.add_argument("--passkey-only", action="store_true", help="the console runs ALICE_CONSOLE_PASSKEY_ONLY=1 (§12)")
     ap.add_argument("--as-tunnel", action="store_true",
                     help="emulate cloudflared (run on aimax1 against http://127.0.0.1:8089)")
     args = ap.parse_args()

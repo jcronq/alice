@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_local_backends as vlb  # noqa: E402
 import verify_speaker_id as vs  # noqa: E402
+from _nav import open_tab  # noqa: E402
 
 FAKE_TEXT = "Turn on the porch light and lock the back door please."
 KATIE = (210, 8)
@@ -79,7 +80,7 @@ async def run(base: str, out: Path, wavs: dict[str, Path], home: Path, conv_dir:
             await browser.close()
 
         browser, page, errors = await vs._browser(p, wavs["mix"], base, {"width": 1280, "height": 900})
-        await page.click('.tab[data-tab="chat"]')
+        await open_tab(page, 'chat')
         chat = page.locator("alice-chat")
         await chat.locator(".voice-btn.mic").wait_for(state="visible", timeout=10000)
 

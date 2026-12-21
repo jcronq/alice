@@ -71,6 +71,47 @@ limiter keys on an address that is never Jason's. Run `--lockout` against
 | 8 | WebSocket upgrade without a session is refused. |
 | 9 | Authenticated (password file): cookie flags (HttpOnly, SameSite=Strict, Secure on https); tampered signature gives 401; CSRF on an unsafe route gives 403; `pi-models.json` `apiKey` redacted; credentials masked; authed traversal gives 404; html upload gives 415; 10 GB declared chat/voice uploads give 413. |
 | 10 | Lockout (opt-in): 5 wrong passwords, then 429 with `Retry-After`. Stops there. |
+| 11 | Household principal (`--household-file <session cookie>`; the self-test adds one with `add_principal.py`): `/api/me` role is `household`, every owner-only route (config, credentials, services, inference, models, Tasks/Activity/About, voice ID, chat rewind, restart, push) gives 403, own account works. |
+| 12 | Passkey-only (`--passkey-only`; the self-test runs a second console with the flag): password login gives 403 and no cookie for every user, the login page has no password form, a forged setup token is refused. |
+
+### Multi-user (2026-12-21)
+
+People come from `principals.yaml` next to `auth.json` (`backend/principals.py`,
+template `config/principals.yaml.example`; host-only). Properties the tests
+(`tests/test_alice_console_principals.py`) pin:
+
+- The **primary** owner's `auth.json` / `passkeys.json` are untouched; a
+  pre-multi-user cookie (no `p` claim) verifies only against them.
+- Every other person has `users/<id>/{auth,passkeys}.json` (600) and their own
+  session key. A cookie verifies only with *its* principal's key and its signed
+  `u` must be that principal's username: no cross-principal forgery, and
+  "sign out everywhere" is per person.
+- `household` role is deny-by-default **server-side** (`HOUSEHOLD_ROUTES`):
+  chat (own thread), own account, push-to-talk. Anything else, including any
+  future route, is 403.
+- **Setup links** (`backend/setup_links.py`, `scripts/setup_link.py`): the
+  only way to a first/replacement passkey once passwords are off. 32-byte
+  token in the URL fragment, stored as sha256 (600), single use, expiring.
+  Home links: https home address + LAN only (not the tunnel host, no
+  Cloudflare headers, RFC1918/loopback client). Away links: minted by a
+  fresh home session, 15 min, tunnel only, and Access's verified email must
+  be that person's.
+- **Passkey-only mode** (`ALICE_CONSOLE_PASSKEY_ONLY=1`): no password
+  sign-in on any path; plain http from off-loopback → 308 to
+  `https://console-home.jcronq.com` (403 for non-GET), never a session over
+  plain http. Two passkey RPs: `console-home.jcronq.com` (home, cozyhem-tls
+  Caddy → :8089) and `console.jcronq.com` (away, tunnel).
+- CozyHem red-team lessons: password attempts are limited per IP and per
+  attempted username (no global bucket); login / register / setup
+  challenges live in separate pools; passkey delete, sign-out-everywhere
+  and minting an away link need a sign-in ≤5 min old (`at` claim; a
+  re-issued cookie keeps the old time).
+- Chat: a non-primary person's messages go to their own status-site thread
+  (`?thread=<id>`), surfaced to Speaking as that person; they never see the
+  owner's thread, status-site's `/api/events`, or attachments their thread
+  doesn't reference. Rewind/edit/cancel are owner-thread only.
+- A `principals.yaml` that doesn't validate fails safe: only the primary can
+  sign in.
 
 ## Manual (needs a human, a browser or the real model)
 

@@ -127,6 +127,12 @@ class KernelSpec:
     # (PiKernel). Thinking wakes want it; user-facing speaking turns
     # don't (its prompt writes wake/thread state files).
     closeout_on_timeout: bool = True
+    # Extra environment for the agent's process (and so every tool call
+    # it makes), merged over ``os.environ``. Speaking sets
+    # ``ALICE_SPEAKING_TURN=1`` here so ``status-chat`` can tell its own
+    # chat reply from a background worker's milestone post: workers run
+    # in their own kernels with no ``env`` and don't inherit it.
+    env: Optional[dict[str, str]] = None
 
 
 @dataclass
