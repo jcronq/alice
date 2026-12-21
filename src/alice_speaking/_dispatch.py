@@ -1860,6 +1860,9 @@ async def handle_cozyhem_event(ctx: DaemonContext, event: "CozyHemEvent") -> Non
     if event.kind == "roomba:state":
         await _handle_roomba_bin_full(ctx, event)
         return
+    if event.kind == "security_alert":
+        await _handle_security_alert(ctx, event)
+        return
 
     log.info(
         "cozyhem: dropping unknown event kind=%r (entity_id=%s)",
@@ -1920,6 +1923,40 @@ async def _handle_doorbell_pressed(
         entity_id=event.entity_id,
         recipient=recipient.address,
     )
+
+
+# CozyHem auth alerts that must reach Jason (design §3.4): new passkey, new
+# token, a setup link used, repeated Face ID failures, remote high-consequence
+# changes, identity mismatches. Anything else on the stream is logged only.
+_SECURITY_ALERT_KINDS = frozenset({
+    "passkey_added",
+    "token_minted",
+    "invite_redeemed",
+    "stepup_failures",
+    "remote_t2",
+    "public_identity_mismatch",
+    "public_unknown_identity",
+})
+
+
+async def _handle_security_alert(ctx: DaemonContext, event: "CozyHemEvent") -> None:
+    payload = event.payload if isinstance(event.payload, dict) else {}
+    kind = payload.get("kind")
+    message = payload.get("message")
+    if kind not in _SECURITY_ALERT_KINDS or not isinstance(message, str) or not message:
+        log.info("cozyhem security_alert ignored: kind=%r", kind)
+        return
+    recipient = ctx.address_book.preferred_channel("jason", transport="signal")
+    if recipient is None:
+        log.warning("cozyhem security_alert: no Signal channel for Jason")
+        return
+    try:
+        await ctx._dispatch_outbound(recipient, f"CozyHem security: {message[:300]}", None)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("cozyhem security_alert: send failed")
+        ctx.events.emit("cozyhem_security_alert_send_error", kind=kind, error=f"{type(exc).__name__}: {exc}")
+        return
+    ctx.events.emit("cozyhem_security_alert_voiced", kind=kind)
 
 
 async def _handle_roomba_bin_full(ctx: DaemonContext, event: "CozyHemEvent") -> None:
