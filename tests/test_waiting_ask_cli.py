@@ -143,3 +143,15 @@ def test_rejects_list_and_resolve_together(tmp_path, monkeypatch):
     monkeypatch.setenv("STATUS_DIR", str(tmp_path))
     with pytest.raises(SystemExit):
         _cli.main_waiting_ask(["--list", "--resolve", "abc"])
+
+
+def test_replace_supersedes_old_ask(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("STATUS_DIR", str(tmp_path))
+    assert _cli.main_waiting_ask(["**Turn off X**: v1"]) == 0
+    old = capsys.readouterr().out.strip()
+    assert _cli.main_waiting_ask(["**Turn off X**: v2", "--replace", old]) == 0
+    new = capsys.readouterr().out.strip()
+    recs = {r["id"]: r for r in _read_jsonl(tmp_path / "asks.jsonl")}
+    assert recs[old]["resolved"] is True and recs[old]["resolution"] == "superseded"
+    assert recs[new]["supersedes"] == old and recs[new]["resolved"] is False
+    assert _cli.main_waiting_ask(["v3", "--replace", "nope"]) == 1

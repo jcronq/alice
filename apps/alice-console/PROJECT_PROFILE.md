@@ -121,6 +121,12 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   REQUIRED-REPORT (any repo). The Activity badge counts them. Also echoes "Waiting on you" (links to Tasks).
   Polls every 10 s while Activity is open and the page visible; 30 s badge poll otherwise.
   Test: `python3 apps/alice-console/scripts/verify_activity_workers.py --out /tmp/activity-shots`.
+  **Done today asks** show only their bold verb title (tap → full ask, Tasks-card markdown);
+  the status site drops re-posted versions (`waiting-ask "<text>" --replace <id>`, or resolve-old +
+  post-new within 10 s) and same-title repeats. Done-today PRs = forge repos +
+  `STATUS_SITE_DONE_TODAY_REPOS` (csv, aimax1 compose override); repos the state DB doesn't mirror
+  go through `gh`. Pipeline/blocked rows untouched ≥7 days with no worker → collapsed **Stale** group.
+  Test: `python3 apps/alice-console/scripts/verify_activity_done_stale.py --out /tmp/activity-done-shots`.
 - **Done / Snooze** → `POST /api/nav/task-action` → status-site `/api/woy/action`
   (`task-close` / `task-snooze`, tomorrow 9 AM).
 - **Ask Alice about a todo**: tap a waiting card (or its **Ask** button; Done/Snooze and links

@@ -363,7 +363,19 @@
   };
   const waitCard = (t) => `<li class="task-card wait-card"><div class="task-main"><a class="task-title wait-link" href="#tasks" data-goto="tasks">${mdInline(t.title)}</a>
     <div class="task-meta"><span class="dim">${esc([t.id, t.when ? `${t.when} old` : ""].filter(Boolean).join(" · "))}</span></div></div></li>`;
-  const doneCard = (p) => `<li class="task-card"><div class="task-main"><div class="task-title">${link(p.link, p.title)}</div><div class="task-meta"><span class="dim">${esc(ref(p))}</span></div></div></li>`;
+  const doneCard = (p) => p.kind === "ask" ? doneAskCard(p)
+    : `<li class="task-card"><div class="task-main"><div class="task-title">${link(p.link, p.title)}</div><div class="task-meta"><span class="dim">${esc(ref(p))}</span></div></div></li>`;
+  // A resolved ask: just its verb title; tap to expand the full ask, rendered
+  // with the same markdown as the Tasks card (bold, tappable links, wraps).
+  const doneAskCard = (a) => {
+    const meta = `<div class="task-meta"><span class="status st-merged">ask done</span></div>`;
+    if (!a.md) return `<li class="task-card done-ask"><div class="task-main"><div class="task-title">${esc(a.title)}</div>${meta}</div></li>`;
+    return `<li class="task-card done-ask"><details class="task-main done-ask-more"><summary class="task-title">${esc(a.title)}</summary>
+      <div class="task-ctx task-md">${md(a.md)}</div>${meta}</details></li>`;
+  };
+  const staleCard = (p) => `<li class="task-card stale-card"><div class="task-main"><div class="task-title">${link(p.link, p.title)}</div>
+    <div class="task-ctx">${esc(p.stale_reason)}</div>
+    <div class="task-meta">${p.state ? `<span class="status">${esc(p.state)}</span>` : ""}<span class="dim">${esc(ref(p))}${p.age_seconds != null ? ` · ${agoS(p.age_seconds)}` : ""}</span></div></div></li>`;
   async function loadActivity() {
     let d;
     try { d = await getJSON("/api/nav/activity"); }
@@ -382,6 +394,9 @@
     $("#pipeList").innerHTML = d.pipeline.map(pipeCard).join("") || `<li class="empty">Nothing in flight.</li>`;
     setCount("#blockedCount", d.blocked.length);
     $("#blockedList").innerHTML = d.blocked.map(pipeCard).join("") || `<li class="empty">Nothing blocked.</li>`;
+    const stale = d.stale || [];
+    $("#staleGroup").hidden = !stale.length; setCount("#staleCount", stale.length);
+    $("#staleList").innerHTML = stale.map(staleCard).join("");
     setCount("#doneCount", doneWorkers.length + d.done_today.length);
     $("#doneList").innerHTML = (doneWorkers.map(doneWorkerCard).join("") + d.done_today.map(doneCard).join("")) || `<li class="empty">Nothing finished yet today.</li>`;
     $("#activityFoot").textContent = d.ts ? `Same data as the status site Overview · as of ${new Date(d.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";

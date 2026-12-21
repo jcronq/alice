@@ -215,3 +215,74 @@ def test_activity_view_tolerates_garbage_workers():
     a = nav.activity_view(snap)
     assert a["live"] == 1 and a["workers"][0]["age_seconds"] is None
     assert a["done_workers"][0]["prs"] == []
+
+
+# ─── Done-today asks: compact title + dedupe; stale pipeline rows ───
+
+EMAIL_ASK = ("**Turn off email-code login**: [open the console's Access apps]"
+             "(https://one.dash.cloudflare.com/abc/access/apps), then alice-console; untick One-time PIN.")
+
+
+@pytest.mark.parametrize("text,title", [
+    (EMAIL_ASK, "Turn off email-code login"),
+    ("- [x] **Approve the deck**: by Friday", "Approve the deck"),
+    ("**[Read the doc](https://x/y)**: soon", "Read the doc"),
+    ("Pick paint: blue or green", "Pick paint"),
+    ("Throwaway 2 for #1058", "Throwaway 2 for #1058"),
+    ("\n\n  **Multi**: line\n1. step", "Multi"),
+    ("", ""),
+])
+def test_ask_title_extracts_plain_verb_title(text, title):
+    assert nav.ask_title(text) == title
+
+
+def test_done_asks_compact_and_deduped():
+    raw = [
+        {"id": "c", "text": EMAIL_ASK, "md": EMAIL_ASK},
+        {"id": "b", "text": "**Turn off email-code login**: Cloudflare Zero Trust, then Login methods."},
+        {"id": "a", "text": "**Turn off Email-Code login!**: old wording"},
+        {"id": "t", "text": "Throwaway 2", "md": "Throwaway 2"},
+        "garbage", None,
+    ]
+    got = nav.done_asks(raw)
+    assert [(d["id"], d["title"]) for d in got] == [("c", "Turn off email-code login"), ("t", "Throwaway 2")]
+    assert got[0]["kind"] == "ask" and got[0]["md"] == EMAIL_ASK  # full text for tap-to-expand
+    assert got[1]["md"] == ""  # nothing more to show than the title
+    assert "](" not in got[0]["title"] and "**" not in got[0]["title"]
+
+
+DAY = 86400
+
+
+@pytest.mark.parametrize("row,inflight,stale", [
+    ({"age_seconds": 44 * DAY, "reason": "worker vanished — no live signal found"}, False, True),
+    ({"age_seconds": 2 * DAY, "reason": "worker vanished — no live signal found"}, False, False),
+    ({"age_seconds": 44 * DAY, "reason": ""}, False, False),       # genuinely blocked: stays
+    ({"age_seconds": 43 * DAY, "reason": ""}, True, True),         # "reviewing", nothing for 6 weeks
+    ({"age_seconds": 3 * DAY, "reason": ""}, True, False),
+    ({"age_seconds": None, "reason": "worker vanished"}, False, False),
+])
+def test_stale_reason(row, inflight, stale):
+    assert bool(nav.stale_reason(row, inflight)) is stale
+
+
+def test_activity_view_moves_stale_rows_to_stale_group():
+    snap = {"sections": {
+        "in_flight": {"pipeline": [
+            {"repo": "jcronq/alice", "number": 858, "title": "old review", "state": "reviewing", "age_seconds": 43 * DAY},
+            {"repo": "jcronq/alice", "number": 900, "title": "fresh", "state": "building", "age_seconds": 600},
+        ]},
+        "blocked": {"rows": [
+            {"repo": "jcronq/alice", "number": 853, "title": "gh_poll", "state": "reviewing",
+             "age_seconds": 44 * DAY, "blocked_reason": "worker vanished — no live signal found"},
+            {"repo": "jcronq/alice", "number": 350, "title": "signal view", "state": "blocked", "age_seconds": 45 * DAY},
+        ]},
+        "done_today": {"asks_resolved": [{"id": "x", "text": EMAIL_ASK}]},
+    }}
+    a = nav.activity_view(snap)
+    assert [p["number"] for p in a["pipeline"]] == [900]
+    assert [p["number"] for p in a["blocked"]] == [350]
+    assert [p["number"] for p in a["stale"]] == [858, 853]
+    assert "worker vanished" in a["stale"][1]["stale_reason"] and "44d" in a["stale"][1]["stale_reason"]
+    assert a["live"] == 1
+    assert a["done_today"][0]["title"] == "Turn off email-code login"
