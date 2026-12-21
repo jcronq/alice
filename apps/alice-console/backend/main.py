@@ -5617,7 +5617,7 @@ app.include_router(_table_mode.router, dependencies=[Depends(require_session)])
 app.include_router(_counselor.router, dependencies=[Depends(require_session)])
 app.include_router(_transcripts.router, dependencies=[Depends(require_session)])
 
-# Nav-redesign prototype: Tasks / Activity / Pages / About-you (read-only).
+# Primary nav: Tasks / Activity (status-site Overview tiers) / Pages / About-you / usage.
 from . import nav as _nav  # noqa: E402
-app.include_router(_nav.build_router(require_session, ALICE_MIND, STATUS_SITE_URL))
+app.include_router(_nav.build_router(require_session, ALICE_MIND, STATUS_SITE_URL, _status_key))
 app.on_event("startup")(_voice.start_warmup)

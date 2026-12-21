@@ -146,7 +146,7 @@ async def run(base: str, out: Path, sends: list[dict]) -> list[str]:
         await page.fill("#username", "jason")
         await page.fill("#password", vlb.PASSWORD)
         await page.click('.login-form button[type="submit"]')
-        await page.wait_for_selector(".tabs", timeout=10000)
+        await page.wait_for_selector("#profileBtn", timeout=10000)
 
         mic = chat.locator(".voice-btn.mic")
         spk = chat.locator(".voice-btn.speaker")

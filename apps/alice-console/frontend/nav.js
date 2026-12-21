@@ -1,4 +1,4 @@
-// alice-console nav redesign (prototype).
+// alice-console primary nav.
 //
 // Primary nav = Chat · Tasks · Activity · <Alice-published pages>.
 // Machinery (Config/Services/Inference/Models/Credentials) + Profile +
@@ -31,7 +31,27 @@
     const h = Math.round(m / 60); if (h < 48) return `${h}h ago`;
     return `${Math.round(h / 24)}d ago`;
   };
-  const md = (text) => (window.marked ? window.marked.parse(text) : `<pre>${esc(text)}</pre>`);
+  // Markdown → HTML, then strip anything active (script/iframe/on*= /
+  // javascript: URLs). Page + vault content is Alice-authored, but it is
+  // still text we didn't write; links open in a new tab like chat links.
+  const md = (text) => {
+    if (!window.marked) return `<pre>${esc(text)}</pre>`;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = window.marked.parse(String(text ?? ""), { gfm: true });
+    tpl.content.querySelectorAll("script,iframe,object,embed,style,link,meta,form,base").forEach(n => n.remove());
+    tpl.content.querySelectorAll("*").forEach(n => {
+      for (const a of [...n.attributes]) {
+        const v = a.value.trim().toLowerCase();
+        if (a.name.startsWith("on") || (["href", "src", "xlink:href", "action"].includes(a.name) && /^(javascript|data|vbscript):/.test(v))) n.removeAttribute(a.name);
+      }
+      if (n.tagName === "A" && n.getAttribute("href")) { n.target = "_blank"; n.rel = "noopener noreferrer"; }
+    });
+    return tpl.innerHTML;
+  };
+  const agoS = (s) => (s == null ? "" : ago(new Date(Date.now() - s * 1000).toISOString()));
+  const link = (href, text) => href && /^https?:\/\//.test(href)
+    ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text);
+  const setCount = (id, n) => { const el = $(id); if (el) el.textContent = n; };
 
   // ─── menus (profile + pages overflow + phone sheet) ───
   function wireMenu(btn, menu) {
@@ -100,48 +120,92 @@
     renderPageNav();
   }
 
-  // ─── Tasks (yours) ───
-  function card(t, opts = {}) {
-    const chips = (t.tags || []).filter(x => !x.startsWith("github-") && !x.startsWith("woy-")).slice(0, 2)
-      .map(x => `<span class="chip">${esc(x)}</span>`).join("");
-    const status = opts.status ? `<span class="status st-${esc(t.status)}">${esc(t.status)}</span>` : "";
-    return `<li class="task-card${opts.woy ? " woy" : ""}">
+  // ─── Tasks (yours) — status-site "Your to-do" tier ───
+  function woyCard(t) {
+    const actions = t.actionable
+      ? `<div class="task-actions"><button class="btn-primary btn-sm" data-act="done" data-id="${esc(t.id)}">Done</button><button class="btn-link btn-sm" data-act="snooze" data-id="${esc(t.id)}" title="Snooze until tomorrow 9 AM">Snooze</button></div>` : "";
+    return `<li class="task-card woy">
       <div class="task-main"><div class="task-title">${esc(t.title)}</div>
-        ${t.context ? `<div class="task-ctx">${esc(t.context)}</div>` : ""}
-        <div class="task-meta">${status}<span class="dim">${esc(t.id)} · ${ago(t.updated)}</span>${chips}</div></div>
-      ${opts.woy ? `<div class="task-actions"><button class="btn-primary btn-sm">Done</button><button class="btn-link btn-sm">Reply</button></div>` : ""}
-    </li>`;
+        ${t.detail ? `<div class="task-ctx">${esc(t.detail)}</div>` : ""}
+        <div class="task-meta"><span class="dim">${esc(t.id)}${t.when ? ` · ${esc(t.when)} old` : ""}</span></div></div>
+      ${actions}</li>`;
+  }
+  function reviewCard(r) {
+    const ref = r.repo && r.number ? `${r.repo}#${r.number}` : "";
+    return `<li class="task-card"><div class="task-main">
+      <div class="task-title">${link(r.link, r.title)}</div>
+      <div class="task-meta">${r.ci ? `<span class="status st-${esc(r.ci)}">CI ${esc(r.ci)}</span>` : ""}<span class="dim">${esc(ref)}${r.age_seconds != null ? ` · ${agoS(r.age_seconds)}` : ""}</span></div>
+    </div></li>`;
+  }
+  const noteCard = (n) => `<li class="task-card"><div class="task-main"><div class="task-title">${esc(n.title)}</div>${n.detail ? `<div class="task-ctx">${esc(n.detail)}</div>` : ""}</div></li>`;
+  function setTasksBadge(n) {
+    for (const id of ["#tasksBadge", "#tasksBadgeMobile"]) {
+      const b = $(id); if (!b) continue; b.hidden = !n; b.textContent = n;
+    }
   }
   async function loadTasks() {
+    let d;
+    try { d = await getJSON("/api/nav/tasks"); }
+    catch (e) { $("#tasksErr").hidden = false; $("#tasksErr").textContent = `Couldn't load tasks: ${e.message}`; return; }
+    $("#tasksErr").hidden = d.available !== false;
+    if (d.available === false) $("#tasksErr").textContent = `Tasks unavailable: ${d.reason || "status site unreachable"}`;
+    setTasksBadge(d.count || 0);
+    setCount("#woyCount", d.waiting.length);
+    $("#woyList").innerHTML = d.waiting.map(woyCard).join("") || `<li class="empty">Nothing waiting on you.</li>`;
+    $("#reviewGroup").hidden = !d.reviews.length; setCount("#reviewCount", d.reviews.length);
+    $("#reviewList").innerHTML = d.reviews.map(reviewCard).join("");
+    $("#notesGroup").hidden = !d.notes.length; setCount("#notesCount", d.notes.length);
+    $("#notesList").innerHTML = d.notes.map(noteCard).join("");
+    $("#tasksFoot").textContent = d.ts ? `Same list as the status site's "Your to-do" · as of ${new Date(d.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
+  }
+  async function taskAction(btn) {
+    const card = btn.closest(".task-card");
+    card.querySelectorAll("button").forEach(b => { b.disabled = true; });
     try {
-      const d = await getJSON("/api/nav/tasks");
-      const n = d.waiting.length + d.todos.length;
-      for (const id of ["#tasksBadge", "#tasksBadgeMobile"]) {
-        const b = $(id); if (!b) continue; b.hidden = n === 0; b.textContent = n;
-      }
-      $("#woyCount").textContent = d.waiting.length;
-      $("#todoCount").textContent = d.todos.length;
-      $("#woyList").innerHTML = d.waiting.map(t => card(t, { woy: true })).join("") || `<li class="empty">Nothing waiting on you.</li>`;
-      $("#todoList").innerHTML = d.todos.map(t => card(t, { status: true })).join("") || `<li class="empty">No to-dos.</li>`;
-    } catch (e) { $("#woyList").innerHTML = `<li class="err">${esc(e.message)}</li>`; }
+      const r = await fetch("/api/nav/task-action", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ task_id: btn.dataset.id, action: btn.dataset.act }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
+      card.classList.add("task-gone");
+      await loadTasks();
+    } catch (e) {
+      card.querySelectorAll("button").forEach(b => { b.disabled = false; });
+      const err = card.querySelector(".task-err") || Object.assign(document.createElement("div"), { className: "task-err err" });
+      err.textContent = `Couldn't ${btn.dataset.act}: ${e.message}`;
+      card.querySelector(".task-main").append(err);
+    }
   }
 
-  // ─── Activity (Alice's) ───
+  // ─── Activity (Alice's) — status-site "In flight" / "Blocked" / "Done today" ───
+  const ref = (x) => (x.repo && (x.number || x.issue) ? `${x.repo}#${x.number || x.issue}` : "");
+  const runCard = (r) => `<li class="task-card"><div class="task-main"><div class="task-title">${esc(r.title)}</div>
+    <div class="task-meta"><span class="status st-${r.state === "active" ? "building" : "ready"}">${esc(r.state || "running")}</span><span class="dim">${esc([r.id, ref(r), r.agents ? `${r.agents} agent${r.agents > 1 ? "s" : ""}` : "", r.elapsed].filter(Boolean).join(" · "))}</span></div></div></li>`;
+  const surfaceCard = (s) => `<li class="task-card"><div class="task-main"><div class="task-title">${esc(s.label)}</div>
+    ${s.preview ? `<div class="task-ctx">${esc(s.preview)}</div>` : ""}
+    <div class="task-meta"><span class="status st-selected">${esc(s.type || "surface")}</span><span class="dim">${agoS(s.age_seconds)}</span></div></div></li>`;
+  const pipeCard = (p) => `<li class="task-card"><div class="task-main"><div class="task-title">${link(p.link, p.title)}</div>
+    ${p.reason ? `<div class="task-ctx">${esc(p.reason)}</div>` : ""}
+    <div class="task-meta">${p.state ? `<span class="status st-${esc(p.state)}">${esc(p.state)}</span>` : ""}<span class="dim">${esc(ref(p))}${p.age_seconds != null ? ` · ${agoS(p.age_seconds)}` : ""}</span></div></div></li>`;
+  const doneCard = (p) => `<li class="task-card"><div class="task-main"><div class="task-title">${link(p.link, p.title)}</div><div class="task-meta"><span class="dim">${esc(ref(p))}</span></div></div></li>`;
   async function loadActivity() {
-    try {
-      const d = await getJSON("/api/nav/activity");
-      const live = d.running.length;
-      $("#activityLive").hidden = live === 0; $("#activityCount").textContent = live;
-      $("#activityLiveMobile").hidden = live === 0;
-      $("#runCount").textContent = d.running.length;
-      $("#blockedCount").textContent = d.blocked.length;
-      $("#stalledCount").textContent = d.stalled.length;
-      $("#stalledGroup").hidden = d.stalled.length === 0;
-      $("#stalledList").innerHTML = d.stalled.map(t => card(t, { status: true })).join("");
-      $("#runList").innerHTML = d.running.map(t => card(t, { status: true })).join("") || `<li class="empty">Alice is idle.</li>`;
-      $("#blockedList").innerHTML = d.blocked.map(t => card(t, { status: true })).join("") || `<li class="empty">Nothing blocked.</li>`;
-      $("#backlogLine").textContent = d.backlog ? `+ ${d.backlog} drafts in the backlog` : "";
-    } catch (e) { $("#runList").innerHTML = `<li class="err">${esc(e.message)}</li>`; }
+    let d;
+    try { d = await getJSON("/api/nav/activity"); }
+    catch (e) { $("#activityErr").hidden = false; $("#activityErr").textContent = `Couldn't load activity: ${e.message}`; return; }
+    $("#activityErr").hidden = d.available !== false;
+    if (d.available === false) $("#activityErr").textContent = `Activity unavailable: ${d.reason || "status site unreachable"}`;
+    const running = d.running.length + d.surfaces.length;
+    $("#activityLive").hidden = !d.live; setCount("#activityCount", d.live);
+    $("#activityLiveMobile").hidden = !d.live;
+    setCount("#runCount", running);
+    $("#runList").innerHTML = (d.running.map(runCard).join("") + d.surfaces.map(surfaceCard).join("")) || `<li class="empty">No agents running right now.</li>`;
+    setCount("#pipeCount", d.pipeline.length);
+    $("#pipeList").innerHTML = d.pipeline.map(pipeCard).join("") || `<li class="empty">Nothing in flight.</li>`;
+    setCount("#blockedCount", d.blocked.length);
+    $("#blockedList").innerHTML = d.blocked.map(pipeCard).join("") || `<li class="empty">Nothing blocked.</li>`;
+    setCount("#doneCount", d.done_today.length);
+    $("#doneList").innerHTML = d.done_today.map(doneCard).join("") || `<li class="empty">Nothing finished yet today.</li>`;
+    $("#activityFoot").textContent = d.ts ? `Same data as the status site Overview · as of ${new Date(d.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
   }
 
   // ─── subscription usage (server-side fetch; token never reaches the browser) ───
@@ -195,7 +259,7 @@
       e.stopPropagation(); const s = $("#pagesSheet"); const open = s.hidden; closeMenus(); s.hidden = !open;
     });
     $("#pagesSheet").addEventListener("click", (e) => { if (e.target.id === "pagesSheet" || e.target.closest(".menu-item")) closeMenus(); });
-    $("#aboutEditBtn").addEventListener("click", () => { $("#aboutEditNote").hidden = false; });
+    $("#woyList").addEventListener("click", (e) => { const b = e.target.closest("button[data-act]"); if (b) taskAction(b); });
     try {
       const me = await getJSON("/api/me");
       const init = (me.username || "?").slice(0, 1).toUpperCase();
