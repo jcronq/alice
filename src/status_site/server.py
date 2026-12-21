@@ -73,6 +73,7 @@ from __future__ import annotations
 from core.forge_repos import primary_repo as _primary_repo
 import base64
 import binascii
+import contextlib
 import hmac
 import json
 import mimetypes
@@ -5397,6 +5398,15 @@ def _write_asks_atomic(path: Path, records: list[dict]) -> None:
     with open(tmp, "w") as f:
         for r in records:
             f.write(json.dumps(r, sort_keys=True) + "\n")
+    # This container runs as root but ``asks.jsonl`` is shared with the
+    # uid-1000 ``waiting-ask`` CLI, which appends to it — keep the
+    # existing mode and hand the file to the dir's owner so a console
+    # Done/Snooze never leaves a root-owned ledger behind.
+    with contextlib.suppress(FileNotFoundError):
+        os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+    if os.geteuid() == 0:
+        owner = os.stat(path.parent)
+        os.chown(tmp, owner.st_uid, owner.st_gid)
     tmp.replace(path)
 
 
