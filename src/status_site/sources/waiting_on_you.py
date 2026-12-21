@@ -60,9 +60,28 @@ def _ask_sort_key(ask: dict) -> str:
     return v if isinstance(v, str) else ""
 
 
-def unresolved_asks(records: Sequence[dict]) -> list[dict]:
-    """Return records with ``resolved != True``, oldest first."""
-    pending = [r for r in records if not r.get("resolved")]
+def _snoozed(rec: dict, now: datetime) -> bool:
+    """``snooze_until`` (set by ``/api/todos/<id>/snooze``) still ahead?"""
+    raw = rec.get("snooze_until")
+    if not isinstance(raw, str) or not raw:
+        return False
+    try:
+        until = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if until.tzinfo is None:
+        until = until.astimezone()
+    return until > now
+
+
+def unresolved_asks(
+    records: Sequence[dict], *, now: datetime | None = None
+) -> list[dict]:
+    """Return records with ``resolved != True`` and not snoozed, oldest first."""
+    ref = now if now is not None else datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.astimezone()
+    pending = [r for r in records if not r.get("resolved") and not _snoozed(r, ref)]
     pending.sort(key=_ask_sort_key)
     return pending
 

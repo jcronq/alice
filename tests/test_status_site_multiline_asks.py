@@ -187,3 +187,31 @@ def test_cli_list_prints_multiline_indented(tmp_path, monkeypatch, capsys):
 def test_resolved_today_still_filters(tmp_path):
     rec = _rec(STEPS_ASK, resolved=True, resolved_at="2026-12-21T09:00:00-05:00")
     assert _done.resolved_today([rec], date(2026, 12, 21)) == [rec]
+
+
+# ── ask snooze ──────────────────────────────────────────────────────
+
+
+def test_snoozed_ask_hidden_until_due():
+    now = datetime(2026, 12, 21, 14, tzinfo=timezone.utc)
+    recs = [_rec("later", snooze_until="2026-12-22T09:00:00-05:00"), _rec("due", id="a2", snooze_until="2026-12-21T08:00:00-05:00")]
+    assert [r["id"] for r in _woy.unresolved_asks(recs, now=now)] == ["a2"]
+
+
+def test_snooze_endpoint_sets_snooze_until(tmp_path):
+    from status_site.server import Config, handle_todo_snooze, ReplyError
+    import pytest
+
+    status = tmp_path / "status"
+    status.mkdir()
+    (status / "asks.jsonl").write_text(json.dumps(_rec("x")) + "\n")
+    cfg = Config(status_dir=status, surface_dir=tmp_path, upload_dir=tmp_path, key="k")
+    out = handle_todo_snooze(cfg, "a1", {"key": "k"})
+    assert out["ok"] and out["snooze_until"]
+    [rec] = _common.read_asks(status / "asks.jsonl")
+    assert rec["snooze_until"] == out["snooze_until"] and not rec.get("resolved")
+    assert _woy.unresolved_asks([rec]) == []
+    with pytest.raises(ReplyError):
+        handle_todo_snooze(cfg, "a1", {"key": "wrong"})
+    with pytest.raises(ReplyError):
+        handle_todo_snooze(cfg, "nope", {"key": "k"})

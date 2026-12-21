@@ -5052,7 +5052,7 @@ def handle_waiting_order(cfg: Config, d: dict) -> dict:
 
 _TODO_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _TODO_ROUTE_RE = re.compile(
-    r"^/api/todos/(?P<id>[A-Za-z0-9_-]{1,64})/(?P<action>effort|messages|resolve|reopen)$"
+    r"^/api/todos/(?P<id>[A-Za-z0-9_-]{1,64})/(?P<action>effort|messages|resolve|reopen|snooze)$"
 )
 # Messages route cap: match ``MAX_TEXT`` so a Phase 2 reply has the
 # same length budget as a Phase 1 ``/api/reply`` post.
@@ -5314,6 +5314,38 @@ def handle_todo_resolve(
 
     _publish_todo_event(cfg, _todo_events.todo_removed_event(todo_id))
     return {"ok": True, "id": todo_id, "resolution": resolution}
+
+
+def handle_todo_snooze(
+    cfg: Config, todo_id: str, body: dict
+) -> dict:
+    """``POST /api/todos/<id>/snooze`` — hide an ask until ``until``.
+
+    Body: ``{key, until?}``; ``until`` defaults to tomorrow 09:00 local
+    (same as a WoY task snooze). Writes ``snooze_until`` on the ask;
+    :func:`waiting_on_you.unresolved_asks` hides it until then.
+    """
+    if not isinstance(body, dict):
+        raise ReplyError(400, "bad json")
+    if not hmac.compare_digest(str(body.get("key", "")).encode(), cfg.key.encode()):
+        raise ReplyError(403, "bad key")
+    until = str(body.get("until") or "").strip() or _default_snooze_until()
+    try:
+        datetime.fromisoformat(until.replace("Z", "+00:00"))
+    except ValueError:
+        raise ReplyError(400, "bad until") from None
+
+    asks_file = _asks_path(cfg.status_dir)
+    with cfg.lock:
+        records = _read_asks(asks_file)
+        ask = _find_ask(records, todo_id)
+        if ask is None:
+            raise ReplyError(404, "no such todo")
+        ask["snooze_until"] = until
+        _write_asks_atomic(asks_file, records)
+
+    _publish_todo_event(cfg, _todo_events.todo_removed_event(todo_id))
+    return {"ok": True, "id": todo_id, "snooze_until": until}
 
 
 def handle_todo_reopen(
@@ -5985,6 +6017,7 @@ class Handler(BaseHTTPRequestHandler):
                 "messages": handle_todo_messages,
                 "resolve": handle_todo_resolve,
                 "reopen": handle_todo_reopen,
+                "snooze": handle_todo_snooze,
             }
             todo_dispatch = (action_map[action], todo_id)
 

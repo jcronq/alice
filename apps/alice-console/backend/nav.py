@@ -20,6 +20,8 @@ two views are disjoint by construction.
 Done / Snooze on a waiting-on-you task go through the status site's
 existing ``POST /api/woy/action`` (``task-close`` / ``task-snooze``), so
 the task store + item thread update exactly as they do from :8095.
+On a structured ask (``kind: "ask"``) they go to
+``POST /api/todos/<id>/resolve`` / ``/snooze`` instead.
 """
 from __future__ import annotations
 
@@ -76,6 +78,10 @@ def _usage_reset() -> None:
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
 TASK_ID_RE = re.compile(r"^task-\d{4,}$")
 TASK_ACTIONS = {"done": "task-close", "snooze": "task-snooze"}
+# Structured asks (``waiting-ask``) are addressed by their ask id and go
+# through the status site's ``/api/todos/<id>/{resolve,snooze}`` routes.
+ASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+ASK_ACTIONS = {"done": ("resolve", {"resolution": "resolved"}), "snooze": ("snooze", {})}
 # Top-level "- [ ] **Title**: detail" bullets in the status site's
 # hand-zone markdown (waiting-on-you.md / external-todos.md / review-TODOs).
 _BULLET_RE = re.compile(r"^- (?:\[[ xX]\] )?\*\*(?P<title>.+?)\*\*:?\s*(?P<detail>.*)$")
@@ -109,6 +115,25 @@ def _review_row(r: dict) -> dict:
     }
 
 
+def _links(raw: Any) -> list[dict[str, str]]:
+    """Card ``links`` (``[{label, url}]``) → http(s)-only, label defaulted."""
+    out: list[dict[str, str]] = []
+    for ln in raw if isinstance(raw, list) else []:
+        if not isinstance(ln, dict):
+            continue
+        url = str(ln.get("url") or "").strip()
+        if re.match(r"^https?://\S+$", url):
+            out.append({"label": str(ln.get("label") or "").strip() or "Open →", "url": url})
+    return out
+
+
+def _actionable(c: dict) -> bool:
+    cid = str(c.get("id") or "")
+    if c.get("kind") == "woy":
+        return bool(TASK_ID_RE.match(cid))
+    return c.get("kind") == "ask" and bool(ASK_ID_RE.match(cid))
+
+
 def tasks_view(snap: dict) -> dict:
     """``your_todo`` section → the Tasks view payload."""
     yt = (snap.get("sections") or {}).get("your_todo") or {}
@@ -117,7 +142,8 @@ def tasks_view(snap: dict) -> dict:
         "id": c.get("id") or "", "slug": c.get("slug") or "", "title": c.get("title") or "",
         "detail": c.get("detailsExcerpt") or "", "when": c.get("when") or "",
         "kind": c.get("kind") or "",
-        "actionable": c.get("kind") == "woy" and bool(TASK_ID_RE.match(str(c.get("id") or ""))),
+        "links": _links(c.get("links")),
+        "actionable": _actionable(c),
     } for c in cards]
     seen = {w["title"].strip().lower() for w in waiting}
     notes = [b for b in bullets(yt.get("your_todo_md") or "") if b["title"].strip().lower() not in seen]
@@ -398,15 +424,26 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
     @r.post("/task-action")
     async def task_action(body: dict = Body(...), _s: dict = Depends(require_session)) -> dict:
         task_id = str(body.get("task_id") or "")
-        action = TASK_ACTIONS.get(str(body.get("action") or ""))
-        if not TASK_ID_RE.match(task_id) or not action:
-            raise HTTPException(400, "bad task_id or action")
+        verb = str(body.get("action") or "")
+        is_ask = body.get("kind") == "ask"
+        if is_ask:
+            ask = ASK_ACTIONS.get(verb)
+            if not ASK_ID_RE.match(task_id) or not ask:
+                raise HTTPException(400, "bad ask id or action")
+            action = ask[0]
+        else:
+            action = TASK_ACTIONS.get(verb)
+            if not TASK_ID_RE.match(task_id) or not action:
+                raise HTTPException(400, "bad task_id or action")
         key = status_key()
         if not key:
             raise HTTPException(503, "no status-site key on this host")
         try:
             async with httpx.AsyncClient(base_url=status_site_url, timeout=15) as c:
-                resp = await c.post("/api/woy/action", json={"key": key, "action": action, "task_id": task_id})
+                if is_ask:
+                    resp = await c.post(f"/api/todos/{task_id}/{ask[0]}", json={"key": key, **ask[1]})
+                else:
+                    resp = await c.post("/api/woy/action", json={"key": key, "action": action, "task_id": task_id})
         except httpx.HTTPError as e:
             raise HTTPException(502, f"status site unreachable ({type(e).__name__})") from e
         try:
