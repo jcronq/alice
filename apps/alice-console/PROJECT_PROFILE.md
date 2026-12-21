@@ -152,9 +152,20 @@ tags regardless. No service worker (not needed for install on iOS or current
 Chrome; nothing cached → no stale UI after a deploy). Safe areas: the header
 carries `env(safe-area-inset-top)` as a top border (its colour runs under the
 black-translucent status bar), `body.app-page::before` keeps that strip opaque
-while a view scrolls, the bottom bar pads `safe-area-inset-bottom`.
-Browser pass (390x844, iPhone insets, standalone):
-`python3 apps/alice-console/scripts/verify_pwa_standalone.py --out /tmp/pwa-shots`.
+while a view scrolls, the bottom bar pads `safe-area-inset-bottom` (the only
+place the bottom inset is applied). **Full height:** iOS 26 standalone reports
+`innerHeight` / `visualViewport.height` short by the status bar, and the fitted
+Chat layout is pinned to that height (`--ac-vvh`), which left a black band under the tab
+bar. `nav.js` sets `html.pwa-standalone` + `--pwa-gap` (screen height −
+innerHeight, only when `navigator.standalone`, the window spans the screen width,
+and the value is 1–100 px) and style.css adds it to the fitted height while the
+keyboard is down. On phones `<alice-chat>`'s own header (`::part(header)`) is
+hidden; *Clear chat view* is in the avatar menu while on Chat.
+Browser passes (390x844, iPhone insets, standalone):
+`python3 apps/alice-console/scripts/verify_pwa_standalone.py --out /tmp/pwa-shots`;
+full-screen / no band / keyboard (390x844 + 430x932 with the iOS short-innerHeight
+quirk simulated, + 1440):
+`python3 apps/alice-console/scripts/verify_ios_fullscreen.py --out /tmp/ios-fs-shots`.
 
 ## Chat rewind / edit / delete
 
