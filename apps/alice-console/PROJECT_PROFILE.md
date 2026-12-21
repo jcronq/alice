@@ -219,7 +219,11 @@ Services tab), which forks the real session (Claude SDK on aimax1, pi on
 Bazzite) at a turn boundary; then the display log is updated — via
 status-site `/api/chat/history-op` in statussite mode (status-site owns
 `.chat.jsonl`), locally in podman-exec mode. 409 while a turn / send is in
-flight. One-deep undo: `{"action": "restore"}`. Browser pass (temp root,
+flight. One-deep undo: `{"action": "restore"}`. **Edit happens in the normal
+composer**: the message loads into the input (caret at the end) under an "✎ Editing"
+strip (quote + status note, ✕ / Escape cancels and restores the pre-edit draft); Send
+(labelled Save) runs the edit (Jason's rows are rewound and resent). There is no edit
+sheet any more. Browser pass (temp root,
 fake session, no live Alice):
 `python3 apps/alice-console/scripts/verify_chat_rewind.py --out /tmp/rewind-shots`.
 
@@ -255,6 +259,24 @@ bubble in place for a normal one, so there's never a second bubble.
   the steer is drained (or the next turn starts, the usual "received").
 - Browser pass (both backends, fakes, desktop + phone, full-page screenshots):
   `python3 apps/alice-console/scripts/verify_chat_queued.py --out /tmp/queued-shots`.
+- **Edit on a queued bubble takes it out of the queue** the moment the editor opens:
+  `POST /api/chat/cancel-queued {target}` (session-gated, Jason's own rows only, never
+  gated on a running turn). Send re-queues the edited text as a normal send; ✕
+  re-queues the original. 409 `{delivered: true}` = Alice got it first → the edit
+  falls back to the rewind/edit path with a note in the strip. Queued messages with
+  attachments use the delivered path (files can't be re-sent).
+  - podman-exec: the console asks the daemon (`/api/viewer-chat/context`
+    `{"action": "retract_queued", "text": <exact prompt>}`) to take the CLI event back
+    from the mid-turn inbox (pi: unlink the unclaimed steer file — the extension's
+    rename-claim is the arbiter) or the dispatcher queue; the waiting `alice-client`
+    gets `retracted` + `done`; the row leaves `chat-podman.jsonl`, SSE `chat.removed`.
+  - statussite: status-site `/api/chat/cancel-queued` and Speaking's surface handler
+    both `O_EXCL`-claim `inner/surface/.claim-<hash(message_at)>`
+    (`src/status_site/chat_claim.py`); the loser backs off. A won cancel archives the
+    surface to `.handled/` and drops the row from `.chat.jsonl`.
+  - Tests: `tests/test_chat_queued_retract.py`, `tests/test_alice_console_chat_backends.py`,
+    `web_components/alice_chat/tests/test_edit_composer_playwright.py` (1440 + 390 touch +
+    simulated iOS keyboard; `ALICE_CHAT_SHOTS=<dir>` for screenshots).
 
 ## Voice mode (push-to-talk + spoken replies)
 

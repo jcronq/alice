@@ -128,6 +128,7 @@ from status_site.sources import (
 from status_site.sources import chat_shim as _chat_shim
 from status_site import multipart_stream as _multipart
 from status_site import chat_status as _chat_status
+from status_site import chat_claim as _chat_claim
 from status_site.sources.bugs import (
     format_pricing_segment as _format_pricing_segment,
     format_usd_local as _format_usd_local,
@@ -1178,6 +1179,98 @@ def handle_chat_history_op(cfg: Config, d: dict) -> dict:
     except (TypeError, ValueError):
         raise ReplyError(400, "bad request") from None
     raise ReplyError(400, f"unknown op {op!r}")
+
+
+def _chat_surface_for(cfg: Config, message_at: str) -> Path | None:
+    """The waiting ``type: status-chat`` surface for ``message_at``, if any."""
+    try:
+        paths = sorted(cfg.surface_dir.glob("*.md"))
+    except OSError:
+        return None
+    for p in paths:
+        try:
+            with open(p, errors="replace") as fh:
+                head = fh.read(4096).split("\n---", 1)[0]
+        except OSError:
+            continue
+        if (re.search(r"^type:\s*status-chat\s*$", head, re.M)
+                and re.search(rf"^message_at:\s*{re.escape(message_at)}\s*$", head, re.M)):
+            return p
+    return None
+
+
+def handle_chat_cancel_queued(cfg: Config, d: dict) -> dict:
+    """Take back one of Jason's queued Chat-tab messages (console "Edit").
+
+    Body: ``{key, target: {id?, client_id?, at?}}``. Only Jason's own rows.
+    Wins only if Speaking hasn't claimed the message for a turn yet
+    (:mod:`status_site.chat_claim`); then the waiting surface is archived
+    (never delivered) and the row leaves the chat log. 409 with
+    ``delivered: true`` when Alice already has it — the console falls back
+    to the rewind/edit path.
+    """
+    if not isinstance(d, dict):
+        raise ReplyError(400, "bad json")
+    if not hmac.compare_digest(str(d.get("key", "")).encode(), cfg.key.encode()):
+        raise ReplyError(403, "bad key")
+    target = d.get("target")
+    if not isinstance(target, dict):
+        raise ReplyError(400, "target must be an object")
+    want_id = str(target.get("id") or "")
+    want_cid = str(target.get("client_id") or "")
+    want_at = str(target.get("at") or "")
+    if not (want_id or want_cid or want_at):
+        raise ReplyError(400, "target needs id, client_id or at")
+    with cfg.lock:
+        p = cfg.chat_log
+        lines = p.read_text(errors="replace").splitlines() if p.is_file() else []
+        idx, row = -1, None
+        for i in range(len(lines) - 1, -1, -1):
+            try:
+                r = json.loads(lines[i])
+            except ValueError:
+                continue
+            if not isinstance(r, dict):
+                continue
+            if ((want_id and r.get("id") == want_id)
+                    or (want_cid and r.get("client_id") == want_cid)
+                    or (not want_id and not want_cid and str(r.get("at")) == want_at)):
+                idx, row = i, r
+                break
+        if row is None:
+            raise ReplyError(404, "message not found")
+        if row.get("from") != "jason":
+            raise ReplyError(403, "only your own messages can be taken back")
+        at = str(row.get("at") or "")
+        status_rows = _chat_status.read_status_rows(cfg.status_dir)
+        if at in _chat_status.read_message_ats(status_rows):
+            raise ReplyError(409, "already delivered")
+        surface = _chat_surface_for(cfg, at)
+        if not _chat_claim.claim(cfg.surface_dir, at, _chat_claim.CANCELLED):
+            raise ReplyError(409, "already delivered")
+        if surface is not None:
+            dest_dir = cfg.surface_dir / ".handled" / date.today().isoformat()
+            try:
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                body = surface.read_text(errors="replace")
+                trailer = (
+                    "\n\n---\n"
+                    f"resolved: {now_iso()}\n"
+                    "verdict: cancelled — Jason took the queued message back to edit it\n"
+                    "action_taken: archived by status-site before delivery\n"
+                )
+                (dest_dir / surface.name).write_text(body + trailer)
+                surface.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                # The claim already guarantees Speaking skips it.
+                pass
+        del lines[idx]
+        tmp = p.with_name(p.name + f".tmp-{os.getpid()}")
+        tmp.write_text("".join(ln + "\n" for ln in lines))
+        os.replace(tmp, p)
+    return {"ok": True, "cancelled": True, "row": row}
 
 
 _REACT_SURFACE_SEEN: dict[tuple[str, str], float] = {}
@@ -5952,6 +6045,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/chat": handle_chat,
             "/api/chat/react": handle_chat_react,
             "/api/chat/history-op": handle_chat_history_op,
+            "/api/chat/cancel-queued": handle_chat_cancel_queued,
             "/api/waiting-order": handle_waiting_order,
             "/api/review-action": handle_review_action,
             "/api/bug-action": handle_bug_action,

@@ -396,6 +396,13 @@ class SpeakingDaemon:
         # Pi turns: the open per-turn steering inbox, or None. Set by
         # ``_open_pi_steer`` (TurnRunner's pi_steer_factory).
         self._pi_steer: Optional[PiSteerInbox] = None
+        # Queued CLI messages the sender took back (console "Edit" on a
+        # queued bubble) while they sat on the dispatcher queue; the
+        # consumer drops them instead of running a turn. Plus the event
+        # the consumer has popped but not yet started (waiting on the
+        # turn lock) — still undelivered, still retractable.
+        self._retracted_events: list[Any] = []
+        self._consumer_waiting: Any = None
         # Drain-stopper flag — flipped True by ``_send_message`` when
         # Alice replies on the inbound channel. Once she's emitted the
         # user-visible reply, further mid-turn injections would land
@@ -916,7 +923,10 @@ class SpeakingDaemon:
 
     async def _handle_context_request(self, payload: dict) -> tuple[int, dict]:
         """Viewer-chat ``/api/viewer-chat/context`` backend — see
-        :func:`context_rewind.handle_request`."""
+        :func:`context_rewind.handle_request`. ``retract_queued`` is the
+        console's "Edit" on a queued bubble (see :meth:`_retract_queued`)."""
+        if isinstance(payload, dict) and payload.get("action") == "retract_queued":
+            return self._retract_queued(payload)
         return await context_rewind.handle_request(
             self.context_editor, self._turn_lock, payload, emit=self.events.emit
         )
@@ -1353,7 +1363,13 @@ class SpeakingDaemon:
                     # a "cut-off request" on every later restart.
                     self._queue.finish([event])
                     continue
+                self._consumer_waiting = event
                 async with self._turn_lock:
+                    self._consumer_waiting = None
+                    if self._take_retracted(event):
+                        # Taken back by its sender before its turn began.
+                        self._queue.finish([event])
+                        continue
                     self.face.set_state("thinking")
                     try:
                         self._queue.begin([event])
@@ -1617,6 +1633,79 @@ class SpeakingDaemon:
                     self._mid_turn_inbox.pop(key, None)
                 self._mid_turn_delivered(key, [(_text, event, eid)], "pi-steer")
                 return
+
+    # -- retract a queued CLI message ----------------------------------
+
+    def _retract_queued(self, payload: dict) -> tuple[int, dict]:
+        """Take back a CLI message that is queued but not yet delivered.
+
+        ``payload["text"]`` is the exact prompt the sender's
+        ``alice-client`` sent. Looks in, in order: the mid-turn inbox
+        (diverted into the running turn; for pi, its steer file must
+        still be unclaimed), then the dispatcher queue / the event the
+        consumer holds while waiting for the turn lock (rolled over
+        into its own turn). 200 = Alice will never see it, and the
+        sender's client gets ``retracted`` + ``done``. 409 = already
+        delivered (or unknown): the caller falls back to rewind/edit.
+        Runs on the event loop, so it can't interleave with a drain.
+        """
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return 400, {"error": "text required"}
+        want = text.strip()
+        delivered = (409, {"error": "already delivered", "delivered": True})
+        for key, pending in list(self._mid_turn_inbox.items()):
+            for idx, (t, event, eid) in enumerate(pending):
+                if not isinstance(event, CLIEvent) or (t or "").strip() != want:
+                    continue
+                steer = self._pi_steer
+                if steer is not None and steer.has_pending(eid) and not steer.retract(eid):
+                    return delivered  # pi's extension already claimed it
+                del pending[idx]
+                if not pending:
+                    self._mid_turn_inbox.pop(key, None)
+                store = getattr(self, "_mid_turn_store", None)
+                if store is not None:
+                    store.remove([eid])
+                self._finish_retracted(event, "mid-turn")
+                return 200, {"ok": True, "retracted": True, "where": "mid-turn"}
+        candidates = list(getattr(self._queue, "_queue", ()))
+        waiting = getattr(self, "_consumer_waiting", None)
+        if waiting is not None:
+            candidates.append(waiting)
+        for event in candidates:
+            if (
+                isinstance(event, CLIEvent)
+                and (event.message.text or "").strip() == want
+                and not any(e is event for e in self._retracted_events)
+            ):
+                self._retracted_events.append(event)
+                self._finish_retracted(event, "queue")
+                return 200, {"ok": True, "retracted": True, "where": "queue"}
+        return delivered
+
+    def _take_retracted(self, event: Any) -> bool:
+        retracted = getattr(self, "_retracted_events", None) or []
+        for i, e in enumerate(retracted):
+            if e is event:
+                del retracted[i]
+                return True
+        return False
+
+    def _finish_retracted(self, event: Any, where: str) -> None:
+        self.events.emit(
+            "mid_turn_inbound_retracted",
+            where=where,
+            text_chars=len(getattr(event.message, "text", "") or ""),
+        )
+        cli = getattr(self, "cli_transport", None)
+        signal = getattr(cli, "signal_retracted", None)
+        if signal is None:
+            return
+        with contextlib.suppress(RuntimeError):
+            asyncio.get_running_loop().create_task(
+                signal(event.message.origin), name="cli-retracted-ack"
+            )
 
     def _mid_turn_delivered(
         self, key: str, entries: list[tuple[str, Any, str]], transport: str
