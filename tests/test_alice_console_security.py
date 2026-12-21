@@ -547,7 +547,8 @@ def test_dns_rebinding_host_refused(auth):
     assert evil.get("/login").status_code == 421
     assert _login(evil).status_code == 421
     for ok in ("http://10.20.30.177:8089", "http://aimax1:8089", "http://localhost:8089",
-               "https://console.jcronq.com", "https://console-home.jcronq.com", "http://[::1]:8089"):
+               "https://console.jcronq.com", "https://console-home.jcronq.com",
+               "https://console-bazzite.jcronq.com:8443", "http://[::1]:8089"):
         assert _client(LAN, base=ok).get("/login").status_code == 200, ok
 
 
@@ -634,9 +635,11 @@ def test_sessions_revoke_kills_other_cookies(auth):
 
 
 def test_passkeys_only_on_our_hostnames_over_https(auth):
-    # Plain http on either passkey host (spoofed Host), a LAN IP, a LAN name.
+    # Plain http on either passkey host (spoofed Host), a LAN IP, a LAN name,
+    # and the Bazzite LAN https name (password-only; passkeys stay on ours).
     for base in ("http://console-home.jcronq.com", "http://console.jcronq.com",
-                 "http://10.20.30.177:8089", "https://aimax1.lan"):
+                 "http://10.20.30.177:8089", "https://aimax1.lan",
+                 "https://console-bazzite.jcronq.com:8443"):
         c = _client(LAN, base=base)
         _login(c)
         assert c.post("/api/account/passkeys/register/options").status_code == 400, base
