@@ -73,6 +73,23 @@ After deploying, run the live check (every view incl. System menu, Inference dat
 The Inference header badge says `unknown` on hosts whose llama-servers run
 elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
 
+## People & sign-in (multi-user, passkeys)
+
+- `~/.config/alice-console/principals.yaml` (host-only; template
+  `config/principals.yaml.example`): `jason` = primary owner (the original
+  `auth.json`/`passkeys.json`), `katie` = household (chat in her own
+  status-site thread + her own account; everything else 403 server-side).
+- Add a person: `scripts/add_principal.py katie --email <her CF Access email>`
+  → prints a one-time **setup link**. More links / recovery:
+  `scripts/setup_link.py <id> [--append ~/.alice-secrets/console-setup-links.txt]`.
+  Home links work only at `https://console-home.jcronq.com` on the home network.
+- Home HTTPS = the cozyhem-tls Caddy (jcronq/cozyhem-engine `deploy/tls/Caddyfile`,
+  `console-home.jcronq.com` block → `127.0.0.1:8089`). `tls/` here is retired.
+- `ALICE_CONSOLE_PASSKEY_ONLY=1` in console.env = no passwords anywhere and plain
+  http → the https home address. Only flip it once the owner has a passkey on
+  console-home (`jq '.credentials[].rp_id' passkeys.json`).
+- Details + invariants: `security/RED_TEAM.md` → "Multi-user".
+
 ## Navigation
 
 Top bar = daily use: **Chat · Tasks · Activity · Alice's published pages**. Everything

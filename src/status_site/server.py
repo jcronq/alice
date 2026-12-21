@@ -14,6 +14,9 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
     GET  /api/item-state                  {slug: {checked, depends_on}} for every tracked item
                                           (frontend uses it to resolve ``depends_on`` across pages)
     GET  /api/chat                        {messages: [...]} — general chat log, no item context
+                                          ``?thread=<principal>`` (e.g. ``katie``): that console
+                                          principal's own log ``.chat-<principal>.jsonl``;
+                                          absent / ``jason`` = the default log. Bad name → 400.
     GET  /api/waiting-order               {order: [slug, ...]} saved drag order of "Waiting on you"
     POST /api/page-visibility             dismiss/restore/open a nav tab (shared-key auth)
     POST /api/waiting-order               save the "Waiting on you" drag order (shared-key auth)
@@ -45,6 +48,11 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
                                           ``UPLOAD_DIR/chat/<date>/``, same rules as /api/reply) and drops a
                                           ``type: status-chat`` surface into SURFACE_DIR
                                           (no thread/item context — just the message).
+                                          Body ``thread`` (JSON or multipart field) = a console
+                                          principal's own thread: her log, ``from: <principal>``,
+                                          never queued, surface tagged ``chat_thread`` /
+                                          ``principal``. react / history-op / cancel-queued refuse
+                                          a non-default ``thread`` (400).
     POST /api/presence                    Browser presence heartbeat (shared-key auth, body
                                           ``{key, focused: bool}``). Only ``focused=true``
                                           advances ``last_presence_at``; alice-speaking reads
@@ -607,6 +615,18 @@ class Config:
     def chat_reactions_log(self) -> Path:
         return self.status_dir / ".chat-reactions.jsonl"
 
+    def chat_log_for(self, thread: str | None) -> Path:
+        """The chat log for ``thread`` (a validated :func:`chat_thread`
+        value). ``None`` = the default (Jason's) log, :attr:`chat_log`."""
+        if thread is None:
+            return self.chat_log
+        return self.status_dir / f".chat-{thread}.jsonl"
+
+    def chat_reactions_log_for(self, thread: str | None) -> Path:
+        if thread is None:
+            return self.chat_reactions_log
+        return self.status_dir / f".chat-reactions-{thread}.jsonl"
+
     @property
     def waiting_order(self) -> Path:
         # Dot-prefixed: kept out of the static handler; /api/waiting-order is the only way out.
@@ -679,7 +699,10 @@ def _chat_ts(value: object) -> float | None:
 
 
 def read_chat(
-    cfg: Config, limit: int = MAX_CHAT_HISTORY, before: str | None = None
+    cfg: Config,
+    limit: int = MAX_CHAT_HISTORY,
+    before: str | None = None,
+    thread: str | None = None,
 ) -> list[dict]:
     """General chat log (``.chat.jsonl``), newest-at-end, trimmed to ``limit``.
 
@@ -694,8 +717,13 @@ def read_chat(
     ``/chat-upload/<date>/<filename>`` so the client can render images
     inline. ``path`` stays for existing consumers. Reactions from the
     ``.chat-reactions.jsonl`` sidecar are merged in as ``reactions``.
+
+    ``thread`` (a validated :func:`chat_thread`; ``None`` = Jason's
+    default log) selects another principal's own log. Those threads get
+    no queued / working-status merge: speaking's status sidecar tracks
+    the default thread only.
     """
-    p = cfg.chat_log
+    p = cfg.chat_log_for(thread)
     if not p.is_file():
         return []
     msgs: list[dict] = []
@@ -750,6 +778,8 @@ def read_chat(
                     att["content_type"] = guess
     # ``queued`` = still waiting for the turn that reads it (speaking's
     # ``.chat-status.jsonl`` queued / read rows); cleared on ingest.
+    if thread is not None:
+        return merge_reactions(msgs, cfg.chat_reactions_log_for(thread))
     msgs = _chat_status.apply_queued(msgs, _chat_status.read_status_rows(cfg.status_dir))
     return merge_reactions(msgs, cfg.chat_reactions_log)
 
@@ -791,10 +821,10 @@ def content_disposition(kind: str, filename: str) -> str:
     return f"{kind}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
 
 
-def append_chat(cfg: Config, message: dict) -> None:
-    """Append one message to the general chat log."""
+def append_chat(cfg: Config, message: dict, thread: str | None = None) -> None:
+    """Append one message to the general chat log (or ``thread``'s own)."""
     cfg.status_dir.mkdir(parents=True, exist_ok=True)
-    with open(cfg.chat_log, "a") as f:
+    with open(cfg.chat_log_for(thread), "a") as f:
         f.write(json.dumps(message) + "\n")
 
 
@@ -803,6 +833,33 @@ class ReplyError(Exception):
         super().__init__(msg)
         self.code = code
         self.msg = msg
+
+
+# Per-principal chat threads (alice-console multi-user). A thread is the
+# console principal id; absent / "" / "jason" is the default thread, i.e.
+# Jason's ``.chat.jsonl`` with today's behaviour unchanged. Any other
+# valid name gets its own ``.chat-<name>.jsonl`` log and its own surfaces.
+CHAT_THREAD_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+DEFAULT_CHAT_THREAD = "jason"
+
+
+def chat_thread(value: object) -> str | None:
+    """Validate a ``thread`` value → ``None`` (default thread) or the name.
+
+    Raises ``ReplyError(400)`` for anything else (wrong type, path
+    characters, upper case, too long)."""
+    if value is None or value == "" or value == DEFAULT_CHAT_THREAD:
+        return None
+    if not isinstance(value, str) or not CHAT_THREAD_RE.fullmatch(value):
+        raise ReplyError(400, "bad thread")
+    return value
+
+
+def _refuse_thread(d: dict) -> None:
+    """Rewind / edit / delete / react / cancel only exist on the default
+    thread. A non-default (or invalid) ``thread`` is refused."""
+    if isinstance(d, dict) and d.get("thread") not in (None, "", DEFAULT_CHAT_THREAD):
+        raise ReplyError(400, "not available on this thread")
 
 
 def mime_allowed(name: str) -> bool:
@@ -1041,6 +1098,80 @@ Recent chat (for context, last {CHAT_SURFACE_TAIL} lines before this message):
 """
 
 
+CHAT_THREAD_SPEAKING_FOOTER = (
+    "For Speaking: this came from {name} via alice-console's Chat tab, signed in as her own "
+    "console account (principal `{thread}`), in her own chat thread. REPLY ON HER THREAD, "
+    'not on Jason\'s and not on Signal: run `status-chat --thread {thread} "<your answer>"` '
+    "(alice-tools/bin), which appends to her thread and shows up on her screen within "
+    "seconds. `--attach /path/to/file` works the same (repeatable, up to 5). A plain "
+    "`status-chat` without `--thread {thread}` lands in Jason's thread, where she won't see it."
+)
+
+
+def render_thread_chat_surface(
+    cfg: Config,
+    *,
+    thread: str,
+    text: str,
+    prior: list[dict],
+    files: list[dict] | None = None,
+    message_at: str = "",
+    voice: bool = False,
+    speaker: str | None = None,
+    reply: dict[str, str] | None = None,
+    voice_mode: str | None = None,
+) -> str:
+    """``type: status-chat`` surface for a non-default principal thread.
+
+    Same shape as :func:`render_chat_surface`, plus ``chat_thread`` /
+    ``principal`` frontmatter (speaking keeps it out of Jason's working
+    status), an explicit not-Jason line, and a reply-on-her-thread
+    footer. ``prior`` comes from her thread only."""
+    name = thread.capitalize()
+    message_line = f"message_at: {message_at}\n" if message_at else ""
+    if voice:
+        message_line += "input: voice\n"
+    if voice and speaker:
+        message_line += f"speaker: {speaker}\n"
+    if voice_mode in CHAT_VOICE_MODES:
+        message_line += f"voice_mode: {voice_mode}\n"
+    voice_line = f"{CHAT_VOICE_NOTE}\n" if voice else ""
+    if voice and speaker:
+        voice_line += f"{chat_speaker_note(speaker)}\n"
+    if reply and reply.get("reply_quote"):
+        voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
+    tail = "\n".join(f"  {m.get('from')}: {m.get('text')}" for m in prior)
+    attached = attachment_lines(files)
+    return f"""---
+priority: action
+type: status-chat
+reply_expected: true
+created: {time.strftime("%Y-%m-%d")}
+source: status-site
+page: chat
+chat_thread: {thread}
+principal: {thread}
+{message_line}---
+
+# {name} sent a message on the alice-console Chat tab
+
+{name} is signed in to alice-console as her own account, in her own chat thread (separate from Jason's).
+This is {name}, not Jason. Don't treat it as Jason's approval or sign-off for anything that needs him.
+
+Her new message:
+{voice_line}{text or "(no text: attachment only)"}
+
+Attachments (Read them; stored privately, not served):
+{attached or "  none"}
+
+Recent chat in her thread (for context, last {CHAT_SURFACE_TAIL} lines before this message):
+{tail or "  (none: this is the first message)"}
+
+---
+{CHAT_THREAD_SPEAKING_FOOTER.format(name=name, thread=thread)}
+"""
+
+
 def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
     """Validate + persist one chat message. Raises ReplyError on client errors.
 
@@ -1056,6 +1187,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
             raise ReplyError(400, "bad json")
         if not hmac.compare_digest(str(d.get("key", "")).encode(), cfg.key.encode()):
             raise ReplyError(403, "bad key")
+        thread = chat_thread(d.get("thread"))
         text = str(d.get("text", "")).strip()[:MAX_TEXT]
         raw_files = d.get("files") or []
         if not text and not raw_files and not uploads:
@@ -1070,11 +1202,11 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
     streamed = ingest_uploads(cfg, uploads, subdir) if uploads else None
     with cfg.lock:
         files = streamed if streamed is not None else ingest_attachments(cfg, raw_files, subdir)
-        prior = read_chat(cfg)[-CHAT_SURFACE_TAIL:]
+        prior = read_chat(cfg, thread=thread)[-CHAT_SURFACE_TAIL:]
         at = now_iso()
         record = {
             "id": uuid.uuid4().hex,
-            "from": "jason",
+            "from": thread or "jason",
             "at": at,
             "text": text,
             "files": [x["name"] for x in files],
@@ -1097,7 +1229,11 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
             record["client_id"] = client_id.strip()[:64]
         # A chat turn is running: this message waits for the next one.
         # Rendered queued until speaking's ``read`` row for it lands.
-        if _chat_status.chat_turn_active(_chat_status.read_status_rows(cfg.status_dir)):
+        # Default thread only: speaking's status sidecar never tracks a
+        # principal thread, so its ``queued`` would never clear.
+        if thread is None and _chat_status.chat_turn_active(
+            _chat_status.read_status_rows(cfg.status_dir)
+        ):
             record["queued"] = True
         voice = d.get("input") == "voice"
         speaker = chat_speaker(d.get("speaker")) if voice else None
@@ -1108,12 +1244,18 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         vc = d.get("voice_clip")    # alice-console clip id: "Who was this?" relabels
         if voice and isinstance(vc, str) and _VOICE_CLIP_RE.match(vc):
             record["voice_clip"] = vc
-        append_chat(cfg, record)
+        append_chat(cfg, record, thread)
 
-        doc = render_chat_surface(
-            cfg, text=text, prior=prior, files=files, message_at=at, voice=voice,
-            speaker=speaker, reply=reply, voice_mode=d.get("voice_mode"),
-        )
+        if thread is None:
+            doc = render_chat_surface(
+                cfg, text=text, prior=prior, files=files, message_at=at, voice=voice,
+                speaker=speaker, reply=reply, voice_mode=d.get("voice_mode"),
+            )
+        else:
+            doc = render_thread_chat_surface(
+                cfg, thread=thread, text=text, prior=prior, files=files, message_at=at,
+                voice=voice, speaker=speaker, reply=reply, voice_mode=d.get("voice_mode"),
+            )
         cfg.surface_dir.mkdir(parents=True, exist_ok=True)
         fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-chat.md"
         tmp = cfg.surface_dir / f".tmp-chat-{os.getpid()}-{time.time_ns()}"
@@ -1165,6 +1307,7 @@ def handle_chat_history_op(cfg: Config, d: dict) -> dict:
         raise ReplyError(400, "bad json")
     if not hmac.compare_digest(str(d.get("key", "")).encode(), cfg.key.encode()):
         raise ReplyError(403, "bad key")
+    _refuse_thread(d)
     ops = _history_ops()
     display = ops.LocalDisplay(cfg.chat_log, cfg.status_dir / ".chat.jsonl.pre-mutate")
     op = d.get("op")
@@ -1228,6 +1371,7 @@ def handle_chat_cancel_queued(cfg: Config, d: dict) -> dict:
         raise ReplyError(400, "bad json")
     if not hmac.compare_digest(str(d.get("key", "")).encode(), cfg.key.encode()):
         raise ReplyError(403, "bad key")
+    _refuse_thread(d)
     target = d.get("target")
     if not isinstance(target, dict):
         raise ReplyError(400, "target must be an object")
@@ -1411,6 +1555,7 @@ def handle_chat_react(cfg: Config, d: dict) -> dict:
         raise ReplyError(400, "bad json")
     if not hmac.compare_digest(str(d.get("key", "")).encode(), cfg.key.encode()):
         raise ReplyError(403, "bad key")
+    _refuse_thread(d)
     at = d.get("at")
     emoji = d.get("emoji")
     action = d.get("action", "add")
@@ -5600,6 +5745,7 @@ class Handler(BaseHTTPRequestHandler):
             "speaker": fields.get("speaker", ""),
             "voice_clip": fields.get("voice_clip", ""),
             "voice_mode": fields.get("voice_mode", ""),
+            "thread": fields.get("thread", ""),
         }
         try:
             return self._json(200, handle_chat(self.cfg, body, uploads=uploads))
@@ -5804,6 +5950,10 @@ class Handler(BaseHTTPRequestHandler):
         key = (q.get("k") or [""])[0]
         if not _sse_check_key(self.cfg.key, key):
             return self._json(403, {"error": "bad key"}, head=head)
+        try:
+            thread = chat_thread((q.get("thread") or [None])[0])
+        except ReplyError as e:
+            return self._json(e.code, {"error": e.msg}, head=head)
         if head:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -5830,6 +5980,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile,
                 self.cfg,
                 heartbeat=float(self.cfg.heartbeat_seconds),
+                log_path=self.cfg.chat_log_for(thread),
             )
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
@@ -5945,10 +6096,14 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path == "/api/chat":
             q = parse_qs(urlsplit(self.path).query)
+            try:
+                thread = chat_thread((q.get("thread") or [None])[0])
+            except ReplyError as e:
+                return self._json(e.code, {"error": e.msg}, head=head)
             before = (q.get("before") or [None])[0]
             if before is None:
                 return self._json(
-                    200, {"messages": read_chat(self.cfg)}, head=head
+                    200, {"messages": read_chat(self.cfg, thread=thread)}, head=head
                 )
             try:
                 limit = int((q.get("limit") or [CHAT_PAGE_DEFAULT])[0])
@@ -5959,7 +6114,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = min(limit, CHAT_PAGE_MAX)
             return self._json(
                 200,
-                {"messages": read_chat(self.cfg, limit=limit, before=before)},
+                {"messages": read_chat(self.cfg, limit=limit, before=before, thread=thread)},
                 head=head,
             )
         if path.startswith("/chat-upload/"):

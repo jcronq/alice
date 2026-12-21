@@ -409,7 +409,7 @@
 
   document.addEventListener("DOMContentLoaded", async () => {
     wireMenu($("#profileBtn"), $("#profileMenu"));
-    $("#profileBtn").addEventListener("click", loadUsage);
+    $("#profileBtn").addEventListener("click", () => { if (!document.body.classList.contains("role-limited")) loadUsage(); });
     wireMenu($("#pagesMoreBtn"), $("#pagesMoreMenu"));
     $("#pagesSheetBtn").addEventListener("click", (e) => {
       e.stopPropagation(); const s = $("#pagesSheet"); const open = s.hidden; closeMenus(); s.hidden = !open;
@@ -419,14 +419,17 @@
     $("#woyList").addEventListener("click", (e) => { const b = e.target.closest("button[data-act]"); if (b) taskAction(b); });
     // Phones hide <alice-chat>'s own header (style.css); its Clear view lives here.
     $("#clearChatBtn")?.addEventListener("click", () => { closeMenus(); $("#aliceChat")?.clear?.(); });
+    let owner = true;
     try {
       const me = await getJSON("/api/me");
+      owner = me.role === "owner";
       const init = (me.username || "?").slice(0, 1).toUpperCase();
       for (const id of ["#avatarInitial", "#avatarInitialLg", "#avatarInitialXl"]) { const el = $(id); if (el) el.textContent = init; }
       setAvatar(me.avatar_version);
       $("#menuName").textContent = me.username.charAt(0).toUpperCase() + me.username.slice(1);
       $("#menuInstance").textContent = `${me.instance} instance`;
     } catch { /* app.js handles 401 */ }
+    if (!owner) return;   // Tasks / Activity / Pages / usage are the owner's (server: 403)
     loadTasks(); loadActivity(); loadUsage();   // badges on boot
     await loadPages();
     const m = /^#page\/([a-z0-9-]+)$/.exec(initialHash);
