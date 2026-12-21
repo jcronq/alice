@@ -108,6 +108,8 @@ input:focus, textarea:focus, select:focus {
   align-items: center;
   justify-content: center;
   min-height: 100vh;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+           env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
   background:
     radial-gradient(circle at 30% 20%, rgba(120,217,196,0.08), transparent 50%),
     radial-gradient(circle at 70% 80%, rgba(120,217,196,0.05), transparent 50%),
@@ -152,8 +154,11 @@ input:focus, textarea:focus, select:focus {
   display: flex; flex-direction: column;
   min-height: 100vh;
   /* viewport-fit=cover: keep content clear of the notch / rounded
-     corners (all zero on desktop and in portrait Safari). */
-  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+     corners (all zero on desktop and in portrait Safari). The top inset
+     is on the header instead (below), so in the home-screen app — where
+     black-translucent puts the status bar over the page — the header's
+     colour runs up under the clock instead of a strip of page bg. */
+  padding: 0 env(safe-area-inset-right, 0px)
            0 env(safe-area-inset-left, 0px);
 }
 .app-header {
@@ -161,8 +166,19 @@ input:focus, textarea:focus, select:focus {
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   padding: 0.6rem 1.2rem;
+  /* Status bar / notch clearance. A border, not padding, so the
+     per-breakpoint padding overrides below can't drop it. */
+  border-top: env(safe-area-inset-top, 0px) solid var(--bg-elev);
   border-bottom: 1px solid var(--border);
   background: var(--bg-elev);
+}
+/* Scrolling views: the header scrolls away, and in the home-screen app
+   nothing (no Safari toolbar) covers the status-bar strip — keep it opaque
+   so page text never runs under the clock. Zero height in a browser tab. */
+body.app-page::before {
+  content: ""; position: fixed; top: 0; left: 0; right: 0; z-index: 950;
+  height: env(safe-area-inset-top, 0px);
+  background: var(--bg-elev); pointer-events: none;
 }
 .header-left { display: flex; align-items: center; gap: 1rem; }
 .header-right { display: flex; justify-content: flex-end; gap: 0.6rem; align-items: center; }
@@ -1569,7 +1585,7 @@ table.channels-table select {
 @media (max-width: 720px) {
   .app-header { grid-template-columns: minmax(0,1fr) auto; padding: 0.4rem 0.75rem; }
   .primary-nav { display: none; }
-  .brand-name, .instance-switcher { display: none; }
+  .app-header .brand-name, .instance-switcher { display: none; }
   .mobile-title { display: inline; font-weight: 600; font-size: 1.05rem; }
   .menu { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 52px); right: 0.6rem; left: 0.6rem; min-width: 0; }
   .menu-item { min-height: 44px; align-items: center; }
