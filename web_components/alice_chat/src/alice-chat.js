@@ -226,6 +226,7 @@ import {
   counselRecoverText,
   counselAddressed,
   splitClipMs,
+  bareUrlLinks,
   baseSpeaker,
   counselTalk,
   counselMessage,
@@ -1510,6 +1511,41 @@ function renderBody(text, markedRef) {
   return chatTextToHtml(rest);
 }
 
+// Every link in a rendered message opens in a new tab (the console runs in a
+// wrapper where long-press is taken, so "open in new tab" isn't available),
+// and a bare scheme-less address ("console.cloud.google.com/apis") becomes
+// an https link. Runs on the rendered DOM: raw-HTML escaping is untouched,
+// and only text nodes outside links / code are linkified.
+function fixLinks(root) {
+  if (!root || !root.querySelectorAll) return;
+  const doc = root.ownerDocument || document;
+  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+  const hits = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.parentElement && n.parentElement.closest("a, code, pre")) continue;
+    const links = bareUrlLinks(n.nodeValue);
+    if (links.length) hits.push([n, links]);
+  }
+  for (const [n, links] of hits) {
+    const frag = doc.createDocumentFragment();
+    let pos = 0;
+    for (const l of links) {
+      if (l.start > pos) frag.append(n.nodeValue.slice(pos, l.start));
+      const a = doc.createElement("a");
+      a.href = l.href;
+      a.textContent = l.text;
+      frag.append(a);
+      pos = l.end;
+    }
+    if (pos < n.nodeValue.length) frag.append(n.nodeValue.slice(pos));
+    n.replaceWith(frag);
+  }
+  for (const a of root.querySelectorAll("a[href]")) {
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+  }
+}
+
 // Normalize a message row to the component's internal shape.
 //   {from: "jason"|"alice", at, text, id, attachments, variant, steps, turn_id}
 function normalizeRow(row) {
@@ -2111,6 +2147,7 @@ export class AliceChatElement extends HTMLElement {
         if (!d.dirty) continue;
         d.dirty = false;
         d.body.innerHTML = renderBody(d.text, this._marked);
+        fixLinks(d.body);
       }
       if (stick) this._log.scrollTop = this._log.scrollHeight;
       this._updateJump();
@@ -2362,6 +2399,7 @@ export class AliceChatElement extends HTMLElement {
       body.replaceChildren(this._tableMsgEl(cm, `Counselor · ${cm.label}`));
     } else {
       body.innerHTML = renderBody(row.text, this._marked);
+      fixLinks(body);
     }
     const ts = document.createElement("span");
     ts.className = "ts";
