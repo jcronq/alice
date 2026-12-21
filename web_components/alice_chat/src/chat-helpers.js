@@ -1124,12 +1124,32 @@ export const CONV_LABELS = {
   thinking: "Thinking…",
   speaking: "Speaking · tap to stop",
   paused: "Tap here to keep talking",
+  muted: "Muted",
 };
 // ``soft``: his message went out at the end of his pause, but it's still his
 // turn until Alice's reply starts arriving: carrying on adds to it.
 export function convLabel(state, {soft = false} = {}) {
   if (state === "thinking" && soft) return "Thinking · keep talking to add more";
   return CONV_LABELS[state] || "";
+}
+
+// ── headset mute (Media Session) ──
+// A headset's mute gesture (AirPods Max Digital Crown press, AirPods stem
+// press) arrives as the Media Session "togglemicrophone" action — but only
+// in browsers that route the OS mute gesture to the page. Every call is
+// feature-detected and guarded: an unsupported action throws in some
+// browsers, and the missing API must never break conversation mode.
+// ``ms`` is ``navigator.mediaSession`` (or a fake in tests).
+export function micSessionBind(ms, onToggle) {
+  if (!ms || typeof ms.setActionHandler !== "function") return false;
+  try { ms.setActionHandler("togglemicrophone", onToggle || null); return true; }
+  catch { return false; }
+}
+
+export function micSessionActive(ms, active) {
+  if (!ms || typeof ms.setMicrophoneActive !== "function") return false;
+  try { ms.setMicrophoneActive(!!active); return true; }
+  catch { return false; }
 }
 
 // ── table mode + transcript mode (open mic, no reply per utterance) ──

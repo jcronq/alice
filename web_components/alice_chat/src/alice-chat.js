@@ -196,6 +196,8 @@ import {
   commonPrefixLen,
   pausesMicForPlayback,
   convLabel,
+  micSessionBind,
+  micSessionActive,
   CONV_END_SILENCE_MS,
   LISTEN_MAX_UTTER_MS,
   TABLE_GAMES,
@@ -257,6 +259,7 @@ const TM_DEBUG_KEY = "alice-chat:turn-debug";
 
 // Voice-mode icons (static markup; no emoji font needed).
 const MIC_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>';
+const MIC_OFF_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/><path class="slash" d="M3 3l18 18"/></svg>';
 const SPEAKER_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M19 5a10 10 0 0 1 0 14"/><path class="mute" d="M22 9l-6 6M16 9l6 6"/></svg>';
 const END_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 const CLIP_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/></svg>';
@@ -339,6 +342,8 @@ const HTML = `
         <span class="conv-dot" aria-hidden="true"></span>
         <span class="conv-label" part="conv-label" aria-live="polite"></span>
       </button>
+      <button type="button" class="conv-mute" part="btn-conv-mute" aria-pressed="false"
+              aria-label="Mute microphone" title="Mute microphone (headset mute button too, where the browser supports it)">${MIC_OFF_SVG}<span>Mute</span></button>
       <button type="button" class="conv-end" part="btn-conv-end" aria-label="End conversation"
               title="End conversation">${END_SVG}<span>End</span></button>
     </div>
@@ -954,7 +959,7 @@ const STYLE = `
 .btn-attach .attach-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .chat-composer.empty.voice-on .send-wrap { display: none; }
 .chat-composer.conv-on .voice-btn.stop { display: none; }
-@media (max-width: 360px) { .conv-end span { display: none; } .conv-end { padding: 0 9px; } }
+@media (max-width: 360px) { .conv-end span, .conv-mute span { display: none; } .conv-end, .conv-mute { padding: 0 9px; } }
 /* Voice mode: mic (push-to-talk), speaker toggle, stop. ≥44px targets. */
 .voice-ctl { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; flex: 0 1 auto; }
 .voice-ctl[hidden] { display: none; }
@@ -1013,6 +1018,17 @@ const STYLE = `
   color: var(--ac-muted); font: inherit; font-size: 0.8rem; cursor: pointer;
 }
 .conv-bar[data-state="pausing"] .conv-dot { background: #2e9d57; }
+/* Mute: no audio reaches VAD / STT. Off = outlined, slash hidden; on = solid red. */
+.conv-mute {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 10px;
+  border-radius: 8px; border: 1px solid var(--ac-border, rgba(127,127,127,0.35)); background: transparent;
+  color: inherit; font: inherit; font-size: 0.8rem; cursor: pointer;
+}
+.conv-mute .slash { display: none; }
+.conv-mute[aria-pressed="true"] { background: #d93a3a; border-color: #d93a3a; color: #fff; font-weight: 600; }
+.conv-mute[aria-pressed="true"] .slash { display: inline; }
+.conv-bar[data-state="muted"] { border-color: #d93a3a; }
+.conv-bar[data-state="muted"] .conv-dot { background: #d93a3a; }
 .turn-debug { font: 0.72rem/1.3 ui-monospace, Menlo, monospace; color: var(--ac-muted); margin: -2px 0 4px; overflow-wrap: anywhere; }
 .turn-debug[hidden], .conv-toast[hidden] { display: none; }
 .conv-toast {
@@ -3737,6 +3753,7 @@ export class AliceChatElement extends HTMLElement {
     this._tx = null;            // the transcript session on screen
     this._convLabelEl = r.querySelector(".conv-label");
     this._convMain = r.querySelector(".conv-main");
+    this._convMuteBtn = r.querySelector(".conv-mute");
     this._convToast = r.querySelector(".conv-toast");
     this._turnDebugEl = r.querySelector(".turn-debug");
     this._rec = null;           // {t0, latched, wantStop, mic, chunks, timer}
@@ -3777,6 +3794,7 @@ export class AliceChatElement extends HTMLElement {
       if (this._conv) this._convStop("off"); else this._convStart();
     });
     r.querySelector(".conv-end").addEventListener("click", () => this._convEnd());
+    this._convMuteBtn.addEventListener("click", () => this._convSetMuted(!(this._conv && this._conv.muted)));
     this._convMain.addEventListener("click", () => {
       const c = this._conv;
       if (!c) return;
@@ -4321,9 +4339,13 @@ export class AliceChatElement extends HTMLElement {
       timers: new Set(), verdicts: new Map(), replies: new Map(),
       turnClient: new Map(), clientTurn: new Map(), soft: new Set(), superseded: new Set(),
       clipRes: new Map(), inflight: 0, idle: 0, metric: null, micPaused: false, note: "",
-      lastEndAt: 0,
+      lastEndAt: 0, muted: false,
     };
     this._conv = c;
+    // Headset mute (AirPods crown / stem) → togglemicrophone, where supported.
+    const ms = globalThis.navigator && navigator.mediaSession;
+    micSessionBind(ms, () => this._convSetMuted(!(this._conv && this._conv.muted)));
+    micSessionActive(ms, true);
     this._convBtn.setAttribute("aria-pressed", "true");
     this._convBar.hidden = false;
     this._paintComposerTools();
@@ -4350,6 +4372,7 @@ export class AliceChatElement extends HTMLElement {
       c.micPaused = false;
       c.vad = vadInit();
       c.ring = [];
+      this._convApplyMute(c);     // a reopened stream keeps the mute
       this._convPaint();
     }).catch((err) => {
       c.reopening = false;
@@ -4361,6 +4384,36 @@ export class AliceChatElement extends HTMLElement {
       this._showComposerError(micErrorText(err));
     });
     p.then(() => { c.everOpened = true; }, () => {});
+  }
+
+  // Mute: the track is disabled (silence at the source, and the browser's
+  // mic indicator shows it) AND _convPcm drops every frame, so nothing
+  // reaches VAD or STT. Conversation mode, Alice's playback and her pending
+  // reply carry on. What he said before the press still goes: an
+  // utterance in progress is cut there and transcribed.
+  _convSetMuted(on) {
+    const c = this._conv;
+    if (!c || !!c.muted === !!on) return;
+    c.muted = !!on;
+    if (c.muted && c.utter) {
+      const u = c.utter;
+      c.utter = null;
+      const at = performance.now();
+      this._convDispatch({type: "vad_end", at});
+      this._convClip(c, concatF32(u.chunks), u.rate, c.vad.speechMs, u, {trailMs: 0, cut: "mute"});
+    }
+    c.vad = vadInit();
+    c.ring = [];
+    this._convApplyMute(c);
+    micSessionActive(globalThis.navigator && navigator.mediaSession, !c.muted);
+    if (!c.muted) this._convArmIdle();
+    this._convPaint();
+  }
+
+  _convApplyMute(c) {
+    const mic = this._mic;
+    if (!mic || !mic.stream || this._conv !== c) return;
+    try { mic.stream.getAudioTracks().forEach(t => { t.enabled = !c.muted; }); } catch {}
   }
 
   _convResumeMic() {           // the bar / button, tapped in the "paused" state
@@ -4618,6 +4671,9 @@ export class AliceChatElement extends HTMLElement {
     try { localStorage.setItem(TM_PAUSES_KEY, JSON.stringify(tmPausesOf(c.tm))); } catch {}
     this._conv = null;
     clearTimeout(c.idle);
+    const ms = globalThis.navigator && navigator.mediaSession;
+    micSessionBind(ms, null);
+    micSessionActive(ms, false);
     this._stopSpeaking();
     this._releaseMic();
     if (this._keepCtx) { try { this._keepCtx.close(); } catch {} this._keepCtx = null; }
@@ -4645,7 +4701,7 @@ export class AliceChatElement extends HTMLElement {
     c.idle = setTimeout(() => {
       if (this._conv !== c) return;
       // Still mid-exchange (Alice working / talking, Jason talking): wait.
-      if (c.utter || c.tm.utt || c.inflight || this._speakingNow
+      if (c.muted || c.utter || c.tm.utt || c.inflight || this._speakingNow
           || (c.tm.alice.state === "thinking" && this._working)) {
         this._convArmIdle();
         return;
@@ -4666,6 +4722,7 @@ export class AliceChatElement extends HTMLElement {
     if (this._speakingNow || tm.alice.state === "speaking" || this._convMidReply()) return "speaking";
     if (tm.utt && tm.utt.status === "open") return "pausing";
     if (c.inflight || tm.alice.state === "thinking" || tm.alice.state === "reply_queued") return "thinking";
+    if (c.muted) return "muted";
     if (c.micPaused || !this._mic || !this._mic.live) return "starting";
     return "listening";
   }
@@ -4682,13 +4739,18 @@ export class AliceChatElement extends HTMLElement {
     this._convLabelEl.textContent = label;
     this._convMain.setAttribute("aria-label", st === "speaking" ? "Stop Alice speaking" : label);
     this._convMain.disabled = !(st === "speaking" || st === "paused");
+    if (this._convMuteBtn) {
+      this._convMuteBtn.setAttribute("aria-pressed", c.muted ? "true" : "false");
+      this._convMuteBtn.setAttribute("aria-label", c.muted ? "Unmute microphone" : "Mute microphone");
+      this._convMuteBtn.querySelector("span").textContent = c.muted ? "Unmute" : "Mute";
+    }
     this._setVoiceStatus("");
     if (this._turnDebugEl && !this._turnDebugEl.hidden) this._turnDebugEl.textContent = tmDebug(c.tm);
   }
 
   _convPcm(mic, chunk) {
     const c = this._conv;
-    if (!c || c.micPaused) return;
+    if (!c || c.micPaused || c.muted) return;   // muted: nothing reaches VAD / STT
     const frameMs = chunk.length / mic.rate * 1000;
     // While Alice plays (and CONV_REOPEN_GRACE_MS after: the room still
     // rings with her last word) the VAD needs a higher bar and a sustained
