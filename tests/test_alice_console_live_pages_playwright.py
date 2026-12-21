@@ -29,4 +29,4 @@ def test_pages_are_live_and_render(tmp_path):
     out = r.stdout + r.stderr
     if "Executable doesn't exist" in out or "playwright install" in out:
         pytest.skip("chromium not installed for playwright")
-    assert r.returncode == 0, "\n".join(l for l in out.splitlines() if l.startswith("FAIL")) or out[-4000:]
+    assert r.returncode == 0, "\n".join(ln for ln in out.splitlines() if ln.startswith("FAIL")) or out[-4000:]
