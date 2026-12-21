@@ -3052,6 +3052,11 @@ async def app_js() -> Response:
     return FileResponse(FRONTEND_DIR / "app.js", media_type="application/javascript")
 
 
+@app.get("/nav.js", include_in_schema=False)
+async def nav_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "nav.js", media_type="application/javascript")
+
+
 @app.get("/pi_models_form.js", include_in_schema=False)
 async def pi_models_form_js() -> Response:
     return FileResponse(FRONTEND_DIR / "pi_models_form.js", media_type="application/javascript")
@@ -5611,4 +5616,8 @@ _local_llm.configure(LLM_PROXY_URL, LITELLM_MASTER_KEY)
 app.include_router(_table_mode.router, dependencies=[Depends(require_session)])
 app.include_router(_counselor.router, dependencies=[Depends(require_session)])
 app.include_router(_transcripts.router, dependencies=[Depends(require_session)])
+
+# Nav-redesign prototype: Tasks / Activity / Pages / About-you (read-only).
+from . import nav as _nav  # noqa: E402
+app.include_router(_nav.build_router(require_session, ALICE_MIND, STATUS_SITE_URL))
 app.on_event("startup")(_voice.start_warmup)

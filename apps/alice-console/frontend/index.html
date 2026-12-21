@@ -11,24 +11,49 @@
 <header class="app-header">
   <div class="header-left">
     <span class="brand-dot"></span>
-    <span class="brand-name">alice-console</span>
+    <span class="brand-name">alice</span>
     <select class="instance-switcher" aria-label="Instance" id="instanceSwitcher">
       <!-- Filled from /api/me (ALICE_CONSOLE_INSTANCE) — same HTML on every host. -->
       <option id="instanceOption" selected>…</option>
     </select>
+    <span class="mobile-title" id="mobileTitle">Chat</span>
   </div>
-  <nav class="tabs" id="tabs">
-    <button class="tab active" data-tab="chat">Chat</button>
-    <button class="tab" data-tab="config">Config</button>
-    <button class="tab" data-tab="services">Services</button>
-    <button class="tab" data-tab="inference">Inference</button>
-    <button class="tab" data-tab="models">Models</button>
-    <button class="tab" data-tab="credentials">Credentials</button>
-    <button class="tab" data-tab="account">Account</button>
+  <!-- Primary nav = daily use only: Chat · Tasks (yours) · Activity (Alice's)
+       · Alice-published pages (status-site pages.json, same list as :8095). -->
+  <nav class="tabs primary-nav" id="tabs" aria-label="Primary">
+    <button class="tab active" data-tab="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg><span>Chat</span></button>
+    <button class="tab" data-tab="tasks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l2 2 4-4M4 16l2 2 4-4M13 7h7M13 16h7"/></svg><span>Tasks</span><span class="nav-badge" id="tasksBadge" hidden></span></button>
+    <button class="tab" data-tab="activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>Activity</span><span class="nav-live" id="activityLive" hidden><i></i><b id="activityCount"></b></span></button>
+    <span class="nav-sep" aria-hidden="true"></span>
+    <span class="page-tabs" id="pageTabs"></span>
+    <div class="nav-more" id="pagesMore" hidden>
+      <button class="tab" id="pagesMoreBtn" aria-haspopup="menu" aria-expanded="false">More <span class="caret">▾</span></button>
+      <div class="menu menu-left" id="pagesMoreMenu" role="menu" hidden></div>
+    </div>
   </nav>
   <div class="header-right">
-    <span class="user-chip" id="userChip">—</span>
-    <button class="btn-link" id="logoutBtn">Sign out</button>
+    <button class="avatar-btn" id="profileBtn" aria-haspopup="menu" aria-expanded="false" aria-label="Profile and system menu"><span id="avatarInitial">J</span></button>
+    <div class="menu menu-right profile-menu" id="profileMenu" role="menu" hidden>
+      <div class="menu-head">
+        <span class="avatar-lg" id="avatarInitialLg">J</span>
+        <div><div class="menu-head-name" id="menuName">—</div><span id="userChip" hidden></span><div class="dim" id="menuInstance">—</div></div>
+      </div>
+      <div class="usage" id="usageRow" hidden title="Anthropic subscription usage (fetched server-side)">
+        <div class="usage-line"><span>Claude plan</span><span id="usageText">—</span></div>
+        <div class="usage-bar"><i id="usageFill"></i></div>
+        <div class="usage-sub dim" id="usageSub"></div>
+      </div>
+      <button class="menu-item tab" role="menuitem" data-tab="account">Profile &amp; sign-in</button>
+      <button class="menu-item tab" role="menuitem" data-tab="about">What Alice knows about you</button>
+      <div class="menu-label">System</div>
+      <button class="menu-item tab" role="menuitem" data-tab="config">Config <span class="dim">models · providers · voice</span></button>
+      <button class="menu-item tab" role="menuitem" data-tab="services">Services <span class="dim">s6 state</span></button>
+      <button class="menu-item tab" role="menuitem" data-tab="inference">Inference <span class="dim">llama-server live</span></button>
+      <button class="menu-item tab" role="menuitem" data-tab="models">Models <span class="dim">LiteLLM</span></button>
+      <button class="menu-item tab" role="menuitem" data-tab="credentials">Credentials <span class="dim">env</span></button>
+      <div class="menu-sep"></div>
+      <button class="menu-item menu-signout" role="menuitem" id="logoutBtn">Sign out</button>
+    </div>
   </div>
 </header>
 
@@ -330,7 +355,66 @@
       </section>
     </div>
   </section>
+  <!-- TASKS — things for YOU: waiting-on-you decisions + your to-dos -->
+  <section class="tab-panel" data-panel="tasks">
+    <div class="nav-panel">
+      <header class="panel-head"><h2>Tasks</h2><p class="muted">Things waiting on you. Alice's own work is under Activity.</p></header>
+      <h3 class="group-head">Waiting on you <span class="count" id="woyCount"></span></h3>
+      <ul class="card-list" id="woyList"><li class="dim">Loading…</li></ul>
+      <h3 class="group-head">Your to-dos <span class="count" id="todoCount"></span></h3>
+      <ul class="card-list" id="todoList"></ul>
+    </div>
+  </section>
+
+  <!-- ACTIVITY — what ALICE is doing: in-flight work, blocked, backlog -->
+  <section class="tab-panel" data-panel="activity">
+    <div class="nav-panel">
+      <header class="panel-head"><h2>Activity</h2><p class="muted">What Alice is working on right now.</p></header>
+      <h3 class="group-head">Running now <span class="count" id="runCount"></span></h3>
+      <ul class="card-list" id="runList"><li class="dim">Loading…</li></ul>
+      <details class="stalled-group" id="stalledGroup">
+        <summary class="group-head">Stalled · no update in 48h <span class="count" id="stalledCount"></span></summary>
+        <ul class="card-list" id="stalledList"></ul>
+      </details>
+      <h3 class="group-head">Blocked <span class="count" id="blockedCount"></span></h3>
+      <ul class="card-list" id="blockedList"></ul>
+      <p class="muted backlog-line" id="backlogLine"></p>
+    </div>
+  </section>
+
+  <!-- PAGE — one Alice-published status-site page (markdown) -->
+  <section class="tab-panel" data-panel="page">
+    <div class="nav-panel"><article class="md-page" id="pageBody"></article></div>
+  </section>
+
+  <!-- ABOUT — what Alice knows about you (vault person note, read-only in this prototype) -->
+  <section class="tab-panel" data-panel="about">
+    <div class="nav-panel">
+      <header class="panel-head panel-head-row">
+        <div><h2>What Alice knows about you</h2>
+          <p class="muted"><span id="aboutPath">—</span> · updated <span id="aboutUpdated">—</span></p></div>
+        <button class="btn-link edit-btn" id="aboutEditBtn" title="Editing is not built yet">✎ Edit</button>
+      </header>
+      <p class="about-note" id="aboutEditNote" hidden>Editing isn't wired up yet. Edits will go through the vault lock and keep the note's frontmatter intact.</p>
+      <article class="md-page" id="aboutBody"><p class="dim">Loading…</p></article>
+    </div>
+  </section>
 </main>
+
+<!-- Phone: bottom tab bar (≤720px). Same data-tab keys as the top nav. -->
+<nav class="bottom-bar" id="bottomBar" aria-label="Primary">
+  <button class="tab bb-item active" data-tab="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg><span>Chat</span></button>
+  <button class="tab bb-item" data-tab="tasks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l2 2 4-4M4 16l2 2 4-4M13 7h7M13 16h7"/></svg><span>Tasks</span><span class="nav-badge" id="tasksBadgeMobile" hidden></span></button>
+  <button class="tab bb-item" data-tab="activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>Activity</span><span class="nav-live-dot" id="activityLiveMobile" hidden></span></button>
+  <button class="bb-item" id="pagesSheetBtn" data-pages-sheet><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7"/></svg><span>Pages</span></button>
+</nav>
+<div class="sheet-scrim" id="pagesSheet" hidden>
+  <div class="sheet" role="menu" aria-label="Pages">
+    <div class="sheet-grip"></div>
+    <div class="menu-label">Pages from Alice</div>
+    <div id="pagesSheetList"></div>
+  </div>
+</div>
 
 <!-- modals -->
 <div class="modal" id="confirmModal" hidden>
@@ -359,6 +443,8 @@
   </div>
 </div>
 
+<script src="/shared/alice-chat/marked.min.js"></script>
+<script src="/nav.js"></script>
 <script src="/pi_models_form.js"></script>
 <script src="/app.js"></script>
 <script src="/inference_cache.js"></script>

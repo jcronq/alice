@@ -52,7 +52,9 @@
     const hook = TAB_HOOKS[name];
     if (hook) hook();
     history.replaceState(null, "", `#${name}`);
+    document.dispatchEvent(new CustomEvent("console-tab", { detail: { name } }));
   }
+  window.consoleActivateTab = activateTab;
   tabs.forEach(t => t.addEventListener("click", () => activateTab(t.dataset.tab)));
 
   // ─── auth / me ───
@@ -1895,5 +1897,5 @@
   // ─── bootstrap ───
   loadMe();
   const initial = (location.hash || "#chat").slice(1);
-  activateTab(["chat","config","services","inference","models","credentials","account"].includes(initial) ? initial : "chat");
+  activateTab(["chat","tasks","activity","about","config","services","inference","models","credentials","account"].includes(initial) ? initial : "chat");
 })();
