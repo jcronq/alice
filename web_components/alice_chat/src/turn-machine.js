@@ -30,6 +30,8 @@
 //   bubble {utt, text, status}    paint his live bubble: hearing|listening|soft|committed|dropped
 //   send {turn, utt, text, label, speaker, tokens, continues}
 //   supersede {turn, utt}         abandon an in-flight turn (interrupt it if the backend can)
+//   unsupersede {turn, utt}       her answer to it landed before the continuation
+//                                 went out: the turn stands (bubble back, reply speaks)
 //   commit {utt, turn}            the reply started arriving: his bubble is a normal message now
 //   play                          the floor is free and a reply is queued: start read-aloud
 //   stop_tts {why}                stop playback now (barge-in / stop tap)
@@ -60,11 +62,18 @@ export const TM_INHERIT_MS = 5000;          // short clip after a confident one 
 export const TM_UNDO_MS = 4000;             // "Conversation ended · Undo"
 export const TM_DEFAULT_SPEAKER = "you";    // the mic, before a clip names anyone
 export const TM_CONFIRM_WORDS = 2;          // words that confirm an interruption
+// A clip that came back with no words (a baby crying, a squeal, music) makes
+// the room "noisy" for this long: sound on the mic then neither holds the
+// floor, nor ducks Alice, nor keeps an interruption undecided. The next clip
+// with real words ends it at once. (Live 2026-12-20: a crying baby held every
+// barge-in undecided — on iOS ducking pauses her — for as long as it cried.)
+export const TM_NOISE_HOLD_MS = 4000;
 // One of these on its own confirms too ("Stop." / "Wait!" / "Alice?").
 export const TM_STOP_WORDS = new Set(["stop", "wait", "alice", "hold", "pause", "quiet", "enough",
   "hush", "shush", "shh", "hey"]);
+// Fillers, plus what STT makes of a crying baby / a squeal ("Uh uh", "Wah!").
 const TM_FILLERS = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", "mmm", "ah", "eh", "er",
-  "erm", "oh", "huh"]);
+  "erm", "oh", "huh", "wah", "waah", "wa", "aah", "ahh", "ow", "ooh", "oo", "aw", "eee"]);
 
 export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses = null} = {}) {
   return {
@@ -79,6 +88,7 @@ export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses =
     tentative: null,       // {kind: barge|supersede, start, turn?, pause?} — an unconfirmed interruption
     replyTurn: 0,          // the turn whose reply is queued / playing
     seedPauses: pauses,    // {speaker: [ms]} from a previous session (optional)
+    noiseAt: null,         // last clip that came back as noise (see TM_NOISE_HOLD_MS)
   };
 }
 
@@ -178,12 +188,27 @@ export function parseContinuation(text) {
   return m ? {prev: m[1], text: String(text).slice(m[0].length)} : null;
 }
 
-// Who holds the floor, derived (never stored out of sync).
+// The mic is hearing noise, not a person: the last clip had no words and
+// none with words came since.
+export function tmNoisy(st) {
+  return st.noiseAt != null && st.at - st.noiseAt < TM_NOISE_HOLD_MS;
+}
+
+// Someone (a person, not noise) is talking right now.
+function humanSpeaking(st) {
+  return !tmNoisy(st) && Object.values(st.speakers).some(s => s.state === "speaking");
+}
+
+// Who holds the floor, derived (never stored out of sync). Sound that keeps
+// coming back as noise holds nothing.
 export function tmFloor(st) {
   if (st.alice.state === "speaking") return "alice";
-  for (const [id, sp] of Object.entries(st.speakers)) if (sp.state === "speaking") return id;
+  const noisy = tmNoisy(st);
+  if (!noisy) for (const [id, sp] of Object.entries(st.speakers)) if (sp.state === "speaking") return id;
   const u = st.utt;
-  if (u && u.status === "open" && u.clips.length) return u.speaker || TM_DEFAULT_SPEAKER;   // pausing: still his
+  if (u && u.status === "open" && u.clips.length && (!noisy || tmUttText(u))) {
+    return u.speaker || TM_DEFAULT_SPEAKER;   // pausing: still his
+  }
   return "";
 }
 
@@ -296,15 +321,25 @@ function softSend(st, fx) {
   u.turn = turn;
   u.deadline = null;
   st.turns[turn] = {status: "inflight", utt: u.id, text, continues: u.continues || 0, ingested: false};
-  // A queued reply to an older turn is stale now: shown, not spoken.
-  if (st.queued) { st.queued = false; fx.push({do: "unqueue", turn: st.replyTurn}); }
-  st.alice = {state: "thinking", turn};
+  // A reply still waiting for the floor (it landed while he was talking)
+  // stays queued: it plays now that he's done, and the new turn is
+  // "thinking" again once it ends (aliceAfterSpeech). Never dropped.
+  st.alice = st.queued ? {state: "reply_queued", turn: st.replyTurn} : {state: "thinking", turn};
   for (const s of Object.values(st.speakers)) if (s.state === "pausing") s.state = "done";
   fx.push({do: "send", turn, utt: u.id, text: prev ? continuationText(prevText.split("\n").pop(), text) : text,
            shown: text, label: tmLabel(who.speaker, who.confidence),
            speaker: who.speaker, confidence: who.confidence, tokens, continues: u.continues || 0,
            starts: u.clips.filter(c => !c.pending && c.text).map(c => c.start)});
   bubble(st, fx);
+  maybePlay(st, fx);
+}
+
+// Alice stopped talking: back to "thinking" if one of his turns is still
+// in flight (a queued older reply played first), else idle.
+function aliceAfterSpeech(st) {
+  const newest = Math.max(0, ...Object.keys(st.turns).map(Number));
+  const t = st.turns[newest];
+  st.alice = t && t.status === "inflight" ? {state: "thinking", turn: newest} : {state: "idle", turn: 0};
 }
 
 function anySpeaking(st) {
@@ -336,7 +371,7 @@ function confirmTentative(st, fx) {
   if (t.kind === "barge") {
     if (st.alice.state === "speaking" || (st.alice.state === "reply_queued" && st.playing)) {
       fx.push({do: "stop_tts", why: "barge-in"});
-      st.alice = {state: "idle", turn: st.alice.turn};
+      aliceAfterSpeech(st);
       st.queued = false;
       st.playing = false;
       st.bargeIns = (st.bargeIns || 0) + 1;
@@ -352,6 +387,7 @@ function confirmTentative(st, fx) {
   tr.status = "superseded";
   fx.push({do: "supersede", turn: u.turn, utt: u.id});
   u.continues = u.turn;
+  u.resumeAt = t.start;
   u.status = "open";
   u.turn = 0;
   u.deadline = null;
@@ -387,7 +423,11 @@ function resolveTentative(st, fx) {
   const text = probes.filter(c => !c.pending && c.text).sort((a, b) => a.start - b.start)
     .map(c => c.text.trim()).join(" ");
   if (tmConfirms(text)) { confirmTentative(st, fx); return; }
-  if (probes.some(c => c.pending) || anySpeaking(st)) return;    // still listening
+  // A probe with no words at all = noise: decided now, even though the
+  // sound goes on (a crying baby never ends its run of clips). Real words
+  // later open a fresh interruption.
+  const noise = !text && probes.some(c => !c.pending && !c.text);
+  if (!noise && (probes.some(c => c.pending) || anySpeaking(st))) return;    // still listening
   rejectTentative(st, fx);
 }
 
@@ -395,7 +435,7 @@ function tryFinish(st, fx) {
   const u = st.utt;
   if (!u || u.status !== "open" || u.deadline == null || st.at < u.deadline) return;
   if (st.tentative) return;                                       // decided on its transcript first
-  if (Object.values(st.speakers).some(s => s.state === "speaking")) return;
+  if (humanSpeaking(st)) return;
   if (u.clips.some(c => c.pending)) { u.ready = true; return; }   // send once STT lands
   softSend(st, fx);
 }
@@ -417,11 +457,11 @@ export function tmStep(prev, ev) {
       // (clip_transcribed → tmConfirms) stop her. Noise restores her volume.
       const aliceTalking = st.alice.state === "speaking" || (st.alice.state === "reply_queued" && st.playing);
       if (aliceTalking && !st.tentative) {
-        fx.push({do: "duck"});
-        st.tentative = {kind: "barge", start: at};
+        if (!tmNoisy(st)) fx.push({do: "duck"});
+        st.tentative = {kind: "barge", start: at, ducked: !tmNoisy(st)};
       }
       let u = st.utt;
-      const id = (u && u.speaker) || ev.speaker || TM_DEFAULT_SPEAKER;
+      let id = (u && u.speaker) || ev.speaker || TM_DEFAULT_SPEAKER;
       if (u && u.status === "open") {
         if (u.lastEnd != null) notePause(st, id, at - u.lastEnd);
         u.deadline = null;
@@ -436,6 +476,7 @@ export function tmStep(prev, ev) {
         }
       } else {
         u = st.utt = newUtt(st, ev.speaker);
+        id = ev.speaker || TM_DEFAULT_SPEAKER;     // a new utterance: not the previous one's speaker
       }
       u.clips.push({start: at, end: null, pending: true, text: "", speaker: "", confidence: "none"});
       speaker(st, id).state = "speaking";
@@ -467,12 +508,14 @@ export function tmStep(prev, ev) {
     case "clip_transcribed": {
       const u = st.utt;
       const c = u && u.clips.find(x => x.start === ev.capture_start);
+      const words = !ev.noise && String(ev.text || "").trim();
+      st.noiseAt = words ? null : at;   // (orphans too: a rejected noise run keeps the room noisy)
       if (!c) {                       // a clip from an utterance already gone (mode restarted)
         fx.push({do: "orphan", capture_start: ev.capture_start});
         break;
       }
       c.pending = false;
-      c.text = ev.noise ? "" : String(ev.text || "").trim();
+      c.text = words || "";
       c.token = ev.token || null;
       c.clip = ev.clip || null;
       let spk = ev.speaker || "", conf = ev.confidence || "none";
@@ -538,7 +581,28 @@ export function tmStep(prev, ev) {
       if (kind === "status") { fx.push({do: "reply", key: ev.key, verdict: "show"}); break; }
       const turn = ev.turn || tmReplyTurn(st);
       const t = st.turns[turn];
+      const u0 = st.utt;
+      if (t && t.status === "superseded" && u0 && u0.continues === turn && u0.status === "open") {
+        // Her answer landed after he resumed but before the continuation
+        // went out (live 2026-12-20: every reply hidden this way). The
+        // answer stands: shown and spoken once he's done; what he's saying
+        // now is a new utterance, not a continuation of the answered turn.
+        t.status = "answered";
+        fx.push({do: "unsupersede", turn, utt: u0.id});
+        u0.continues = 0;
+        if (u0.resumeAt != null) u0.clips = u0.clips.filter(c => c.start >= u0.resumeAt);
+        u0.resumeAt = null;
+        bubble(st, fx);
+        fx.push({do: "reply", key: ev.key, verdict: "speak", turn});
+        st.alice = {state: "reply_queued", turn};
+        st.queued = true;
+        st.replyTurn = turn;
+        maybePlay(st, fx);
+        break;
+      }
       if (t && t.status === "superseded") t.replied = true;
+      // Only a reply that arrives after the continuation was sent is
+      // superseded: shown (marked "not read aloud"), never spoken.
       if (t && t.status === "superseded") { fx.push({do: "reply", key: ev.key, verdict: "superseded", turn}); break; }
       if (!t) { fx.push({do: "reply", key: ev.key, verdict: "show"}); break; }   // not an answer to his turn
       if (t.status === "inflight") {
@@ -557,6 +621,8 @@ export function tmStep(prev, ev) {
         if (u && u.status === "soft" && u.turn === turn) {
           fx.push({do: "commit", utt: u.id, turn});
           st.utt = null;
+        } else {
+          fx.push({do: "commit", utt: t.utt, turn});   // his bubble is a normal message now
         }
         if (carry && carry.length) {
           const nu = st.utt = newUtt(st, u.speaker, carry);
@@ -591,7 +657,7 @@ export function tmStep(prev, ev) {
     case "tts_ended": {
       st.playing = !!ev.more;
       if (ev.more) { st.alice = {state: "reply_queued", turn: st.alice.turn}; st.queued = true; maybePlay(st, fx); break; }
-      if (st.alice.state === "speaking" || st.alice.state === "reply_queued") st.alice = {state: "idle", turn: 0};
+      if (st.alice.state === "speaking" || st.alice.state === "reply_queued") aliceAfterSpeech(st);
       st.queued = false;
       // She finished on her own while a barge-in was undecided: nothing to
       // stop any more; what he said is an ordinary utterance now.
@@ -607,7 +673,7 @@ export function tmStep(prev, ev) {
       if (st.alice.state === "speaking" || st.alice.state === "reply_queued" || st.queued) {
         fx.push({do: "stop_tts", why: "tap"});
         if (st.tentative && st.tentative.kind === "barge") st.tentative = null;
-        st.alice = {state: st.alice.state === "thinking" ? "thinking" : "idle", turn: 0};
+        if (st.alice.state !== "thinking") aliceAfterSpeech(st);
         st.queued = false;
         st.playing = false;
       }

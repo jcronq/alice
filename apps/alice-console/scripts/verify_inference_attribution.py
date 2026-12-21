@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 from playwright.async_api import async_playwright
+from _nav import open_tab  # noqa: E402
 
 
 def mint_cookie(auth_file: Path) -> str:
@@ -48,7 +49,7 @@ async def main() -> int:
                                 "domain": host, "path": "/"}])
         page = await ctx.new_page()
         await page.goto(f"{a.base}/#inference")
-        await page.click('button.tab[data-tab="inference"]')
+        await open_tab(page, 'inference')
         await page.wait_for_selector(".inf-req-table tbody tr", timeout=20000)
         await page.wait_for_timeout(7000)  # let spend-log refresh + a few polls land
         shot = a.out / f"inf-attribution-{time.strftime('%Y%m%d-%H%M%S')}.png"

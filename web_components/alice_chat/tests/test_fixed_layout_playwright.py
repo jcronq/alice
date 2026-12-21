@@ -293,6 +293,7 @@ def test_keyboard_resize_keeps_composer_above_keys(request, pw, host, profile):
     was at the bottom stays pinned to the newest message."""
     browser, ctx, pg, hsel = _open(request, pw, host, profile)
     try:
+        shown = _m(pg, hsel)["chatHeader"]["height"] > 0  # console phones hide it by design
         pg.locator("alice-chat textarea").focus()
         before = _m(pg, hsel)
         vp = pg.viewport_size
@@ -310,7 +311,7 @@ def test_keyboard_resize_keeps_composer_above_keys(request, pw, host, profile):
         pg.wait_for_timeout(400)
         after = _m(pg, hsel)
         _assert_layout(after, "keyboard closed")
-        assert not after["kb"] and after["chatHeader"]["height"] > 0
+        assert not after["kb"] and (after["chatHeader"]["height"] > 0) == shown
     finally:
         ctx.close()
         browser.close()

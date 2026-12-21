@@ -51,6 +51,10 @@
     } catch { return; }
     const me = await fetch("/api/me", { credentials: "same-origin" }).then((r) => r.json()).catch(() => null);
     if (me && me.username) $("#pwUsername").value = me.username;
+    const pwSec = $("#passwordSection");
+    if (pwSec) pwSec.hidden = !!(me && me.passkey_only);
+    const rl = $("#remoteLinkBtn");
+    if (rl) rl.hidden = location.hostname !== "console-home.jcronq.com";
     list.replaceChildren();
     for (const p of data.passkeys || []) {
       const li = document.createElement("li");
@@ -62,7 +66,12 @@
       del.textContent = "Remove";
       del.addEventListener("click", async () => {
         if (!confirm(`Remove passkey "${p.label}"?`)) return;
-        await fetch(`/api/account/passkeys/${encodeURIComponent(p.id)}/delete`, { method: "POST", credentials: "same-origin" });
+        const r = await fetch(`/api/account/passkeys/${encodeURIComponent(p.id)}/delete`, { method: "POST", credentials: "same-origin" });
+        if (!r.ok) {
+          let d = `failed (${r.status})`;
+          try { d = (await r.json()).detail || d; } catch {}
+          say(pkMsg, false, d);
+        }
         loadPasskeys();
       });
       li.append(name, del);
@@ -89,6 +98,27 @@
     }
   });
 
+  // Away-from-home passkey: a 15-minute link for console.jcronq.com, minted
+  // from a fresh sign-in here at home (backend/setup_links.py).
+  $("#remoteLinkBtn")?.addEventListener("click", async () => {
+    const out = $("#remoteLinkOut");
+    out.hidden = true;
+    try {
+      const r = await fetch("/api/account/setup-link/remote", { method: "POST", credentials: "same-origin" });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { say(out, false, j.detail || `failed (${r.status})`); return; }
+      out.replaceChildren();
+      const a = document.createElement("a");
+      a.href = j.url;
+      a.textContent = "Open this on this phone within 15 minutes";
+      out.append(a);
+      out.className = "account-msg ok";
+      out.hidden = false;
+    } catch (ex) {
+      say(out, false, "Network error: " + ex.message);
+    }
+  });
+
   // ---- sessions ----
   const revokeMsg = $("#revokeMsg");
   $("#revokeBtn")?.addEventListener("click", async () => {
@@ -97,11 +127,243 @@
     try {
       const r = await fetch("/api/account/sessions/revoke", { method: "POST", credentials: "same-origin" });
       if (r.status === 401) { location.href = "/login"; return; }
-      say(revokeMsg, r.ok, r.ok ? "Done. Every other session is signed out." : `failed (${r.status})`);
+      let d = `failed (${r.status})`;
+      if (!r.ok) { try { d = (await r.json()).detail || d; } catch {} }
+      say(revokeMsg, r.ok, r.ok ? "Done. Every other session is signed out." : d);
     } catch (ex) {
       say(revokeMsg, false, "Network error: " + ex.message);
     }
   });
+
+  // ---- profile picture (backend/avatar.py) ----
+  const avFile = $("#avatarFile");
+  const avMsg = $("#avatarMsg");
+  const avRemove = $("#avatarRemoveBtn");
+  const avatarSet = (v) => {
+    if (window.consoleSetAvatar) window.consoleSetAvatar(v);
+    if (avRemove) avRemove.hidden = !v;
+  };
+  async function loadAvatar() {
+    try {
+      const me = await fetch("/api/me", { credentials: "same-origin" }).then((r) => r.json());
+      avatarSet(me.avatar_version || null);
+    } catch {}
+  }
+  // Crop dialog. The server decodes the upload (HEIC/AVIF/… → JPEG preview,
+  // EXIF-rotated, ≤1600px) and holds it under a token; we show that preview,
+  // the user pans/zooms a square under a circle mask, and Save sends the
+  // square as normalized 0-1 coords of the preview. Nothing is stored
+  // before Save. State is zoom + the crop centre in image fractions, so a
+  // resize/rotation keeps the framing.
+  const crop = {
+    modal: $("#avatarCropModal"), stage: $("#avatarCropStage"), img: $("#avatarCropImg"),
+    status: $("#avatarCropStatus"), zoomIn: $("#avatarCropZoom"), msg: $("#avatarCropMsg"),
+    save: $("#avatarCropSave"), cancel: $("#avatarCropCancel"),
+    token: null, W: 0, H: 0, z: 1, ux: 0.5, uy: 0.5, busy: false, seq: 0,
+  };
+  const ZMAX = 5;
+  const side = () => crop.stage.clientWidth || 1;
+  // displayed image size at zoom z: "cover" the square at z=1
+  const dims = (z) => { const k = (side() / Math.min(crop.W, crop.H)) * z; return [crop.W * k, crop.H * k]; };
+  function clampCentre() {
+    const S = side(), [dw, dh] = dims(crop.z);
+    const hx = S / (2 * dw), hy = S / (2 * dh);
+    crop.ux = Math.min(Math.max(crop.ux, hx), 1 - hx);
+    crop.uy = Math.min(Math.max(crop.uy, hy), 1 - hy);
+  }
+  function render() {
+    if (!crop.W) return;
+    clampCentre();
+    const S = side(), [dw, dh] = dims(crop.z), k = dw / crop.W;
+    const tx = S / 2 - crop.ux * dw, ty = S / 2 - crop.uy * dh;
+    crop.img.style.width = crop.W + "px";
+    crop.img.style.height = crop.H + "px";
+    crop.img.style.transform = `translate(${tx}px, ${ty}px) scale(${k})`;
+    crop.zoomIn.value = String(crop.z);
+  }
+  // zoom to z keeping the image point under stage point (cx, cy) fixed
+  function zoomAt(z, cx, cy) {
+    z = Math.min(Math.max(z, 1), ZMAX);
+    const S = side(), [dw0, dh0] = dims(crop.z), [dw1, dh1] = dims(z);
+    const pu = crop.ux + (cx - S / 2) / dw0, pv = crop.uy + (cy - S / 2) / dh0;
+    crop.z = z;
+    crop.ux = pu - (cx - S / 2) / dw1;
+    crop.uy = pv - (cy - S / 2) / dh1;
+    render();
+  }
+  function panBy(dx, dy) {
+    const [dw, dh] = dims(crop.z);
+    crop.ux -= dx / dw;
+    crop.uy -= dy / dh;
+    render();
+  }
+  function cropRect() {
+    const S = side(), [dw, dh] = dims(crop.z), w = S / dw, h = S / dh;
+    return { x: crop.ux - w / 2, y: crop.uy - h / 2, w, h };
+  }
+  const stagePt = (e) => { const r = crop.stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+
+  const ptrs = new Map();
+  let pinch = null;
+  crop.stage.addEventListener("pointerdown", (e) => {
+    if (!crop.W) return;
+    try { crop.stage.setPointerCapture(e.pointerId); } catch {}
+    ptrs.set(e.pointerId, stagePt(e));
+    crop.stage.classList.add("dragging");
+    if (ptrs.size === 2) {
+      const [a, b] = [...ptrs.values()];
+      pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, z: crop.z, m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] };
+    }
+    e.preventDefault();
+  });
+  crop.stage.addEventListener("pointermove", (e) => {
+    if (!ptrs.has(e.pointerId)) return;
+    const prev = ptrs.get(e.pointerId), cur = stagePt(e);
+    ptrs.set(e.pointerId, cur);
+    if (ptrs.size >= 2 && pinch) {
+      const [a, b] = [...ptrs.values()];
+      const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      panBy(m[0] - pinch.m[0], m[1] - pinch.m[1]);
+      zoomAt(pinch.z * (Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d), m[0], m[1]);
+      pinch.m = m;
+    } else if (ptrs.size === 1) {
+      panBy(cur[0] - prev[0], cur[1] - prev[1]);
+    }
+    e.preventDefault();
+  });
+  const ptrEnd = (e) => {
+    ptrs.delete(e.pointerId);
+    if (ptrs.size < 2) pinch = null;
+    if (!ptrs.size) crop.stage.classList.remove("dragging");
+  };
+  crop.stage.addEventListener("pointerup", ptrEnd);
+  crop.stage.addEventListener("pointercancel", ptrEnd);
+  crop.stage.addEventListener("wheel", (e) => {
+    if (!crop.W) return;
+    e.preventDefault();
+    const [cx, cy] = stagePt(e);
+    zoomAt(crop.z * Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)), cx, cy);
+  }, { passive: false });
+  // iOS Safari fires its own gesture events on pinch — keep the page from zooming
+  for (const t of ["gesturestart", "gesturechange"]) crop.stage.addEventListener(t, (e) => e.preventDefault());
+  crop.stage.addEventListener("keydown", (e) => {
+    const step = 12, S = side();
+    const k = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key];
+    if (k) { panBy(k[0], k[1]); e.preventDefault(); }
+    else if (e.key === "+" || e.key === "=") { zoomAt(crop.z * 1.1, S / 2, S / 2); e.preventDefault(); }
+    else if (e.key === "-") { zoomAt(crop.z / 1.1, S / 2, S / 2); e.preventDefault(); }
+  });
+  crop.zoomIn.addEventListener("input", () => zoomAt(parseFloat(crop.zoomIn.value) || 1, side() / 2, side() / 2));
+  if (window.ResizeObserver) new ResizeObserver(() => render()).observe(crop.stage);
+
+  function closeCrop() {
+    crop.seq++;  // drop any in-flight preview response
+    crop.modal.hidden = true;
+    crop.token = null;
+    crop.W = crop.H = 0;
+    crop.img.hidden = true;
+    crop.img.removeAttribute("src");
+    ptrs.clear(); pinch = null;
+    avFile.value = "";
+  }
+  function cropError(text) {
+    crop.status.hidden = true;
+    say(crop.msg, false, text);
+  }
+  async function openCrop(f) {
+    const seq = ++crop.seq;
+    crop.msg.hidden = true;
+    crop.save.disabled = true;
+    crop.img.hidden = true;
+    crop.status.hidden = false;
+    crop.status.textContent = "Uploading…";
+    crop.z = 1; crop.ux = crop.uy = 0.5; crop.W = crop.H = 0;
+    crop.zoomIn.value = "1";
+    crop.modal.hidden = false;
+    const fd = new FormData();
+    fd.append("file", f, f.name || "photo");
+    let r, j = {};
+    try {
+      r = await fetch("/api/account/avatar/preview", { method: "POST", credentials: "same-origin", body: fd });
+      try { j = await r.json(); } catch {}
+    } catch (ex) {
+      if (seq === crop.seq) cropError("Network error: " + ex.message);
+      return;
+    }
+    if (seq !== crop.seq) return;
+    if (r.status === 401) { location.href = "/login"; return; }
+    if (!r.ok) {
+      closeCrop();
+      return say(avMsg, false, j.detail || `Upload failed (${r.status}).`);
+    }
+    crop.status.textContent = "Loading…";
+    crop.token = j.token;
+    crop.img.onload = () => {
+      if (seq !== crop.seq) return;
+      crop.W = crop.img.naturalWidth || j.width;
+      crop.H = crop.img.naturalHeight || j.height;
+      crop.img.hidden = false;
+      crop.status.hidden = true;
+      crop.save.disabled = false;
+      render();
+      crop.stage.focus({ preventScroll: true });
+    };
+    crop.img.onerror = () => { if (seq === crop.seq) cropError("Couldn't load the preview — pick the picture again."); };
+    crop.img.src = `/api/account/avatar/preview/${encodeURIComponent(j.token)}`;
+  }
+
+  avFile?.addEventListener("change", () => {
+    const f = avFile.files && avFile.files[0];
+    if (!f) return;
+    avMsg.hidden = true;
+    openCrop(f);
+  });
+  crop.cancel.addEventListener("click", closeCrop);
+  crop.modal.addEventListener("click", (e) => { if (e.target === crop.modal && !crop.busy) closeCrop(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !crop.modal.hidden && !crop.busy) closeCrop(); });
+  crop.save.addEventListener("click", async () => {
+    if (!crop.token || !crop.W || crop.busy) return;
+    crop.busy = true;
+    crop.save.disabled = true;
+    crop.msg.hidden = true;
+    try {
+      const r = await fetch("/api/account/avatar/save", {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: crop.token, crop: cropRect() }),
+      });
+      let j = {};
+      try { j = await r.json(); } catch {}
+      if (r.status === 401) { location.href = "/login"; return; }
+      if (!r.ok) {
+        crop.save.disabled = r.status === 410;  // expired: only Cancel + re-pick helps
+        return say(crop.msg, false, j.detail || `Save failed (${r.status}).`);
+      }
+      avatarSet(j.avatar_version);
+      closeCrop();
+      say(avMsg, true, "Profile picture updated.");
+    } catch (ex) {
+      crop.save.disabled = false;
+      say(crop.msg, false, "Network error: " + ex.message);
+    } finally {
+      crop.busy = false;
+    }
+  });
+  avRemove?.addEventListener("click", async () => {
+    avMsg.hidden = true;
+    try {
+      const r = await fetch("/api/account/avatar/delete", { method: "POST", credentials: "same-origin" });
+      if (r.status === 401) { location.href = "/login"; return; }
+      if (!r.ok) return say(avMsg, false, `Remove failed (${r.status}).`);
+      avatarSet(null);
+      say(avMsg, true, "Profile picture removed.");
+    } catch (ex) {
+      say(avMsg, false, "Network error: " + ex.message);
+    }
+  });
+
+  document.querySelector('.tab[data-tab="account"]')?.addEventListener("click", loadAvatar);
+  if (document.querySelector('.tab-panel[data-panel="account"]')?.classList.contains("active")) loadAvatar();
 
   document.querySelector('.tab[data-tab="account"]')?.addEventListener("click", loadPasskeys);
   if (document.querySelector('.tab-panel[data-panel="account"]')?.classList.contains("active")) loadPasskeys();

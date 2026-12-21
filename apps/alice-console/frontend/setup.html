@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>alice-console · set up Face ID</title>
+<meta name="theme-color" content="#161a22">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="login-page">
+<main class="login-shell">
+  <header class="login-header">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-name">alice-console</span>
+    </div>
+    <p class="brand-sub">set up Face ID for <span id="setupHost"></span></p>
+  </header>
+  <div class="login-form">
+    <p id="setupIntro">This one-time link adds a passkey on this device, so from now on you sign in with Face ID (or your fingerprint).</p>
+    <button type="button" id="setupBtn" class="btn-primary">Set up Face ID</button>
+    <p id="setupError" class="form-error" hidden></p>
+  </div>
+</main>
+<script src="/passkey.js"></script>
+<script src="/setup.js"></script>
+</body>
+</html>

@@ -554,3 +554,193 @@ def test_podman_client_cmd_has_no_prompt_param():
 
     assert not inspect.signature(main._podman_client_cmd).parameters
     assert main._podman_client_cmd()[-3:] == ["--json", "-p", "-"]
+
+
+# ── Edit on a queued message: /api/chat/cancel-queued ──────────────────
+
+
+def _wait_queued(c, cid: str, timeout: float = 5.0) -> dict:
+    import time
+
+    end = time.time() + timeout
+    while time.time() < end:
+        mine = [m for m in c.get("/api/chat").json()["messages"] if m.get("client_id") == cid]
+        if mine and mine[0].get("queued") is True:
+            return mine[0]
+        time.sleep(0.03)
+    raise AssertionError("send never showed as queued")
+
+
+def test_podman_cancel_queued_retracts_and_drops_row(podman, monkeypatch):
+    """Edit on a queued bubble: the daemon takes the exact prompt back, the
+    row leaves the log, no reply / "empty response" row follows — and it
+    works while a send is in flight (a queued message was never delivered)."""
+    daemon_calls: list[dict] = []
+    monkeypatch.setattr(main, "_daemon_context_call",
+                        lambda p: (daemon_calls.append(p), (200, {"ok": True, "retracted": True}))[1])
+    q = main._CHAT_HUB.subscribe()
+    podman.reply["events"] = [{"type": "ack"}, {"type": "queued"},
+                              {"type": "retracted"}, {"type": "done"}]
+    podman.reply["delay"] = 0.5
+    podman.post("/api/chat", json={"text": "typo here", "client_id": "cid-e"})
+    row = _wait_queued(podman, "cid-e")
+    assert podman.get("/healthz").json()["chat_inflight"] > 0
+    r = podman.post("/api/chat/cancel-queued", json={"target": {"id": row["id"], "client_id": "cid-e"}})
+    assert r.status_code == 200, r.text
+    assert r.json()["cancelled"] and r.json()["row"]["text"] == "typo here"
+    (call,) = daemon_calls
+    assert call["action"] == "retract_queued"
+    assert call["text"] == podman.procs[-1].stdin.data.decode()
+    podman.settle()
+    stored = [json.loads(ln) for ln in main.CHAT_PODMAN_LOG.read_text().splitlines()]
+    assert not any(x.get("client_id") == "cid-e" for x in stored)
+    assert not any(x.get("from") == "alice" for x in stored), stored
+    evs = []
+    while not q.empty():
+        evs.append(q.get_nowait())
+    assert any(e.get("type") == "chat.removed" and e.get("client_id") == "cid-e" for e in evs)
+
+
+def test_podman_cancel_queued_delivered_race_is_409(podman, monkeypatch):
+    """The daemon delivered it just as Edit was tapped: clean 409, row kept."""
+    monkeypatch.setattr(main, "_daemon_context_call",
+                        lambda p: (409, {"error": "already delivered to Alice", "delivered": True}))
+    podman.reply["events"] = [{"type": "ack"}, {"type": "queued"},
+                              {"type": "steered"}, {"type": "done"}]
+    podman.reply["delay"] = 0.5
+    podman.post("/api/chat", json={"text": "hello", "client_id": "cid-d"})
+    row = _wait_queued(podman, "cid-d")
+    r = podman.post("/api/chat/cancel-queued", json={"target": {"id": row["id"]}})
+    assert r.status_code == 409 and r.json()["delivered"] is True
+    podman.settle()
+    stored = [json.loads(ln) for ln in main.CHAT_PODMAN_LOG.read_text().splitlines()]
+    assert sum(1 for x in stored if x.get("client_id") == "cid-d") == 1
+
+
+def test_podman_cancel_not_queued_is_409_without_daemon_call(podman, monkeypatch):
+    monkeypatch.setattr(main, "_daemon_context_call",
+                        lambda p: (_ for _ in ()).throw(AssertionError("daemon called")))
+    main.CHAT_PODMAN_LOG.write_text(json.dumps(
+        {"id": "r1", "from": "jason", "text": "x", "at": "2026-12-21T00:00:00+00:00",
+         "client_id": "c1"}) + "\n")
+    r = podman.post("/api/chat/cancel-queued", json={"target": {"id": "r1"}})
+    assert r.status_code == 409 and r.json()["delivered"]
+
+
+def test_podman_cancel_only_own_rows(podman, monkeypatch):
+    monkeypatch.setattr(main, "_daemon_context_call",
+                        lambda p: (_ for _ in ()).throw(AssertionError("daemon called")))
+    main.CHAT_PODMAN_LOG.write_text(json.dumps(
+        {"id": "a1", "from": "alice", "text": "x", "at": "2026-12-21T00:00:00+00:00"}) + "\n")
+    assert podman.post("/api/chat/cancel-queued", json={"target": {"id": "a1"}}).status_code == 403
+    assert podman.post("/api/chat/cancel-queued", json={"target": {"id": "nope"}}).status_code == 404
+    assert podman.post("/api/chat/cancel-queued", json={"target": "x"}).status_code == 400
+    assert len(main.CHAT_PODMAN_LOG.read_text().splitlines()) == 1
+
+
+def test_cancel_queued_requires_session():
+    with TestClient(main.app) as c:
+        r = c.post("/api/chat/cancel-queued", json={"target": {"id": "x"}})
+    assert r.status_code in (401, 403, 307, 303)
+
+
+@pytest.mark.parametrize("code,body,want", [
+    (200, {"ok": True, "cancelled": True, "row": {"id": "j1"}}, 200),
+    (409, {"error": "already delivered to Alice"}, 409),
+    (403, {"error": "only your own messages can be taken back"}, 403),
+])
+def test_statussite_cancel_queued_forwards_with_key(monkeypatch, code, body, want):
+    posts: list[tuple[str, dict]] = []
+
+    class FakeClient:
+        async def post(self, path, json=None, **kw):
+            posts.append((path, json))
+            r = MagicMock()
+            r.status_code = code
+            r.json = lambda: body
+            return r
+
+    monkeypatch.setattr(main, "CHAT_MODE", "statussite")
+    monkeypatch.setattr(main, "_chat_client", AsyncMock(return_value=FakeClient()))
+    monkeypatch.setattr(main, "_status_key", lambda: "k")
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            r = c.post("/api/chat/cancel-queued",
+                       json={"target": {"id": "j1", "client_id": "c1", "at": "2026"}})
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
+    assert r.status_code == want
+    (path, sent), = posts
+    assert path == "/api/chat/cancel-queued" and sent["key"] == "k"
+    assert sent["target"] == {"id": "j1", "client_id": "c1", "at": "2026"}
+    if want == 409:
+        assert r.json()["delivered"] is True
+    if want == 200:
+        assert r.json()["row"] == {"id": "j1"}
+
+
+# ── Send now on a queued message: /api/chat/send-now ───────────────────
+
+
+@pytest.mark.parametrize("code,body,want", [
+    (200, {"ok": True, "requested": True}, 202),
+    (409, {"error": "already delivered"}, 409),
+    (403, {"error": "only your own messages can be sent now"}, 403),
+])
+def test_statussite_send_now_forwards_with_key(monkeypatch, code, body, want):
+    posts: list[tuple[str, dict]] = []
+
+    class FakeClient:
+        async def post(self, path, json=None, **kw):
+            posts.append((path, json))
+            r = MagicMock()
+            r.status_code = code
+            r.json = lambda: body
+            return r
+
+    monkeypatch.setattr(main, "CHAT_MODE", "statussite")
+    monkeypatch.setattr(main, "_chat_client", AsyncMock(return_value=FakeClient()))
+    monkeypatch.setattr(main, "_status_key", lambda: "k")
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            r = c.post("/api/chat/send-now",
+                       json={"target": {"id": "j1", "client_id": "c1", "at": "2026"}})
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
+    assert r.status_code == want
+    (path, sent), = posts
+    assert path == "/api/chat/send-now" and sent["key"] == "k"
+    assert sent["target"] == {"id": "j1", "client_id": "c1", "at": "2026"}
+    if want == 409:
+        assert r.json()["delivered"] is True
+
+
+def test_podman_send_now_on_queued_row_is_already_mid_turn(podman, monkeypatch):
+    """podman-exec: a queued row was already diverted into the running turn
+    (mid-turn inbox) — Send now acknowledges without a daemon call."""
+    monkeypatch.setattr(main, "_daemon_context_call",
+                        lambda p: (_ for _ in ()).throw(AssertionError("daemon called")))
+    podman.reply["events"] = [{"type": "ack"}, {"type": "queued"},
+                              {"type": "steered"}, {"type": "done"}]
+    podman.reply["delay"] = 0.5
+    podman.post("/api/chat", json={"text": "bible", "client_id": "cid-n"})
+    row = _wait_queued(podman, "cid-n")
+    r = podman.post("/api/chat/send-now", json={"target": {"id": row["id"]}})
+    assert r.status_code == 202 and r.json()["already"] == "mid-turn"
+    podman.settle()
+
+
+def test_podman_send_now_not_queued_is_409(podman):
+    main.CHAT_PODMAN_LOG.write_text(json.dumps(
+        {"id": "r1", "from": "jason", "text": "x", "at": "2026-12-21T00:00:00+00:00"}) + "\n")
+    r = podman.post("/api/chat/send-now", json={"target": {"id": "r1"}})
+    assert r.status_code == 409 and r.json()["delivered"]
+    assert podman.post("/api/chat/send-now", json={"target": {"id": "nope"}}).status_code == 404
+
+
+def test_send_now_requires_session():
+    with TestClient(main.app) as c:
+        r = c.post("/api/chat/send-now", json={"target": {"id": "x"}})
+    assert r.status_code in (401, 403, 307, 303)
