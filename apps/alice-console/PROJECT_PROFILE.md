@@ -92,6 +92,15 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   `/<slug>.md` (markdown, active HTML stripped client-side).
 - **About you** = `$ALICE_MIND/cortex-memory/people/<user>.md`, read-only.
 - **Usage** = Anthropic `/api/oauth/usage`, fetched server-side (token never reaches the browser).
+  Token: first non-expired (`expiresAt`) of `ALICE_CONSOLE_CLAUDE_CREDENTIALS` (default
+  `~/.alice-claude/.credentials.json:~/.claude/.credentials.json`), then `CLAUDE_CODE_OAUTH_TOKEN`;
+  a 401/403 marks that token rejected and the next attempt uses the next one. Never refreshes.
+  **Hard floor: ≤1 upstream request per 5 min per process**, success or failure (single-flight lock,
+  attempt stamped before sending); failures back off further (429 `Retry-After`, else 5 min doubling
+  to 1 h, never under 5 min); last good value served `stale: true`. The browser also asks
+  `/api/nav/usage` at most once per 5 min across tabs (localStorage).
+  The panel shows the reason (e.g. "Claude login on this host expired") instead of hiding.
+  Journal: one `usage fetch via <source> → HTTP <code>` line per upstream call.
 - Hosts without a status site (Bazzite) show "Tasks unavailable" instead of empty lists.
 - Verify scripts open views with `scripts/_nav.py::open_tab(page, name)` (goes through
   the avatar menu for System views) and wait on `#profileBtn`, not `.tabs`.
