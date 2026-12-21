@@ -47,7 +47,10 @@ CAP_BYTES = 2 * 1024 ** 3
 ID_RE = re.compile(r"^\d{8}T\d{6}-[0-9a-f]{8}$")
 OUTCOMES = {"sent", "held", "dropped", "tap-sent", "discarded", "intro", "transcribed"}
 META_KEYS = {"mode": str, "speech_ms": int, "preroll_ms": int, "trail_ms": int,
-             "total_ms": int, "cut": str, "merge_at_ms": int}
+             "total_ms": int, "cut": str, "merge_at_ms": int,
+             # streamed utterances (stream_stt.py): partials run, when the
+             # last word ended (ms into the clip), median partial model time
+             "partials": int, "last_word_ms": int, "partial_ms": int}
 _lock = threading.Lock()
 
 
