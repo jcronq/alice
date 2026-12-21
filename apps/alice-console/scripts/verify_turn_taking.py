@@ -17,8 +17,16 @@ an unprompted ``kind: status`` message. No live Alice / STT / TTS / GPU.
                   tail's → ONE message, head first
   supersede       a 2.8 s pause (window fires, soft send), then he carries on
                   while Alice is thinking → the stitched text goes out as a
-                  continuation; one visible bubble; the first turn's answer is
-                  collapsed and never spoken; the continuation's answer is
+                  continuation; one visible bubble; the first turn's answer
+                  (it lands after the continuation went out) is shown, marked
+                  "not read aloud", never spoken; the continuation's answer is
+  reply_before_cont  the live 2026-12-20 bug: he carries on, his words confirm
+                  it, THEN her answer to the first turn lands, then he finishes
+                  → her answer is shown and spoken (not marked), both his
+                  messages stay visible, the second is a new turn
+  baby_cry        7 s of sustained voiced sound over her reply that every clip
+                  calls noise (a crying baby) → never stops her, at most one
+                  duck, nothing sent (desktop + iPhone UA)
   soft_send       his bubble is "still listening" until the reply arrives
   short_sent      a "too short to identify" clip is sent (no held bubble)
   unknown_sent    an unrecognized voice is sent, labelled
@@ -104,9 +112,14 @@ CASES: dict[str, dict] = {
                        clips=[("Read me something long.", None, 0), ("ECHO", None, 0)]),
     "squeal_gap": dict(bursts=[(1.0, 1.0, 1), (2.9, 0.6, 1, "squeal")],
                        clips=[("Yeah, uh", None, 0), ("Yeah, yeah, yeah.", None, 0)]),
+    "reply_before_cont": dict(bursts=[(1.0, 1.4, 1), (5.3, 4.0, 1)], think=3.6,
+                              clips=[("Tell me about the trip.", None, 0), ("And especially", None, 0),
+                                     ("the hotel please.", None, 0)]),
+    "baby_cry": dict(bursts=[(1.0, 1.4, 1), (7.5, 7.0, 1)], think=0.5, reply=LONG_REPLY,
+                     clips=[("Read me something long.", None, 0)] + [(None, None, 0)] * 10),
     "end_undo": dict(bursts=[], clips=[]),
 }
-IPHONE_TOO = {"barge_user", "barge_noise", "echo_quiet", "supersede"}
+IPHONE_TOO = {"barge_user", "barge_noise", "echo_quiet", "supersede", "reply_before_cont", "baby_cry"}
 
 
 def make_wav(path: Path, bursts: list[tuple[float, float, float]], rate: int = 48000) -> None:
@@ -354,9 +367,27 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
         want(any(tm_e.get("do") == "supersede" for tm_e in tm), "no supersede effect")
         want("Re: Tell me about the trip." not in whole, f"the superseded turn's answer was spoken: {whole}")
         want(any("Especially the hotel" in x for x in whole), f"the continuation's answer wasn't spoken: {whole}")
-        want(await chat.locator(".chat-bubble.alice.reply-superseded").count() >= 1,
-             "the superseded answer isn't collapsed")
+        sup = chat.locator(".chat-bubble.alice.reply-superseded")
+        want(await sup.count() >= 1, "the superseded answer isn't marked")
+        if await sup.count():
+            want("Re: Tell me about the trip." in await sup.first.inner_text(),
+                 "the superseded answer's text isn't shown")
         want(soft_seen, "his bubble never showed as still listening")
+    elif name == "reply_before_cont":
+        want(texts == [clips[0][0], f"{clips[1][0]} {clips[2][0]}"],
+             "want the first turn, then a NEW turn (not a continuation)")
+        want(any("Re: Tell me about the trip." in x for x in whole),
+             f"her answer to the first turn wasn't spoken: {whole}")
+        want(await chat.locator(".chat-bubble.alice.reply-superseded").count() == 0,
+             "an answer that landed before the continuation was marked superseded")
+        want(visible_voice == 2, f"want both of his messages visible, got {visible_voice}")
+        want(any(e.get("do") == "unsupersede" for e in tm), "no unsupersede effect")
+    elif name == "baby_cry":
+        want(not any(e.get("do") == "stop_tts" for e in tm), "the crying stopped her")
+        want(sum(1 for e in tm if e.get("do") == "duck") <= 1, "ducked more than once")
+        want(not any(e.get("do") == "supersede" for e in tm), "the crying superseded a turn")
+        want(texts == [clips[0][0]], "the crying became a message")
+        want(len(spoken) + len(whole) >= 3, f"she stopped reading: {len(spoken)} chunks")
     elif name == "squeal_gap":
         want(texts == [clips[0][0]], "a squeal in the pause must neither merge nor send")
     elif name in ("short_sent", "unknown_sent"):
