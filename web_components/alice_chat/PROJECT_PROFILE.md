@@ -64,7 +64,7 @@ iPhone / iPad / desktop screenshot pass) in the Playwright image on aimax1:
 # copy the tree + a static ffmpeg to aimax1:/tmp/x/{repo,ffbin}, then
 docker run --rm -v /tmp/x:/work -w /work/repo -e PATH=/work/ffbin:/usr/bin:/bin \
   mcr.microsoft.com/playwright/python:v1.64.1-noble bash -c \
-  "pip install -q --break-system-packages playwright==1.64.1 pytest fastapi uvicorn httpx python-multipart pyyaml &&
+  "pip install -q --break-system-packages playwright==1.64.1 pytest fastapi uvicorn httpx python-multipart pyyaml ruamel.yaml webauthn pywebpush Pillow pillow-heif numpy &&
    python3 -m pytest -q web_components/alice_chat/tests/test_jump_video_playwright.py &&
    python3 web_components/alice_chat/scripts/shoot_video_jump.py --out /work/shots"
 ```
@@ -109,6 +109,21 @@ docker run --rm -v /tmp/x:/work -w /work/repo -e PATH=/work/ffbin:/usr/bin:/bin 
   tap; pinch / double-tap zoom on images; ‹ › buttons + arrow keys on
   fine-pointer desktops. Download (and Web Share, when the browser has it —
   iOS: Save Image / Save to Files) live only in the viewer's top bar.
+- **Download on a phone = the share sheet** (``wireShareSave`` in lightbox.js;
+  2026-12-21: the ``?download=1`` link opened iOS's "open with" sheet, with no
+  way back to the home-screen app). On touch screens / the installed app with
+  Web Share (``prefersShareSave``), Download — in the viewer and on file /
+  audio chips — fetches the inline URL into a ``File`` (≤64 MB; images are
+  prefetched when the viewer shows them) and calls ``navigator.share({files})``
+  → Save Image / Save to Files. If the tap's activation lapsed while the
+  bytes downloaded, the button reads "Save" and the next tap shares at once;
+  no Web Share / too big / fetch failed → the plain download (still guarded
+  to ``_blank`` in the app). The viewer's separate Share button hides when
+  Download already shares. Desktop keeps the plain download.
+- Inline bubble images are bare ``<img>`` on touch screens (no ``href``, so
+  long-press is iOS's Save to Photos / Copy / Share, not the link menu),
+  ``-webkit-touch-callout: default``, and long-press on them never opens the
+  bubble's message menu; a tap still opens the viewer.
 - ``guardAppNavigation`` (lightbox.js): in standalone display mode
   (``navigator.standalone`` / ``display-mode: standalone|fullscreen``) any
   same-window link clicked inside the chat is retargeted to ``_blank`` at
@@ -119,7 +134,11 @@ docker run --rm -v /tmp/x:/work -w /work/repo -e PATH=/work/ffbin:/usr/bin:/bin 
   ``test_attachment_download_playwright.py`` — download buttons, the viewer
   (gallery order, swipe paging + swipe-up close at iPhone 13 size, real CDP
   touch on Chromium, desktop arrows / keys / backdrop) and the faked
-  standalone app (no click replaces the document). Run it in the Playwright
+  standalone app (no click replaces the document), and the share-sheet path
+  (``share_page``: Web Share faked, records the File handed over; every other
+  fixture removes Web Share so the download path stays covered). The fixture
+  stubs ``_session_payload`` (multi-user sessions) or ``/`` redirects to
+  ``/login`` and every test times out. Run it in the Playwright
   image (above) for the iPhone 13 WebKit profile; ``ALICE_CHAT_SHOTS=<dir>``
   saves full-page shots. Pure gesture / guard rules: ``test_lightbox_helpers.py``.
 
