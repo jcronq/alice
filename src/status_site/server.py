@@ -114,6 +114,7 @@ from status_site.history import (
     title_slug as _title_slug,
 )
 from status_site.sources import (
+    bg_workers as _bg_workers,
     done_today as _done_today,
     known_issues as _known_issues,
     modern_mud_swarm as _modern_mud_swarm,
@@ -3097,10 +3098,12 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
             }
             for r in resolved
         ]
+        workers_rows = _bg_workers.finished_today(_bg_workers.read(), today=today)
         return {
             "markdown": md,
             "prs": prs_rows,
             "asks_resolved": asks_rows,
+            "workers": workers_rows,
         }
 
     def _render_known_issues() -> dict:
@@ -3333,7 +3336,11 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         # visibility is ever wanted, build a dedicated Backlog or Stalled
         # tier — don't re-attach it here (2026-11-24).
         tasks: list[dict] = []
-        n = len(running["rows"]) + len(inflight_pipeline) + len(surfaces) + len(tasks)
+        # Speaking's in-process bg workers (inner/state/workers.json) —
+        # not SM tasks, so ``running_now`` never sees them.
+        workers = _bg_workers.running(_bg_workers.read())
+        n = (len(running["rows"]) + len(inflight_pipeline) + len(surfaces)
+             + len(tasks) + len(workers))
         # Group the in-flight pipeline rows by src/ component bucket
         # (issue #821). ``pipeline`` stays on the payload for any
         # legacy consumer; the frontend prefers ``pipeline_by_component``
@@ -3346,6 +3353,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
             "pipeline_by_component": pipeline_by_component,
             "surfaces": surfaces,
             "tasks": tasks,
+            "workers": workers,
             "pipeline_failed": list(pipe.get("failed") or []),
         }
 

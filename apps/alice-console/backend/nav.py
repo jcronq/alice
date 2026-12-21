@@ -11,11 +11,14 @@ the shared status key the Chat tab already uses). One fetch, cached
 
 * **Tasks** (yours) = ``your_todo``: kind=woy tasks, PRs / designs waiting
   for your review, asks, and the hand-written / review-TODO bullets.
-* **Activity** (Alice's) = ``in_flight`` (running agents, in-flight
-  pipeline issues, open surfaces) + ``blocked`` + ``done_today``.
+* **Activity** (Alice's) = ``in_flight`` (Speaking's background workers,
+  running agents, in-flight pipeline issues, open surfaces) + ``blocked`` +
+  ``done_today`` (finished workers with PR links, merged PRs, asks), plus
+  a read-only "Waiting on you" echo of the Tasks cards.
 
 The status site splits those tiers by who owns the next action, so the
-two views are disjoint by construction.
+two views are disjoint by construction (Activity's "Waiting on you" is a
+read-only pointer at the Tasks list, not a second copy you act on).
 
 Done / Snooze on a waiting-on-you task go through the status site's
 existing ``POST /api/woy/action`` (``task-close`` / ``task-snooze``), so
@@ -169,10 +172,48 @@ def _pipeline_row(r: dict) -> dict:
     }
 
 
-def activity_view(snap: dict) -> dict:
-    """``in_flight`` + ``blocked`` + ``done_today`` → the Activity payload."""
+def _num(v: Any) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _worker_prs(raw: Any) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for p in raw if isinstance(raw, list) else []:
+        if not isinstance(p, dict):
+            continue
+        url = str(p.get("url") or "").strip()
+        if re.match(r"^https://github\.com/\S+$", url):
+            out.append({"url": url, "label": str(p.get("label") or "").strip() or "PR",
+                        "repo": str(p.get("repo") or "")})
+    return out
+
+
+def activity_view(snap: dict, now: float | None = None) -> dict:
+    """``in_flight`` + ``blocked`` + ``done_today`` (+ waiting-on-you asks)
+    → the Activity payload.
+
+    ``workers`` = Speaking's in-process background workers (``bg-<hex>``,
+    status-site ``in_flight.workers``) — most of Alice's actual work.
+    ``done_workers`` = the ones that finished today, with their PR links
+    (any repo). ``waiting`` = the Waiting-on-you cards, so "what's in
+    flight?" and "what's stuck on me?" are answered in one place.
+    """
+    now = time.time() if now is None else now
     sec = snap.get("sections") or {}
     inf = sec.get("in_flight") or {}
+    workers = []
+    for w in inf.get("workers") or []:
+        if not isinstance(w, dict):
+            continue
+        started = _num(w.get("started_at"))
+        workers.append({
+            "handle": str(w.get("handle") or ""), "title": str(w.get("title") or "Background task"),
+            "started_at": started, "steers": int(w.get("steers") or 0),
+            "age_seconds": max(0, int(now - started)) if started else None,
+        })
     running = [{
         "id": r.get("task_id") or "", "title": r.get("title") or "", "state": r.get("state") or "",
         "agents": r.get("agent_count") or 0, "elapsed": r.get("elapsed") or "",
@@ -185,16 +226,28 @@ def activity_view(snap: dict) -> dict:
     pipeline = [_pipeline_row(r) for r in inf.get("pipeline") or [] if isinstance(r, dict)]
     blocked = [_pipeline_row(r) for r in (sec.get("blocked") or {}).get("rows") or [] if isinstance(r, dict)]
     dt = sec.get("done_today") or {}
+    done_workers = [{
+        "handle": str(w.get("handle") or ""), "title": str(w.get("title") or "Background task"),
+        "outcome": str(w.get("outcome") or "done"), "finished_at": _num(w.get("finished_at")),
+        "duration_seconds": w.get("duration_seconds"), "prs": _worker_prs(w.get("prs")),
+    } for w in dt.get("workers") or [] if isinstance(w, dict)]
+    # A worker's PR that also merged today shows once — on the worker.
+    worker_urls = {p["url"].rstrip("/") for w in done_workers for p in w["prs"]}
     done = [{"title": p.get("title") or "", "link": p.get("link") or p.get("url") or "",
              "repo": p.get("repo") or "", "number": p.get("number")}
-            for p in dt.get("prs") or [] if isinstance(p, dict)]
+            for p in dt.get("prs") or [] if isinstance(p, dict)
+            and str(p.get("link") or p.get("url") or "").rstrip("/") not in worker_urls]
     done += [{"title": a.get("text") or "", "link": "", "repo": "", "number": None}
              for a in dt.get("asks_resolved") or [] if isinstance(a, dict)]
+    yt = sec.get("your_todo") or {}
+    waiting = [{"id": c.get("id") or "", "title": c.get("title") or "", "kind": c.get("kind") or "",
+                "when": c.get("when") or ""}
+               for c in yt.get("your_todo_cards") or [] if isinstance(c, dict) and c.get("title")]
     return {
         "available": True, "ts": snap.get("ts"),
-        "running": running, "pipeline": pipeline, "surfaces": surfaces,
-        "blocked": blocked, "done_today": done,
-        "live": len(running) + len(pipeline) + len(surfaces),
+        "workers": workers, "running": running, "pipeline": pipeline, "surfaces": surfaces,
+        "blocked": blocked, "waiting": waiting, "done_workers": done_workers, "done_today": done,
+        "live": len(workers) + len(running) + len(pipeline) + len(surfaces),
     }
 
 
@@ -422,8 +475,9 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
         try:
             return activity_view(await snapshot())
         except SnapshotUnavailable as e:
-            return {"available": False, "reason": str(e), "running": [], "pipeline": [],
-                    "surfaces": [], "blocked": [], "done_today": [], "live": 0}
+            return {"available": False, "reason": str(e), "workers": [], "running": [], "pipeline": [],
+                    "surfaces": [], "blocked": [], "waiting": [], "done_workers": [],
+                    "done_today": [], "live": 0}
 
     @r.post("/task-action")
     async def task_action(body: dict = Body(...), _s: dict = Depends(require_session)) -> dict:

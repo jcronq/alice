@@ -174,3 +174,44 @@ def test_asset_proxy_serves_status_site_images_as_images(asset_client):
 def test_asset_proxy_rejects_non_images_and_traversal(asset_client, path):
     assert asset_client.get(f"/api/nav/asset/{path}").status_code in (400, 404)
     assert not [p for p in asset_client.seen if not p.endswith(".webp") or ".." in p]
+
+
+# ─── Speaking's background workers (in_flight.workers / done_today.workers) ───
+
+WSNAP = {"type": "snapshot", "ts": "t", "sections": {
+    "your_todo": {"your_todo_cards": [{"id": "task-9", "title": "Approve the deck", "kind": "woy", "when": "2h"}]},
+    "in_flight": {
+        "workers": [{"handle": "bg-aaa", "title": "Fix Activity tab", "started_at": 1000.0, "steers": 2}],
+        "running": [], "pipeline": [], "surfaces": [],
+    },
+    "done_today": {
+        "workers": [{"handle": "bg-bbb", "title": "Cozyhem fix", "outcome": "done", "finished_at": 900.0,
+                     "duration_seconds": 600,
+                     "prs": [{"url": "https://github.com/jcronq/cozyhem-engine/pull/77",
+                              "label": "cozyhem-engine#77", "repo": "jcronq/cozyhem-engine"},
+                             {"url": "javascript:alert(1)", "label": "x"}]}],
+        "prs": [{"title": "dup", "link": "https://github.com/jcronq/cozyhem-engine/pull/77"},
+                {"title": "other", "link": "https://github.com/jcronq/alice/pull/5"}],
+    },
+}}
+
+
+def test_activity_view_includes_background_workers():
+    a = nav.activity_view(WSNAP, now=1300.0)
+    assert a["workers"] == [{"handle": "bg-aaa", "title": "Fix Activity tab", "started_at": 1000.0,
+                             "steers": 2, "age_seconds": 300}]
+    assert a["live"] == 1  # badge counts running workers
+    dw = a["done_workers"][0]
+    assert dw["outcome"] == "done" and [p["url"] for p in dw["prs"]] == [
+        "https://github.com/jcronq/cozyhem-engine/pull/77"]
+    # A PR the worker already links isn't listed twice.
+    assert [d["title"] for d in a["done_today"]] == ["other"]
+    assert a["waiting"] == [{"id": "task-9", "title": "Approve the deck", "kind": "woy", "when": "2h"}]
+
+
+def test_activity_view_tolerates_garbage_workers():
+    snap = {"sections": {"in_flight": {"workers": ["x", {"started_at": "nan?"}]},
+                         "done_today": {"workers": [None, {"prs": "nope"}]}}}
+    a = nav.activity_view(snap)
+    assert a["live"] == 1 and a["workers"][0]["age_seconds"] is None
+    assert a["done_workers"][0]["prs"] == []
