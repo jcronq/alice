@@ -4,6 +4,7 @@
 #   apps/alice-console/scripts/deploy.sh <host> [<commit>]     # default origin/master
 #   FORCE=1 ...      overwrite on-host drift (drifted files are tarballed first)
 #   WAIT_IDLE=600    seconds to wait for in-flight chat sends before giving up
+#   QUIET_S=60       …and for this long with no chat / voice activity (/healthz idle_s)
 #
 # Run from a checkout of jcronq/alice on a box where `ssh aimax1` works (the
 # alice container, or anywhere with that ssh alias). What it does:
@@ -146,17 +147,17 @@ set -e
 port=\$(sed -n 's/^ALICE_CONSOLE_PORT=//p' $CONF/console.env | tail -1); port=\${port:-8089}
 deadline=\$((\$(date +%s) + $WAIT_IDLE))
 while :; do
-  inflight=\$(curl -s -m 3 http://127.0.0.1:\$port/healthz | python3 -c 'import json,sys
-try: print(json.load(sys.stdin).get("chat_inflight", 0))
-except Exception: print(0)')
+  read -r inflight idle < <(curl -s -m 3 http://127.0.0.1:\$port/healthz | python3 -c 'import json,sys
+try: d = json.load(sys.stdin); print(d.get("chat_inflight", 0), int(d.get("idle_s", 999999)))
+except Exception: print(0, 999999)')
   pid=\$(systemctl --user show -p MainPID --value $UNIT)
   # A child is a podman-exec send for the whole Alice turn. Python's
   # multiprocessing resource_tracker (started when the voice models load)
   # lives as long as the service and is not work in flight.
   kids=0; [ "\$pid" != 0 ] && kids=\$(pgrep -a -P "\$pid" | grep -vc 'multiprocessing.resource_tracker' || true)
-  [ "\$inflight" = 0 ] && [ "\$kids" = 0 ] && break
+  [ "\$inflight" = 0 ] && [ "\$kids" = 0 ] && [ "\$idle" -ge ${QUIET_S:-60} ] && break
   [ \$(date +%s) -ge \$deadline ] && { echo "✗ chat still in flight after ${WAIT_IDLE}s — not restarting"; exit 1; }
-  echo "  waiting: chat_inflight=\$inflight children=\$kids"; sleep 5
+  echo "  waiting: chat_inflight=\$inflight children=\$kids idle_s=\$idle"; sleep 5
 done
 systemctl --user restart $UNIT
 for i in \$(seq 30); do curl -sf -m 2 http://127.0.0.1:\$port/healthz >/dev/null && break; sleep 1; done

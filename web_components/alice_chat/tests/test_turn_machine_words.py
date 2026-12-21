@@ -1,0 +1,405 @@
+"""Word mode of the turn machine (streaming STT, 2026-12-20): the end of turn
+counts from the last new non-filler word in the partial transcripts, never
+from loudness. Breathing, a scream or room tone (sound, no words) must never
+open, extend or reopen a turn. Table driven on an injected clock; ``P``
+builds a ``partial`` event (word spans in ms on the same clock)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SRC = Path(__file__).resolve().parent.parent / "src"
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+
+
+def P(at, words, covered=None, start=0, tail=0):
+    """A partial at ``at``: ``words`` = [(word, start_ms, end_ms)], all
+    committed; ``tail`` = real words heard but not yet committed."""
+    return {"type": "partial", "at": at, "capture_start": start, "covered_at": at if covered is None else covered,
+            "text": " ".join(w for w, _, _ in words), "tail": tail,
+            "spans": [[s, e] for w, s, e in words if w.lower() not in ("uh", "um", "hmm")],
+            "last": next((w.lower() for w, _, _ in reversed(words) if w.lower() not in ("uh", "um", "hmm")), "")}
+
+
+END = 2500                       # TM_WORD_END_MS
+TURN = [("turn", 100, 350), ("off", 400, 700)]
+D = 700 + END                    # his turn's deadline: 3200
+THE = ("the", 2900, 3050)        # after a 2.2 s pause (< END)
+
+
+def said(to=2800):
+    """He says "turn off" (last word ends at 700); partials every 400 ms until ``to``."""
+    return [{"type": "vad_start", "at": 0}, *[P(t, TURN) for t in range(800, to + 1, 400)]]
+
+
+# Sent and spoken: "Turn off." went at 3400, Alice's reply plays from 4100.
+REPLYING = [*said(), {"type": "fire", "at": D},
+            {"type": "clip_transcribed", "at": 3400, "capture_start": 0, "text": "Turn off.", "speaker": "jason",
+             "confidence": "high"},
+            {"type": "reply_arrived", "at": 4000, "kind": "reply", "key": "r1"}, {"type": "tts_started", "at": 4100}]
+
+SCENARIOS: dict[str, list[dict]] = {
+    # Required: 10 s of noise after his words (breath, baby, hiss: the VAD
+    # stays in speech, no vad_end, the transcript gains no word).
+    "noise_10s_after_speech": [
+        {"type": "vad_start", "at": 0}, P(400, TURN[:1]), P(800, TURN), {"type": "snap", "at": 900},
+        *[P(t, TURN) for t in range(1200, 3001, 400)],
+        {"type": "fire", "at": D},
+        {"type": "clip_transcribed", "at": 3400, "capture_start": 0, "text": "Turn off the lights.",
+         "speaker": "jason", "confidence": "high", "token": "t1"},
+        *[P(t, TURN) for t in range(3600, 10801, 400)],
+        {"type": "fire", "at": 12000},
+    ],
+    # Required: 10 s of noise and nothing else. No word, so no turn at all.
+    "noise_10s_only": [
+        {"type": "vad_start", "at": 0},
+        *[P(t, []) for t in range(400, 5601, 400)], {"type": "snap", "at": 5700},
+        *[P(t, []) for t in range(6000, 10001, 400)],
+        {"type": "fire", "at": 12000},
+    ],
+    # A scream after he stopped: the VAD toggles on and off, no words.
+    "scream_does_not_extend": [
+        {"type": "vad_start", "at": 0},
+        P(400, TURN[:1]), P(800, TURN),
+        {"type": "vad_end", "at": 900}, {"type": "vad_start", "at": 1000},
+        P(1200, TURN), {"type": "vad_end", "at": 1500}, {"type": "vad_start", "at": 1550},
+        *[P(t, TURN) for t in range(1600, 3001, 400)],
+        {"type": "fire", "at": D},
+        {"type": "clip_transcribed", "at": 3350, "capture_start": 0, "text": "Turn off.",
+         "speaker": "jason", "confidence": "high"},
+    ],
+    # Required: a 2.2 s pause mid-sentence (< END) doesn't end his turn.
+    "mid_sentence_pause": [
+        *said(2800), {"type": "fire", "at": 3000},
+        P(3150, TURN + [THE]),
+        P(3550, TURN + [THE, ("lights", 3100, 3400)]),
+        {"type": "fire", "at": 4000}, {"type": "snap", "at": 4000},
+        *[P(t, TURN + [THE, ("lights", 3100, 3400)]) for t in range(4000, 5601, 400)],
+        {"type": "fire", "at": 6000},
+    ],
+    # The same pause, but "the" is still uncommitted when 3200 comes: held
+    # one pass, then committed.
+    "pending_tail_holds": [
+        *said(2800), P(3150, TURN, tail=1), {"type": "fire", "at": D},
+        P(3550, TURN + [THE]),
+        *[P(t, TURN + [THE]) for t in range(3950, 5201, 400)],
+        {"type": "fire", "at": 6000},
+    ],
+    # A tail that never commits (flickering noise) holds at most TM_TAIL_GRACE_MS.
+    "pending_tail_bounded": [
+        *said(2800), *[P(t, TURN, tail=1) for t in range(3150, 4800, 400)],
+        {"type": "fire", "at": D},
+    ],
+    "fillers_do_not_extend": [
+        {"type": "vad_start", "at": 0},
+        P(800, TURN), P(1600, TURN + [("uh", 1300, 1500)]),
+        *[P(t, TURN + [("uh", 1300, 1500), ("um", 1700, 1900)]) for t in range(2000, 3001, 400)],
+        {"type": "fire", "at": D},
+    ],
+    "transcript_lag_waits": [
+        {"type": "vad_start", "at": 0},
+        P(800, TURN),
+        P(1300, TURN, covered=1200),                          # the recogniser is behind
+        {"type": "fire", "at": D},                            # covered 1200 < 3200 - 600: wait
+        P(3350, TURN, covered=3300),
+    ],
+    "wordless_never_opens": [
+        {"type": "vad_start", "at": 0},
+        P(400, []), {"type": "snap", "at": 500}, P(800, []), P(1200, []),
+        {"type": "vad_end", "at": 1300},
+        P(1600, []),                                           # caught up 300 ms past the quiet
+        {"type": "snap", "at": 1700},
+    ],
+    "breathing_while_thinking_never_supersedes": [
+        *said(), {"type": "fire", "at": D},
+        {"type": "clip_transcribed", "at": 3400, "capture_start": 0, "text": "Turn off.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "vad_start", "at": 4000},
+        P(4400, [], start=4000), P(4800, [], start=4000), {"type": "vad_end", "at": 5000},
+        P(5400, [], start=4000),
+        {"type": "reply_arrived", "at": 6000, "kind": "reply", "key": "r1"},
+    ],
+    # A breath that began right after his turn ended, still going.
+    "breath_at_deadline_does_not_hold_send": [
+        *said(), {"type": "fire", "at": D},
+        {"type": "vad_start", "at": 3250},                    # after finalize: a new (wordless) stream
+        {"type": "clip_transcribed", "at": 3400, "capture_start": 0, "text": "Turn off.",
+         "speaker": "jason", "confidence": "high"},
+        P(3700, [], start=3250), {"type": "vad_end", "at": 3900}, P(4300, [], start=3250),
+        {"type": "reply_arrived", "at": 5000, "kind": "reply", "key": "r1"},
+    ],
+    "words_while_thinking_supersede": [
+        *said(), {"type": "fire", "at": D},
+        {"type": "clip_transcribed", "at": 3400, "capture_start": 0, "text": "Turn off.",
+         "speaker": "jason", "confidence": "high", "token": "t1"},
+        {"type": "vad_start", "at": 4000},
+        P(4400, [("and", 4050, 4200), ("the", 4250, 4350)], start=4000),
+        *[P(t, [("and", 4050, 4200), ("the", 4250, 4350), ("fan", 4400, 4700)], start=4000)
+          for t in range(4800, 6801, 400)],
+        {"type": "fire", "at": 7200},
+        {"type": "clip_transcribed", "at": 7400, "capture_start": 4000, "text": "And the fan.",
+         "speaker": "jason", "confidence": "high", "token": "t2"},
+    ],
+    "barge_by_words": [
+        *REPLYING, {"type": "vad_start", "at": 6000},
+        P(6400, [("wait", 6100, 6350)], start=6000),
+    ],
+    "barge_breathing_restores": [
+        *REPLYING, {"type": "vad_start", "at": 6000},
+        P(6400, [], start=6000), {"type": "vad_end", "at": 6500}, P(6800, [], start=6000),
+    ],
+    "barge_backchannel_word_final_rejects": [
+        *REPLYING, {"type": "vad_start", "at": 6000},
+        P(6400, [("yeah", 6100, 6300)], start=6000), {"type": "vad_end", "at": 6450},
+        P(6800, [("yeah", 6100, 6300)], start=6000),
+        {"type": "clip_transcribed", "at": 7000, "capture_start": 6000, "text": "Yeah.", "speaker": "jason",
+         "confidence": "high", "clip": "c9"},
+    ],
+    "max_turn_cap": [
+        {"type": "vad_start", "at": 0},
+        *[P(t, [("w", s, s + 200) for s in range(0, t - 200, 300)]) for t in range(400, 62001, 400)],
+        {"type": "fire", "at": 62000},
+    ],
+    # "off" first timed at the buffer's end (late), then re-timed earlier.
+    "retimed_last_word": [
+        {"type": "vad_start", "at": 0},
+        P(800, [("turn", 100, 350), ("off", 400, 780)]),
+        *[P(t, [("turn", 100, 350), ("off", 400, 620)]) for t in range(1200, 2801, 400)],
+        {"type": "fire", "at": 3300},
+    ],
+    # A new short word ending before the late estimate of the previous one.
+    "new_word_counted_by_count": [
+        {"type": "vad_start", "at": 0},
+        P(800, [("turn", 100, 350), ("off", 400, 780)]),
+        *[P(t, [("turn", 100, 350), ("off", 400, 500), ("now", 560, 760)]) for t in range(1200, 2801, 400)],
+        {"type": "fire", "at": 3300},
+    ],
+    "stream_lost_falls_back": [
+        {"type": "vad_start", "at": 0}, P(800, TURN),
+        {"type": "stream_lost", "at": 900},
+        {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Turn off.", "speaker": "jason",
+         "confidence": "high"},
+        {"type": "fire", "at": 6000},
+    ],
+}
+
+SCRIPT = r"""
+const tm = await import(%(mod)s);
+const scen = %(scen)s;
+const out = {};
+for (const [name, evs] of Object.entries(scen)) {
+  let st = tm.tmInit({at: 0, words: true});
+  const fx = [];
+  const snaps = [];
+  let armed = [];
+  const run = (ev) => {
+    const r = tm.tmStep(st, ev); st = r.st;
+    for (const e of r.effects) {
+      if (e.do === "arm") armed.push(e.at);
+      fx.push({...e, _at: ev.at, _ev: ev.type});
+    }
+  };
+  for (const ev of evs) {
+    if (ev.type === "fire") {
+      const due = armed.filter(a => a <= ev.at).sort((a, b) => a - b);
+      armed = armed.filter(a => a > ev.at);
+      for (const a of due) run({type: "window_elapsed", at: a});
+      continue;
+    }
+    if (ev.type === "snap") { snaps.push({floor: tm.tmFloor(st), canSpeak: tm.tmCanSpeak(st), hearing: tm.tmHearing(st),
+                                           alice: st.alice.state, utt: st.utt && st.utt.status,
+                                           deadline: st.utt && st.utt.deadline}); continue; }
+    run(ev);
+  }
+  out[name] = {fx, snaps, alice: st.alice.state, floor: tm.tmFloor(st), utt: st.utt && st.utt.status,
+               turns: st.turns, words: st.words, tentative: st.tentative,
+               pauses: Object.fromEntries(Object.entries(st.speakers).map(([k, v]) => [k, v.pauses]))};
+}
+out.partialEvent = tm.tmPartialEvent(
+  {text: "uh turn off", words: [["uh", 0.1, 0.2], ["turn", 0.3, 0.5], ["off", 0.6, 0.9]], audio_ms: 1200},
+  {start: 5000, t0: 4500});
+out.partialStable = tm.tmPartialEvent(
+  {text: "turn off the um", words: [["turn", 0.3, 0.5], ["off", 0.6, 0.9], ["the", 1.0, 1.1], ["um", 1.2, 1.3]],
+   stable: 2, stable_ms: 1000, audio_ms: 1400},
+  {start: 5000, t0: 4500});
+out.wordEndMs = tm.TM_WORD_END_MS;
+out.fillers = ["uh", "Um,", "hmm.", "turn", "", "Okay"].map(tm.tmIsFiller);
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.fixture(scope="module")
+def out() -> dict:
+    mod = json.dumps((SRC / "turn-machine.js").as_uri())
+    script = SCRIPT % {"mod": mod, "scen": json.dumps(SCENARIOS)}
+    r = subprocess.run(["node", "--input-type=module"], input=script,
+                       capture_output=True, text=True, timeout=30, check=False)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def _fx(o, kind):
+    return [e for e in o["fx"] if e["do"] == kind]
+
+
+def _fx(o, kind):
+    return [e for e in o["fx"] if e["do"] == kind]
+
+
+def test_window_is_the_one_constant(out):
+    assert out["wordEndMs"] == END == 2500
+
+
+def test_noise_for_10s_after_speech_adds_no_words_and_no_extension(out):
+    o = out["noise_10s_after_speech"]
+    assert {a["at"] for a in _fx(o, "arm") if a["_at"] >= 800} == {D}   # never moved by the noise
+    f = _fx(o, "finalize")
+    assert len(f) == 1 and f[0]["_at"] == D                   # last word 700 + 2500
+    s = _fx(o, "send")
+    assert len(s) == 1 and s[0]["_at"] == 3400 and s[0]["text"] == "Turn off the lights."
+    assert o["snaps"][0]["floor"] == "you" and o["snaps"][0]["hearing"] is True
+    live = [b for b in _fx(o, "bubble") if b["status"] == "hearing"]
+    assert live and live[-1]["text"] == "turn off"            # his words, live in the bubble
+    assert all(b["text"] in ("", "turn", "turn off", "Turn off the lights.") for b in _fx(o, "bubble"))
+
+
+def test_noise_only_for_10s_never_makes_a_turn(out):
+    o = out["noise_10s_only"]
+    assert not _fx(o, "send") and not _fx(o, "finalize") and not _fx(o, "arm")
+    assert not [b for b in _fx(o, "bubble") if b["status"] != "dropped"]
+    c = _fx(o, "cancel_stream")
+    assert len(c) == 1 and c[0]["why"] == "long" and c[0]["_at"] == 6000
+    assert o["snaps"][0]["floor"] == ""
+
+
+def test_scream_does_not_extend_the_turn(out):
+    o = out["scream_does_not_extend"]
+    assert [e["_at"] for e in _fx(o, "finalize")] == [D]
+    assert [e["_at"] for e in _fx(o, "send")] == [3350]
+    assert all(a["at"] == D for a in _fx(o, "arm") if a["_at"] >= 800)   # VAD toggles never re-armed it
+
+
+def test_speech_then_no_new_words_for_2_5s_ends_the_turn(out):
+    o = out["fillers_do_not_extend"]                           # (fillers after it aren't new words)
+    assert [e["_at"] for e in _fx(o, "finalize")] == [700 + 2500]
+
+
+def test_mid_sentence_pause_under_2_5s_does_not_end_it(out):
+    o = out["mid_sentence_pause"]
+    assert [e["_at"] for e in _fx(o, "finalize")] == [3400 + END]
+    assert o["snaps"][0]["deadline"] == 3400 + END and o["snaps"][0]["utt"] == "open"
+
+
+def test_uncommitted_word_holds_the_end_one_pass(out):
+    o = out["pending_tail_holds"]
+    assert [e["_at"] for e in _fx(o, "finalize")] == [3050 + END]
+
+
+def test_uncommitted_noise_holds_at_most_the_grace(out):
+    o = out["pending_tail_bounded"]
+    assert [e["_at"] for e in _fx(o, "finalize")] == [4350]      # first partial ≥ 3200 + 1000
+
+
+def test_end_waits_for_the_transcript_to_catch_up(out):
+    f = _fx(out["transcript_lag_waits"], "finalize")
+    assert len(f) == 1 and f[0]["_at"] == 3350
+
+
+def test_wordless_stream_never_opens_a_turn(out):
+    o = out["wordless_never_opens"]
+    assert not _fx(o, "send") and not _fx(o, "finalize")
+    assert not [b for b in _fx(o, "bubble") if b["status"] != "dropped"]   # never a visible bubble
+    c = _fx(o, "cancel_stream")
+    assert len(c) == 1 and c[0]["_at"] == 1600 and c[0]["why"] == "quiet"
+    assert o["snaps"][0]["floor"] == "" and o["snaps"][0]["canSpeak"] is True   # a breath is no floor
+    assert o["utt"] is None
+
+
+def test_breathing_while_thinking_never_supersedes(out):
+    o = out["breathing_while_thinking_never_supersedes"]
+    assert len(_fx(o, "send")) == 1 and not _fx(o, "supersede")
+    assert [e["_at"] for e in _fx(o, "cancel_stream")] == [5400]
+    assert [r["verdict"] for r in _fx(o, "reply")] == ["speak"]
+
+
+def test_breath_at_deadline_does_not_hold_the_send(out):
+    o = out["breath_at_deadline_does_not_hold_send"]
+    s = _fx(o, "send")
+    assert len(s) == 1 and s[0]["_at"] == 3400
+    assert not _fx(o, "supersede")
+    assert [e["_at"] for e in _fx(o, "cancel_stream")] == [4300]
+    assert [r["verdict"] for r in _fx(o, "reply")] == ["speak"]
+
+
+def test_words_while_thinking_supersede_on_the_partial(out):
+    o = out["words_while_thinking_supersede"]
+    sup = _fx(o, "supersede")
+    assert len(sup) == 1 and sup[0]["_at"] == 4400              # two words confirmed it, no wait for STT
+    sends = _fx(o, "send")
+    assert len(sends) == 2 and sends[1]["continues"] == 1 and sends[1]["_at"] == 7400
+    assert sends[1]["text"].endswith("Turn off. And the fan.")
+    assert [e["_at"] for e in _fx(o, "finalize")] == [D, 4700 + END]
+
+
+def test_barge_confirmed_by_partial_words(out):
+    o = out["barge_by_words"]
+    assert [e["_at"] for e in _fx(o, "duck")] == [6000]
+    st = _fx(o, "stop_tts")
+    assert len(st) == 1 and st[0]["_at"] == 6400 and st[0]["why"] == "barge-in"
+
+
+def test_barge_breathing_restores(out):
+    o = out["barge_breathing_restores"]
+    assert _fx(o, "unduck") and not _fx(o, "stop_tts")
+    assert [e["_at"] for e in _fx(o, "cancel_stream")] == [6800]
+    assert o["alice"] == "speaking" and o["utt"] is None
+
+
+def test_barge_backchannel_settles_on_final_and_logs_outcome(out):
+    o = out["barge_backchannel_word_final_rejects"]
+    assert [e["_at"] for e in _fx(o, "finalize")] == [D, 6800]   # the probe: once quiet + caught up
+    assert not _fx(o, "stop_tts") and _fx(o, "unduck")
+    d = _fx(o, "clips_dropped")
+    assert len(d) == 1 and d[0]["starts"] == [6000] and d[0]["why"] == "backchannel"
+
+
+def test_turn_capped_at_max(out):
+    f = _fx(out["max_turn_cap"], "finalize")
+    assert len(f) == 1 and 60000 <= f[0]["_at"] <= 60400
+
+
+def test_retimed_last_word_moves_the_end_earlier(out):
+    assert [e["_at"] for e in _fx(out["retimed_last_word"], "finalize")] == [620 + END]
+
+
+def test_new_word_counted_even_if_it_ends_before_a_late_estimate(out):
+    o = out["new_word_counted_by_count"]
+    assert [a["at"] for a in _fx(o, "arm")] == [780 + END, 760 + END]
+    assert [e["_at"] for e in _fx(o, "finalize")] == [760 + END]
+
+
+def test_stream_lost_falls_back_to_clip(out):
+    o = out["stream_lost_falls_back"]
+    assert o["words"] is False
+    s = _fx(o, "send")
+    assert len(s) == 1 and s[0]["text"] == "Turn off."
+
+
+def test_partial_event_maps_times_and_drops_fillers(out):
+    e = out["partialEvent"]
+    assert e["capture_start"] == 5000 and e["covered_at"] == 5700 and e["tail"] == 0
+    assert e["spans"] == [[4800, 5000], [5100, 5400]]
+    assert out["fillers"] == [True, True, True, False, True, False]
+
+
+def test_partial_event_counts_only_committed_words(out):
+    e = out["partialStable"]
+    assert e["spans"] == [[4800, 5000], [5100, 5400]]           # "the" not committed yet
+    assert e["tail"] == 1                                        # "the" pending; "um" is a filler
+    assert e["covered_at"] == 5500 and e["text"] == "turn off the um"
