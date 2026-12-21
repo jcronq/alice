@@ -67,10 +67,36 @@ for the byte compare and checks each `/login` version against the commit. The
 Cloudflare token in `~/.alice-secrets/cloudflare-access.token` has **no Cache Purge**
 permission, which is why every URL a new page loads is a fresh one.
 
-After deploying, run the live check (every tab, Inference data, one "ping"):
+After deploying, run the live check (every view incl. System menu, Inference data, one "ping"):
 `python3 apps/alice-console/scripts/verify_live.py --host <host> --out /tmp/shots --ping`.
 The Inference header badge says `unknown` on hosts whose llama-servers run
 elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
+
+## Navigation
+
+Top bar = daily use: **Chat · Tasks · Activity · Alice's published pages**. Everything
+else sits behind the avatar menu (`#profileBtn`): Claude plan usage, Profile & sign-in,
+What Alice knows about you, then **System** → Config / Services / Inference / Models /
+Credentials, then Sign out. Phones (≤720px): slim title bar + bottom tab bar
+(Chat / Tasks / Activity / Pages sheet), hidden while the keyboard is up.
+Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`).
+- **Tasks / Activity are the status site's own Overview tiers**, not a second model: the
+  backend reads the snapshot frame of status-site `GET /api/events?k=<status key>`
+  (cached 10 s) — Tasks = `your_todo` (kind=woy tasks, PRs/designs to review, hand-zone /
+  review-TODO bullets), Activity = `in_flight` + `blocked` + `done_today`. Disjoint by
+  construction (the status site splits by who owns the next action).
+- **Done / Snooze** → `POST /api/nav/task-action` → status-site `/api/woy/action`
+  (`task-close` / `task-snooze`, tomorrow 9 AM).
+- **Pages** = status-site `pages.json` (hidden + `index` filtered; >4 → More) rendered from
+  `/<slug>.md` (markdown, active HTML stripped client-side).
+- **About you** = `$ALICE_MIND/cortex-memory/people/<user>.md`, read-only.
+- **Usage** = Anthropic `/api/oauth/usage`, fetched server-side (token never reaches the browser).
+- Hosts without a status site (Bazzite) show "Tasks unavailable" instead of empty lists.
+- Verify scripts open views with `scripts/_nav.py::open_tab(page, name)` (goes through
+  the avatar menu for System views) and wait on `#profileBtn`, not `.tabs`.
+- Browser pass (desktop + phone, full page, every view): fakes —
+  `python3 apps/alice-console/scripts/verify_nav_redesign.py --out /tmp/nav-shots`; real
+  data (read-only) — add `--live-status http://10.20.30.177:8095`.
 
 ## Chat rewind / edit / delete
 

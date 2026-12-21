@@ -39,6 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_local_backends as vlb  # noqa: E402
+from _nav import open_tab  # noqa: E402
 
 FAKE_TEXT = "Turn on the porch light, please."  # finished: adaptive end-of-turn mustn't merge
 PERIOD_S, SPEECH_AT_S, SPEECH_S = 4.5, 0.6, 3.0
@@ -90,7 +91,7 @@ async def _login(page, base):
     await page.fill("#username", "jason")
     await page.fill("#password", vlb.PASSWORD)
     await page.click('.login-form button[type="submit"]')
-    await page.wait_for_selector(".tabs", timeout=10000)
+    await page.wait_for_selector("#profileBtn", timeout=10000)
 
 
 async def _browser(p, wav: Path, base: str, viewport, **kw):
@@ -110,7 +111,7 @@ async def _browser(p, wav: Path, base: str, viewport, **kw):
 
 
 async def open_speakers(page):
-    await page.click('.tab[data-tab="config"]')
+    await open_tab(page, 'config')
     await page.click('.config-section-btn[data-section="voice"]')
     await page.locator(".speaker-card").first.wait_for(timeout=10000)
 
@@ -180,7 +181,7 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
         if "embedding" in listing:
             fails.append("speaker listing leaks embeddings")
 
-        await page.click('.tab[data-tab="chat"]')
+        await open_tab(page, 'chat')
         chat = page.locator("alice-chat")
         await chat.locator(".voice-btn.mic").wait_for(state="visible", timeout=10000)
         await ptt(page, chat, 0)
@@ -271,7 +272,7 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
         await page.click(".add-person-btn")
         await enroll_via_ui(page, "junie", out, start=False)
         await page.screenshot(path=str(out / "speakers-both-phone.png"), full_page=True)
-        await page.click('.tab[data-tab="chat"]')
+        await open_tab(page, 'chat')
         n0 = await chat.locator(".chat-bubble.jason.voice:not(.voice-held)").count()
         await ptt(page, chat, n0)
         await page.wait_for_timeout(800)
@@ -293,7 +294,7 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
             fails.append("Jason/Katie default cards should remain after deleting Junie")
 
         # "Who said this?": tap an unrecognized message's chip, name them.
-        await page.click('.tab[data-tab="chat"]')
+        await open_tab(page, 'chat')
         n0 = await chat.locator(".chat-bubble.jason.voice:not(.voice-held)").count()
         await ptt(page, chat, n0)
         await page.wait_for_timeout(800)

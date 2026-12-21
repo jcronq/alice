@@ -138,7 +138,7 @@ async def login(page, base: str) -> None:
     await page.fill("#username", "jason")
     await page.fill("#password", PASSWORD)
     await page.click('.login-form button[type="submit"]')
-    await page.wait_for_selector(".tabs", timeout=15000)
+    await page.wait_for_selector("#profileBtn", timeout=15000)
     await chat(page).locator("textarea").wait_for(timeout=10000)
 
 

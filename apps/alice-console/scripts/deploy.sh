@@ -176,6 +176,7 @@ echo "  ✓ $(wc -l <"$WORK/new") files on disk match $SHA"
 # Served bytes: unauthenticated static routes vs the commit's files.
 declare -A SERVED=(
   [/app.js]=apps/alice-console/frontend/app.js
+  [/nav.js]=apps/alice-console/frontend/nav.js
   [/style.css]=apps/alice-console/frontend/style.css
   [/pi_models_form.js]=apps/alice-console/frontend/pi_models_form.js
   [/login]=apps/alice-console/frontend/login.html

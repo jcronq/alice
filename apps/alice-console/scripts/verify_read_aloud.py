@@ -90,7 +90,7 @@ async def _login(page, base):
     await page.fill("#username", "jason")
     await page.fill("#password", vlb.PASSWORD)
     await page.click('.login-form button[type="submit"]')
-    await page.wait_for_selector(".tabs", timeout=10000)
+    await page.wait_for_selector("#profileBtn", timeout=10000)
 
 
 async def check_menu_items(chat, tag: str) -> list[str]:

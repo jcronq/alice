@@ -20,11 +20,14 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _nav import open_tab  # noqa: E402
+
 HOSTS = {  # keep in step with scripts/deploy.sh
     "aimax1": (["ssh", "aimax1"], "http://10.20.30.177:8089"),
     "bazzite": (["ssh", "aimax1", "ssh", "cronqj@10.20.30.199"], "http://10.20.30.199:8189"),
 }
-TABS = ["chat", "config", "services", "inference", "models", "credentials"]
+TABS = ["chat", "tasks", "activity", "config", "services", "inference", "models", "credentials", "account"]
 
 MINT = r'''
 import base64, hashlib, hmac, json, os, re, secrets, time
@@ -65,7 +68,7 @@ async def run(host: str, out: Path, ping: bool) -> list[str]:
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         await page.goto(base + "/")
-        await page.wait_for_selector(".tabs", timeout=15000)
+        await page.wait_for_selector("#profileBtn", timeout=15000)
         chat = page.locator("alice-chat")
 
         async def counts() -> tuple[int, int]:
@@ -92,7 +95,7 @@ async def run(host: str, out: Path, ping: bool) -> list[str]:
             if mine1 - mine0 != 1:
                 fails.append(f"before reload: 'ping' bubbles +{mine1 - mine0} (want +1)")
             await page.reload()
-            await page.wait_for_selector(".tabs", timeout=15000)
+            await page.wait_for_selector("#profileBtn", timeout=15000)
             await chat.locator(".chat-bubble").first.wait_for(timeout=15000)
             mine2, alice2 = await counts()
             if mine2 - mine0 != 1:
@@ -107,7 +110,7 @@ async def run(host: str, out: Path, ping: bool) -> list[str]:
             print(f"  chat: ping +{mine1 - mine0}/+{mine2 - mine0} (before/after reload), alice +{alice1 - alice0}")
 
         for tab in TABS:
-            await page.click(f'.tab[data-tab="{tab}"]')
+            await open_tab(page, tab)
             if tab == "inference":
                 try:
                     await page.wait_for_selector(".inf-card .inf-card-pills", timeout=15000)
@@ -123,6 +126,14 @@ async def run(host: str, out: Path, ping: bool) -> list[str]:
                     print(f"  inference: {n} server card(s)")
                 except Exception as e:
                     fails.append(f"inference tab did not render ({type(e).__name__})")
+            elif tab in ("tasks", "activity"):
+                await page.wait_for_timeout(2000)
+                d = await page.evaluate(f"fetch('/api/nav/{tab}').then(r => r.json())")
+                n = await page.locator(f'[data-panel="{tab}"] li.task-card').count()
+                print(f"  {tab}: available={d.get('available')} cards={n}")
+                # aimax1 reads the status site's Overview; Bazzite has none.
+                if host == "aimax1" and not d.get("available"):
+                    fails.append(f"{tab} unavailable: {d.get('reason')}")
             else:
                 await page.wait_for_timeout(2000)
             await page.screenshot(path=str(out / f"{host}-{tab}.png"), full_page=True)

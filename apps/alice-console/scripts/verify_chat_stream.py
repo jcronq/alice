@@ -271,7 +271,7 @@ async def login(page, base: str) -> None:
     await page.fill("#username", "jason")
     await page.fill("#password", PASSWORD)
     await page.click('.login-form button[type="submit"]')
-    await page.wait_for_selector(".tabs", timeout=15000)
+    await page.wait_for_selector("#profileBtn", timeout=15000)
     await chat(page).locator("textarea").wait_for(timeout=10000)
 
 
@@ -346,7 +346,7 @@ async def run_browser(kind: str, base: str, out: Path, sends) -> list[str]:
             fails.append(f"{tag}: backend got {sends() - n0} sends for one message")
         await page.screenshot(path=str(out / f"{tag}-2-final.png"))
         await page.reload()
-        await page.wait_for_selector(".tabs", timeout=15000)
+        await page.wait_for_selector("#profileBtn", timeout=15000)
         await page.wait_for_timeout(2500)
         if (n := await final_count(page)) != 1:
             fails.append(f"{tag}: after reload {n} final bubbles (want 1)")
