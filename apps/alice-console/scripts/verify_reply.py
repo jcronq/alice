@@ -128,12 +128,12 @@ async def run(base: str, out: Path, sends: list[dict]) -> list[str]:
                 fails.append("tapping the quote didn't highlight the original")
         await page.screenshot(path=str(out / "reply-sent-desktop.png"))
 
-        # No voice / mutate: the menu still opens with Reply + Cancel.
+        # No voice / mutate: the menu still opens with Copy + Reply + Cancel.
         await page.evaluate("""() => { const c = document.querySelector('alice-chat');
             c.removeAttribute('mutate-url'); c.removeAttribute('voice-url'); }""")
         await alice.click(button="right")
         acts = await chat.locator(".sheet-body .sheet-btn").evaluate_all("bs => bs.map(b => b.dataset.action)")
-        if acts[:1] != ["reply"] or acts[-1:] != ["cancel"]:
+        if acts[:2] != ["copy", "reply"] or acts[-1:] != ["cancel"]:
             fails.append(f"menu without voice/mutate: {acts}")
         await page.keyboard.press("Escape")
         if errors:
