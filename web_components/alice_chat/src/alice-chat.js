@@ -110,7 +110,16 @@
 // running, not yet read by her) renders dashed/muted with "⏳ Queued ·
 // waiting for current step". The backend clears the flag on the same row
 // once she ingests it (steered in at her next step, or the next turn
-// starts) and the bubble switches to a normal one in place.
+// starts) and the bubble switches to a normal one in place. With
+// ``send-now-url`` set (default: ``cancel-url`` with ``/send-now``), a
+// queued bubble shows a visible "⚡ Send now" button (plus "✎ Edit" when
+// Edit can take it out of the queue): POST ``{target}`` → the backend
+// injects it into Alice's running turn as a mid-turn correction.
+//
+// Typing on a touch device (box focused or not empty) collapses the
+// composer to the text box + an inline Send: attach, the voice toolbar
+// and its status line hide (CSS only — their state carries on) and come
+// back on blur with an empty box. Not while a voice mode is running.
 //
 // No globals. Component is independent per instance.
 
@@ -239,6 +248,10 @@ import {
   counselVoices,
   stripCounselDirectives,
   median,
+  canSendNow,
+  sendNowOutcome,
+  sendNowView,
+  composerTyping,
 } from "./chat-helpers.js";
 import {
   tmInit,
@@ -965,6 +978,23 @@ const STYLE = `
 .btn-attach { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; text-decoration: none; padding: 0 4px; }
 .btn-attach .attach-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .chat-composer.empty.voice-on .send-wrap { display: none; }
+/* Typing on a phone (.typing, set in _paintComposerTools): only the text
+   box and an inline Send — attach, the voice toolbar and "Alice is
+   speaking…" hide until the box is blurred empty (state is kept). */
+.chat-composer.typing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  row-gap: 6px;
+  align-items: end;
+}
+.chat-composer.typing > * { grid-column: 1 / -1; }
+.chat-composer.typing > textarea { grid-column: 1; min-height: 44px; }
+.chat-composer.typing > .composer-row { grid-column: 2; flex-wrap: nowrap; }
+.chat-composer.typing .btn-attach,
+.chat-composer.typing .voice-ctl { display: none; }
+.chat-composer.typing .send-wrap { margin-left: 0; }
+.chat-composer.typing .send-wrap .btn-primary { min-height: 44px; }
 .chat-composer.conv-on .voice-btn.stop { display: none; }
 @media (max-width: 360px) { .conv-end span, .conv-mute span { display: none; } .conv-end, .conv-mute { padding: 0 9px; } }
 /* Voice mode: mic (push-to-talk), speaker toggle, stop. ≥44px targets. */
@@ -1352,6 +1382,24 @@ const STYLE = `
   .chat-bubble .queued-tag .queued-icon { animation: ac-queued-pulse 1.6s ease-in-out infinite; }
 }
 @keyframes ac-queued-pulse { 50% { opacity: 0.35; } }
+/* Queued bubble actions: always visible (no hover on a phone), ≥40px. */
+.chat-bubble .queued-actions {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center;
+  gap: 6px; margin-top: 6px;
+}
+.chat-bubble .queued-actions button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-height: 40px; padding: 0 12px; border-radius: 999px;
+  font: inherit; font-size: 0.8rem; font-weight: 600; font-style: normal;
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+  border: 1px solid var(--ac-border); background: var(--ac-bg); color: var(--ac-fg);
+}
+.chat-bubble .queued-actions .send-now-btn {
+  background: var(--ac-primary); border-color: var(--ac-primary); color: var(--ac-primary-fg, #fff);
+}
+.chat-bubble .queued-actions button:disabled { opacity: 0.6; cursor: default; }
+.chat-bubble .queued-actions .send-now-note { flex-basis: 100%; text-align: right; font-size: 0.75rem; color: #e57373; }
+.chat-bubble.jason.queued.sending-now { border-style: solid; border-color: var(--ac-primary); opacity: 0.9; }
 .chat-bubble.error { border-color: rgba(220, 80, 80, 0.6); }
 .chat-working.lost .working-dot { background: #d9534f; animation: none; }
 .chat-bubble .send-failed {
@@ -1628,7 +1676,7 @@ export class AliceChatElement extends HTMLElement {
     return [
       "endpoint", "history", "stream", "react-url",
       "instance-id", "channel", "max-files", "poll-ms", "mutate-url",
-      "fit-viewport", "voice-url",
+      "fit-viewport", "voice-url", "send-now-url",
     ];
   }
 
@@ -1757,6 +1805,9 @@ export class AliceChatElement extends HTMLElement {
     });
     this._textarea.addEventListener("paste", this._onPaste.bind(this));
     this._textarea.addEventListener("input", () => this._paintComposerTools());
+    // Typing collapse (touch): focus in/out repaints the composer.
+    this._textarea.addEventListener("focus", () => this._paintComposerTools());
+    this._textarea.addEventListener("blur", () => this._paintComposerTools());
     this._fileInput.addEventListener("change", this._onFiles.bind(this));
     this._clearBtn.addEventListener("click", () => this.clear());
     this._log.addEventListener("scroll", () => {
@@ -1875,6 +1926,12 @@ export class AliceChatElement extends HTMLElement {
   get _streamUrl() { return this.getAttribute("stream") || "/api/chat/stream"; }
   get _reactUrl() { return this.getAttribute("react-url") || "/api/chat/react"; }
   get _mutateUrl() { return this.getAttribute("mutate-url") || ""; }
+  get _sendNowUrl() {
+    const a = this.getAttribute("send-now-url");
+    if (a) return a;
+    const c = this.getAttribute("cancel-url") || "";
+    return /\/cancel-queued$/.test(c) ? c.replace(/\/cancel-queued$/, "/send-now") : "";
+  }
   get _voiceUrl() { return (this.getAttribute("voice-url") || "").replace(/\/+$/, ""); }
   get _channel() { return this.getAttribute("channel") || "default"; }
   get _maxFiles() {
@@ -2495,8 +2552,10 @@ export class AliceChatElement extends HTMLElement {
       qt.setAttribute("role", "status");
       qt.title = "Alice will read this after her current step";
       qt.innerHTML = '<span class="queued-icon" aria-hidden="true">⏳</span>'
-        + '<span>Queued · waiting for current step</span>';
+        + '<span class="queued-text"></span>';
       ts.appendChild(qt);
+    } else if (this._sendNowState && row.from === "jason") {
+      this._sendNowState.delete(chatRowKey(row));   // delivered: done
     }
     if (row.edited_at) {
       const ed = document.createElement("span");
@@ -2508,6 +2567,11 @@ export class AliceChatElement extends HTMLElement {
     if (rq) el.appendChild(rq);
     el.appendChild(body);
     el.appendChild(ts);
+    if (row.queued && row.from === "jason") {
+      const qa = this._queuedActionsEl(row, el);
+      if (qa) el.appendChild(qa);
+      this._paintSendNow(el, row);
+    }
     if (rowIsActionable(row) || this._canRead(row) || this._canReply(row)) {
       el.classList.add("actionable");
       const btn = document.createElement("button");
@@ -3201,6 +3265,18 @@ export class AliceChatElement extends HTMLElement {
     this._log?.classList.toggle("voice-quiet",
       !!(this._conv || (this._listen && this._listen.kind !== "transcript")));
     f.classList.toggle("empty", !this._textarea.value.trim() && !(this._attachments || []).length);
+    f.classList.toggle("typing", composerTyping({
+      touch: this._touchUi(),
+      focused: this._shadow.activeElement === this._textarea,
+      hasText: !!this._textarea.value.trim(),
+      voiceActive: !!(this._conv || this._listen || this._rec),
+    }));
+  }
+
+  _touchUi() {
+    try {
+      return !!(window.matchMedia && window.matchMedia("(hover: none) and (pointer: coarse)").matches);
+    } catch { return false; }
   }
 
   _renderAttachments() {
@@ -3588,6 +3664,13 @@ export class AliceChatElement extends HTMLElement {
     if (this._canReply(row)) {
       items.push(this._btn("↩ Reply", "", () => { const r = row; this._closeMenu(); this._startReply(r); }, "reply"));
     }
+    if (canSendNow(row, this._sendNowUrl)) {
+      items.push(this._btn("⚡ Send now", "", () => {
+        const r = row, el = this._sheetEl;
+        this._closeMenu();
+        this._sendNow(r, el);
+      }, "send-now"));
+    }
     if (this._canMutate(row)) {
       items.push(
         this._btn("↶ Rewind to here", "", () => this._sheetConfirm("rewind"), "rewind"),
@@ -3677,6 +3760,104 @@ export class AliceChatElement extends HTMLElement {
     nodes.push(row2);
     this._sheetBody(...nodes);
     go.focus({preventScroll: true});
+  }
+
+  // ── Queued bubble: "⚡ Send now" (+ "✎ Edit") ──
+  // Visible buttons, not hidden behind long-press: on a phone the queued
+  // correction has to be one obvious tap. Send now asks the backend to
+  // inject the message into Alice's running turn (mid-turn correction);
+  // the bubble keeps its Queued style until her ``read`` lands.
+  _queuedActionsEl(row, el) {
+    const canNow = canSendNow(row, this._sendNowUrl);
+    const canEdit = this._isQueuedRow(row);
+    if (!canNow && !canEdit) return null;
+    const box = document.createElement("div");
+    box.className = "queued-actions";
+    box.setAttribute("part", "queued-actions");
+    const guard = (b) => {
+      // Keep the bubble's long-press / menu handlers out of these taps.
+      b.addEventListener("pointerdown", (e) => e.stopPropagation());
+      b.addEventListener("contextmenu", (e) => e.stopPropagation());
+    };
+    if (canEdit) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "queued-edit-btn";
+      b.setAttribute("part", "queued-edit-btn");
+      b.textContent = "✎ Edit";
+      b.title = "Take it out of the queue and edit it";
+      guard(b);
+      b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); this._startEdit(row, el); });
+      box.appendChild(b);
+    }
+    if (canNow) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "send-now-btn";
+      b.setAttribute("part", "send-now-btn");
+      b.title = "Interrupt: Alice reads this at her next step instead of after this turn";
+      b.setAttribute("aria-label", "Send now: interrupt Alice's current turn with this message");
+      guard(b);
+      b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); this._sendNow(row, el); });
+      box.appendChild(b);
+    }
+    return box;
+  }
+
+  _paintSendNow(el, row) {
+    if (!el) return;
+    const state = this._sendNowState ? this._sendNowState.get(chatRowKey(row)) : undefined;
+    const st = state && typeof state === "object" ? state : {state};
+    const view = sendNowView(st.state);
+    const qt = el.querySelector(".queued-text");
+    if (qt) qt.textContent = view.tag;
+    el.classList.toggle("sending-now", st.state === "sending" || st.state === "requested");
+    const b = el.querySelector(".send-now-btn");
+    if (b) { b.textContent = view.btn; b.disabled = view.disabled; }
+    const box = el.querySelector(".queued-actions");
+    let note = box && box.querySelector(".send-now-note");
+    if (box && st.note) {
+      if (!note) {
+        note = document.createElement("span");
+        note.className = "send-now-note";
+        note.setAttribute("role", "alert");
+        box.appendChild(note);
+      }
+      note.textContent = st.note;
+    } else if (note) note.remove();
+  }
+
+  async _sendNow(row, el) {
+    if (!this._sendNowState) this._sendNowState = new Map();
+    const key = chatRowKey(row);
+    const cur = this._sendNowState.get(key);
+    if (cur && (cur.state === "sending" || cur.state === "requested")) return;
+    this._sendNowState.set(key, {state: "sending"});
+    this._paintSendNow(el, row);
+    let status = 0, data = {};
+    try {
+      const r = await fetch(this._sendNowUrl, {
+        method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({target: this._targetOf(row)}),
+      });
+      status = r.status;
+      data = await r.json().catch(() => ({}));
+    } catch (e) {
+      data = {detail: String(e.message || e)};
+    }
+    const out = sendNowOutcome(status, data);
+    if (out.state === "delivered") this._sendNowState.delete(key);
+    else this._sendNowState.set(key, out);
+    // The bubble may have been re-rendered (poll) while the POST ran.
+    const live = (el && el.isConnected) ? el : this._findRowEl(row);
+    this._paintSendNow(live, row);
+    if (out.state === "requested" && this._status) this._status.textContent = "Sending now. Alice sees it at her next step.";
+    this._emit("alice-chat-send-now", {row, status, state: out.state});
+  }
+
+  _findRowEl(row) {
+    return (this._rendered && this._rendered.get(chatRowKey(row))) || null;
   }
 
   // ── Edit in the composer ──

@@ -118,6 +118,7 @@ from .internal.inbound_journal import (
     write_cut_off_surface,
 )
 from .internal import bg_inbox as bg_inbox_module
+from .internal import chat_inject as chat_inject_module
 from .internal import steerable_dispatch as dispatch_row_module
 from kernels.pi.steer import PiSteerInbox
 from .transports.a2a import A2AEvent
@@ -411,6 +412,9 @@ class SpeakingDaemon:
         # stop diverting and the hook stops injecting for this turn.
         # Reset to False on turn entry.
         self._current_turn_replied: bool = False
+        # Live (non-silent) ``_run_turn`` calls in flight: the Send-now
+        # chat injection window (see :meth:`inject_chat_message`).
+        self._live_turns: int = 0
 
         # Session-close idle tracking (issue #373, design:
         # cortex-memory/research/2026-04-29-session-close-flush-design.md).
@@ -891,6 +895,11 @@ class SpeakingDaemon:
         """
         self._turn_did_send = False
         self._turn_last_outbound = None
+        # A live (non-silent) kernel run is what a Send-now chat correction
+        # may be injected into — any turn kind, incl. a background-task
+        # completion with no channel; never compaction / idle flush.
+        if not silent:
+            self._live_turns = getattr(self, "_live_turns", 0) + 1
         editor = getattr(self, "context_editor", None)
         if editor is not None and not silent:
             try:
@@ -908,6 +917,8 @@ class SpeakingDaemon:
                 **({"voice_mode": voice_mode} if voice_mode else {}),
             )
         finally:
+            if not silent:
+                self._live_turns = max(0, getattr(self, "_live_turns", 1) - 1)
             if editor is not None and not silent:
                 try:
                     editor.end_turn()
@@ -1376,6 +1387,10 @@ class SpeakingDaemon:
                         await self._pre_turn(event)
                         await source.handle(ctx, event)
                     finally:
+                        # Send-now chat corrections the turn never drained
+                        # fall back to their own queued turn.
+                        with contextlib.suppress(Exception):
+                            self._flush_chat_injects()
                         self.face.set_idle()
                 # Not reached on cancellation: a cut-off turn keeps its
                 # journal record for the next process to recover.
@@ -1592,11 +1607,13 @@ class SpeakingDaemon:
 
     # -- pi steering -----------------------------------------------------
 
-    def _push_pi_steer(self, entry_id: str, text: str) -> bool:
+    def _push_pi_steer(
+        self, entry_id: str, text: str, block: Optional[str] = None
+    ) -> bool:
         steer = getattr(self, "_pi_steer", None)
         if steer is None or not steer.active or not text:
             return False
-        return steer.push(entry_id, self._format_mid_turn_block([text]))
+        return steer.push(entry_id, block or self._format_mid_turn_block([text]))
 
     def _open_pi_steer(self, turn_id: str) -> PiSteerInbox:
         """TurnRunner's ``pi_steer_factory``: open this turn's steer
@@ -1614,6 +1631,11 @@ class SpeakingDaemon:
             key = self._channel_key(self._current_reply_channel)
             for text, _evt, entry_id in self._mid_turn_inbox.get(key, []):
                 inbox.push(entry_id, self._format_mid_turn_block([text]))
+        # Send-now chat corrections injected before the kernel launched.
+        for text, _evt, entry_id in self._mid_turn_inbox.get(
+            chat_inject_module.INJECT_KEY, []
+        ):
+            inbox.push(entry_id, chat_inject_module.format_block([text]))
         return inbox
 
     def _on_pi_steer_closed(self, inbox: PiSteerInbox) -> None:
@@ -1712,6 +1734,9 @@ class SpeakingDaemon:
     ) -> None:
         """Shared post-delivery bookkeeping for both drains."""
         store = getattr(self, "_mid_turn_store", None)
+        for text, event, eid in entries:
+            if isinstance(event, chat_inject_module.ChatInject):
+                self._chat_inject_delivered(event, eid, text)
         if store is not None:
             for _text, _evt, eid in entries:
                 # Keep the record until the turn ends: if the process
@@ -1754,6 +1779,128 @@ class SpeakingDaemon:
                     sig.set_message_state(channel, env.timestamp, "received"),
                     name="sig-steered-ack",
                 )
+
+    # -- Chat-tab "Send now" (see internal/chat_inject.py) -------------
+
+    def inject_chat_message(self, inj: "chat_inject_module.ChatInject") -> str:
+        """Jason tapped Send now on a queued Chat-tab message: put it into
+        the running turn through the mid-turn inbox (same drains as a
+        Signal follow-up), framed as a correction.
+
+        Returns ``"injected"``, or ``"next-turn"`` when there is no turn to
+        inject into (none in flight, a no-conversation turn, the window is
+        closed because she already replied) — the surface stays queued and
+        runs as its own turn, as if Send now was never tapped — or
+        ``"gone"`` when its own turn already claimed it (or Edit did).
+        Runs on the event loop, so it can't interleave with a drain.
+        """
+        kind = getattr(self, "_current_turn_kind", None)
+        reason = None
+        if getattr(self, "_live_turns", 0) <= 0:
+            reason = "no-turn"
+        elif kind in chat_inject_module.NO_INJECT_TURN_KINDS:
+            reason = f"turn-kind:{kind}"
+        elif self._current_turn_replied:
+            # Same window rule as ``divert_to_mid_turn``.
+            steer = getattr(self, "_pi_steer", None)
+            if steer is None or not steer.active:
+                reason = "replied"
+        if reason is not None:
+            self.events.emit(
+                "chat_inject_fallback", message_at=inj.message_at, reason=reason
+            )
+            return "next-turn"
+        surface_dir = inj.surface.parent
+        try:
+            from status_site import chat_claim
+
+            won = chat_claim.claim(surface_dir, inj.message_at, chat_claim.DELIVERED)
+        except Exception:  # noqa: BLE001
+            log.debug("inject: claim failed", exc_info=True)
+            won = False
+        if not won:
+            # Its own turn already started, or Edit took it back.
+            self.events.emit("chat_inject_gone", message_at=inj.message_at)
+            return "gone"
+        key = chat_inject_module.INJECT_KEY
+        entry_id = uuid.uuid4().hex[:12]
+        self._mid_turn_inbox.setdefault(key, []).append((inj.text, inj, entry_id))
+        steered = self._push_pi_steer(
+            entry_id, inj.text, chat_inject_module.format_block([inj.text])
+        )
+        self.events.emit(
+            "mid_turn_inbound_diverted",
+            channel=key,
+            text_chars=len(inj.text),
+            pending=len(self._mid_turn_inbox[key]),
+            entry_id=entry_id,
+            transport="pi-steer" if steered else "inbox",
+            urgent=True,
+            turn_kind=kind,
+        )
+        return "injected"
+
+    def _chat_inject_delivered(
+        self, inj: "chat_inject_module.ChatInject", entry_id: str, text: str
+    ) -> None:
+        """A Send-now message reached the model: retire its surface, clear
+        the bubble's Queued tag, and keep a durable record until the turn
+        ends (a crash before she answers recovers it as a surface)."""
+        chat_inject_module.archive_delivered(inj)
+        runner = getattr(self, "turn_runner", None)
+        mark = getattr(runner, "mark_chat_read", None)
+        if mark is not None:
+            with contextlib.suppress(Exception):
+                mark(inj.message_at)
+        store = getattr(self, "_mid_turn_store", None)
+        if store is not None:
+            store.add(
+                entry_id,
+                {
+                    "channel": chat_inject_module.INJECT_KEY,
+                    "transport": "status-chat",
+                    "principal": "Jason",
+                    "text": text or "",
+                    "ts": time.time(),
+                    "delivered": True,
+                },
+            )
+        self.events.emit(
+            "chat_inject_delivered", message_at=inj.message_at, entry_id=entry_id
+        )
+
+    def _flush_chat_injects(self) -> None:
+        """Turn-end (called by both consumers, under the turn lock, before
+        the next turn can start). Send-now messages the turn never drained
+        fall back to their own queued surface turn; delivered records are
+        retired (the turn that saw them completed)."""
+        key = chat_inject_module.INJECT_KEY
+        pending = self._mid_turn_inbox.pop(key, [])
+        steer = getattr(self, "_pi_steer", None)
+        late: list[tuple[str, Any, str]] = []
+        for text, event, eid in pending:
+            if (
+                steer is not None
+                and steer.has_pending(eid)
+                and not steer.retract(eid)
+            ):
+                late.append((text, event, eid))  # pi claimed it: delivered
+                continue
+            if isinstance(event, chat_inject_module.ChatInject):
+                chat_inject_module.release_claim(event.surface.parent, event.message_at)
+        if late:
+            self._mid_turn_delivered(key, late, "pi-steer")
+        store = getattr(self, "_mid_turn_store", None)
+        if store is not None:
+            store.remove(
+                r["id"] for r in store.load_all()
+                if r.get("channel") == key and r.get("id")
+            )
+        fallback = len(pending) - len(late)
+        if fallback:
+            self.events.emit(
+                "chat_inject_fallback", count=fallback, reason="turn-ended"
+            )
 
     def _flush_mid_turn_inbox(self, channel: "ChannelRef") -> None:
         """Called at turn-end. Any messages still in the mid-turn inbox
@@ -1990,26 +2137,42 @@ class SpeakingDaemon:
                 tool_response=input_data.get("tool_response"),
             )
 
-        if self._current_reply_channel is None:
-            return {}
         if self._current_turn_replied:
             return {}
-        key = self._channel_key(self._current_reply_channel)
-        pending = self._mid_turn_inbox.pop(key, [])
-        if not pending:
+        blocks: list[str] = []
+        # Send-now chat corrections (any in-flight turn, channel or not).
+        inject_key = chat_inject_module.INJECT_KEY
+        injected = self._mid_turn_inbox.pop(inject_key, [])
+        if injected:
+            block = chat_inject_module.format_block(
+                [text for text, _evt, _eid in injected]
+            )
+            blocks.append(block)
+            self.events.emit(
+                "mid_turn_context_injected",
+                channel=inject_key,
+                message_count=len(injected),
+                chars=len(block),
+            )
+            self._mid_turn_delivered(inject_key, injected, "claude-posttooluse")
+        if self._current_reply_channel is not None:
+            key = self._channel_key(self._current_reply_channel)
+            pending = self._mid_turn_inbox.pop(key, [])
+            if pending:
+                block = self._format_mid_turn_block(
+                    [text for text, _evt, _eid in pending]
+                )
+                blocks.append(block)
+                self.events.emit(
+                    "mid_turn_context_injected",
+                    channel=key,
+                    message_count=len(pending),
+                    chars=len(block),
+                )
+                self._mid_turn_delivered(key, pending, "claude-posttooluse")
+        if not blocks:
             return {}
-
-        additional_context = self._format_mid_turn_block(
-            [text for text, _evt, _eid in pending]
-        )
-
-        self.events.emit(
-            "mid_turn_context_injected",
-            channel=key,
-            message_count=len(pending),
-            chars=len(additional_context),
-        )
-        self._mid_turn_delivered(key, pending, "claude-posttooluse")
+        additional_context = "\n\n".join(blocks)
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",

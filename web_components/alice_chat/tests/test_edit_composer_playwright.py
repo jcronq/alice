@@ -256,7 +256,9 @@ def _open_edit(pg, text: str) -> None:
     b = _bubble(pg, text)
     b.scroll_into_view_if_needed()
     if pg.profile == "phone":
-        box = b.bounding_box()
+        # Long-press the message text (a queued bubble's Send now / Edit
+        # buttons keep their own taps out of the long-press).
+        box = b.locator(".body").bounding_box()
         cdp = pg.context.new_cdp_session(pg)
         pt = [{"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}]
         cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": pt})

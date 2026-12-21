@@ -5232,6 +5232,65 @@ async def chat_cancel_queued(
     return JSONResponse({"ok": True, "cancelled": True, "row": data.get("row")})
 
 
+@app.post("/api/chat/send-now")
+async def chat_send_now(
+    request: Request, _s: dict[str, Any] = Depends(require_session)
+) -> Response:
+    """"Send now" on one of Jason's queued messages: deliver it into
+    Alice's running turn as a mid-turn correction instead of waiting for
+    the next turn. Body: ``{target: {id?, client_id?, at?}}``. 202
+    ``{requested: true}``; 409 ``{delivered: true}`` when she already has
+    it. Never drops the message: with no turn to inject into it stays
+    queued and becomes the next turn."""
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad json")
+    target = body.get("target") if isinstance(body, dict) else None
+    if not isinstance(target, dict):
+        raise HTTPException(status_code=400, detail="target must be an object")
+    want_id = str(target.get("id") or "")
+    want_cid = str(target.get("client_id") or "")
+    if CHAT_MODE == "podman-exec":
+        # Here a queued message was already diverted into the running
+        # turn (daemon ``queued`` event): it reaches Alice at her next
+        # step through the mid-turn inbox. Nothing more to do.
+        row = next(
+            (r for r in reversed(_chat_podman_read(limit=500))
+             if isinstance(r, dict) and (
+                 (want_id and r.get("id") == want_id)
+                 or (want_cid and r.get("client_id") == want_cid))),
+            None,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="message not found")
+        if str(row.get("id") or "") not in _QUEUED_ROWS:
+            return _delivered()
+        return JSONResponse({"ok": True, "requested": True, "already": "mid-turn"}, status_code=202)
+    key = _status_key()
+    if not key:
+        raise HTTPException(status_code=503, detail="status-site key missing")
+    c = await _chat_client()
+    try:
+        r = await c.post(
+            "/api/chat/send-now",
+            json={"key": key, "target": {"id": want_id, "client_id": want_cid,
+                                         "at": str(target.get("at") or "")}},
+        )
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"status-site: {e}")
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    if r.status_code == 409:
+        return _delivered()
+    if r.status_code != 200:
+        raise HTTPException(status_code=r.status_code, detail=str(data.get("error") or f"status-site {r.status_code}"))
+    log.info("chat: send-now requested for a queued message")
+    return JSONResponse({"ok": True, "requested": True}, status_code=202)
+
+
 @app.get("/api/chat/stream")
 async def chat_stream(
     _s: dict[str, Any] = Depends(require_session),

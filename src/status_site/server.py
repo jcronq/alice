@@ -1275,6 +1275,70 @@ def handle_chat_cancel_queued(cfg: Config, d: dict) -> dict:
     return {"ok": True, "cancelled": True, "row": row}
 
 
+def handle_chat_send_now(cfg: Config, d: dict) -> dict:
+    """"Send now" on one of Jason's queued Chat-tab messages.
+
+    Body: ``{key, target: {id?, client_id?, at?}}`` (key may also come as
+    ``?k=``). Drops ``inner/surface/.inject-<hash>.json`` next to the
+    waiting surface; Speaking's surface watcher picks it up within a poll
+    tick and injects the message into the running turn as a mid-turn
+    correction (``alice_speaking/internal/chat_inject.py``). No turn to
+    inject into → the message simply stays queued for the next turn, so
+    it is never dropped. 202 ``{requested: true}``; 409 ``{delivered:
+    true}`` when Alice already has it.
+    """
+    if not isinstance(d, dict):
+        raise ReplyError(400, "bad json")
+    if not hmac.compare_digest(str(d.get("key", "")).encode(), cfg.key.encode()):
+        raise ReplyError(403, "bad key")
+    target = d.get("target")
+    if not isinstance(target, dict):
+        raise ReplyError(400, "target must be an object")
+    want_id = str(target.get("id") or "")
+    want_cid = str(target.get("client_id") or "")
+    want_at = str(target.get("at") or "")
+    if not (want_id or want_cid or want_at):
+        raise ReplyError(400, "target needs id, client_id or at")
+    with cfg.lock:
+        row = None
+        p = cfg.chat_log
+        lines = p.read_text(errors="replace").splitlines() if p.is_file() else []
+        for line in reversed(lines):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(r, dict):
+                continue
+            if ((want_id and r.get("id") == want_id)
+                    or (want_cid and r.get("client_id") == want_cid)
+                    or (not want_id and not want_cid and str(r.get("at")) == want_at)):
+                row = r
+                break
+        if row is None:
+            raise ReplyError(404, "message not found")
+        if row.get("from") != "jason":
+            raise ReplyError(403, "only your own messages can be sent now")
+        at = str(row.get("at") or "")
+        status_rows = _chat_status.read_status_rows(cfg.status_dir)
+        if at in _chat_status.read_message_ats(status_rows):
+            raise ReplyError(409, "already delivered")
+        surface = _chat_surface_for(cfg, at)
+        if surface is None or _chat_claim.claimed_as(cfg.surface_dir, at):
+            raise ReplyError(409, "already delivered")
+        req = {
+            "message_at": at,
+            "surface": surface.name,
+            "text": str(row.get("text") or ""),
+            "requested_at": now_iso(),
+        }
+        dest = _chat_claim.inject_request_path(cfg.surface_dir, at)
+        tmp = cfg.surface_dir / f".tmp-inject-{os.getpid()}-{time.time_ns()}"
+        tmp.write_text(json.dumps(req))
+        os.replace(tmp, dest)
+    return {"ok": True, "requested": True}
+
+
 _REACT_SURFACE_SEEN: dict[tuple[str, str], float] = {}
 REACT_SURFACE_COOLDOWN_S = 60.0
 
@@ -6085,6 +6149,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/chat/react": handle_chat_react,
             "/api/chat/history-op": handle_chat_history_op,
             "/api/chat/cancel-queued": handle_chat_cancel_queued,
+            "/api/chat/send-now": handle_chat_send_now,
             "/api/waiting-order": handle_waiting_order,
             "/api/review-action": handle_review_action,
             "/api/bug-action": handle_bug_action,
@@ -6135,6 +6200,10 @@ class Handler(BaseHTTPRequestHandler):
             if todo_dispatch is not None:
                 todo_fn, todo_id = todo_dispatch
                 return self._json(200, todo_fn(self.cfg, todo_id, d))
+            if route == "/api/chat/send-now" and isinstance(d, dict) and "key" not in d:
+                # The shared <alice-chat> component has no place for the
+                # key in the body: the status-site page passes ``?k=``.
+                d["key"] = (parse_qs(urlsplit(self.path).query).get("k") or [""])[0]
             return self._json(200, fn(self.cfg, d))  # type: ignore[misc]
         except ReplyError as e:
             return self._json(e.code, {"error": e.msg})

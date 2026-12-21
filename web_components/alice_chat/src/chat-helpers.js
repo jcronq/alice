@@ -1650,3 +1650,45 @@ export function counselRecoverText(st, now = Date.now()) {
     + "For privacy, discarding it is recommended.";
   return {head, body};
 }
+
+// ── "Send now" on a queued message ──
+// A queued Jason message (sent while Alice's turn runs) can jump the queue:
+// the backend injects it into her running turn as a mid-turn correction
+// (or, with no turn to inject into, it stays queued for the next turn).
+// Text-only: attachments wait for their own turn.
+export const SEND_NOW_LABEL = "⚡ Send now";
+
+export function canSendNow(row, url) {
+  return !!url && !!row && row.from === "jason" && !!row.queued
+    && !row._pending && !row._failed && !row.variant
+    && !(row.attachments && row.attachments.length);
+}
+
+// ``/api/chat/send-now`` reply → {state, note}. 200/202 = requested;
+// 409 / delivered = Alice already has it (the poll clears "Queued").
+export function sendNowOutcome(status, data) {
+  if (status === 200 || status === 202) return {state: "requested", note: ""};
+  if (status === 409 || (data && data.delivered)) return {state: "delivered", note: ""};
+  const why = (data && (data.detail || data.error)) || (status ? "HTTP " + status : "network error");
+  return {state: "error", note: `Couldn't send now (${why}).`};
+}
+
+// The queued bubble's tag + button for a Send-now state
+// (undefined | "sending" | "requested" | "error").
+export function sendNowView(state) {
+  if (state === "sending") {
+    return {tag: "Sending now…", btn: "Sending…", disabled: true};
+  }
+  if (state === "requested") {
+    return {tag: "Sending now · Alice sees it at her next step", btn: "⚡ Sent", disabled: true};
+  }
+  return {tag: "Queued · waiting for current step", btn: SEND_NOW_LABEL, disabled: false};
+}
+
+// Typing on a touch device collapses the composer to the text box + Send
+// (attach + voice toolbar + "Alice is speaking…" hide; their state is kept).
+// Never while a voice mode or a recording owns the composer.
+export function composerTyping({touch = false, focused = false, hasText = false,
+                                voiceActive = false} = {}) {
+  return !!touch && !voiceActive && (!!focused || !!hasText);
+}

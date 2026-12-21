@@ -458,6 +458,13 @@ class TurnRunner:
             return
         ChatStatusWriter(self._chat_status_dir, "queued").queued(message_at)
 
+    def mark_chat_read(self, message_at: str) -> None:
+        """A queued Chat-tab message reached the running turn mid-turn
+        (Send now): its bubble stops reading "Queued"."""
+        if self._chat_status_dir is None or not message_at:
+            return
+        ChatStatusWriter(self._chat_status_dir, "injected").read(message_at)
+
     def end_chat_status(self, error: Optional[str] = None) -> None:
         if self.chat_status is not None:
             self.chat_status.turn_end(error)
