@@ -69,6 +69,39 @@ def is_https(request: Request) -> bool:
     )
 
 
+# Headers Cloudflare adds to every request it forwards through the tunnel.
+_CF_HEADERS = ("cf-ray", "cf-connecting-ip", "cf-access-jwt-assertion", "cf-visitor")
+
+
+def is_lan_request(request: Request) -> bool:
+    """True only for a browser on the home network: not the tunnel
+    hostname, no Cloudflare-forwarded headers, and a private/loopback
+    client address. Three independent signals; any one says "internet"
+    and the answer is no. (Used to keep an initial password LAN-only.)"""
+    import ipaddress  # noqa: PLC0415
+
+    hostname = (urlsplit(f"//{(request.headers.get('host') or '').strip()}").hostname or "").lower()
+    if hostname == PASSKEY_RP_ID or hostname.endswith("." + PASSKEY_RP_ID):
+        return False
+    if any(h in request.headers for h in _CF_HEADERS):
+        return False
+    ip = client_ip(request)
+    if ip == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    # Explicit home-network ranges (``is_private`` also counts documentation
+    # and other reserved blocks, which aren't "the LAN").
+    return any(addr in ipaddress.ip_network(n) for n in _LAN_NETS if ipaddress.ip_network(n).version == addr.version)
+
+
+_LAN_NETS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128", "fc00::/7", "fe80::/10")
+
+
 # ─── brute-force limiter ─────────────────────────────────────────────
 
 
@@ -280,9 +313,14 @@ class SecurityMiddleware:
         max_body: int = 0,
         too_large_detail: str = "request body too large",
         prefix_caps: tuple[tuple[str, int], ...] = (),
+        authorize: Callable[[str | None, str, str], bool] | None = None,
     ) -> None:
         self.app = app
         self.session_ok = session_ok
+        # Role gate (principals.route_allowed): a valid session that may
+        # not reach this route (a household member on /api/config, an
+        # initial-password session anywhere but change-password) → 403.
+        self.authorize = authorize
         self.cookie_name = cookie_name
         # Cap for authenticated requests (0 = none); public ones get
         # PUBLIC_MAX_BODY.
@@ -306,7 +344,13 @@ class SecurityMiddleware:
             if (
                 not host_allowed(host)
                 or (origin is not None and urlsplit(origin).netloc.lower() != host)
-                or not (self.bypass() or self.session_ok(cookie))
+                or not (
+                    self.bypass()
+                    or (
+                        self.session_ok(cookie)
+                        and (self.authorize is None or self.authorize(cookie, "GET", scope.get("path") or "/"))
+                    )
+                )
             ):
                 await send({"type": "websocket.close", "code": 1008})
                 return
@@ -361,6 +405,8 @@ class SecurityMiddleware:
             cookie = request.cookies.get(self.cookie_name)
             if not self.session_ok(cookie):
                 deny = JSONResponse({"detail": "no session"}, status_code=401)
+            elif self.authorize is not None and not self.authorize(cookie, scope["method"], path):
+                deny = JSONResponse({"detail": "not available for this account"}, status_code=403)
         too_large = {"detail": "request body too large" if public else self.too_large_detail}
         if deny is None and limit and declared > limit:
             deny = JSONResponse(too_large, status_code=413)
@@ -475,21 +521,50 @@ def _challenge_of(credential: dict[str, Any]) -> str:
         raise HTTPException(status_code=400, detail="malformed credential")
 
 
+def _all_credentials(m: ModuleType) -> list[tuple[Any, dict[str, Any], dict[str, Any]]]:
+    """(principal, store, credential) for every principal's passkeys."""
+    out = []
+    for p in m._principals_map().values():
+        f = m._principals.passkeys_path(m.AUTH_FILE, p)
+        if not f.exists():
+            continue
+        try:
+            store = json.loads(f.read_text())
+        except (OSError, ValueError):
+            m.log.warning("unreadable passkey store for %s", p.id)
+            continue
+        for c in store.get("credentials") or []:
+            out.append((p, store, c))
+    return out
+
+
+def _find_credential(m: ModuleType, cred_id: Any, rp_id: str) -> tuple[Any, dict[str, Any], dict[str, Any]] | None:
+    if not isinstance(cred_id, str) or not cred_id:
+        return None
+    return next(
+        ((p, st, c) for p, st, c in _all_credentials(m) if c.get("id") == cred_id and c.get("rp_id") == rp_id),
+        None,
+    )
+
+
 # ─── routes ──────────────────────────────────────────────────────────
 
 
 def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
-    """Passkey ceremonies, change-password, account assets."""
+    """Passkey ceremonies, change-password, account assets. Every account
+    route acts on the *session's* principal only (its own auth file,
+    passkey store and session key)."""
     require_session = m.require_session
+    pr = m._principals
 
-    def passkeys_file() -> Path:
-        return m.AUTH_FILE.with_name("passkeys.json")
+    def passkeys_file(p: Any) -> Path:
+        return pr.passkeys_path(m.AUTH_FILE, p)
 
-    def load_passkeys() -> dict[str, Any]:
-        p = passkeys_file()
-        if not p.exists():
+    def load_passkeys(p: Any) -> dict[str, Any]:
+        f = passkeys_file(p)
+        if not f.exists():
             return {"user_id": None, "credentials": []}
-        return json.loads(p.read_text())
+        return json.loads(f.read_text())
 
     for name, ctype in (
         ("login.js", "application/javascript"),
@@ -509,7 +584,8 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         body = await request.json()
         current = str(body.get("current") or "")
         new = str(body.get("new") or "")
-        auth = m._load_auth()
+        p = m._session_principal(_s)
+        auth = m._load_auth_for(p)
         if not m._password_ok(auth, current):
             LIMITER.fail(ip)
             raise HTTPException(status_code=403, detail="current password is wrong")
@@ -524,21 +600,24 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         # cookie) is dead; this browser gets a fresh cookie below.
         auth["session_key"] = m._b64e(secrets.token_bytes(32))
         auth["password_changed"] = _now_iso()
-        write_private_json(m.AUTH_FILE, auth)
+        # A handed-over initial password is gone once its owner sets their own.
+        auth.pop("initial_password", None)
+        write_private_json(m._auth_file_for(p), auth)
         resp = JSONResponse({"ok": True})
-        m._issue_session(request, resp, auth)
+        m._issue_session(request, resp, auth, p)
         return resp
 
     @app.post("/api/account/sessions/revoke")
     async def sessions_revoke(request: Request, _s: dict[str, Any] = Depends(require_session)) -> Response:
         """Sign out everywhere else: a new session key kills every cookie
         (a stolen one included); this browser gets a fresh one."""
-        auth = m._load_auth()
+        p = m._session_principal(_s)
+        auth = m._load_auth_for(p)
         auth["session_key"] = m._b64e(secrets.token_bytes(32))
         auth["sessions_revoked"] = _now_iso()
-        write_private_json(m.AUTH_FILE, auth)
+        write_private_json(m._auth_file_for(p), auth)
         resp = JSONResponse({"ok": True})
-        m._issue_session(request, resp, auth)
+        m._issue_session(request, resp, auth, p, initial=bool(_s.get("ic")))
         return resp
 
     # ---- passkey registration (needs a session) ----
@@ -549,7 +628,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
             rp_id: str | None = passkey_rp(request)[0]
         except HTTPException:
             rp_id = None
-        creds = load_passkeys()["credentials"]
+        creds = load_passkeys(m._session_principal(_s))["credentials"]
         return {
             "rp_id": rp_id,
             "passkeys": [
@@ -570,11 +649,12 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         )
 
         rp_id, _origin = passkey_rp(request)
-        store = load_passkeys()
+        p = m._session_principal(s)
+        store = load_passkeys(p)
         if not store.get("user_id"):
             store["user_id"] = bytes_to_base64url(secrets.token_bytes(32))
-            write_private_json(passkeys_file(), store)
-        username = s.get("u") or "jason"
+            write_private_json(passkeys_file(p), store)
+        username = s.get("u") or p.id
         opts = wa.generate_registration_options(
             rp_id=rp_id,
             rp_name="alice-console",
@@ -592,7 +672,9 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
                 if c.get("rp_id") == rp_id
             ],
         )
-        CHALLENGES.add(bytes_to_base64url(opts.challenge), "register", rp_id)
+        # Bound to this principal: another account's session can't finish
+        # this ceremony and file the passkey under the wrong person.
+        CHALLENGES.add(bytes_to_base64url(opts.challenge), f"register:{p.id}", rp_id)
         return Response(wa.options_to_json(opts), media_type="application/json")
 
     @app.post("/api/account/passkeys/register/verify")
@@ -601,12 +683,13 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         from webauthn.helpers import base64url_to_bytes, bytes_to_base64url  # noqa: PLC0415
 
         rp_id, origin = passkey_rp(request)
+        p = m._session_principal(_s)
         body = await request.json()
         cred = body.get("credential")
         if not isinstance(cred, dict):
             raise HTTPException(status_code=400, detail="credential required")
         challenge = _challenge_of(cred)
-        if not CHALLENGES.take(challenge, "register", rp_id):
+        if not CHALLENGES.take(challenge, f"register:{p.id}", rp_id):
             raise HTTPException(status_code=400, detail="challenge expired — try again")
         try:
             v = wa.verify_registration_response(
@@ -620,7 +703,11 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
             m.log.warning("passkey registration rejected: %s", type(e).__name__)
             raise HTTPException(status_code=400, detail="passkey registration failed")
         label = str(body.get("label") or "").strip()[:60] or f"passkey {_now_iso()[:10]}"
-        store = load_passkeys()
+        new_id = bytes_to_base64url(v.credential_id)
+        if _find_credential(m, new_id, rp_id) is not None:
+            # Already someone's: one authenticator credential, one principal.
+            raise HTTPException(status_code=400, detail="passkey registration failed")
+        store = load_passkeys(p)
         store["credentials"].append(
             {
                 "id": bytes_to_base64url(v.credential_id),
@@ -633,17 +720,18 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
                 "last_used": None,
             }
         )
-        write_private_json(passkeys_file(), store)
+        write_private_json(passkeys_file(p), store)
         return {"ok": True, "id": bytes_to_base64url(v.credential_id), "label": label}
 
     @app.post("/api/account/passkeys/{cred_id}/delete")
     async def passkey_delete(cred_id: str, _s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
-        store = load_passkeys()
+        p = m._session_principal(_s)
+        store = load_passkeys(p)
         keep = [c for c in store["credentials"] if c["id"] != cred_id]
         if len(keep) == len(store["credentials"]):
             raise HTTPException(status_code=404, detail="no such passkey")
         store["credentials"] = keep
-        write_private_json(passkeys_file(), store)
+        write_private_json(passkeys_file(p), store)
         return {"ok": True}
 
     # ---- passkey login (public, rate-limited) ----
@@ -659,7 +747,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         )
 
         rp_id, _origin = passkey_rp(request)
-        creds = [c for c in load_passkeys()["credentials"] if c.get("rp_id") == rp_id]
+        creds = [c for _p, _st, c in _all_credentials(m) if c.get("rp_id") == rp_id]
         if not creds:
             raise HTTPException(status_code=404, detail="no passkey registered for this address")
         opts = wa.generate_authentication_options(
@@ -681,11 +769,8 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         if not isinstance(cred, dict):
             raise HTTPException(status_code=400, detail="credential required")
         challenge = _challenge_of(cred)
-        store = load_passkeys()
-        stored = next(
-            (c for c in store["credentials"] if c["id"] == cred.get("id") and c.get("rp_id") == rp_id),
-            None,
-        )
+        found = _find_credential(m, cred.get("id"), rp_id)
+        p, store, stored = found if found is not None else (None, None, None)
         if stored is None or not CHALLENGES.take(challenge, "login", rp_id):
             LIMITER.fail(ip, global_cap=False)
             raise HTTPException(status_code=401, detail="passkey not accepted")
@@ -705,8 +790,8 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
             raise HTTPException(status_code=401, detail="passkey not accepted")
         stored["sign_count"] = v.new_sign_count
         stored["last_used"] = _now_iso()
-        write_private_json(passkeys_file(), store)
+        write_private_json(passkeys_file(p), store)
         LIMITER.success(ip)
         resp = JSONResponse({"ok": True, "redirect": "/"})
-        m._issue_session(request, resp, m._load_auth())
+        m._issue_session(request, resp, m._load_auth_for(p), p)
         return resp

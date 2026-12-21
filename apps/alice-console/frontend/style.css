@@ -1709,3 +1709,23 @@ table.channels-table select {
   .panel-head h2 { display: none; }   /* the top bar already shows the title */
   .task-actions .btn-sm { flex: 1; min-height: 40px; }
 }
+
+/* Non-owner principals (backend/principals.py): chat + their own account.
+   The server refuses every other route (403); this just hides the doors. */
+body.role-limited [data-owner-only],
+body.role-limited .tab[data-tab="tasks"],
+body.role-limited .tab[data-tab="activity"],
+body.role-limited .tab[data-tab="about"],
+body.role-limited .tab[data-tab="config"],
+body.role-limited .tab[data-tab="services"],
+body.role-limited .tab[data-tab="inference"],
+body.role-limited .tab[data-tab="models"],
+body.role-limited .tab[data-tab="credentials"],
+body.role-limited #pageTabs,
+body.role-limited #pagesMore,
+body.role-limited #pagesSheetBtn,
+body.role-limited #usageRow,
+body.role-limited #notifySection { display: none !important; }
+/* Initial-password session: only "set your own password" until it's done. */
+body.must-change-password .tab:not([data-tab="account"]),
+body.must-change-password #clearChatBtn { display: none !important; }

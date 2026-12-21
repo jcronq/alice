@@ -71,6 +71,33 @@ limiter keys on an address that is never Jason's. Run `--lockout` against
 | 8 | WebSocket upgrade without a session is refused. |
 | 9 | Authenticated (password file): cookie flags (HttpOnly, SameSite=Strict, Secure on https); tampered signature gives 401; CSRF on an unsafe route gives 403; `pi-models.json` `apiKey` redacted; credentials masked; authed traversal gives 404; html upload gives 415; 10 GB declared chat/voice uploads give 413. |
 | 10 | Lockout (opt-in): 5 wrong passwords, then 429 with `Retry-After`. Stops there. |
+| 11 | Household principal (`--household-file user:password`; the self-test adds one with `add_principal.py`): login works, `/api/me` role is `household`, every owner-only route (config, credentials, services, inference, models, Tasks/Activity/About, voice ID, chat rewind, restart, push) gives 403, own account works. |
+
+### Multi-user (2026-12-21)
+
+People come from `principals.yaml` next to `auth.json` (`backend/principals.py`,
+template `config/principals.yaml.example`; host-only). Properties the tests
+(`tests/test_alice_console_principals.py`) pin:
+
+- The **primary** owner's `auth.json` / `passkeys.json` are untouched; a
+  pre-multi-user cookie (no `p` claim) verifies only against them.
+- Every other person has `users/<id>/{auth,passkeys}.json` (600) and their own
+  session key. A cookie verifies only with *its* principal's key and its signed
+  `u` must be that principal's username: no cross-principal forgery, and
+  "sign out everywhere" is per person.
+- `household` role is deny-by-default **server-side** (`HOUSEHOLD_ROUTES`):
+  chat (own thread), own account, push-to-talk. Anything else, including any
+  future route, is 403.
+- An **initial password** (`scripts/add_principal.py`) works only from the LAN
+  (not the tunnel hostname, no Cloudflare headers, RFC1918/loopback client),
+  only until it expires (7 days), and its session reaches only `/api/me` and
+  change-password. Setting a real password kills it.
+- Chat: a non-primary person's messages go to their own status-site thread
+  (`?thread=<id>`), surfaced to Speaking as that person; they never see the
+  owner's thread, status-site's `/api/events`, or attachments their thread
+  doesn't reference. Rewind/edit/cancel are owner-thread only.
+- A `principals.yaml` that doesn't validate fails safe: only the primary can
+  sign in.
 
 ## Manual (needs a human, a browser or the real model)
 

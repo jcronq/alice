@@ -244,6 +244,9 @@ def run(base: str, args: argparse.Namespace) -> Report:
     if args.password_file:
         authed(p, rep, base, Path(args.password_file).expanduser().read_text().strip(), org, https)
 
+    if getattr(args, "household_file", None):
+        household(p, rep, Path(args.household_file).expanduser().read_text().strip(), org)
+
     if args.lockout:
         print(f"§10 lockout: {PER_IP} wrong passwords, then expect 429 (then STOP)")
         # Its own forwarded client IP, so the §9 login can't clear it.
@@ -315,6 +318,61 @@ def authed(p: Polite, rep: Report, base: str, password: str, org: str, https: bo
     p.req("POST", "/logout", headers={"Origin": org})
 
 
+# Owner-only routes a household principal must get 403 on (read-only or
+# refused-before-handler: nothing here changes state for the owner).
+HOUSEHOLD_DENY = [
+    ("GET", "/api/config"), ("GET", "/api/config/model.yml"), ("POST", "/api/config/model.yml/diff"),
+    ("GET", "/api/credentials"), ("GET", "/api/services"), ("GET", "/api/inference/state"),
+    ("GET", "/api/models"), ("GET", "/api/nav/tasks"), ("GET", "/api/nav/activity"),
+    ("GET", "/api/nav/about"), ("GET", "/api/voice/speakers"), ("GET", "/api/voice/clips"),
+    ("POST", "/api/chat/mutate"), ("POST", "/api/alice/restart"), ("GET", "/api/push/subscriptions"),
+]
+
+
+def household(p: Polite, rep: Report, creds: str, org: str) -> None:
+    """§11: a household principal (``user:password``, already past its
+    initial password) reaches chat + its own account, nothing else."""
+    print("§11 household principal: role gate (no LLM traffic)")
+    user, _, password = creds.partition(":")
+    r = p.req("POST", "/login", data={"username": user, "password": password}, headers={"Origin": org})
+    rep.check(r.status_code == 200, f"household login -> {r.status_code}")
+    if r.status_code != 200:
+        return
+    tok = r.cookies.get("alice_console_session")
+    p.c.cookies.clear()
+    p.c.cookies.set("alice_console_session", tok)
+    me = p.req("GET", "/api/me")
+    rep.check(me.status_code == 200 and me.json().get("role") == "household", "household /api/me role")
+    for method, path in HOUSEHOLD_DENY:
+        r = p.req(method, path, headers={"Origin": org, "Content-Type": "application/json"},
+                  content=b"{}" if method == "POST" else None)
+        rep.check(r.status_code == 403, f"household {method} {path} -> {r.status_code}")
+    r = p.req("GET", "/api/account/passkeys")
+    rep.check(r.status_code == 200, f"household own account -> {r.status_code}")
+    p.req("POST", "/logout", headers={"Origin": org})
+    p.c.cookies.clear()
+
+
+def _self_test_household(base: str, auth_file: Path, td: Path) -> Path:
+    """Add a household principal the supported way, take it past its
+    initial password over the (loopback = LAN) console, return creds file."""
+    import re  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+
+    import httpx  # noqa: PLC0415
+
+    out = subprocess.run([sys.executable, str(Path(__file__).with_name("add_principal.py")), "katie",
+                          "--auth", str(auth_file)], capture_output=True, text=True, check=True, timeout=60)
+    initial = re.search(r"^password\s*:\s*(\S+)", out.stdout, re.M).group(1)
+    new = secrets.token_urlsafe(18)
+    with httpx.Client(base_url=base, headers={"Origin": base}) as c:
+        c.post("/login", data={"username": "katie", "password": initial}).raise_for_status()
+        c.post("/api/account/password", json={"current": initial, "new": new}).raise_for_status()
+    f = td / "household"
+    f.write_text(f"katie:{new}")
+    return f
+
+
 def self_test(args: argparse.Namespace) -> int:
     """Run the probe against a local console with fake backends."""
     import tempfile
@@ -334,6 +392,8 @@ def self_test(args: argparse.Namespace) -> int:
         args.password_file, args.lockout, args.rps = str(pw), True, HARD_MAX_RPS
         proc, base = vlb.start_console(root, "statussite", ports, bindir)
         try:
+            args.household_file = str(_self_test_household(
+                base, root / "home/.config/alice-console/auth.json", Path(td)))
             rep = run(base, args)
         finally:
             proc.terminate()
@@ -351,6 +411,7 @@ def main() -> int:
     ap.add_argument("--password-file")
     ap.add_argument("--access-token-file")
     ap.add_argument("--lockout", action="store_true")
+    ap.add_argument("--household-file", help="user:password of a household principal (§11 role gate)")
     ap.add_argument("--as-tunnel", action="store_true",
                     help="emulate cloudflared (run on aimax1 against http://127.0.0.1:8089)")
     args = ap.parse_args()
