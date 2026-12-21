@@ -411,6 +411,114 @@ export function rowIsActionable(row) {
   return typeof row.at === "string" && row.at.length > 0;
 }
 
+// ── Copy (message menu) ──
+// Plain text of a rendered bubble body, as the reader sees it: no markdown
+// syntax, no HTML, no attachment / button chrome. Walks a DOM(-like) tree
+// (nodeType / nodeName / childNodes / nodeValue / className) so it's
+// testable under node with plain objects.
+const COPY_SKIP_TAGS = new Set(["BUTTON", "IMG", "AUDIO", "VIDEO", "SVG", "SCRIPT", "STYLE",
+                                "TEMPLATE", "INPUT", "TEXTAREA", "SELECT"]);
+const COPY_SKIP_CLASS = /(^|\s)(attachment[\w-]*|att-dl|msg-actions-btn|reply-quote|ts)(\s|$)/;
+// Blocks that read as paragraphs (a blank line around them) vs. plain line
+// breaks (list items, table rows, divs).
+const COPY_PARA_TAGS = new Set(["P", "PRE", "BLOCKQUOTE", "UL", "OL", "TABLE", "H1", "H2", "H3",
+                                "H4", "H5", "H6", "HR", "FIGURE", "DL", "DETAILS", "SECTION"]);
+const COPY_LINE_TAGS = new Set(["DIV", "LI", "TR", "THEAD", "TBODY", "DT", "DD", "SUMMARY"]);
+
+export function copyTextOf(node) {
+  const out = [];              // chunks: {t, pre}
+  const last = () => out.length ? out[out.length - 1] : null;
+  const atLineStart = () => { const l = last(); return !l || l.t.endsWith("\n"); };
+  // Make sure the text so far ends with ``n`` line breaks (never stacks).
+  const breakLines = (n) => {
+    const l = last();
+    if (!l) return;
+    if (!l.pre) l.t = l.t.replace(/ +$/, "");   // collapsed-space noise before a break
+    const have = (out.map(c => c.t).join("").match(/\n*$/) || [""])[0].length;
+    if (have < n) out.push({t: "\n".repeat(n - have), pre: false});
+  };
+  const walk = (n, inPre) => {
+    if (!n) return;
+    if (n.nodeType === 3) {
+      let v = String(n.nodeValue || "");
+      if (!inPre) {
+        v = v.replace(/[ \t\r\n\f]+/g, " ");
+        if (atLineStart() || / $/.test((last() || {t: ""}).t)) v = v.replace(/^ /, "");
+      }
+      if (v) out.push({t: v, pre: inPre});
+      return;
+    }
+    if (n.nodeType !== 1 && n.nodeType !== 11) return;
+    const tag = String(n.nodeName || "").toUpperCase();
+    const cls = typeof n.className === "string" ? n.className : "";
+    if (n.nodeType === 1 && (COPY_SKIP_TAGS.has(tag) || COPY_SKIP_CLASS.test(cls))) return;
+    if (tag === "BR") { out.push({t: "\n", pre: false}); return; }
+    const brk = COPY_PARA_TAGS.has(tag) ? 2 : COPY_LINE_TAGS.has(tag) ? 1 : 0;
+    if (brk) breakLines(brk);
+    if ((tag === "TD" || tag === "TH") && !atLineStart()) {
+      const l = last();
+      if (l && !l.pre) l.t = l.t.replace(/ +$/, "");
+      out.push({t: "\t", pre: true});
+    }
+    const pre = inPre || tag === "PRE";
+    for (const c of Array.from(n.childNodes || [])) walk(c, pre);
+    if (brk) breakLines(brk);
+  };
+  walk(node, false);
+  return cleanCopyText(out.map(c => c.t).join(""));
+}
+
+// Whitespace tidy for copied text: nbsp → space, zero-width chars dropped,
+// at most one blank line in a row, trimmed trailing spaces + ends (leading
+// indentation inside a line is kept — it's code).
+export function cleanCopyText(s) {
+  return String(s || "")
+    .replace(/\u00a0/g, " ")
+    .replace(/[\u200b\u200c\u200d\u2060\ufeff]/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/^\n+|\s+$/g, "");
+}
+
+// Synchronous clipboard fallback for non-secure contexts (the LAN http://
+// status site has no navigator.clipboard): a hidden read-only textarea,
+// selected and copied with execCommand inside the tap so iOS allows it.
+export function legacyCopy(text, doc = (typeof document !== "undefined" ? document : null)) {
+  if (!doc || !doc.body) return false;
+  const ta = doc.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");          // no iOS keyboard
+  ta.setAttribute("aria-hidden", "true");
+  ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;"
+    + "opacity:0;font-size:16px;";          // 16px: no iOS zoom-on-focus
+  const active = doc.activeElement;
+  doc.body.appendChild(ta);
+  let ok = false;
+  try {
+    ta.focus({preventScroll: true});
+    ta.select();
+    ta.setSelectionRange(0, text.length);   // iOS ignores select()
+    ok = !!doc.execCommand("copy");
+  } catch { ok = false; }
+  ta.remove();
+  try { if (active && active.focus) active.focus({preventScroll: true}); } catch {}
+  return ok;
+}
+
+// Copy ``text``; resolves true/false. The async Clipboard API in secure
+// contexts; otherwise the synchronous textarea fallback runs right away
+// (still inside the tap). A rejected API call also falls back.
+export function copyToClipboard(text, win = (typeof window !== "undefined" ? window : null)) {
+  const s = String(text || "");
+  const nav = win && win.navigator;
+  if (win && win.isSecureContext && nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+    try {
+      return nav.clipboard.writeText(s).then(() => true, () => legacyCopy(s, win.document));
+    } catch {}
+  }
+  return Promise.resolve(legacyCopy(s, win && win.document));
+}
+
 function plural(n, one, many) {
   return n + " " + (n === 1 ? one : many);
 }

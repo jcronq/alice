@@ -28,6 +28,7 @@
 //
 // Message actions (when ``mutate-url`` and/or ``voice-url`` is set):
 // long-press a bubble on touch, right-click or hover-"⋯" on desktop →
+// Copy (always; plus Copy code per code block) / Reply /
 // Read aloud (voice-url; any message) / Rewind to here / Edit /
 // Delete. The backend mutates the display log AND Alice's real model
 // context (see web_components/alice_chat/history_ops.py), so every
@@ -136,6 +137,8 @@ import {
   LONG_PRESS_MS,
   longPressMoved,
   rowIsActionable,
+  copyTextOf,
+  copyToClipboard,
   replyPreview,
   describeMutation,
   isVideoAttachment,
@@ -404,6 +407,7 @@ const HTML = `
   </div>
   <img class="lb-img" alt="">
 </div>
+<div class="copy-toast" part="copy-toast" role="status" aria-live="polite" hidden>Copied</div>
 <div class="msg-sheet-backdrop" part="sheet-backdrop" hidden>
   <div class="msg-sheet" part="sheet" role="dialog" aria-modal="true" aria-label="Message actions">
     <div class="sheet-excerpt"></div>
@@ -1350,6 +1354,13 @@ const STYLE = `
   z-index: 1000;
 }
 .msg-sheet-backdrop[hidden] { display: none; }
+.copy-toast {
+  position: fixed; left: 50%; bottom: 35%;
+  transform: translateX(-50%); z-index: 1001; pointer-events: none;
+  padding: 8px 16px; border-radius: 999px; background: var(--ac-fg); color: var(--ac-bg);
+  font-size: 0.9rem; font-weight: 600; box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+}
+.copy-toast[hidden] { display: none; }
 .msg-sheet {
   width: 100%;
   max-width: 480px;
@@ -2454,7 +2465,7 @@ export class AliceChatElement extends HTMLElement {
     if (rq) el.appendChild(rq);
     el.appendChild(body);
     el.appendChild(ts);
-    if (rowIsActionable(row) || this._canRead(row) || this._canReply(row)) {
+    if (rowIsActionable(row) || this._canRead(row) || this._canReply(row) || this._canCopy(row)) {
       el.classList.add("actionable");
       const btn = document.createElement("button");
       btn.type = "button";
@@ -3289,6 +3300,33 @@ export class AliceChatElement extends HTMLElement {
     log.addEventListener("touchcancel", end);
   }
 
+  // ── Copy ──
+  // Any message with text: the bubble's rendered plain text (what he sees —
+  // no markdown syntax, no attachment chrome). Copied inside the tap, before
+  // the sheet closes, so iOS's execCommand fallback (plain-http LAN hosts
+  // have no navigator.clipboard) still counts as a user gesture.
+  _canCopy(row) {
+    return !!row && row.variant !== "working-group" && !!String(row.text || "").trim();
+  }
+
+  _copyText(text) {
+    const s = String(text || "");
+    if (!s) return;
+    copyToClipboard(s).then((ok) => {
+      this._flashCopyToast(ok ? "Copied" : "Couldn't copy");
+      if (ok) this._emit("alice-chat-copied", {chars: s.length});
+    });
+  }
+
+  _flashCopyToast(text) {
+    const t = this._shadow.querySelector(".copy-toast");
+    if (!t) return;
+    t.textContent = text;
+    t.hidden = false;
+    clearTimeout(this._copyToastTimer);
+    this._copyToastTimer = setTimeout(() => { t.hidden = true; }, 1600);
+  }
+
   _canRead(row) {
     return !!this._voiceUrl && !!row && row.variant !== "working-group"
       && !!String(row.text || "").trim();
@@ -3304,7 +3342,8 @@ export class AliceChatElement extends HTMLElement {
     log.classList.toggle("actions-on", this._menuOn);
     const bubbleOf = (t) => {
       const el = t && t.closest ? t.closest(".chat-bubble.actionable") : null;
-      return el && el._row && (this._canMutate(el._row) || this._canRead(el._row) || this._canReply(el._row)) ? el : null;
+      return el && el._row && (this._canMutate(el._row) || this._canRead(el._row) || this._canReply(el._row)
+        || this._canCopy(el._row)) ? el : null;
     };
     const cancelPress = () => {
       if (!this._press) return;
@@ -3521,6 +3560,25 @@ export class AliceChatElement extends HTMLElement {
     const row = this._sheetRow;
     const mine = row.from === "jason";
     const items = [];
+    if (this._canCopy(row)) {
+      const el = this._sheetEl;
+      const body = el && el.querySelector(":scope > .body");
+      items.push(this._btn("📋 Copy", "", () => {
+        const text = (body && copyTextOf(body)) || stripLeadingQuoteBlock(String(row.text || "")).rest.trim();
+        this._copyText(text);
+        this._closeMenu();
+      }, "copy"));
+      const blocks = body ? Array.from(body.querySelectorAll("pre")) : [];
+      if (blocks.length && !el.classList.contains("table")) {
+        blocks.forEach((pre, i) => {
+          const label = blocks.length > 1 ? `📋 Copy code ${i + 1}` : "📋 Copy code";
+          items.push(this._btn(label, "", () => {
+            this._copyText(String(pre.textContent || "").replace(/\n$/, ""));
+            this._closeMenu();
+          }, "copy-code"));
+        });
+      }
+    }
     if (this._canRead(row)) {
       // Labelled at creation: painting can't wait for the sheet to be in the
       // DOM (the old isConnected guard left it blank on iOS until a repaint).
