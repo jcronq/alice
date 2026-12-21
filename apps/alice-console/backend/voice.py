@@ -208,6 +208,25 @@ class FasterWhisperSTT:
                 if not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)]
         return clean_transcript(" ".join(kept))
 
+    def words_of(self, x) -> tuple[str, list[tuple[str, float, float]]]:
+        """A 16 kHz float32 array (no padding) → text + (word, start, end)
+        on the array's own timeline. Streaming partials (stream_stt.py)."""
+        y = prepare_clip(x)
+        if y is None:
+            return "", []
+        segments, _info = self._load().transcribe(
+            y, language=getattr(self, "language", "en"), beam_size=1, vad_filter=False,
+            condition_on_previous_text=False, word_timestamps=True,
+        )
+        out: list[tuple[str, float, float]] = []
+        for seg in segments:
+            if seg.no_speech_prob > 0.6 and seg.avg_logprob < -1.0:
+                continue
+            for w in seg.words or []:
+                out.append((w.word.strip(), round(w.start - PAD_S, 3), round(w.end - PAD_S, 3)))
+        text = clean_transcript(" ".join(w for w, _, _ in out))
+        return (text, out) if text else ("", [])
+
 
 SELFTEST_CLIP = Path(__file__).resolve().parents[1] / "assets" / "stt-selftest.wav"
 SELFTEST_TEXT = "Hello Alice, this is a voice test."  # Kokoro af_sarah reading it
@@ -285,7 +304,11 @@ class ParakeetSTT:
         """Text + (word, start s, end s) on the clip's own timeline (the
         PAD_S of leading silence taken off). Same model run as ``transcribe``
         (onnx-asr ``with_timestamps()`` costs no extra time)."""
-        x = prepare_clip(load_clip(path))
+        return self.words_of(load_clip(path))
+
+    def words_of(self, x) -> tuple[str, list[tuple[str, float, float]]]:
+        """``transcribe_words`` on a 16 kHz float32 array (streaming partials)."""
+        x = prepare_clip(x)
         if x is None:
             return "", []
         m = self._load()
@@ -298,19 +321,44 @@ class ParakeetSTT:
         return text, group_words(r.tokens, r.timestamps, getattr(r, "end_timestamps", None), PAD_S)
 
 
+_PUNCT_TOKEN = re.compile(r"^\s*[^\w\s]+\s*$")
+TOKEN_MAX_S = 0.5   # no single token lasts longer (bounds the "until the next token" end)
+LAST_TOKEN_S = 0.25  # the last timed token: no next start to end at (TDT frames are 80 ms; a syllable ~0.2-0.3 s)
+
+
 def group_words(tokens, starts, ends=None, offset: float = 0.0) -> list[tuple[str, float, float]]:
     """SentencePiece tokens (a word starts with " ") → (word, start, end).
-    Without ``ends`` (onnx-asr < 0.13) a token ends where the next starts."""
+
+    Without ``ends`` (onnx-asr < 0.13) a token ends where the next word token
+    starts, but never more than TOKEN_MAX_S after its own start: the word
+    before a pause must not end after it. Punctuation tokens join the text
+    but carry no time: Parakeet emits a sentence's final "." at the very end
+    of the audio, which made the last word "end" wherever the buffer ended
+    (every streamed partial pushed it later, so the turn never ended).
+    """
+    toks = list(tokens or [])
+    starts = [float(x) for x in (starts or [])]
+    m = min(len(toks), len(starts))
+    timed = [i for i in range(m) if not _PUNCT_TOKEN.match(toks[i])]
+    if ends:
+        end_of = {i: min(float(ends[i]), starts[i] + TOKEN_MAX_S) for i in timed if i < len(ends)}
+    else:
+        end_of = {}
+        for k, i in enumerate(timed):
+            nxt = starts[timed[k + 1]] if k + 1 < len(timed) else starts[i] + LAST_TOKEN_S
+            end_of[i] = max(starts[i], min(nxt, starts[i] + TOKEN_MAX_S))
     out: list[list[Any]] = []
-    starts = list(starts or [])
-    if not ends:
-        ends = starts[1:] + [starts[-1] + 0.08] if starts else []
-    for tok, s, e in zip(tokens or [], starts, ends):
+    for i in range(m):
+        tok = toks[i]
+        if i not in end_of:                    # punctuation: text only
+            if out:
+                out[-1][0] += tok.strip()
+            continue
         if tok.startswith(" ") or not out:
-            out.append([tok.strip(), float(s), float(e)])
+            out.append([tok.strip(), starts[i], end_of[i]])
         else:
             out[-1][0] += tok
-            out[-1][2] = float(e)
+            out[-1][2] = end_of[i]
     return [(w, round(max(0.0, s - offset), 3), round(max(0.0, e - offset), 3)) for w, s, e in out if w]
 
 
@@ -494,6 +542,30 @@ class FakeSTT:
         return text, [(w, round(i * step, 3), round((i + 1) * step, 3)) for i, w in enumerate(ws)]
 
 
+    def words_of(self, x) -> tuple[str, list[tuple[str, float, float]]]:
+        """Streaming fake: one word of the fake phrase (cycled) per 300 ms of
+        audio louder than -40 dBFS, so words appear only where there is
+        sound and stop when it does. Deterministic, no model."""
+        import numpy as np
+
+        x = np.asarray(x, dtype="float32")
+        f = STT_RATE * 30 // 1000
+        n = len(x) // f
+        if n == 0:
+            return "", []
+        rms = np.sqrt((x[: n * f].reshape(n, f) ** 2).mean(axis=1))
+        on = list(rms > 0.01)
+        phrase = os.environ.get("ALICE_CONSOLE_VOICE_FAKE_TEXT", "hello alice this is a voice test").split()
+        out: list[tuple[str, float, float]] = []
+        run = 0
+        for i, v in enumerate(on):
+            run = run + 1 if v else 0
+            if run == 10:            # 300 ms of sound → a word
+                out.append((phrase[len(out) % len(phrase)], round((i - 9) * 0.03, 3), round((i + 1) * 0.03, 3)))
+                run = 0
+        return " ".join(w for w, _, _ in out), out
+
+
 class FakeTTS:
     """A short beep, length scaled to the text (max 1.5 s). 440 Hz for
     the live voice; a per-voice pitch when one is named (previews)."""
@@ -508,6 +580,18 @@ class FakeTTS:
 
 
 _ENGINES: dict[str, Any] = {}
+_LAST_ACTIVITY = [time.monotonic()]   # a chat / voice POST or streamed audio (deploy.sh's quiet window)
+
+
+def mark_activity() -> None:
+    _LAST_ACTIVITY[0] = time.monotonic()
+
+
+def idle_s() -> float:
+    """Seconds since the last chat / voice activity (since start if none)."""
+    return round(time.monotonic() - _LAST_ACTIVITY[0], 1)
+
+
 _lang_cache: tuple[float, str] | None = None   # (voice.json mtime, its stt_lang)
 
 
@@ -701,7 +785,7 @@ async def voice_preview(vid: str) -> Response:
 
 @router.post("/transcribe")
 async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> JSONResponse:
-    stt, _ = _require()
+    _require()
     suffix = Path(audio.filename or "clip.webm").suffix[:8] or ".webm"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         path = Path(tmp.name)
@@ -712,6 +796,15 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
                 path.unlink(missing_ok=True)
                 raise HTTPException(status_code=413, detail="recording too long")
             tmp.write(chunk)
+    return JSONResponse(await transcribe_file(path, suffix, n, meta))
+
+
+async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> dict[str, Any]:
+    """The whole /transcribe pipeline on a clip already on disk (deleted
+    after): Silero gate + trim, STT, speaker ID / diarization, names, clip
+    log, voice token. Also conversation mode's final pass on a streamed
+    utterance (stream_stt.py), so both paths send exactly the same thing."""
+    stt, _ = _require()
     stt_path = path
     x = vinfo = None
     x_raw = kept = None    # the untrimmed clip + what trim kept: laughter lives in the cut-outs
@@ -844,7 +937,7 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
         who["clip_id"] = clip_id
         who["text"] = text
         out["voice_token"] = _speaker.issue_token(who)
-    return JSONResponse(out)
+    return out
 
 
 AFFECT_SER_BUDGET_S = 2.0
