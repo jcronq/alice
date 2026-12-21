@@ -385,8 +385,8 @@ const HTML = `
         <button type="button" class="voice-btn modes" part="btn-modes" aria-haspopup="dialog"
                 aria-label="Voice modes" title="Voice modes: conversation, table (rules expert), transcribe">${MODES_SVG}</button>
         <button type="button" class="voice-btn speaker" part="btn-speaker"
-                aria-pressed="false" aria-label="Speak Alice's replies"
-                title="Speak Alice's replies to voice messages">${SPEAKER_SVG}</button>
+                aria-pressed="false" aria-label="Read Alice's replies aloud"
+                title="Read Alice's replies aloud (off: text only)">${SPEAKER_SVG}</button>
         <button type="button" class="voice-btn stop" part="btn-stop-audio"
                 aria-label="Stop speaking" title="Stop speaking" hidden>${STOP_SVG}</button>
         <span class="voice-status" part="voice-status" aria-live="polite"></span>
@@ -3760,6 +3760,7 @@ export class AliceChatElement extends HTMLElement {
     this._voiceBusy = false;    // transcribing
     this._voiceSentAt = 0;      // epoch s of this tab's last voice send (0 = typed)
     this._spoken = new Set();
+    this._speakSince = Date.now() / 1000;  // read-aloud covers replies after this, never history
     this._speakQ = [];          // [{text, res?: Promise<{blob, ms, t0, t1}>}]
     this._speakGen = 0;         // bumped by stop; stale fetches drop out
     this._speakingNow = false;
@@ -3845,7 +3846,7 @@ export class AliceChatElement extends HTMLElement {
       this._speakOn = !this._speakOn;
       try { globalThis.localStorage?.setItem(SPEAK_PREF_KEY, this._speakOn ? "1" : "0"); } catch {}
       this._paintSpeaker();
-      if (this._speakOn) this._unlockAudio(); else this._stopSpeaking();
+      if (this._speakOn) { this._speakSince = Date.now() / 1000; this._unlockAudio(); } else this._stopSpeaking();
     });
     this._stopBtn.addEventListener("click", () => this._convUserStop());
     this.addEventListener("alice-chat-reply", (e) => {
@@ -4130,7 +4131,13 @@ export class AliceChatElement extends HTMLElement {
 
   _maybeSpeak(row) {
     if (!this._voiceUrl || !row) return;
-    if (!shouldSpeakRow(row, {speakOn: this._speakOn, voiceSentAt: this._voiceSentAt, spoken: this._spoken})) return;
+    // Speaker on = every new reply is read aloud, typed or voice. A voice
+    // send keeps its 10 s slack; otherwise only replies after page load /
+    // toggle-on, so opening the chat never reads the backlog.
+    const voice = this._voiceSentAt > this._speakSince;
+    if (!shouldSpeakRow(row, {speakOn: this._speakOn,
+        voiceSentAt: voice ? this._voiceSentAt : this._speakSince,
+        spoken: this._spoken, slackSec: voice ? 10 : 0})) return;
     this._spoken.add(spokenKey(row));
     this._speakMessage(row.text, spokenKey(row));
   }
