@@ -71,6 +71,31 @@ out.panZoomed = lb.clampPan(500, 300, 3, 390);
 out.panZoomedNeg = lb.clampPan(-500, 300, 3, 390);
 out.panInside = lb.clampPan(100, 300, 3, 390);
 
+// Download → share sheet: phones / the installed app with Web Share only.
+const fn = () => {};
+const shareNav = {share: fn, canShare: fn};
+const touch = "(hover: none) and (pointer: coarse)";
+out.sharePhone = lb.prefersShareSave({navigator: shareNav, matchMedia: mm([touch])});
+out.shareApp = lb.prefersShareSave({navigator: {...shareNav, standalone: true}, matchMedia: mm([])});
+out.shareDesktop = lb.prefersShareSave({navigator: shareNav, matchMedia: mm([])});
+out.shareNoCanShare = lb.prefersShareSave({navigator: {share: fn, standalone: true}, matchMedia: mm([touch])});
+out.shareNoApi = lb.prefersShareSave({navigator: {standalone: true}, matchMedia: mm([touch])});
+out.shareNoWin = lb.prefersShareSave(null);
+out.cancelAbort = lb.shareWasCancelled({name: "AbortError"});
+out.cancelNotAllowed = lb.shareWasCancelled({name: "NotAllowedError"});
+out.cancelNone = lb.shareWasCancelled(null);
+
+// Bytes fetch: too big (known size) never fetches; failed fetch → null.
+let fetched = 0;
+const fwin = {navigator: {canShare: () => true}, File,
+  fetch: () => { fetched += 1; return Promise.reject(new Error("net")); }};
+out.bigNull = await lb.shareFileFor(fwin, "/big.mov", "big.mov", {bytes: lb.SHARE_MAX_BYTES + 1});
+out.bigFetched = fetched;
+out.failNull = await lb.shareFileFor(fwin, "/x.png", "x.png");
+out.okFile = await lb.shareFileFor({navigator: {canShare: () => true}, File,
+  fetch: async () => new Response(new Blob([new Uint8Array([1, 2, 3])], {type: "image/png"}))},
+  "/ok.png", "ok.png").then((f) => f && {name: f.name, type: f.type, size: f.size});
+
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -118,3 +143,15 @@ def test_pinch_and_pan(r):
     assert r["panFree"] == 0
     assert r["panZoomed"] == pytest.approx(255) and r["panZoomedNeg"] == pytest.approx(-255)
     assert r["panInside"] == 100
+
+
+def test_share_save_only_on_phones_and_the_app(r):
+    assert r["sharePhone"] and r["shareApp"]
+    assert not any(r[k] for k in ("shareDesktop", "shareNoCanShare", "shareNoApi", "shareNoWin"))
+    assert r["cancelAbort"] and not r["cancelNotAllowed"] and not r["cancelNone"]
+
+
+def test_share_file_fetch(r):
+    assert r["bigNull"] is None and r["bigFetched"] == 0
+    assert r["failNull"] is None
+    assert r["okFile"] == {"name": "ok.png", "type": "image/png", "size": 3}

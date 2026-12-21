@@ -23,6 +23,16 @@ see PROJECT_PROFILE.md):
   swipe UP, ✕, Escape and a backdrop tap close; the page URL never changes.
 * Home-screen app (``navigator.standalone`` faked): no link in the chat —
   file download, file chip, viewer download — replaces the app document.
+* Phones with Web Share (``navigator.share`` / ``canShare`` faked — headless
+  engines have no share sheet): Download (viewer and file buttons) hands the
+  real File to the share sheet (iOS: Save Image / Save to Files) instead of
+  the ``Content-Disposition: attachment`` URL, whose "open with" sheet had no
+  way back to the app; desktop keeps the plain download. The inline image is
+  a bare, uncovered ``<img>`` with the iOS callout on (long-press → Save to
+  Photos), and long-pressing it doesn't open the bubble menu.
+
+Every other test runs with Web Share removed, so the download fallback stays
+covered whatever the engine ships.
 
 ``ALICE_CHAT_SHOTS=<dir>`` saves full-page screenshots (chat + lightbox)
 per profile.
@@ -110,13 +120,17 @@ def console_url(tmp_path_factory):
     saved = {k: getattr(main, k) for k in (
         "CHAT_MODE", "CHAT_ATTACH_DIR", "CHAT_PODMAN_LOG", "CONTAINER_CMD",
         "ALICE_CONTAINER", "_podman_client_cmd", "_load_auth", "_verify_session",
-        "_start_podman_turn")}
+        "_start_podman_turn", "_session_payload")}
     main.CHAT_MODE = "podman-exec"
     main.CHAT_ATTACH_DIR = tmp / "staged"
     main.CHAT_PODMAN_LOG = tmp / "chat.jsonl"
     main._start_podman_turn = lambda prompt, *a, **k: None  # composer sends never run a turn
     main._load_auth = lambda: {"session_key": "c2Vzc2lvbg"}
     main._verify_session = lambda key, s: {"u": "jason", "exp": 9_999_999_999}
+    # Page routes (``/`` → /login redirect) check the multi-user session.
+    _primary = main._principals.primary(main._principals_map())
+    main._session_payload = lambda cookie: (
+        {"u": "jason", "exp": 9_999_999_999, "p": _primary.id, "role": _primary.role} if cookie else None)
     main.app.dependency_overrides[main.require_session] = lambda: {"u": "jason", "exp": 9_999_999_999}
 
     # Jason's earlier uploads, through the real POST path.
@@ -191,7 +205,33 @@ window.matchMedia = (q) => /display-mode:\s*standalone/.test(q)
 """
 
 
-def _open(pw, request, console_url, standalone=False):
+# Default: no Web Share, so the plain-download path is deterministic.
+NO_SHARE_JS = r"""
+for (const k of ['share', 'canShare'])
+  Object.defineProperty(Navigator.prototype, k, {value: undefined, configurable: true, writable: true});
+"""
+
+# A share sheet that records what it was handed. ``window.__shareReject`` =
+# an error name makes the next call reject with it (e.g. NotAllowedError when
+# the tap's activation lapsed while the bytes downloaded).
+FAKE_SHARE_JS = r"""
+window.__shares = [];
+Object.defineProperty(Navigator.prototype, 'canShare', {configurable: true, writable: true,
+  value: (d) => !!(d && Array.isArray(d.files) && d.files.length && d.files.every(f => f instanceof File))});
+Object.defineProperty(Navigator.prototype, 'share', {configurable: true, writable: true,
+  value: async (d) => {
+    const f = d && d.files && d.files[0];
+    if (window.__shareReject) {
+      const name = window.__shareReject; window.__shareReject = null;
+      window.__shares.push({rejected: name});
+      throw new DOMException('fake', name);
+    }
+    window.__shares.push(f ? {name: f.name, type: f.type, size: f.size, n: d.files.length} : {url: d.url});
+  }});
+"""
+
+
+def _open(pw, request, console_url, standalone=False, share=False):
     pid, bname, device = request.param
     base, blobs = console_url
     browser = getattr(pw, bname).launch()
@@ -202,6 +242,7 @@ def _open(pw, request, console_url, standalone=False):
     ctx = browser.new_context(accept_downloads=True, color_scheme="dark", **opts)
     if standalone:
         ctx.add_init_script(STANDALONE_JS)
+    ctx.add_init_script(FAKE_SHARE_JS if share else NO_SHARE_JS)
     host = base.split("//", 1)[1].split(":")[0]
     ctx.add_cookies([{"name": "alice_console_session", "value": "x", "domain": host, "path": "/"}])
     pg = ctx.new_page()
@@ -234,6 +275,16 @@ def page(request, pw, console_url):
 def standalone_page(request, pw, console_url):
     pg, ctx, browser = _open(pw, request, console_url, standalone=True)
     pg.profile += "-standalone"  # type: ignore[attr-defined]
+    yield pg
+    ctx.close()
+    browser.close()
+
+
+@pytest.fixture(params=PROFILES, ids=[p[0] for p in PROFILES])
+def share_page(request, pw, console_url):
+    standalone = request.param[2] is not None  # phones: the installed app
+    pg, ctx, browser = _open(pw, request, console_url, standalone=standalone, share=True)
+    pg.profile += "-share"  # type: ignore[attr-defined]
     yield pg
     ctx.close()
     browser.close()
@@ -529,3 +580,116 @@ def test_standalone_app_never_replaces_document(standalone_page):
     for p in ctx.pages:
         if p is not page:
             p.close()
+
+
+def _shares(page):
+    return page.evaluate("() => window.__shares")
+
+
+def test_phone_download_opens_share_sheet_not_open_with(share_page):
+    """iPhone: viewer Download → share sheet with the image File (Save Image)."""
+    page = share_page
+    if not page.touch:
+        pytest.skip("phone profiles")
+    url0 = page.url
+    page.evaluate("() => { window.__sameDoc = 1; }")
+    n_pages = len(page.context.pages)
+    _open_alice_image(page)
+    assert page.evaluate("""() => getComputedStyle(document.querySelector('alice-chat').shadowRoot
+      .querySelector('.lb-share')).display""") == "none"  # Download IS share here
+    dl = page.locator("alice-chat .lb-dl")
+    _shot(page, "share-viewer")
+    dl.tap()
+    page.wait_for_function("() => window.__shares.length > 0", timeout=5000)
+    got = _shares(page)[-1]
+    assert got == {"name": "render-final.png", "type": "image/png",
+                   "size": len(page.blobs["render-final.png"]), "n": 1}, got
+    assert page.url == url0 and page.evaluate("() => window.__sameDoc") == 1
+    assert len(page.context.pages) == n_pages  # no sheet / tab opened
+    assert page.evaluate(VIEW_JS)["open"]  # still in the viewer, app intact
+    # Video: fetched on tap, then the share sheet (Save Video).
+    _swipe(page, -200, 0)
+    dl.tap()
+    page.wait_for_function("() => window.__shares.length > 1", timeout=10000)
+    assert _shares(page)[-1]["name"] == "walkthrough.mp4"
+    assert page.url == url0 and len(page.context.pages) == n_pages
+
+
+def test_phone_file_download_shares_and_retries_after_lapsed_activation(share_page):
+    page = share_page
+    if not page.touch:
+        pytest.skip("phone profiles")
+    url0 = page.url
+    n_pages = len(page.context.pages)
+    sel = ".chat-bubble.alice .att-file .att-dl"
+    page.evaluate("(s) => document.querySelector('alice-chat').shadowRoot.querySelector(s)"
+                  ".scrollIntoView({block: 'center'})", sel)
+    btn = page.locator("alice-chat " + sel).first
+    page.evaluate("() => { window.__shareReject = 'NotAllowedError'; }")
+    btn.tap()
+    page.wait_for_function("() => window.__shares.length > 0", timeout=5000)
+    page.wait_for_timeout(100)
+    assert btn.get_attribute("data-share") == "ready"
+    assert btn.locator(".dl-label").text_content() == "Save"
+    _shot(page, "share-file-ready")
+    btn.tap()  # bytes cached: shares straight away
+    page.wait_for_function("() => window.__shares.length > 1", timeout=5000)
+    got = _shares(page)[-1]
+    assert got["name"] == "quote.pdf" and got["size"] == len(b"%PDF-1.4\n% fake\n"), got
+    assert btn.get_attribute("data-share") == "" and btn.locator(".dl-label").text_content() == "Download"
+    assert page.url == url0 and len(page.context.pages) == n_pages
+
+
+def test_desktop_keeps_plain_download_even_with_web_share(share_page):
+    page = share_page
+    if page.touch:
+        pytest.skip("desktop only")
+    btn = page.locator("alice-chat .chat-bubble.alice .att-file .att-dl").first
+    with page.expect_download() as dl:
+        btn.click()
+    assert dl.value.suggested_filename == "quote.pdf"
+    assert _shares(page) == []
+
+
+def test_inline_image_is_long_press_savable(share_page):
+    """A real same-origin <img>, nothing on top, iOS callout on, no bubble menu."""
+    page = share_page
+    info = page.evaluate("""() => {
+      const r = document.querySelector('alice-chat').shadowRoot;
+      const img = r.querySelector('.chat-bubble.alice img.attachment');
+      img.scrollIntoView({block: 'center'});
+      const b = img.getBoundingClientRect();
+      const hit = r.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      const cs = getComputedStyle(img);
+      return {tag: img.tagName, sameOrigin: new URL(img.src).origin === location.origin,
+              hit: hit === img, callout: cs.webkitTouchCallout ?? cs.getPropertyValue('-webkit-touch-callout'),
+              bg: getComputedStyle(img.parentElement).backgroundImage,
+              linkHref: img.closest('a') && img.closest('a').getAttribute('href')};
+    }""")
+    assert info["tag"] == "IMG" and info["sameOrigin"] and info["hit"], info
+    assert info["bg"] == "none", info
+    if page.touch:
+        assert info["linkHref"] is None, info  # bare image: Save to Photos menu, not link menu
+        if info["callout"]:  # WebKit exposes it; Chromium doesn't
+            assert info["callout"] == "default", info
+        # Long-press (pointerdown held past the menu delay) stays the OS's.
+        img = page.locator("alice-chat .chat-bubble.alice img.attachment").first
+        box = img.bounding_box()
+        page.evaluate("""([x, y]) => {
+          const r = document.querySelector('alice-chat').shadowRoot;
+          const img = r.querySelector('.chat-bubble.alice img.attachment');
+          img.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, composed: true,
+            pointerType: 'touch', clientX: x, clientY: y, isPrimary: true}));
+        }""", [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2])
+        page.wait_for_timeout(900)
+        assert page.evaluate("""() => { const s = document.querySelector('alice-chat').shadowRoot
+          .querySelector('.msg-sheet-backdrop'); return !!s && !s.hidden
+          && getComputedStyle(s).display !== 'none'; }""") is False
+        page.evaluate("""() => document.querySelector('alice-chat').shadowRoot
+          .querySelector('.chat-bubble.alice img.attachment').dispatchEvent(
+            new PointerEvent('pointerup', {bubbles: true, composed: true, pointerType: 'touch'}))""")
+        # Tap still opens the viewer.
+        _open_alice_image(page)
+    else:
+        assert info["linkHref"], info  # desktop: middle-click / new tab still work
+    _shot(page, "share-chat")
