@@ -102,16 +102,30 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
 ## Profile picture
 
 Avatar menu → **Profile & sign-in** → *Choose picture* (iPhone offers camera / photo
-library) / *Remove* (back to the letter). `backend/avatar.py`: jpg/png/webp, plus
-heic/heif via `pillow-heif` (without it HEIC gets a "pick a JPEG" 415); declared type
-*and* decoded format are checked, 15 MB / 50 MP caps, EXIF-rotated, center-cropped,
-256 px webp. Stored at `<dir of ALICE_CONSOLE_AUTH>/avatars/<user>.webp` (mode 600) —
+library; `accept="image/*,.heic,.heif,.avif"`) → **crop dialog** → *Save* / *Cancel*;
+*Remove* goes back to the letter. `backend/avatar.py`, two steps:
+1. `POST /api/account/avatar/preview` — bytes are **sniffed; the declared type is advisory
+   only**. Decoded with Pillow from a fixed opener list (JPEG incl. MPO — iPhone HDR JPEGs
+   carry the gain map as an MPF 2nd image and Pillow calls them MPO; PNG, WebP,
+   HEIC/HEIF via `pillow-heif` incl. 10-bit → 8-bit, AVIF (Pillow ≥11.2 native), GIF/
+   first frame, BMP, TIFF, JPEG 2000; never EPS etc.). EXIF-rotated, 16-bit → 8-bit, ICC
+   (Display P3) → sRGB, ≤1600 px JPEG (PNG if transparent) held **in memory** under a
+   per-user token (15 min, one per user, 6 total; a restart = pick again). 25 MB / 100 MP caps.
+   Rejects log WARNING `avatar rejected:` with ctype, extension, byte count, first 16 bytes
+   hex, detected kind, exception (metadata only) and the message names what was detected.
+2. Dialog shows `GET …/preview/<token>` (works for HEIC on every browser): square stage,
+   circle mask, drag + pinch (touch) / wheel + slider (desktop) / arrows and +/− (keys).
+   `POST /api/account/avatar/save {token, crop:{x,y,w,h}}` (normalized 0-1, clamped) →
+   crop → 256 px webp. Nothing is written before Save.
+`POST /api/account/avatar` (multipart, center crop, one shot) is kept for API clients.
+Stored at `<dir of ALICE_CONSOLE_AUTH>/avatars/<user>.webp` (mode 600) —
 aimax1 `~/.config/alice-console/avatars/`, Bazzite
 `~/.config/alice-console-experimental/avatars/`. **Each host has its own picture;
 nothing syncs them** (upload on each console you use). Served session-gated at
 `GET /api/account/avatar?v=<sha256[:12]>`; `/api/me.avatar_version` carries the hash.
 `<alice-chat>` renders no user avatars, so the picture is top bar + menu only.
-Browser pass (1440 + 390): `python3 apps/alice-console/scripts/verify_avatar.py --out /tmp/avatar-shots`.
+Browser pass (1440 + 390 touch; Cancel, zoom/drag → Save checks the stored crop, HEIC preview when
+`pillow-heif` is installed): `python3 apps/alice-console/scripts/verify_avatar.py --out /tmp/avatar-shots`.
 
 ## Home-screen app (PWA)
 
