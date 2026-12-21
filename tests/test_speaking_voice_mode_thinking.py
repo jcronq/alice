@@ -251,3 +251,13 @@ def test_console_voice_mode_env(console_main):
     i = cmd.index("ALICE_CLI_VOICE_MODE=counselor")
     assert cmd[i - 1] == "-e"
     assert not any("ALICE_CLI_VOICE_MODE" in a for a in m._podman_client_cmd())
+
+
+def test_build_spec_marks_speaking_turn_env(tmp_path):
+    """Speaking's own tool calls carry ALICE_SPEAKING_TURN=1 (status-chat's
+    reply discriminator); the Anthropic kernel forwards it to the CLI env."""
+    spec = _runner(tmp_path)._build_spec()
+    assert spec.env == {tr_mod.SPEAKING_TURN_ENV: "1"}
+    opts = AnthropicKernel(CapturingEmitter())._build_options(KernelSpec(model="m", env=spec.env))
+    assert opts.env == {"ALICE_SPEAKING_TURN": "1"}
+    assert not AnthropicKernel(CapturingEmitter())._build_options(KernelSpec(model="m")).env

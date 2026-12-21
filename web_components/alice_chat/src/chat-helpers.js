@@ -353,15 +353,41 @@ export function chatTextToHtml(text, repo = "jcronq/alice") {
   const inline = seg => esc(seg)
     .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
     .replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]]/g,
-      u => '<a href="' + u + '" target="_blank" rel="noopener">' + u + "</a>")
+      u => '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + u + "</a>")
     .replace(/(^|[\s(])(\?p=[\w.\-]+)/g, '$1<a href="$2">$2</a>')
     .replace(/(^|[\s(])#(\d+)\b/g,
       (_, p, n) => p + '<a href="https://github.com/' + repo + "/issues/" + n +
-        '" target="_blank" rel="noopener">#' + n + "</a>");
+        '" target="_blank" rel="noopener noreferrer">#' + n + "</a>");
   return String(text || "").replace(/^([-*]) /gm, "• ").split(/(`[^`\n]+`)/)
     .map(part => /^`[^`\n]+`$/.test(part)
       ? "<code>" + esc(part.slice(1, -1)) + "</code>" : inline(part))
     .join("");
+}
+
+// Bare, scheme-less web addresses in plain text ("console.cloud.google.com/
+// apis/credentials") → [{start, end, text, href: "https://…"}]. Conservative:
+// a dotted host ending in a common TLD, optional path; trailing punctuation
+// isn't part of it; emails, "file.py", "e.g." and anything already carrying a
+// scheme (marked autolinks those) are left alone.
+const BARE_TLDS = "com|org|net|io|dev|app|ai|co|gov|edu|me|us|uk|de|ca|so|sh|ly|tv|gg|xyz|cloud|info|page|site|tech|to";
+const BARE_URL_RE = new RegExp(
+  String.raw`(^|[\s(\[<"'])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:` + BARE_TLDS
+  + String.raw`)(?::\d{2,5})?(?:/[^\s<>"']*)?)`, "gi");
+export function bareUrlLinks(text) {
+  const out = [];
+  const t = String(text || "");
+  BARE_URL_RE.lastIndex = 0;
+  let m;
+  while ((m = BARE_URL_RE.exec(t))) {
+    let url = m[2];
+    const start = m.index + m[1].length;
+    const before = t.slice(Math.max(0, start - 3), start);
+    if (/[@/:]$/.test(t.slice(0, start)) || /:\/\/$/.test(before)) continue;   // email / part of a URL
+    url = url.replace(/[.,;:!?)\]}'"]+$/, "");
+    if (!url.includes(".") || /^\d+(\.\d+)+$/.test(url)) continue;
+    out.push({start, end: start + url.length, text: url, href: "https://" + url});
+  }
+  return out;
 }
 
 // ── message actions (rewind / edit / delete) ──────────────────────────
