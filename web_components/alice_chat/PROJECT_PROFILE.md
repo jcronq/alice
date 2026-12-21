@@ -28,6 +28,16 @@ pytest -q web_components/alice_chat/tests/
   and the log pinned; iPhone / iPad / desktop WebKit + desktop Chromium.
   `ALICE_CHAT_SHOTS=<dir>` saves light/dark/keyboard screenshots. Status-site
   import needs `ALICE_FORGE_REPOS=jcronq/alice` in the Playwright container.
+- `test_mic_mute.py` — conversation-mode Mute: track disabled + frames
+  dropped (no VAD / STT), conversation and Alice's playback carry on, an
+  open utterance is cut and sent at the press; Media Session
+  `togglemicrophone` (headset mute) toggles it. Chromium fake mic + local
+  fake backend. `ALICE_CHAT_SHOTS=<dir>` saves muted / unmuted shots.
+  Headset press reality (2026-12): Chrome never routes the AirPods press to
+  pages (only its own PiP / tray buttons fire `togglemicrophone`); Safari
+  has the wiring but behind WebKit's `UseMicrophoneMuteStatusAPI` pref,
+  default OFF since Feb 2025 (bugs.webkit.org/287539). The handler is wired
+  so it starts working the day a browser turns it on.
 - `test_fit_viewport_vv_playwright.py` — the fit-viewport manager against a
   FAKE `window.visualViewport` (iOS event order real browsers can't produce):
   keyboard closes with vv still shrunk/offset and no settled event → full
