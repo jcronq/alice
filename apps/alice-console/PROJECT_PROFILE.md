@@ -99,6 +99,20 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   `python3 apps/alice-console/scripts/verify_nav_redesign.py --out /tmp/nav-shots`; real
   data (read-only) — add `--live-status http://10.20.30.177:8095`.
 
+## Profile picture
+
+Avatar menu → **Profile & sign-in** → *Choose picture* (iPhone offers camera / photo
+library) / *Remove* (back to the letter). `backend/avatar.py`: jpg/png/webp, plus
+heic/heif via `pillow-heif` (without it HEIC gets a "pick a JPEG" 415); declared type
+*and* decoded format are checked, 15 MB / 50 MP caps, EXIF-rotated, center-cropped,
+256 px webp. Stored at `<dir of ALICE_CONSOLE_AUTH>/avatars/<user>.webp` (mode 600) —
+aimax1 `~/.config/alice-console/avatars/`, Bazzite
+`~/.config/alice-console-experimental/avatars/`. **Each host has its own picture;
+nothing syncs them** (upload on each console you use). Served session-gated at
+`GET /api/account/avatar?v=<sha256[:12]>`; `/api/me.avatar_version` carries the hash.
+`<alice-chat>` renders no user avatars, so the picture is top bar + menu only.
+Browser pass (1440 + 390): `python3 apps/alice-console/scripts/verify_avatar.py --out /tmp/avatar-shots`.
+
 ## Home-screen app (PWA)
 
 iPhone: Safari → Share → Add to Home Screen (log in once inside the app; it has

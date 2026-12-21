@@ -414,6 +414,14 @@ def test_status_chat_jason_upload_download_header(site):
         ([], False),
         (["a", "b"], False),
         (["--", "--attach"], True),
+        (["--help"], False),
+        (["-h"], False),
+        (["--verbose", "hi"], False),
+        (["hi", "--bogus"], False),
+        (["--", "--help"], True),
+        (["-v is a fine bullet"], True),
+        (["   "], False),
+        (["--status"], False),
     ],
 )
 def test_status_chat_arg_parsing(argv, ok):
@@ -430,6 +438,27 @@ def test_status_chat_attach_only_and_missing_file(site, tmp_path, monkeypatch):
     n = len(site.chat_log.read_text().splitlines())
     assert ss_cli.main_chat(["x", "--attach", str(tmp_path / "missing.png")]) == 2
     assert len(site.chat_log.read_text().splitlines()) == n  # nothing written
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["-h"], ["--nope", "x"], [""], ["   "], []])
+def test_status_chat_usage_never_posts(site, monkeypatch, capsys, argv):
+    monkeypatch.setenv("STATUS_DIR", str(site.status_dir))
+    before = site.chat_log.read_text() if site.chat_log.exists() else ""
+    assert ss_cli.main_chat(argv) == 2
+    after = site.chat_log.read_text() if site.chat_log.exists() else ""
+    assert after == before
+    assert "status-chat" in capsys.readouterr().err
+
+
+def test_status_chat_wrapper_help_exits_nonzero(tmp_path):
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "STATUS_DIR": str(tmp_path / "status"), "ALICE_SRC": str(repo / "src")}
+    r = subprocess.run([str(repo / "bin" / "status-chat"), "--help"], env=env, capture_output=True, text=True)
+    assert r.returncode == 2
+    assert "--attach" in r.stderr
+    assert not (tmp_path / "status" / ".chat.jsonl").exists()
 
 
 # ── <alice-chat> pure helper: download href ──────────────────────────

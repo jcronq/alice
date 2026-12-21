@@ -3147,6 +3147,7 @@ async def me(session: dict[str, Any] = Depends(require_session)) -> dict[str, An
         "instance": ALICE_CONSOLE_INSTANCE,
         "chat_mode": CHAT_MODE,
         "chat_trace": CHAT_TRACE,
+        "avatar_version": _avatar.avatar_version(_sys_ic.modules[__name__], session["u"]),
     }
 
 
@@ -5611,6 +5612,11 @@ _inference_cache.register(app, _sys_ic.modules[__name__], require_session, FRONT
 
 # ---------- account: change password + passkeys (backend/security.py) ----------
 _security.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+
+# ---------- account: profile picture (backend/avatar.py) ----------
+from . import avatar as _avatar  # noqa: E402
+
+_avatar.register(app, _sys_ic.modules[__name__])
 
 # ---------- voice mode (backend/voice.py) ----------
 #
