@@ -495,6 +495,12 @@ class SignalTransport:
                         await ctx._pre_turn(head)
                         await handle_signal(ctx, batch)
                     finally:
+                        # Send-now chat corrections the turn never drained
+                        # fall back to their own queued turn.
+                        flush = getattr(ctx, "_flush_chat_injects", None)
+                        if flush is not None:
+                            with contextlib.suppress(Exception):
+                                flush()
                         ctx.face.set_idle()
                 # Only on a turn that ran to completion (handle_signal
                 # wrote its turn-log entries). A cancelled turn keeps

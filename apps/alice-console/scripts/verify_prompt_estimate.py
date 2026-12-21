@@ -26,6 +26,7 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 from verify_mobile import LITELLM_PREFIX, mint_cookie
+from _nav import open_tab  # noqa: E402
 
 LABEL_RE = re.compile(
     r"^(?P<done>[\d,]+) / (?P<approx>~?)(?P<total>[\d,]+) tokens \((?P<pct>\d+)%\)(?: · ETA (?P<eta>.+))?$"
@@ -67,7 +68,7 @@ async def main() -> int:
                                 "domain": host, "path": "/"}])
         page = await ctx.new_page()
         await page.goto(a.base + "/", wait_until="domcontentloaded")
-        await page.click('#tabs .tab[data-tab="inference"]')
+        await open_tab(page, 'inference')
         await page.wait_for_selector(".inf-slot", timeout=20000)
         for i in range(a.samples):
             for r in await page.evaluate(READ_JS):

@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from playwright.async_api import async_playwright
+from _nav import open_tab  # noqa: E402
 
 LITELLM_PREFIX = "http://10.20.30.177:4000/"
 # alice-llm-proxy: its /requests/<id> viewer shows prompts — never load it.
@@ -93,8 +94,9 @@ GEOMETRY_JS = """(fields) => {
     if (lab && lab !== a && lab.getBoundingClientRect().height >= 40) continue;
     if (r.height < 40) out.smallTaps.push(`${a.tagName.toLowerCase()}.${[...a.classList].join('.')} h=${Math.round(r.height)}`);
   }
-  for (const t of document.querySelectorAll('#tabs .tab, #logoutBtn')) {
+  for (const t of document.querySelectorAll('#bottomBar .bb-item, #profileBtn')) {
     const r = t.getBoundingClientRect();
+    if (r.width === 0) continue;
     if (r.height < 40) out.smallTaps.push(`nav ${t.textContent.trim()} h=${Math.round(r.height)}`);
   }
   out.smallTaps = [...new Set(out.smallTaps)].slice(0, 20);
@@ -133,12 +135,12 @@ async def main() -> int:
                                     "domain": host, "path": "/"}])
             page = await ctx.new_page()
             await page.goto(a.base + "/", wait_until="domcontentloaded")
-            await page.wait_for_selector('#tabs .tab[data-tab="inference"]')
-            try:  # a real tap — fails if the header overlaps the tab bar
-                await page.click('#tabs .tab[data-tab="inference"]', timeout=5000)
+            await page.wait_for_selector("#profileBtn")
+            try:  # a real tap (avatar → System → Inference) — fails if anything covers it
+                await open_tab(page, 'inference')
             except Exception:
                 failures.append(f"{name}: Inference tab not tappable (covered)")
-                await page.eval_on_selector('#tabs .tab[data-tab="inference"]', "e => e.click()")
+                await page.evaluate("window.consoleActivateTab('inference')")
             try:
                 await page.wait_for_selector(".inf-req-table tbody tr.inf-req-row", timeout=20000)
             except Exception:

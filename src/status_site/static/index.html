@@ -943,6 +943,19 @@ ul.todo-list {
 }
 .pill-btn:hover { background: var(--surface-2); color: var(--text); }
 .todo-pill { margin-left: auto; }
+/* Ask links (``waiting-ask --link`` / ``[label](url)`` in the title):
+ * a tappable pill beside the title. Long labels wrap rather than
+ * overflow the card on a phone. */
+.todo-link {
+  white-space: normal; max-width: 100%;
+  color: var(--accent, var(--link, #3b82f6));
+  border-color: currentColor;
+  min-height: 28px;
+  /* sit above .todo-header::after (the whole-row tap target) */
+  position: relative; z-index: 1;
+}
+.ask-md > p:first-child { margin-top: 0; }
+.ask-md > :last-child { margin-bottom: 0; }
 @media (max-width: 640px) {
   .todo-row { padding: 12px; }
   .todo-meta { order: 2; margin-left: auto; }
@@ -3109,7 +3122,9 @@ function WaitingTable({rows, handZoneMd, cardsHtml, cards, nowMs, needsApprovalS
     table = h(FxTable, {
       columns: [
         {key: "urgency", label: "urgency", cell: r => h(UrgencyPill, {rank: r.urgency})},
-        {key: "text", label: "ask", cell: r => r.text || ""},
+        {key: "text", label: "ask", cell: r => r.md
+          ? h("div", {className: "ask-md", dangerouslySetInnerHTML: {__html: renderMarkdown(r.md)}})
+          : (r.text || "")},
         {key: "created", label: "age", cell: r => ageString(r.created, nowMs)},
       ],
       rows: safe,
@@ -3650,7 +3665,10 @@ function DoneTodayList({prs, asksResolved}) {
     h("h4", {style: {margin: "0 0 .3rem", fontWeight: 500}}, "Asks resolved today"),
     askRows.length
       ? h("ul", null, askRows.map((a, i) =>
-          h("li", {key: a.id || i}, a.text || "(unnamed ask)")))
+          a.md
+            ? h("li", {key: a.id || i, className: "ask-md",
+                dangerouslySetInnerHTML: {__html: renderMarkdown(a.md)}})
+            : h("li", {key: a.id || i}, a.text || "(unnamed ask)")))
       : h("p", {style: {color: "var(--color-fg-muted)", margin: 0}},
           "(no asks resolved today)"),
   );
@@ -3934,22 +3952,37 @@ function nextTabIndex(current, key, count) {
 
 function NavTabs() {
   const [pages, setPages] = useState([]);
+  // Live: re-read pages.json every 5 s while the tab is visible (and at
+  // once when it becomes visible), so a newly published / renamed /
+  // hidden page shows up without a reload. setPages only on a real
+  // change, so the tab row doesn't re-render every poll.
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
+    let cancelled = false, timer = null, sig = null;
+    const load = async () => {
       try {
         const r = await fetch("pages.json?" + Date.now());
         if (!r.ok) return;
         const raw = await r.json();
-        if (cancelled) return;
-        const visible = raw.filter(p => !p.hidden && p.slug !== "index");
+        if (cancelled || !Array.isArray(raw)) return;
+        const visible = raw.filter(p => p && !p.hidden && p.slug !== "index");
         if (!visible.some(p => p.slug === "chat")) {
           visible.push({slug: "chat", title: "Chat"});
         }
+        const next = JSON.stringify(visible.map(p => [p.slug, p.title]));
+        if (next === sig) return;
+        sig = next;
         setPages(visible);
-      } catch (e) { /* nav is best-effort */ }
-    })();
-    return () => { cancelled = true; };
+      } catch (e) { /* nav is best-effort; keep the last list */ }
+    };
+    const sync = () => {
+      clearInterval(timer); timer = null;
+      if (document.hidden) return;
+      load();
+      timer = setInterval(load, 5000);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => { cancelled = true; clearInterval(timer); document.removeEventListener("visibilitychange", sync); };
   }, []);
   const route = useHashRoute();
   const current = route.route === "review" ? "review-" + route.slug : route.route;
@@ -4675,6 +4708,18 @@ function TodoCard({item, onItemChange}) {
       },
         h("strong", null, item.title),
       ),
+      // Links live OUTSIDE the header <button> (an <a> inside a button
+      // isn't tappable on mobile). Asks carry them in ``links``.
+      (item.links || []).filter(l => l && /^https?:\/\//i.test(l.url || "")).map((l, i) =>
+        h("a", {
+          key: "lnk" + i,
+          className: "pill-btn todo-link",
+          href: l.url,
+          target: "_blank",
+          rel: "noopener",
+          "data-testid": "todo-link-" + item.id,
+          onClick: e => e.stopPropagation(),
+        }, l.label || "Open →")),
       h("span", {className: "todo-meta"}, item.when || ""),
       h("span", {className: "todo-pill", "aria-hidden": "true"},
         expanded ? "Hide" : "Reply"),
@@ -4891,6 +4936,8 @@ function App() {
       history: "/api/chat",
       stream: "/api/chat/stream?k=" + kq,
       "instance-id": "status-site",
+      // Queued bubbles get "Send now" (jump into the running turn).
+      "send-now-url": "/api/chat/send-now?k=" + kq,
       "poll-ms": "4000",
       // App-like page: header pinned, composer pinned, only the log
       // scrolls (see the html.ac-fit-viewport rules in <style>).

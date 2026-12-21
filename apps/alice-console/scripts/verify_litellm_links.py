@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 from playwright.async_api import async_playwright
+from _nav import open_tab  # noqa: E402
 
 LITELLM_PREFIX = "http://10.20.30.177:4000/"
 
@@ -60,7 +61,7 @@ async def main() -> int:
                                 "domain": host, "path": "/"}])
         page = await ctx.new_page()
         await page.goto(f"{a.base}/#inference")
-        await page.click('button.tab[data-tab="inference"]')
+        await open_tab(page, 'inference')
         await page.wait_for_selector(".inf-req-table tbody tr", timeout=20000)
         await page.wait_for_timeout(7000)
         shot = a.out / f"inf-litellm-links-{time.strftime('%Y%m%d-%H%M%S')}.png"

@@ -30,6 +30,7 @@ from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify_mobile import LITELLM_PREFIX, mint_cookie  # noqa: E402
+from _nav import open_tab  # noqa: E402
 
 VIEWPORTS = [("1440x900", 1440, 900, False), ("390x844", 390, 844, True)]
 
@@ -73,7 +74,7 @@ async def main() -> int:
                                     "domain": host, "path": "/"}])
             page = await ctx.new_page()
             await page.goto(a.base + "/#inference", wait_until="domcontentloaded")
-            await page.click('#tabs .tab[data-tab="inference"]')
+            await open_tab(page, 'inference')
             try:
                 await page.wait_for_selector("#infCachePanel .icache-server", timeout=20000)
             except Exception:

@@ -38,6 +38,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_local_backends as vlb  # noqa: E402
+from _nav import open_tab  # noqa: E402
 
 SYNTHETIC = {
     "providers": {
@@ -140,8 +141,8 @@ POP_JS = """() => {
 
 async def open_providers(page, base: str) -> None:
     await page.goto(f"{base}/#config")
-    await page.wait_for_selector(".tabs", timeout=10000)
-    await page.locator('.tab[data-tab="config"]').click()
+    await page.wait_for_selector("#profileBtn", timeout=10000)
+    await open_tab(page, 'config')
     await page.locator('.config-section-btn[data-section="providers"]').click()
     await page.wait_for_selector(".pm-model", timeout=10000)
 
@@ -151,7 +152,7 @@ async def login(page, base: str) -> None:
     await page.fill("#username", "jason")
     await page.fill("#password", vlb.PASSWORD)
     await page.click('.login-form button[type="submit"]')
-    await page.wait_for_selector(".tabs", timeout=10000)
+    await page.wait_for_selector("#profileBtn", timeout=10000)
 
 
 async def check_viewport(browser, base, name, w, h, touch, out: Path) -> list[str]:

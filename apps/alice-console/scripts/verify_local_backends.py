@@ -41,6 +41,7 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
+from _nav import open_tab  # noqa: E402
 
 APP_DIR = Path(__file__).resolve().parents[1]
 TABS = ["chat", "config", "services", "inference", "models", "credentials", "account"]
@@ -271,7 +272,7 @@ async def check_instance(base: str, mode: str, out: Path, backend_sends) -> list
         await page.fill("#username", "jason")
         await page.fill("#password", PASSWORD)
         await page.click('.login-form button[type="submit"]')
-        await page.wait_for_selector(".tabs", timeout=10000)
+        await page.wait_for_selector("#profileBtn", timeout=10000)
         chip = await page.locator("#instanceOption").text_content()
         want_inst = "experimental" if mode == "podman-exec" else "production"
         if chip != want_inst:
@@ -290,7 +291,7 @@ async def check_instance(base: str, mode: str, out: Path, backend_sends) -> list
         for phase in ("before-reload", "after-reload"):
             if phase == "after-reload":
                 await page.reload()
-                await page.wait_for_selector(".tabs", timeout=10000)
+                await page.wait_for_selector("#profileBtn", timeout=10000)
                 try:
                     await page.locator("alice-chat").locator(".chat-bubble", has_text=reply).first.wait_for(timeout=10000)
                 except Exception:
@@ -304,7 +305,7 @@ async def check_instance(base: str, mode: str, out: Path, backend_sends) -> list
             fails.append(f"{mode}: backend received {n} sends (want 1)")
 
         for tab in TABS:
-            await page.click(f'.tab[data-tab="{tab}"]')
+            await open_tab(page, tab)
             if tab == "inference":
                 try:
                     await page.wait_for_selector(".inf-card .inf-card-pills", timeout=10000)
@@ -328,7 +329,7 @@ async def check_instance(base: str, mode: str, out: Path, backend_sends) -> list
             await page.screenshot(path=str(out / f"{mode}-{tab}.png"), full_page=True)
         await page.set_viewport_size(PHONE)
         for tab in ("chat", "inference"):
-            await page.click(f'.tab[data-tab="{tab}"]')
+            await open_tab(page, tab)
             await page.wait_for_timeout(1500)
             await page.screenshot(path=str(out / f"{mode}-{tab}-phone.png"), full_page=True)
         if errors:

@@ -29,6 +29,7 @@ from pathlib import Path
 
 from status_site.server import Config, archive_done, now_iso, thread_id
 from status_site.sources.common import (
+    DEFAULT_LINK_LABEL,
     asks_path as _asks_path,
     new_ask_id,
     read_asks,
@@ -75,6 +76,10 @@ CHAT_USAGE = """status-chat "text" [--attach PATH]... — post a reply into the 
                             read aloud). Without it a post is the open chat
                             turn's ``reply`` only when it comes from
                             Speaking's own turn ($ALICE_SPEAKING_TURN=1).
+  --thread NAME             post into NAME's own console chat thread (e.g.
+                            ``--thread katie``) instead of Jason's. Use the
+                            name the chat surface's footer gives you.
+                            ``--thread jason`` = the default thread.
 """
 
 # Speaking's turn runner sets this in its own kernel env (never a
@@ -93,13 +98,17 @@ def upload_dir() -> Path:
     return status_dir().parent / "status-uploads"
 
 
-def _parse_chat_args(args: list[str]) -> tuple[str, list[str], bool] | None:
-    """``[text] [--attach P]... [--status]`` in any order; ``--`` ends
-    options. Hand-rolled (not argparse) so a reply that starts with ``-``
-    (a markdown bullet) still posts as text. ``None`` = usage error."""
+def _parse_chat_args(args: list[str]) -> tuple[str, list[str], bool, str | None] | None:
+    """``[text] [--attach P]... [--status] [--thread NAME]`` in any order;
+    ``--`` ends options. Hand-rolled (not argparse) so a reply that starts
+    with ``-`` (a markdown bullet) still posts as text. ``None`` = usage
+    error. The 4th item is the validated thread (``None`` = default)."""
+    from status_site.server import ReplyError, chat_thread
+
     texts: list[str] = []
     attach: list[str] = []
     force_status = False
+    thread_raw: str | None = None
     i = 0
     opts = True
     while i < len(args):
@@ -115,15 +124,37 @@ def _parse_chat_args(args: list[str]) -> tuple[str, list[str], bool] | None:
             attach.append(a.split("=", 1)[1])
         elif opts and a == "--status":
             force_status = True
+        elif opts and a == "--thread":
+            if i + 1 >= len(args) or thread_raw is not None:
+                return None
+            thread_raw = args[i + 1]
+            i += 1
+        elif opts and a.startswith("--thread="):
+            if thread_raw is not None:
+                return None
+            thread_raw = a.split("=", 1)[1]
+        elif opts and (a == "-h" or (a.startswith("--") and len(a) > 2)):
+            # --help / -h, or any unknown --flag: usage, never post it as
+            # text (``status-chat --help`` once landed in Jason's chat).
+            # A literal leading ``--word`` can still be sent after ``--``.
+            return None
         else:
             texts.append(a)
         i += 1
     if len(texts) > 1:
         return None
     text = texts[0].strip() if texts else ""
-    if not text and not attach:
+    if not text and not attach:  # never post an empty bubble
         return None
-    return text, attach, force_status
+    thread: str | None = None
+    if thread_raw is not None:
+        if not thread_raw:
+            return None
+        try:
+            thread = chat_thread(thread_raw)
+        except ReplyError:
+            return None
+    return text, attach, force_status, thread
 
 
 def store_chat_attachments(paths: list[str], root: Path) -> list[dict]:
@@ -212,7 +243,7 @@ def main_chat(argv: list[str] | None = None) -> int:
     if parsed is None:
         print(CHAT_USAGE, file=sys.stderr)
         return 2
-    text, attach, force_status = parsed
+    text, attach, force_status, thread = parsed
     record: dict = {
         "id": uuid.uuid4().hex,
         "from": "alice",
@@ -229,11 +260,20 @@ def main_chat(argv: list[str] | None = None) -> int:
         record["attachments"] = files
     d = status_dir()
     d.mkdir(parents=True, exist_ok=True)
-    record.update({"kind": "status"} if force_status else _chat_post_kind(d))
-    with open(d / ".chat.jsonl", "a") as f:
+    if thread is not None:
+        # A principal's own thread: speaking's chat-status sidecar tracks
+        # Jason's thread only, so don't consult it. Speaking's own turn
+        # posts the reply; anything else is a status post.
+        speaking = os.environ.get(SPEAKING_TURN_ENV) == "1"
+        record["kind"] = "reply" if speaking and not force_status else "status"
+        log = d / f".chat-{thread}.jsonl"
+    else:
+        record.update({"kind": "status"} if force_status else _chat_post_kind(d))
+        log = d / ".chat.jsonl"
+    with open(log, "a") as f:
         f.write(json.dumps(record) + "\n")
     n = len(record.get("attachments") or [])
-    print("posted to chat" + (f" (+{n} attachment{'s' if n != 1 else ''})" if n else ""))
+    print(("posted to chat" + (f" ({thread}'s thread)" if thread else "")) + (f" (+{n} attachment{'s' if n != 1 else ''})" if n else ""))
     return 0
 
 
@@ -251,13 +291,34 @@ def _write_asks(path: Path, records: list[dict]) -> None:
     tmp.replace(path)
 
 
+def _parse_link_arg(raw: str) -> dict | None:
+    """``URL`` or ``LABEL=URL`` → ``{"label", "url"}`` (``None`` if the
+    URL isn't http(s)). A bare URL may itself contain ``=`` (query
+    strings), so only split on ``=`` when the arg doesn't start with a
+    scheme."""
+    raw = raw.strip()
+    label = ""
+    url = raw
+    if not raw.lower().startswith(("http://", "https://")) and "=" in raw:
+        label, url = (p.strip() for p in raw.split("=", 1))
+    if not url.lower().startswith(("http://", "https://")) or any(c.isspace() for c in url):
+        return None
+    return {"label": label or DEFAULT_LINK_LABEL, "url": url}
+
+
 def main_waiting_ask(argv: list[str] | None = None) -> int:
     """Append / resolve / list waiting-on-you asks.
 
     Usage:
       waiting-ask "<text>"           append a new pending ask (prints id)
+      waiting-ask "<text>" --step "do X" --step "do Y" --link "Open=https://…"
       waiting-ask --resolve <id>     mark an ask resolved
       waiting-ask --list             print unresolved asks, oldest first
+
+    ``<text>`` may contain real newlines: line 1 is the bullet
+    (``**Verb object**: short context``), further lines nest under it
+    (``1. step`` → numbered sub-list, ``- detail`` → sub-bullets, plain
+    lines → indented paragraph). JSON-encoding keeps them as ``\n``.
     """
     parser = argparse.ArgumentParser(
         prog="waiting-ask",
@@ -281,7 +342,26 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "text",
         nargs="?",
-        help="Ask text. Required unless --resolve or --list is used.",
+        help=(
+            "Ask text. Required unless --resolve or --list is used. Line 1 "
+            "is the bullet; further lines (real newlines) render nested "
+            "under it: '1. step' -> numbered list, '- x' -> sub-bullet."
+        ),
+    )
+    parser.add_argument(
+        "--step",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="Append a numbered step (repeatable): rendered as '1. TEXT', '2. …'.",
+    )
+    parser.add_argument(
+        "--link",
+        metavar="[LABEL=]URL",
+        help=(
+            "Attach a tappable link, shown after the ask as 'Open →' "
+            "(or LABEL). http(s) URLs only."
+        ),
     )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
 
@@ -296,7 +376,13 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
             print("(no pending asks)")
             return 0
         for r in pending:
-            print(f"{r.get('id', '?')}: {r.get('text', '').strip()}")
+            first, *rest = (str(r.get("text") or "").strip() or "?").splitlines()
+            print(f"{r.get('id', '?')}: {first}")
+            for ln in rest:
+                print(f"    {ln}")
+            link = r.get("link") if isinstance(r.get("link"), dict) else None
+            if link and link.get("url"):
+                print(f"    [{link.get('label') or 'link'}] {link['url']}")
         return 0
 
     if args.resolve:
@@ -333,12 +419,28 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
     if not text:
         parser.print_help(sys.stderr)
         return 2
+    steps = [st.strip() for st in args.step if st and st.strip()]
+    if steps:
+        text += "\n" + "\n".join(
+            f"{i}. {' '.join(st.split())}" for i, st in enumerate(steps, 1)
+        )
+    link = None
+    if args.link:
+        link = _parse_link_arg(args.link)
+        if link is None:
+            print(
+                f"waiting-ask: --link needs an http(s) URL, got {args.link!r}",
+                file=sys.stderr,
+            )
+            return 2
     record = {
         "id": new_ask_id(),
         "text": text,
         "created": now_iso(),
         "resolved": False,
     }
+    if link:
+        record["link"] = link
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as f:
         f.write(json.dumps(record, sort_keys=True) + "\n")
