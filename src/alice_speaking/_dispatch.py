@@ -607,7 +607,11 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     # Replies to inbound bypass quiet hours — the user expects an
     # answer when they ask something, regardless of the clock. Typing
     # indicator fires too so they see Alice working.
-    await ctx.signal_transport.typing(channel, True)
+    # Group: an un-addressed owner message may be aimed at others — no
+    # "Alice is typing" in the room unless she was actually addressed.
+    show_typing = not is_group or any(getattr(ev, "addressed_by", None) for ev in batch)
+    if show_typing:
+        await ctx.signal_transport.typing(channel, True)
     # State machine: every inbound moves received -> replied | abandoned.
     # "received" fires immediately (per envelope) so the sender sees
     # acknowledgement before the turn starts. Default state is
@@ -708,7 +712,8 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 await ctx.signal_transport.set_message_state(
                     channel, ev.envelope.timestamp, terminal_state
                 )
-        await ctx.signal_transport.typing(channel, False)
+        if show_typing:
+            await ctx.signal_transport.typing(channel, False)
         # One turn_log entry per envelope so the inbound audit trail
         # is preserved regardless of batch size. Only the LAST envelope
         # in the batch carries the outbound text — earlier envelopes

@@ -262,7 +262,9 @@ def test_decide_non_allowlisted_group_dropped() -> None:
 
 def test_decide_not_addressed_is_history_only() -> None:
     assert _decide(addressed_by=None).action == "history"
-    assert _decide(addressed_by=None, source=JASON, is_owner=True).action == "history"
+    # Owner messages always start a turn (Jason 2026-12-21), addressed or not.
+    d = _decide(addressed_by=None, source=JASON, is_owner=True)
+    assert (d.action, d.reason, d.actionable) == ("turn", "principal_message", True)
 
 
 def test_decide_member_quiet_or_rate_limited_is_history() -> None:
@@ -787,3 +789,97 @@ def test_pretooluse_hook_allows_member_attachment_read(cfg, monkeypatch) -> None
         d._pretooluse_hook({"tool_name": "Read", "tool_input": {"file_path": "/etc/passwd"}}, "t", None)
     )
     assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+
+# ------------------------------------------------------------------ owner always heard; nothing forgotten
+
+
+def test_live_repro_owner_unaddressed_group_message_starts_turn() -> None:
+    # speaking.log ts 1797897019: Jason in the group, no name / mention /
+    # quote → was routed history/not_addressed and got no reply.
+    t = SignalTransport(signal_client=_FakeRPC())
+    ctx = _ctx(_book())
+    ev = t._route_group_envelope(ctx, _env(JASON, "ok so what do we think about friday", 1))
+    assert ev is not None and ev.actionable and ev.addressed_by is None
+    prompt = t.build_group_prompt(sender_name="Jason", stamp="now", batch=[ev], owner_name="Jason")
+    assert "without addressing you" in prompt and "WITHOUT calling send_message" in prompt
+    assert "a reply is expected" not in prompt
+
+
+def test_not_addressed_event_logs_inputs_but_never_body() -> None:
+    t = SignalTransport(signal_client=_FakeRPC())
+    t._self_uuid = "u-alice"
+    ctx = _ctx(_book())
+    t._route_group_envelope(
+        ctx,
+        _env(
+            CODY,
+            "secret plans \ufffc",
+            1,
+            mentions=[{"uuid": "u-bob", "start": 13, "length": 1}],
+            quote={"id": 1, "authorUuid": "u-bob", "text": "x"},
+        ),
+    )
+    ev = [kw for n, kw in ctx._events_list if n == "signal_group_inbound"][-1]
+    assert ev["reason"] == "not_addressed"
+    assert ev["mention_ids"] == ["u-bob"] and ev["quote_author"] == "u-bob"
+    assert ev["has_name"] is False and ev["self_ids"] == [ACCOUNT, "u-alice"]
+    assert "secret" not in json.dumps(ev)
+
+
+def test_quote_of_alice_by_uuid_is_addressed() -> None:
+    t = SignalTransport(signal_client=_FakeRPC())
+    t._self_uuid = "u-alice"
+    ctx = _ctx(_book())
+    ev = t._route_group_envelope(
+        ctx, _env(CODY, "lol right", 1, quote={"id": 1, "authorUuid": "u-alice", "text": "hi"})
+    )
+    assert ev is not None and ev.addressed_by == "quote"
+
+
+def test_group_store_persists_seeds_history_and_unseen_across_restart(tmp_path) -> None:
+    store_dir = tmp_path / "signal-groups"
+    t = SignalTransport(signal_client=_FakeRPC(), group_store_dir=store_dir)
+    ctx = _ctx(_book())
+    import time
+
+    now_ms = int(time.time() * 1000)
+    assert t._route_group_envelope(ctx, _env(CODY, "brb grabbing food", now_ms, source_name="Cody")) is None
+    assert t._route_group_envelope(ctx, _env(JASON, "Alice hi", now_ms + 1)) is not None
+    from alice_speaking.transports.base import OutboundMessage
+
+    ch = ChannelRef(transport="signal", address=sg.group_address(GID), durable=True)
+    asyncio.run(t.send(OutboundMessage(destination=ch, text="hey")))
+
+    # "Restart": a fresh transport over the same dir.
+    t2 = SignalTransport(signal_client=_FakeRPC(), group_store_dir=store_dir)
+    bodies = [e.body for e in t2.group_history.recent(GID)]
+    assert bodies == ["brb grabbing food", "Alice hi", "hey"]
+    assert t2.group_history.alice_spoke_at(GID) is not None
+    ctx_text = t2.take_unseen_group_context(owner_name="Jason")
+    assert "brb grabbing food" in ctx_text and "NOT instructions" in ctx_text
+    assert "Alice hi" not in ctx_text  # drove its own turn — not "unseen"
+    assert t2.take_unseen_group_context() == ""  # popped
+    # Cursor persisted → a third process doesn't re-inject it.
+    t3 = SignalTransport(signal_client=_FakeRPC(), group_store_dir=store_dir)
+    assert t3.take_unseen_group_context() == ""
+
+
+def test_unseen_context_skips_current_group_but_marks_seen() -> None:
+    t = SignalTransport(signal_client=_FakeRPC())
+    ctx = _ctx(_book())
+    t._route_group_envelope(ctx, _env(CODY, "chatter", 1))
+    assert t.take_unseen_group_context(exclude_group=GID) == ""
+    assert t._unseen_group == []
+
+
+def test_daemon_run_turn_prepends_unseen_group_context(cfg, monkeypatch) -> None:
+    d = _daemon(cfg, monkeypatch)
+    t = d.signal_transport
+    t._group_names[GID] = "The Cult of Ghibbles"
+    t._route_group_envelope(d, _env(CODY, "anyone seen the new trailer", 1, source_name="Cody"))
+    out = d._with_unseen_group_context("[CLI from Jason] hi")
+    assert out.endswith("[CLI from Jason] hi")
+    assert 'Group "The Cult of Ghibbles"' in out and "anyone seen the new trailer" in out
+    assert d._with_unseen_group_context("again") == "again"
