@@ -53,9 +53,11 @@ def auth(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "AUTH_FILE", f)
     main.app.dependency_overrides.pop(main.require_session, None)
     sec.LIMITER.reset()
+    sec.PRINCIPAL_LIMITER.reset()
     sec.CHALLENGES.clear()
     yield f
     sec.LIMITER.reset()
+    sec.PRINCIPAL_LIMITER.reset()
     sec.CHALLENGES.clear()
 
 
@@ -74,6 +76,7 @@ def _login(c: TestClient, password: str = PASSWORD, **kw):
 PUBLIC = {
     "/", "/login", "/login.js", "/passkey.js", "/login/passkey/options",
     "/login/passkey/verify", "/logout", "/healthz", "/favicon.ico",
+    "/setup", "/setup.js", "/setup/passkey/options", "/setup/passkey/verify",
     "/style.css", "/app.js", "/nav.js", "/account.js", "/voice_config.js", "/pi_models_form.js",
     "/inference_cache.js", "/inference_cache.css",
     "/manifest.webmanifest", "/apple-touch-icon.png", "/icons/icon-192.png",
@@ -261,11 +264,17 @@ def test_cf_connecting_ip_only_from_loopback(auth):
     assert _login(lan, headers={"CF-Connecting-IP": "203.0.113.200"}).status_code == 429
 
 
-def test_global_cap(auth, monkeypatch):
-    monkeypatch.setattr(sec.LIMITER, "global_max", 6)
+def test_per_principal_cap_not_global(auth, monkeypatch):
+    # A spray at one username from many addresses stops at that username's
+    # bucket (CozyHem red-team lesson: no global bucket anyone can fill).
+    monkeypatch.setattr(sec.PRINCIPAL_LIMITER, "per_ip", 6)
     for i in range(6):
         _login(_client((f"10.9.0.{i}", 1)), "wrong")
     assert _login(_client(("10.9.1.1", 1))).status_code == 429
+    for i in range(40):
+        _client((f"10.7.{i}.1", 1)).post("/login", data={"username": f"x{i}", "password": "y"})
+    sec.PRINCIPAL_LIMITER.reset()
+    assert _login(_client(("10.9.1.2", 1))).status_code == 200
 
 
 def test_success_clears_ip_and_wrong_username_rejected(auth):
@@ -624,9 +633,10 @@ def test_sessions_revoke_kills_other_cookies(auth):
     assert b.get("/api/me").status_code == 401
 
 
-def test_passkeys_only_on_tunnel_hostname_over_https(auth):
-    # LAN https name, and the tunnel name over plain http (spoofed Host).
-    for base in ("https://console-home.jcronq.com", "http://console.jcronq.com"):
+def test_passkeys_only_on_our_hostnames_over_https(auth):
+    # Plain http on either passkey host (spoofed Host), a LAN IP, a LAN name.
+    for base in ("http://console-home.jcronq.com", "http://console.jcronq.com",
+                 "http://10.20.30.177:8089", "https://aimax1.lan"):
         c = _client(LAN, base=base)
         _login(c)
         assert c.post("/api/account/passkeys/register/options").status_code == 400, base
@@ -634,7 +644,7 @@ def test_passkeys_only_on_tunnel_hostname_over_https(auth):
 
 
 def test_password_spray_does_not_lock_out_passkey_login(auth, monkeypatch):
-    monkeypatch.setattr(sec.LIMITER, "global_max", 3)
+    monkeypatch.setattr(sec.PRINCIPAL_LIMITER, "per_ip", 3)
     for i in range(3):
         _login(_client((f"10.9.0.{i}", 1)), "wrong")
     assert _login(_client(("10.9.1.1", 1))).status_code == 429

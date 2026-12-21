@@ -51,6 +51,10 @@
     } catch { return; }
     const me = await fetch("/api/me", { credentials: "same-origin" }).then((r) => r.json()).catch(() => null);
     if (me && me.username) $("#pwUsername").value = me.username;
+    const pwSec = $("#passwordSection");
+    if (pwSec) pwSec.hidden = !!(me && me.passkey_only);
+    const rl = $("#remoteLinkBtn");
+    if (rl) rl.hidden = location.hostname !== "console-home.jcronq.com";
     list.replaceChildren();
     for (const p of data.passkeys || []) {
       const li = document.createElement("li");
@@ -62,7 +66,12 @@
       del.textContent = "Remove";
       del.addEventListener("click", async () => {
         if (!confirm(`Remove passkey "${p.label}"?`)) return;
-        await fetch(`/api/account/passkeys/${encodeURIComponent(p.id)}/delete`, { method: "POST", credentials: "same-origin" });
+        const r = await fetch(`/api/account/passkeys/${encodeURIComponent(p.id)}/delete`, { method: "POST", credentials: "same-origin" });
+        if (!r.ok) {
+          let d = `failed (${r.status})`;
+          try { d = (await r.json()).detail || d; } catch {}
+          say(pkMsg, false, d);
+        }
         loadPasskeys();
       });
       li.append(name, del);
@@ -89,6 +98,27 @@
     }
   });
 
+  // Away-from-home passkey: a 15-minute link for console.jcronq.com, minted
+  // from a fresh sign-in here at home (backend/setup_links.py).
+  $("#remoteLinkBtn")?.addEventListener("click", async () => {
+    const out = $("#remoteLinkOut");
+    out.hidden = true;
+    try {
+      const r = await fetch("/api/account/setup-link/remote", { method: "POST", credentials: "same-origin" });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { say(out, false, j.detail || `failed (${r.status})`); return; }
+      out.replaceChildren();
+      const a = document.createElement("a");
+      a.href = j.url;
+      a.textContent = "Open this on this phone within 15 minutes";
+      out.append(a);
+      out.className = "account-msg ok";
+      out.hidden = false;
+    } catch (ex) {
+      say(out, false, "Network error: " + ex.message);
+    }
+  });
+
   // ---- sessions ----
   const revokeMsg = $("#revokeMsg");
   $("#revokeBtn")?.addEventListener("click", async () => {
@@ -97,7 +127,9 @@
     try {
       const r = await fetch("/api/account/sessions/revoke", { method: "POST", credentials: "same-origin" });
       if (r.status === 401) { location.href = "/login"; return; }
-      say(revokeMsg, r.ok, r.ok ? "Done. Every other session is signed out." : `failed (${r.status})`);
+      let d = `failed (${r.status})`;
+      if (!r.ok) { try { d = (await r.json()).detail || d; } catch {} }
+      say(revokeMsg, r.ok, r.ok ? "Done. Every other session is signed out." : d);
     } catch (ex) {
       say(revokeMsg, false, "Network error: " + ex.message);
     }

@@ -47,6 +47,7 @@ import secrets
 import shutil
 import subprocess
 import time
+from urllib.parse import urlsplit
 import uuid
 from collections import deque
 from datetime import datetime, timezone
@@ -435,27 +436,17 @@ def _session_payload(cookie: str | None) -> dict[str, Any] | None:
         payload = _verify_session(_b64d(auth["session_key"]), cookie)
         if payload is None or payload.get("u") != auth.get("username"):
             return None
-        if payload.get("ic") and not _initial_password_live(auth):
-            return None  # initial password replaced or expired: that session is over
         payload["p"], payload["role"] = p.id, p.role
         return payload
     except Exception:
         return None
 
 
-def _initial_password_live(auth: dict[str, Any]) -> bool:
-    """An unexpired initial (handed-over) password is set on this account
-    (scripts/add_principal.py writes ``initial_password: {expires}``)."""
-    ip = auth.get("initial_password")
-    if not isinstance(ip, dict):
-        return False
-    try:
-        exp = datetime.fromisoformat(str(ip.get("expires")))
-    except ValueError:
-        return False
-    if exp.tzinfo is None:
-        return False
-    return exp > datetime.now(timezone.utc)
+def passkey_only() -> bool:
+    """``ALICE_CONSOLE_PASSKEY_ONLY=1`` (console.env): no password sign-in
+    on any path, plain http → the https home address. Flip only once the
+    owner has a passkey on the home address (scripts/setup_link.py)."""
+    return os.environ.get("ALICE_CONSOLE_PASSKEY_ONLY", "").strip() == "1"
 
 
 def _session_ok(cookie: str | None) -> bool:
@@ -483,14 +474,20 @@ def _issue_session(
     resp: Response,
     auth: dict[str, Any],
     principal: "_principals.Principal | None" = None,
-    initial: bool = False,
+    auth_at: float | None = None,
 ) -> None:
     """Sign a fresh session and set the cookie. ``Secure`` only when the
     browser is on https (the tunnel) — plain-http LAN access must keep
     working, and a Secure cookie would never be sent back over http.
     ``principal`` None = the primary (pre-multi-user callers).
-    ``initial``: minted by an initial password → ``ic`` (that session
-    can only change the password; principals.INITIAL_ROUTES)."""
+    ``auth_at``: when the person last actually proved who they are
+    (password / passkey / setup link) → ``at`` claim, for the actions
+    that need a fresh sign-in (security.require_fresh). A re-issued
+    cookie carries the old value; None = 0 (never fresh).
+    Passkey-only mode: never a session over plain http (localhost tests
+    excepted)."""
+    if passkey_only() and not _session_transport_ok(request):
+        raise HTTPException(status_code=403, detail="sign in over https")
     if principal is None:
         principal = _principals.primary(_principals_map())
     now = int(time.time())
@@ -500,9 +497,8 @@ def _issue_session(
         "iat": now,
         "exp": now + SESSION_TTL_SECONDS,
         "nonce": secrets.token_urlsafe(8),
+        "at": int(auth_at or 0),
     }
-    if initial:
-        payload["ic"] = 1
     resp.set_cookie(
         SESSION_COOKIE,
         _sign_session(_b64d(auth["session_key"]), payload),
@@ -512,6 +508,29 @@ def _issue_session(
         secure=_security.is_https(request),
         path="/",
     )
+
+
+def _session_transport_ok(request: Request) -> bool:
+    if _security.is_https(request):
+        return True
+    host = (urlsplit(f"//{request.headers.get('host') or ''}").hostname or "").lower()
+    return host == "localhost" and _security._peer_is_loopback(request)
+
+
+def _plain_http_gate(request: Request) -> Response | None:
+    """Passkey-only mode: plain http from anywhere but loopback (deploy.sh's
+    hash checks, cloudflared/Caddy arrive as https) never reaches a route.
+    GET/HEAD → 308 to the https home address; anything else 403."""
+    if not passkey_only() or _security.is_https(request) or _security._peer_is_loopback(request):
+        return None
+    if request.url.path == "/healthz":
+        return None
+    if request.method in ("GET", "HEAD"):
+        q = request.url.query
+        return RedirectResponse(
+            _security.HOME_URL + request.url.path + (f"?{q}" if q else ""), status_code=308
+        )
+    return JSONResponse({"detail": "use " + _security.HOME_URL}, status_code=403)
 
 
 def _sign_session(session_key: bytes, payload: dict[str, Any]) -> str:
@@ -2979,6 +2998,7 @@ app.add_middleware(
     bypass=lambda: require_session in app.dependency_overrides,
     # Role gate: household principals reach only principals.HOUSEHOLD_ROUTES.
     authorize=_session_route_allowed,
+    plain_http=_plain_http_gate,
     # Same ceiling _parse_chat_post enforces for the biggest legit body.
     max_body=CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000,
     too_large_detail=f"upload too large (limit {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB per file)",
@@ -3133,7 +3153,10 @@ async def index(
 
 @app.get("/login", include_in_schema=False)
 async def login_form() -> Response:
-    return HTMLResponse(versioned_html("login.html"), headers={"Cache-Control": _NO_CACHE})
+    html = versioned_html("login.html")
+    if passkey_only():
+        html = html.replace('<body class="login-page">', '<body class="login-page" data-passkey-only="1">', 1)
+    return HTMLResponse(html, headers={"Cache-Control": _NO_CACHE})
 
 
 app_mount_static = StaticFiles(directory=FRONTEND_DIR)
@@ -3226,7 +3249,12 @@ async def login_post(
     username: str = Form(...),
     password: str = Form(...),
 ) -> Response:
-    ip = _security.LIMITER.guard(request)
+    if passkey_only():
+        raise HTTPException(status_code=403, detail="password sign-in is off: use your passkey")
+    # Per-IP and per-attempted-username buckets; no global bucket (a spray
+    # from many addresses must not lock everyone out).
+    ip = _security.LIMITER.guard(request, global_cap=False)
+    ukey = _security.guard_principal(username)
     p = _principal_for_username(username)
     auth: dict[str, Any] | None = None
     if p is not None:
@@ -3239,20 +3267,16 @@ async def login_post(
     user_ok = auth is not None and hmac.compare_digest(
         username.encode(), str(auth.get("username") or "").encode()
     )
-    initial = bool(auth) and "initial_password" in auth
-    if initial and not (_initial_password_live(auth) and _security.is_lan_request(request)):
-        # An initial password works once, from the home network, before
-        # it expires. Same 401 as a wrong password: nothing to probe.
-        pw_ok = False
-        log.warning("initial-password login refused (off-LAN or expired) from %s", ip)
     if not (user_ok and pw_ok):
-        _security.LIMITER.fail(ip)
+        _security.LIMITER.fail(ip, global_cap=False)
+        _security.PRINCIPAL_LIMITER.fail(ukey, global_cap=False)
         log.warning("login failed from %s", ip)
         raise HTTPException(status_code=401, detail="bad credentials")
     _security.LIMITER.success(ip)
-    resp = JSONResponse({"ok": True, "redirect": "/#account" if initial else "/"})
-    _issue_session(request, resp, auth, p, initial=initial)
-    log.info("login ok: %s%s", p.id, " (initial password)" if initial else "")
+    _security.PRINCIPAL_LIMITER.success(ukey)
+    resp = JSONResponse({"ok": True, "redirect": "/"})
+    _issue_session(request, resp, auth, p, auth_at=time.time())
+    log.info("login ok: %s (password)", p.id)
     return resp
 
 
@@ -3274,7 +3298,7 @@ async def me(session: dict[str, Any] = Depends(require_session)) -> dict[str, An
         "principal": p.id,
         "display_name": p.display_name,
         "role": p.role,
-        "must_change_password": bool(session.get("ic")),
+        "passkey_only": passkey_only(),
         "exp": session["exp"],
         "app": APP_NAME,
         "version": APP_VERSION,
@@ -6052,6 +6076,9 @@ _inference_cache.register(app, _sys_ic.modules[__name__], require_session, FRONT
 
 # ---------- account: change password + passkeys (backend/security.py) ----------
 _security.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+from . import setup_links as _setup_links  # noqa: E402
+
+_setup_links.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 
 # ---------- account: profile picture (backend/avatar.py) ----------
 from . import avatar as _avatar  # noqa: E402

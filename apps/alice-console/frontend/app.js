@@ -48,7 +48,6 @@
   const panels = $$(".tab-panel");
   function activateTab(name) {
     if (meRole && meRole !== "owner" && !LIMITED_TABS.includes(name)) name = "chat";
-    if (document.body.classList.contains("must-change-password")) name = "account";
     tabs.forEach(t => t.classList.toggle("active", t.dataset.tab === name));
     panels.forEach(p => p.classList.toggle("active", p.dataset.panel === name));
     const hook = TAB_HOOKS[name];
@@ -74,11 +73,7 @@
       const me = await api("/api/me");
       meRole = me.role;
       if (me.role !== "owner") document.body.classList.add("role-limited");
-      if (me.must_change_password) {
-        document.body.classList.add("must-change-password");
-        $("#aliceChat")?.remove();
-        activateTab("account");
-      } else if (me.role !== "owner" && !LIMITED_TABS.includes(document.body.dataset.tab || "chat")) {
+      if (me.role !== "owner" && !LIMITED_TABS.includes(document.body.dataset.tab || "chat")) {
         activateTab("chat");
       }
       $("#userChip").textContent = me.username + " · " + me.instance;

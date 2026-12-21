@@ -4,9 +4,9 @@
 All loopback, all fake (no live Alice, no live status-site, no LLM). A fake
 status-site keeps one chat log per thread. Checks, desktop + phone:
 
-  * Katie added with scripts/add_principal.py; first sign-in with the
-    initial password lands on Profile & sign-in with nothing else showing,
-    and setting her own password unlocks chat.
+  * Katie added with scripts/add_principal.py; she opens a one-time setup
+    link, enrolls a passkey (Chromium virtual authenticator, UV) on the
+    setup page and lands signed in; the link is dead afterwards.
   * Her view: Chat + her account only (no Tasks/Activity/Pages/System);
     owner-only hash routes bounce to Chat.
   * Her send goes to thread "katie" (never the default thread), renders as
@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import re
 import subprocess
 import sys
 import tempfile
@@ -34,7 +33,6 @@ from fastapi.responses import StreamingResponse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_local_backends as vlb  # noqa: E402
 
-KATIE_PW = "katie-local-passphrase"
 
 
 def fake_threaded_status_site(threads: dict[str, list[dict]], sends: list[dict]) -> FastAPI:
@@ -78,7 +76,15 @@ def fake_threaded_status_site(threads: dict[str, list[dict]], sends: list[dict])
     return app
 
 
-async def run(base: str, out: Path, threads: dict, sends: list, initial_pw: str) -> list[str]:
+async def _virtual_authenticator(ctx, page):
+    cdp = await ctx.new_cdp_session(page)
+    await cdp.send("WebAuthn.enable")
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+        "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+        "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True}})
+
+
+async def run(base: str, out: Path, threads: dict, sends: list, tokens: list[str]) -> list[str]:
     from playwright.async_api import async_playwright
 
     fails: list[str] = []
@@ -89,29 +95,29 @@ async def run(base: str, out: Path, threads: dict, sends: list, initial_pw: str)
             page = await ctx.new_page()
             errors: list[str] = []
             page.on("pageerror", lambda e: errors.append(str(e)))
-            pw = initial_pw if label == "desktop" else KATIE_PW
-            await page.goto(f"{base}/login")
-            await page.fill("#username", "katie")
-            await page.fill("#password", pw)
-            await page.click('.login-form button[type="submit"]')
-            await page.wait_for_selector("#profileBtn", timeout=10000)
+            await _virtual_authenticator(ctx, page)
+            token = tokens[0] if label == "desktop" else tokens[1]
+            await page.goto(f"{base}/setup#{token}")
+            if "#" in page.url:
+                fails.append(f"{label}: setup token left in the address bar")
+            await page.screenshot(path=str(out / f"katie-setup-{label}.png"), full_page=True)
+            await page.click("#setupBtn")
+            try:
+                await page.wait_for_selector("#profileBtn", timeout=15000)
+            except Exception:
+                err = await page.locator("#setupError").text_content()
+                fails.append(f"{label}: setup link didn't sign her in ({err!r})")
+                await ctx.close()
+                continue
             await page.wait_for_timeout(1500)
             if label == "desktop":
-                # Initial password: only the account panel.
-                if not await page.locator('[data-panel="account"].active').count():
-                    fails.append("initial: account panel not active")
-                if await page.locator("alice-chat").count():
-                    fails.append("initial: chat mounted for initial-password session")
-                await page.screenshot(path=str(out / "katie-initial.png"), full_page=True)
-                r = await page.evaluate(
-                    """async ([cur, nw]) => (await fetch('/api/account/password', {method: 'POST',
-                       credentials: 'same-origin', headers: {'Content-Type': 'application/json'},
-                       body: JSON.stringify({current: cur, new: nw})})).status""", [pw, KATIE_PW])
-                if r != 200:
-                    fails.append(f"change password -> {r}")
-                await page.goto(f"{base}/")
-                await page.wait_for_selector("#profileBtn", timeout=10000)
-                await page.wait_for_timeout(1500)
+                # Used link: dead.
+                again = await page.evaluate(
+                    """async (t) => (await fetch('/setup/passkey/options', {method: 'POST',
+                       headers: {'Content-Type': 'application/json'}, body: JSON.stringify({token: t})})).status""",
+                    token)
+                if again != 401:
+                    fails.append(f"used setup link -> {again} (want 401)")
             visible = await page.evaluate("""() => [...document.querySelectorAll('.tab[data-tab]')]
                 .filter(e => e.offsetParent !== null).map(e => e.dataset.tab)""")
             bad = sorted(set(visible) - {"chat", "account"})
@@ -201,8 +207,16 @@ def main() -> int:
             r = subprocess.run([sys.executable, str(Path(__file__).with_name("add_principal.py")), "katie",
                                 "--auth", str(root / "home/.config/alice-console/auth.json")],
                                capture_output=True, text=True, check=True, timeout=60)
-            initial = re.search(r"^password\s*:\s*(\S+)", r.stdout, re.M).group(1)
-            fails = asyncio.run(run(base, out, threads, sends, initial))
+            auth = root / "home/.config/alice-console/auth.json"
+            # Local browser test: passkeys on http://localhost (loopback), so
+            # the links are minted for rp "localhost" (the CLI only mints the
+            # real home address).
+            sys.path.insert(0, str(vlb.APP_DIR))
+            from backend import setup_links as sl
+
+            tokens = [sl.mint(auth, "katie", "localhost", 3600, "verify") for _ in range(2)]
+            base = base.replace("127.0.0.1", "localhost")
+            fails = asyncio.run(run(base, out, threads, sends, tokens))
         finally:
             proc.terminate()
             proc.wait(10)

@@ -30,6 +30,16 @@
   });
 
   const pk = document.getElementById("passkeyLoginBtn");
+  if (document.body.dataset.passkeyOnly) {
+    // Passwords are off: the form's fields go, the passkey button stays.
+    for (const el of form.querySelectorAll("label, input, button[type=submit]")) el.hidden = true;
+    pk.textContent = "Sign in with Face ID";
+    pk.className = "btn-primary passkey-btn";
+    const hint = document.createElement("p");
+    hint.className = "muted";
+    hint.textContent = "No passkey on this device yet? Open your setup link at home.";
+    form.append(hint);
+  }
   if (window.alicePasskey && window.alicePasskey.supported()) {
     pk.hidden = false;
     pk.addEventListener("click", async () => {

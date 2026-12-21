@@ -14,6 +14,7 @@ household emails, so it lives on the host and never in the repo
       katie:
         role: household
         display_name: Katie
+        email: katie@example.com   # her Cloudflare Access identity (away-from-home setup)
 
 * **primary** (exactly one, must be ``owner``): its credentials are the
   pre-multi-user files ``auth.json`` / ``passkeys.json``, untouched. Its
@@ -26,9 +27,9 @@ household emails, so it lives on the host and never in the repo
   A broken file **fails safe**: logged, and only the primary can sign in.
 
 Roles: ``owner`` reaches everything. ``household`` is deny-by-default:
-only ``HOUSEHOLD_ROUTES`` (chat, their own account, push-to-talk). A
-session minted by an *initial* password (``ic`` claim) reaches only
-``INITIAL_ROUTES`` until that password is changed.
+only ``HOUSEHOLD_ROUTES`` (chat, their own account, push-to-talk).
+``email`` (optional) is the person's Cloudflare Access identity: an
+away-from-home passkey setup link only works when Access says it's them.
 """
 
 from __future__ import annotations
@@ -54,6 +55,7 @@ class Principal:
     role: str
     display_name: str
     primary: bool
+    email: str = ""
 
     @property
     def is_owner(self) -> bool:
@@ -124,7 +126,10 @@ def parse(text: str, primary_username: str) -> dict[str, Principal]:
         name = spec.get("display_name") or pid.capitalize()
         if not isinstance(name, str):
             raise PrincipalsError(f"{pid}: display_name must be a string")
-        out[pid] = Principal(pid, role, name[:40], primary)
+        email = spec.get("email") or ""
+        if not isinstance(email, str) or (email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email)):
+            raise PrincipalsError(f"{pid}: bad email")
+        out[pid] = Principal(pid, role, name[:40], primary, email.strip().lower())
     primaries = [p for p in out.values() if p.primary]
     if len(primaries) != 1:
         raise PrincipalsError("exactly one principal must be primary: true")
@@ -199,6 +204,7 @@ HOUSEHOLD_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     (frozenset({"GET"}), _R(r"/api/account/passkeys")),
     (frozenset({"POST"}), _R(r"/api/account/passkeys/register/(?:options|verify)")),
     (frozenset({"POST"}), _R(r"/api/account/passkeys/[A-Za-z0-9_-]+/delete")),
+    (frozenset({"POST"}), _R(r"/api/account/setup-link/remote")),
     (frozenset({"GET"}), _R(r"/api/account/avatar")),
     (frozenset({"POST"}), _R(r"/api/account/avatar(?:/preview|/save|/delete)?")),
     (frozenset({"GET"}), _R(r"/api/account/avatar/preview/[A-Za-z0-9_-]+")),
@@ -207,13 +213,6 @@ HOUSEHOLD_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     (frozenset({"POST"}), _R(r"/api/voice/(?:transcribe|speakable|speak)")),
 )
 
-# A session from an initial (handed-over) password: set your own first.
-INITIAL_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
-    (frozenset({"GET"}), _R(r"/api/me")),
-    (frozenset({"POST"}), _R(r"/api/account/password")),
-)
-
-
 def _match(rules: tuple, method: str, path: str) -> bool:
     m = "GET" if method == "HEAD" else method
     return any(m in methods and rx.fullmatch(path) for methods, rx in rules)
@@ -221,11 +220,9 @@ def _match(rules: tuple, method: str, path: str) -> bool:
 
 def route_allowed(payload: dict[str, Any] | None, method: str, path: str) -> bool:
     """Whether a verified session ``payload`` (see main._session_payload:
-    carries ``role`` and ``ic``) may reach ``method path``."""
+    carries ``role``) may reach ``method path``."""
     if not payload:
         return False
-    if payload.get("ic"):
-        return _match(INITIAL_ROUTES, method, path)
     if payload.get("role") == "owner":
         return True
     return _match(HOUSEHOLD_ROUTES, method, path)

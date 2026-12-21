@@ -71,7 +71,7 @@ def test_invalid_thread_names(value):
 # ─── POST /api/chat isolation ───────────────────────────────────────
 
 
-def test_default_thread_unchanged(site):
+def test_default_thread_unchanged(site):  # noqa: F811 — pytest fixture
     cfg, port = site
     assert post(port, {"key": KEY, "text": "hello from jason"})[0] == 200
     assert post(port, {"key": KEY, "text": "explicit default", "thread": "jason"})[0] == 200
@@ -84,7 +84,7 @@ def test_default_thread_unchanged(site):
         assert "# Jason sent a message on the Chat tab" in body
 
 
-def test_katie_thread_isolated_both_ways(site):
+def test_katie_thread_isolated_both_ways(site):  # noqa: F811 — pytest fixture
     cfg, port = site
     assert post(port, {"key": KEY, "text": "jason secret plan"})[0] == 200
     assert post(port, {"key": KEY, "text": "hi alice", "thread": "katie"})[0] == 200
@@ -106,7 +106,7 @@ def test_katie_thread_isolated_both_ways(site):
     assert [m["text"] for m in data["messages"]] == ["jason secret plan"]
 
 
-def test_katie_surface_content(site):
+def test_katie_surface_content(site):  # noqa: F811 — pytest fixture
     cfg, port = site
     assert post(port, {"key": KEY, "text": "jason private context"})[0] == 200
     assert post(port, {"key": KEY, "text": "katie earlier", "thread": "katie"})[0] == 200
@@ -131,7 +131,7 @@ def test_katie_surface_content(site):
     assert "turn the heat up" not in jbody and "katie earlier" not in jbody
 
 
-def test_katie_message_never_queued(site):
+def test_katie_message_never_queued(site):  # noqa: F811 — pytest fixture
     cfg, port = site
     # A default-thread turn is active: Jason's message would be queued.
     w = cs.ChatStatusWriter(cfg.status_dir, "t1")
@@ -143,7 +143,7 @@ def test_katie_message_never_queued(site):
     assert "queued" not in _log(cfg, "katie")[-1]
 
 
-def test_katie_voice_fields_on_surface(site):
+def test_katie_voice_fields_on_surface(site):  # noqa: F811 — pytest fixture
     cfg, port = site
     st, _ = post(port, {"key": KEY, "text": "lights", "thread": "katie", "input": "voice",
                         "speaker": "katie", "voice_mode": "conversation"})
@@ -154,7 +154,7 @@ def test_katie_voice_fields_on_surface(site):
 
 
 @pytest.mark.parametrize("bad", BAD_THREADS)
-def test_post_bad_thread_rejected(site, bad):
+def test_post_bad_thread_rejected(site, bad):  # noqa: F811 — pytest fixture
     cfg, port = site
     st, data = post(port, {"key": KEY, "text": "x", "thread": bad})
     assert st == 400 and data["error"] == "bad thread"
@@ -163,14 +163,14 @@ def test_post_bad_thread_rejected(site, bad):
     assert not list(cfg.status_dir.glob(".chat-*"))
 
 
-def test_bad_key_beats_thread(site):
+def test_bad_key_beats_thread(site):  # noqa: F811 — pytest fixture
     cfg, port = site
     assert post(port, {"key": "nope", "text": "x", "thread": "katie"})[0] == 403
     assert not cfg.chat_log_for("katie").exists()
 
 
 @pytest.mark.parametrize("bad", ["../x", "Jason", "k" * 33])
-def test_get_bad_thread_rejected(site, bad):
+def test_get_bad_thread_rejected(site, bad):  # noqa: F811 — pytest fixture
     _, port = site
     from urllib.parse import quote
 
@@ -178,7 +178,7 @@ def test_get_bad_thread_rejected(site, bad):
     assert st == 400 and data["error"] == "bad thread"
 
 
-def test_multipart_thread(site):
+def test_multipart_thread(site):  # noqa: F811 — pytest fixture
     cfg, port = site
     boundary = "XyZb0und"
     parts = []
@@ -201,7 +201,7 @@ def test_multipart_thread(site):
     assert "chat_thread: katie" in surface_with(cfg, "photo for alice")
 
 
-def test_send_shim_thread(site):
+def test_send_shim_thread(site):  # noqa: F811 — pytest fixture
     cfg, port = site
     st, raw, _ = req(port, "POST", f"/api/chat/send?k={KEY}",
                      {"text": "via shim", "thread": "katie"}, {"Content-Type": "application/json"})
@@ -220,7 +220,7 @@ def test_send_shim_thread(site):
     ("/api/chat/cancel-queued", {"target": {"at": "2026-12-21T10:00:00-05:00"}}),
 ])
 @pytest.mark.parametrize("thread", ["katie", "../x"])
-def test_ops_refused_on_thread(site, route, extra, thread):
+def test_ops_refused_on_thread(site, route, extra, thread):  # noqa: F811 — pytest fixture
     cfg, port = site
     st, raw, _ = req(port, "POST", route, {"key": KEY, "thread": thread, **extra},
                      {"Content-Type": "application/json"})
@@ -229,14 +229,14 @@ def test_ops_refused_on_thread(site, route, extra, thread):
     assert not cfg.chat_reactions_log.exists()
 
 
-def test_ops_still_key_gated_first(site):
+def test_ops_still_key_gated_first(site):  # noqa: F811 — pytest fixture
     _, port = site
     st, _, _ = req(port, "POST", "/api/chat/react", {"key": "nope", "thread": "katie"},
                    {"Content-Type": "application/json"})
     assert st == 403
 
 
-def test_react_default_thread_unchanged(site):
+def test_react_default_thread_unchanged(site):  # noqa: F811 — pytest fixture
     cfg, port = site
     assert post(port, {"key": KEY, "text": "hi"})[0] == 200
     at = _log(cfg, None)[0]["at"]
@@ -278,7 +278,7 @@ def test_stream_tails_only_her_log(tmp_path):
     assert "JASON-ONLY" not in data
 
 
-def test_stream_bad_thread_rejected(site):
+def test_stream_bad_thread_rejected(site):  # noqa: F811 — pytest fixture
     _, port = site
     st, _, _ = req(port, "GET", f"/api/chat/stream?k={KEY}&thread=..%2Fx")
     assert st == 400

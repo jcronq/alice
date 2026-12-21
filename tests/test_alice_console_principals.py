@@ -1,21 +1,18 @@
 """alice-console multi-user auth: principals.yaml, per-principal credentials,
 lossless migration of the original single user, server-side role gate,
-initial-password rules, and per-principal chat threads.
+setup links, passkey-only mode, and per-principal chat threads.
 
 Security-sensitive: every test here is a property that must hold, not a
 snapshot of today's behaviour."""
 from __future__ import annotations
 
 import base64
-import hashlib
-import hmac
 import json
 import os
 import secrets
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -31,7 +28,6 @@ sec = pytest.importorskip("backend.security")
 pr = pytest.importorskip("backend.principals")
 
 JASON_PW = "correct horse battery"
-KATIE_NEW_PW = "katie's own passphrase"
 LAN = ("10.20.30.50", 40000)
 PUBLIC_IP = ("203.0.113.9", 40000)
 LOOPBACK = ("127.0.0.1", 40000)
@@ -96,22 +92,36 @@ def home(tmp_path, monkeypatch):
     main.app.dependency_overrides.pop(main.require_session, None)
     pr.REGISTRY.clear()
     sec.LIMITER.reset()
+    sec.PRINCIPAL_LIMITER.reset()
     sec.CHALLENGES.clear()
     yield {"dir": d, "jason": jason, "before": before}
     pr.REGISTRY.clear()
     sec.LIMITER.reset()
+    sec.PRINCIPAL_LIMITER.reset()
     sec.CHALLENGES.clear()
 
 
 def _add_katie(d: Path, *extra: str) -> str:
+    """add_principal.py the supported way → her home setup-link token."""
     out = subprocess.run(
         [sys.executable, str(_CONSOLE_DIR / "scripts" / "add_principal.py"), "katie",
-         "--display-name", "Katie", "--auth", str(d / "auth.json"), *extra],
+         "--display-name", "Katie", "--email", "Katie@Example.com", "--auth", str(d / "auth.json"), *extra],
         capture_output=True, text=True, timeout=60,
     )
     assert out.returncode == 0, out.stderr
     pr.REGISTRY.clear()
-    return next(l.split(":", 1)[1].strip() for l in out.stdout.splitlines() if l.startswith("password"))
+    url = next(ln for ln in out.stdout.splitlines() if ln.startswith("https://"))
+    assert url.startswith("https://console-home.jcronq.com/setup#")
+    return url.split("#", 1)[1]
+
+
+def _cookie_for(d: Path, pid: str, at: float | None = None) -> str:
+    f = d / "auth.json" if pid == "jason" else d / "users" / pid / "auth.json"
+    a = json.loads(f.read_text())
+    now = int(time.time())
+    return main._sign_session(_b64d(a["session_key"]), {
+        "u": a["username"], "p": pid, "iat": now, "exp": now + 3600, "nonce": "t",
+        "at": int(time.time() if at is None else at)})
 
 
 def _client(peer=LAN, base="http://10.20.30.177:8089") -> TestClient:
@@ -122,13 +132,12 @@ def _login(c, user, pw, **kw):
     return c.post("/login", data={"username": user, "password": pw}, **kw)
 
 
-def _katie_session(home) -> TestClient:
-    """Katie after first sign-in on the LAN and setting her own password."""
-    pw = _add_katie(home["dir"])
-    c = _client()
-    assert _login(c, "katie", pw).status_code == 200
-    r = c.post("/api/account/password", json={"current": pw, "new": KATIE_NEW_PW})
-    assert r.status_code == 200, r.text
+def _katie_session(home, peer=LAN, base="http://10.20.30.177:8089", at=None) -> TestClient:
+    """Katie signed in (a session exactly as the server mints one)."""
+    if not (home["dir"] / "users/katie/auth.json").exists():
+        _add_katie(home["dir"])
+    c = _client(peer, base)
+    c.cookies.set(main.SESSION_COOKIE, _cookie_for(home["dir"], "katie", at))
     return c
 
 
@@ -144,7 +153,7 @@ def test_jason_legacy_cookie_still_accepted_without_and_with_principals_file(hom
     c2 = _client()
     c2.cookies.set(main.SESSION_COOKIE, cookie)
     me = c2.get("/api/me").json()
-    assert me["principal"] == "jason" and me["role"] == "owner" and me["must_change_password"] is False
+    assert me["principal"] == "jason" and me["role"] == "owner" and me["passkey_only"] is False
     # Jason's original files: byte-for-byte untouched by adding Katie.
     for n, b in home["before"].items():
         assert (home["dir"] / n).read_bytes() == b, n
@@ -164,7 +173,7 @@ def test_jason_password_and_owner_routes_unchanged_after_adding_katie(home):
 
 
 def test_legacy_cookie_without_p_only_checked_against_primary(home):
-    pw = _add_katie(home["dir"])
+    _add_katie(home["dir"])
     katie = json.loads((home["dir"] / "users/katie/auth.json").read_text())
     # A p-less cookie signed with Katie's key: legacy cookies were only
     # ever the primary's, so this must not verify as anyone.
@@ -173,7 +182,6 @@ def test_legacy_cookie_without_p_only_checked_against_primary(home):
     c = _client()
     c.cookies.set(main.SESSION_COOKIE, forged)
     assert c.get("/api/me").status_code == 401
-    assert pw  # (used)
 
 
 # ─── 2. cross-principal forgery ───────────────────────────────────────
@@ -212,81 +220,241 @@ def test_sessions_are_per_principal(home):
     assert jc.get("/api/me").status_code == 200 and kc.get("/api/me").status_code == 200
     assert jc.post("/api/account/sessions/revoke").status_code == 200
     assert kc.get("/api/me").json()["principal"] == "katie"
-    # Katie's password change never touches Jason's auth.json.
+    # Nothing Katie does touches Jason's credentials.
     assert json.loads((home["dir"] / "auth.json").read_text())["hash"] == home["jason"]["hash"]
 
 
-# ─── 3. initial password: LAN only, once, expires, change-password only ──
+# ─── 3. setup links, passkey-only mode, freshness, limits ─────────────
+
+HOME = "https://console-home.jcronq.com"
+TUNNEL = "https://console.jcronq.com"
 
 
-def test_initial_password_lan_only(home):
-    pw = _add_katie(home["dir"])
-    tunnel = _client(PUBLIC_IP, base="https://console.jcronq.com")
-    assert _login(tunnel, "katie", pw).status_code == 401
-    via_cf_headers = _client(LOOPBACK)
-    assert _login(via_cf_headers, "katie", pw, headers={"cf-ray": "x", "cf-connecting-ip": "203.0.113.9"}).status_code == 401
-    lan_host_but_public_ip = _client(PUBLIC_IP)
-    assert _login(lan_host_but_public_ip, "katie", pw).status_code == 401
-    sec.LIMITER.reset()
-    lan = _client()
-    r = _login(lan, "katie", pw)
-    assert r.status_code == 200 and r.json()["redirect"] == "/#account"
+def test_katie_has_no_usable_password(home):
+    _add_katie(home["dir"])
+    a = json.loads((home["dir"] / "users/katie/auth.json").read_text())
+    assert "initial_password" not in a and set(a) >= {"session_key", "hash", "salt"}
+    assert _login(_client(), "katie", "").status_code in (401, 422)
 
 
-def test_initial_password_session_can_only_change_password(home):
-    pw = _add_katie(home["dir"])
-    c = _client()
-    _login(c, "katie", pw)
+@pytest.fixture
+def soft():
+    if SoftAuthenticator is None:
+        pytest.skip("py_webauthn not installed")
+    return SoftAuthenticator()
+
+
+def _setup(c, token, a, origin, label="Katie's iPhone"):
+    r = c.post("/setup/passkey/options", json={"token": token})
+    if r.status_code != 200:
+        return r
+    return c.post("/setup/passkey/verify", json={"token": token, "credential": a.create(r.json(), origin), "label": label})
+
+
+def test_home_setup_link_enrolls_passkey_and_signs_in(home, soft):
+    token = _add_katie(home["dir"])
+    c = _client(LAN, base=HOME)
+    r = _setup(c, token, soft, HOME)
+    assert r.status_code == 200, r.text
     me = c.get("/api/me").json()
-    assert me["must_change_password"] is True and me["role"] == "household"
-    for method, path in [("GET", "/api/chat"), ("GET", "/api/chat/stream"),
-                         ("GET", "/api/account/passkeys"), ("POST", "/api/account/sessions/revoke"),
-                         ("POST", "/api/account/passkeys/register/options"), ("GET", "/api/config")]:
-        assert c.request(method, path).status_code == 403, path
-    old_cookie = c.cookies.get(main.SESSION_COOKIE)
-    assert c.post("/api/account/password", json={"current": pw, "new": KATIE_NEW_PW}).status_code == 200
-    assert c.get("/api/me").json()["must_change_password"] is False
-    assert c.get("/api/account/passkeys").status_code == 200
-    stored = json.loads((home["dir"] / "users/katie/auth.json").read_text())
-    assert "initial_password" not in stored
-    # The initial-password cookie is dead; the initial password is dead.
-    stale = _client()
-    stale.cookies.set(main.SESSION_COOKIE, old_cookie)
-    assert stale.get("/api/me").status_code == 401
-    assert _login(_client(), "katie", pw).status_code == 401
-    # Her own password now works through the tunnel too (Access in front).
-    sec.LIMITER.reset()
-    assert _login(_client(PUBLIC_IP, base="https://console.jcronq.com"), "katie", KATIE_NEW_PW).status_code == 200
+    assert me["principal"] == "katie" and me["role"] == "household"
+    store = json.loads((home["dir"] / "users/katie/passkeys.json").read_text())
+    assert [x["rp_id"] for x in store["credentials"]] == ["console-home.jcronq.com"]
+    assert (home["dir"] / "users/katie/passkeys.json").stat().st_mode & 0o077 == 0
+    # Single use.
+    again = _setup(_client(("10.20.30.70", 1), base=HOME), token, SoftAuthenticator(), HOME)
+    assert again.status_code == 401
+    # Her passkey now signs her in at home.
+    fresh = _client(("10.20.30.71", 1), base=HOME)
+    lo = fresh.post("/login/passkey/options").json()
+    assert fresh.post("/login/passkey/verify", json=soft.get(lo, HOME)).status_code == 200
+    assert fresh.get("/api/me").json()["principal"] == "katie"
+    # Jason's files untouched throughout.
+    for n, b in home["before"].items():
+        assert (home["dir"] / n).read_bytes() == b
 
 
-def test_initial_password_expires(home):
-    pw = _add_katie(home["dir"])
-    f = home["dir"] / "users/katie/auth.json"
-    doc = json.loads(f.read_text())
-    doc["initial_password"]["expires"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
-    f.write_text(json.dumps(doc))
-    assert _login(_client(), "katie", pw).status_code == 401
+def test_home_setup_link_refused_off_lan_or_wrong_host(home, soft):
+    token = _add_katie(home["dir"])
+    cases = [
+        _client(PUBLIC_IP, base=HOME),                         # public client IP
+        _client(LAN, base="http://console-home.jcronq.com"),   # plain http
+        _client(LAN, base="http://10.20.30.177:8089"),         # LAN http
+        _client(PUBLIC_IP, base=TUNNEL),                       # wrong address
+    ]
+    for c in cases:
+        assert c.post("/setup/passkey/options", json={"token": token}).status_code in (400, 403), c.base_url
+    cf = _client(LAN, base=HOME)
+    assert cf.post("/setup/passkey/options", json={"token": token},
+                   headers={"cf-ray": "x"}).status_code == 403
+    # Still unused after all that.
+    assert _setup(_client(LAN, base=HOME), token, soft, HOME).status_code == 200
+
+
+def test_bad_tokens_rate_limited_per_ip(home):
+    _add_katie(home["dir"])
+    c = _client(LAN, base=HOME)
+    for _ in range(sec.LIMITER.per_ip):
+        assert c.post("/setup/passkey/options", json={"token": "x" * 43}).status_code == 401
+    assert c.post("/setup/passkey/options", json={"token": "x" * 43}).status_code == 429
+    assert _client(("10.20.30.99", 1), base=HOME).post(
+        "/setup/passkey/options", json={"token": "y" * 43}).status_code == 401
+
+
+def test_expired_link_refused(home, soft, monkeypatch):
+    from backend import setup_links as sl
+
+    token = sl.mint(main.AUTH_FILE, "jason", sec.HOME_RP_ID, 60, "test")
+    real = time.time
+    monkeypatch.setattr(sl.time, "time", lambda: real() + 120)
+    assert _client(LAN, base=HOME).post("/setup/passkey/options", json={"token": token}).status_code == 401
+
+
+def test_jason_setup_link_adds_to_his_store_without_rewriting_existing(home, soft):
+    from backend import setup_links as sl
+
+    token = sl.mint(main.AUTH_FILE, "jason", sec.HOME_RP_ID, 3600, "test")
+    c = _client(LAN, base=HOME)
+    assert _setup(c, token, soft, HOME, "Jason home").status_code == 200
+    store = json.loads((home["dir"] / "passkeys.json").read_text())
+    old = json.loads(home["before"]["passkeys.json"])
+    assert store["user_id"] == old["user_id"] and store["credentials"][0] == old["credentials"][0]
+    assert store["credentials"][1]["rp_id"] == "console-home.jcronq.com"
+    assert c.get("/api/me").json()["principal"] == "jason"
+
+
+def test_remote_link_needs_fresh_home_session_and_matching_access_email(home, soft):
+    _add_katie(home["dir"])
+    stale = _katie_session(home, LAN, HOME, at=time.time() - 3600)
+    assert stale.post("/api/account/setup-link/remote").status_code == 403
+    off_home = _katie_session(home, PUBLIC_IP, TUNNEL)
+    assert off_home.post("/api/account/setup-link/remote").status_code == 403
+    c = _katie_session(home, LAN, HOME)
+    r = c.post("/api/account/setup-link/remote")
+    assert r.status_code == 200, r.text
+    url = r.json()["url"]
+    assert url.startswith("https://console.jcronq.com/setup#")
+    token = url.split("#", 1)[1]
+    # Through the tunnel: Access must say it's Katie.
+    for hdr in ({}, {"cf-access-authenticated-user-email": "jcronq@gmail.com"}):
+        t = _client(PUBLIC_IP, base=TUNNEL)
+        assert t.post("/setup/passkey/options", json={"token": token}, headers=hdr).status_code == 403
+    # It's not a home link either.
+    assert _client(LAN, base=HOME).post("/setup/passkey/options", json={"token": token}).status_code == 400
+    t = _client(PUBLIC_IP, base=TUNNEL)
+    t.headers["cf-access-authenticated-user-email"] = "katie@example.com"
+    assert _setup(t, token, soft, TUNNEL).status_code == 200
+    assert t.get("/api/me").json()["principal"] == "katie"
+
+
+def test_fresh_sign_in_required_for_delete_and_revoke(home):
+    stale = _katie_session(home, at=time.time() - 3600)
+    assert stale.post("/api/account/sessions/revoke").status_code == 403
+    assert stale.post("/api/account/passkeys/anything/delete").status_code == 403
+    legacy = _client()
+    legacy.cookies.set(main.SESSION_COOKIE, _legacy_cookie(home["jason"]))  # no `at`: never fresh
+    assert legacy.post("/api/account/sessions/revoke").status_code == 403
+    assert legacy.get("/api/me").status_code == 200
+    signed_in = time.time() - 60
+    fresh = _katie_session(home, at=signed_in)
+    r = fresh.post("/api/account/sessions/revoke")
+    assert r.status_code == 200
+    # The re-issued cookie keeps the old sign-in time (it doesn't refresh freshness).
+    assert main._session_payload(r.cookies.get(main.SESSION_COOKIE))["at"] == int(signed_in)
+
+
+def test_password_limits_are_per_ip_and_per_principal_not_global(home):
+    # A spray at "jason" from many addresses locks Jason's *password* only…
+    for i in range(sec.PRINCIPAL_LIMITER.per_ip):
+        _login(_client((f"10.9.0.{i}", 1)), "jason", "wrong")
+    assert _login(_client(("10.9.1.1", 1)), "jason", JASON_PW).status_code == 429
+    # …not anyone else's, and there's no global bucket.
+    _add_katie(home["dir"])
+    assert _login(_client(("10.9.1.2", 1)), "katie", "wrong").status_code == 401
+    for i in range(40):
+        _login(_client((f"10.8.{i}.1", 1)), f"nobody{i}", "wrong")
+    sec.PRINCIPAL_LIMITER.reset()
+    assert _login(_client(("10.9.1.3", 1)), "jason", JASON_PW).status_code == 200
+
+
+def test_challenge_pools_are_separate():
+    for _ in range(200):
+        sec.CHALLENGES.login.add(secrets.token_hex(8), "login", "x")
+    sec.CHALLENGES.register.add("keep", "register:katie", "x")
+    sec.CHALLENGES.setup.add("keep2", "setup:katie:h", "x")
+    for _ in range(200):
+        sec.CHALLENGES.login.add(secrets.token_hex(8), "login", "x")
+    assert sec.CHALLENGES.register.take("keep", "register:katie", "x")
+    assert sec.CHALLENGES.setup.take("keep2", "setup:katie:h", "x")
+    sec.CHALLENGES.clear()
+
+
+@pytest.fixture
+def passkey_only(monkeypatch):
+    monkeypatch.setenv("ALICE_CONSOLE_PASSKEY_ONLY", "1")
+
+
+def test_passkey_only_no_password_anywhere(home, passkey_only):
+    for c in (_client(LAN, base=HOME), _client(PUBLIC_IP, base=TUNNEL), _client(LOOPBACK, base="http://localhost:8189")):
+        r = _login(c, "jason", JASON_PW)
+        assert r.status_code == 403 and "set-cookie" not in r.headers
+    j = _client(LAN, base=HOME)
+    j.cookies.set(main.SESSION_COOKIE, _cookie_for(home["dir"], "jason"))
+    assert j.post("/api/account/password", json={"current": JASON_PW, "new": "x" * 20}).status_code == 403
+    page = _client(LAN, base=HOME).get("/login")
+    assert 'data-passkey-only="1"' in page.text
+
+
+def test_passkey_only_plain_http_redirects_never_logs_in(home, passkey_only):
+    c = _client(LAN, base="http://10.20.30.177:8089")
+    for path in ("/", "/login", "/api/me", "/setup"):
+        r = c.get(path + "?x=1", follow_redirects=False)
+        assert r.status_code == 308 and r.headers["location"] == HOME + path + "?x=1", path
+    assert c.post("/login", data={"username": "jason", "password": JASON_PW}).status_code == 403
+    assert c.post("/login/passkey/options").status_code == 403
+    # Even a valid cookie gets nothing over plain LAN http.
+    c.cookies.set(main.SESSION_COOKIE, _cookie_for(home["dir"], "jason"))
+    assert c.get("/api/me", follow_redirects=False).status_code == 308
+    # Loopback http (deploy.sh hash checks, cloudflared/Caddy health) still answers; healthz everywhere.
+    assert _client(LOOPBACK, base="http://127.0.0.1:8089").get("/login").status_code == 200
+    assert c.get("/healthz").status_code == 200
+
+
+def test_passkey_only_https_home_works(home, passkey_only, soft):
+    token = _add_katie(home["dir"])
+    c = _client(LAN, base=HOME)
+    assert _setup(c, token, soft, HOME).status_code == 200
+    assert c.get("/api/me").json()["passkey_only"] is True
 
 
 def test_add_principal_files_and_refusals(home):
     d = home["dir"]
-    pw = _add_katie(d)
-    assert len(pw) >= 12
+    tok = _add_katie(d)
+    assert len(tok) >= 40
+    assert (d / "setup-links.json").stat().st_mode & 0o077 == 0
+    assert tok not in (d / "setup-links.json").read_text()  # stored hashed only
     for f in (d / "users/katie/auth.json",):
         assert (f.stat().st_mode & 0o077) == 0
     assert (d / "users").stat().st_mode & 0o077 == 0
     ps = pr.parse((d / "principals.yaml").read_text(), "jason")
     assert ps["jason"].primary and ps["jason"].is_owner and ps["katie"].role == "household"
+    assert ps["katie"].email == "katie@example.com"
     script = str(_CONSOLE_DIR / "scripts" / "add_principal.py")
     for args in (["katie"], ["jason"], ["Katie"], ["../x"]):
         r = subprocess.run([sys.executable, script, *args, "--auth", str(d / "auth.json")],
                            capture_output=True, text=True, timeout=60)
         assert r.returncode == 2, args
-    # --reset: new password + new session key, role kept, Jason untouched.
+    # --reset: new link (old one dead) + new session key, role kept, Jason untouched.
     before = json.loads((d / "users/katie/auth.json").read_text())
-    pw2 = _add_katie(d, "--reset")
+    tok2 = _add_katie(d, "--reset")
     after = json.loads((d / "users/katie/auth.json").read_text())
-    assert pw2 != pw and after["session_key"] != before["session_key"]
+    assert tok2 != tok and after["session_key"] != before["session_key"]
+    from backend import setup_links as sl
+    assert sl.lookup(d / "auth.json", tok) is None and sl.lookup(d / "auth.json", tok2) is not None
+    # setup_link.py refuses unknown people.
+    r = subprocess.run([sys.executable, str(_CONSOLE_DIR / "scripts" / "setup_link.py"), "mike",
+                        "--auth", str(d / "auth.json")], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2
     assert pr.parse((d / "principals.yaml").read_text(), "jason")["katie"].role == "household"
     for n, b in home["before"].items():
         assert (d / n).read_bytes() == b
@@ -330,15 +498,12 @@ def test_household_allowed_routes_reach_handlers(home):
 def test_route_allowed_table():
     owner = {"role": "owner"}
     hh = {"role": "household"}
-    ic = {"role": "owner", "ic": 1}
     assert pr.route_allowed(owner, "POST", "/api/config/model.yml/apply")
     assert not pr.route_allowed(hh, "POST", "/api/config/model.yml/apply")
     assert pr.route_allowed(hh, "POST", "/api/chat") and pr.route_allowed(hh, "HEAD", "/api/chat")
     assert not pr.route_allowed(hh, "DELETE", "/api/chat")
     assert not pr.route_allowed(hh, "POST", "/api/chat/mutate")
     assert not pr.route_allowed(hh, "GET", "/api/chat/attachments/")
-    assert not pr.route_allowed(ic, "GET", "/api/config")  # ic wins even for an owner
-    assert pr.route_allowed(ic, "POST", "/api/account/password")
     assert not pr.route_allowed(None, "GET", "/api/me")
     assert not pr.route_allowed({"role": "admin"}, "GET", "/api/config")
 
@@ -364,10 +529,10 @@ def test_principals_file_validation():
 
 
 def test_broken_principals_file_fails_safe_to_primary_only(home):
-    pw = _add_katie(home["dir"])
+    kc = _katie_session(home)
     (home["dir"] / "principals.yaml").write_text("principals:\n  katie: {role: owner, primary: true}\n  x: [\n")
     pr.REGISTRY.clear()
-    assert _login(_client(), "katie", pw).status_code == 401
+    assert kc.get("/api/me").status_code == 401
     sec.LIMITER.reset()
     c = _client()
     assert _login(c, "jason", JASON_PW).status_code == 200
@@ -411,9 +576,7 @@ except Exception:  # pragma: no cover
 @pytest.mark.skipif(SoftAuthenticator is None, reason="py_webauthn not installed")
 def test_katie_passkey_registers_to_her_and_logs_in_as_her(home):
     base = "http://localhost:8189"
-    _katie_session(home)
-    c = _client(LOOPBACK, base=base)
-    assert _login(c, "katie", KATIE_NEW_PW).status_code == 200
+    c = _katie_session(home, LOOPBACK, base)
     a = SoftAuthenticator()
     opts = c.post("/api/account/passkeys/register/options").json()
     assert opts["user"]["name"] == "katie"
@@ -432,11 +595,9 @@ def test_katie_passkey_registers_to_her_and_logs_in_as_her(home):
 @pytest.mark.skipif(SoftAuthenticator is None, reason="py_webauthn not installed")
 def test_register_challenge_bound_to_principal(home):
     base = "http://localhost:8189"
-    _katie_session(home)
     jc = _client(LOOPBACK, base=base)
-    kc = _client(("::1", 1), base=base)
+    kc = _katie_session(home, ("::1", 1), base)
     assert _login(jc, "jason", JASON_PW).status_code == 200
-    assert _login(kc, "katie", KATIE_NEW_PW).status_code == 200
     a = SoftAuthenticator()
     opts = jc.post("/api/account/passkeys/register/options").json()
     # Katie's session finishing Jason's ceremony: refused.

@@ -422,7 +422,7 @@
     let owner = true;
     try {
       const me = await getJSON("/api/me");
-      owner = me.role === "owner" && !me.must_change_password;
+      owner = me.role === "owner";
       const init = (me.username || "?").slice(0, 1).toUpperCase();
       for (const id of ["#avatarInitial", "#avatarInitialLg", "#avatarInitialXl"]) { const el = $(id); if (el) el.textContent = init; }
       setAvatar(me.avatar_version);

@@ -1726,6 +1726,3 @@ body.role-limited #pagesMore,
 body.role-limited #pagesSheetBtn,
 body.role-limited #usageRow,
 body.role-limited #notifySection { display: none !important; }
-/* Initial-password session: only "set your own password" until it's done. */
-body.must-change-password .tab:not([data-tab="account"]),
-body.must-change-password #clearChatBtn { display: none !important; }
