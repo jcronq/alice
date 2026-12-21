@@ -151,6 +151,13 @@ def _resolve_recipient(
         return SELF_RECIPIENT
     if value.startswith("+"):
         return ChannelRef(transport="signal", address=value, durable=True)
+    if value.lower().startswith("group:"):
+        # Signal group by id: ``group:<base64 groupId>``. Ids are
+        # case-sensitive base64, so only the prefix is normalised.
+        gid = value[len("group:"):].strip()
+        if not gid:
+            return None
+        return ChannelRef(transport="signal", address=f"group:{gid}", durable=True)
     return address_book.preferred_channel(value)
 
 
@@ -233,7 +240,7 @@ async def send_message_from_args(
         return _err(
             f"could not resolve recipient {raw_recipient!r}; "
             "use 'self', a known principal id / display name, or an "
-            "E.164 number (+...)."
+            "E.164 number (+...), or 'group:<groupId>'."
         )
 
     dedup_key = _dedup_key(resolved, message)
@@ -308,7 +315,9 @@ _SEND_MESSAGE_SCHEMA: dict[str, Any] = {
                 "channels); "
                 "a principal id or display name from the address book; "
                 "an E.164 phone number (anything starting with '+') — "
-                "Signal recipient by number."
+                "Signal recipient by number; "
+                "'group:<groupId>' — a Signal group by id (on a group-chat "
+                "turn, 'self' already posts to that group)."
             ),
         },
         "message": {

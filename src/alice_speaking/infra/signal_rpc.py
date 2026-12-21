@@ -96,6 +96,33 @@ class SignalEnvelope:
     # True when this came from a Note-to-Self sync (sentMessage to our own
     # account) rather than a normal dataMessage from another account.
     from_self_sync: bool = False
+    # Group chat (dataMessage.groupInfo / groupV2). ``None`` for 1:1.
+    group_id: Optional[str] = None
+    # Sender's profile name from the envelope (``sourceName``). Used for
+    # group members the address book doesn't know.
+    source_name: str = ""
+    # Addresses (number and/or uuid) @mentioned in the message.
+    mentions: list[str] = field(default_factory=list)
+    # Author (number, else uuid) of the message this one quotes/replies to.
+    quote_author: Optional[str] = None
+
+
+def _group_target(recipient: str) -> Optional[str]:
+    """Group id for a ``group:<id>`` recipient (see
+    :mod:`alice_speaking.signal_group`), else ``None``."""
+    if recipient and recipient.startswith("group:"):
+        gid = recipient[len("group:"):].strip()
+        return gid or None
+    return None
+
+
+def _target_params(recipient: str, *, key: str = "recipients") -> dict[str, Any]:
+    """signal-cli addressing params: ``groupId`` for groups, else
+    ``{key: [recipient]}``."""
+    gid = _group_target(recipient)
+    if gid is not None:
+        return {"groupId": gid}
+    return {key: [recipient]}
 
 
 class SignalRPC:
@@ -184,7 +211,7 @@ class SignalRPC:
             params: dict[str, Any] = {
                 "account": self.account,
                 "message": payload,
-                "recipients": [recipient],
+                **_target_params(recipient),
             }
             if attachments and i == 1:
                 params["attachments"] = list(attachments)
@@ -221,7 +248,7 @@ class SignalRPC:
         try:
             await self._rpc(
                 "sendTyping",
-                {"account": self.account, "recipients": [recipient]},
+                {"account": self.account, **_target_params(recipient)},
                 request_id="typing",
             )
         except httpx.HTTPError:
@@ -249,7 +276,7 @@ class SignalRPC:
                 "emoji": emoji,
                 "targetAuthor": target_author,
                 "targetTimestamp": int(target_timestamp),
-                "recipient": [recipient],
+                **_target_params(recipient, key="recipient"),
             },
             request_id="react",
         )
@@ -480,13 +507,56 @@ def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[Sig
     if not body and not attachments:
         # Nothing to act on — ignore the envelope.
         return None
+    # Group context only for real inbound dataMessages — a Note-to-Self
+    # sync is never a group message (``_is_note_to_self`` rejects those).
+    group_id = None if from_self_sync else _group_id(data_msg)
     return SignalEnvelope(
         timestamp=int(ts),
         source=str(source),
         body=str(body),
         attachments=attachments,
         from_self_sync=from_self_sync,
+        group_id=group_id,
+        source_name=str(env.get("sourceName") or "").strip(),
+        mentions=_parse_mentions(data_msg.get("mentions")),
+        quote_author=_quote_author(data_msg.get("quote")),
     )
+
+
+def _group_id(data_msg: dict) -> Optional[str]:
+    """Group id from a dataMessage. signal-cli emits ``groupInfo.groupId``
+    (v1 and v2 groups); ``groupV2.id`` is accepted as a fallback shape."""
+    for key, id_key in (("groupInfo", "groupId"), ("groupV2", "id")):
+        block = data_msg.get(key)
+        if isinstance(block, dict):
+            gid = block.get(id_key) or block.get("groupId")
+            if isinstance(gid, str) and gid.strip():
+                return gid.strip()
+    return None
+
+
+def _parse_mentions(raw: Any) -> list[str]:
+    out: list[str] = []
+    if not isinstance(raw, list):
+        return out
+    for m in raw:
+        if not isinstance(m, dict):
+            continue
+        for key in ("number", "uuid"):
+            val = m.get(key)
+            if isinstance(val, str) and val.strip():
+                out.append(val.strip())
+    return out
+
+
+def _quote_author(raw: Any) -> Optional[str]:
+    if not isinstance(raw, dict):
+        return None
+    for key in ("authorNumber", "author", "authorUuid"):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
 
 
 def _is_note_to_self(env: dict, sent: dict, account: str) -> bool:

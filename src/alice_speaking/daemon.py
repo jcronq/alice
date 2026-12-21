@@ -58,6 +58,7 @@ from . import _dispatch as _dispatch_module
 from . import auto_fix as auto_fix_module
 from . import cron_hook as cron_hook_module
 from . import factory as factory_module
+from . import signal_group as signal_group_module
 from . import stage_run_client as stage_run_client_module
 from . import tools as tools_module
 from . import worker_markers as worker_markers_module
@@ -331,6 +332,12 @@ class SpeakingDaemon:
         # transport. None outside of a turn or for surface/emergency
         # turns where there's no inbound channel.
         self._current_reply_channel: Optional[ChannelRef] = None
+        # Tool gate for an in-flight Signal GROUP turn (None otherwise).
+        # Set/cleared by ``_dispatch.handle_signal``; enforced in
+        # ``_pretooluse_hook`` (every tool) and ``_send_message``.
+        self._current_group_acl: Optional[
+            signal_group_module.GroupTurnACL
+        ] = None
         # Display name for the principal whose turn we're inside. Used
         # by ``_emit_send_event`` so e.g. cli_send's sender_name reads
         # the principal's display name rather than the opaque conn_id
@@ -782,8 +789,11 @@ class SpeakingDaemon:
             turn_aborted_notifier=self._notify_turn_aborted,
             hooks={
                 "PreToolUse": [
+                    # Matcher None == every tool: the hook gates ALL
+                    # tools for conversation-only group turns, then
+                    # intercepts Task/Agent as before.
                     HookMatcher(
-                        matcher="Task|Agent",
+                        matcher=None,
                         hooks=[self._pretooluse_hook],
                     ),
                 ],
@@ -1466,6 +1476,9 @@ class SpeakingDaemon:
         # without any producer-side cache invalidation.
         old_dispatch = self.cfg.signal_dispatch
         self.cfg.signal_dispatch = new_cfg.signal_dispatch
+        # Same swap semantics for the group allowlist (read per envelope).
+        old_groups = self.cfg.signal_groups
+        self.cfg.signal_groups = new_cfg.signal_groups
         self._config_mtime = mtime
         changes = {
             k: v for k, v in self.cfg.speaking.items() if old_speaking.get(k) != v
@@ -1473,6 +1486,8 @@ class SpeakingDaemon:
         changed_keys = list(changes.keys())
         if old_dispatch != new_cfg.signal_dispatch:
             changed_keys.append("signal_dispatch")
+        if old_groups != new_cfg.signal_groups:
+            changed_keys.append("signal_groups")
         log.info(
             "config reloaded (changes: %s)", changed_keys or "none observed"
         )
@@ -2051,6 +2066,27 @@ class SpeakingDaemon:
         tool result. Any other tool returns an empty dict (pass-through).
         """
         tool_name = input_data.get("tool_name") or ""
+        # Group-chat ACL gate (procedural, not prompt-only): a group turn
+        # driven by anyone but the owner may only call send_message.
+        # Checked BEFORE Task interception so a denied Agent call never
+        # dispatches a background worker as a side effect.
+        acl = getattr(self, "_current_group_acl", None)
+        if acl is not None and not acl.tool_allowed(tool_name):
+            acl.denied.append(tool_name)
+            with contextlib.suppress(Exception):
+                self.events.emit(
+                    "signal_group_tool_denied",
+                    tool_name=tool_name,
+                    group_id=acl.group_id,
+                    sender_name=acl.sender_name,
+                )
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": acl.deny_reason(tool_name),
+                }
+            }
         # Pass through anything that isn't Task. Empty dict = no
         # decision = SDK proceeds normally.
         if tool_name not in ("Task", "Agent"):
@@ -2778,6 +2814,25 @@ class SpeakingDaemon:
         else:
             assert isinstance(recipient, ChannelRef)
             channel = recipient
+
+        # Group-chat ACL: a conversation-only group turn may only post to
+        # its own group (never a member's DM, never anyone else).
+        acl = getattr(self, "_current_group_acl", None)
+        if acl is not None and not acl.recipient_allowed(
+            is_self=recipient == SELF_RECIPIENT,
+            transport=channel.transport,
+            address=channel.address,
+        ):
+            with contextlib.suppress(Exception):
+                self.events.emit(
+                    "signal_group_send_denied",
+                    group_id=acl.group_id,
+                    recipient=f"{channel.transport}:{channel.address}",
+                )
+            raise PermissionError(
+                "group-chat turn from a conversation-only member: send_message may "
+                "only reply to this group (recipient='self')"
+            )
 
         # CLI deliverability is now decided at write time inside
         # CLITransport.send: if the address book's CLI channel (uid)
