@@ -76,6 +76,10 @@ CHAT_USAGE = """status-chat "text" [--attach PATH]... — post a reply into the 
                             read aloud). Without it a post is the open chat
                             turn's ``reply`` only when it comes from
                             Speaking's own turn ($ALICE_SPEAKING_TURN=1).
+  --thread NAME             post into NAME's own console chat thread (e.g.
+                            ``--thread katie``) instead of Jason's. Use the
+                            name the chat surface's footer gives you.
+                            ``--thread jason`` = the default thread.
 """
 
 # Speaking's turn runner sets this in its own kernel env (never a
@@ -94,13 +98,17 @@ def upload_dir() -> Path:
     return status_dir().parent / "status-uploads"
 
 
-def _parse_chat_args(args: list[str]) -> tuple[str, list[str], bool] | None:
-    """``[text] [--attach P]... [--status]`` in any order; ``--`` ends
-    options. Hand-rolled (not argparse) so a reply that starts with ``-``
-    (a markdown bullet) still posts as text. ``None`` = usage error."""
+def _parse_chat_args(args: list[str]) -> tuple[str, list[str], bool, str | None] | None:
+    """``[text] [--attach P]... [--status] [--thread NAME]`` in any order;
+    ``--`` ends options. Hand-rolled (not argparse) so a reply that starts
+    with ``-`` (a markdown bullet) still posts as text. ``None`` = usage
+    error. The 4th item is the validated thread (``None`` = default)."""
+    from status_site.server import ReplyError, chat_thread
+
     texts: list[str] = []
     attach: list[str] = []
     force_status = False
+    thread_raw: str | None = None
     i = 0
     opts = True
     while i < len(args):
@@ -116,6 +124,15 @@ def _parse_chat_args(args: list[str]) -> tuple[str, list[str], bool] | None:
             attach.append(a.split("=", 1)[1])
         elif opts and a == "--status":
             force_status = True
+        elif opts and a == "--thread":
+            if i + 1 >= len(args) or thread_raw is not None:
+                return None
+            thread_raw = args[i + 1]
+            i += 1
+        elif opts and a.startswith("--thread="):
+            if thread_raw is not None:
+                return None
+            thread_raw = a.split("=", 1)[1]
         elif opts and (a == "-h" or (a.startswith("--") and len(a) > 2)):
             # --help / -h, or any unknown --flag: usage, never post it as
             # text (``status-chat --help`` once landed in Jason's chat).
@@ -129,7 +146,15 @@ def _parse_chat_args(args: list[str]) -> tuple[str, list[str], bool] | None:
     text = texts[0].strip() if texts else ""
     if not text and not attach:  # never post an empty bubble
         return None
-    return text, attach, force_status
+    thread: str | None = None
+    if thread_raw is not None:
+        if not thread_raw:
+            return None
+        try:
+            thread = chat_thread(thread_raw)
+        except ReplyError:
+            return None
+    return text, attach, force_status, thread
 
 
 def store_chat_attachments(paths: list[str], root: Path) -> list[dict]:
@@ -218,7 +243,7 @@ def main_chat(argv: list[str] | None = None) -> int:
     if parsed is None:
         print(CHAT_USAGE, file=sys.stderr)
         return 2
-    text, attach, force_status = parsed
+    text, attach, force_status, thread = parsed
     record: dict = {
         "id": uuid.uuid4().hex,
         "from": "alice",
@@ -235,11 +260,20 @@ def main_chat(argv: list[str] | None = None) -> int:
         record["attachments"] = files
     d = status_dir()
     d.mkdir(parents=True, exist_ok=True)
-    record.update({"kind": "status"} if force_status else _chat_post_kind(d))
-    with open(d / ".chat.jsonl", "a") as f:
+    if thread is not None:
+        # A principal's own thread: speaking's chat-status sidecar tracks
+        # Jason's thread only, so don't consult it. Speaking's own turn
+        # posts the reply; anything else is a status post.
+        speaking = os.environ.get(SPEAKING_TURN_ENV) == "1"
+        record["kind"] = "reply" if speaking and not force_status else "status"
+        log = d / f".chat-{thread}.jsonl"
+    else:
+        record.update({"kind": "status"} if force_status else _chat_post_kind(d))
+        log = d / ".chat.jsonl"
+    with open(log, "a") as f:
         f.write(json.dumps(record) + "\n")
     n = len(record.get("attachments") or [])
-    print("posted to chat" + (f" (+{n} attachment{'s' if n != 1 else ''})" if n else ""))
+    print(("posted to chat" + (f" ({thread}'s thread)" if thread else "")) + (f" (+{n} attachment{'s' if n != 1 else ''})" if n else ""))
     return 0
 
 
