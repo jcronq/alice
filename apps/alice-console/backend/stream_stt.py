@@ -267,6 +267,7 @@ async def voice_stream(ws: WebSocket) -> None:
             if msg.get("type") == "websocket.disconnect":
                 break
             if msg.get("bytes") is not None:
+                _voice.mark_activity()
                 if cur is not None:
                     cur.add(msg["bytes"])
                     if cur.due():

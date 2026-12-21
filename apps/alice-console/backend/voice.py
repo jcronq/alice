@@ -565,6 +565,16 @@ class FakeTTS:
 
 
 _ENGINES: dict[str, Any] = {}
+_LAST_ACTIVITY = [time.monotonic()]   # a chat / voice POST or streamed audio (deploy.sh's quiet window)
+
+
+def mark_activity() -> None:
+    _LAST_ACTIVITY[0] = time.monotonic()
+
+
+def idle_s() -> float:
+    """Seconds since the last chat / voice activity (since start if none)."""
+    return round(time.monotonic() - _LAST_ACTIVITY[0], 1)
 
 
 def engines() -> tuple[STT, TTS] | None:

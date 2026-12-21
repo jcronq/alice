@@ -5572,7 +5572,9 @@ async def _inference_shutdown() -> None:
 async def healthz() -> dict[str, Any]:
     # Unauthenticated: liveness + what deploy.sh's idle-wait needs, nothing
     # about the host's config (that's on /api/me behind the session).
-    return {"ok": True, "chat_inflight": _CHAT_INFLIGHT}
+    # idle_s: since the last chat / voice POST or streamed audio; deploy.sh
+    # restarts only after 60 s of it (Jason may be mid-conversation).
+    return {"ok": True, "chat_inflight": _CHAT_INFLIGHT, "idle_s": _voice.idle_s()}
 
 
 # ---------- inference cache panel (backend/inference_cache.py) ----------
@@ -5594,6 +5596,14 @@ from . import speaker as _speaker  # noqa: E402
 
 app.include_router(_voice.router, dependencies=[Depends(require_session)])
 from . import stream_stt as _stream_stt  # noqa: E402
+
+
+@app.middleware("http")
+async def _note_activity(request: Request, call_next):
+    if request.method != "GET" and request.url.path.startswith(("/api/chat", "/api/voice")):
+        _voice.mark_activity()
+    return await call_next(request)
+
 
 # WS /api/voice/stream: streaming partial STT for conversation mode. The
 # SecurityMiddleware also refuses any socket without a session / same origin.
