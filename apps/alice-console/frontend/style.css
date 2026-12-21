@@ -1466,6 +1466,10 @@ table.channels-table select {
   display: flex; justify-content: space-between; align-items: center;
   padding: 0.4rem 0; border-bottom: 1px solid var(--border-soft);
 }
+.notify-state { font-weight: 600; margin: 0.4rem 0 0.2rem; }
+.notify-state[data-state="on"] { color: var(--accent); }
+.notify-state[data-state="denied"] { color: var(--err); }
+.account-actions #notifyTest { margin-left: 0.8rem; }
 
 /* ═══ Primary nav (Chat · Tasks · Activity · pages; System menu) ═══════════════════════════════════════
    Top bar: brand · instance | Chat · Tasks · Activity · pages… | avatar.

@@ -370,6 +370,18 @@
         </div>
         <p id="passkeyMsg" class="account-msg" hidden></p>
       </section>
+      <section id="notifySection">
+        <h2>Notifications</h2>
+        <p class="muted">A notification on this device when Alice replies while the console isn't in front of you.</p>
+        <p class="notify-state" id="notifyState" data-state="loading">Notifications: checking…</p>
+        <p class="muted" id="notifyHelp" hidden></p>
+        <div class="account-actions">
+          <button class="btn-primary" id="notifyToggle" hidden>Turn on</button>
+          <button class="btn-link" id="notifyTest" hidden>Send test</button>
+        </div>
+        <p id="notifyMsg" class="account-msg" hidden></p>
+        <ul class="passkey-list" id="notifyDevices"></ul>
+      </section>
       <section>
         <h2>Sessions</h2>
         <p class="muted">Lost a device or think a session leaked? Signs out every other browser and device. This one stays signed in.</p>
@@ -503,6 +515,7 @@
 <script src="/inference_cache.js"></script>
 <script src="/passkey.js"></script>
 <script src="/account.js"></script>
+<script src="/push.js"></script>
 <script type="module" src="/voice_config.js"></script>
 <!-- Shared <alice-chat> web component — mounted at /shared/alice-chat
      by the backend (see web_components/alice_chat/mount.py). Loaded

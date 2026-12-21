@@ -162,6 +162,14 @@ PUBLIC_PATHS = frozenset(
         "/icons/icon-192.png",
         "/icons/icon-512.png",
         "/icons/icon-maskable-512.png",
+        # Web push (backend/push.py). The service worker is static code like
+        # app.js; the browser re-fetches it for update checks, which must not
+        # die on a console-session boundary. The VAPID public key is public
+        # by design (every push service is handed it). Subscriptions, test
+        # sends and presence stay session-gated.
+        "/sw.js",
+        "/push.js",
+        "/api/push/vapid-public-key",
     }
 )
 PUBLIC_PREFIXES = ("/shared/alice-chat/",)

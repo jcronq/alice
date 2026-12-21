@@ -6,6 +6,7 @@ pyyaml
 ruamel.yaml
 python-multipart
 webauthn
+pywebpush        # Web Push to the iPhone app (backend/push.py): VAPID + aes128gcm
 Pillow>=11.2     # profile picture (backend/avatar.py): decode (native AVIF since 11.2), crop, webp
 pillow-heif      # iPhone HEIC/HEIF (incl. 10-bit); avatar.py says "HEIC unsupported" without it
 # voice mode (backend/voice.py): local CPU STT + TTS

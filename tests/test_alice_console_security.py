@@ -78,6 +78,7 @@ PUBLIC = {
     "/inference_cache.js", "/inference_cache.css",
     "/manifest.webmanifest", "/apple-touch-icon.png", "/icons/icon-192.png",
     "/icons/icon-512.png", "/icons/icon-maskable-512.png",
+    "/sw.js", "/push.js", "/api/push/vapid-public-key",
 }
 
 
