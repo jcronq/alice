@@ -1,8 +1,8 @@
 // alice-console passkeys (WebAuthn). Shared by the login page and the
 // Account tab: window.alicePasskey = {supported, register, login}.
-// Server: backend/security.py (py_webauthn). Passkeys need a secure
-// context — the https tunnel or http://localhost; plain-http LAN access
-// is password-only.
+// Server: backend/security.py + setup_links.py (py_webauthn). Passkeys need
+// a secure context: console-home / console.jcronq.com over https, or
+// http://localhost in tests.
 (() => {
   "use strict";
   const b64uToBuf = (s) => {
@@ -66,6 +66,18 @@
     return post("/api/account/passkeys/register/verify", { credential: credToJSON(cred), label });
   }
 
+  async function setup(token, label) {
+    const o = await post("/setup/passkey/options", { token });
+    const publicKey = {
+      ...o,
+      challenge: b64uToBuf(o.challenge),
+      user: { ...o.user, id: b64uToBuf(o.user.id) },
+      excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: b64uToBuf(c.id) })),
+    };
+    const cred = await navigator.credentials.create({ publicKey });
+    return post("/setup/passkey/verify", { token, credential: credToJSON(cred), label });
+  }
+
   async function login() {
     const o = await post("/login/passkey/options");
     const publicKey = {
@@ -80,6 +92,7 @@
   window.alicePasskey = {
     supported: () => window.isSecureContext && typeof window.PublicKeyCredential === "function",
     register,
+    setup,
     login,
   };
 })();

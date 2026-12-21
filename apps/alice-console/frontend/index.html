@@ -58,7 +58,7 @@
       <button class="menu-item tab" role="menuitem" data-tab="account">Profile &amp; sign-in</button>
       <button class="menu-item tab" role="menuitem" data-tab="about">What Alice knows about you</button>
       <button class="menu-item menu-chat-only" role="menuitem" id="clearChatBtn">Clear chat view <span class="dim">hide older messages</span></button>
-      <div class="menu-label">System</div>
+      <div class="menu-label" data-owner-only>System</div>
       <button class="menu-item tab" role="menuitem" data-tab="config">Config <span class="dim">models · providers · voice</span></button>
       <button class="menu-item tab" role="menuitem" data-tab="services">Services <span class="dim">s6 state</span></button>
       <button class="menu-item tab" role="menuitem" data-tab="inference">Inference <span class="dim">llama-server live</span></button>
@@ -348,7 +348,7 @@
         </div>
         <p id="avatarMsg" class="account-msg" hidden></p>
       </section>
-      <section>
+      <section id="passwordSection">
         <h2>Change password</h2>
         <p class="muted">Signs out every other browser and device.</p>
         <form id="pwForm" class="account-form" method="post" action="/api/account/password">
@@ -366,11 +366,13 @@
       </section>
       <section>
         <h2>Passkeys</h2>
-        <p class="muted" id="passkeyNote">Sign in with Face ID / fingerprint. Works on console.jcronq.com only — LAN addresses are password-only.</p>
+        <p class="muted" id="passkeyNote">Sign in with Face ID / fingerprint. Each address has its own passkey: console-home.jcronq.com at home, console.jcronq.com away.</p>
         <ul class="passkey-list" id="passkeyList"></ul>
         <div class="account-actions">
           <button class="btn-primary" id="passkeyAddBtn" hidden>Add a passkey on this device</button>
+          <button class="btn-link" id="remoteLinkBtn" hidden>Set up Face ID for away from home</button>
         </div>
+        <p id="remoteLinkOut" class="account-msg" hidden></p>
         <p id="passkeyMsg" class="account-msg" hidden></p>
       </section>
       <section id="notifySection">
