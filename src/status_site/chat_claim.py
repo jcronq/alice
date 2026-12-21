@@ -33,6 +33,14 @@ def claim_path(surface_dir: Path, message_at: str) -> Path:
     return Path(surface_dir) / f".claim-{h}"
 
 
+def inject_request_path(surface_dir: Path, message_at: str) -> Path:
+    """Chat "Send now" request for ``message_at`` (status-site writes it;
+    Speaking's surface watcher consumes it — ``alice_speaking/internal/
+    chat_inject.py``). A dot-file, so the ``*.md`` watcher never sees it."""
+    h = hashlib.sha256(str(message_at).encode("utf-8")).hexdigest()[:20]
+    return Path(surface_dir) / f".inject-{h}.json"
+
+
 def claim(surface_dir: Path, message_at: str, outcome: str) -> bool:
     """Try to claim ``message_at`` for ``outcome``. True = we won.
 

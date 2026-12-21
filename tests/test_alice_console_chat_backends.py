@@ -678,3 +678,69 @@ def test_statussite_cancel_queued_forwards_with_key(monkeypatch, code, body, wan
         assert r.json()["delivered"] is True
     if want == 200:
         assert r.json()["row"] == {"id": "j1"}
+
+
+# ── Send now on a queued message: /api/chat/send-now ───────────────────
+
+
+@pytest.mark.parametrize("code,body,want", [
+    (200, {"ok": True, "requested": True}, 202),
+    (409, {"error": "already delivered"}, 409),
+    (403, {"error": "only your own messages can be sent now"}, 403),
+])
+def test_statussite_send_now_forwards_with_key(monkeypatch, code, body, want):
+    posts: list[tuple[str, dict]] = []
+
+    class FakeClient:
+        async def post(self, path, json=None, **kw):
+            posts.append((path, json))
+            r = MagicMock()
+            r.status_code = code
+            r.json = lambda: body
+            return r
+
+    monkeypatch.setattr(main, "CHAT_MODE", "statussite")
+    monkeypatch.setattr(main, "_chat_client", AsyncMock(return_value=FakeClient()))
+    monkeypatch.setattr(main, "_status_key", lambda: "k")
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            r = c.post("/api/chat/send-now",
+                       json={"target": {"id": "j1", "client_id": "c1", "at": "2026"}})
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
+    assert r.status_code == want
+    (path, sent), = posts
+    assert path == "/api/chat/send-now" and sent["key"] == "k"
+    assert sent["target"] == {"id": "j1", "client_id": "c1", "at": "2026"}
+    if want == 409:
+        assert r.json()["delivered"] is True
+
+
+def test_podman_send_now_on_queued_row_is_already_mid_turn(podman, monkeypatch):
+    """podman-exec: a queued row was already diverted into the running turn
+    (mid-turn inbox) — Send now acknowledges without a daemon call."""
+    monkeypatch.setattr(main, "_daemon_context_call",
+                        lambda p: (_ for _ in ()).throw(AssertionError("daemon called")))
+    podman.reply["events"] = [{"type": "ack"}, {"type": "queued"},
+                              {"type": "steered"}, {"type": "done"}]
+    podman.reply["delay"] = 0.5
+    podman.post("/api/chat", json={"text": "bible", "client_id": "cid-n"})
+    row = _wait_queued(podman, "cid-n")
+    r = podman.post("/api/chat/send-now", json={"target": {"id": row["id"]}})
+    assert r.status_code == 202 and r.json()["already"] == "mid-turn"
+    podman.settle()
+
+
+def test_podman_send_now_not_queued_is_409(podman):
+    main.CHAT_PODMAN_LOG.write_text(json.dumps(
+        {"id": "r1", "from": "jason", "text": "x", "at": "2026-12-21T00:00:00+00:00"}) + "\n")
+    r = podman.post("/api/chat/send-now", json={"target": {"id": "r1"}})
+    assert r.status_code == 409 and r.json()["delivered"]
+    assert podman.post("/api/chat/send-now", json={"target": {"id": "nope"}}).status_code == 404
+
+
+def test_send_now_requires_session():
+    with TestClient(main.app) as c:
+        r = c.post("/api/chat/send-now", json={"target": {"id": "x"}})
+    assert r.status_code in (401, 403, 307, 303)
