@@ -333,8 +333,27 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   playback.
 - **Conversation mode** (the waveform button next to the mic; push-to-talk stays): hands-free,
   like ChatGPT voice. The mic stays open; an energy VAD with an adaptive noise floor
-  (`chat-helpers.js vadStep`) starts an utterance after ~120 ms of voice and ends it after
-  **800 ms** of silence, keeping **500 ms of pre-roll**. Each utterance is transcribed and sent
+  (`chat-helpers.js vadStep`) starts an utterance after ~120 ms of voice, keeping **500 ms of
+  pre-roll**. **Streaming STT (word-based end of turn, 2026-12-20):** from that onset the mic
+  PCM streams over `WS /api/voice/stream` (`backend/stream_stt.py`, 16 kHz int16). Every
+  400 ms of audio the server runs the current STT engine (whatever `voice.engines()` picks,
+  language included) on **only the uncommitted tail** (audio after the last committed word +
+  1 s lead-in, Silero-masked; no speech after the committed words → no model run). A word is
+  **committed** when two consecutive passes agree (longest common prefix) or it ended 1.5 s
+  before the pass's end. Partials carry `words`, `stable` (committed count) and `stable_ms`;
+  his bubble shows all words live. His turn ends **`TM_WORD_END_MS` = 2.5 s after the last new
+  committed non-filler word** (one constant, no knob; an uncommitted real word holds it ≤ 1 s
+  more). Loudness never ends, holds or reopens a turn: breath / baby / hiss make no words; a
+  stream with no word is dropped once the VAD goes quiet, or after 6 s. At the end the whole
+  stream goes once through the `/transcribe` pipeline (`voice.transcribe_file`: Silero trim,
+  STT, speaker ID, diarization, clip log, voice token), so the message and speaker chip come
+  from the full clip. No socket / socket dies / no partial for 3 s → back to VAD clips
+  (`/transcribe`, 800 ms silence end) for the rest of the session. CPU on aimax1 (Parakeet
+  int8, 8 threads, 271 s replay of real clips): per pass p50 113 ms / p90 155 ms, model input
+  p50 2.1 s / max 6.2 s, recogniser busy 29% of real time (one pass over the whole 271 s: 9.5 s).
+  Tests: `tests/test_alice_console_voice_stream.py`,
+  `web_components/alice_chat/tests/test_turn_machine_words.py`; real-engine replay:
+  `scripts/conv_stream_replay.mjs`. Each utterance is transcribed and sent
   (marked `input: "voice"`), and Alice's reply is spoken **sentence by sentence**: from live
   drafts as they stream (podman-exec / Bazzite), or the whole reply split into sentences
   (statussite / aimax1, no drafts there). The next sentence is synthesised while the current
@@ -689,8 +708,15 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   `ALICE_CONSOLE_HOUSEHOLD_NAMES` (default Addie, Katie, Jason) + enrolled voices. Clips keep the
   raw text. Set the fixes knob empty to turn aliases off.
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
-  live LLM resource. STT is NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via onnx-asr, 8 threads,
-  CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to faster-whisper `small.en`. Clips
+  live LLM resource. STT is NVIDIA Parakeet TDT 0.6B **v2, English-only** (int8 ONNX via
+  onnx-asr, 8 threads, CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to
+  faster-whisper `small.en`. Transcription language: `stt_lang` in `voice.json` (beside
+  auth.json; re-read per clip, no restart), else `ALICE_CONSOLE_STT_LANG`, else `en`. Any
+  non-`en` code switches to the multilingual model (Parakeet v3, which auto-detects; Whisper
+  `small` with `language=<code>`), loaded on its first clip. Switch it from the alice
+  container: `apps/alice-console/scripts/stt-lang.sh <aimax1|bazzite|all> [en|es]` (no lang =
+  show). v3 is not the English default because it answered a clipped "status update" in
+  French. Clips
   are padded with 0.5 s of silence, a silent clip never reaches the model, and output with no
   English letters is dropped. TTS is kokoro-onnx, voice from Config → Voice (default `af_sarah`). Models load in a background thread
   at startup and download once into `~/.cache/alice-console/voice/` (Parakeet ~650 MB, Kokoro
@@ -705,6 +731,8 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   - **Everywhere:** `https://console.jcronq.com`. At home (UniFi local DNS) a real Let's
     Encrypt cert via Cloudflare DNS-01 on the cozyhem-tls Caddy :443 → 127.0.0.1:8088; away
     the Cloudflare tunnel (`tunnel/`, behind Access). Break-glass: `https://console-home.jcronq.com`.
+  - **LAN, Bazzite (experimental):** `https://console-bazzite.jcronq.com:8443`. The same Caddy
+    image runs as a rootless-podman Quadlet on :8443 → :8189 (no sudo for <1024).
 - **GPU speech separation** (`backend/gpu_voice.py` → `gpu_voice/`, the `alice-voice-gpu`
   service on the grandparents' 3070 box over WireGuard): `separate(wav) → [wav, wav]` with
   SepFormer, for a later diarization worker. Not wired into STT; TTS stays Kokoro. Any failure
@@ -779,6 +807,7 @@ Never run chat/e2e passes against a live Alice beyond one short "ping".
 - **8089** aimax1 console, **8189** Bazzite console (bind 0.0.0.0; cloudflared → 127.0.0.1:8089)
 - **8088** console home-proxy listener (bind 127.0.0.1 only; the home Caddy's upstream)
 - **443** aimax1 — `cozyhem-tls` Caddy (console.jcronq.com at home + console-home → 127.0.0.1:8088)
+- **8443 / 8180** Bazzite — `alice-console-tls` Quadlet Caddy (https://console-bazzite.jcronq.com:8443 → :8189; 8180 only redirects)
 - 8095 — status-site (statussite chat backend)
 - 4000 — LiteLLM (Models tab, read-only); 4100 — alice-llm-proxy
 - 9621 — alice-hostinfo on each llama host (GPU pills, progress, cache, spend log)

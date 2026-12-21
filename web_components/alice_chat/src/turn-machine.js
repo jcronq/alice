@@ -30,8 +30,12 @@
 //   bubble {utt, text, status}    paint his live bubble: hearing|listening|soft|committed|dropped
 //   send {turn, utt, text, label, speaker, tokens, continues}
 //   supersede {turn, utt}         abandon an in-flight turn (interrupt it if the backend can)
-//   unsupersede {turn, utt}       her answer to it landed before the continuation
-//                                 went out: the turn stands (bubble back, reply speaks)
+//   unsupersede {turn, utt, drop?} the superseded turn stands again: her answer
+//                                 to it landed before the continuation went out
+//                                 (bubble back, reply speaks), or (drop: true)
+//                                 the resumed speech added no words, so the
+//                                 continuation's live bubble goes and the turn
+//                                 is soft-sent again
 //   commit {utt, turn}            the reply started arriving: his bubble is a normal message now
 //   play                          the floor is free and a reply is queued: start read-aloud
 //   stop_tts {why}                stop playback now (barge-in / stop tap)
@@ -49,8 +53,30 @@
 //                                 noise → the probe clips vanish, the reply speaks
 // Confirmed = ≥ TM_CONFIRM_WORDS real words, or one stop-ish word ("stop",
 // "wait", "Alice"). A stop tap / the bar still stops her at once.
+//
+// Word mode (``tmInit({words: true})``, conversation mode with streaming STT,
+// 2026-12-20: "if no new words are being transcribed, then you're done").
+// A VAD onset only opens a *stream clip*; the audio is transcribed while he
+// talks and ``partial`` events carry the words so far with their times. The
+// end-of-turn window is TM_WORD_END_MS after the end of the last new
+// committed non-filler word (one constant: no adaptive pauses, no "trails
+// off" stretch; the server commits a word once two passes agree), never
+// from loudness, so breathing / a scream / room tone (no words) can't
+// open, hold or reopen a turn:
+//   vad_start {at}                          a stream clip opens at ``at`` (no
+//                                           new clip while one is streaming)
+//   partial {capture_start, text, spans: [[start, end]] (non-filler words,
+//            same clock; committed words only), covered_at}
+//   clip_transcribed                        the final pass on the whole clip
+//   stream_lost {}                          the socket died: back to VAD clips
+// Effects: finalize {capture_start}         end of turn: re-transcribe the clip
+// The floor is his only once a word has been heard; VAD loudness never makes
+// him "speaking". A turn is capped at TM_STREAM_MAX_MS of stream.
 
 export const TM_WINDOW_DEFAULT_MS = 1500;   // = the old CONV_MERGE_SILENCE_MS
+// Conversation mode's window before his own pauses are known: 1.5 s soft-sent
+// him mid-thought live (2026-12-20). Adapts from there (TM_PAUSE_PCTL).
+export const TM_WINDOW_CONV_MS = 2000;
 export const TM_WINDOW_MIN_MS = 1200;
 export const TM_WINDOW_MAX_MS = 3500;
 export const TM_UNFINISHED_MS = 3000;       // "…my wife is kind of" waits this long
@@ -68,6 +94,19 @@ export const TM_CONFIRM_WORDS = 2;          // words that confirm an interruptio
 // with real words ends it at once. (Live 2026-12-20: a crying baby held every
 // barge-in undecided — on iOS ducking pauses her — for as long as it cried.)
 export const TM_NOISE_HOLD_MS = 4000;
+export const TM_STREAM_MAX_MS = 60000;      // word mode: a turn ends this long after its stream opened
+// Word mode: end of turn waits for a partial covering audio up to this close
+// to the deadline (a word starting later still reaches the final pass).
+export const TM_COVER_SLACK_MS = 600;
+// Word mode: his turn ends this long after the last new word (Jason,
+// 2026-12-20: "no new words for ~2.5 s → done"). Deliberately not a knob.
+export const TM_WORD_END_MS = 2500;
+// …but a real word the server has heard and not yet committed (one more pass
+// decides it) holds the end this much longer at most: a word after a 2.3 s
+// pause mustn't lose to the commit lag, and flickering noise can't hold it.
+export const TM_TAIL_GRACE_MS = 1000;
+export const TM_WORDLESS_MAX_MS = 6000;     // a stream with no word in it this long is dropped
+export const TM_WORDLESS_QUIET_MS = 300;    // …or once the transcript is this far past the VAD's end
 // One of these on its own confirms too ("Stop." / "Wait!" / "Alice?").
 export const TM_STOP_WORDS = new Set(["stop", "wait", "alice", "hold", "pause", "quiet", "enough",
   "hush", "shush", "shh", "hey"]);
@@ -75,9 +114,10 @@ export const TM_STOP_WORDS = new Set(["stop", "wait", "alice", "hold", "pause", 
 const TM_FILLERS = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", "mmm", "ah", "eh", "er",
   "erm", "oh", "huh", "wah", "waah", "wa", "aah", "ahh", "ow", "ooh", "oo", "aw", "eee"]);
 
-export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses = null} = {}) {
+export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses = null, words = false} = {}) {
   return {
     at, seq: 0, turnSeq: 0, ended: null,
+    words: !!words,        // word mode: streamed partials decide the end of turn
     windowDefaultMs,
     speakers: {},          // id → {state, pauses: [ms]}
     utt: null,             // the utterance being heard / soft-sent
@@ -164,6 +204,12 @@ export function tmUttSpeaker(clips) {
   return {speaker: other ? "unknown" : TM_DEFAULT_SPEAKER, confidence: "none"};
 }
 
+// A filler ("uh", "hmm") — never a new word for endpointing.
+export function tmIsFiller(word) {
+  const w = String(word || "").toLowerCase().replace(/[^a-z']+/g, "").replace(/'/g, "");
+  return !w || TM_FILLERS.has(w);
+}
+
 // Does a transcript confirm an interruption? Fillers don't count.
 export function tmConfirms(text) {
   const words = String(text || "").toLowerCase().replace(/[^a-z' ]+/g, " ").split(/\s+/)
@@ -176,6 +222,52 @@ export function tmUttText(utt) {
   return utt.clips.filter(c => !c.pending && c.text)
     .sort((a, b) => a.start - b.start)
     .map(c => c.text.trim()).filter(Boolean).join(" ");
+}
+
+// Non-filler words of ``text`` that ``prev`` doesn't contain: what a
+// continuation actually adds (a re-hearing of what was sent adds nothing).
+export function tmNewWords(prev, text) {
+  const words = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9' ]+/g, " ").split(/\s+/)
+    .map(w => w.replace(/'/g, "")).filter(w => w && !TM_FILLERS.has(w));
+  const have = new Set(words(prev));
+  return words(text).filter(w => !have.has(w));
+}
+
+// What the live bubble shows: final text where there is one, else the
+// stream's partial so far (word mode).
+export function tmUttLiveText(utt) {
+  return utt.clips.map(c => ({start: c.start, t: (c.pending ? c.partial : c.text) || ""}))
+    .filter(x => x.t.trim()).sort((a, b) => a.start - b.start)
+    .map(x => x.t.trim()).join(" ");
+}
+
+// Word mode: a server partial ({text, words: [[w, s, e]] seconds into the
+// stream, stable: how many leading words are committed, audio_ms, stable_ms})
+// → the ``partial`` event, on the stream's clock: ``t0`` is when its first
+// sample was captured, ``start`` the clip's capture start. Only committed
+// words (two passes agreed) count as new words; the bubble shows them all.
+export function tmPartialEvent(msg, {start, t0}) {
+  const all = Array.isArray(msg && msg.words) ? msg.words : [];
+  const words = msg && msg.stable != null ? all.slice(0, Number(msg.stable) || 0) : all;
+  const real = words.filter(w => Array.isArray(w) && w.length >= 3 && !tmIsFiller(w[0]));
+  const tail = msg && msg.stable != null
+    ? all.slice(Number(msg.stable) || 0).filter(w => Array.isArray(w) && !tmIsFiller(w[0])).length : 0;
+  const spans = real.map(w => [t0 + Number(w[1]) * 1000, t0 + Number(w[2]) * 1000]);
+  const last = real.length ? String(real[real.length - 1][0]).toLowerCase().replace(/[^a-z0-9']+/g, "") : "";
+  return {type: "partial", capture_start: start, text: String((msg && msg.text) || ""), spans, last, tail,
+          covered_at: t0 + (Number(msg && (msg.stable_ms != null ? msg.stable_ms : msg.audio_ms)) || 0)};
+}
+
+// Is he audibly mid-utterance? Word mode: a stream with words is open.
+export function tmHearing(st) {
+  if (!st.words) return Object.values(st.speakers).some(s => s.state === "speaking");
+  const u = st.utt;
+  return !!u && u.status === "open" && u.clips.some(c => c.streaming && !c.finalizing && c.lastWord != null);
+}
+
+// Word mode: has a word been heard in this utterance (partial or final)?
+function hasWords(u) {
+  return !!u && u.clips.some(c => (c.text && !c.pending) || c.lastWord != null);
 }
 
 // The text Alice gets for a continuation of a superseded turn.
@@ -206,8 +298,8 @@ export function tmFloor(st) {
   const noisy = tmNoisy(st);
   if (!noisy) for (const [id, sp] of Object.entries(st.speakers)) if (sp.state === "speaking") return id;
   const u = st.utt;
-  if (u && u.status === "open" && u.clips.length && (!noisy || tmUttText(u))) {
-    return u.speaker || TM_DEFAULT_SPEAKER;   // pausing: still his
+  if (u && u.status === "open" && u.clips.length && (st.words ? hasWords(u) : (!noisy || tmUttText(u)))) {
+    return u.speaker || TM_DEFAULT_SPEAKER;   // pausing: still his (word mode: once a word was heard)
   }
   return "";
 }
@@ -280,11 +372,14 @@ function adopt(st, from, to) {
 function bubble(st, fx) {
   const u = st.utt;
   if (!u) return;
-  const text = tmUttText(u);
+  const text = st.words ? tmUttLiveText(u) : tmUttText(u);
   const pending = u.clips.some(c => c.pending);
-  const anySpeaking = Object.values(st.speakers).some(s => s.state === "speaking");
+  const anySpeaking = st.words ? u.clips.some(c => c.streaming && !c.finalizing)
+    : Object.values(st.speakers).some(s => s.state === "speaking");
   const status = u.status === "soft" ? "soft"
     : anySpeaking ? "hearing" : "listening";
+  // Word mode: a stream nobody has said a word in yet has no bubble at all.
+  if (st.words && u.status === "open" && !hasWords(u)) return;
   fx.push({do: "bubble", utt: u.id, text, status, pending, continues: u.continues || 0});
 }
 
@@ -292,7 +387,8 @@ function armWindow(st, fx) {
   const u = st.utt;
   if (!u || u.status !== "open" || u.lastEnd == null) return;
   const id = u.speaker || TM_DEFAULT_SPEAKER;
-  u.deadline = u.lastEnd + tmWindowMs(st, id, {unfinished: !!u.unfinished});
+  u.deadline = u.lastEnd + (st.words ? TM_WORD_END_MS : tmWindowMs(st, id, {unfinished: !!u.unfinished}));
+  if (st.words && u.streamStart != null) u.deadline = Math.min(u.deadline, u.streamStart + TM_STREAM_MAX_MS);
   fx.push({do: "arm", at: u.deadline});
 }
 
@@ -304,6 +400,7 @@ function softSend(st, fx) {
   const u = st.utt;
   const text = tmUttText(u);
   if (!text) {                       // only noise: nothing to send
+    cancelStreams(u, fx);
     fx.push({do: "bubble", utt: u.id, text: "", status: "dropped"});
     st.utt = null;
     for (const s of Object.values(st.speakers)) if (s.state === "pausing") s.state = "done";
@@ -312,9 +409,14 @@ function softSend(st, fx) {
   }
   const who = tmUttSpeaker(u.clips);
   u.speaker = who.speaker === TM_DEFAULT_SPEAKER ? (u.speaker || TM_DEFAULT_SPEAKER) : who.speaker;
-  const turn = ++st.turnSeq;
   const prev = u.continues ? st.turns[u.continues] : null;
   const prevText = prev ? prev.text : "";
+  // A "continuation" that adds no words (the resumed sound was noise, or a
+  // re-hearing of what was already sent) must not go out again: undo the
+  // supersede, the earlier turn stands (live 2026-12-20 15:53: the whole
+  // stitched message was re-sent, unchanged, as "unknown voice").
+  if (prev && !tmNewWords(prevText, text).length) { unsupersede(st, fx); return; }
+  const turn = ++st.turnSeq;
   const tokens = u.clips.filter(c => !c.pending && c.text && c.token).sort((a, b) => a.start - b.start)
     .map(c => ({token: c.token, inherit: c.inherited ? c.inheritFrom : null}));
   u.status = "soft";
@@ -326,6 +428,10 @@ function softSend(st, fx) {
   // "thinking" again once it ends (aliceAfterSpeech). Never dropped.
   st.alice = st.queued ? {state: "reply_queued", turn: st.replyTurn} : {state: "thinking", turn};
   for (const s of Object.values(st.speakers)) if (s.state === "pausing") s.state = "done";
+  const probes = u.clips.filter(c => isWordlessStream(st, c));
+  if (probes.length && !st.tentative) {
+    st.tentative = {kind: "supersede", turn, start: Math.min(...probes.map(c => c.start)), pause: null};
+  }
   fx.push({do: "send", turn, utt: u.id, text: prev ? continuationText(prevText.split("\n").pop(), text) : text,
            shown: text, label: tmLabel(who.speaker, who.confidence),
            speaker: who.speaker, confidence: who.confidence, tokens, continues: u.continues || 0,
@@ -342,11 +448,35 @@ function aliceAfterSpeech(st) {
   st.alice = t && t.status === "inflight" ? {state: "thinking", turn: newest} : {state: "idle", turn: 0};
 }
 
+function unsupersede(st, fx) {
+  const u = st.utt;
+  const turn = u.continues;
+  const tr = st.turns[turn];
+  for (const s of Object.values(st.speakers)) if (s.state === "pausing") s.state = "done";
+  if (!tr || tr.status !== "superseded" || tr.replied) {   // too late: its reply is already shown
+    fx.push({do: "bubble", utt: u.id, text: "", status: "dropped"});
+    st.utt = null;
+    maybePlay(st, fx);
+    return;
+  }
+  tr.status = "inflight";
+  u.status = "soft";
+  u.turn = turn;
+  u.continues = tr.continues || 0;
+  u.deadline = null;
+  u.clips = u.clips.filter(c => c.text);
+  if (st.alice.state === "idle") st.alice = {state: "thinking", turn};
+  fx.push({do: "unsupersede", turn, utt: u.id, drop: true});
+  bubble(st, fx);
+}
+
 function anySpeaking(st) {
+  if (st.words) return false;      // loudness never holds anything in word mode
   return Object.values(st.speakers).some(s => s.state === "speaking");
 }
 
 function dropUtt(st, fx) {
+  cancelStreams(st.utt, fx);
   fx.push({do: "bubble", utt: st.utt.id, text: "", status: "dropped"});
   st.utt = null;
   for (const s of Object.values(st.speakers)) if (s.state === "pausing") s.state = "done";
@@ -361,6 +491,58 @@ function newUtt(st, speakerId, clips = []) {
 function lastEndOf(clips) {
   if (!clips.length || clips.some(c => c.end == null)) return null;
   return Math.max(...clips.map(c => c.end));
+}
+
+// An utterance is gone: any stream still open in it must be closed too.
+function cancelStreams(u, fx) {
+  for (const c of (u ? u.clips : [])) {
+    if (c.streaming && !c.finalizing) { c.finalizing = true; fx.push({do: "cancel_stream", capture_start: c.start, why: "dropped"}); }
+  }
+}
+
+function isWordlessStream(st, c) {
+  return st.words && c.streaming && !c.finalizing && c.lastWord == null;
+}
+
+// Word mode: a probe (the sound since an interruption began) that has words
+// but hasn't confirmed it ("yeah") is decided on its final pass once the
+// VAD has gone quiet and the transcript caught up.
+function settleProbe(st, fx, c) {
+  const t = st.tentative;
+  if (!t || c.start < t.start || !c.streaming || c.finalizing || c.lastWord == null) return;
+  if (c.vadEnd != null && c.covered != null && c.covered >= c.vadEnd + TM_WORDLESS_QUIET_MS) {
+    c.finalizing = true;
+    fx.push({do: "finalize", capture_start: c.start});
+  }
+}
+
+// Word mode: the end of the latest non-filler word among clips (null: none yet).
+function lastWordOf(clips) {
+  const xs = clips.map(c => c.lastWord).filter(x => x != null);
+  return xs.length ? Math.max(...xs) : null;
+}
+
+// Word mode: a stream that has carried no word — once the VAD went quiet
+// and the transcript caught up past that, or after TM_WORDLESS_MAX_MS — was
+// breath / a scream / room tone: it is dropped, and with it an utterance it
+// alone made. Never a bubble, a send, a reopened turn or a stopped reply.
+function dropIfWordless(st, fx, c) {
+  const u = st.utt;
+  if (!u || c.lastWord != null || !c.streaming || c.finalizing) return false;
+  const quiet = c.vadEnd != null && c.covered != null && c.covered >= c.vadEnd + TM_WORDLESS_QUIET_MS;
+  const long = st.at - c.start >= TM_WORDLESS_MAX_MS && c.covered != null;
+  if (!quiet && !long) return false;
+  u.clips = u.clips.filter(x => x !== c);
+  fx.push({do: "cancel_stream", capture_start: c.start, why: quiet ? "quiet" : "long"});
+  if (st.tentative) { resolveTentative(st, fx); return true; }
+  if (u.status === "open" && !u.clips.length && !u.continues) {
+    fx.push({do: "bubble", utt: u.id, text: "", status: "dropped"});
+    st.utt = null;
+    maybePlay(st, fx);
+  } else if (u.status === "open" && u.deadline != null && st.at >= u.deadline) {
+    tryFinish(st, fx);
+  }
+  return true;
 }
 
 // The words heard since an interruption began confirm it: carry it out.
@@ -391,7 +573,9 @@ function confirmTentative(st, fx) {
   u.status = "open";
   u.turn = 0;
   u.deadline = null;
-  u.lastEnd = lastEndOf(u.clips.filter(c => c.start >= t.start));
+  u.lastEnd = st.words ? lastWordOf(u.clips.filter(c => c.start >= t.start))
+    : lastEndOf(u.clips.filter(c => c.start >= t.start));
+  if (st.words) armWindow(st, fx);
   if (st.alice.state === "thinking") st.alice = {state: "idle", turn: 0};
 }
 
@@ -401,6 +585,10 @@ function rejectTentative(st, fx) {
   const t = st.tentative;
   st.tentative = null;
   const u = st.utt;
+  // The rejected probe clips (a "yeah", a cough the recogniser made a word
+  // of) get a clip-log outcome too.
+  const gone = u ? u.clips.filter(c => c.start >= t.start).map(c => c.start) : [];
+  if (gone.length) fx.push({do: "clips_dropped", starts: gone, why: "backchannel"});
   if (t.kind === "barge") {
     fx.push({do: "unduck"});
     if (u && u.status === "open" && !u.clips.some(c => c.start < t.start)) dropUtt(st, fx);
@@ -420,9 +608,15 @@ function resolveTentative(st, fx) {
   const u = st.utt;
   if (!u) { st.tentative = null; if (t.kind === "barge") fx.push({do: "unduck"}); return; }
   const probes = u.clips.filter(c => c.start >= t.start);
-  const text = probes.filter(c => !c.pending && c.text).sort((a, b) => a.start - b.start)
-    .map(c => c.text.trim()).join(" ");
-  if (tmConfirms(text)) { confirmTentative(st, fx); return; }
+  // Word mode: a stream's partial words confirm it as soon as they appear.
+  const text = probes.map(c => ({start: c.start, t: (c.pending ? (st.words ? c.partial : "") : c.text) || ""}))
+    .filter(x => x.t).sort((a, b) => a.start - b.start).map(x => x.t.trim()).join(" ");
+  // A resume must say something new: the sent words heard again (echo,
+  // pre-roll) don't abandon the turn Alice is answering.
+  const sent = t.kind === "supersede" && st.turns[t.turn] ? st.turns[t.turn].text : "";
+  if (tmConfirms(text) && (t.kind !== "supersede" || tmNewWords(sent, text).length)) {
+    confirmTentative(st, fx); return;
+  }
   // A probe with no words at all = noise: decided now, even though the
   // sound goes on (a crying baby never ends its run of clips). Real words
   // later open a fresh interruption.
@@ -435,8 +629,25 @@ function tryFinish(st, fx) {
   const u = st.utt;
   if (!u || u.status !== "open" || u.deadline == null || st.at < u.deadline) return;
   if (st.tentative) return;                                       // decided on its transcript first
-  if (humanSpeaking(st)) return;
-  if (u.clips.some(c => c.pending)) { u.ready = true; return; }   // send once STT lands
+  if (!st.words && humanSpeaking(st)) return;
+  if (st.words) {
+    // The transcript must have caught up to (nearly) the deadline: a word
+    // still in the recogniser's queue must get its chance to extend the turn.
+    const open = u.clips.filter(c => c.streaming && !c.finalizing);
+    const cut = u.deadline - TM_COVER_SLACK_MS;
+    const behind = open.some(c => c.start < cut && (c.covered == null || c.covered < cut));
+    if (behind) { u.ready = true; return; }
+    if (open.some(c => c.tail > 0) && st.at < u.deadline + TM_TAIL_GRACE_MS) { u.ready = true; return; }
+    for (const c of open) {
+      // A stream with no word yet (a breath after he stopped) never holds
+      // the turn: it rides along as a probe (softSend) — words in it later
+      // supersede, nothing in it is dropped.
+      if (c.lastWord == null) continue;
+      c.finalizing = true;
+      fx.push({do: "finalize", capture_start: c.start});
+    }
+  }
+  if (u.clips.some(c => c.pending && !isWordlessStream(st, c))) { u.ready = true; return; }   // send once STT lands
   softSend(st, fx);
 }
 
@@ -462,9 +673,16 @@ export function tmStep(prev, ev) {
       }
       let u = st.utt;
       let id = (u && u.speaker) || ev.speaker || TM_DEFAULT_SPEAKER;
+      if (st.words && u && u.clips.some(c => c.streaming && !c.finalizing)) {
+        for (const c of u.clips) if (c.streaming) c.vadEnd = null;
+        bubble(st, fx);              // the open stream already carries this audio
+        break;
+      }
       if (u && u.status === "open") {
-        if (u.lastEnd != null) notePause(st, id, at - u.lastEnd);
-        u.deadline = null;
+        if (!st.words) {             // word mode: pauses come from word gaps, the deadline from words
+          if (u.lastEnd != null) notePause(st, id, at - u.lastEnd);
+          u.deadline = null;
+        }
       } else if (u && u.status === "soft" && st.turns[u.turn] && st.turns[u.turn].status === "inflight"
                  && st.alice.state === "thinking" && st.alice.turn === u.turn) {
         // He may have resumed while Alice is still thinking. His turn stays
@@ -478,12 +696,69 @@ export function tmStep(prev, ev) {
         u = st.utt = newUtt(st, ev.speaker);
         id = ev.speaker || TM_DEFAULT_SPEAKER;     // a new utterance: not the previous one's speaker
       }
-      u.clips.push({start: at, end: null, pending: true, text: "", speaker: "", confidence: "none"});
-      speaker(st, id).state = "speaking";
+      u.clips.push({start: at, end: null, pending: true, text: "", speaker: "", confidence: "none",
+                    ...(st.words ? {streaming: true, partial: "", lastWord: null, covered: null} : {})});
+      if (st.words) { if (u.streamStart == null || u.status !== "open") u.streamStart = at; }
+      else speaker(st, id).state = "speaking";
       bubble(st, fx);
       break;
     }
+    case "partial": {                // word mode: the words so far in a stream clip
+      const u = st.utt;
+      const c = u && u.clips.find(x => x.start === ev.capture_start);
+      if (!c || !c.pending) break;
+      c.partial = String(ev.text || "").trim();
+      c.tail = Number(ev.tail) || 0;
+      if (ev.covered_at != null) c.covered = Math.max(c.covered || 0, ev.covered_at);
+      const spans = (ev.spans || []).filter(x => Array.isArray(x) && x[1] != null);
+      const prevLast = c.lastWord;
+      const n = spans.length;
+      const last = n ? spans[n - 1][1] : null;
+      // New word: more words than before, or one ending past the last one.
+      const fresh = n > 0 && (prevLast == null || n > (c.nWords || 0) || last > prevLast + 50);
+      if (fresh) {
+        c.lastWord = prevLast == null ? last : Math.max(prevLast, last);
+        c.nWords = n;
+        c.lastText = ev.last || "";
+      } else if (n && n === c.nWords && ev.last && ev.last === c.lastText && last < prevLast) {
+        // The same last word, re-timed with more audio after it: a word at the
+        // very end of the buffer gets a late end, the next partial corrects it.
+        c.lastWord = last;
+      }
+      if (c.lastWord != null) c.end = c.lastWord;
+      const moved = c.lastWord !== prevLast;
+      if (u.status === "open" && c.lastWord != null) {
+        if (moved || u.lastEnd == null) {
+          u.lastEnd = lastWordOf(u.clips);
+          armWindow(st, fx);
+        }
+      }
+      if (st.tentative) {
+        resolveTentative(st, fx);
+        if (st.utt !== u) break;
+      }
+      if (dropIfWordless(st, fx, c)) break;
+      settleProbe(st, fx, c);
+      bubble(st, fx);
+      if (u.status === "open" && (u.ready || (u.deadline != null && st.at >= u.deadline))) { u.ready = false; tryFinish(st, fx); }
+      break;
+    }
+    case "stream_lost": {            // no more partials: VAD clips from here on
+      st.words = false;
+      const u = st.utt;
+      if (u) {
+        for (const c of u.clips) if (c.streaming && !c.finalizing) { c.finalizing = true; c.covered = Infinity; }
+        if (u.status === "open" && u.lastEnd == null && hasWords(u)) { u.lastEnd = at; armWindow(st, fx); }
+      }
+      break;
+    }
     case "vad_end": {
+      if (st.words) {                // word mode: silence by loudness only lets a wordless stream go
+        const u = st.utt;
+        const c = u && u.clips.find(x => x.streaming && !x.finalizing);
+        if (c) { c.vadEnd = at; if (!dropIfWordless(st, fx, c)) settleProbe(st, fx, c); }
+        break;
+      }
       const u = st.utt;
       const id = (u && u.speaker) || ev.speaker || TM_DEFAULT_SPEAKER;
       const sp = speaker(st, id);
@@ -516,6 +791,11 @@ export function tmStep(prev, ev) {
       }
       c.pending = false;
       c.text = words || "";
+      if (c.streaming) {
+        c.streaming = false;
+        if (c.end == null) c.end = c.lastWord != null ? c.lastWord : at;
+        if (u.status === "open" && c.text && u.lastEnd == null) u.lastEnd = c.end;
+      }
       c.token = ev.token || null;
       c.clip = ev.clip || null;
       let spk = ev.speaker || "", conf = ev.confidence || "none";
@@ -547,6 +827,16 @@ export function tmStep(prev, ev) {
       if (st.tentative) {
         resolveTentative(st, fx);
         if (st.utt !== u) break;                  // noise over Alice: the utterance is gone
+      }
+      if (u.status === "open" && !c.text && !st.tentative && u.clips.includes(c)
+          && u.clips.some(x => x !== c && x.text)) {
+        // A wordless clip (a breath, the baby, a scream) inside his pause
+        // doesn't hold his turn open: forget it, the window runs from his
+        // last words again. (A probe clip that an interruption just rejected
+        // is already gone; that path keeps its own timing.)
+        u.clips = u.clips.filter(x => x !== c);
+        const ends = u.clips.filter(x => x.end != null).map(x => x.end);
+        if (ends.length) u.lastEnd = Math.max(...ends);
       }
       if (u.status === "open") {
         if (!u.clips.some(x => x.pending || x.text) && !Object.values(st.speakers).some(s => s.state === "speaking")) {
@@ -626,7 +916,8 @@ export function tmStep(prev, ev) {
         }
         if (carry && carry.length) {
           const nu = st.utt = newUtt(st, u.speaker, carry);
-          nu.lastEnd = lastEndOf(carry);
+          nu.lastEnd = st.words ? lastWordOf(carry) : lastEndOf(carry);
+          if (st.words) nu.streamStart = Math.min(...carry.map(x => x.start));
           if (!anySpeaking(st)) armWindow(st, fx);
           bubble(st, fx);
         }

@@ -175,7 +175,7 @@ def test_index_wires_voice_url():
 def test_clean_transcript_drops_non_english_noise():
     assert voice.clean_transcript("  Hello.  ") == "Hello."
     assert voice.clean_transcript(" . ") == ""
-    assert voice.clean_transcript("Лав.") == ""          # Parakeet v3 on a clipped "hello"
+    assert voice.clean_transcript("Лав.") == ""          # multilingual Parakeet v3 on a clipped "hello"
     assert voice.clean_transcript("") == ""
     assert voice.clean_transcript("turn on\nthe lights") == "turn on the lights"
 
@@ -247,10 +247,125 @@ def test_stt_engine_knob(monkeypatch, env, cls):
     assert type(stt).__name__ == cls
 
 
-def test_default_stt_is_parakeet():
-    assert voice.PARAKEET_MODEL == "nemo-parakeet-tdt-0.6b-v3"
+def test_default_stt_is_english_only_parakeet():
+    # v3 is multilingual and answered a clipped "status update" in French.
+    assert voice.PARAKEET_MODEL == "nemo-parakeet-tdt-0.6b-v2"
+    assert voice.PARAKEET_MODEL_MULTI == "nemo-parakeet-tdt-0.6b-v3"
     src = (_CONSOLE_DIR / "backend" / "voice.py").read_text()
     assert 'os.environ.get("ALICE_CONSOLE_STT", "parakeet")' in src
+    assert 'os.environ.get("ALICE_CONSOLE_STT_LANG", "en")' in src
+
+
+# ─── transcription language (en: English-only model; es…: multilingual) ──
+
+
+@pytest.fixture
+def lang_file(monkeypatch, tmp_path):
+    f = tmp_path / "voice.json"
+    monkeypatch.setattr(voice, "SETTINGS_FILE", f)
+    monkeypatch.setattr(voice, "_lang_cache", None)
+    monkeypatch.setattr(voice, "STT_LANG", "en")
+    return f
+
+
+def _set_lang(f, lang, tick):
+    import json
+    import os
+    f.write_text(json.dumps({"tts_voice": "af_heart", "stt_lang": lang}))
+    os.utime(f, ns=(tick * 10 ** 9, tick * 10 ** 9))   # distinct mtime per write
+
+
+def test_stt_lang_defaults_to_english(lang_file, monkeypatch):
+    assert voice.stt_lang() == "en"                     # no voice.json
+    lang_file.write_text('{"tts_voice": "af_heart"}')
+    assert voice.stt_lang() == "en"                     # file without the key
+    monkeypatch.setattr(voice, "STT_LANG", "es")
+    assert voice.stt_lang() == "es"                     # env default applies
+    lang_file.write_text("not json")
+    monkeypatch.setattr(voice, "_lang_cache", None)
+    assert voice.stt_lang() == "es"
+
+
+def test_stt_lang_follows_voice_json_without_restart(lang_file):
+    _set_lang(lang_file, "es", 1)
+    assert voice.stt_lang() == "es"
+    _set_lang(lang_file, "EN", 2)
+    assert voice.stt_lang() == "en"
+    _set_lang(lang_file, "french!", 3)                  # junk → English
+    assert voice.stt_lang() == "en"
+
+
+@pytest.mark.parametrize("engine,lang,cls,model", [
+    ("parakeet", "en", "ParakeetSTT", "nemo-parakeet-tdt-0.6b-v2"),
+    ("parakeet", "es", "ParakeetSTT", "nemo-parakeet-tdt-0.6b-v3"),
+    ("whisper", "en", "FasterWhisperSTT", "small.en"),
+    ("whisper", "es", "FasterWhisperSTT", "small"),
+])
+def test_language_picks_the_model(monkeypatch, lang_file, engine, lang, cls, model):
+    monkeypatch.setattr(voice, "VOICE_BACKEND", "local")
+    monkeypatch.setattr(voice, "STT_ENGINE", engine)
+    monkeypatch.setattr(voice, "_ENGINES", {"tts": voice.FakeTTS()})
+    _set_lang(lang_file, lang, 1)
+    stt, _ = voice.engines()                            # constructors are lazy: no model load
+    assert type(stt).__name__ == cls and stt._name == model
+    assert stt._model is None
+    if engine == "whisper":
+        assert stt.language == lang
+
+
+def test_second_language_model_is_built_only_when_picked(monkeypatch, lang_file):
+    monkeypatch.setattr(voice, "VOICE_BACKEND", "local")
+    monkeypatch.setattr(voice, "STT_ENGINE", "parakeet")
+    monkeypatch.setattr(voice, "_ENGINES", {"tts": voice.FakeTTS()})
+    en, _ = voice.engines()
+    assert set(voice._ENGINES) == {"tts", "stt"}
+    _set_lang(lang_file, "es", 1)
+    es, _ = voice.engines()
+    assert es is not en and es._name == voice.PARAKEET_MODEL_MULTI
+    assert voice.stt_for("fr") is es                    # one multilingual Parakeet for all
+    _set_lang(lang_file, "en", 2)
+    assert voice.engines()[0] is en                     # switching back reuses the loaded one
+
+
+def test_whisper_multilingual_is_told_the_language(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    from types import SimpleNamespace as NS
+    kw = {}
+
+    class Model:
+        def transcribe(self, x, **k):
+            kw.update(k)
+            return iter([NS(text=" Hola.", no_speech_prob=0.1, avg_logprob=-0.2)]), None
+
+    monkeypatch.setattr(voice, "load_clip", lambda p: np.full(8000, 0.1, dtype="float32"))
+    stt = voice.FasterWhisperSTT(voice.WHISPER_MODEL_MULTI, "es")
+    monkeypatch.setattr(stt, "_load", lambda: Model())
+    assert stt.transcribe(tmp_path / "x.wav") == "Hola."
+    assert kw["language"] == "es"
+
+
+def test_transcribe_and_status_use_the_current_language(monkeypatch, lang_file):
+    monkeypatch.setattr(voice, "VOICE_BACKEND", "fake")
+    monkeypatch.setattr(voice, "_ENGINES", {})
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            assert c.get("/api/voice/status").json() == {
+                "enabled": True, "backend": "fake", "stt_lang": "en", "stt_model": "fake-en"}
+            _set_lang(lang_file, "es", 1)
+            assert c.get("/api/voice/status").json()["stt_model"] == "fake-es"
+            r = c.post("/api/voice/transcribe", files={"audio": ("v.webm", b"x" * 100, "audio/webm")})
+            assert r.status_code == 200 and r.json()["text"]
+            assert voice._ENGINES["stt:es"].language == "es"
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
+
+
+def test_stt_lang_script_is_wired():
+    sh = (_CONSOLE_DIR / "scripts" / "stt-lang.sh")
+    assert sh.stat().st_mode & 0o111
+    src = sh.read_text()
+    assert '"stt_lang"' in src and "voice.json" in src and "aimax1" in src and "bazzite" in src
 
 
 # ─── conversation mode: timing + voice marker ───────────────────────────
