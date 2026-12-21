@@ -251,6 +251,27 @@
     if (name === "about") loadAbout();
   });
 
+  // Profile picture (backend/avatar.py): image over the initial when set,
+  // ?v=<content hash> so a new upload is a new URL. account.js calls this
+  // after upload / remove.
+  function setAvatar(version) {
+    const pairs = [["#avatarImg", "#avatarInitial"], ["#avatarImgLg", "#avatarInitialLg"], ["#avatarImgXl", "#avatarInitialXl"]];
+    for (const [imgSel, initSel] of pairs) {
+      const img = $(imgSel), init = $(initSel);
+      if (!img) continue;
+      if (version) {
+        img.onerror = () => { img.hidden = true; if (init) init.hidden = false; };
+        img.src = `/api/account/avatar?v=${encodeURIComponent(version)}`;
+        img.hidden = false; if (init) init.hidden = true;
+      } else {
+        img.removeAttribute("src"); img.hidden = true; if (init) init.hidden = false;
+      }
+    }
+    $("#profileBtn")?.classList.toggle("has-img", !!version);
+    document.body.dataset.avatar = version ? "image" : "letter";
+  }
+  window.consoleSetAvatar = setAvatar;
+
   document.addEventListener("DOMContentLoaded", async () => {
     wireMenu($("#profileBtn"), $("#profileMenu"));
     $("#profileBtn").addEventListener("click", loadUsage);
@@ -263,7 +284,8 @@
     try {
       const me = await getJSON("/api/me");
       const init = (me.username || "?").slice(0, 1).toUpperCase();
-      $("#avatarInitial").textContent = init; $("#avatarInitialLg").textContent = init;
+      for (const id of ["#avatarInitial", "#avatarInitialLg", "#avatarInitialXl"]) { const el = $(id); if (el) el.textContent = init; }
+      setAvatar(me.avatar_version);
       $("#menuName").textContent = me.username.charAt(0).toUpperCase() + me.username.slice(1);
       $("#menuInstance").textContent = `${me.instance} instance`;
     } catch { /* app.js handles 401 */ }
