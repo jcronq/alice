@@ -5618,6 +5618,28 @@ from . import avatar as _avatar  # noqa: E402
 
 _avatar.register(app, _sys_ic.modules[__name__])
 
+
+# ---------- web push: notify on Alice replies (backend/push.py) ----------
+#
+# Far-future ``before`` = status-site's paged mode, so ``limit`` applies
+# (without ``before`` it returns the whole history).
+_PUSH_BEFORE = "9999-12-31T00:00:00+00:00"
+
+
+async def push_recent_rows() -> list[dict[str, Any]]:
+    """Newest chat rows, for the push watcher (either chat backend)."""
+    if CHAT_MODE == "podman-exec":
+        return _chat_podman_read(limit=_push.WATCH_ROWS)
+    c = await _chat_client()
+    r = await c.get("/api/chat", params={"before": _PUSH_BEFORE, "limit": _push.WATCH_ROWS})
+    r.raise_for_status()
+    return list(r.json().get("messages") or [])
+
+
+from . import push as _push  # noqa: E402
+
+_push.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+
 # ---------- voice mode (backend/voice.py) ----------
 #
 # Push-to-talk STT + spoken replies. Session-gated at the router level so
