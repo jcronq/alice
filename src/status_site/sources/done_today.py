@@ -32,7 +32,7 @@ from alice_forge.review_queue_renderer import (
     gh,
 )
 from status_site.sources import db_readers as _db_readers
-from status_site.sources.common import staleness_footer
+from status_site.sources.common import ask_link, render_ask_item, staleness_footer
 
 SOURCE_NAME = "gh-merged-prs"
 
@@ -159,8 +159,11 @@ def _render_pr_line(pr: MergedPR) -> str:
 
 
 def _render_ask_line(ask: dict) -> str:
+    """``- [x] <headline>`` with any further lines nested beneath it
+    (same shape as the Waiting-on-you renderer, see
+    :func:`common.render_ask_item`)."""
     text = str(ask.get("text") or "").strip() or "(unnamed ask)"
-    return f"- [x] {text}"
+    return render_ask_item(text, "x", ask_link(ask))
 
 
 def render(

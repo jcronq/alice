@@ -106,3 +106,82 @@ def test_load_key_reads_file(tmp_path):
     p.write_text("abc\n")
     assert load_key(str(p)) == "abc"
     assert load_key(str(tmp_path / "missing")) == ""
+
+
+# ---------------------------------------------------------------------------
+# /alice/run default runner: must drive a real speaking turn, not the
+# echo stub (regression: the game's `/alice hello` got its own text
+# echoed back through the look_at tool and never reached Alice).
+
+
+async def _drive_agui_run(t, message, *, reply=None, error=None):
+    """Open /alice/run, play the daemon's part for the queued turn,
+    return the SSE event dicts."""
+    body = {
+        "threadId": "acct-1",
+        "runId": "run-1",
+        "messages": [{"id": "u1", "role": "user", "content": message}],
+        "tools": [{"name": "look_at", "description": "", "parameters": {}}],
+    }
+
+    async def fake_daemon():
+        msg = await asyncio.wait_for(t._inbox.get(), timeout=5)
+        assert msg.text == message
+        turn_id = msg.origin.address
+        if reply is not None:
+            await t.send(
+                OutboundMessage(
+                    destination=ChannelRef(
+                        transport="modern-mud", address=turn_id, durable=False
+                    ),
+                    text=reply,
+                )
+            )
+        await t.finish_turn(turn_id, error)
+
+    transport = httpx.ASGITransport(app=t._build_app())
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        daemon = asyncio.create_task(fake_daemon())
+        async with c.stream(
+            "POST", "/alice/run", json=body, headers={KEY_HEADER: KEY}
+        ) as r:
+            assert r.status_code == 200
+            raw = "".join([chunk async for chunk in r.aiter_text()])
+        await daemon
+    return [
+        json.loads(rec[len("data: ") :])
+        for rec in raw.split("\n\n")
+        if rec.startswith("data: ")
+    ]
+
+
+def test_alice_run_default_runner_streams_real_turn_reply():
+    calls = []
+    t = _make(calls)
+    events = asyncio.run(
+        asyncio.wait_for(_drive_agui_run(t, "hello", reply="Hi Jason."), 10)
+    )
+    types = [e["type"] for e in events]
+    assert "TOOL_CALL_START" not in types  # not the echo stub
+    assert types[0] == "RUN_STARTED" and types[-1] == "RUN_FINISHED"
+    text = "".join(
+        e["delta"] for e in events if e["type"] == "TEXT_MESSAGE_CONTENT"
+    )
+    assert text == "Hi Jason."
+    assert calls == []  # answered over SSE, not the legacy callback
+    assert t._agui_waiters == {}
+
+
+def test_alice_run_default_runner_surfaces_turn_error():
+    t = _make()
+    events = asyncio.run(
+        asyncio.wait_for(_drive_agui_run(t, "hello", error="boom"), 10)
+    )
+    assert any(e["type"] == "RUN_ERROR" and e["message"] == "boom" for e in events)
+
+
+def test_alice_run_heartbeat_beats_game_read_timeout():
+    # modern-mud's httpx client has a 10 s read timeout; a long turn
+    # must keep the SSE stream warm faster than that.
+    t = _make()
+    assert t._agui_router._heartbeat_seconds < 10

@@ -1,0 +1,14 @@
+# alice-console principals — copy to ~/.config/alice-console/principals.yaml
+# (next to auth.json; override with ALICE_CONSOLE_PRINCIPALS). Host-only:
+# no secrets, but it names the household, so never commit the real one.
+# scripts/add_principal.py writes it for you. No file = single user (the
+# auth.json owner). A file that doesn't validate = only the primary can
+# sign in (fails safe; see backend/principals.py).
+principals:
+  jason:
+    role: owner          # everything: chat, tasks, config, services, …
+    primary: true        # credentials = the original auth.json + passkeys.json; default chat thread
+    display_name: Jason
+  katie:
+    role: household      # chat (her own thread) + her own account only; server-enforced
+    display_name: Katie  # credentials: users/katie/{auth,passkeys}.json

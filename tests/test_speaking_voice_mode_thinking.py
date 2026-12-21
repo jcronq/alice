@@ -142,7 +142,9 @@ def test_anthropic_off_disables_thinking():
 @pytest.mark.parametrize(
     "level,thinking,effort",
     [
-        ("off", {"type": "disabled"}, None),
+        # "off" must also cap effort: on models that reject disabled
+        # thinking the CLI rewrites ``disabled`` to adaptive.
+        ("off", {"type": "disabled"}, "low"),
         ("low", {"type": "adaptive", "display": "summarized"}, "low"),
         ("medium", {"type": "adaptive", "display": "summarized"}, None),
     ],
@@ -153,6 +155,33 @@ def test_anthropic_build_options(level, thinking, effort):
     )
     assert opts.thinking == thinking
     assert opts.effort == effort
+
+
+@pytest.mark.parametrize(
+    "level,want,unwanted",
+    [
+        ("off", ["--thinking", "disabled", "--effort", "low"], []),
+        ("low", ["--thinking", "adaptive", "--effort", "low"], []),
+        ("medium", ["--thinking", "adaptive"], ["--effort"]),
+    ],
+)
+def test_anthropic_off_reaches_cli_argv(level, want, unwanted):
+    """The level must survive into the actual CLI argv the SDK builds —
+    a dict on ClaudeAgentOptions is not proof the CLI sees it."""
+    from claude_agent_sdk._internal.transport.subprocess_cli import (
+        SubprocessCLITransport,
+    )
+
+    opts = AnthropicKernel(CapturingEmitter())._build_options(
+        KernelSpec(model="m", thinking=level)
+    )
+    opts.cli_path = "/bin/true"
+    cmd = SubprocessCLITransport(prompt="x", options=opts)._build_command()
+    pairs = list(zip(cmd, cmd[1:]))
+    for flag, val in zip(want[::2], want[1::2]):
+        assert (flag, val) in pairs, cmd
+    for flag in unwanted:
+        assert flag not in cmd, cmd
 
 
 # ─── transports carry the field ─────────────────────────────────────
@@ -251,3 +280,13 @@ def test_console_voice_mode_env(console_main):
     i = cmd.index("ALICE_CLI_VOICE_MODE=counselor")
     assert cmd[i - 1] == "-e"
     assert not any("ALICE_CLI_VOICE_MODE" in a for a in m._podman_client_cmd())
+
+
+def test_build_spec_marks_speaking_turn_env(tmp_path):
+    """Speaking's own tool calls carry ALICE_SPEAKING_TURN=1 (status-chat's
+    reply discriminator); the Anthropic kernel forwards it to the CLI env."""
+    spec = _runner(tmp_path)._build_spec()
+    assert spec.env == {tr_mod.SPEAKING_TURN_ENV: "1"}
+    opts = AnthropicKernel(CapturingEmitter())._build_options(KernelSpec(model="m", env=spec.env))
+    assert opts.env == {"ALICE_SPEAKING_TURN": "1"}
+    assert not AnthropicKernel(CapturingEmitter())._build_options(KernelSpec(model="m")).env

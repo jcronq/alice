@@ -608,6 +608,8 @@ class PiKernel:
         steer = self._steer if _steer_extension_path() in argv else None
         if steer is not None:
             env = {**(env or os.environ), STEER_DIR_ENV: str(steer.directory)}
+        if spec.env:
+            env = {**(env or os.environ), **spec.env}
         events = stream_pi_events(
             argv, cwd=cwd, env=env, stdin_data=prompt.encode("utf-8")
         )

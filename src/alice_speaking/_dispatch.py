@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import logging
+import pathlib
 import re
 import time
 import uuid
@@ -1240,6 +1241,27 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
 # A2A turn — Google Agent2Agent protocol over HTTP/JSON-RPC.
 
 
+def a2a_peer_inbox(ctx: DaemonContext, msg) -> Optional[ChannelRef]:
+    """The durable A2A inbox of a *scoped* peer, else None.
+
+    Scoped peers (``a2a-peers.yaml`` ``scope``) file change requests and
+    read replies from their own A2A inbox, not from the request task's
+    stream. ``_send_message`` uses this to also deliver STATUS replies
+    there. Resolved from ``principals.yaml``: the peer's ``a2a`` channel,
+    only when durable and an http(s) URL.
+    """
+    if not (msg.metadata or {}).get("peer_scope"):
+        return None
+    book = getattr(ctx, "address_book", None)
+    record = book.lookup_by_id(msg.principal.native_id) if book is not None else None
+    ch = record.channel_for("a2a") if record is not None else None
+    if ch is None or not ch.durable:
+        return None
+    if not ch.address.startswith(("http://", "https://")):
+        return None
+    return ChannelRef(transport="a2a", address=ch.address, durable=True)
+
+
 async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
     """Run one turn for an A2A task and signal completion to the SDK
     so the SSE stream gets a terminal status update. Same shape as
@@ -1264,9 +1286,11 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
     prev_kind = ctx._current_turn_kind
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
+    prev_peer_inbox = getattr(ctx, "_current_a2a_peer_inbox", None)
     ctx._current_turn_kind = "a2a"
     ctx._current_reply_channel = msg.origin
     ctx._current_principal_display_name = msg.principal.display_name
+    ctx._current_a2a_peer_inbox = a2a_peer_inbox(ctx, msg)
     error: Optional[str] = None
     try:
         now = datetime.datetime.now().astimezone()
@@ -1299,6 +1323,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
         _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
+        ctx._current_a2a_peer_inbox = prev_peer_inbox
         vault_context, vault_candidates = _vault_snapshot(ctx)
         tool_calls = _tool_calls_snapshot(ctx)
         interrupted = _interrupted_snapshot(
@@ -1353,6 +1378,43 @@ def _is_chat_surface(body: str) -> bool:
     return _CHAT_SURFACE_TYPE.search(front) is not None
 
 
+_CHAT_THREAD = re.compile(r"^chat_thread:\s*(\S+)\s*$", re.M)
+
+
+def _chat_surface_thread(body: str) -> Optional[str]:
+    """The non-default ``chat_thread:`` of a status-chat surface (a
+    console principal's own thread, e.g. ``katie``), else ``None``.
+    ``jason`` / absent = Jason's default thread."""
+    front = body.split("\n---", 1)[0]
+    m = _CHAT_THREAD.search(front)
+    if not m:
+        return None
+    thread = m.group(1).strip().strip("\"'")
+    if not thread or thread == "jason":
+        return None
+    return thread
+
+
+def _claim_chat_surface(path: pathlib.Path, body: str) -> bool:
+    """Claim a status-chat surface for delivery (vs. its sender's Edit
+    taking it back — :mod:`status_site.chat_claim`). True = run the turn.
+    Never drops a message on an error."""
+    m = re.search(r"^message_at:\s*(\S+)\s*$", body.split("\n---", 1)[0], re.M)
+    if not m:
+        return True
+    try:
+        from status_site import chat_claim
+
+        if chat_claim.claim(path.parent, m.group(1), chat_claim.DELIVERED):
+            return True
+        # Speaking's own claim (a Send-now injection that fell back to
+        # this turn and couldn't release it) still means deliver it.
+        return chat_claim.claimed_as(path.parent, m.group(1)) == chat_claim.DELIVERED
+    except Exception:  # noqa: BLE001
+        log.debug("chat claim failed for %s", path.name, exc_info=True)
+        return True
+
+
 async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     path = event.path
     if not path.is_file():
@@ -1360,7 +1422,15 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         # SurfaceWatcher.handle's finally block clears the
         # dispatched-set slot whether we ran a turn or not.
         return
-    body = path.read_text()
+    try:
+        body = path.read_text()
+    except FileNotFoundError:
+        return  # taken back (console Edit) between the check and the read
+    if _is_chat_surface(body) and not _claim_chat_surface(path, body):
+        # Jason took this queued message back (Edit) before its turn:
+        # status-site already archived the surface and dropped the row.
+        ctx.events.emit("surface_chat_retracted", surface_id=path.name)
+        return
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
     ctx.events.emit(
@@ -1386,7 +1456,11 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     # setup failure (begin_chat_status, re.search) can't leak the flag
     # into subsequent turns (review finding #2, max-effort pass).
     prev_is_chat = getattr(ctx, "_current_turn_is_status_chat", False)
-    is_chat_turn = _is_chat_surface(body)
+    # A principal's own console thread (``chat_thread: katie``): her turn
+    # gets no working-status / trace rows (those feed Jason's thread) and
+    # isn't a "status-chat turn" for presence suppression — Jason's
+    # focused tab must never swallow a Signal meant for her.
+    is_chat_turn = _is_chat_surface(body) and _chat_surface_thread(body) is None
     ctx._current_turn_kind = "surface"
     try:
         ctx._current_turn_is_status_chat = is_chat_turn
@@ -1404,7 +1478,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         # chat surface's frontmatter) → lower thinking for this turn.
         vm = (
             _CHAT_VOICE_MODE.search(body.split("\n---", 1)[0])
-            if is_chat_turn
+            if _is_chat_surface(body)
             else None
         )
         await ctx._run_turn(
@@ -1807,6 +1881,9 @@ async def handle_cozyhem_event(ctx: DaemonContext, event: "CozyHemEvent") -> Non
     if event.kind == "roomba:state":
         await _handle_roomba_bin_full(ctx, event)
         return
+    if event.kind == "security_alert":
+        await _handle_security_alert(ctx, event)
+        return
 
     log.info(
         "cozyhem: dropping unknown event kind=%r (entity_id=%s)",
@@ -1867,6 +1944,40 @@ async def _handle_doorbell_pressed(
         entity_id=event.entity_id,
         recipient=recipient.address,
     )
+
+
+# CozyHem auth alerts that must reach Jason (design §3.4): new passkey, new
+# token, a setup link used, repeated Face ID failures, remote high-consequence
+# changes, identity mismatches. Anything else on the stream is logged only.
+_SECURITY_ALERT_KINDS = frozenset({
+    "passkey_added",
+    "token_minted",
+    "invite_redeemed",
+    "stepup_failures",
+    "remote_t2",
+    "public_identity_mismatch",
+    "public_unknown_identity",
+})
+
+
+async def _handle_security_alert(ctx: DaemonContext, event: "CozyHemEvent") -> None:
+    payload = event.payload if isinstance(event.payload, dict) else {}
+    kind = payload.get("kind")
+    message = payload.get("message")
+    if kind not in _SECURITY_ALERT_KINDS or not isinstance(message, str) or not message:
+        log.info("cozyhem security_alert ignored: kind=%r", kind)
+        return
+    recipient = ctx.address_book.preferred_channel("jason", transport="signal")
+    if recipient is None:
+        log.warning("cozyhem security_alert: no Signal channel for Jason")
+        return
+    try:
+        await ctx._dispatch_outbound(recipient, f"CozyHem security: {message[:300]}", None)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("cozyhem security_alert: send failed")
+        ctx.events.emit("cozyhem_security_alert_send_error", kind=kind, error=f"{type(exc).__name__}: {exc}")
+        return
+    ctx.events.emit("cozyhem_security_alert_voiced", kind=kind)
 
 
 async def _handle_roomba_bin_full(ctx: DaemonContext, event: "CozyHemEvent") -> None:
