@@ -46,7 +46,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-TARGET_ALLOW = {"console.jcronq.com", "console-home.jcronq.com", "10.20.30.177", "10.20.30.199",
+TARGET_ALLOW = {"console.jcronq.com", "console-home.jcronq.com", "console-bazzite.jcronq.com",
+                "10.20.30.177", "10.20.30.199",
                 "localhost", "127.0.0.1"}
 PUBLIC = {"console.jcronq.com"}
 HARD_MAX_RPS = 5.0

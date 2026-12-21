@@ -698,8 +698,15 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   `ALICE_CONSOLE_HOUSEHOLD_NAMES` (default Addie, Katie, Jason) + enrolled voices. Clips keep the
   raw text. Set the fixes knob empty to turn aliases off.
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
-  live LLM resource. STT is NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via onnx-asr, 8 threads,
-  CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to faster-whisper `small.en`. Clips
+  live LLM resource. STT is NVIDIA Parakeet TDT 0.6B **v2, English-only** (int8 ONNX via
+  onnx-asr, 8 threads, CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to
+  faster-whisper `small.en`. Transcription language: `stt_lang` in `voice.json` (beside
+  auth.json; re-read per clip, no restart), else `ALICE_CONSOLE_STT_LANG`, else `en`. Any
+  non-`en` code switches to the multilingual model (Parakeet v3, which auto-detects; Whisper
+  `small` with `language=<code>`), loaded on its first clip. Switch it from the alice
+  container: `apps/alice-console/scripts/stt-lang.sh <aimax1|bazzite|all> [en|es]` (no lang =
+  show). v3 is not the English default because it answered a clipped "status update" in
+  French. Clips
   are padded with 0.5 s of silence, a silent clip never reaches the model, and output with no
   English letters is dropped. TTS is kokoro-onnx, voice from Config → Voice (default `af_sarah`). Models load in a background thread
   at startup and download once into `~/.cache/alice-console/voice/` (Parakeet ~650 MB, Kokoro
@@ -714,6 +721,8 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   - **LAN:** `https://console-home.jcronq.com`. A real Let's Encrypt cert via Cloudflare DNS-01,
     served by Caddy (`tls/`) on aimax1 :443 → :8089. The A record is the LAN IP, so it is not
     internet-reachable, and devices need no setup. See `tls/README.md`.
+  - **LAN, Bazzite (experimental):** `https://console-bazzite.jcronq.com:8443`. The same Caddy
+    image runs as a rootless-podman Quadlet on :8443 → :8189 (no sudo for <1024).
   - **Internet:** `tunnel/` (Cloudflare Tunnel behind Cloudflare Access). Not live yet; see
     `tunnel/README.md`.
 - **GPU speech separation** (`backend/gpu_voice.py` → `gpu_voice/`, the `alice-voice-gpu`
@@ -789,6 +798,7 @@ Never run chat/e2e passes against a live Alice beyond one short "ping".
 
 - **8089** aimax1 console, **8189** Bazzite console (bind 0.0.0.0)
 - **443 / 80** aimax1 — `alice-console-tls` Caddy (https://console-home.jcronq.com → :8089; 80 only redirects)
+- **8443 / 8180** Bazzite — `alice-console-tls` Quadlet Caddy (https://console-bazzite.jcronq.com:8443 → :8189; 8180 only redirects)
 - 8095 — status-site (statussite chat backend)
 - 4000 — LiteLLM (Models tab, read-only); 4100 — alice-llm-proxy
 - 9621 — alice-hostinfo on each llama host (GPU pills, progress, cache, spend log)
