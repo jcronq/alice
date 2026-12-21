@@ -6,6 +6,7 @@
     "alice-chat.js",
     "chat-helpers.js",
     "turn-machine.js",
+    "lightbox.js",
     "marked.min.js"
   ],
   "description": "Shared <alice-chat> web component for Alice web surfaces. Vanilla ESM, Shadow DOM."
