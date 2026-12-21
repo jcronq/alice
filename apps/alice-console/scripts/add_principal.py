@@ -15,8 +15,8 @@ start.
   to a 600 file.
 * ``--reset`` keeps their passkeys, rotates their session key (signs them
   out everywhere), drops their unused links and mints a new one.
-* ``--email``: their Cloudflare Access identity, needed for the
-  away-from-home passkey (console.jcronq.com).
+* ``--email``: their Cloudflare Access identity, needed to sign in away
+  from home (Access) and for away-from-home setup links.
 
 Run on the console host as the console's user.
 """

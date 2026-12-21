@@ -54,7 +54,7 @@
     const pwSec = $("#passwordSection");
     if (pwSec) pwSec.hidden = !!(me && me.passkey_only);
     const rl = $("#remoteLinkBtn");
-    if (rl) rl.hidden = location.hostname !== "console-home.jcronq.com";
+    if (rl) rl.hidden = !(me && me.lan);
     list.replaceChildren();
     for (const p of data.passkeys || []) {
       const li = document.createElement("li");
@@ -98,8 +98,9 @@
     }
   });
 
-  // Away-from-home passkey: a 15-minute link for console.jcronq.com, minted
-  // from a fresh sign-in here at home (backend/setup_links.py).
+  // Setup link for another device: 15 minutes, console.jcronq.com, minted
+  // from a fresh sign-in here at home; works at home, or away through
+  // Cloudflare Access as this person (backend/setup_links.py).
   $("#remoteLinkBtn")?.addEventListener("click", async () => {
     const out = $("#remoteLinkOut");
     out.hidden = true;
@@ -110,7 +111,7 @@
       out.replaceChildren();
       const a = document.createElement("a");
       a.href = j.url;
-      a.textContent = "Open this on this phone within 15 minutes";
+      a.textContent = "Open this on the other device within 15 minutes";
       out.append(a);
       out.className = "account-msg ok";
       out.hidden = false;

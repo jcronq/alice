@@ -444,8 +444,9 @@ def _session_payload(cookie: str | None) -> dict[str, Any] | None:
 
 def passkey_only() -> bool:
     """``ALICE_CONSOLE_PASSKEY_ONLY=1`` (console.env): no password sign-in
-    on any path, plain http → the https home address. Flip only once the
-    owner has a passkey on the home address (scripts/setup_link.py)."""
+    on any path, plain http → https://console.jcronq.com. Flip only once the
+    owner has a passkey on console.jcronq.com (the one address, home and
+    away; ``jq '.credentials[].rp_id' passkeys.json``)."""
     return os.environ.get("ALICE_CONSOLE_PASSKEY_ONLY", "").strip() == "1"
 
 
@@ -3291,9 +3292,10 @@ async def logout(request: Request) -> Response:
 
 
 @app.get("/api/me")
-async def me(session: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
+async def me(request: Request, session: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
     p = _session_principal(session)
     return {
+        "lan": _security.is_lan_request(request),
         "username": session["u"],
         "principal": p.id,
         "display_name": p.display_name,

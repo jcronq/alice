@@ -14,6 +14,9 @@ the LAN).
 * ``client_ip`` / ``is_https`` — proxy-aware only for loopback peers:
   cloudflared reaches the console on 127.0.0.1, a LAN client can't
   claim to be https or another IP.
+* ``via_home_proxy`` / ``via_tunnel`` / ``is_lan_request`` — which path a
+  request took, from the listener it arrived on (not its Host: both paths
+  use console.jcronq.com).
 * Passkeys (WebAuthn, py_webauthn) — ``register(app, m)`` adds the
   ceremony routes, the change-password route and the account page
   assets. ``m`` is ``backend.main`` (session + auth-file helpers).
@@ -70,21 +73,64 @@ def is_https(request: Request) -> bool:
 
 
 # Headers Cloudflare adds to every request it forwards through the tunnel.
+# Any ``cf-*`` header (incl. a forged ``Cf-Access-Authenticated-User-Email``)
+# means "not a plain home-network browser".
 _CF_HEADERS = ("cf-ray", "cf-connecting-ip", "cf-access-jwt-assertion", "cf-visitor")
 
 
+def _has_cf_header(request: Request) -> bool:
+    return any(k.lower().startswith("cf-") for k in request.headers.keys())
+
+
+def home_proxy_port() -> int:
+    """Port of the loopback-only listener the home https front (cozyhem-tls
+    Caddy) proxies to; 0 = none. ``backend/serve.py`` binds it on
+    127.0.0.1 next to the main listener. cloudflared's ingress is the main
+    port, so a tunnel request can never arrive here."""
+    try:
+        return int(os.environ.get("ALICE_CONSOLE_HOME_PROXY_PORT", "8088") or 0)
+    except ValueError:
+        return 0
+
+
+def via_home_proxy(request: Request) -> bool:
+    """True if the request came in on the home-proxy listener (the local
+    socket, not anything the client sent). Split-horizon DNS makes
+    ``console.jcronq.com`` reach the console both ways, so the hostname
+    no longer says which path a request took; the listener does."""
+    port = home_proxy_port()
+    server = request.scope.get("server") or (None, None)
+    return bool(port) and server[1] == port and str(server[0]) in ("127.0.0.1", "::1")
+
+
+def _hostname(request: Request) -> str:
+    return (urlsplit(f"//{(request.headers.get('host') or '').strip()}").hostname or "").lower().rstrip(".")
+
+
+def via_tunnel(request: Request) -> bool:
+    """True for a Cloudflare-tunnel request: the main listener, https (only
+    a trusted loopback proxy can make it https) and the tunnel hostname.
+    cloudflared enforces Access (``access.required`` + audTag) before it
+    forwards, so the ``Cf-Access-*`` headers on such a request are Access's.
+    Never true on the home-proxy listener, whatever headers it carries."""
+    return not via_home_proxy(request) and _hostname(request) == TUNNEL_RP_ID and is_https(request)
+
+
 def is_lan_request(request: Request) -> bool:
-    """True only for a browser on the home network: not the tunnel
-    hostname, no Cloudflare-forwarded headers, and a private/loopback
-    client address. Three independent signals; any one says "internet"
-    and the answer is no. (Home setup links are LAN-only.)"""
+    """True only for a browser on the home network: no Cloudflare-forwarded
+    headers, a private/loopback client address, and either the home-proxy
+    listener (Caddy; client address = its X-Forwarded-For, which uvicorn
+    trusts from 127.0.0.1 only and Caddy never takes from the client) or,
+    on the main listener, not the tunnel hostname. Any one signal that says
+    "internet" makes the answer no. (Home setup links are LAN-only.)"""
     import ipaddress  # noqa: PLC0415
 
-    hostname = (urlsplit(f"//{(request.headers.get('host') or '').strip()}").hostname or "").lower()
-    if hostname == TUNNEL_RP_ID or hostname.endswith("." + TUNNEL_RP_ID):
+    if _has_cf_header(request):
         return False
-    if any(h in request.headers for h in _CF_HEADERS):
-        return False
+    if not via_home_proxy(request):
+        hostname = _hostname(request)
+        if hostname == TUNNEL_RP_ID or hostname.endswith("." + TUNNEL_RP_ID):
+            return False
     ip = client_ip(request)
     if ip == "localhost":
         return True
@@ -480,15 +526,18 @@ def write_private_json(path: Path, doc: dict[str, Any]) -> None:
 
 
 MIN_PASSWORD_LEN = 12
-# Passkey relying parties: the Cloudflare-tunnel hostname (away from home,
-# tunnel/README.md) and the LAN https name (at home: cozyhem-tls Caddy →
-# :8089, public A record → 10.20.30.177). Each is its own RP: a passkey is
-# enrolled once per address. Never on plain http.
+# Passkey relying parties. ``console.jcronq.com`` is THE address, at home and
+# away (split-horizon DNS): away it's the Cloudflare tunnel (Access + this
+# passkey), at home the UniFi local record → cozyhem-tls Caddy → the
+# home-proxy listener (passkey only). Same RP both ways, so one passkey per
+# device. ``console-home.jcronq.com`` (public A → 10.20.30.177) is break-glass
+# for an internet outage: its own RP, not handed out. Never on plain http.
 TUNNEL_RP_ID = "console.jcronq.com"
-HOME_RP_ID = "console-home.jcronq.com"
+HOME_RP_ID = "console-home.jcronq.com"  # break-glass
 PASSKEY_RP_ID = TUNNEL_RP_ID  # back-compat name
 PASSKEY_RP_IDS = (TUNNEL_RP_ID, HOME_RP_ID)
-HOME_URL = f"https://{HOME_RP_ID}"
+HOME_URL = f"https://{TUNNEL_RP_ID}"
+BREAK_GLASS_URL = f"https://{HOME_RP_ID}"
 # Passkey delete / sign-out-everywhere / minting an away-from-home link
 # need a sign-in this recent (session ``at`` claim).
 FRESH_AUTH_S = 300

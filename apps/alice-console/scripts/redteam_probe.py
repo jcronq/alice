@@ -387,6 +387,49 @@ def passkey_only(p: Polite, rep: Report, org: str) -> None:
     rep.check(r.status_code in (400, 401, 403) and "set-cookie" not in r.headers, f"forged setup token -> {r.status_code}")
 
 
+def path_split(base: str, home_base: str, token: str, rep: Report) -> None:
+    """§13: one name, two paths (split-horizon). The listener decides home
+    vs tunnel, never a header. ``token`` = an unused home setup link; only
+    its /options step runs, which doesn't consume it."""
+    print("§13 home vs tunnel path split (spoofed X-Forwarded-For / forged Cf-Access)")
+    lan, public = "10.20.30.50", "192.0.2.99"
+    one = {"Host": TUNNEL_HOST, "X-Forwarded-Proto": "https", "Origin": f"https://{TUNNEL_HOST}",
+           "Content-Type": "application/json"}
+    body = json.dumps({"token": token}).encode()
+
+    def opts(where: str, hdrs: dict[str, str]) -> int:
+        with httpx.Client(base_url=where, timeout=15, follow_redirects=False) as c:
+            return c.post("/setup/passkey/options", content=body, headers={**one, **hdrs}).status_code
+
+    cases = [
+        (base, {"X-Forwarded-For": f"{lan}, {public}", "Cf-Ray": "x", "Cf-Connecting-IP": public}, 403,
+         "tunnel request claiming a LAN X-Forwarded-For"),
+        (base, {"X-Forwarded-For": lan}, 403, "main listener, LAN X-Forwarded-For, no Cloudflare headers"),
+        (base, {"X-Forwarded-For": lan, "Cf-Access-Authenticated-User-Email": "jcronq@gmail.com"}, 403,
+         "main listener with a forged Access email"),
+        (home_base, {"X-Forwarded-For": public}, 403, "home listener, public client address"),
+        (home_base, {"X-Forwarded-For": lan, "Cf-Access-Jwt-Assertion": "forged.jwt.x"}, 403,
+         "home listener, LAN client with a forged Cf-Access-Jwt-Assertion"),
+        (home_base, {"X-Forwarded-For": lan, "Cf-Access-Authenticated-User-Email": "jcronq@gmail.com"}, 403,
+         "home listener, LAN client with a forged Access email"),
+        (home_base, {"X-Forwarded-For": lan}, 200, "home listener, LAN client: home link works"),
+    ]
+    for where, hdrs, want, name in cases:
+        got = opts(where, hdrs)
+        rep.check(got == want, f"{name} -> {got}", f"want {want}")
+
+
+def _self_test_link(auth_file: Path) -> str:
+    import subprocess  # noqa: PLC0415
+
+    out = subprocess.run([sys.executable, str(Path(__file__).with_name("setup_link.py")), "jason",
+                          "--hours", "1", "--auth", str(auth_file)],
+                         capture_output=True, text=True, check=True, timeout=60).stdout
+    url = next(ln for ln in out.splitlines() if ln.startswith("https://"))
+    assert url.startswith(f"https://{TUNNEL_HOST}/setup#"), url
+    return url.split("#", 1)[1]
+
+
 def self_test(args: argparse.Namespace) -> int:
     """Run the probe against a local console with fake backends."""
     import tempfile
@@ -404,11 +447,14 @@ def self_test(args: argparse.Namespace) -> int:
         pw = Path(td) / "pw"
         pw.write_text(vlb.PASSWORD)
         args.password_file, args.lockout, args.rps = str(pw), True, HARD_MAX_RPS
-        proc, base = vlb.start_console(root, "statussite", ports, bindir)
+        home_port = vlb.free_port()
+        proc, base = vlb.start_console(root, "statussite", ports, bindir,
+                                       extra_env={"ALICE_CONSOLE_HOME_PROXY_PORT": str(home_port)})
         try:
-            args.household_file = str(_self_test_household(
-                root / "home/.config/alice-console/auth.json", Path(td)))
+            auth_file = root / "home/.config/alice-console/auth.json"
+            args.household_file = str(_self_test_household(auth_file, Path(td)))
             rep = run(base, args)
+            path_split(base, f"http://127.0.0.1:{home_port}", _self_test_link(auth_file), rep)
         finally:
             proc.terminate()
             proc.wait(10)
@@ -445,6 +491,8 @@ def main() -> int:
     ap.add_argument("--passkey-only", action="store_true", help="the console runs ALICE_CONSOLE_PASSKEY_ONLY=1 (§12)")
     ap.add_argument("--as-tunnel", action="store_true",
                     help="emulate cloudflared (run on aimax1 against http://127.0.0.1:8089)")
+    ap.add_argument("--home-proxy", help="§13: the home-proxy listener, e.g. http://127.0.0.1:8088 (on aimax1)")
+    ap.add_argument("--setup-token-file", help="§13: an unused home setup-link token (not consumed)")
     args = ap.parse_args()
     if args.self_test:
         return self_test(args)
@@ -458,6 +506,11 @@ def main() -> int:
         print("refusing: the public hostname needs --live (only after the tunnel is up and Jason OKs the pass)")
         return 2
     rep = run(args.base, args)
+    if args.home_proxy and args.setup_token_file:
+        if (urlsplit(args.home_proxy).hostname or "") not in ("127.0.0.1", "localhost"):
+            print("refusing: --home-proxy is the loopback listener on the console host")
+            return 2
+        path_split(args.base, args.home_proxy, Path(args.setup_token_file).expanduser().read_text().strip(), rep)
     print(f"{rep.n} checks, {len(rep.fails)} failed")
     return 1 if rep.fails else 0
 

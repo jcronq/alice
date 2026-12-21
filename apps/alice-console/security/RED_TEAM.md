@@ -92,14 +92,21 @@ template `config/principals.yaml.example`; host-only). Properties the tests
 - **Setup links** (`backend/setup_links.py`, `scripts/setup_link.py`): the
   only way to a first/replacement passkey once passwords are off. 32-byte
   token in the URL fragment, stored as sha256 (600), single use, expiring.
-  Home links: https home address + LAN only (not the tunnel host, no
-  Cloudflare headers, RFC1918/loopback client). Away links: minted by a
+  Home links: https + LAN only: the home-proxy listener (127.0.0.1:8088,
+  only the home Caddy reaches it) or a non-tunnel host on the main
+  listener, no `cf-*` header, RFC1918/loopback client (Caddy's
+  X-Forwarded-For, trusted from 127.0.0.1 only; Caddy itself never takes
+  it from the client). Away links: minted by a
   fresh home session, 15 min, tunnel only, and Access's verified email must
   be that person's.
 - **Passkey-only mode** (`ALICE_CONSOLE_PASSKEY_ONLY=1`): no password
   sign-in on any path; plain http from off-loopback → 308 to
-  `https://console-home.jcronq.com` (403 for non-GET), never a session over
-  plain http. Two passkey RPs: `console-home.jcronq.com` (home, cozyhem-tls
+  `https://console.jcronq.com` (403 for non-GET), never a session over
+  plain http. Split-horizon (2026-12-21): `console.jcronq.com` is the one
+  RP at home (UniFi local DNS → Caddy → :8088) and away (tunnel → :8089);
+  the listener, not Host, says which (`redteam_probe.py` §13 checks spoofed
+  X-Forwarded-For and forged Cf-Access headers both ways). Break-glass RP
+  `console-home.jcronq.com`. Before that, two passkey RPs: `console-home.jcronq.com` (home, cozyhem-tls
   Caddy → :8089) and `console.jcronq.com` (away, tunnel).
 - CozyHem red-team lessons: password attempts are limited per IP and per
   attempted username (no global bucket); login / register / setup
