@@ -260,6 +260,14 @@ html.ac-fit-viewport body.app-page {
   height: var(--ac-vvh, 100dvh);
   min-height: 0;
 }
+/* iOS home-screen app, keyboard down: innerHeight (→ --ac-vvh) comes up
+ * short by the status bar, which left a band of bare window below the tab
+ * bar. --pwa-gap (nav.js) = screen height − innerHeight, so the page runs
+ * to the physical bottom edge. Keyboard up keeps the visual-viewport box. */
+html.pwa-standalone.ac-fit-viewport:not(.ac-keyboard-open) body.app-page {
+  top: 0;
+  height: calc(var(--ac-vvh, 100dvh) + var(--pwa-gap, 0px));
+}
 html.ac-fit-viewport .app-header { flex: none; }
 html.ac-fit-viewport .app-main {
   flex: 1 1 auto;
@@ -1612,7 +1620,7 @@ table.channels-table select {
 .err { color: var(--err); }
 
 /* bottom bar: phones only */
-.bottom-bar, .sheet-scrim { display: none; }
+.bottom-bar, .sheet-scrim, .menu-chat-only { display: none; }
 
 @media (min-width: 721px) and (max-width: 900px) {
   /* tablet portrait: one row; page tabs scroll; overflow menu stays reachable */
@@ -1641,8 +1649,14 @@ table.channels-table select {
   .bb-item.active { color: var(--accent); background: none; }
   .bb-item .nav-badge { position: absolute; top: 2px; left: calc(50% + 6px); }
   .bb-item .nav-live-dot { position: absolute; top: 6px; left: calc(50% + 10px); }
-  html.ac-fit-viewport .app-main { padding-bottom: 0.4rem; }
+  /* The tab bar sits right under the composer (its border is the divider). */
+  html.ac-fit-viewport .app-main { padding-bottom: 0; }
+  html.ac-fit-viewport.ac-keyboard-open .app-main { padding-bottom: 0.4rem; }
   html.ac-keyboard-open .bottom-bar { display: none; }
+  /* The top bar already says "Chat"; <alice-chat>'s own title / instance /
+     Clear view header moves to the avatar menu (Clear chat view). */
+  #aliceChat::part(header) { display: none; }
+  body:not([data-tab]) .menu-chat-only, body[data-tab="chat"] .menu-chat-only { display: flex; }
   /* Scrolling views (everything but the fitted Chat layout): pin the bar to
      the viewport above the content so a tap on it never lands on the page. */
   html:not(.ac-fit-viewport) .bottom-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 900; }
