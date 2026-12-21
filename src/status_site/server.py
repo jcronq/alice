@@ -136,6 +136,8 @@ from status_site.sources.bugs import (
 )
 from status_site.sources.common import (
     asks_path as _asks_path,
+    ask_link as _ask_link,
+    ask_markdown_block as _ask_markdown_block,
     read_asks as _read_asks,
 )
 from status_site import urgency as _urgency
@@ -2693,14 +2695,17 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         rows: list[dict] = []
         for r in pending:
             rank = _urgency.classify(r)
-            rows.append(
-                {
-                    "id": r.get("id", ""),
-                    "text": str(r.get("text") or "").strip(),
-                    "created": r.get("created", ""),
-                    "urgency": rank,
-                }
-            )
+            row = {
+                "id": r.get("id", ""),
+                "text": str(r.get("text") or "").strip(),
+                "created": r.get("created", ""),
+                "urgency": rank,
+            }
+            link = _ask_link(r)
+            if link:
+                row["link"] = link
+            row["md"] = _ask_markdown_block(row["text"], link)
+            rows.append(row)
         # Stable NOW-first sort (NOW rises above UNSET rises above
         # TODAY, oldest within a rank); existing markdown render keeps
         # its own ordering for /index.md parity.
@@ -2865,6 +2870,8 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
                 "id": r.get("id", ""),
                 "text": str(r.get("text") or "").strip(),
                 "resolved_at": r.get("resolved_at", ""),
+                **({"link": _ask_link(r)} if _ask_link(r) else {}),
+                "md": _ask_markdown_block(str(r.get("text") or "").strip(), _ask_link(r)),
             }
             for r in resolved
         ]
@@ -5138,7 +5145,7 @@ def handle_waiting_order(cfg: Config, d: dict) -> dict:
 
 _TODO_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _TODO_ROUTE_RE = re.compile(
-    r"^/api/todos/(?P<id>[A-Za-z0-9_-]{1,64})/(?P<action>effort|messages|resolve|reopen)$"
+    r"^/api/todos/(?P<id>[A-Za-z0-9_-]{1,64})/(?P<action>effort|messages|resolve|reopen|snooze)$"
 )
 # Messages route cap: match ``MAX_TEXT`` so a Phase 2 reply has the
 # same length budget as a Phase 1 ``/api/reply`` post.
@@ -5400,6 +5407,38 @@ def handle_todo_resolve(
 
     _publish_todo_event(cfg, _todo_events.todo_removed_event(todo_id))
     return {"ok": True, "id": todo_id, "resolution": resolution}
+
+
+def handle_todo_snooze(
+    cfg: Config, todo_id: str, body: dict
+) -> dict:
+    """``POST /api/todos/<id>/snooze`` — hide an ask until ``until``.
+
+    Body: ``{key, until?}``; ``until`` defaults to tomorrow 09:00 local
+    (same as a WoY task snooze). Writes ``snooze_until`` on the ask;
+    :func:`waiting_on_you.unresolved_asks` hides it until then.
+    """
+    if not isinstance(body, dict):
+        raise ReplyError(400, "bad json")
+    if not hmac.compare_digest(str(body.get("key", "")).encode(), cfg.key.encode()):
+        raise ReplyError(403, "bad key")
+    until = str(body.get("until") or "").strip() or _default_snooze_until()
+    try:
+        datetime.fromisoformat(until.replace("Z", "+00:00"))
+    except ValueError:
+        raise ReplyError(400, "bad until") from None
+
+    asks_file = _asks_path(cfg.status_dir)
+    with cfg.lock:
+        records = _read_asks(asks_file)
+        ask = _find_ask(records, todo_id)
+        if ask is None:
+            raise ReplyError(404, "no such todo")
+        ask["snooze_until"] = until
+        _write_asks_atomic(asks_file, records)
+
+    _publish_todo_event(cfg, _todo_events.todo_removed_event(todo_id))
+    return {"ok": True, "id": todo_id, "snooze_until": until}
 
 
 def handle_todo_reopen(
@@ -6072,6 +6111,7 @@ class Handler(BaseHTTPRequestHandler):
                 "messages": handle_todo_messages,
                 "resolve": handle_todo_resolve,
                 "reopen": handle_todo_reopen,
+                "snooze": handle_todo_snooze,
             }
             todo_dispatch = (action_map[action], todo_id)
 

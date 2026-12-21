@@ -64,6 +64,9 @@
     if (!window.marked) return `<pre>${esc(text)}</pre>`;
     const tpl = document.createElement("template");
     tpl.innerHTML = window.marked.parse(String(text ?? ""), { gfm: true });
+    return sanitize(tpl);
+  };
+  const sanitize = (tpl) => {
     tpl.content.querySelectorAll("script,iframe,object,embed,style,link,meta,form,base").forEach(n => n.remove());
     tpl.content.querySelectorAll("*").forEach(n => {
       for (const a of [...n.attributes]) {
@@ -147,12 +150,25 @@
   }
 
   // ─── Tasks (yours) — status-site "Your to-do" tier ───
+  // One line of markdown (bold, code, links) → sanitized inline HTML.
+  const mdInline = (text) => {
+    if (!window.marked || !window.marked.parseInline) return esc(text);
+    const tpl = document.createElement("template");
+    tpl.innerHTML = window.marked.parseInline(String(text ?? ""), { gfm: true });
+    return sanitize(tpl);
+  };
   function woyCard(t) {
+    const kind = t.kind === "ask" ? "ask" : "woy";
     const actions = t.actionable
-      ? `<div class="task-actions"><button class="btn-primary btn-sm" data-act="done" data-id="${esc(t.id)}">Done</button><button class="btn-link btn-sm" data-act="snooze" data-id="${esc(t.id)}" title="Snooze until tomorrow 9 AM">Snooze</button></div>` : "";
-    return `<li class="task-card woy">
-      <div class="task-main"><div class="task-title">${esc(t.title)}</div>
-        ${t.detail ? `<div class="task-ctx">${esc(t.detail)}</div>` : ""}
+      ? `<div class="task-actions"><button class="btn-primary btn-sm" data-act="done" data-kind="${kind}" data-id="${esc(t.id)}">Done</button><button class="btn-link btn-sm" data-act="snooze" data-kind="${kind}" data-id="${esc(t.id)}" title="Snooze until tomorrow 9 AM">Snooze</button></div>` : "";
+    // Asks are markdown: inline title, a body that can hold a numbered
+    // list, and link pills (from ``waiting-ask --link`` / title links).
+    const links = (t.links || []).filter(l => /^https?:\/\//i.test(l.url || ""))
+      .map(l => `<a class="task-link" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label || "Open →")}</a>`).join("");
+    return `<li class="task-card woy" data-kind="${kind}" data-id="${esc(t.id)}">
+      <div class="task-main"><div class="task-title">${mdInline(t.title)}</div>
+        ${t.detail ? `<div class="task-ctx${kind === "ask" ? " task-md" : ""}">${kind === "ask" ? md(t.detail) : mdInline(t.detail)}</div>` : ""}
+        ${links ? `<div class="task-links">${links}</div>` : ""}
         <div class="task-meta"><span class="dim">${esc(t.id)}${t.when ? ` · ${esc(t.when)} old` : ""}</span></div></div>
       ${actions}</li>`;
   }
@@ -163,7 +179,7 @@
       <div class="task-meta">${r.ci ? `<span class="status st-${esc(r.ci)}">CI ${esc(r.ci)}</span>` : ""}<span class="dim">${esc(ref)}${r.age_seconds != null ? ` · ${agoS(r.age_seconds)}` : ""}</span></div>
     </div></li>`;
   }
-  const noteCard = (n) => `<li class="task-card"><div class="task-main"><div class="task-title">${esc(n.title)}</div>${n.detail ? `<div class="task-ctx">${esc(n.detail)}</div>` : ""}</div></li>`;
+  const noteCard = (n) => `<li class="task-card"><div class="task-main"><div class="task-title">${mdInline(n.title)}</div>${n.detail ? `<div class="task-ctx">${mdInline(n.detail)}</div>` : ""}</div></li>`;
   function setTasksBadge(n) {
     for (const id of ["#tasksBadge", "#tasksBadgeMobile"]) {
       const b = $(id); if (!b) continue; b.hidden = !n; b.textContent = n;
@@ -190,7 +206,7 @@
     try {
       const r = await fetch("/api/nav/task-action", {
         method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task_id: btn.dataset.id, action: btn.dataset.act }),
+        body: JSON.stringify({ task_id: btn.dataset.id, action: btn.dataset.act, kind: btn.dataset.kind || "woy" }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
       card.classList.add("task-gone");
