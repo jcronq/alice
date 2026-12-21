@@ -255,11 +255,20 @@ async def _fire_missed_reply_guardrail(
     signal_log_path = getattr(
         getattr(ctx, "cfg", None), "signal_log_path", None
     )
+    # Only receipts acking a message WE sent this turn count — never the
+    # turn-state reaction emoji or an earlier turn's send (b812a9c43245).
+    sent_timestamps: set[int] = set()
+    transport = getattr(ctx, "signal_transport", None)
+    getter = getattr(transport, "sent_message_timestamps", None)
+    if getter is not None:
+        with contextlib.suppress(Exception):
+            sent_timestamps = set(getter(source, turn_start_ms))
     recovery = missed_reply_recovery_module.detect_oob_recovery(
         tool_calls=tool_calls,
         signal_log_path=signal_log_path,
         recipient=source,
         turn_start_ms=turn_start_ms,
+        sent_timestamps=sent_timestamps,
     )
     if recovery is not None:
         recovered_surface_path = missed_reply_module.write_fault_surface(

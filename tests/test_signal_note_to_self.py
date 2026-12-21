@@ -235,6 +235,37 @@ def test_send_does_not_record_when_feature_off(tmp_path) -> None:
     assert not c._sent_ts and not c._sent_texts
 
 
+def test_send_records_outbound_timestamp_for_guardrail(tmp_path) -> None:
+    """Every successful message ``send`` (any recipient, feature on or
+    off) records its signal timestamp for the missed-reply guardrail."""
+    c = _client(tmp_path, note_to_self=False)
+    _stub_rpc(c, 4242)
+    asyncio.run(c.send(OTHER, "reply"))
+    assert c.sent_message_timestamps(OTHER, 0) == {4242}
+    assert c.sent_message_timestamps(OTHER, 4243) == set()
+    assert c.sent_message_timestamps(ME, 0) == set()
+
+
+def test_send_without_timestamp_records_nothing(tmp_path) -> None:
+    c = _client(tmp_path, note_to_self=False)
+    _stub_rpc(c, None)
+    asyncio.run(c.send(OTHER, "reply"))
+    assert c.sent_message_timestamps(OTHER, 0) == set()
+
+
+def test_reaction_is_not_recorded_as_outbound_send(tmp_path) -> None:
+    """Reactions get delivery receipts too; they must never look like a
+    reply to the missed-reply guardrail (turn b812a9c43245)."""
+    c = _client(tmp_path, note_to_self=False)
+    _stub_rpc(c, 4242)
+    asyncio.run(
+        c.send_reaction(
+            recipient=OTHER, target_author=OTHER, target_timestamp=1, emoji="👀"
+        )
+    )
+    assert c.sent_message_timestamps(OTHER, 0) == set()
+
+
 # -- end-to-end loop simulation --------------------------------------------
 
 
