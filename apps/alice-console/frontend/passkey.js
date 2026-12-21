@@ -1,7 +1,7 @@
 // alice-console passkeys (WebAuthn). Shared by the login page and the
 // Account tab: window.alicePasskey = {supported, register, login}.
 // Server: backend/security.py + setup_links.py (py_webauthn). Passkeys need
-// a secure context: console-home / console.jcronq.com over https, or
+// a secure context: console.jcronq.com (or break-glass console-home) over https, or
 // http://localhost in tests.
 (() => {
   "use strict";

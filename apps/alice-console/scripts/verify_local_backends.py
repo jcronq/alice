@@ -222,6 +222,11 @@ def start_console(root: Path, mode: str, ports: dict, bindir: Path,
         "ALICE_CONSOLE_CHAT_ATTACH_DIR": str(root / "att"),
         "ALICE_CONSOLE_SKIP_BOUNCE": "1",
         "FAKE_PODMAN_LOG": str(root / "podman.log"),
+        # backend/serve.py (the systemd launcher): main listener here; the
+        # home-proxy listener only when a caller passes a port for it.
+        "ALICE_CONSOLE_HOST": "127.0.0.1",
+        "ALICE_CONSOLE_PORT": str(port),
+        "ALICE_CONSOLE_HOME_PROXY_PORT": "0",
     }
     env |= extra_env or {}
     if mode == "podman-exec":
@@ -232,7 +237,7 @@ def start_console(root: Path, mode: str, ports: dict, bindir: Path,
         # missing binary so it fails fast and harmlessly.
         env |= {"ALICE_CONSOLE_INSTANCE": "production", "ALICE_CONSOLE_CONTAINER_RUNTIME": "no-such-runtime"}
     proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        [sys.executable, "-m", "backend.serve"],
         cwd=APP_DIR, env=env, stdout=open(root / "console.log", "w"), stderr=subprocess.STDOUT,
     )
     base = f"http://127.0.0.1:{port}"

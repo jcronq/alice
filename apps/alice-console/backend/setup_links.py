@@ -1,15 +1,21 @@
 """One-time passkey setup links: how a person gets their first passkey (or
 a new one after losing a phone) once passwords are off.
 
-* **Home links** (``https://console-home.jcronq.com/setup#<token>``) are
+* **Home links** (``https://console.jcronq.com/setup#<token>``) are
   minted on the console host by ``scripts/setup_link.py`` (or
-  ``add_principal.py``). They work only over https on the home address
-  from the home network (security.is_lan_request).
-* **Away-from-home links** (``https://console.jcronq.com/setup#<token>``)
-  are minted by a person already signed in at home with a fresh sign-in
-  (``POST /api/account/setup-link/remote``), live 15 minutes, and work
-  only through the tunnel when Cloudflare Access's verified email for the
-  request is that person's ``email`` in principals.yaml.
+  ``add_principal.py``). They work only over https from the home network
+  (security.is_lan_request: the home-proxy listener + a LAN client
+  address, never the tunnel). ``--break-glass`` mints one for
+  ``console-home.jcronq.com`` instead (internet outage).
+* **Away-from-home links** (same address) are minted by a person already
+  signed in at home with a fresh sign-in
+  (``POST /api/account/setup-link/remote``), live 15 minutes, and work at
+  home, or through the tunnel when Cloudflare Access's verified email for
+  the request is that person's ``email`` in principals.yaml.
+
+Entries carry ``rp`` (the passkey RP / address) and ``via`` (``home`` or
+``away``). Entries from before split-horizon have no ``via``: an ``rp`` of
+console.jcronq.com was an away link then, anything else a home link.
 
 Tokens: 32 random bytes in the URL *fragment* (never sent in a request
 line, so never in a proxy log), stored only as sha256 in
@@ -62,14 +68,16 @@ def _save(auth_file: Path, rows: list[dict[str, Any]]) -> None:
     sec.write_private_json(store_path(auth_file), {"tokens": rows})
 
 
-def mint(auth_file: Path, principal_id: str, rp_id: str, ttl_s: float, by: str) -> str:
+def mint(auth_file: Path, principal_id: str, rp_id: str, ttl_s: float, by: str, via: str = "home") -> str:
+    if via not in ("home", "away"):
+        raise ValueError("via must be home or away")
     if not 0 < ttl_s <= HOME_TTL_MAX_S:
         raise ValueError("ttl out of range")
     token = secrets.token_urlsafe(32)
     with _LOCK:
         rows = _load(auth_file)
         rows.append({
-            "h": _h(token), "p": principal_id, "rp": rp_id, "exp": time.time() + ttl_s,
+            "h": _h(token), "p": principal_id, "rp": rp_id, "via": via, "exp": time.time() + ttl_s,
             "created": sec._now_iso(), "by": by,
         })
         _save(auth_file, rows)
@@ -107,19 +115,29 @@ def revoke_for(auth_file: Path, principal_id: str) -> int:
         return len(rows) - len(keep)
 
 
+def link_via(entry: dict[str, Any]) -> str:
+    via = entry.get("via")
+    if via in ("home", "away"):
+        return via
+    return "away" if entry.get("rp") == sec.TUNNEL_RP_ID else "home"
+
+
 def _context(request: Request, entry: dict[str, Any], principal: Any) -> tuple[str, str]:
     """(rp_id, origin) if this request may use this link, else 4xx. The
-    host must be the link's own address over https; a home link needs the
-    home network; an away link needs Access to vouch for this person."""
+    host must be the link's own address over https. Any link works from the
+    home network (decided by listener + client address, not the hostname);
+    off it, only an away link through the tunnel, and only when Access
+    vouches for this person."""
     rp_id, origin = sec.passkey_rp(request)
     if rp_id != entry.get("rp"):
         raise HTTPException(status_code=400, detail=f"open this link on https://{entry.get('rp')}")
-    if rp_id == sec.HOME_RP_ID and not sec.is_lan_request(request):
+    if sec.is_lan_request(request):
+        return rp_id, origin
+    if link_via(entry) != "away" or not sec.via_tunnel(request):
         raise HTTPException(status_code=403, detail="this link only works on the home network")
-    if rp_id == sec.TUNNEL_RP_ID:
-        who = (request.headers.get("cf-access-authenticated-user-email") or "").strip().lower()
-        if not principal.email or not who or not secrets.compare_digest(who, principal.email):
-            raise HTTPException(status_code=403, detail="this link is for someone else's sign-in")
+    who = (request.headers.get("cf-access-authenticated-user-email") or "").strip().lower()
+    if not principal.email or not who or not secrets.compare_digest(who, principal.email):
+        raise HTTPException(status_code=403, detail="this link is for someone else's sign-in")
     return rp_id, origin
 
 
@@ -246,16 +264,16 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
 
     @app.post("/api/account/setup-link/remote")
     async def remote_link(request: Request, s: dict[str, Any] = Depends(m.require_session)) -> dict[str, Any]:
-        """A 15-minute link to add a passkey for the away-from-home address,
-        minted from a fresh sign-in at home. Opened on the same phone, it
-        goes through Cloudflare Access, which must say it's this person."""
+        """A 15-minute link to add a passkey on another device, minted from a
+        fresh sign-in at home. It works at home, or away through Cloudflare
+        Access, which must say it's this person."""
         sec.require_fresh(s)
-        rp_id, _ = sec.passkey_rp(request)
-        if rp_id != sec.HOME_RP_ID or not sec.is_lan_request(request):
+        sec.passkey_rp(request)
+        if not sec.is_lan_request(request):
             raise HTTPException(status_code=403, detail=f"do this at home on {sec.HOME_URL}")
         p = m._session_principal(s)
         if not p.email:
             raise HTTPException(status_code=400, detail="no Cloudflare sign-in email on file for this account")
-        token = mint(m.AUTH_FILE, p.id, sec.TUNNEL_RP_ID, REMOTE_TTL_S, f"session:{p.id}")
+        token = mint(m.AUTH_FILE, p.id, sec.TUNNEL_RP_ID, REMOTE_TTL_S, f"session:{p.id}", via="away")
         m.log.warning("away-from-home setup link minted for %s", p.id)
         return {"url": url_for(sec.TUNNEL_RP_ID, token), "expires_in": REMOTE_TTL_S}

@@ -1,10 +1,10 @@
 # Public console: Cloudflare Tunnel behind Cloudflare Access
 
-Status: **not live.** It is blocked until Cloudflare Access is configured. The
-only Cloudflare credential on hand, Bazzite's `~/.cloudflared/cert.pem` (from
-`cloudflared tunnel login`), can manage DNS and tunnels, but it gets
-`403 auth.forbidden` on `POST /accounts/{id}/access/apps`, so it can't create
-the Access gate. No public hostname exists yet.
+Status: **live since 2026-12-19** (Access app on `console.jcronq.com`;
+ingress `access.required` + audTag, so the connector validates the Access
+JWT before anything reaches :8089). At home the same name resolves to the
+LAN (UniFi local DNS → cozyhem-tls Caddy → 127.0.0.1:8088, no Cloudflare);
+see PROJECT_PROFILE.md "One address". The setup notes below are history.
 
 ## Why Access is mandatory
 
