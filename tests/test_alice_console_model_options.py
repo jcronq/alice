@@ -55,7 +55,7 @@ def test_claude_backends_list_aliases_then_ids(backend) -> None:
 
 
 def test_local_backend_lists_litellm_proxy_and_pi_models() -> None:
-    r = _opts("pi", "litellm/qwen-local")
+    r = _opts("litellm", "litellm/qwen-local")
     assert r["kind"] == "local" and r["current_in_list"]
     vals = [o["value"] for o in r["options"]]
     # LiteLLM ids keep the "litellm/" provider; proxy ids use the pi provider
@@ -64,6 +64,55 @@ def test_local_backend_lists_litellm_proxy_and_pi_models() -> None:
                     "llm-proxy/swift-qwen4", "llm-proxy/proxy-only"]
     assert r["options"][1]["label"].endswith("also pi-models.json")
     assert r["options"][2]["group"].startswith("alice-llm-proxy")
+    assert not any(o.get("unavailable") for o in r["options"])  # not pi-backed
+
+
+def test_pi_backend_marks_unregistered_live_models_unavailable() -> None:
+    """2026-12-21: thinking (pi) was offered llm-proxy/swift-qwen4-35b-a3b-q5
+    from the proxy's live /v1/models although pi-models.json lacked it."""
+    r = _opts("pi", "litellm/qwen-local")
+    assert r["current_in_list"] and not r["current_unavailable"]
+    ok = [o["value"] for o in r["options"] if not o.get("unavailable")]
+    bad = [o for o in r["options"] if o.get("unavailable")]
+    assert ok == ["litellm/qwen-local"]
+    assert [o["value"] for o in bad] == ["litellm/swift-qwen4", "llm-proxy/swift-qwen4",
+                                         "llm-proxy/proxy-only"]
+    assert all(o["group"] == main.PI_UNREGISTERED_GROUP for o in bad)
+    assert all("not registered" in o["label"] for o in bad)
+    # registered options sort first
+    assert r["options"][0]["value"] == "litellm/qwen-local"
+
+
+def test_pi_harness_alone_makes_card_pi_backed() -> None:
+    r = asyncio.run(main._model_options("litellm", "", harness="pi"))
+    assert [o["value"] for o in r["options"] if not o.get("unavailable")] == ["litellm/qwen-local"]
+
+
+def test_pi_current_unregistered_flagged_with_reason() -> None:
+    r = _opts("pi", "llm-proxy/proxy-only")
+    assert r["current_unavailable"] and not r["current_in_list"]
+    assert "isn't registered in pi-models.json" in r["errors"][0]
+    assert "provider 'llm-proxy' isn't defined" in r["errors"][0]
+
+
+@pytest.mark.parametrize("model,bad", [
+    ("litellm/qwen-local", False),
+    ("litellm/qwen-missing", True),        # provider defined, model not
+    ("llm-proxy/swift-qwen4-35b-a3b-q5", True),  # provider not defined
+    ("openai-codex/gpt-5.3-codex", False),  # pi built-in provider
+    ("gpt-5.3-codex", False),               # bare id → openai-codex
+    ("", False),
+])
+def test_pi_model_problem(model, bad) -> None:
+    assert bool(main._pi_model_problem(model)) is bad
+
+
+def test_pi_model_problem_unreadable_registry(tmp_path, monkeypatch) -> None:
+    bad = tmp_path / "broken.json"
+    bad.write_text("{not json")
+    monkeypatch.setattr(main, "PI_MODELS_JSON", bad)
+    assert "can't verify" in main._pi_model_problem("llm-proxy/x")
+    assert main._pi_model_problem("openai-codex/gpt-5") is None
 
 
 def test_proxy_provider_in_pi_models_dedupes_with_proxy_list(tmp_path, monkeypatch) -> None:
@@ -97,6 +146,8 @@ def test_frontend_fetches_options_per_backend() -> None:
     js = (_CONSOLE_DIR / "frontend" / "app.js").read_text()
     assert "/api/model-options?" in js
     assert "(not in list)" in js and "Custom…" in js
+    assert "harness: state.harness" in js  # pi-ness needs the harness too
+    assert "o.unavailable" in js and "opt.disabled = true" in js
 
 
 def test_http_route_is_reachable() -> None:

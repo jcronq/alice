@@ -328,7 +328,8 @@
       modelSelect.appendChild(el("option", { value: "", text: "loading…" }));
       let r;
       try {
-        const qs = new URLSearchParams({ backend: forBackend || "", current: state.model || "" });
+        const qs = new URLSearchParams({ backend: forBackend || "", current: state.model || "",
+                                         harness: state.harness || "" });
         r = await api(`/api/model-options?${qs}`);
       } catch (ex) {
         r = { kind: "free", options: [], errors: [ex.message] };
@@ -336,7 +337,9 @@
       if (seq !== modelFetchSeq) return;  // a newer backend switch won
       buildModelSelect(r);
     }
+    let unavailableModels = new Set();
     function buildModelSelect(r) {
+      unavailableModels = new Set();
       modelSelect.innerHTML = "";
       modelSelect.disabled = false;
       const opts = r.options || [];
@@ -354,8 +357,13 @@
           groups.set(o.group, g);
           modelSelect.appendChild(g);
         }
-        g.appendChild(el("option", { value: o.value, text: o.label || o.value }));
+        const opt = el("option", { value: o.value, text: o.label || o.value });
+        // pi-backed card: live ids pi-models.json doesn't register (backend
+        // marks them) are shown but can't be picked — pi would crash on start.
+        if (o.unavailable) { opt.disabled = true; unavailableModels.add(o.value); }
+        g.appendChild(opt);
       }
+      if (r.current_unavailable && cur) unavailableModels.add(cur);
       modelSelect.appendChild(el("option", { value: CUSTOM, text: "Custom…" }));
       const freeText = r.kind === "free";
       if (freeText) {
@@ -462,6 +470,10 @@
       } else if (!state.model) {
         validate.hidden = false;
         validate.textContent = "Warning: model is empty.";
+        applyBtn.disabled = true;
+      } else if (unavailableModels.has(state.model)) {
+        validate.hidden = false;
+        validate.textContent = `"${state.model}" isn't registered in pi-models.json — pi can't run it. Register it under Providers or pick another model.`;
         applyBtn.disabled = true;
       } else {
         validate.hidden = true;
