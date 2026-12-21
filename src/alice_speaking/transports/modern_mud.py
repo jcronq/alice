@@ -45,8 +45,15 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from ._agui import parse_run_agent_input
-from ._agui_router import AGUIRouter, AgentRunner, echo_runner
+from ._agui import (
+    RunAgentInput,
+    RunError,
+    TextMessageContent,
+    TextMessageEnd,
+    TextMessageStart,
+    parse_run_agent_input,
+)
+from ._agui_router import AgentContext, AGUIRouter, AgentRunner
 from .base import (
     Capabilities,
     ChannelRef,
@@ -62,6 +69,12 @@ log = logging.getLogger(__name__)
 KEY_HEADER = "X-Modern-Mud-Key"
 SIGNATURE_HEADER = "X-Modern-Mud-Signature"
 DEFAULT_KEY_PATH = "/srv/config/modern-mud-key"
+
+# The game's httpx client uses a 10 s read timeout, so the SSE stream
+# must carry a byte more often than that while Alice is thinking.
+AGUI_HEARTBEAT_SECONDS = 5.0
+# Upper bound on one /alice/run turn before the stream gives up.
+AGUI_TURN_TIMEOUT_SECONDS = 600.0
 
 # Plain text block rendered into a game text area: no markdown.
 MODERN_MUD_CAPS = Capabilities(
@@ -137,15 +150,18 @@ class ModernMudTransport:
         self._inbox: asyncio.Queue[InboundMessage] = asyncio.Queue(maxsize=inbox_size)
         # turn_id -> text chunks emitted by Alice during the turn.
         self._pending: dict[str, list[str]] = {}
+        # turn_id -> future resolved by finish_turn for /alice/run turns,
+        # which answer over the open SSE stream instead of the callback.
+        self._agui_waiters: dict[str, asyncio.Future] = {}
         self._uvicorn_server: Optional[uvicorn.Server] = None
         self._server_task: Optional[asyncio.Task] = None
-        # AG-UI router for /alice/run + /alice/tool-result. The runner
-        # is injectable so production can wire the real LLM-driven
-        # loop while tests pin a scripted sequence (see
-        # ``tests/test_modern_mud_agui.py``). ``echo_runner`` is only
-        # a smoke-test stand-in; real traffic needs an injected
-        # runner.
-        self._agui_router = AGUIRouter(runner=agui_runner or echo_runner)
+        # AG-UI router for /alice/run + /alice/tool-result. The default
+        # runner queues the message as a real speaking turn and streams
+        # Alice's reply back; tests inject scripted runners.
+        self._agui_router = AGUIRouter(
+            runner=agui_runner or self._agui_turn_runner,
+            heartbeat_seconds=AGUI_HEARTBEAT_SECONDS,
+        )
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -206,8 +222,16 @@ class ModernMudTransport:
         return
 
     async def finish_turn(self, turn_id: str, error: Optional[str] = None) -> None:
-        """POST the single response block (or error) to the game."""
+        """Deliver the single response block (or error) to the game.
+
+        /alice/run turns resolve their SSE waiter; legacy
+        /api/modern-mud/turn turns get the signed callback POST."""
         chunks = self._pending.pop(turn_id, [])
+        waiter = self._agui_waiters.pop(turn_id, None)
+        if waiter is not None:
+            if not waiter.done():
+                waiter.set_result((("\n".join(chunks)), error))
+            return
         payload: dict = {"turn_id": turn_id}
         if error is not None:
             payload["error"] = error
@@ -303,6 +327,24 @@ class ModernMudTransport:
         supplied = request.headers.get(KEY_HEADER, "")
         return bool(self._key) and hmac.compare_digest(supplied, self._key)
 
+    def _make_inbound(
+        self, *, turn_id: str, user_id: str, session_id: str, message: str
+    ) -> InboundMessage:
+        return InboundMessage(
+            principal=Principal(
+                transport="modern-mud",
+                native_id=self._principal_name,
+                display_name=self._principal_display_name,
+            ),
+            origin=ChannelRef(transport="modern-mud", address=turn_id, durable=False),
+            text=message,
+            timestamp=time.time(),
+            metadata={
+                "modern_mud_user_id": user_id,
+                "modern_mud_session_id": session_id,
+            },
+        )
+
     async def _http_turn(self, request: Request) -> Response:
         if not self._authorized(request):
             return JSONResponse({"error": "invalid key"}, status_code=401)
@@ -322,19 +364,11 @@ class ModernMudTransport:
             return JSONResponse({"error": "forbidden"}, status_code=403)
 
         turn_id = uuid.uuid4().hex[:12]
-        inbound = InboundMessage(
-            principal=Principal(
-                transport="modern-mud",
-                native_id=self._principal_name,
-                display_name=self._principal_display_name,
-            ),
-            origin=ChannelRef(transport="modern-mud", address=turn_id, durable=False),
-            text=message,
-            timestamp=time.time(),
-            metadata={
-                "modern_mud_user_id": user_id,
-                "modern_mud_session_id": str(payload.get("session_id") or ""),
-            },
+        inbound = self._make_inbound(
+            turn_id=turn_id,
+            user_id=user_id,
+            session_id=str(payload.get("session_id") or ""),
+            message=message,
         )
         try:
             self._inbox.put_nowait(inbound)
@@ -374,6 +408,67 @@ class ModernMudTransport:
             media_type="text/event-stream",
             headers=headers,
         )
+
+    async def _agui_turn_runner(
+        self, input: RunAgentInput, ctx: AgentContext
+    ) -> None:
+        """Production /alice/run runner: one real speaking turn per run.
+
+        The last user message is queued exactly like a legacy
+        /api/modern-mud/turn message; ``finish_turn`` resolves the
+        waiter and the reply streams back as one TEXT_MESSAGE block.
+        Client-registered tools are advertised but not yet offered to
+        the model, so no TOOL_CALL_* events are emitted.
+        """
+        message = ""
+        for m in reversed(list(input.messages)):
+            if m.role == "user" and isinstance(m.content, str):
+                message = m.content.strip()
+                break
+        if not message:
+            await ctx.emit(RunError(message="no user message"))
+            return
+        turn_id = uuid.uuid4().hex[:12]
+        waiter: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._agui_waiters[turn_id] = waiter
+        inbound = self._make_inbound(
+            turn_id=turn_id,
+            user_id=input.thread_id,
+            session_id=input.thread_id,
+            message=message,
+        )
+        try:
+            self._inbox.put_nowait(inbound)
+        except asyncio.QueueFull:
+            self._agui_waiters.pop(turn_id, None)
+            await ctx.emit(RunError(message="queue full", code="busy"))
+            return
+        log.info(
+            "modern-mud agui run %s/%s queued as turn %s",
+            input.thread_id,
+            input.run_id,
+            turn_id,
+        )
+        try:
+            text, error = await asyncio.wait_for(
+                asyncio.shield(waiter), timeout=AGUI_TURN_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            await ctx.emit(RunError(message="timeout", code="timeout"))
+            return
+        finally:
+            if not waiter.done():
+                # Timed out or client went away: let finish_turn drop it.
+                self._agui_waiters.pop(turn_id, None)
+        if error is not None:
+            await ctx.emit(RunError(message=error))
+            return
+        if not text.strip():
+            text = "(Alice finished without a reply.)"
+        mid = f"{input.run_id}.m0"
+        await ctx.emit(TextMessageStart(message_id=mid))
+        await ctx.emit(TextMessageContent(message_id=mid, delta=text))
+        await ctx.emit(TextMessageEnd(message_id=mid))
 
     async def _http_alice_tool_result(self, request: Request) -> Response:
         if not self._authorized(request):
