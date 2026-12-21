@@ -424,6 +424,8 @@ class AnthropicKernel:
             }
         if spec.hooks is not None:
             kwargs["hooks"] = spec.hooks
+        if spec.env:
+            kwargs["env"] = dict(spec.env)
         if spec.permission_mode is not None:
             kwargs["permission_mode"] = spec.permission_mode
         if spec.stream_partial and StreamEvent is not None:

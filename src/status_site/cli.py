@@ -71,7 +71,16 @@ CHAT_USAGE = """status-chat "text" [--attach PATH]... — post a reply into the 
                             videos render inline in the bubble, every file
                             gets a download button. Text may be omitted
                             when at least one file is attached.
+  --status                  always tag the post ``status`` (shown, never
+                            read aloud). Without it a post is the open chat
+                            turn's ``reply`` only when it comes from
+                            Speaking's own turn ($ALICE_SPEAKING_TURN=1).
 """
+
+# Speaking's turn runner sets this in its own kernel env (never a
+# background worker's). Keep in sync with
+# ``alice_speaking.turn_runner.SPEAKING_TURN_ENV``.
+SPEAKING_TURN_ENV = "ALICE_SPEAKING_TURN"
 
 
 def upload_dir() -> Path:
@@ -84,12 +93,13 @@ def upload_dir() -> Path:
     return status_dir().parent / "status-uploads"
 
 
-def _parse_chat_args(args: list[str]) -> tuple[str, list[str]] | None:
-    """``[text] [--attach P]...`` in any order; ``--`` ends options.
-    Hand-rolled (not argparse) so a reply that starts with ``-`` (a
-    markdown bullet) still posts as text. ``None`` = usage error."""
+def _parse_chat_args(args: list[str]) -> tuple[str, list[str], bool] | None:
+    """``[text] [--attach P]... [--status]`` in any order; ``--`` ends
+    options. Hand-rolled (not argparse) so a reply that starts with ``-``
+    (a markdown bullet) still posts as text. ``None`` = usage error."""
     texts: list[str] = []
     attach: list[str] = []
+    force_status = False
     i = 0
     opts = True
     while i < len(args):
@@ -103,6 +113,8 @@ def _parse_chat_args(args: list[str]) -> tuple[str, list[str]] | None:
             i += 1
         elif opts and a.startswith("--attach="):
             attach.append(a.split("=", 1)[1])
+        elif opts and a == "--status":
+            force_status = True
         else:
             texts.append(a)
         i += 1
@@ -111,7 +123,7 @@ def _parse_chat_args(args: list[str]) -> tuple[str, list[str]] | None:
     text = texts[0].strip() if texts else ""
     if not text and not attach:
         return None
-    return text, attach
+    return text, attach, force_status
 
 
 def store_chat_attachments(paths: list[str], root: Path) -> list[dict]:
@@ -169,10 +181,16 @@ def store_chat_attachments(paths: list[str], root: Path) -> list[dict]:
 
 def _chat_post_kind(d: Path) -> dict:
     """``kind: "reply"`` (+ ``in_reply_to`` = the Jason message's ``at``) when
-    this post lands while a chat turn is open, else ``kind: "status"`` (worker
-    milestones, surface posts, anything unprompted). <alice-chat>'s voice
-    modes read only replies aloud. A post from another process during an open
-    chat turn still reads as a reply: the sidecar can't tell them apart."""
+    Speaking's own turn posts while a chat turn is open, else ``kind:
+    "status"`` (worker milestones, surface posts, anything unprompted).
+    <alice-chat>'s voice modes read only replies aloud.
+
+    "Speaking's own" = ``$ALICE_SPEAKING_TURN`` is set: the turn runner puts
+    it in Speaking's kernel env only. Background workers run in their own
+    kernels (separate agent processes) without it, so a worker's milestone
+    during an open chat turn is a status post, not the reply."""
+    if os.environ.get(SPEAKING_TURN_ENV) != "1":
+        return {"kind": "status"}
     try:
         from status_site import chat_status as cs
 
@@ -194,7 +212,7 @@ def main_chat(argv: list[str] | None = None) -> int:
     if parsed is None:
         print(CHAT_USAGE, file=sys.stderr)
         return 2
-    text, attach = parsed
+    text, attach, force_status = parsed
     record: dict = {
         "id": uuid.uuid4().hex,
         "from": "alice",
@@ -211,7 +229,7 @@ def main_chat(argv: list[str] | None = None) -> int:
         record["attachments"] = files
     d = status_dir()
     d.mkdir(parents=True, exist_ok=True)
-    record.update(_chat_post_kind(d))
+    record.update({"kind": "status"} if force_status else _chat_post_kind(d))
     with open(d / ".chat.jsonl", "a") as f:
         f.write(json.dumps(record) + "\n")
     n = len(record.get("attachments") or [])

@@ -73,6 +73,10 @@ from .transports import ChannelRef
 
 #: Pseudo-transport of the status-chat trace sidecar streamer.
 STATUS_TRACE_TRANSPORT = "status-chat-trace"
+# Set in Speaking's own kernel env (never a worker's); status_site.cli
+# reads it to decide reply vs status. Keep in sync with
+# ``status_site.cli.SPEAKING_TURN_ENV``.
+SPEAKING_TURN_ENV = "ALICE_SPEAKING_TURN"
 
 
 def status_chat_trace_enabled(cfg: Any) -> bool:
@@ -769,6 +773,10 @@ class TurnRunner:
             # path (``alice_thinking/experiments/runner.py``) uses the pi
             # ``--permission-mode dontAsk`` equivalent for the same reason.
             permission_mode="bypassPermissions",
+            # Marks tool calls as Speaking's own: ``status-chat`` tags a
+            # post ``reply`` only with this set (background workers run
+            # in separate kernels without it → ``status``).
+            env={SPEAKING_TURN_ENV: "1"},
             # Incremental deltas only when a live CLI/WS client is
             # watching this turn (see :meth:`_begin_drafts`).
             stream_partial=self.draft_streamer is not None,
