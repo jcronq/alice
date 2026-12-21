@@ -61,7 +61,7 @@ out.flat = {male: ux.frameFlatness(vowel(110), R), female: ux.frameFlatness(vowe
 function runPcm(frames, opts = {}) {
   let st = ux.vadInit(); const ev = [];
   frames.forEach((c, i) => {
-    const r = ux.vadStep(st, ux.frameDb(c), 2048 / R * 1000, {...opts, flat: st.inSpeech ? null : ux.frameFlatness(c, R)});
+    const r = ux.vadStep(st, ux.frameDb(c), 2048 / R * 1000, {...opts, flat: ux.frameFlatness(c, R)});
     st = r.st; if (r.event) ev.push([r.event, i]);
   });
   return ev;
@@ -77,6 +77,79 @@ out.tvOn = run([[-70, 40], [-30, 600]], {flat: 0.01});
 // Tentative cut (turn-machine undecided): clips are cut short for a fast verdict.
 out.tentCut = run([[-70, 40], [-25, 100]], {playing: true, maxMs: ux.CONV_TENTATIVE_CUT_MS});
 out.tentConsts = [ux.CONV_DUCK_VOLUME, ux.CONV_TENTATIVE_CUT_MS, ux.CONV_TENTATIVE_END_SILENCE_MS];
+
+// Real rooms (Jason's, 2026-12-20): room tone after the browser's noise
+// suppressor jumps 5–15 dB frame to frame and drifts slowly; a minimum-
+// tracking floor read it as speech and utterances never ended. Pink / brown
+// noise, ±swing dB slow modulation + per-frame jitter, optionally with the
+// browser AGC pumping gain up (+12 dB at 6 dB/s) whenever he is quiet.
+function pinkGen(sd) {
+  let s = sd, b = [0, 0, 0, 0, 0, 0, 0], br = 0;
+  const r = () => { s = (s * 16807) %% 2147483647; return s / 2147483647 * 2 - 1; };
+  return {r, pink: () => { const w = r();
+      b[0] = 0.99886 * b[0] + w * 0.0555179; b[1] = 0.99332 * b[1] + w * 0.0750759; b[2] = 0.969 * b[2] + w * 0.153852;
+      b[3] = 0.8665 * b[3] + w * 0.3104856; b[4] = 0.55 * b[4] + w * 0.5329522; b[5] = -0.7616 * b[5] - w * 0.016898;
+      const o = b[0] + b[1] + b[2] + b[3] + b[4] + b[5] + b[6] + w * 0.5362; b[6] = w * 0.115926; return o * 0.11; },
+    brown: () => { br = (br + 0.02 * r()) / 1.02; return br * 3.5; }};
+}
+function room({kind = "pink", seed = 3, total = 400, swing = 8, jitter = 4, agc = false, baseDb = -50,
+               speech = [], speechDb = -25, breath = null}) {
+  const g = pinkGen(seed), gen = kind === "pink" ? g.pink : g.brown, out = [];
+  let walk = 0, agcDb = 0, ph = 0, bpY1 = 0, bpY2 = 0, bpX1 = 0, bpX2 = 0;
+  // breath: noise band-passed around 900 Hz (2nd-order resonator)
+  const w0 = 2 * Math.PI * 900 / R, q = 1.2, al = Math.sin(w0) / (2 * q), a0 = 1 + al;
+  const B0 = al / a0, B2 = -al / a0, A1 = -2 * Math.cos(w0) / a0, A2 = (1 - al) / a0;
+  for (let f = 0; f < total; f++) {
+    const t = f * F / 1000;
+    walk = 0.97 * walk + 0.6 * g.r();
+    const mod = swing * (0.6 * Math.sin(2 * Math.PI * 0.4 * t + seed) + 0.4 * Math.sin(2 * Math.PI * 1.3 * t + 2 * seed)) + walk
+      + jitter * (g.r() + g.r() + g.r());
+    const sp = speech.some(([a, b]) => f >= a && f < b);
+    if (agc) agcDb = sp ? Math.max(0, agcDb - 20 * F / 1000) : Math.min(12, agcDb + 6 * F / 1000);
+    const na = Math.pow(10, (baseDb + mod + agcDb) / 20) * 3, c = new Float32Array(2048);
+    for (let i = 0; i < 2048; i++) c[i] = gen() * na;
+    if (sp) {
+      const sa = Math.pow(10, (speechDb + agcDb) / 20) * 1.4, f0 = 120 + 15 * Math.sin(f / 5);
+      const env = 0.18 + 0.82 * Math.abs(Math.sin(Math.PI * 4 * t));     // syllables, ~4 Hz
+      for (let i = 0; i < 2048; i++) {
+        const tt = (ph + i) / R; let y = 0;
+        for (let k = 1; k * f0 < 4000; k++) { const fr = k * f0;
+          y += (Math.exp(-((fr - 700) ** 2) / 45000) + 0.5 * Math.exp(-((fr - 1200) ** 2) / 80000) + 0.05 / k) * Math.sin(2 * Math.PI * fr * tt); }
+        c[i] += sa * env * y;
+      }
+    }
+    if (breath && f >= breath.from && f < (breath.to || total)) {
+      // a breath every 1/rate s: soft raised-cosine in/out, ~60%% of the cycle
+      const cyc = (t * breath.rate) %% 1, env = cyc < 0.6 ? Math.sin(Math.PI * cyc / 0.6) ** 2 : 0;
+      const ba = Math.pow(10, breath.db / 20) * 4 * env;
+      for (let i = 0; i < 2048; i++) {
+        const x = s0(g) , y = B0 * x + B2 * bpX2 - A1 * bpY1 - A2 * bpY2;
+        bpX2 = bpX1; bpX1 = x; bpY2 = bpY1; bpY1 = y; c[i] += ba * y;
+      }
+    }
+    ph += 2048;
+    out.push(c);
+  }
+  return out;
+}
+function s0(g) { return g.r(); }
+const ends = (ev, stop) => ev.filter(e => e[0] === "end").map(e => Math.round((e[1] - stop) * F));
+out.rooms = {};
+for (const kind of ["pink", "brown"]) for (const agc of [false, true]) for (const swing of [6, 10]) {
+  const k = `${kind}${agc ? "+agc" : ""}±${swing}`;
+  const noise = runPcm(room({kind, agc, swing, total: 600}));
+  const sp = runPcm(room({kind, agc, swing, total: 600, speech: [[150, 210], [400, 450]]}));
+  out.rooms[k] = {noise, sp, end1: ends(sp.filter(e => e[1] < 400), 210), end2: ends(sp.filter(e => e[1] >= 400), 450)};
+}
+// Breath at the level of nearby speech (a baby breathing on his shoulder):
+// never starts, never extends his utterance, never reopens it.
+out.breathOnly = [0.3, 0.5].map(rate => runPcm(room({total: 600, swing: 4, jitter: 2, baseDb: -62,
+  breath: {from: 0, rate, db: -28}})));
+out.breathAfter = [0.3, 0.5].map(rate => runPcm(room({total: 600, swing: 4, jitter: 2, baseDb: -62,
+  speech: [[150, 210]], breath: {from: 140, rate, db: -28}})));
+// A quiet talker in a quiet room (≈14 dB over the room) still starts and ends.
+out.quiet = runPcm(room({total: 400, swing: 3, jitter: 1, baseDb: -62, speech: [[150, 200]], speechDb: -50}));
+out.maxUtter = ux.CONV_MAX_UTTER_MS;
 
 const v = (t, ms) => ux.transcriptVerdict(t, {speechMs: ms}).action;
 out.verdict = {
@@ -227,3 +300,29 @@ def test_tentative_cut_is_short(o):
     assert 0.1 <= duck <= 0.5 and 1000 <= cut <= 2000 and 300 <= end <= 800
     (s, s_i, _), (e, e_i, _) = o["tentCut"][:2]
     assert (s, e) == ("start", "end") and (e_i - s_i) * 42.7 <= cut
+
+
+def test_vad_ends_in_fluctuating_room_noise(o):
+    # Room tone with real-world fluctuation (±6–10 dB slow + frame jitter),
+    # with and without the browser AGC pumping gain up in his pauses: room
+    # noise alone never starts an utterance, and speech ends within ~1 s of
+    # his last word (was: never, until CONV_MAX_UTTER_MS).
+    for k, r in o["rooms"].items():
+        assert r["noise"] == [], k
+        assert [e[0] for e in r["sp"]] == ["start", "end", "start", "end"], (k, r["sp"])
+        for lag in r["end1"] + r["end2"]:
+            assert 0 <= lag <= 1100, (k, lag)
+
+
+def test_vad_breath_never_starts_extends_or_reopens(o):
+    for ev in o["breathOnly"]:
+        assert ev == [], ev
+    for ev in o["breathAfter"]:
+        assert [e[0] for e in ev] == ["start", "end"], ev          # one utterance, no reopen
+        assert (ev[1][1] - 210) * 42.7 <= 1100, ev                 # breath didn't extend it
+
+
+def test_vad_quiet_talker_still_detected(o):
+    assert [e[0] for e in o["quiet"]] == ["start", "end"]
+    assert (o["quiet"][1][1] - 200) * 42.7 <= 1100
+    assert 10000 <= o["maxUtter"] <= 30000                          # backstop only

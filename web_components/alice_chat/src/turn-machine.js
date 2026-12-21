@@ -30,8 +30,12 @@
 //   bubble {utt, text, status}    paint his live bubble: hearing|listening|soft|committed|dropped
 //   send {turn, utt, text, label, speaker, tokens, continues}
 //   supersede {turn, utt}         abandon an in-flight turn (interrupt it if the backend can)
-//   unsupersede {turn, utt}       her answer to it landed before the continuation
-//                                 went out: the turn stands (bubble back, reply speaks)
+//   unsupersede {turn, utt, drop?} the superseded turn stands again: her answer
+//                                 to it landed before the continuation went out
+//                                 (bubble back, reply speaks), or (drop: true)
+//                                 the resumed speech added no words, so the
+//                                 continuation's live bubble goes and the turn
+//                                 is soft-sent again
 //   commit {utt, turn}            the reply started arriving: his bubble is a normal message now
 //   play                          the floor is free and a reply is queued: start read-aloud
 //   stop_tts {why}                stop playback now (barge-in / stop tap)
@@ -70,6 +74,9 @@
 // him "speaking". A turn is capped at TM_STREAM_MAX_MS of stream.
 
 export const TM_WINDOW_DEFAULT_MS = 1500;   // = the old CONV_MERGE_SILENCE_MS
+// Conversation mode's window before his own pauses are known: 1.5 s soft-sent
+// him mid-thought live (2026-12-20). Adapts from there (TM_PAUSE_PCTL).
+export const TM_WINDOW_CONV_MS = 2000;
 export const TM_WINDOW_MIN_MS = 1200;
 export const TM_WINDOW_MAX_MS = 3500;
 export const TM_UNFINISHED_MS = 3000;       // "…my wife is kind of" waits this long
@@ -215,6 +222,15 @@ export function tmUttText(utt) {
   return utt.clips.filter(c => !c.pending && c.text)
     .sort((a, b) => a.start - b.start)
     .map(c => c.text.trim()).filter(Boolean).join(" ");
+}
+
+// Non-filler words of ``text`` that ``prev`` doesn't contain: what a
+// continuation actually adds (a re-hearing of what was sent adds nothing).
+export function tmNewWords(prev, text) {
+  const words = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9' ]+/g, " ").split(/\s+/)
+    .map(w => w.replace(/'/g, "")).filter(w => w && !TM_FILLERS.has(w));
+  const have = new Set(words(prev));
+  return words(text).filter(w => !have.has(w));
 }
 
 // What the live bubble shows: final text where there is one, else the
@@ -393,9 +409,14 @@ function softSend(st, fx) {
   }
   const who = tmUttSpeaker(u.clips);
   u.speaker = who.speaker === TM_DEFAULT_SPEAKER ? (u.speaker || TM_DEFAULT_SPEAKER) : who.speaker;
-  const turn = ++st.turnSeq;
   const prev = u.continues ? st.turns[u.continues] : null;
   const prevText = prev ? prev.text : "";
+  // A "continuation" that adds no words (the resumed sound was noise, or a
+  // re-hearing of what was already sent) must not go out again: undo the
+  // supersede, the earlier turn stands (live 2026-12-20 15:53: the whole
+  // stitched message was re-sent, unchanged, as "unknown voice").
+  if (prev && !tmNewWords(prevText, text).length) { unsupersede(st, fx); return; }
+  const turn = ++st.turnSeq;
   const tokens = u.clips.filter(c => !c.pending && c.text && c.token).sort((a, b) => a.start - b.start)
     .map(c => ({token: c.token, inherit: c.inherited ? c.inheritFrom : null}));
   u.status = "soft";
@@ -425,6 +446,28 @@ function aliceAfterSpeech(st) {
   const newest = Math.max(0, ...Object.keys(st.turns).map(Number));
   const t = st.turns[newest];
   st.alice = t && t.status === "inflight" ? {state: "thinking", turn: newest} : {state: "idle", turn: 0};
+}
+
+function unsupersede(st, fx) {
+  const u = st.utt;
+  const turn = u.continues;
+  const tr = st.turns[turn];
+  for (const s of Object.values(st.speakers)) if (s.state === "pausing") s.state = "done";
+  if (!tr || tr.status !== "superseded" || tr.replied) {   // too late: its reply is already shown
+    fx.push({do: "bubble", utt: u.id, text: "", status: "dropped"});
+    st.utt = null;
+    maybePlay(st, fx);
+    return;
+  }
+  tr.status = "inflight";
+  u.status = "soft";
+  u.turn = turn;
+  u.continues = tr.continues || 0;
+  u.deadline = null;
+  u.clips = u.clips.filter(c => c.text);
+  if (st.alice.state === "idle") st.alice = {state: "thinking", turn};
+  fx.push({do: "unsupersede", turn, utt: u.id, drop: true});
+  bubble(st, fx);
 }
 
 function anySpeaking(st) {
@@ -568,7 +611,12 @@ function resolveTentative(st, fx) {
   // Word mode: a stream's partial words confirm it as soon as they appear.
   const text = probes.map(c => ({start: c.start, t: (c.pending ? (st.words ? c.partial : "") : c.text) || ""}))
     .filter(x => x.t).sort((a, b) => a.start - b.start).map(x => x.t.trim()).join(" ");
-  if (tmConfirms(text)) { confirmTentative(st, fx); return; }
+  // A resume must say something new: the sent words heard again (echo,
+  // pre-roll) don't abandon the turn Alice is answering.
+  const sent = t.kind === "supersede" && st.turns[t.turn] ? st.turns[t.turn].text : "";
+  if (tmConfirms(text) && (t.kind !== "supersede" || tmNewWords(sent, text).length)) {
+    confirmTentative(st, fx); return;
+  }
   // A probe with no words at all = noise: decided now, even though the
   // sound goes on (a crying baby never ends its run of clips). Real words
   // later open a fresh interruption.
@@ -779,6 +827,16 @@ export function tmStep(prev, ev) {
       if (st.tentative) {
         resolveTentative(st, fx);
         if (st.utt !== u) break;                  // noise over Alice: the utterance is gone
+      }
+      if (u.status === "open" && !c.text && !st.tentative && u.clips.includes(c)
+          && u.clips.some(x => x !== c && x.text)) {
+        // A wordless clip (a breath, the baby, a scream) inside his pause
+        // doesn't hold his turn open: forget it, the window runs from his
+        // last words again. (A probe clip that an interruption just rejected
+        // is already gone; that path keeps its own timing.)
+        u.clips = u.clips.filter(x => x !== c);
+        const ends = u.clips.filter(x => x.end != null).map(x => x.end);
+        if (ends.length) u.lastEnd = Math.max(...ends);
       }
       if (u.status === "open") {
         if (!u.clips.some(x => x.pending || x.text) && !Object.values(st.speakers).some(s => s.state === "speaking")) {
