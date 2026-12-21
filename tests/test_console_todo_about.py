@@ -16,10 +16,14 @@ import time
 
 import pytest
 
-from tests.test_alice_console_principals import (  # noqa: F401  (fixtures)
-    JASON_PW, _add_katie, _client, _FakeStatusSite, _katie_session, _login, fake_site, home, main,
-)
-from tests.test_status_site_chat import KEY, post, site, surfaces  # noqa: F401
+from tests import test_alice_console_principals as _cp
+from tests import test_status_site_chat as _sc
+
+# Shared fixtures (aliased, not imported by name: keeps ruff F811 quiet).
+home, fake_site, site = _cp.home, _cp.fake_site, _sc.site
+main, JASON_PW, _client, _katie_session, _login = (
+    _cp.main, _cp.JASON_PW, _cp._client, _cp._katie_session, _cp._login)
+KEY, post, surfaces = _sc.KEY, _sc.post, _sc.surfaces
 
 nav = importlib.import_module("backend.nav")
 ss = importlib.import_module("status_site.server")
