@@ -1631,6 +1631,15 @@ table.channels-table select {
 .status.st-building, .status.st-validating { background: var(--accent-soft); color: var(--accent); }
 .status.st-reviewing, .status.st-review { background: rgba(229,177,97,0.14); color: var(--warn); }
 .status.st-blocked { background: rgba(229,115,115,0.14); color: var(--err); }
+.status.st-merged { background: rgba(111,191,115,0.14); color: var(--ok, #6fbf73); }
+/* Activity: a running background worker gets the same pulse as the nav badge. */
+.live-dot {
+  display: inline-block; vertical-align: middle; flex: none;
+  width: 8px; height: 8px; margin-right: 0.5rem; border-radius: 50%; background: var(--accent);
+  animation: navpulse 2s infinite;
+}
+.wait-link { display: block; color: inherit; text-decoration: none; }
+.wait-link:hover { text-decoration: underline; }
 .backlog-line { margin-top: 1rem; }
 .stalled-group summary { cursor: pointer; list-style: none; }
 .stalled-group summary::before { content: "▸ "; } .stalled-group[open] summary::before { content: "▾ "; }

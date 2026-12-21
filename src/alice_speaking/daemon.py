@@ -118,6 +118,7 @@ from .internal.inbound_journal import (
     write_cut_off_surface,
 )
 from .internal import bg_inbox as bg_inbox_module
+from .internal import worker_state as worker_state_module
 from .internal import chat_inject as chat_inject_module
 from .internal import steerable_dispatch as dispatch_row_module
 from kernels.pi.steer import PiSteerInbox
@@ -367,6 +368,13 @@ class SpeakingDaemon:
             log.exception("bg-inbox startup sweep failed")
         self._subagent_meta: dict[str, dict[str, Any]] = {}
         self._bg_pi_steers: dict[str, PiSteerInbox] = {}
+        # ``inner/state/workers.json`` — running + recently finished bg
+        # workers (metadata only) for the status site / console Activity
+        # tab. Every method swallows its own errors.
+        self._worker_state = worker_state_module.WorkerStateFile(
+            cfg.mind_dir / "inner" / "state" / "workers.json"
+        )
+        self._worker_state.mark_running_cancelled()
         # Internal source for the synthetic completion event the
         # subagent waiter pushes onto self._queue. Constructed once
         # so the registry can route by event_type; no producer.
@@ -2287,15 +2295,19 @@ class SpeakingDaemon:
         except Exception:  # noqa: BLE001 — never block dispatch on steering
             log.exception("bg-inbox open failed for %s; unsteerable", handle)
             steerable = False
+        started_wall = time.time()
         subagent_meta = getattr(self, "_subagent_meta", None)
         if subagent_meta is not None:
             subagent_meta[handle] = {
                 "handle": handle,
                 "description": description,
                 "principal": principal,
-                "started_at": time.time(),
+                "started_at": started_wall,
                 "steerable": steerable,
             }
+        worker_state = getattr(self, "_worker_state", None)
+        if worker_state is not None:
+            worker_state.start(handle, description, started_at=started_wall)
         try:
             dispatch_row_module._append_dispatch_row(
                 {
@@ -2366,6 +2378,7 @@ class SpeakingDaemon:
         async def _run_subagent() -> None:
             result_text = ""
             is_error = False
+            cancelled = False
             heartbeat_task: Optional[asyncio.Task] = None
             try:
                 # Build a fresh kernel — same backend as Alice (so
@@ -2424,6 +2437,7 @@ class SpeakingDaemon:
                 is_error = bool(result.is_error or result.error)
             except asyncio.CancelledError:
                 # Drain or shutdown cancelled us — propagate.
+                cancelled = True
                 raise
             except Exception as exc:  # noqa: BLE001
                 log.exception(
@@ -2438,6 +2452,18 @@ class SpeakingDaemon:
                 if heartbeat_task is not None:
                     heartbeat_task.cancel()
                 undelivered = self._close_bg_steering(handle) if steerable else []
+                if worker_state is not None:
+                    worker_state.finish(
+                        handle,
+                        outcome=(
+                            worker_state_module.OUTCOME_CANCELLED if cancelled
+                            else worker_state_module.OUTCOME_FAILED if is_error
+                            else worker_state_module.OUTCOME_DONE
+                        ),
+                        result_text=result_text,
+                        description=description,
+                        started_at=started_wall,
+                    )
                 if undelivered:
                     # Posted after the worker's last tool boundary — it
                     # never saw them. Tell Speaking up front (prepended
@@ -2674,6 +2700,9 @@ class SpeakingDaemon:
             return res
         if handle in self._bg_pi_steers:
             self._forward_bg_pi_steer(handle)
+        worker_state = getattr(self, "_worker_state", None)
+        if worker_state is not None:
+            worker_state.steer(handle)
         self.events.emit(
             "bg_steer_posted",
             handle=handle,

@@ -342,3 +342,32 @@ def test_overview_tiers_render_in_browser(served, scheme, width):
         for tid in ("thinking", "health"):
             assert pg.get_attribute(f'[data-tier="{tid}"]', "open") is None
         browser.close()
+
+
+def test_bg_workers_land_in_in_flight_and_done_today(tmp_path, monkeypatch):
+    """Speaking's in-process workers (inner/state/workers.json) ride along
+    in the snapshot: running → in_flight.workers, finished today →
+    done_today.workers, and they count toward the in-flight total."""
+    monkeypatch.delenv("ALICE_STATE_DB_PATH", raising=False)
+    monkeypatch.delenv("ALICE_WORKERS_FILE", raising=False)
+    mind = tmp_path / "mind"
+    (mind / "inner" / "state").mkdir(parents=True)
+    now = time.time()
+    (mind / "inner" / "state" / "workers.json").write_text(json.dumps({"version": 1, "workers": [
+        {"handle": "bg-run", "description": "Fix Activity tab", "status": "running", "started_at": now - 60},
+        {"handle": "bg-done", "description": "Ship MUD fix", "status": "finished", "outcome": "done",
+         "started_at": now - 120, "finished_at": now - 5,
+         "pr_urls": ["https://github.com/jcronq/modern-mud/pull/3"]},
+    ]}))
+    monkeypatch.setenv("ALICE_MIND", str(mind))
+    monkeypatch.setattr(P_live.LivenessScan, "collect", classmethod(
+        lambda cls, **kw: P_live.LivenessScan(ps_output="", worktrees=(), active_spawn_issues=frozenset())))
+    cfg = _cfg(tmp_path)
+    r = section_renderers(cfg)
+    inf = r["in_flight"]()
+    assert [w["handle"] for w in inf["workers"]] == ["bg-run"]
+    assert inf["markdown"] == "1 in flight"
+    assert inf == r["in_flight"]()  # tick-stable: no per-second churn
+    done = r["done_today"]()["workers"]
+    assert [w["handle"] for w in done] == ["bg-done"]
+    assert done[0]["prs"][0]["label"] == "modern-mud#3"
