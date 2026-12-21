@@ -26,6 +26,13 @@ from __future__ import annotations
 
 from typing import Any, Literal, Mapping, Optional, Sequence, TypedDict
 
+from status_site.sources.common import (
+    ask_details_markdown,
+    ask_link,
+    ask_title_display,
+    split_ask_text,
+)
+
 
 TodoStatus = Literal[
     "needs_approval",
@@ -68,6 +75,7 @@ class Todo(TypedDict, total=False):
     effortBy: Optional[Literal["claude", "user"]]
     permission: Optional[dict]
     link: Optional[dict]
+    links: list[dict]
 
 
 # ─── backfill helpers ───────────────────────────────────────────────
@@ -81,18 +89,10 @@ def title_and_excerpt(text: str) -> tuple[str, str]:
     """
     if not text:
         return ("", "")
-    lines = text.splitlines()
-    title = ""
-    rest_start = 0
-    for i, line in enumerate(lines):
-        if line.strip():
-            title = line.strip()
-            rest_start = i + 1
-            break
-    rest_lines = lines[rest_start:]
-    while rest_lines and not rest_lines[0].strip():
-        rest_lines.pop(0)
-    return (title, "\n".join(rest_lines).strip())
+    title, _ = split_ask_text(text)
+    # Excerpt keeps its line structure (dedented, shaped so ``1.`` /
+    # ``-`` lines render as lists) — the card renders it as markdown.
+    return (title, ask_details_markdown(text))
 
 
 def effort_level(v: Any) -> Optional[int]:
@@ -206,9 +206,14 @@ def build_todo(
     if unread_count is None:
         unread_count = int(record.get("unreadCount") or 0)
 
+    display_title, links = ask_title_display(title)
+    record_link = ask_link(record)
+    if record_link:
+        links.append(record_link)
+
     out: dict[str, Any] = {
         "id": str(record.get("id") or ""),
-        "title": title or text[:80] or "(untitled)",
+        "title": display_title or title or text[:80] or "(untitled)",
         "status": status,
         "createdAt": created,
         "updatedAt": updated,
@@ -227,6 +232,8 @@ def build_todo(
         out["permission"] = permission
     if link is not None:
         out["link"] = link
+    if links:
+        out["links"] = links
     return out  # type: ignore[return-value]
 
 

@@ -4,6 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>alice-console</title>
+<meta name="theme-color" content="#161a22">
+<!-- Home-screen app (PWA). crossorigin=use-credentials: manifests are fetched
+     without cookies by default, and Cloudflare Access would answer that with a
+     login redirect; with credentials the CF_Authorization cookie rides along.
+     iOS installs from the apple-* tags even if the manifest fetch fails. -->
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Alice">
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/inference_cache.css">
 </head>
@@ -32,10 +44,10 @@
     </div>
   </nav>
   <div class="header-right">
-    <button class="avatar-btn" id="profileBtn" aria-haspopup="menu" aria-expanded="false" aria-label="Profile and system menu"><span id="avatarInitial">J</span></button>
+    <button class="avatar-btn" id="profileBtn" aria-haspopup="menu" aria-expanded="false" aria-label="Profile and system menu"><span id="avatarInitial">J</span><img class="avatar-img" id="avatarImg" alt="" hidden></button>
     <div class="menu menu-right profile-menu" id="profileMenu" role="menu" hidden>
       <div class="menu-head">
-        <span class="avatar-lg" id="avatarInitialLg">J</span>
+        <span class="avatar-lg" id="avatarLg"><span id="avatarInitialLg">J</span><img class="avatar-img" id="avatarImgLg" alt="" hidden></span>
         <div><div class="menu-head-name" id="menuName">—</div><span id="userChip" hidden></span><div class="dim" id="menuInstance">—</div></div>
       </div>
       <div class="usage" id="usageRow" hidden title="Anthropic subscription usage (fetched server-side)">
@@ -45,7 +57,8 @@
       </div>
       <button class="menu-item tab" role="menuitem" data-tab="account">Profile &amp; sign-in</button>
       <button class="menu-item tab" role="menuitem" data-tab="about">What Alice knows about you</button>
-      <div class="menu-label">System</div>
+      <button class="menu-item menu-chat-only" role="menuitem" id="clearChatBtn">Clear chat view <span class="dim">hide older messages</span></button>
+      <div class="menu-label" data-owner-only>System</div>
       <button class="menu-item tab" role="menuitem" data-tab="config">Config <span class="dim">models · providers · voice</span></button>
       <button class="menu-item tab" role="menuitem" data-tab="services">Services <span class="dim">s6 state</span></button>
       <button class="menu-item tab" role="menuitem" data-tab="inference">Inference <span class="dim">llama-server live</span></button>
@@ -74,6 +87,8 @@
         history="/api/chat"
         stream="/api/chat/stream"
         mutate-url="/api/chat/mutate"
+        cancel-url="/api/chat/cancel-queued"
+        send-now-url="/api/chat/send-now"
         voice-url="/api/voice"
         channel="console"
         instance-id="alice-console">
@@ -321,6 +336,19 @@
   <section class="tab-panel" data-panel="account">
     <div class="account-shell">
       <section>
+        <h2>Profile picture</h2>
+        <p class="muted">Shown in the top-right corner instead of your initial. Saved on this console only.</p>
+        <div class="avatar-edit">
+          <span class="avatar-xl" id="avatarPreview"><span id="avatarInitialXl">J</span><img class="avatar-img" id="avatarImgXl" alt="Your profile picture" hidden></span>
+          <div class="account-actions">
+            <label class="btn-primary avatar-pick" for="avatarFile">Choose picture</label>
+            <input type="file" id="avatarFile" accept="image/*,.heic,.heif,.avif" hidden>
+            <button type="button" class="btn-link btn-danger" id="avatarRemoveBtn" hidden>Remove</button>
+          </div>
+        </div>
+        <p id="avatarMsg" class="account-msg" hidden></p>
+      </section>
+      <section id="passwordSection">
         <h2>Change password</h2>
         <p class="muted">Signs out every other browser and device.</p>
         <form id="pwForm" class="account-form" method="post" action="/api/account/password">
@@ -338,12 +366,26 @@
       </section>
       <section>
         <h2>Passkeys</h2>
-        <p class="muted" id="passkeyNote">Sign in with Face ID / fingerprint. Works on console.jcronq.com only — LAN addresses are password-only.</p>
+        <p class="muted" id="passkeyNote">Sign in with Face ID / fingerprint. Each address has its own passkey: console-home.jcronq.com at home, console.jcronq.com away.</p>
         <ul class="passkey-list" id="passkeyList"></ul>
         <div class="account-actions">
           <button class="btn-primary" id="passkeyAddBtn" hidden>Add a passkey on this device</button>
+          <button class="btn-link" id="remoteLinkBtn" hidden>Set up Face ID for away from home</button>
         </div>
+        <p id="remoteLinkOut" class="account-msg" hidden></p>
         <p id="passkeyMsg" class="account-msg" hidden></p>
+      </section>
+      <section id="notifySection">
+        <h2>Notifications</h2>
+        <p class="muted">A notification on this device when Alice replies while the console isn't in front of you.</p>
+        <p class="notify-state" id="notifyState" data-state="loading">Notifications: checking…</p>
+        <p class="muted" id="notifyHelp" hidden></p>
+        <div class="account-actions">
+          <button class="btn-primary" id="notifyToggle" hidden>Turn on</button>
+          <button class="btn-link" id="notifyTest" hidden>Send test</button>
+        </div>
+        <p id="notifyMsg" class="account-msg" hidden></p>
+        <ul class="passkey-list" id="notifyDevices"></ul>
       </section>
       <section>
         <h2>Sessions</h2>
@@ -426,6 +468,25 @@
 </div>
 
 <!-- modals -->
+<div class="modal avatar-crop-modal" id="avatarCropModal" role="dialog" aria-modal="true" aria-labelledby="avatarCropTitle" hidden>
+  <div class="modal-card avatar-crop-card">
+    <h3 id="avatarCropTitle">Position your picture</h3>
+    <p class="muted avatar-crop-hint">Drag to move · pinch, scroll or use the slider to zoom.</p>
+    <div class="avatar-crop-stage" id="avatarCropStage" tabindex="0" aria-label="Crop area — arrow keys move, + and − zoom">
+      <img id="avatarCropImg" alt="" draggable="false" hidden>
+      <div class="avatar-crop-mask" aria-hidden="true"></div>
+      <div class="avatar-crop-status" id="avatarCropStatus">Loading…</div>
+    </div>
+    <label class="avatar-crop-zoom"><span aria-hidden="true">−</span>
+      <input type="range" id="avatarCropZoom" min="1" max="5" step="0.01" value="1" aria-label="Zoom">
+      <span aria-hidden="true">+</span></label>
+    <p id="avatarCropMsg" class="account-msg" hidden></p>
+    <div class="modal-actions">
+      <button type="button" class="btn-link" id="avatarCropCancel">Cancel</button>
+      <button type="button" class="btn-primary" id="avatarCropSave" disabled>Save</button>
+    </div>
+  </div>
+</div>
 <div class="modal" id="confirmModal" hidden>
   <div class="modal-card">
     <h3 id="confirmTitle">Confirm</h3>
@@ -459,6 +520,7 @@
 <script src="/inference_cache.js"></script>
 <script src="/passkey.js"></script>
 <script src="/account.js"></script>
+<script src="/push.js"></script>
 <script type="module" src="/voice_config.js"></script>
 <!-- Shared <alice-chat> web component — mounted at /shared/alice-chat
      by the backend (see web_components/alice_chat/mount.py). Loaded

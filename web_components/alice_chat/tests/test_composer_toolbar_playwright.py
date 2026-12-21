@@ -64,9 +64,10 @@ MEASURE = """() => {
   add('status', r.querySelector('.voice-status'));
   add('send', r.querySelector('.btn-primary'));
   const comp = r.querySelector('.chat-composer').getBoundingClientRect();
+  const ta = r.querySelector('textarea').getBoundingClientRect();
   const main = vis(r.querySelector('.conv-main')), end = vis(r.querySelector('.conv-end'));
   const tbs = [...r.querySelectorAll('.table-bar:not([hidden]) > *')].map(e => [e.className, vis(e)]).filter(x => x[1]);
-  return {boxes, compR: comp.right, compL: comp.left, docW: document.documentElement.scrollWidth,
+  return {boxes, ta: {l: ta.left, r: ta.right, t: ta.top, b: ta.bottom}, compR: comp.right, compL: comp.left, docW: document.documentElement.scrollWidth,
           vw: innerWidth, main: main && {l: main.left, r: main.right, w: main.width, h: main.height},
           end: end && {l: end.left, r: end.right, w: end.width},
           endColor: r.querySelector('.conv-end') && getComputedStyle(r.querySelector('.conv-end')).color,
@@ -102,7 +103,9 @@ def test_toolbar_never_overlaps(page, width):
         page.wait_for_timeout(30)
         m = page.evaluate(MEASURE)
         boxes = m["boxes"]
-        assert len(boxes) >= 3, (width, st, boxes)
+        # Typing on a phone collapses the composer to textarea + inline
+        # Send (Jason 2026-12-21); every other state keeps the toolbar.
+        assert len(boxes) >= (1 if st == "typing" else 3), (width, st, boxes)
         for i, a in enumerate(boxes):
             assert a["r"] <= m["compR"] + 0.5 and a["l"] >= m["compL"] - 0.5, (width, st, a)
             for bx in boxes[i + 1:]:
@@ -113,7 +116,10 @@ def test_toolbar_never_overlaps(page, width):
                 assert not _overlap(a, bx), (width, st, a["name"], bx["name"])
         assert m["docW"] <= m["vw"], (width, st, "horizontal scroll")
         if st == "typing":
-            assert any(b["name"] == "send" for b in boxes)
+            assert [b["name"] for b in boxes] == ["send"], (width, boxes)
+            (send,) = boxes
+            assert send["l"] >= m["ta"]["r"] - 0.5, (width, "Send sits beside the textarea")
+            assert send["t"] < m["ta"]["b"] and send["b"] > m["ta"]["t"], (width, "same row")
         if st == "conv-speaking":   # stop is the bar's label area, not a toolbar button
             assert not any("stop" in b["name"] for b in boxes)
         if st == "idle":            # nothing wraps away from Attach on a 320 px phone

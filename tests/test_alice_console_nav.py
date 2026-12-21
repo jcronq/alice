@@ -43,7 +43,8 @@ def test_bullets_folds_continuations_and_skips_non_bullets():
 def test_tasks_view_dedupes_cards_against_markdown():
     v = nav.tasks_view(SNAP)
     assert [w["id"] for w in v["waiting"]] == ["task-1113", "ask-7"]
-    assert v["waiting"][0]["actionable"] and not v["waiting"][1]["actionable"]
+    # Asks are actionable too (Done → resolve, Snooze → snooze).
+    assert v["waiting"][0]["actionable"] and v["waiting"][1]["actionable"]
     assert [n["title"] for n in v["notes"]] == ["Review changes: nursery", "Renew passport"]
     assert v["notes"][0]["detail"] == "vault write more detail"
     assert v["reviews"][0]["number"] == 783
@@ -78,6 +79,9 @@ def client(monkeypatch, tmp_path):
             return httpx.Response(200, text=": hi\n\ndata: " + json.dumps(SNAP) + "\n\n")
         if req.url.path == "/api/woy/action":
             calls.append(json.loads(req.content))
+            return httpx.Response(200, json={"ok": True})
+        if req.url.path.startswith("/api/todos/"):
+            calls.append({"path": req.url.path, **json.loads(req.content)})
             return httpx.Response(200, json={"ok": True})
         return httpx.Response(404)
 
@@ -117,3 +121,56 @@ def test_task_action_proxies_with_key(client):
 @pytest.mark.parametrize("body", [{"task_id": "../x", "action": "done"}, {"task_id": "task-1113", "action": "rm"}])
 def test_task_action_rejects_bad_input(client, body):
     assert client.post("/api/nav/task-action", json=body).status_code == 400
+
+
+def test_task_action_on_ask_resolves_and_snoozes(client):
+    r = client.post("/api/nav/task-action", json={"task_id": "15716862", "action": "done", "kind": "ask"})
+    assert r.status_code == 200
+    assert client.calls[-1] == {"path": "/api/todos/15716862/resolve", "key": "k1", "resolution": "resolved"}
+    client.post("/api/nav/task-action", json={"task_id": "15716862", "action": "snooze", "kind": "ask"})
+    assert client.calls[-1] == {"path": "/api/todos/15716862/snooze", "key": "k1"}
+    assert client.post("/api/nav/task-action", json={"task_id": "../x", "action": "done", "kind": "ask"}).status_code == 400
+
+
+def test_tasks_view_passes_ask_links_http_only():
+    snap = {"sections": {"your_todo": {"your_todo_cards": [{
+        "id": "a1", "kind": "ask", "title": "Turn off login", "detailsExcerpt": "1. a\n2. b",
+        "links": [{"label": "Open", "url": "https://x.test/a"}, {"label": "bad", "url": "javascript:x"},
+                  {"url": "https://y.test"}],
+    }]}}}
+    [w] = nav.tasks_view(snap)["waiting"]
+    assert w["links"] == [{"label": "Open", "url": "https://x.test/a"}, {"label": "Open →", "url": "https://y.test"}]
+    assert w["detail"] == "1. a\n2. b"
+
+
+@pytest.fixture
+def asset_client(monkeypatch, tmp_path):
+    seen: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.url.path)
+        if req.url.path == "/assets/style-bible/rooms/inn.webp":
+            return httpx.Response(200, content=b"RIFFWEBP", headers={"content-type": "text/html"})
+        return httpx.Response(404)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(nav.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    app = FastAPI()
+    app.include_router(nav.build_router(lambda: {"u": "jason"}, tmp_path, "http://status", lambda: "k1"))
+    c = TestClient(app)
+    c.seen = seen  # type: ignore[attr-defined]
+    return c
+
+
+def test_asset_proxy_serves_status_site_images_as_images(asset_client):
+    r = asset_client.get("/api/nav/asset/style-bible/rooms/inn.webp")
+    assert r.status_code == 200 and r.content == b"RIFFWEBP"
+    assert r.headers["content-type"] == "image/webp"  # type from the extension, never upstream's
+    assert asset_client.get("/api/nav/asset/style-bible/rooms/missing.webp").status_code == 404
+
+
+@pytest.mark.parametrize("path", ["x.svg", "x.html", "a/../b.webp", ".x.webp", "a/b/c/d/e.webp"])
+def test_asset_proxy_rejects_non_images_and_traversal(asset_client, path):
+    assert asset_client.get(f"/api/nav/asset/{path}").status_code in (400, 404)
+    assert not [p for p in asset_client.seen if not p.endswith(".webp") or ".." in p]
