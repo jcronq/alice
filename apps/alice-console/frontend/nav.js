@@ -19,31 +19,11 @@
   let pages = [];
   let currentPage = null;
 
-  // iOS home-screen app (navigator.standalone, iOS only): with
-  // black-translucent + viewport-fit=cover, iOS 26 reports innerHeight /
-  // visualViewport / dvh short by the status-bar height, and <alice-chat
-  // fit-viewport> pins the page to innerHeight — leaving a band of bare
-  // window under the tab bar. The app owns the whole screen there, so
-  // --pwa-gap = screen height − innerHeight; style.css adds it to the
-  // fitted Chat height while the keyboard is down. 0 everywhere else
-  // (browser tabs, Android, iPad split view: window narrower than screen).
-  function syncPwaGap() {
-    const root = document.documentElement;
-    if (navigator.standalone !== true) return;
-    root.classList.add("pwa-standalone");
-    const s = window.screen || {};
-    const short = Math.min(s.width || 0, s.height || 0), long = Math.max(s.width || 0, s.height || 0);
-    const landscape = window.innerWidth > window.innerHeight;
-    const fullW = landscape ? long : short, fullH = landscape ? short : long;
-    let gap = 0;
-    if (fullH && Math.abs(window.innerWidth - fullW) <= 1) gap = fullH - window.innerHeight;
-    // A keyboard (or anything else) is never a status-bar-sized loss.
-    if (!(gap > 0 && gap <= 100)) gap = 0;
-    root.style.setProperty("--pwa-gap", Math.round(gap) + "px");
-  }
-  syncPwaGap();
-  window.addEventListener("resize", syncPwaGap);
-  window.addEventListener("orientationchange", () => setTimeout(syncPwaGap, 300));
+  // iOS home-screen app (navigator.standalone is iOS-only): style.css gives
+  // <html> a screen-tall min-height there, which is what makes iOS 26 grow
+  // the short launch viewport to the whole screen (no band under the tab
+  // bar). Browser tabs, Android and desktop never get the class.
+  if (navigator.standalone === true) document.documentElement.classList.add("pwa-standalone");
 
   const getJSON = async (u) => {
     const r = await fetch(u, { credentials: "same-origin" });

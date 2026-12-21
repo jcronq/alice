@@ -260,13 +260,16 @@ html.ac-fit-viewport body.app-page {
   height: var(--ac-vvh, 100dvh);
   min-height: 0;
 }
-/* iOS home-screen app, keyboard down: innerHeight (→ --ac-vvh) comes up
- * short by the status bar, which left a band of bare window below the tab
- * bar. --pwa-gap (nav.js) = screen height − innerHeight, so the page runs
- * to the physical bottom edge. Keyboard up keeps the visual-viewport box. */
-html.pwa-standalone.ac-fit-viewport:not(.ac-keyboard-open) body.app-page {
-  top: 0;
-  height: calc(var(--ac-vvh, 100dvh) + var(--pwa-gap, 0px));
+/* iOS home-screen app (html.pwa-standalone, nav.js): iOS 26 launches the
+ * black-translucent app with a viewport short by the status bar and paints
+ * NOTHING below that edge (bare black window) until the document is at least
+ * screen-tall; then it grows the viewport to the full screen and fires
+ * resize (--ac-vvh follows). The fitted Chat layout makes body fixed, so the
+ * document was only the short viewport: no growth, black band. 100lvh is the
+ * full screen there; min() keeps it at 100% wherever the viewport is already
+ * full (or the top inset is 0), so nothing ever scrolls. */
+html.pwa-standalone {
+  min-height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px)));
 }
 html.ac-fit-viewport .app-header { flex: none; }
 html.ac-fit-viewport .app-main {

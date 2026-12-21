@@ -153,18 +153,21 @@ fetch handler, nothing cached → no stale UI after a deploy. Safe areas: the he
 carries `env(safe-area-inset-top)` as a top border (its colour runs under the
 black-translucent status bar), `body.app-page::before` keeps that strip opaque
 while a view scrolls, the bottom bar pads `safe-area-inset-bottom` (the only
-place the bottom inset is applied). **Full height:** iOS 26 standalone reports
-`innerHeight` / `visualViewport.height` short by the status bar, and the fitted
-Chat layout is pinned to that height (`--ac-vvh`), which left a black band under the tab
-bar. `nav.js` sets `html.pwa-standalone` + `--pwa-gap` (screen height −
-innerHeight, only when `navigator.standalone`, the window spans the screen width,
-and the value is 1–100 px) and style.css adds it to the fitted height while the
-keyboard is down. On phones `<alice-chat>`'s own header (`::part(header)`) is
+place the bottom inset is applied). **Full height:** iOS 26 standalone launches with a viewport short by the
+status bar and paints *nothing* below that edge (black band) until the document is
+screen-tall; then it grows the viewport to the full screen and fires `resize`. The
+fitted Chat layout makes `body` position:fixed, so the document was only the short
+viewport (#1045 grew the fixed body by the gap instead → bar pushed into the unpainted
+strip, labels clipped, band kept). `nav.js` sets `html.pwa-standalone` (only when
+`navigator.standalone`, i.e. iOS home-screen) and style.css gives `<html>`
+`min-height: min(100lvh, calc(100% + env(safe-area-inset-top)))` — screen-tall, never
+taller than the viewport once full, so nothing scrolls. On phones `<alice-chat>`'s own header (`::part(header)`) is
 hidden; *Clear chat view* is in the avatar menu while on Chat.
 Browser passes (390x844, iPhone insets, standalone):
 `python3 apps/alice-console/scripts/verify_pwa_standalone.py --out /tmp/pwa-shots`;
-full-screen / no band / keyboard (390x844 + 430x932 with the iOS short-innerHeight
-quirk simulated, + 1440):
+full-screen / no band / keyboard (390x844 + 430x932 with the iOS short-viewport quirk
+simulated for real — short painted viewport, vh/lvh = screen, grows once the document
+is screen-tall; screenshots composited on a black screen — + 1440):
 `python3 apps/alice-console/scripts/verify_ios_fullscreen.py --out /tmp/ios-fs-shots`.
 
 ## Push notifications (Web Push)
