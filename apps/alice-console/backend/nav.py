@@ -38,7 +38,7 @@ from typing import Any, Callable
 
 import httpx
 import yaml
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Response
 
 SNAPSHOT_TTL_S = 10.0
 # Subscription usage. Fetched SERVER-SIDE only; the OAuth token never
@@ -76,6 +76,10 @@ def _usage_reset() -> None:
 
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
+# Page images published under the status site's assets/ (same shape the
+# status site serves; images only).
+ASSET_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,79}/){0,3}[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(png|jpe?g|gif|webp)$")
+ASSET_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
 TASK_ID_RE = re.compile(r"^task-\d{4,}$")
 TASK_ACTIONS = {"done": "task-close", "snooze": "task-snooze"}
 # Structured asks (``waiting-ask``) are addressed by their ask id and go
@@ -483,6 +487,21 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
         if resp.status_code != 200:
             raise HTTPException(404, "no such page")
         return {"slug": slug, "markdown": resp.text}
+
+    @r.get("/asset/{path:path}")
+    async def asset(path: str, _s: dict = Depends(require_session)) -> Response:
+        m = ASSET_RE.match(path)
+        if not m or ".." in path:
+            raise HTTPException(400, "bad asset path")
+        try:
+            async with httpx.AsyncClient(base_url=status_site_url, timeout=10) as c:
+                resp = await c.get(f"/assets/{path}")
+        except httpx.HTTPError as e:
+            raise HTTPException(502, "status site unreachable") from e
+        if resp.status_code != 200:
+            raise HTTPException(404, "no such asset")
+        return Response(resp.content, media_type=ASSET_TYPES[m.group(1).lower()],
+                        headers={"Cache-Control": "private, max-age=300"})
 
     @r.get("/about-me")
     async def about_me(s: dict = Depends(require_session)) -> dict:
