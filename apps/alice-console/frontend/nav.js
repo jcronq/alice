@@ -209,21 +209,46 @@
   }
 
   // ─── subscription usage (server-side fetch; token never reaches the browser) ───
+  // At most one /api/nav/usage request per 5 min across tabs (the backend
+  // separately allows ≤1 upstream call per 5 min per process).
+  const USAGE_MIN_MS = 5 * 60 * 1000;
   async function loadUsage() {
     try {
-      const d = await getJSON("/api/nav/usage");
-      if (!d.available || !d.seven_day) return;
+      let d = null, fresh = false;
+      try {
+        const c = JSON.parse(localStorage.getItem("aliceUsage") || "null");
+        if (c && Date.now() - c.at < USAGE_MIN_MS) { d = c.d; fresh = true; }
+      } catch { /* bad cache: refetch */ }
+      if (!fresh) {
+        try { localStorage.setItem("aliceUsage", JSON.stringify({ at: Date.now(), d: null })); } catch {}
+        d = await getJSON("/api/nav/usage");
+        try { localStorage.setItem("aliceUsage", JSON.stringify({ at: Date.now(), d })); } catch {}
+      }
+      if (!d) return;  // another tab's request is in flight; keep the panel as is
+      const fill = $("#usageFill");
+      if (!d.available || !d.seven_day) {
+        // Say why instead of hiding the panel (expired login, rate limit, …).
+        $("#usageText").textContent = "unavailable";
+        fill.style.width = "0%"; fill.className = "";
+        $("#usageSub").textContent = d.reason || "Usage not available right now.";
+        $("#usageRow").hidden = false;
+        return;
+      }
       const used = d.seven_day.used_pct, left = Math.max(0, Math.round(100 - used));
       $("#usageText").textContent = `${left}% left this week`;
-      const fill = $("#usageFill");
       fill.style.width = `${Math.min(100, used)}%`;
       fill.className = used >= 90 ? "hot" : used >= 70 ? "warm" : "";
       const r = d.seven_day.resets_at ? new Date(d.seven_day.resets_at) : null;
       const when = r ? r.toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", hour: "numeric" }).replace(",", "") : "";
       const five = d.five_hour ? ` · 5-hr: ${Math.round(100 - d.five_hour.used_pct)}% left` : "";
-      $("#usageSub").textContent = (when ? `resets ${when}` : "") + five;
+      let sub = (when ? `resets ${when}` : "") + five;
+      if (d.stale && d.fetched_at) {
+        const at = new Date(d.fetched_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+        sub += `${sub ? " · " : ""}as of ${at}${d.reason ? ` (${d.reason})` : ""}`;
+      }
+      $("#usageSub").textContent = sub;
       $("#usageRow").hidden = false;
-    } catch { /* hide on error */ }
+    } catch { /* network error: leave the panel as it was */ }
   }
 
   // ─── What Alice knows about you ───

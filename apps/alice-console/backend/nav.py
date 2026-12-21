@@ -24,7 +24,9 @@ the task store + item thread update exactly as they do from :8095.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -41,8 +43,36 @@ SNAPSHOT_TTL_S = 10.0
 # leaves this process. URL is overridable so local verify scripts can
 # point it at a fake (same pattern as ALICE_CONSOLE_STATUS_SITE_URL).
 USAGE_URL = os.environ.get("ALICE_CONSOLE_USAGE_URL", "https://api.anthropic.com/api/oauth/usage")
-USAGE_TTL_S = 300
-_usage_cache: dict[str, Any] = {"at": 0.0, "data": None}
+USAGE_TTL_S = 300            # hard floor: ≤1 upstream request per 5 min, success or failure
+USAGE_BACKOFF_MIN_S = 300    # first failure → wait 5 min, doubling …
+USAGE_BACKOFF_MAX_S = 3600   # … up to 1 h (a 429 Retry-After wins)
+# Claude Code credential files, tried in order; the first whose access token
+# hasn't expired is used. Colon-separated, ~ expanded. Default: the alice
+# container's ~/.claude (bind-mounted at ~/.alice-claude on aimax1, refreshed
+# by Alice's own Claude Code), then this host's ~/.claude. After those,
+# CLAUDE_CODE_OAUTH_TOKEN (process env, then ALICE_CONSOLE_ENV_FILE).
+# No refresh-token exchange here: rotating the shared refresh token would
+# log Alice's own sessions out.
+USAGE_CREDENTIALS_DEFAULT = "~/.alice-claude/.credentials.json:~/.claude/.credentials.json"
+log = logging.getLogger("alice-console.usage")
+_now = time.monotonic  # patched in tests
+# good: last successful payload; attempt_at: when the last upstream request
+# was sent (monotonic); failures: consecutive failed requests; next_at: no
+# request before this; reason: why the last attempt failed; rejected:
+# token fingerprint → when Anthropic answered 401/403 for it.
+_USAGE_FRESH = {"good": None, "attempt_at": float("-inf"), "failures": 0, "next_at": 0.0,
+                "reason": "", "rejected": {}}
+_usage_state: dict[str, Any] = {**_USAGE_FRESH, "rejected": {}}
+_usage_lock = asyncio.Lock()
+
+
+def _usage_reset() -> None:
+    """Forget cached usage + backoff (tests; a fresh lock per event loop)."""
+    global _usage_lock
+    _usage_state.update(_USAGE_FRESH, rejected={})
+    _usage_lock = asyncio.Lock()
+
+
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
 TASK_ID_RE = re.compile(r"^task-\d{4,}$")
 TASK_ACTIONS = {"done": "task-close", "snooze": "task-snooze"}
@@ -138,11 +168,158 @@ def activity_view(snap: dict) -> dict:
     }
 
 
-def _oauth_token(home: Path) -> str | None:
+def _env_file_value(path: Path, key: str) -> str | None:
     try:
-        return json.loads((home / ".claude/.credentials.json").read_text())["claudeAiOauth"]["accessToken"]
+        for line in path.read_text().splitlines():
+            k, sep, v = line.strip().removeprefix("export ").partition("=")
+            if sep and k.strip() == key:
+                return v.strip().strip("'\"") or None
+    except OSError:
+        pass
+    return None
+
+
+def usage_tokens(home: Path, env: dict[str, str] | None = None,
+                 now_ms: float | None = None) -> tuple[list[tuple[str, str]], list[str]]:
+    """Candidate OAuth tokens → ``([(source, token)] usable, [source] expired)``.
+
+    ``source`` is a label safe to log (a path or env-var name — never the
+    token). Credential files whose ``expiresAt`` (epoch ms) has passed are
+    skipped; a file without ``expiresAt`` and the env token are assumed live.
+    """
+    env = os.environ if env is None else env
+    now_ms = time.time() * 1000 if now_ms is None else now_ms
+    usable: list[tuple[str, str]] = []
+    expired: list[str] = []
+    paths = env.get("ALICE_CONSOLE_CLAUDE_CREDENTIALS") or USAGE_CREDENTIALS_DEFAULT
+    for raw in filter(None, (p.strip() for p in paths.split(":"))):
+        path = Path(raw.replace("~", str(home), 1) if raw.startswith("~") else raw)
+        try:
+            oauth = json.loads(path.read_text())["claudeAiOauth"]
+            token = oauth["accessToken"]
+        except Exception:
+            continue
+        if not isinstance(token, str) or not token:
+            continue
+        exp = oauth.get("expiresAt")
+        if isinstance(exp, (int, float)) and exp <= now_ms:
+            expired.append(str(path))
+        else:
+            usable.append((str(path), token))
+    env_file = Path(env.get("ALICE_CONSOLE_ENV_FILE") or home / ".config/alice/alice.env")
+    tok = env.get("CLAUDE_CODE_OAUTH_TOKEN") or _env_file_value(env_file, "CLAUDE_CODE_OAUTH_TOKEN")
+    if tok:
+        usable.append(("CLAUDE_CODE_OAUTH_TOKEN", tok))
+    return usable, expired
+
+
+def _retry_after_s(resp: httpx.Response) -> float | None:
+    """Seconds from a Retry-After header (delta-seconds or HTTP-date)."""
+    val = (resp.headers.get("retry-after") or "").strip()
+    if not val:
+        return None
+    try:
+        return max(0.0, float(val))
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        return max(0.0, (parsedate_to_datetime(val) - datetime.now(timezone.utc)).total_seconds())
     except Exception:
         return None
+
+
+class _UsageFailure(Exception):
+    def __init__(self, reason: str, retry_after: float | None = None, upstream: bool = True):
+        super().__init__(reason)
+        self.reason, self.retry_after, self.upstream = reason, retry_after, upstream
+
+
+def _fp(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+async def _fetch_usage(home: Path, st: dict) -> dict:
+    """At most ONE upstream request: the first usable token not already
+    rejected. A 401/403 marks that token rejected (by fingerprint, so a
+    refreshed token in the same file is tried again) and the NEXT attempt
+    — after the backoff — uses the next candidate."""
+    now = _now()
+    rejected = {k: v for k, v in st["rejected"].items() if now - v < USAGE_BACKOFF_MAX_S}
+    st["rejected"] = rejected
+    tokens, expired = usage_tokens(home)
+    live = [(src, tok) for src, tok in tokens if _fp(tok) not in rejected]
+    if not live:
+        raise _UsageFailure("Claude login on this host expired" if expired or tokens
+                            else "no Claude credentials on this host", upstream=False)
+    source, token = live[0]
+    st["attempt_at"] = _now()  # stamped BEFORE the request goes out
+    try:
+        async with httpx.AsyncClient(timeout=8) as c:
+            resp = await c.get(USAGE_URL, headers={
+                "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20"})
+    except httpx.HTTPError as e:
+        log.warning("usage fetch via %s failed: %s", source, type(e).__name__)
+        raise _UsageFailure(f"usage fetch failed: {type(e).__name__}") from e
+    log.info("usage fetch via %s → HTTP %s", source, resp.status_code)
+    if resp.status_code in (401, 403):
+        rejected[_fp(token)] = _now()
+        more = len(live) > 1
+        raise _UsageFailure("Claude login on this host expired" + (
+            " (trying the next saved login shortly)" if more else ""))
+    if resp.status_code == 429:
+        raise _UsageFailure("Anthropic is rate-limiting the usage check", _retry_after_s(resp))
+    if resp.status_code != 200:
+        raise _UsageFailure(f"usage fetch failed: HTTP {resp.status_code}")
+    try:
+        raw = resp.json()
+    except ValueError as e:
+        raise _UsageFailure("usage fetch failed: bad JSON") from e
+    if not isinstance(raw, dict):
+        raise _UsageFailure("usage fetch failed: bad JSON")
+    return {"available": True, "stale": False, "seven_day": _window(raw.get("seven_day")),
+            "five_hour": _window(raw.get("five_hour")),
+            "fetched_at": datetime.now(timezone.utc).isoformat()}
+
+
+def _usage_fallback(st: dict) -> dict:
+    """Payload while failing / backing off: last good value marked stale."""
+    if st["good"]:
+        if not st["reason"]:
+            return st["good"]  # last attempt succeeded; still inside its 5 min
+        return {**st["good"], "stale": True, "reason": st["reason"]}
+    return {"available": False, "reason": st["reason"] or "usage not fetched yet"}
+
+
+async def get_usage(home: Path) -> dict:
+    """Rate-limited, single-flight usage read.
+
+    Hard floor: at most one upstream request per USAGE_TTL_S per process,
+    success or failure (``attempt_at`` is stamped before sending). Failures
+    push ``next_at`` further out: Retry-After, else 5 min doubling to 1 h,
+    never under USAGE_TTL_S.
+    """
+    st = _usage_state
+    async with _usage_lock:  # concurrent requests share one upstream call
+        now = _now()
+        if now < max(st["attempt_at"] + USAGE_TTL_S, st["next_at"]):
+            return _usage_fallback(st)
+        try:
+            data = await _fetch_usage(home, st)
+        except _UsageFailure as e:
+            st["reason"] = e.reason
+            if not e.upstream:  # nothing was sent; re-check the files next time
+                return _usage_fallback(st)
+            st["failures"] += 1
+            delay = min(USAGE_BACKOFF_MIN_S * 2 ** (st["failures"] - 1), USAGE_BACKOFF_MAX_S)
+            if e.retry_after is not None:
+                delay = e.retry_after
+            delay = max(delay, USAGE_TTL_S)
+            st["next_at"] = st["attempt_at"] + delay
+            log.info("usage unavailable (%s); next try in %ds", e.reason, int(delay))
+            return _usage_fallback(st)
+        st.update(good=data, failures=0, next_at=0.0, reason="")
+        return data
 
 
 def _window(d: Any) -> dict | None:
@@ -290,26 +467,12 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
     async def usage(_s: dict = Depends(require_session)) -> dict:
         """Anthropic subscription usage — 7-day and 5-hour windows.
 
-        Response: ``{available, seven_day: {used_pct, resets_at}|null,
-        five_hour: {...}|null, fetched_at}``. Cached USAGE_TTL_S.
+        Response: ``{available, stale, seven_day: {used_pct, resets_at}|null,
+        five_hour: {...}|null, fetched_at, reason?}``. Good readings are
+        cached USAGE_TTL_S; failures back off (Retry-After, else 5 min
+        doubling to 1 h) and serve the last good reading with
+        ``stale: true``, or ``{available: false, reason}`` if none.
         """
-        if _usage_cache["data"] and time.time() - _usage_cache["at"] < USAGE_TTL_S:
-            return _usage_cache["data"]
-        token = _oauth_token(Path.home())
-        if not token:
-            return {"available": False, "reason": "no Claude credentials on this host"}
-        try:
-            async with httpx.AsyncClient(timeout=8) as c:
-                resp = await c.get(USAGE_URL, headers={
-                    "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20"})
-            resp.raise_for_status()
-            raw = resp.json()
-        except Exception as e:
-            return {"available": False, "reason": f"usage fetch failed: {type(e).__name__}"}
-        data = {"available": True, "seven_day": _window(raw.get("seven_day")),
-                "five_hour": _window(raw.get("five_hour")),
-                "fetched_at": datetime.now(timezone.utc).isoformat()}
-        _usage_cache.update(at=time.time(), data=data)
-        return data
+        return await get_usage(Path.home())
 
     return r
