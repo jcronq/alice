@@ -47,12 +47,15 @@
   const tabs = $$(".tab");
   const panels = $$(".tab-panel");
   function activateTab(name) {
+    if (meRole && meRole !== "owner" && !LIMITED_TABS.includes(name)) name = "chat";
     tabs.forEach(t => t.classList.toggle("active", t.dataset.tab === name));
     panels.forEach(p => p.classList.toggle("active", p.dataset.panel === name));
     const hook = TAB_HOOKS[name];
     if (hook) hook();
     history.replaceState(null, "", `#${name}`);
+    document.dispatchEvent(new CustomEvent("console-tab", { detail: { name } }));
   }
+  window.consoleActivateTab = activateTab;
   tabs.forEach(t => t.addEventListener("click", () => activateTab(t.dataset.tab)));
 
   // ─── auth / me ───
@@ -61,9 +64,18 @@
     location.href = "/login";
   });
 
+  // Tabs a non-owner principal can open (the server enforces the rest).
+  const LIMITED_TABS = ["chat", "account"];
+  let meRole = null;
+
   async function loadMe() {
     try {
       const me = await api("/api/me");
+      meRole = me.role;
+      if (me.role !== "owner") document.body.classList.add("role-limited");
+      if (me.role !== "owner" && !LIMITED_TABS.includes(document.body.dataset.tab || "chat")) {
+        activateTab("chat");
+      }
       $("#userChip").textContent = me.username + " · " + me.instance;
       const opt = $("#instanceOption");
       if (opt) opt.textContent = me.instance;
@@ -1895,5 +1907,5 @@
   // ─── bootstrap ───
   loadMe();
   const initial = (location.hash || "#chat").slice(1);
-  activateTab(["chat","config","services","inference","models","credentials","account"].includes(initial) ? initial : "chat");
+  activateTab(["chat","tasks","activity","about","config","services","inference","models","credentials","account"].includes(initial) ? initial : "chat");
 })();

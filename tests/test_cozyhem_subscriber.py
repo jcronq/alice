@@ -565,3 +565,65 @@ def test_handler_emits_error_event_when_send_fails() -> None:
     kinds = [k for k, _ in ctx.events.emitted]
     assert "cozyhem_doorbell_send_error" in kinds
     assert "cozyhem_doorbell_voiced" not in kinds
+
+
+# ---------------------------------------------------------------------------
+# CozyHem auth Phase 1: bearer token on the SSE stream + security alerts.
+
+
+def test_sse_sends_bearer_token_from_file(tmp_path) -> None:
+    from alice_speaking.internal.cozyhem import cozyhem_auth_headers
+
+    tok = tmp_path / "cozyhem.token"
+    tok.write_text("chm_" + "a" * 43 + "\n")
+    seen: list[dict] = []
+
+    class _Capturing(_FakeClient):
+        def stream(self, method, url, **kwargs):
+            seen.append(kwargs.get("headers") or {})
+            return super().stream(method, url, **kwargs)
+
+    client = _Capturing([["event: ping", "data: {}", ""]])
+
+    async def _run():
+        ctx = _StubCtx()
+        sub = CozyHemEventSubscriber(
+            events_url="http://cozyhem.test/api/v1/events",
+            http_client_factory=lambda: client,
+            sleep=lambda *_: asyncio.sleep(0),
+            token_file=str(tok),
+        )
+        task = asyncio.create_task(sub._run(ctx))
+        try:
+            await asyncio.wait_for(ctx._queue.get(), timeout=1.0)
+        finally:
+            ctx._stop.set()
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    asyncio.run(_run())
+    assert seen and seen[0]["Authorization"] == "Bearer chm_" + "a" * 43
+    assert seen[0]["Accept"] == "text/event-stream"
+    # Missing file = no header (log-only CozyHem still serves the stream).
+    assert cozyhem_auth_headers(str(tmp_path / "missing")) == {}
+
+
+def test_security_alert_reaches_jason_and_unknown_kinds_do_not() -> None:
+    recipient = ChannelRef(transport="signal", address="+15551234567", durable=True)
+    ctx = _HandlerCtx(recipient=recipient)
+    asyncio.run(handle_cozyhem_event(ctx, CozyHemEvent(
+        kind="security_alert", entity_id="",
+        payload={"kind": "passkey_added", "principal": "katie",
+                 "message": "New CozyHem passkey for katie: iPhone (cozyhem-home.jcronq.com)"},
+        received_at=1.0,
+    )))
+    asyncio.run(handle_cozyhem_event(ctx, CozyHemEvent(
+        kind="security_alert", entity_id="", payload={"kind": "something_else", "message": "x"}, received_at=2.0,
+    )))
+    assert [d["text"] for d in ctx.dispatched] == [
+        "CozyHem security: New CozyHem passkey for katie: iPhone (cozyhem-home.jcronq.com)"
+    ]
+    assert "cozyhem_security_alert_voiced" in [k for k, _ in ctx.events.emitted]

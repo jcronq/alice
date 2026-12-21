@@ -28,6 +28,30 @@ pytest -q web_components/alice_chat/tests/
   and the log pinned; iPhone / iPad / desktop WebKit + desktop Chromium.
   `ALICE_CHAT_SHOTS=<dir>` saves light/dark/keyboard screenshots. Status-site
   import needs `ALICE_FORGE_REPOS=jcronq/alice` in the Playwright container.
+- `test_mic_mute.py` — conversation-mode Mute: track disabled + frames
+  dropped (no VAD / STT), conversation and Alice's playback carry on, an
+  open utterance is cut and sent at the press; Media Session
+  `togglemicrophone` (headset mute) toggles it. Chromium fake mic + local
+  fake backend. `ALICE_CHAT_SHOTS=<dir>` saves muted / unmuted shots.
+  Headset press reality (2026-12): Chrome never routes the AirPods press to
+  pages (only its own PiP / tray buttons fire `togglemicrophone`); Safari
+  has the wiring but behind WebKit's `UseMicrophoneMuteStatusAPI` pref,
+  default OFF since Feb 2025 (bugs.webkit.org/287539). The handler is wired
+  so it starts working the day a browser turns it on.
+- `test_edit_composer_playwright.py` — Edit in the normal composer ("✎ Editing"
+  strip, Save, ✕ restores the draft); a queued message leaves the queue when the
+  editor opens and is re-queued on Save / ✕; the delivered race falls back to
+  rewind/edit; at 390x844 with a simulated keyboard the input and strip stay in
+  the visual viewport. Desktop 1440 + phone 390 touch, local fake backend.
+- `test_send_now_playwright.py` — queued bubble's visible "⚡ Send now" / "✎ Edit"
+  buttons (≥40px), POST to `send-now-url` (default: `cancel-url` →
+  `/send-now`), "Sending now…" state, 409/error handling, the menu item; and
+  the touch composer's typing collapse (iPhone 13 390x844: focused box →
+  textarea + inline Send only, attach / voice toolbar / "Alice is speaking…"
+  hidden but kept; blur empty → back; desktop never collapses). Pure rules in
+  `test_send_now_helpers.py`. Server half: `tests/test_chat_send_now.py`
+  (status-site `/api/chat/send-now` → `inner/surface/.inject-*.json` → the
+  speaking daemon's mid-turn inbox, `alice_speaking/internal/chat_inject.py`).
 - `test_fit_viewport_vv_playwright.py` — the fit-viewport manager against a
   FAKE `window.visualViewport` (iOS event order real browsers can't produce):
   keyboard closes with vv still shrunk/offset and no settled event → full
@@ -70,16 +94,34 @@ docker run --rm -v /tmp/x:/work -w /work/repo -e PATH=/work/ffbin:/usr/bin:/bin 
   out with ``<runtime> cp`` into ``CHAT_ATTACH_DIR``. aimax1 / statussite —
   ``status-chat "text" --attach PATH`` → ``status-uploads/alice/<date>/`` →
   ``/chat-upload/alice/<date>/<file>``.
-- Every attachment (both sides) gets an always-visible ≥44px download button
-  → ``<url>?download=1`` → ``Content-Disposition: attachment`` under the
-  original filename (console ``/api/chat/attachments`` and status-site
+- File / audio attachments (both sides) get an always-visible ≥44px download
+  button → ``<url>?download=1`` → ``Content-Disposition: attachment`` under
+  the original filename (console ``/api/chat/attachments`` and status-site
   ``/chat-upload``). Script-capable types (html, svg, unknown) are always
-  served as downloads. Tapping an image opens a full-size lightbox (download
-  + close; long-press = native Save Image on iOS).
+  served as downloads.
+- Images and videos have NO download button in the bubble (2026-12-21: a
+  same-window download in the iPhone home-screen app replaced the app with
+  iOS's bare file viewer — no back button). Tapping an image (or a video's
+  caption / ⤢) opens ``src/lightbox.js``'s ``MediaViewer``: full-screen
+  gallery of every image + video in the chat, starting at the tapped one.
+  Swipe left/right pages (axis-locked, so vertical drags never page), swipe
+  UP closes (down never does), ✕ (48px, safe-area aware), Escape, backdrop
+  tap; pinch / double-tap zoom on images; ‹ › buttons + arrow keys on
+  fine-pointer desktops. Download (and Web Share, when the browser has it —
+  iOS: Save Image / Save to Files) live only in the viewer's top bar.
+- ``guardAppNavigation`` (lightbox.js): in standalone display mode
+  (``navigator.standalone`` / ``display-mode: standalone|fullscreen``) any
+  same-window link clicked inside the chat is retargeted to ``_blank`` at
+  click time, so nothing — downloads, PDFs, transcript exports, markdown
+  links — can replace the app document. Adding a bundle file: list it in
+  ``src/manifest.json`` AND status-site ``_ALICE_CHAT_FILES``.
 - Browser pass (real console backend, fakes only):
-  ``test_attachment_download_playwright.py`` — run it in the Playwright image
-  (above) for the iPhone/WebKit profile; ``ALICE_CHAT_SHOTS=<dir>`` saves
-  full-page shots.
+  ``test_attachment_download_playwright.py`` — download buttons, the viewer
+  (gallery order, swipe paging + swipe-up close at iPhone 13 size, real CDP
+  touch on Chromium, desktop arrows / keys / backdrop) and the faked
+  standalone app (no click replaces the document). Run it in the Playwright
+  image (above) for the iPhone 13 WebKit profile; ``ALICE_CHAT_SHOTS=<dir>``
+  saves full-page shots. Pure gesture / guard rules: ``test_lightbox_helpers.py``.
 
 To actually run the Playwright test you need Chromium installed via
 `playwright install chromium`. The test spins up its own FastAPI

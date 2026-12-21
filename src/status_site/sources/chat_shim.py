@@ -32,6 +32,8 @@ import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover
+    from pathlib import Path
+
     from status_site.server import Config
 
 
@@ -74,6 +76,9 @@ def translate_send_body(body: Any) -> dict:
     cid = body.get("client_id")
     if isinstance(cid, str) and cid.strip():
         out["client_id"] = cid.strip()
+    th = body.get("thread")           # per-principal thread (validated by handle_chat)
+    if th is not None:
+        out["thread"] = th
     vm = body.get("voice_mode")        # open-mic mode → Speaking's thinking level
     if isinstance(vm, str) and vm.strip():
         out["voice_mode"] = vm.strip()[:32]
@@ -95,6 +100,7 @@ def stream_chat(
     heartbeat: float = 15.0,
     poll_interval: float = 1.0,
     max_seconds: float | None = None,
+    log_path: "Path | None" = None,
 ) -> None:
     """Tail ``cfg.chat_log`` and emit new rows as SSE chat.message events.
 
@@ -110,8 +116,12 @@ def stream_chat(
     Stops cleanly on broken-pipe / socket-reset. ``max_seconds`` bounds
     the function for tests; a ``None`` default runs until the client
     goes away.
+
+    ``log_path`` (default ``cfg.chat_log``) tails another thread's log,
+    e.g. ``cfg.chat_log_for("katie")``.
     """
-    log_path = cfg.chat_log
+    if log_path is None:
+        log_path = cfg.chat_log
     pos = 0
     inode = None
     try:

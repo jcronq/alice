@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 from playwright.async_api import async_playwright
+from _nav import open_tab  # noqa: E402
 
 
 async def run(base: str, password: str, out_dir: Path) -> int:
@@ -55,7 +56,7 @@ async def run(base: str, password: str, out_dir: Path) -> int:
         await page.wait_for_load_state("networkidle")
 
         # Should land on / now. If the page auto-redirects via JS, give it a sec.
-        await page.wait_for_selector(".tabs", timeout=5000)
+        await page.wait_for_selector("#profileBtn", timeout=5000)
 
         # 2. Chat tab — drive the shared <alice-chat> web component.
         #
@@ -63,7 +64,7 @@ async def run(base: str, password: str, out_dir: Path) -> int:
         # reach it via Playwright's shadow-piercing locators. Phase 3
         # retired the inline chat; there is no more #chatForm /
         # #chatInput to target.
-        await page.click('.tab[data-tab="chat"]')
+        await open_tab(page, 'chat')
         await page.wait_for_selector("alice-chat", timeout=3000)
         chat_textarea = page.locator("alice-chat").locator("textarea")
         await chat_textarea.wait_for(timeout=5000)
@@ -78,7 +79,7 @@ async def run(base: str, password: str, out_dir: Path) -> int:
         await page.screenshot(path=str(out_dir / "02_chat.png"), full_page=True)
 
         # 3. Config tab — model.yml
-        await page.click('.tab[data-tab="config"]')
+        await open_tab(page, 'config')
         await page.wait_for_selector("#configFileList li", timeout=5000)
         # Click the model.yml row
         await page.click('.config-file-list li:has-text("model.yml")')
@@ -99,20 +100,20 @@ async def run(base: str, password: str, out_dir: Path) -> int:
         await page.screenshot(path=str(out_dir / "04_config_diff.png"), full_page=True)
 
         # 5. Services tab
-        await page.click('.tab[data-tab="services"]')
+        await open_tab(page, 'services')
         await page.wait_for_selector("#servicesBody tr", timeout=10000)
         # Let the s6-svstat sweep finish for all services
         await page.wait_for_timeout(1500)
         await page.screenshot(path=str(out_dir / "05_services.png"), full_page=True)
 
         # 6. Models tab
-        await page.click('.tab[data-tab="models"]')
+        await open_tab(page, 'models')
         await page.wait_for_selector(".models-grid", timeout=5000)
         await page.wait_for_timeout(1200)
         await page.screenshot(path=str(out_dir / "06_models.png"), full_page=True)
 
         # 7. Credentials tab + modal open
-        await page.click('.tab[data-tab="credentials"]')
+        await open_tab(page, 'credentials')
         await page.wait_for_selector("#credsBody tr", timeout=5000)
         # Open Change dialog on the FIRST row (LITELLM_MASTER_KEY).
         await page.click("#credsBody tr:first-child button.btn-link")

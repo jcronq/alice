@@ -12,11 +12,17 @@ see PROJECT_PROFILE.md):
 
 * Alice's bubble renders her image inline, her video in the player and
   her PDF as a chip; Jason's uploads keep rendering.
-* EVERY attachment (both sides) has a visible download button, ≥44×44,
-  not hover-only, not covered (hit-test at its centre).
+* Every FILE / AUDIO attachment (both sides) has a visible download button,
+  ≥44×44, not hover-only, not covered (hit-test at its centre). Images and
+  videos have none in the bubble: a tap opens the full-screen viewer, the
+  only place their Download / Share live.
 * Clicking it downloads under the original filename (``Content-
   Disposition: attachment``) with the right bytes.
-* Tapping an image opens the full-size lightbox (download + 44px close).
+* The viewer: a gallery of every image + video in the chat starting at the
+  tapped one; swipe left/right (iPhone 13) or arrows / keys (desktop) page;
+  swipe UP, ✕, Escape and a backdrop tap close; the page URL never changes.
+* Home-screen app (``navigator.standalone`` faked): no link in the chat —
+  file download, file chip, viewer download — replaces the app document.
 
 ``ALICE_CHAT_SHOTS=<dir>`` saves full-page screenshots (chat + lightbox)
 per profile.
@@ -56,8 +62,11 @@ def _launchable(name: str) -> bool:
         return False
 
 
+# iPhone 13 (390x844, touch) on WebKit where it launches (the Playwright image
+# on aimax1) and as a Chromium mobile emulation everywhere else.
 PROFILES = [
-    pr for pr in (("desktop", "chromium", None), ("iphone", "webkit", "iPhone 15 Pro"))
+    pr for pr in (("desktop", "chromium", None), ("iphone13", "webkit", "iPhone 13"),
+                  ("iphone13-chromium", "chromium", "iPhone 13"))
     if _launchable(pr[1])
 ]
 if not PROFILES:
@@ -170,20 +179,36 @@ def pw():
         yield p
 
 
-@pytest.fixture(params=PROFILES, ids=[p[0] for p in PROFILES])
-def page(request, pw, console_url):
+# Installed home-screen app: iOS reports ``navigator.standalone === true``
+# (and display-mode: standalone). Playwright can't install a PWA, so fake both.
+STANDALONE_JS = r"""
+Object.defineProperty(Navigator.prototype, 'standalone', {get: () => true, configurable: true});
+const _mm = window.matchMedia.bind(window);
+window.matchMedia = (q) => /display-mode:\s*standalone/.test(q)
+  ? {matches: true, media: q, onchange: null,
+     addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}}
+  : _mm(q);
+"""
+
+
+def _open(pw, request, console_url, standalone=False):
     pid, bname, device = request.param
     base, blobs = console_url
     browser = getattr(pw, bname).launch()
-    opts = dict(pw.devices[device]) if device else {"viewport": {"width": 1280, "height": 800}}
+    if device:
+        opts = {k: v for k, v in pw.devices[device].items() if k != "default_browser_type"}
+    else:
+        opts = {"viewport": {"width": 1280, "height": 800}}
     ctx = browser.new_context(accept_downloads=True, color_scheme="dark", **opts)
+    if standalone:
+        ctx.add_init_script(STANDALONE_JS)
     host = base.split("//", 1)[1].split(":")[0]
     ctx.add_cookies([{"name": "alice_console_session", "value": "x", "domain": host, "path": "/"}])
     pg = ctx.new_page()
     pg.goto(base + "/#chat", wait_until="domcontentloaded")
     pg.wait_for_function(
         "() => { const r = document.querySelector('alice-chat')?.shadowRoot;"
-        " return r && r.querySelectorAll('.chat-bubble.alice .att-dl').length >= 3 }",
+        " return r && r.querySelectorAll('.chat-bubble.alice .att-item').length >= 3 }",
         timeout=20000)
     # Let images/video posters load before measuring.
     pg.wait_for_function(
@@ -193,6 +218,22 @@ def page(request, pw, console_url):
     pg.wait_for_timeout(300)
     pg.profile = pid  # type: ignore[attr-defined]
     pg.blobs = blobs  # type: ignore[attr-defined]
+    pg.touch = bool(device)  # type: ignore[attr-defined]
+    return pg, ctx, browser
+
+
+@pytest.fixture(params=PROFILES, ids=[p[0] for p in PROFILES])
+def page(request, pw, console_url):
+    pg, ctx, browser = _open(pw, request, console_url)
+    yield pg
+    ctx.close()
+    browser.close()
+
+
+@pytest.fixture(params=PROFILES, ids=[p[0] for p in PROFILES])
+def standalone_page(request, pw, console_url):
+    pg, ctx, browser = _open(pw, request, console_url, standalone=True)
+    pg.profile += "-standalone"  # type: ignore[attr-defined]
     yield pg
     ctx.close()
     browser.close()
@@ -209,7 +250,8 @@ BUTTONS = """() => {
   return [...r.querySelectorAll('.att-item')].map(item => {
     const b = item.querySelector('.att-dl');
     const bubble = item.closest('.chat-bubble');
-    if (!b) return {missing: true, from: bubble.className};
+    if (!b) return {missing: true, from: bubble.classList.contains('alice') ? 'alice' : 'jason',
+                    kind: item.className};
     b.scrollIntoView({block: 'center'});
     const box = b.getBoundingClientRect();
     const cs = getComputedStyle(b);
@@ -250,28 +292,32 @@ def test_alice_reply_renders_her_attachments(page):
     _shot(page, "chat")
 
 
-def test_every_attachment_has_visible_44px_download(page):
+def test_files_have_visible_44px_download_media_do_not(page):
     buttons = page.evaluate(BUTTONS)
     assert len(buttons) == 5, buttons  # Jason: png + log; Alice: png + mp4 + pdf
     assert {b["from"] for b in buttons} == {"alice", "jason"}
     for b in buttons:
+        if "att-image" in b["kind"] or "att-video" in b["kind"]:
+            assert b.get("missing"), b  # tap → viewer; Download lives there
+            continue
         assert not b.get("missing"), b
         assert b["w"] >= 44 and b["h"] >= 44, b
         assert b["visible"] and b["hit"], b  # no hover needed, nothing on top
         assert "download=1" in b["href"] and b["download"], b
-        if "att-image" in b["kind"]:
-            assert b["onImage"] is True, b
+    assert sum(1 for b in buttons if not b.get("missing")) == 2
 
 
 def test_download_saves_original_filename_and_bytes(page):
     r = page.evaluate_handle("() => document.querySelector('alice-chat').shadowRoot")
     btn = r.evaluate_handle(
-        "r => [...r.querySelectorAll('.chat-bubble.alice .att-image .att-dl')][0]")
+        "r => [...r.querySelectorAll('.chat-bubble.alice .att-file .att-dl')][0]")
+    url0 = page.url
     with page.expect_download() as dl:
         btn.as_element().click()
     d = dl.value
-    assert d.suggested_filename == "render-final.png"
-    assert Path(d.path()).read_bytes() == page.blobs["render-final.png"]
+    assert d.suggested_filename == "quote.pdf"
+    assert Path(d.path()).read_bytes() == b"%PDF-1.4\n% fake\n"
+    assert page.url == url0
     # Server side: every attachment URL serves Content-Disposition: attachment.
     heads = page.evaluate("""async () => {
       const r = document.querySelector('alice-chat').shadowRoot;
@@ -286,32 +332,200 @@ def test_download_saves_original_filename_and_bytes(page):
         assert status == 200 and cd.startswith("attachment;") and name in cd, (name, cd)
 
 
-def test_tap_image_opens_full_size_lightbox(page):
-    page.evaluate("""() => {
-      const r = document.querySelector('alice-chat').shadowRoot;
-      [...r.querySelectorAll('.chat-bubble.alice .attachment-link')][0].scrollIntoView({block:'center'});
-    }""")
+VIEW_JS = """() => {
+  const r = document.querySelector('alice-chat').shadowRoot;
+  const lb = r.querySelector('.lightbox'), cur = r.querySelector('.lb-slide.current');
+  const shown = (el) => !el.hidden && getComputedStyle(el).display !== 'none';
+  const dl = r.querySelector('.lb-dl');
+  return {open: !lb.hidden, count: r.querySelector('.lb-count').textContent,
+          name: r.querySelector('.lb-name').textContent,
+          kind: cur ? (cur.querySelector('video') ? 'video' : 'image') : null,
+          dl: dl.getAttribute('href'), dlTarget: dl.getAttribute('target'),
+          next: shown(r.querySelector('.lb-next')), prev: shown(r.querySelector('.lb-prev'))};
+}"""
+
+# Synthetic touch sequence on the viewer (same fields the handlers read; works
+# on every engine, unlike the Touch constructor).
+SWIPE_JS = """async ([dx, dy, ms]) => {
+  const r = document.querySelector('alice-chat').shadowRoot;
+  const stage = r.querySelector('.lightbox .lb-stage');
+  const target = r.querySelector('.lb-slide.current') || stage;
+  const b = stage.getBoundingClientRect();
+  const x0 = b.left + b.width / 2, y0 = b.top + b.height / 2;
+  const fire = (type, x, y, down) => {
+    const t = {identifier: 1, target, clientX: x, clientY: y, pageX: x, pageY: y, screenX: x, screenY: y};
+    const ev = new Event(type, {bubbles: true, cancelable: true, composed: true});
+    Object.defineProperty(ev, 'touches', {value: down ? [t] : []});
+    Object.defineProperty(ev, 'changedTouches', {value: [t]});
+    target.dispatchEvent(ev);
+  };
+  const steps = 8;
+  fire('touchstart', x0, y0, true);
+  for (let i = 1; i <= steps; i++) {
+    await new Promise(res => setTimeout(res, ms / steps));
+    fire('touchmove', x0 + dx * i / steps, y0 + dy * i / steps, true);
+  }
+  fire('touchend', x0 + dx, y0 + dy, false);
+  await new Promise(res => setTimeout(res, 450));
+}"""
+
+
+def _open_alice_image(page):
+    page.evaluate("""() => document.querySelector('alice-chat').shadowRoot
+      .querySelector('.chat-bubble.alice .attachment-link').scrollIntoView({block: 'center'})""")
     link = page.locator("alice-chat .chat-bubble.alice .attachment-link").first
-    link.click()
-    lb = page.locator("alice-chat .lightbox")
-    lb.wait_for(state="visible", timeout=5000)
+    link.tap() if page.touch else link.click()
+    page.locator("alice-chat .lightbox").wait_for(state="visible", timeout=5000)
     page.wait_for_function(
-        "() => document.querySelector('alice-chat').shadowRoot.querySelector('.lb-img').naturalWidth > 0")
+        "() => document.querySelector('alice-chat').shadowRoot"
+        ".querySelector('.lb-slide.current .lb-img')?.naturalWidth > 0")
+
+
+def _swipe(page, dx, dy, ms=250):
+    page.evaluate(SWIPE_JS, [dx, dy, ms])
+    return page.evaluate(VIEW_JS)
+
+
+def test_tap_image_opens_full_screen_gallery(page):
+    url0 = page.url
+    page.evaluate("() => { window.__sameDoc = 1; }")
+    _open_alice_image(page)
     m = page.evaluate("""() => {
       const r = document.querySelector('alice-chat').shadowRoot;
-      const lb = r.querySelector('.lightbox'), img = r.querySelector('.lb-img');
+      const lb = r.querySelector('.lightbox'), img = r.querySelector('.lb-slide.current .lb-img');
       const box = (el) => { const b = el.getBoundingClientRect(); return {w: b.width, h: b.height, top: b.top, left: b.left}; };
       return {lb: box(lb), img: box(img), natural: img.naturalWidth, vw: innerWidth, vh: innerHeight,
-              close: box(r.querySelector('.lb-close')), dl: box(r.querySelector('.lb-dl')),
-              dlHref: r.querySelector('.lb-dl').getAttribute('href'),
-              name: r.querySelector('.lb-name').textContent};
+              close: box(r.querySelector('.lb-close')), dl: box(r.querySelector('.lb-dl'))};
     }""")
+    v = page.evaluate(VIEW_JS)
+    assert v["open"] and v["kind"] == "image" and v["name"] == "render-final.png"
+    assert v["count"] == "2 / 3"  # Jason's png, Alice's png, Alice's mp4
     assert m["natural"] == 1600
     assert m["lb"]["w"] == pytest.approx(m["vw"], abs=1) and m["lb"]["h"] == pytest.approx(m["vh"], abs=1)
-    assert m["img"]["w"] >= min(m["vw"], 1600) - 2  # fills the width it has
+    assert m["img"]["w"] >= min(m["vw"], 1600) - 2 or m["img"]["h"] >= m["vh"] * 0.6
     assert m["close"]["w"] >= 44 and m["close"]["h"] >= 44
-    assert m["dl"]["w"] >= 44 and m["dl"]["h"] >= 44 and "download=1" in m["dlHref"]
-    assert m["name"] == "render-final.png"
+    assert m["dl"]["w"] >= 44 and m["dl"]["h"] >= 44 and "download=1" in v["dl"]
+    assert v["dlTarget"] is None  # browser tab: a plain download
+    cd = page.evaluate("(u) => fetch(u).then(r => r.headers.get('content-disposition'))", v["dl"])
+    assert cd.startswith("attachment;") and "render-final.png" in cd
+    assert page.url == url0 and page.evaluate("() => window.__sameDoc") == 1
     _shot(page, "lightbox")
     page.locator("alice-chat .lb-close").click()
-    lb.wait_for(state="hidden", timeout=5000)
+    page.locator("alice-chat .lightbox").wait_for(state="hidden", timeout=5000)
+    assert page.url == url0 and page.evaluate("() => window.__sameDoc") == 1
+
+
+def test_swipe_pages_and_swipe_up_closes(page):
+    if not page.touch:
+        pytest.skip("touch profile only")
+    url0 = page.url
+    _open_alice_image(page)
+    v = _swipe(page, -200, 0)
+    assert (v["count"], v["kind"], v["name"]) == ("3 / 3", "video", "walkthrough.mp4"), v
+    _shot(page, "viewer-video")
+    v = _swipe(page, -200, 0)  # past the end: stays
+    assert v["count"] == "3 / 3", v
+    v = _swipe(page, 200, 0)
+    v = _swipe(page, 200, 30)  # mostly horizontal still pages, doesn't close
+    assert v["open"] and (v["count"], v["name"]) == ("1 / 3", "IMG_2041.png"), v
+    v = _swipe(page, 0, 260)  # swipe DOWN never closes
+    assert v["open"] and v["count"] == "1 / 3", v
+    v = _swipe(page, -20, 40)  # tiny drag snaps back
+    assert v["open"] and v["count"] == "1 / 3", v
+    v = _swipe(page, 30, -220)  # mostly vertical UP: closes, no paging
+    assert not v["open"], v
+    assert page.url == url0
+
+
+def test_real_touch_swipe_chromium(page):
+    """Real CDP touch events (passive / preventDefault wiring) on the emulated iPhone 13."""
+    if page.profile != "iphone13-chromium":
+        pytest.skip("Chromium touch emulation only")
+    _open_alice_image(page)
+    cdp = page.context.new_cdp_session(page)
+    vw, vh = page.evaluate("() => [innerWidth, innerHeight]")
+
+    def drag(x0, y0, x1, y1):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x0, "y": y0}]})
+        for i in range(1, 9):
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [
+                {"x": x0 + (x1 - x0) * i / 8, "y": y0 + (y1 - y0) * i / 8}]})
+            page.wait_for_timeout(25)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.wait_for_timeout(450)
+        return page.evaluate(VIEW_JS)
+
+    # Start on the backdrop band under the bar (not on the picture / player).
+    v = drag(vw * 0.8, vh - 30, vw * 0.2, vh - 30)
+    assert v["count"] == "3 / 3", v
+    v = drag(vw / 2, vh - 30, vw / 2, vh - 330)
+    assert not v["open"], v
+
+
+def test_desktop_arrows_keys_backdrop(page):
+    if page.touch:
+        pytest.skip("desktop only")
+    _open_alice_image(page)
+    v = page.evaluate(VIEW_JS)
+    assert v["next"] and v["prev"]
+    page.locator("alice-chat .lb-next").click()
+    page.wait_for_timeout(350)
+    v = page.evaluate(VIEW_JS)
+    assert (v["count"], v["kind"], v["next"]) == ("3 / 3", "video", False), v
+    page.keyboard.press("ArrowLeft")
+    page.wait_for_timeout(350)
+    page.keyboard.press("ArrowLeft")
+    page.wait_for_timeout(350)
+    v = page.evaluate(VIEW_JS)
+    assert (v["count"], v["prev"]) == ("1 / 3", False), v
+    page.keyboard.press("Escape")
+    assert not page.evaluate(VIEW_JS)["open"]
+    _open_alice_image(page)
+    vw, vh = page.evaluate("() => [innerWidth, innerHeight]")
+    page.mouse.click(vw / 2, vh - 6)  # backdrop below the picture
+    page.wait_for_timeout(200)
+    assert not page.evaluate(VIEW_JS)["open"]
+
+
+def test_video_full_screen_button_opens_viewer(page):
+    page.evaluate("""() => document.querySelector('alice-chat').shadowRoot
+      .querySelector('.chat-bubble.alice .att-full').scrollIntoView({block: 'center'})""")
+    btn = page.locator("alice-chat .chat-bubble.alice .att-full").first
+    box = btn.bounding_box()
+    assert box["width"] >= 44 and box["height"] >= 44
+    btn.tap() if page.touch else btn.click()
+    page.locator("alice-chat .lightbox").wait_for(state="visible", timeout=5000)
+    v = page.evaluate(VIEW_JS)
+    assert (v["count"], v["kind"], v["name"]) == ("3 / 3", "video", "walkthrough.mp4"), v
+    assert page.evaluate("""() => document.querySelector('alice-chat').shadowRoot
+      .querySelector('.lb-slide.current video').controls""")
+    page.locator("alice-chat .lb-close").click()
+
+
+def test_standalone_app_never_replaces_document(standalone_page):
+    """Home-screen app: file download, file chip and viewer download keep the app."""
+    page = standalone_page
+    url0 = page.url
+    assert page.evaluate("() => navigator.standalone === true && matchMedia('(display-mode: standalone)').matches")
+    page.evaluate("() => { window.__sameDoc = 1; }")
+    ctx = page.context
+    for sel in (".chat-bubble.alice .att-file .att-dl", ".chat-bubble.alice .att-file .attachment-chip"):
+        page.evaluate("(s) => document.querySelector('alice-chat').shadowRoot.querySelector(s)"
+                      ".scrollIntoView({block: 'center'})", sel)
+        loc = page.locator("alice-chat " + sel).first
+        loc.tap() if page.touch else loc.click()
+        page.wait_for_timeout(800)
+        assert page.url == url0 and page.evaluate("() => window.__sameDoc") == 1, sel
+        assert loc.get_attribute("target") == "_blank", sel
+    _open_alice_image(page)
+    v = page.evaluate(VIEW_JS)
+    assert v["dlTarget"] == "_blank", v
+    dl = page.locator("alice-chat .lb-dl")
+    dl.tap() if page.touch else dl.click()
+    page.wait_for_timeout(800)
+    assert page.url == url0 and page.evaluate("() => window.__sameDoc") == 1
+    assert page.evaluate(VIEW_JS)["open"]  # still in the viewer, app intact
+    _shot(page, "standalone-viewer")
+    for p in ctx.pages:
+        if p is not page:
+            p.close()

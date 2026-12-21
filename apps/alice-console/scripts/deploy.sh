@@ -176,18 +176,27 @@ echo "  ✓ $(wc -l <"$WORK/new") files on disk match $SHA"
 # Served bytes: unauthenticated static routes vs the commit's files.
 declare -A SERVED=(
   [/app.js]=apps/alice-console/frontend/app.js
+  [/nav.js]=apps/alice-console/frontend/nav.js
   [/style.css]=apps/alice-console/frontend/style.css
   [/pi_models_form.js]=apps/alice-console/frontend/pi_models_form.js
   [/login]=apps/alice-console/frontend/login.html
   [/login.js]=apps/alice-console/frontend/login.js
   [/passkey.js]=apps/alice-console/frontend/passkey.js
   [/account.js]=apps/alice-console/frontend/account.js
+  [/push.js]=apps/alice-console/frontend/push.js
+  [/sw.js]=apps/alice-console/frontend/sw.js
   [/voice_config.js]=apps/alice-console/frontend/voice_config.js
   [/inference_cache.js]=apps/alice-console/frontend/inference_cache.js
   [/inference_cache.css]=apps/alice-console/frontend/inference_cache.css
   [/shared/alice-chat/alice-chat.js]=web_components/alice_chat/src/alice-chat.js
   [/shared/alice-chat/chat-helpers.js]=web_components/alice_chat/src/chat-helpers.js
   [/shared/alice-chat/turn-machine.js]=web_components/alice_chat/src/turn-machine.js
+  [/shared/alice-chat/lightbox.js]=web_components/alice_chat/src/lightbox.js
+  [/manifest.webmanifest]=apps/alice-console/frontend/manifest.webmanifest
+  [/apple-touch-icon.png]=apps/alice-console/frontend/icons/apple-touch-icon.png
+  [/icons/icon-192.png]=apps/alice-console/frontend/icons/icon-192.png
+  [/icons/icon-512.png]=apps/alice-console/frontend/icons/icon-512.png
+  [/icons/icon-maskable-512.png]=apps/alice-console/frontend/icons/icon-maskable-512.png
 )
 # Pages carry ?v=<sha256[:12]> on their asset URLs (cache busting): strip
 # them for the byte compare; each version is checked against the commit below.
