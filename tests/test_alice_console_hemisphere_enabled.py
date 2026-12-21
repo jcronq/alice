@@ -50,6 +50,10 @@ def model_yml(tmp_path, monkeypatch):
     p.write_text(MODEL_YML)
     monkeypatch.setattr(main, "MODEL_YML", p)
     monkeypatch.setattr(main, "SKIP_BOUNCE", True)
+    # Hermetic pi registry (thinking is pi-backed; apply checks its model).
+    pi = tmp_path / "pi-models.json"
+    pi.write_text('{"providers": {"litellm": {"models": [{"id": "qwen"}]}}}')
+    monkeypatch.setattr(main, "PI_MODELS_JSON", pi)
     return p
 
 
@@ -113,3 +117,66 @@ def test_frontend_toggle_saves_on_change() -> None:
     # Failure path must revert + render the error.
     assert "enabledCheckbox.checked = prev" in handler
     assert "Not saved" in handler
+
+
+# ── pi-backed hemispheres: model must be registered in pi-models.json ──
+# 2026-12-21 16:02:46: thinking was set to llm-proxy/swift-qwen4-35b-a3b-q5,
+# which pi-models.json didn't register → every wake crashed (~1.4 relaunch/s).
+
+
+@pytest.fixture
+def pi_models(tmp_path, monkeypatch):
+    import json as _json
+    p = tmp_path / "pi-models.json"
+    p.write_text(_json.dumps({"providers": {
+        "litellm": {"models": [{"id": "qwen"}]},
+        "llm-proxy": {"models": [{"id": "qwen-ok"}]},
+    }}))
+    monkeypatch.setattr(main, "PI_MODELS_JSON", p)
+    return p
+
+
+def test_apply_rejects_unregistered_pi_model(model_yml, pi_models) -> None:
+    before = model_yml.read_text()
+    r = main._apply_hemisphere("thinking", {
+        "harness": "pi", "backend": "pi", "model": "llm-proxy/swift-qwen4-35b-a3b-q5"})
+    assert r["ok"] is False and r["stage"] == "validate"
+    assert "isn't registered in pi-models.json" in r["error"]
+    assert model_yml.read_text() == before
+    assert not list(model_yml.parent.glob("model.yml.bak-pre-apply-*"))
+
+
+def test_apply_accepts_registered_pi_model(model_yml, pi_models) -> None:
+    r = main._apply_hemisphere("thinking", {"model": "llm-proxy/qwen-ok"})
+    assert r["ok"], r
+    assert yaml.safe_load(model_yml.read_text())["thinking"]["model"] == "llm-proxy/qwen-ok"
+
+
+def test_apply_pi_builtin_provider_not_gated(model_yml, pi_models) -> None:
+    r = main._apply_hemisphere("thinking", {"model": "openai-codex/gpt-5.3-codex"})
+    assert r["ok"], r
+
+
+def test_apply_non_pi_hemisphere_not_gated(model_yml, pi_models) -> None:
+    r = main._apply_hemisphere("speaking", {"model": "llm-proxy/whatever"})
+    assert r["ok"], r
+
+
+def test_disable_only_save_never_blocked(model_yml, pi_models) -> None:
+    model_yml.write_text(MODEL_YML.replace("litellm/qwen  # keep me", "llm-proxy/gone"))
+    assert main._apply_hemisphere("thinking", {"enabled": False})["ok"]
+    r = main._apply_hemisphere("thinking", {"enabled": True})
+    assert r["ok"] is False and r["stage"] == "validate"
+
+
+def test_http_apply_rejects_unregistered(model_yml, pi_models) -> None:
+    from fastapi.testclient import TestClient
+
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t"}
+    try:
+        r = TestClient(main.app).post("/api/config/model-yml/apply-hemisphere", json={
+            "hemisphere": "thinking", "data": {"model": "llm-proxy/nope"}})
+    finally:
+        main.app.dependency_overrides.clear()
+    assert r.status_code == 200 and r.json()["ok"] is False
+    assert "llm-proxy/nope" in r.json()["error"]

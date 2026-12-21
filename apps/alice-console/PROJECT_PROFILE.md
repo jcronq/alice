@@ -863,6 +863,14 @@ Never run chat/e2e passes against a live Alice beyond one short "ping".
   allowlist is a security decision — `tests/test_alice_console_security.py`
   pins it.
 - **Diff before apply** on every config write. Parse errors block the write.
+- **pi-backed hemispheres only get models pi-models.json registers.** For
+  `backend: pi` (or harness `pi`/`pi-mono`) the Model picker shows live
+  `litellm/*` / `llm-proxy/*` ids that pi-models.json lacks as disabled
+  ("Not in pi-models.json"), and `apply-hemisphere` refuses them
+  (`stage: validate`) without writing model.yml — pi crashes every wake on
+  an unregistered model (2026-12-21). pi built-ins (`openai-codex/…`, bare
+  ids) pass. Logic: `backend/main.py::_pi_model_problem`. Browser pass:
+  `python3 apps/alice-console/scripts/verify_config_pi_models.py --out /tmp/pi-model-shots`.
 - **sudo docker exec** must stay passwordless on docker hosts — the Services tab assumes it.
 - **statussite mode never writes `.chat.jsonl`** — status-site owns it.
 - **Inference tab reads metadata only** — never message/prompt content.
