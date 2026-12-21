@@ -38,6 +38,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_local_backends as vlb  # noqa: E402
+from _nav import open_tab  # noqa: E402
 
 APP_DIR = Path(__file__).resolve().parents[1]
 M4A = APP_DIR / "assets/voice-previews/chatterbox.m4a"
@@ -104,7 +105,7 @@ async def _login(page, base):
     await page.fill("#username", "jason")
     await page.fill("#password", vlb.PASSWORD)
     await page.click('.login-form button[type="submit"]')
-    await page.wait_for_selector(".tabs", timeout=10000)
+    await page.wait_for_selector("#profileBtn", timeout=10000)
 
 
 PLAY_JS = """async (name) => {
@@ -217,7 +218,7 @@ async def check_voice_config(browser, base, out, fails, *, phone=False):
             if "/api/voice/preview/" in r.url else None)
     tag = "phone" if phone else "desktop"
     await _login(page, base)
-    await page.click('.tab[data-tab="config"]')
+    await open_tab(page, 'config')
     console: list[str] = []
     page.on("console", lambda m: console.append(m.text))
     await page.click('.config-section-btn[data-section="voice"]')
@@ -282,7 +283,7 @@ async def check_voice_config(browser, base, out, fails, *, phone=False):
         fails.append(f"apply message {msg!r}")
     await page.screenshot(path=str(out / "voice-config-selected.png"))
     await page.reload()
-    await page.click('.tab[data-tab="config"]')
+    await open_tab(page, 'config')
     await page.click('.config-section-btn[data-section="voice"]')
     await page.locator('.voice-card--current[data-voice="af_bella"]').wait_for(timeout=5000)
     if errors:

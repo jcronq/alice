@@ -185,7 +185,7 @@ async def _login(page, base):
     await page.fill("#username", "jason")
     await page.fill("#password", vlb.PASSWORD)
     await page.click('.login-form button[type="submit"]')
-    await page.wait_for_selector(".tabs", timeout=10000)
+    await page.wait_for_selector("#profileBtn", timeout=10000)
 
 
 IPHONE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
