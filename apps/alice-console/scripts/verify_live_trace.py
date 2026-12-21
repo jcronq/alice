@@ -99,7 +99,7 @@ async def check(base: str, out: Path) -> list[str]:
         await page.fill("#username", "jason")
         await page.fill("#password", vlb.PASSWORD)
         await page.click('.login-form button[type="submit"]')
-        await page.wait_for_selector(".tabs", timeout=10000)
+        await page.wait_for_selector("#profileBtn", timeout=10000)
         ta = page.locator(C).locator("textarea")
         await ta.wait_for(timeout=10000)
         await ta.fill("re-render IMG_9925 and swap the face")
@@ -114,7 +114,7 @@ async def check(base: str, out: Path) -> list[str]:
         for phase in ("live", "after-reload"):
             if phase == "after-reload":
                 await page.reload()
-                await page.wait_for_selector(".tabs", timeout=10000)
+                await page.wait_for_selector("#profileBtn", timeout=10000)
                 try:
                     await page.locator(C).locator(".trace.live").first.wait_for(timeout=10000)
                 except Exception:

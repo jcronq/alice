@@ -355,30 +355,41 @@
       </section>
     </div>
   </section>
-  <!-- TASKS — things for YOU: waiting-on-you decisions + your to-dos -->
+  <!-- TASKS — things for YOU. Same data as the status site's "Your to-do"
+       tier (your_todo section): waiting-on-you tasks, reviews, your list. -->
   <section class="tab-panel" data-panel="tasks">
     <div class="nav-panel">
       <header class="panel-head"><h2>Tasks</h2><p class="muted">Things waiting on you. Alice's own work is under Activity.</p></header>
+      <p class="err" id="tasksErr" hidden></p>
       <h3 class="group-head">Waiting on you <span class="count" id="woyCount"></span></h3>
       <ul class="card-list" id="woyList"><li class="dim">Loading…</li></ul>
-      <h3 class="group-head">Your to-dos <span class="count" id="todoCount"></span></h3>
-      <ul class="card-list" id="todoList"></ul>
+      <div id="reviewGroup" hidden>
+        <h3 class="group-head">Ready for your review <span class="count" id="reviewCount"></span></h3>
+        <ul class="card-list" id="reviewList"></ul>
+      </div>
+      <div id="notesGroup" hidden>
+        <h3 class="group-head">On your list <span class="count" id="notesCount"></span></h3>
+        <ul class="card-list" id="notesList"></ul>
+      </div>
+      <p class="muted backlog-line" id="tasksFoot"></p>
     </div>
   </section>
 
-  <!-- ACTIVITY — what ALICE is doing: in-flight work, blocked, backlog -->
+  <!-- ACTIVITY — what ALICE is doing. Same data as the status site's
+       "In flight" / "Blocked" / "Done today" tiers. -->
   <section class="tab-panel" data-panel="activity">
     <div class="nav-panel">
       <header class="panel-head"><h2>Activity</h2><p class="muted">What Alice is working on right now.</p></header>
+      <p class="err" id="activityErr" hidden></p>
       <h3 class="group-head">Running now <span class="count" id="runCount"></span></h3>
       <ul class="card-list" id="runList"><li class="dim">Loading…</li></ul>
-      <details class="stalled-group" id="stalledGroup">
-        <summary class="group-head">Stalled · no update in 48h <span class="count" id="stalledCount"></span></summary>
-        <ul class="card-list" id="stalledList"></ul>
-      </details>
+      <h3 class="group-head">In flight <span class="count" id="pipeCount"></span></h3>
+      <ul class="card-list" id="pipeList"></ul>
       <h3 class="group-head">Blocked <span class="count" id="blockedCount"></span></h3>
       <ul class="card-list" id="blockedList"></ul>
-      <p class="muted backlog-line" id="backlogLine"></p>
+      <h3 class="group-head">Done today <span class="count" id="doneCount"></span></h3>
+      <ul class="card-list" id="doneList"></ul>
+      <p class="muted backlog-line" id="activityFoot"></p>
     </div>
   </section>
 
@@ -387,15 +398,13 @@
     <div class="nav-panel"><article class="md-page" id="pageBody"></article></div>
   </section>
 
-  <!-- ABOUT — what Alice knows about you (vault person note, read-only in this prototype) -->
+  <!-- ABOUT — what Alice knows about you (vault person note, read-only) -->
   <section class="tab-panel" data-panel="about">
     <div class="nav-panel">
       <header class="panel-head panel-head-row">
         <div><h2>What Alice knows about you</h2>
           <p class="muted"><span id="aboutPath">—</span> · updated <span id="aboutUpdated">—</span></p></div>
-        <button class="btn-link edit-btn" id="aboutEditBtn" title="Editing is not built yet">✎ Edit</button>
       </header>
-      <p class="about-note" id="aboutEditNote" hidden>Editing isn't wired up yet. Edits will go through the vault lock and keep the note's frontmatter intact.</p>
       <article class="md-page" id="aboutBody"><p class="dim">Loading…</p></article>
     </div>
   </section>

@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_local_backends as vlb  # noqa: E402
+from _nav import open_tab  # noqa: E402
 
 NEW_PASSWORD = "a much longer new passphrase"
 XSS = '<img src="x" id="pwned"> **bold** <script>window.__pwned=1</script>'
@@ -60,7 +61,7 @@ async def run(base: str, out: Path) -> list[str]:
             await page.fill("#password", pw)
             await page.click('.login-form button[type="submit"]')
             try:
-                await page.wait_for_selector(".tabs", timeout=5000)
+                await page.wait_for_selector("#profileBtn", timeout=5000)
                 return True
             except Exception:
                 return False
@@ -88,7 +89,7 @@ async def run(base: str, out: Path) -> list[str]:
             fails.append("seeded reply never rendered")
         await page.screenshot(path=str(out / "02-chat-raw-html-as-text.png"))
 
-        await page.click('.tab[data-tab="account"]')
+        await open_tab(page, 'account')
         add = page.locator("#passkeyAddBtn")
         try:
             await add.wait_for(state="visible", timeout=5000)
@@ -101,11 +102,11 @@ async def run(base: str, out: Path) -> list[str]:
         await page.screenshot(path=str(out / "03-account-passkey-added.png"), full_page=True)
 
         # 2. sign out, sign back in with the passkey
-        await page.click("#logoutBtn")
+        await page.click("#profileBtn"); await page.click("#logoutBtn")
         await page.wait_for_url("**/login")
         await page.click("#passkeyLoginBtn")
         try:
-            await page.wait_for_selector(".tabs", timeout=10000)
+            await page.wait_for_selector("#profileBtn", timeout=10000)
         except Exception:
             fails.append(f"passkey login failed: {await page.locator('#loginError').text_content()}")
         await page.screenshot(path=str(out / "04-signed-in-with-passkey.png"))
@@ -117,9 +118,9 @@ async def run(base: str, out: Path) -> list[str]:
         await op.fill("#username", "jason")
         await op.fill("#password", vlb.PASSWORD)
         await op.click('.login-form button[type="submit"]')
-        await op.wait_for_selector(".tabs", timeout=10000)
+        await op.wait_for_selector("#profileBtn", timeout=10000)
 
-        await page.click('.tab[data-tab="account"]')
+        await open_tab(page, 'account')
         await page.fill("#pwCurrent", vlb.PASSWORD)
         await page.fill("#pwNew", NEW_PASSWORD)
         await page.fill("#pwConfirm", NEW_PASSWORD)
@@ -136,7 +137,7 @@ async def run(base: str, out: Path) -> list[str]:
             fails.append("other browser's session survived the password change")
         await other.close()
 
-        await page.click("#logoutBtn")
+        await page.click("#profileBtn"); await page.click("#logoutBtn")
         await page.wait_for_url("**/login")
         if await password_login(vlb.PASSWORD):
             fails.append("old password still works")
