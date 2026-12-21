@@ -231,6 +231,25 @@ SCENARIOS: dict[str, list[dict]] = {
         {"type": "clip_transcribed", "at": 10200, "capture_start": 8500, "text": "", "noise": True},
         {"type": "tts_ended", "at": 15000},
     ],
+    # The revived reply (A1) plays while his next turn (T2) is in flight; he
+    # talks over it: barge-in, and his new words go out as the next turn
+    # (the old soft utterance's speaker must not stay "speaking" forever).
+    "talk_over_revived_reply": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1500},
+        {"type": "clip_transcribed", "at": 1700, "capture_start": 0, "text": "Tell me about the trip.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 3000},
+        {"type": "vad_start", "at": 5000}, {"type": "vad_end", "at": 6000},
+        {"type": "clip_transcribed", "at": 6200, "capture_start": 5000, "text": "And the hotel",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "reply_arrived", "at": 6300, "kind": "reply", "turn": 1, "key": "A1"},
+        {"type": "fire", "at": 7500},
+        {"type": "tts_started", "at": 7600},
+        {"type": "vad_start", "at": 8000}, {"type": "vad_end", "at": 9000},
+        {"type": "clip_transcribed", "at": 9200, "capture_start": 8000, "text": "Okay stop, what about food?",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 12000},
+    ],
     "resume_after_reply_new_turn": [
         {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
         {"type": "clip_transcribed", "at": 1200, "capture_start": 0, "text": "Hi.",
@@ -753,3 +772,11 @@ def test_baby_crying_while_thinking_keeps_turn_and_reply_speaks(out):
     assert o["snaps"][0]["canSpeak"] is True                            # crying holds no floor
     assert _fx(o, "play") and not _fx(o, "stop_tts")
     assert o["turns"]["1"]["status"] == "answered" and o["alice"] == "idle"
+
+
+def test_talk_over_revived_reply_barges_and_sends(out):
+    o = out["talk_over_revived_reply"]
+    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"A1": "speak"}
+    assert [e["why"] for e in _fx(o, "stop_tts")] == ["barge-in"]
+    sends = [s["text"] for s in _fx(o, "send")]
+    assert sends == ["Tell me about the trip.", "And the hotel", "Okay stop, what about food?"]
