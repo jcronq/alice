@@ -278,9 +278,11 @@ def test_typing_collapses_composer_on_iphone(base):
                  && r.querySelector('.voice-btn.stop').hidden === false; }""")
         # Blur with text: stays compact. Blur empty: everything back.
         pg.evaluate("() => document.querySelector('alice-chat').shadowRoot.querySelector('textarea').blur()")
+        pg.wait_for_timeout(500)
         assert _composer_state(pg)["typing"] is True
         ta.fill("")
         pg.evaluate("() => document.querySelector('alice-chat').shadowRoot.querySelector('textarea').blur()")
+        pg.wait_for_timeout(500)
         back = _composer_state(pg)
         assert back["typing"] is False and back["attach"] and back["voice"] and back["status"]
         assert not pg.errors, pg.errors

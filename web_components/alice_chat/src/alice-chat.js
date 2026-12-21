@@ -1805,9 +1805,17 @@ export class AliceChatElement extends HTMLElement {
     });
     this._textarea.addEventListener("paste", this._onPaste.bind(this));
     this._textarea.addEventListener("input", () => this._paintComposerTools());
-    // Typing collapse (touch): focus in/out repaints the composer.
-    this._textarea.addEventListener("focus", () => this._paintComposerTools());
-    this._textarea.addEventListener("blur", () => this._paintComposerTools());
+    // Typing collapse (touch): focus in/out repaints the composer. Leaving
+    // is deferred so the layout doesn't jump under the tap that blurred the
+    // box (the tap must land where the finger is: ✕, a bubble button, …).
+    this._form.addEventListener("focusin", () => {
+      clearTimeout(this._typingBlurT);
+      this._paintComposerTools();
+    });
+    this._form.addEventListener("focusout", () => {
+      clearTimeout(this._typingBlurT);
+      this._typingBlurT = setTimeout(() => this._paintComposerTools(), 350);
+    });
     this._fileInput.addEventListener("change", this._onFiles.bind(this));
     this._clearBtn.addEventListener("click", () => this.clear());
     this._log.addEventListener("scroll", () => {
@@ -3267,7 +3275,11 @@ export class AliceChatElement extends HTMLElement {
     f.classList.toggle("empty", !this._textarea.value.trim() && !(this._attachments || []).length);
     f.classList.toggle("typing", composerTyping({
       touch: this._touchUi(),
-      focused: this._shadow.activeElement === this._textarea,
+      // The box itself, or (already compact) anything left in the composer
+      // — e.g. Send / the reply ✕ — so a tap there doesn't reflow it.
+      focused: this._shadow.activeElement === this._textarea
+        || (f.classList.contains("typing") && !!this._shadow.activeElement
+            && f.contains(this._shadow.activeElement)),
       hasText: !!this._textarea.value.trim(),
       voiceActive: !!(this._conv || this._listen || this._rec),
     }));
