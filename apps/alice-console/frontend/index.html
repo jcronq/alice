@@ -339,7 +339,7 @@
           <span class="avatar-xl" id="avatarPreview"><span id="avatarInitialXl">J</span><img class="avatar-img" id="avatarImgXl" alt="Your profile picture" hidden></span>
           <div class="account-actions">
             <label class="btn-primary avatar-pick" for="avatarFile">Choose picture</label>
-            <input type="file" id="avatarFile" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" hidden>
+            <input type="file" id="avatarFile" accept="image/*,.heic,.heif,.avif" hidden>
             <button type="button" class="btn-link btn-danger" id="avatarRemoveBtn" hidden>Remove</button>
           </div>
         </div>
@@ -451,6 +451,25 @@
 </div>
 
 <!-- modals -->
+<div class="modal avatar-crop-modal" id="avatarCropModal" role="dialog" aria-modal="true" aria-labelledby="avatarCropTitle" hidden>
+  <div class="modal-card avatar-crop-card">
+    <h3 id="avatarCropTitle">Position your picture</h3>
+    <p class="muted avatar-crop-hint">Drag to move · pinch, scroll or use the slider to zoom.</p>
+    <div class="avatar-crop-stage" id="avatarCropStage" tabindex="0" aria-label="Crop area — arrow keys move, + and − zoom">
+      <img id="avatarCropImg" alt="" draggable="false" hidden>
+      <div class="avatar-crop-mask" aria-hidden="true"></div>
+      <div class="avatar-crop-status" id="avatarCropStatus">Loading…</div>
+    </div>
+    <label class="avatar-crop-zoom"><span aria-hidden="true">−</span>
+      <input type="range" id="avatarCropZoom" min="1" max="5" step="0.01" value="1" aria-label="Zoom">
+      <span aria-hidden="true">+</span></label>
+    <p id="avatarCropMsg" class="account-msg" hidden></p>
+    <div class="modal-actions">
+      <button type="button" class="btn-link" id="avatarCropCancel">Cancel</button>
+      <button type="button" class="btn-primary" id="avatarCropSave" disabled>Save</button>
+    </div>
+  </div>
+</div>
 <div class="modal" id="confirmModal" hidden>
   <div class="modal-card">
     <h3 id="confirmTitle">Confirm</h3>

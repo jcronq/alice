@@ -6,8 +6,8 @@ pyyaml
 ruamel.yaml
 python-multipart
 webauthn
-Pillow           # profile picture (backend/avatar.py): decode, crop, webp
-pillow-heif      # iPhone HEIC uploads; avatar.py degrades to "pick a JPEG" without it
+Pillow>=11.2     # profile picture (backend/avatar.py): decode (native AVIF since 11.2), crop, webp
+pillow-heif      # iPhone HEIC/HEIF (incl. 10-bit); avatar.py says "HEIC unsupported" without it
 # voice mode (backend/voice.py): local CPU STT + TTS
 faster-whisper   # clip decode (PyAV) + ALICE_CONSOLE_STT=whisper
 onnx-asr[cpu,hub]  # Parakeet TDT STT

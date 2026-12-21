@@ -1525,6 +1525,37 @@ table.channels-table select {
 .avatar-edit { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
 .avatar-edit .account-actions { margin: 0; display: flex; gap: 0.8rem; align-items: center; }
 .avatar-pick { cursor: pointer; display: inline-block; }
+/* crop dialog (account.js): square stage, circle mask = what the avatar shows */
+.avatar-crop-modal { z-index: 1100; padding: max(12px, env(safe-area-inset-top, 0px)) 12px max(12px, env(safe-area-inset-bottom, 0px)); }
+.avatar-crop-card {
+  width: min(400px, 100%); min-width: 0; max-width: 400px;
+  max-height: 100%; overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 0.6rem;
+}
+.avatar-crop-card h3, .avatar-crop-card p.avatar-crop-hint { margin: 0; }
+.avatar-crop-hint { font-size: 0.85rem; }
+.avatar-crop-stage {
+  position: relative; overflow: hidden; flex: none;
+  width: min(100%, 340px, calc(100dvh - 260px)); min-width: 200px; aspect-ratio: 1; margin: 0 auto;
+  background: #0b0d10; border-radius: 6px; touch-action: none; user-select: none; -webkit-user-select: none;
+  cursor: grab; outline-offset: 2px;
+}
+.avatar-crop-stage.dragging { cursor: grabbing; }
+.avatar-crop-stage img {
+  position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0;
+  pointer-events: none; -webkit-user-drag: none;
+}
+.avatar-crop-stage img[hidden] { display: none; }
+.avatar-crop-mask {
+  position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  box-shadow: 0 0 0 9999px rgba(8, 10, 14, 0.55); outline: 2px solid rgba(255, 255, 255, 0.75); outline-offset: -1px;
+}
+.avatar-crop-status { position: absolute; inset: 0; display: grid; place-items: center; color: #cfd6e0; font-size: 0.9rem; pointer-events: none; }
+.avatar-crop-status[hidden] { display: none; }
+.avatar-crop-zoom { display: flex; align-items: center; gap: 0.6rem; color: var(--text-muted); font-size: 1.1rem; }
+.avatar-crop-zoom input { flex: 1; min-width: 0; }
+.avatar-crop-card .modal-actions { margin-top: 0.2rem; }
+.avatar-crop-card .modal-actions button { min-height: 40px; padding-left: 1rem; padding-right: 1rem; }
 .menu-item {
   display: flex; width: 100%; align-items: baseline; justify-content: space-between; gap: 1rem;
   text-align: left; padding: 0.5rem 0.65rem; border-radius: var(--radius);
