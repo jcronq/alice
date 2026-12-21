@@ -331,6 +331,13 @@ const HTML = `
     <span class="working-label">Alice is working…</span>
   </div>
   <form class="chat-composer" part="composer" autocomplete="off">
+    <div class="edit-strip" part="edit-strip" hidden>
+      <span class="edit-strip-body">
+        <span class="edit-strip-head"><b>✎ Editing</b> <span class="edit-strip-quote"></span></span>
+        <span class="edit-strip-note" aria-live="polite"></span>
+      </span>
+      <button type="button" class="edit-strip-x" aria-label="Cancel edit" title="Cancel edit">✕</button>
+    </div>
     <div class="reply-strip" part="reply-strip" hidden>
       <span class="reply-strip-body"></span>
       <button type="button" class="reply-strip-x" aria-label="Cancel reply" title="Cancel reply">✕</button>
@@ -1419,6 +1426,23 @@ const STYLE = `
   background: rgba(255,255,255,0.05); border-radius: 6px; font-size: 0.82rem;
 }
 .reply-strip[hidden] { display: none; }
+/* Editing one of the messages in the normal composer (Signal / iMessage
+   style): who + snippet of the original, a status note, ✕ cancels. */
+.edit-strip {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 6px;
+  padding: 6px 6px 6px 10px; border-left: 3px solid #e0a040;
+  background: rgba(224,160,64,0.10); border-radius: 6px; font-size: 0.82rem;
+}
+.edit-strip[hidden] { display: none; }
+.edit-strip-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.edit-strip-head { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ac-muted); }
+.edit-strip-head b { color: var(--ac-fg); font-weight: 600; }
+.edit-strip-note { color: var(--ac-muted); font-size: 0.78rem; line-height: 1.3; }
+.edit-strip-note:empty { display: none; }
+.edit-strip-note.err { color: #e06060; }
+.edit-strip-x { min-width: 44px; min-height: 44px; border: 0; background: transparent;
+  color: var(--ac-fg); font-size: 1rem; cursor: pointer; border-radius: 6px; flex: 0 0 auto; }
+.chat-bubble.editing { opacity: 0.55; outline: 2px dashed #e0a040; outline-offset: 2px; }
 .reply-strip-body { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; color: var(--ac-muted); }
 .reply-strip-body b { color: var(--ac-fg); font-weight: 600; }
@@ -1721,6 +1745,11 @@ export class AliceChatElement extends HTMLElement {
     // Event wiring
     this._form.addEventListener("submit", this._onSubmit.bind(this));
     this._textarea.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && this._edit) {
+        e.preventDefault();
+        this._cancelEdit();
+        return;
+      }
       if (shouldSubmitOnKey(e)) {
         e.preventDefault();
         this._form.requestSubmit();
@@ -2003,6 +2032,12 @@ export class AliceChatElement extends HTMLElement {
       this._renderRow(payload.row);
       return;
     }
+    if (payload.type === "chat.removed") {
+      // A queued message taken back for editing (maybe in another tab).
+      this._dropRendered(r => (payload.id && r.id === payload.id)
+        || (payload.client_id && r.client_id === payload.client_id));
+      return;
+    }
     if (payload.type === "chat.reset") {
       // The display log was rewritten (rewind / edit / delete, maybe from
       // another tab): drop everything and re-fetch.
@@ -2026,6 +2061,9 @@ export class AliceChatElement extends HTMLElement {
       if (cont) raw = {...raw, text: cont.text, continues_text: cont.prev, _rawText: raw.text};
     }
     const row = normalizeRow(raw);
+    // Taken back for editing (queued): a history poll that raced the
+    // cancel must not bring it back.
+    if (this._removedKeys && this._removedKeys.has(chatRowKey(row))) return;
     if (row.variant === "trace") {
       const at = parseAt(row.at);
       if (at && this._cutoff && at < this._cutoff) return;
@@ -2716,6 +2754,7 @@ export class AliceChatElement extends HTMLElement {
   // ── send path ──
   async _onSubmit(e) {
     e.preventDefault();
+    if (this._edit) { await this._submitEdit(); return; }
     const text = this._textarea.value.trim();
     if (!text && !this._attachments.length) return;
     this._textarea.value = "";
@@ -3315,6 +3354,7 @@ export class AliceChatElement extends HTMLElement {
     if (!this._replyWired) {
       this._replyWired = true;
       this._shadow.querySelector(".reply-strip-x").addEventListener("click", () => this._clearReply());
+      this._shadow.querySelector(".edit-strip-x").addEventListener("click", () => this._cancelEdit());
       this._wireSwipeReply();
     }
     log.classList.toggle("actions-on", this._menuOn);
@@ -3551,7 +3591,11 @@ export class AliceChatElement extends HTMLElement {
     if (this._canMutate(row)) {
       items.push(
         this._btn("↶ Rewind to here", "", () => this._sheetConfirm("rewind"), "rewind"),
-        this._btn(mine ? "✎ Edit & resend" : "✎ Edit", "", () => this._sheetEdit(), "edit"),
+        this._btn(mine ? "✎ Edit & resend" : "✎ Edit", "", () => {
+          const r = row, el = this._sheetEl;
+          this._closeMenu();
+          this._startEdit(r, el);
+        }, "edit"),
         this._btn("✕ Delete", "danger", () => this._sheetConfirm("delete"), "delete"),
       );
     }
@@ -3635,33 +3679,212 @@ export class AliceChatElement extends HTMLElement {
     go.focus({preventScroll: true});
   }
 
-  async _sheetEdit() {
-    const row = this._sheetRow;
-    const ta = document.createElement("textarea");
+  // ── Edit in the composer ──
+  // Edit loads the message into the normal input (caret at the end) with an
+  // "✎ Editing" strip above it; Send saves. The draft that was in the input
+  // comes back afterwards (cancel or save).
+  //  * A delivered message: Send = the rewind/edit mutation (Jason's own
+  //    rows are then resent), same as the old sheet's "Save & resend".
+  //  * A queued message (not yet delivered): Edit takes it out of the queue
+  //    at once (POST cancel-url), so it can't reach Alice while he types.
+  //    Send queues the edited text as a normal send; ✕ re-queues the
+  //    original. If it was delivered just as he tapped Edit, the server
+  //    says so and the edit falls back to the delivered path.
+  get _cancelUrl() {
+    const a = this.getAttribute("cancel-url");
+    if (a) return a;
+    const m = this._mutateUrl;
+    return m && /\/mutate$/.test(m) ? m.replace(/\/mutate$/, "/cancel-queued") : "";
+  }
+
+  _isQueuedRow(row) {
+    return !!row && row.from === "jason" && !!row.queued && !row._pending
+      && !(row.attachments && row.attachments.length) && !!this._cancelUrl;
+  }
+
+  _replyOf(row) {
+    return row && row.reply_to
+      ? {at: String(row.reply_to), quote: row.reply_quote || "", label: row.reply_label || ""}
+      : null;
+  }
+
+  async _startEdit(row, el) {
+    if (!row) return;
+    if (this._edit) await this._cancelEdit();
+    this._clearReply();
+    const ta = this._textarea;
+    const edit = {row, el: el || null, draft: ta.value, mode: "delivered", pull: null, busy: false};
+    this._edit = edit;
     ta.value = String(row.text || "");
-    ta.setAttribute("aria-label", "Edited message");
-    const note = this._note("");
-    const save = this._btn(row.from === "jason" ? "Save & resend" : "Save", "primary",
-      () => {
-        const t = ta.value.trim();
-        if (!t) { note.textContent = "Message can't be empty."; return; }
-        this._apply("edit", t);
-      }, "confirm");
-    const r2 = document.createElement("div");
-    r2.className = "sheet-row";
-    r2.append(this._btn("Back", "", () => this._sheetActions(), "back"), save);
-    this._sheetBody(ta, note, r2);
-    ta.focus({preventScroll: true});
+    this._paintComposerTools();
+    ta.dispatchEvent(new Event("input", {bubbles: true}));
+    const strip = this._shadow.querySelector(".edit-strip");
+    const who = row.from === "jason" ? "You" : "Alice";
+    strip.querySelector(".edit-strip-quote").textContent = `${who} · ${fmtWhen(row.at)} “${replyPreview(row, 140)}”`;
+    strip.hidden = false;
+    this._form.classList.add("editing");
+    const send = this._shadow.querySelector('[part="btn-send"]');
+    if (send) send.textContent = "Save";
     try {
-      const preview = await this._preview("edit", ta.value || "x");
-      if (this._sheetRow !== row) return;
-      note.textContent = describeMutation("edit", row, preview)
-        + (preview.busy ? " Alice is mid-turn — wait until she's done." : "");
-      save.disabled = !!preview.busy;
+      ta.focus({preventScroll: true});
+      const n = ta.value.length;
+      ta.setSelectionRange(n, n);
+    } catch {}
+    this._emit("alice-chat-edit-start", {row, queued: !!row.queued});
+    if (this._isQueuedRow(row)) {
+      edit.mode = "pulling";
+      if (edit.el) edit.el.classList.add("editing");
+      this._editNote("Taking it out of the queue…");
+      edit.pull = this._pullQueued(edit);
+      await edit.pull;
+    } else {
+      this._editPreview(edit);
+    }
+  }
+
+  _editNote(text, err = false) {
+    const n = this._shadow.querySelector(".edit-strip-note");
+    if (!n) return;
+    n.textContent = text || "";
+    n.classList.toggle("err", !!err);
+  }
+
+  async _pullQueued(edit) {
+    let status = 0, data = {};
+    try {
+      const r = await fetch(this._cancelUrl, {
+        method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({target: this._targetOf(edit.row)}),
+      });
+      status = r.status;
+      data = await r.json().catch(() => ({}));
     } catch (e) {
-      note.className = "sheet-err";
-      note.textContent = String(e.message || e);
-      save.disabled = true;
+      data = {detail: String(e.message || e)};
+    }
+    if (this._edit !== edit) {
+      // Cancelled while the pull was in flight: put the original back.
+      if (status === 200) await this._doSend(String(edit.row.text || ""), {reply: this._replyOf(edit.row)});
+      return;
+    }
+    if (status === 200) {
+      edit.mode = "queued";
+      const row = edit.row;
+      this._dropRendered(r => r === row || (row.id && r.id === row.id)
+        || (row.client_id && r.client_id === row.client_id));
+      this._editNote("Out of the queue. Save queues your edit; ✕ puts the original back.");
+      this._emit("alice-chat-queued-cancelled", {row});
+      return;
+    }
+    // Delivered just as Edit was tapped (409), or the cancel failed: the
+    // message is with Alice (or will be) — edit it the delivered way.
+    edit.mode = "delivered";
+    if (edit.el) edit.el.classList.remove("editing");
+    edit.row = {...edit.row, queued: false};
+    const why = status === 409 || (data && data.delivered)
+      ? "Alice got this one just before you tapped Edit."
+      : `Couldn't take it out of the queue (${(data && (data.detail || data.error)) || "HTTP " + status}).`;
+    this._editNote(why + " Save will rewind and resend it once she's done with this turn.");
+    this._emit("alice-chat-queued-delivered", {row: edit.row, status});
+  }
+
+  async _editPreview(edit) {
+    if (!this._mutateUrl) return;
+    try {
+      const r = await fetch(this._mutateUrl, {
+        method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({action: "preview", op: "edit", target: this._targetOf(edit.row),
+                              text: String(edit.row.text || "") || "x"}),
+      });
+      const p = await r.json().catch(() => ({}));
+      if (this._edit !== edit || edit.mode !== "delivered") return;
+      if (!r.ok) { this._editNote(p.detail || p.error || ("HTTP " + r.status), true); return; }
+      this._editNote(describeMutation("edit", edit.row, p)
+        + (p.busy ? " Alice is mid-turn — Save works once she's done." : ""));
+    } catch {}
+  }
+
+  // Leave edit mode and put the pre-edit draft back in the input.
+  _endEdit() {
+    const edit = this._edit;
+    this._edit = null;
+    const strip = this._shadow.querySelector(".edit-strip");
+    if (strip) strip.hidden = true;
+    this._editNote("");
+    this._form?.classList.remove("editing");
+    const send = this._shadow.querySelector('[part="btn-send"]');
+    if (send) send.textContent = "Send";
+    if (edit && edit.el) edit.el.classList.remove("editing");
+    if (edit) {
+      this._textarea.value = edit.draft || "";
+      this._textarea.dispatchEvent(new Event("input", {bubbles: true}));
+    }
+    this._paintComposerTools();
+    return edit;
+  }
+
+  async _cancelEdit() {
+    const edit = this._edit;
+    if (!edit || edit.busy) return;
+    if (edit.mode === "pulling" && edit.pull) await edit.pull;
+    if (this._edit !== edit) return;
+    this._endEdit();
+    this._emit("alice-chat-edit-cancel", {row: edit.row});
+    if (edit.mode === "queued") {
+      // Taken out of the queue for this edit: queue the original again.
+      await this._doSend(String(edit.row.text || ""), {reply: this._replyOf(edit.row)});
+    }
+  }
+
+  async _submitEdit() {
+    const edit = this._edit;
+    if (!edit || edit.busy) return;
+    const text = this._textarea.value.trim();
+    if (!text) { this._editNote("Message can't be empty.", true); return; }
+    if (edit.mode === "pulling" && edit.pull) await edit.pull;
+    if (this._edit !== edit) return;
+    if (edit.mode === "queued") {
+      this._endEdit();
+      this._voiceSentAt = 0;
+      if (this._conv) this._convStop("typed");
+      await this._doSend(text, {reply: this._replyOf(edit.row)});
+      return;
+    }
+    edit.busy = true;
+    this._editNote("Saving…");
+    let data;
+    try {
+      const r = await fetch(this._mutateUrl, {
+        method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({action: "edit", target: this._targetOf(edit.row), text}),
+      });
+      data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || data.error || ("HTTP " + r.status));
+    } catch (e) {
+      edit.busy = false;
+      if (this._edit === edit) this._editNote(`Not saved: ${String(e.message || e)}`, true);
+      this._emit("alice-chat-error", {phase: "mutate", error: String(e)});
+      return;
+    }
+    this._endEdit();
+    this._emit("alice-chat-mutate", {action: "edit", row: edit.row, result: data});
+    await this._reloadAll();
+    if (data.resend) await this._doSend(text);
+  }
+
+  // Remove rendered bubbles whose row matches ``pred`` (and keep a later
+  // poll from re-adding them).
+  _dropRendered(pred) {
+    this._removedKeys = this._removedKeys || new Set();
+    for (const [k, el] of Array.from(this._rendered)) {
+      const r = el && el._row;
+      if (r && pred(r)) {
+        el.remove();
+        this._rendered.delete(k);
+        this._removedKeys.add(k);
+      }
     }
   }
 

@@ -38,6 +38,11 @@ pytest -q web_components/alice_chat/tests/
   has the wiring but behind WebKit's `UseMicrophoneMuteStatusAPI` pref,
   default OFF since Feb 2025 (bugs.webkit.org/287539). The handler is wired
   so it starts working the day a browser turns it on.
+- `test_edit_composer_playwright.py` — Edit in the normal composer ("✎ Editing"
+  strip, Save, ✕ restores the draft); a queued message leaves the queue when the
+  editor opens and is re-queued on Save / ✕; the delivered race falls back to
+  rewind/edit; at 390x844 with a simulated keyboard the input and strip stay in
+  the visual viewport. Desktop 1440 + phone 390 touch, local fake backend.
 - `test_fit_viewport_vv_playwright.py` — the fit-viewport manager against a
   FAKE `window.visualViewport` (iOS event order real browsers can't produce):
   keyboard closes with vv still shrunk/offset and no settled event → full
