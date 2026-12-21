@@ -1378,6 +1378,23 @@ def _is_chat_surface(body: str) -> bool:
     return _CHAT_SURFACE_TYPE.search(front) is not None
 
 
+_CHAT_THREAD = re.compile(r"^chat_thread:\s*(\S+)\s*$", re.M)
+
+
+def _chat_surface_thread(body: str) -> Optional[str]:
+    """The non-default ``chat_thread:`` of a status-chat surface (a
+    console principal's own thread, e.g. ``katie``), else ``None``.
+    ``jason`` / absent = Jason's default thread."""
+    front = body.split("\n---", 1)[0]
+    m = _CHAT_THREAD.search(front)
+    if not m:
+        return None
+    thread = m.group(1).strip().strip("\"'")
+    if not thread or thread == "jason":
+        return None
+    return thread
+
+
 def _claim_chat_surface(path: pathlib.Path, body: str) -> bool:
     """Claim a status-chat surface for delivery (vs. its sender's Edit
     taking it back — :mod:`status_site.chat_claim`). True = run the turn.
@@ -1435,7 +1452,11 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     # setup failure (begin_chat_status, re.search) can't leak the flag
     # into subsequent turns (review finding #2, max-effort pass).
     prev_is_chat = getattr(ctx, "_current_turn_is_status_chat", False)
-    is_chat_turn = _is_chat_surface(body)
+    # A principal's own console thread (``chat_thread: katie``): her turn
+    # gets no working-status / trace rows (those feed Jason's thread) and
+    # isn't a "status-chat turn" for presence suppression — Jason's
+    # focused tab must never swallow a Signal meant for her.
+    is_chat_turn = _is_chat_surface(body) and _chat_surface_thread(body) is None
     ctx._current_turn_kind = "surface"
     try:
         ctx._current_turn_is_status_chat = is_chat_turn
@@ -1453,7 +1474,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         # chat surface's frontmatter) → lower thinking for this turn.
         vm = (
             _CHAT_VOICE_MODE.search(body.split("\n---", 1)[0])
-            if is_chat_turn
+            if _is_chat_surface(body)
             else None
         )
         await ctx._run_turn(
