@@ -464,7 +464,7 @@ class ModernMudTransport:
             await ctx.emit(RunError(message=error))
             return
         if not text.strip():
-            text = "(Alice finished without a reply.)"
+            text = "(no reply)"
         mid = f"{input.run_id}.m0"
         await ctx.emit(TextMessageStart(message_id=mid))
         await ctx.emit(TextMessageContent(message_id=mid, delta=text))
