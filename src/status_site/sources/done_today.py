@@ -18,6 +18,8 @@ double-append.
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -27,6 +29,7 @@ from typing import Callable, Iterable, Sequence
 from alice_forge.review_queue_renderer import (
     DEFAULT_REPOS_PR,
     _coerce_repos,
+    _default_runner,
     _load_config,
     age_str,
     gh,
@@ -151,6 +154,90 @@ def resolved_today(records: Sequence[dict], today: date) -> list[dict]:
     return out
 
 
+# Speaking edits an ask by resolving the old one and posting the new
+# text in the same breath (``waiting-ask --replace``, or by hand: the
+# new ask's ``created`` lands within a few seconds of the old one's
+# ``resolved_at``). Those versions are not separate finished work.
+SUPERSEDE_WINDOW_S = 10.0
+_BOLD_HEAD_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\[[ xX]\]\s+)?\*\*(.+?)\*\*")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+
+
+def ask_title(text: str) -> str:
+    """The ask's verb title: the bold headline (``**Turn off X**: …`` →
+    ``Turn off X``), else the headline up to its first colon. Markdown
+    links collapse to their label; emphasis / code marks are dropped."""
+    head = next((ln.strip() for ln in str(text or "").splitlines() if ln.strip()), "")
+    m = _BOLD_HEAD_RE.match(head)
+    title = m.group(1) if m else head.split(": ", 1)[0]
+    title = _MD_LINK_RE.sub(r"\1", title)
+    return re.sub(r"[*_`]+", "", title).strip().rstrip(":").strip()
+
+
+def _title_key(text: str) -> str:
+    return " ".join(re.sub(r"[^0-9a-z]+", " ", ask_title(text).lower()).split())
+
+
+def _ts(raw: object) -> float | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def superseded_ids(asks: Sequence[dict]) -> set[str]:
+    """Ids of asks replaced by a later version of themselves.
+
+    An ask is superseded when it was resolved with ``resolution:
+    superseded``, when a later ask names it in ``supersedes``, or when
+    it was resolved without a resolution (Speaking's CLI path, not
+    Jason's Done button) and another ask was created within
+    :data:`SUPERSEDE_WINDOW_S` of that moment."""
+    out: set[str] = set()
+    created = [(_ts(a.get("created")), str(a.get("id") or "")) for a in asks if isinstance(a, dict)]
+    for a in asks:
+        if not isinstance(a, dict):
+            continue
+        sup = a.get("supersedes")
+        if isinstance(sup, str) and sup:
+            out.add(sup)
+        aid = str(a.get("id") or "")
+        if not a.get("resolved") or not aid:
+            continue
+        if a.get("resolution") == "superseded":
+            out.add(aid)
+            continue
+        if a.get("resolution"):
+            continue
+        done = _ts(a.get("resolved_at"))
+        if done is None:
+            continue
+        if any(t is not None and other != aid and -1.0 <= t - done <= SUPERSEDE_WINDOW_S
+               for t, other in created):
+            out.add(aid)
+    return out
+
+
+def dedupe_resolved(resolved: Sequence[dict], all_asks: Sequence[dict]) -> list[dict]:
+    """Resolved-today asks with superseded versions and same-title
+    repeats removed; keeps the first (newest, as ``resolved_today``
+    sorts) of each normalized title."""
+    gone = superseded_ids(all_asks)
+    seen: set[str] = set()
+    out: list[dict] = []
+    for a in resolved:
+        if str(a.get("id") or "") in gone:
+            continue
+        key = _title_key(str(a.get("text") or ""))
+        if key and key in seen:
+            continue
+        seen.add(key)
+        out.append(a)
+    return out
+
+
 def _render_pr_line(pr: MergedPR) -> str:
     return (
         f"- [{pr.repo}#{pr.number}]({pr.url}) — {pr.title} — "
@@ -268,6 +355,53 @@ def repos_pr_from_config(cfg_loader=_load_config) -> list[str]:
     """Reuse #622's config key for the repo list."""
     cfg = cfg_loader()
     return _coerce_repos(cfg.get("repos_pr"), DEFAULT_REPOS_PR)
+
+
+EXTRA_REPOS_ENV = "STATUS_SITE_DONE_TODAY_REPOS"
+_SLUG_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
+
+
+def done_today_repos(cfg_loader=_load_config, env: dict | None = None) -> list[str]:
+    """``repos_pr`` (default: the forge repos) plus any extra repos in
+    ``$STATUS_SITE_DONE_TODAY_REPOS`` (comma-separated) — repos whose
+    merges belong in Done today without the forge watching them."""
+    env = os.environ if env is None else env
+    out = repos_pr_from_config(cfg_loader)
+    for s in str(env.get(EXTRA_REPOS_ENV) or "").split(","):
+        s = s.strip()
+        if _SLUG_RE.match(s) and s not in out:
+            out.append(s)
+    return out
+
+
+def fetch_done_prs(
+    repos: Sequence[str],
+    *,
+    today: date | None = None,
+    runner: SubprocessRunner | None = None,
+    db_path: Path | None = None,
+) -> tuple[list[MergedPR], list[str]]:
+    """Merged-today PRs across ``repos``: the state DB for the repos it
+    mirrors (gh_poll only mirrors the forge repos), ``gh`` for the rest.
+    In ``gh`` read mode everything goes through ``gh``."""
+    gh_runner = runner or _default_runner
+    if _db_readers.read_from() != _db_readers.MODE_DB:
+        return fetch_merged_prs(repos, today=today, runner=gh_runner)
+    mirrored = _db_readers.mirrored_pr_repos(db_path)
+    in_db = [r for r in repos if r in mirrored]
+    rest = [r for r in repos if r not in mirrored]
+    items: list[MergedPR] = []
+    failed: list[str] = []
+    if in_db:
+        got, bad = _db_readers.fetch_merged_prs_from_db(in_db, today=today, db_path=db_path)
+        items += got  # type: ignore[arg-type]
+        failed += bad
+    if rest:
+        got, bad = fetch_merged_prs(rest, today=today, runner=gh_runner)
+        items += got
+        failed += bad
+    items.sort(key=lambda p: p.merged_at, reverse=True)
+    return items, failed
 
 
 def _dumps(obj: object) -> str:

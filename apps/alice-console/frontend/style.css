@@ -1649,6 +1649,12 @@ table.channels-table select {
 .wait-link:hover { text-decoration: underline; }
 .backlog-line { margin-top: 1rem; }
 .stalled-group summary { cursor: pointer; list-style: none; }
+.stalled-group summary::-webkit-details-marker, .done-ask-more > summary::-webkit-details-marker { display: none; }
+.stale-card { opacity: 0.75; }
+/* Done-today asks: title only; tap expands the full (markdown) ask. */
+.done-ask-more > summary { cursor: pointer; list-style: none; }
+.done-ask-more > summary::after { content: " ▸"; color: var(--text-dim); font-weight: 400; }
+.done-ask-more[open] > summary::after { content: " ▾"; }
 .stalled-group summary::before { content: "▸ "; } .stalled-group[open] summary::before { content: "▾ "; }
 .md-page { line-height: 1.6; }
 .md-page h1 { font-size: 1.4rem; } .md-page h2 { margin-top: 1.4rem; }

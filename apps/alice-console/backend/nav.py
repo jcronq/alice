@@ -14,7 +14,9 @@ the shared status key the Chat tab already uses). One fetch, cached
 * **Activity** (Alice's) = ``in_flight`` (Speaking's background workers,
   running agents, in-flight pipeline issues, open surfaces) + ``blocked`` +
   ``done_today`` (finished workers with PR links, merged PRs, asks), plus
-  a read-only "Waiting on you" echo of the Tasks cards.
+  a read-only "Waiting on you" echo of the Tasks cards. Pipeline / blocked
+  rows nobody has touched for a week with no worker on them move to
+  ``stale`` (collapsed in the UI, with the reason).
 
 The status site splits those tiers by who owns the next action, so the
 two views are disjoint by construction (Activity's "Waiting on you" is a
@@ -241,6 +243,69 @@ def _worker_prs(raw: Any) -> list[dict[str, str]]:
     return out
 
 
+# A pipeline row is "stale" once nothing has touched it for a week AND
+# nothing is working it: the status site's liveness check found no worker
+# ("worker vanished — …"), or it still claims an in-flight state. Stale
+# rows leave the live lists for a collapsed "Stale" group.
+STALE_AFTER_S = 7 * 86400
+_GONE_RE = re.compile(r"worker vanished|no live signal|worker gone", re.I)
+_BOLD_HEAD_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\[[ xX]\]\s+)?\*\*(.+?)\*\*")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+
+
+def _days(sec: float) -> str:
+    return f"{int(sec // 86400)}d"
+
+
+def stale_reason(row: dict, inflight: bool = False) -> str:
+    """Why an Activity pipeline/blocked row is stale (``""`` = still live)."""
+    age = _num(row.get("age_seconds"))
+    if age is None or age < STALE_AFTER_S:
+        return ""
+    reason = str(row.get("reason") or "")
+    if _GONE_RE.search(reason):
+        return f"{reason} · untouched {_days(age)}"
+    if inflight:
+        return f"no worker activity for {_days(age)}"
+    return ""
+
+
+def ask_title(text: str) -> str:
+    """Ask markdown → its plain verb title: the bold headline
+    (``**Turn off X**: …`` → ``Turn off X``), else the headline up to its
+    first colon; links collapse to their label, emphasis marks dropped."""
+    head = next((ln.strip() for ln in str(text or "").splitlines() if ln.strip()), "")
+    m = _BOLD_HEAD_RE.match(head)
+    title = m.group(1) if m else head.split(": ", 1)[0]
+    title = _MD_LINK_RE.sub(r"\1", title)
+    return re.sub(r"[*_`]+", "", title).strip().rstrip(":").strip()
+
+
+def _ask_key(title: str) -> str:
+    return " ".join(re.sub(r"[^0-9a-z]+", " ", title.lower()).split())
+
+
+def done_asks(raw: Any) -> list[dict]:
+    """``done_today.asks_resolved`` → compact done items: plain ``title``
+    plus the full markdown (``md``) for tap-to-expand. Re-posted versions
+    of one ask (same normalized title) show once — the first, newest."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for a in raw if isinstance(raw, list) else []:
+        if not isinstance(a, dict):
+            continue
+        text = str(a.get("text") or "").strip()
+        full = str(a.get("md") or text).strip()
+        title = str(a.get("title") or "").strip() or ask_title(text) or "(unnamed ask)"
+        key = _ask_key(title)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"kind": "ask", "id": str(a.get("id") or ""), "title": title,
+                    "md": full if full != title else "", "link": "", "repo": "", "number": None})
+    return out
+
+
 def activity_view(snap: dict, now: float | None = None) -> dict:
     """``in_flight`` + ``blocked`` + ``done_today`` (+ waiting-on-you asks)
     → the Activity payload.
@@ -273,8 +338,18 @@ def activity_view(snap: dict, now: float | None = None) -> dict:
         "label": s.get("label") or s.get("slug") or "", "type": s.get("type") or "",
         "preview": s.get("preview") or "", "age_seconds": s.get("age_seconds"),
     } for s in inf.get("surfaces") or [] if isinstance(s, dict)]
-    pipeline = [_pipeline_row(r) for r in inf.get("pipeline") or [] if isinstance(r, dict)]
-    blocked = [_pipeline_row(r) for r in (sec.get("blocked") or {}).get("rows") or [] if isinstance(r, dict)]
+    pipeline, blocked, stale = [], [], []
+    for src, dest, inflight in ((inf.get("pipeline"), pipeline, True),
+                                ((sec.get("blocked") or {}).get("rows"), blocked, False)):
+        for r in src or []:
+            if not isinstance(r, dict):
+                continue
+            row = _pipeline_row(r)
+            why = stale_reason(row, inflight)
+            if why:
+                stale.append({**row, "stale_reason": why})
+            else:
+                dest.append(row)
     dt = sec.get("done_today") or {}
     done_workers = [{
         "handle": str(w.get("handle") or ""), "title": str(w.get("title") or "Background task"),
@@ -287,8 +362,7 @@ def activity_view(snap: dict, now: float | None = None) -> dict:
              "repo": p.get("repo") or "", "number": p.get("number")}
             for p in dt.get("prs") or [] if isinstance(p, dict)
             and str(p.get("link") or p.get("url") or "").rstrip("/") not in worker_urls]
-    done += [{"title": a.get("text") or "", "link": "", "repo": "", "number": None}
-             for a in dt.get("asks_resolved") or [] if isinstance(a, dict)]
+    done += done_asks(dt.get("asks_resolved"))
     yt = sec.get("your_todo") or {}
     waiting = [{"id": c.get("id") or "", "title": c.get("title") or "", "kind": c.get("kind") or "",
                 "when": c.get("when") or ""}
@@ -296,8 +370,8 @@ def activity_view(snap: dict, now: float | None = None) -> dict:
     return {
         "available": True, "ts": snap.get("ts"),
         "workers": workers, "running": running, "pipeline": pipeline, "surfaces": surfaces,
-        "blocked": blocked, "waiting": waiting, "done_workers": done_workers, "done_today": done,
-        "live": len(workers) + len(running) + len(pipeline) + len(surfaces),
+        "blocked": blocked, "stale": stale, "waiting": waiting, "done_workers": done_workers,
+        "done_today": done, "live": len(workers) + len(running) + len(pipeline) + len(surfaces),
     }
 
 
@@ -526,7 +600,7 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
             return activity_view(await snapshot())
         except SnapshotUnavailable as e:
             return {"available": False, "reason": str(e), "workers": [], "running": [], "pipeline": [],
-                    "surfaces": [], "blocked": [], "waiting": [], "done_workers": [],
+                    "surfaces": [], "blocked": [], "stale": [], "waiting": [], "done_workers": [],
                     "done_today": [], "live": 0}
 
     @r.post("/task-action")

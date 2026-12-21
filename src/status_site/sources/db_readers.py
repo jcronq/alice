@@ -394,6 +394,25 @@ def fetch_pr_review_from_db(
 # Done-today reader.
 
 
+def mirrored_pr_repos(db_path: Optional[pathlib.Path] = None) -> set[str]:
+    """Repos the state DB holds any PR for (what gh_poll mirrors).
+    Empty on a missing / unreadable DB, so callers fall back to ``gh``."""
+    path = db_path or _resolve_db_path()
+    out: set[str] = set()
+    try:
+        with connect(path) as conn:
+            for row in conn.execute(
+                "SELECT DISTINCT substr(item_id, 1, instr(item_id, '#')) AS p "
+                "FROM items WHERE item_type = 'gh:pr'"
+            ):
+                parsed = _pr_item_id_to_repo_number(str(row[0] or "") + "0")
+                if parsed:
+                    out.add(parsed[0])
+    except (sqlite3.Error, OSError) as exc:
+        log.warning("db_readers.mirrored_pr_repos: %r", exc)
+    return out
+
+
 def fetch_merged_prs_from_db(
     repos: Iterable[str],
     *,
