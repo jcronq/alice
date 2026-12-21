@@ -587,7 +587,7 @@ OWNER_ONLY = [
     ("GET", "/api/credentials"), ("POST", "/api/credentials/GH_TOKEN"),
     ("GET", "/api/inference/state"), ("GET", "/api/inference/history"), ("GET", "/api/inference/cache"),
     ("GET", "/api/models"), ("GET", "/api/model-options"),
-    ("GET", "/api/nav/tasks"), ("GET", "/api/nav/activity"), ("GET", "/api/nav/pages"),
+    ("GET", "/api/nav/activity"), ("GET", "/api/nav/pages"),
     ("GET", "/api/nav/about"), ("GET", "/api/nav/usage"),
     ("POST", "/api/chat/mutate"), ("POST", "/api/chat/cancel-queued"),
     ("GET", "/api/voice/speakers"), ("PUT", "/api/voice/speakers/katie"), ("DELETE", "/api/voice/speakers/jason"),

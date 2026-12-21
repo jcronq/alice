@@ -141,10 +141,57 @@ def _actionable(c: dict) -> bool:
     return c.get("kind") == "ask" and bool(ASK_ID_RE.match(cid))
 
 
-def tasks_view(snap: dict) -> dict:
-    """``your_todo`` section → the Tasks view payload."""
+def viewer_of(s: dict | None) -> str:
+    """'' = the owner (sees every item); else the household principal's id.
+
+    Real sessions always carry ``role`` + ``p`` (main._session_payload);
+    a test override of ``require_session`` with no role is the owner."""
+    s = s or {}
+    return "" if str(s.get("role") or "owner") == "owner" else str(s.get("p") or "?")
+
+
+def can_see(card: dict, viewer: str) -> bool:
+    """Owner: everything. Household: only items marked ``for: <their id>``."""
+    return not viewer or str(card.get("for") or "").strip().lower() == viewer
+
+
+def _cards(snap: dict, viewer: str = "") -> list[dict]:
     yt = (snap.get("sections") or {}).get("your_todo") or {}
-    cards = [c for c in yt.get("your_todo_cards") or [] if isinstance(c, dict)]
+    return [c for c in yt.get("your_todo_cards") or []
+            if isinstance(c, dict) and can_see(c, viewer)]
+
+
+ABOUT_EXCERPT_MAX = 300
+ABOUT_TEXT_MAX = 4000
+
+
+def resolve_about(snap: dict, kind: str, item_id: str, viewer: str = "") -> dict | None:
+    """The todo a chat message is about, looked up in the caller's OWN Tasks
+    list (so nobody can reference an item they can't see, and the title /
+    body come from the status site, not the browser).
+
+    ``kind``: the card's kind (``ask`` / ``woy``; ``task`` accepted for woy).
+    → ``{kind: ask|task, id, title, excerpt, text}`` or None."""
+    want = "ask" if kind == "ask" else "woy" if kind in ("woy", "task") else None
+    if not want or not item_id:
+        return None
+    for c in _cards(snap, viewer):
+        if str(c.get("id") or "") == item_id and (c.get("kind") or "") == want:
+            title = " ".join(str(c.get("title") or "").split()) or item_id
+            detail = str(c.get("detailsExcerpt") or "").strip()
+            return {
+                "kind": "ask" if want == "ask" else "task", "id": item_id, "title": title[:200],
+                "excerpt": " ".join(detail.split())[:ABOUT_EXCERPT_MAX],
+                "text": (f"{title}\n\n{detail}" if detail else title)[:ABOUT_TEXT_MAX],
+            }
+    return None
+
+
+def tasks_view(snap: dict, viewer: str = "") -> dict:
+    """``your_todo`` section → the Tasks view payload, scoped to ``viewer``
+    (see :func:`viewer_of`): household members get only their own items."""
+    yt = (snap.get("sections") or {}).get("your_todo") or {}
+    cards = _cards(snap, viewer)
     waiting = [{
         "id": c.get("id") or "", "slug": c.get("slug") or "", "title": c.get("title") or "",
         "detail": c.get("detailsExcerpt") or "", "when": c.get("when") or "",
@@ -152,6 +199,9 @@ def tasks_view(snap: dict) -> dict:
         "links": _links(c.get("links")),
         "actionable": _actionable(c),
     } for c in cards]
+    if viewer:   # hand-zone bullets + PR / design reviews are the owner's
+        return {"available": True, "ts": snap.get("ts"), "waiting": waiting, "notes": [],
+                "reviews": [], "count": len(waiting)}
     seen = {w["title"].strip().lower() for w in waiting}
     notes = [b for b in bullets(yt.get("your_todo_md") or "") if b["title"].strip().lower() not in seen]
     notes += bullets(yt.get("external_todos_md") or "")
@@ -466,7 +516,7 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
     @r.get("/tasks")
     async def tasks(_s: dict = Depends(require_session)) -> dict:
         try:
-            return tasks_view(await snapshot())
+            return tasks_view(await snapshot(), viewer_of(_s))
         except SnapshotUnavailable as e:
             return {"available": False, "reason": str(e), "waiting": [], "notes": [], "reviews": [], "count": 0}
 
@@ -493,6 +543,14 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
             action = TASK_ACTIONS.get(verb)
             if not TASK_ID_RE.match(task_id) or not action:
                 raise HTTPException(400, "bad task_id or action")
+        viewer = viewer_of(_s)
+        if viewer:   # household: only items on their own list
+            try:
+                snap = await snapshot()
+            except SnapshotUnavailable as e:
+                raise HTTPException(503, str(e)) from e
+            if not resolve_about(snap, "ask" if is_ask else "woy", task_id, viewer):
+                raise HTTPException(404, "no such item on your list")
         key = status_key()
         if not key:
             raise HTTPException(503, "no status-site key on this host")
@@ -514,6 +572,15 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
                                 str(msg or f"status site answered {resp.status_code}"))
         cache["snap"] = None  # next Tasks read reflects the change
         return {"ok": True, "task_id": task_id, "action": action}
+
+    async def about_item(s: dict, kind: str, item_id: str) -> dict | None:
+        """main.py's chat POST: resolve an ``about`` reference for session ``s``."""
+        try:
+            return resolve_about(await snapshot(), kind, item_id, viewer_of(s))
+        except SnapshotUnavailable:
+            return None
+    r.about_item = about_item  # type: ignore[attr-defined]
+    r.snapshot_cache = cache   # type: ignore[attr-defined]  # tests preload a snapshot
 
     @r.get("/pages")
     async def pages(_s: dict = Depends(require_session)) -> dict:

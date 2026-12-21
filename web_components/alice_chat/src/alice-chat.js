@@ -312,6 +312,11 @@ const STOP_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="t
 // <audio> element auto-play Alice's replies later.
 const SILENT_WAV = "data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
+// Checklist glyph for the "About: <todo>" chips (static markup; no emoji font needed).
+const TODO_ICON_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" '
+  + 'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  + '<path d="M2.5 4.5l1.5 1.5 2.5-2.5M2.5 11l1.5 1.5 2.5-2.5M9 5h4.5M9 11.5h4.5"/></svg>';
+
 const HTML = `
 <section class="chat-shell" part="shell">
   <header class="chat-header" part="header">
@@ -383,6 +388,10 @@ const HTML = `
     <div class="reply-strip" part="reply-strip" hidden>
       <span class="reply-strip-body"></span>
       <button type="button" class="reply-strip-x" aria-label="Cancel reply" title="Cancel reply">✕</button>
+    </div>
+    <div class="about-strip" part="about-strip" hidden>
+      <span class="about-chip" part="about-chip"><span class="about-chip-icon" aria-hidden="true">${TODO_ICON_SVG}</span><span class="about-chip-label">About:</span> <span class="about-chip-title"></span></span>
+      <button type="button" class="about-strip-x" aria-label="Remove the todo reference" title="Remove">✕</button>
     </div>
     <div class="attachments" part="attachments" hidden></div>
     <p class="composer-error" part="composer-error" role="alert" hidden></p>
@@ -1475,6 +1484,22 @@ const STYLE = `
 .reply-strip-body b { color: var(--ac-fg); font-weight: 600; }
 .reply-strip-x { min-width: 44px; min-height: 44px; border: 0; background: transparent;
   color: var(--ac-fg); font-size: 1rem; cursor: pointer; border-radius: 6px; }
+/* "Ask Alice about this todo": a compact chip above the input; ✕ removes it. */
+.about-strip { display: flex; align-items: center; gap: 4px; margin: 0 0 6px; min-width: 0; }
+.about-strip[hidden] { display: none; }
+.about-chip, .chat-bubble .about-ref {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
+  padding: 3px 10px; border-radius: 999px; font-size: 0.8rem; line-height: 1.3;
+  border: 1px solid var(--ac-primary); background: rgba(255,255,255,0.06); color: var(--ac-fg);
+}
+.about-chip { flex: 0 1 auto; }
+.about-chip-label { color: var(--ac-muted); flex: none; }
+.about-chip-title, .about-ref-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.about-chip-icon, .about-ref-icon { flex: none; display: inline-flex; color: var(--ac-primary); }
+.about-strip-x { min-width: 44px; min-height: 44px; border: 0; background: transparent;
+  color: var(--ac-fg); font-size: 1rem; cursor: pointer; border-radius: 6px; flex: none; }
+.chat-bubble .about-ref { margin: 0 0 6px; cursor: pointer; font: inherit; font-size: 0.78rem; text-align: left; }
+.chat-bubble .about-ref:hover { background: rgba(255,255,255,0.12); }
 .chat-bubble .reply-quote {
   display: block; margin: 0 0 6px; padding: 4px 8px; border-left: 3px solid var(--ac-primary);
   background: rgba(255,255,255,0.06); border-radius: 4px; font-size: 0.8rem; color: var(--ac-muted);
@@ -2556,6 +2581,8 @@ export class AliceChatElement extends HTMLElement {
       ed.textContent = "edited";
       ts.appendChild(ed);
     }
+    const ab = this._aboutRefEl(row);
+    if (ab) el.appendChild(ab);
     const rq = this._replyQuoteEl(row);
     if (rq) el.appendChild(rq);
     el.appendChild(body);
@@ -2823,8 +2850,8 @@ export class AliceChatElement extends HTMLElement {
   // message: stored on the row and passed to Alice, so Speaking knows it
   // may be misheard. ``voiceMode`` ("conversation" | "table" | "counselor")
   // marks an open-mic send; Speaking answers those with less thinking.
-  async _doSend(text, {files = [], replyTo = null, reply = undefined, clientId: retryId = null, input = "",
-                       voiceToken = null, voiceTokens = null, speaker = null, voiceMode = ""} = {}) {
+  async _doSend(text, {files = [], replyTo = null, reply = undefined, about = undefined, clientId: retryId = null,
+                       input = "", voiceToken = null, voiceTokens = null, speaker = null, voiceMode = ""} = {}) {
     // Sending from scrolled-up history brings you to the conversation.
     if (!this._stickToBottom) this.jumpToLatest({smooth: false});
     // optimistic echo — include a blob-URL preview per attachment so the
@@ -2852,6 +2879,8 @@ export class AliceChatElement extends HTMLElement {
     // A pending Reply goes with the next send, typed or spoken.
     if (reply === undefined) reply = this._takeReply();
     if (reply && !replyTo) replyTo = reply.at;
+    // A pending "About: <todo>" chip goes with the next send the same way.
+    if (about === undefined) about = this._takeAbout();
     this._renderRow({
       from: "jason", text, at: now,
       attachments: liveAtts,
@@ -2859,6 +2888,7 @@ export class AliceChatElement extends HTMLElement {
       client_id: clientId,
       ...(input ? {input} : {}),
       ...(reply ? {reply_to: reply.at, reply_quote: reply.quote, reply_label: reply.label} : {}),
+      ...(about ? {about} : {}),
       ...(speaker ? {speaker} : {}),
       _pending: true,
     });
@@ -2887,6 +2917,7 @@ export class AliceChatElement extends HTMLElement {
       fd.append("text", text || "");
       if (replyTo) fd.append("reply_to", replyTo);
       if (reply) { fd.append("reply_quote", reply.quote); fd.append("reply_label", reply.label); }
+      if (about) fd.append("about", JSON.stringify(about));
       fd.append("channel", this._channel);
       fd.append("client_id", clientId);
       if (input) fd.append("input", input);
@@ -2901,6 +2932,7 @@ export class AliceChatElement extends HTMLElement {
       const body = {text, files: [], channel: this._channel, client_id: clientId};
       if (replyTo) body.reply_to = replyTo;
       if (reply) { body.reply_quote = reply.quote; body.reply_label = reply.label; }
+      if (about) body.about = about;
       if (input) body.input = input;
       if (voiceToken) body.voice_token = voiceToken;
       if (voiceMode) body.voice_mode = voiceMode;
@@ -2956,7 +2988,7 @@ export class AliceChatElement extends HTMLElement {
         }
         if (e.status === 413 || e.status === 415) this._showComposerError(e.message);
         this._sending = Math.max(0, this._sending - 1);
-        this._markSendFailed(clientId, {text, files, replyTo, reply, input}, e);
+        this._markSendFailed(clientId, {text, files, replyTo, reply, about, input}, e);
         this.setWorking(false);
         this._emit("alice-chat-error", {phase: "send", error: String(e)});
         return;
@@ -3085,7 +3117,7 @@ export class AliceChatElement extends HTMLElement {
     return false;
   }
 
-  _markSendFailed(clientId, {text, files, replyTo, reply = null, input = ""}, err) {
+  _markSendFailed(clientId, {text, files, replyTo, reply = null, about = null, input = ""}, err) {
     const el = this._rendered.get("cid:" + clientId);
     if (!el) {
       this._renderRow({
@@ -3116,7 +3148,7 @@ export class AliceChatElement extends HTMLElement {
       this._rendered.delete("cid:" + clientId);
       el.remove();
       if (files.length) { this._attachments = []; this._renderAttachments(); }
-      this._doSend(text, {files, replyTo, reply, clientId, input});
+      this._doSend(text, {files, replyTo, reply, about, clientId, input});
     });
     bar.appendChild(msg);
     bar.appendChild(btn);
@@ -3367,6 +3399,67 @@ export class AliceChatElement extends HTMLElement {
     this._replyTo = null;
     const strip = this._shadow.querySelector(".reply-strip");
     if (strip) strip.hidden = true;
+  }
+
+  // ── "Ask Alice about this todo" ──
+  // The host page (alice-console Tasks) calls setAbout({kind, id, title}):
+  // a removable "About: <title>" chip above the input; the next send (typed
+  // or spoken) carries ``about: {kind, id, title}`` and the bubble shows it
+  // as a chip. Tapping that chip fires ``alice-chat-about-open`` {kind, id}
+  // so the host can jump back to the item.
+  setAbout(item, {focus = true} = {}) {
+    const a = this._aboutOf({about: item});
+    if (!a) { this.clearAbout(); return; }
+    this._about = a;
+    const strip = this._shadow.querySelector(".about-strip");
+    if (!strip) return;
+    strip.querySelector(".about-chip-title").textContent = a.title;
+    strip.querySelector(".about-chip").title = `${a.title} (${a.id})`;
+    strip.hidden = false;
+    if (!this._aboutWired) {
+      this._aboutWired = true;
+      strip.querySelector(".about-strip-x").addEventListener("click", () => this.clearAbout());
+    }
+    if (focus && this._textarea) this._textarea.focus({preventScroll: true});
+    this._emit("alice-chat-about-set", {...a});
+  }
+
+  clearAbout() {
+    const had = !!this._about;
+    this._about = null;
+    const strip = this._shadow.querySelector(".about-strip");
+    if (strip) strip.hidden = true;
+    if (had) this._emit("alice-chat-about-cleared", {});
+  }
+
+  get about() { return this._about ? {...this._about} : null; }
+
+  _takeAbout() {
+    const a = this._about || null;
+    if (a) { this._about = null; const st = this._shadow.querySelector(".about-strip"); if (st) st.hidden = true; }
+    return a;
+  }
+
+  _aboutRefEl(row) {
+    const a = this._aboutOf(row);
+    if (!a || row.from === "alice") return null;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "about-ref";
+    b.setAttribute("part", "about-ref");
+    b.title = `Open ${a.title} (${a.id})`;
+    b.dataset.kind = a.kind;
+    b.dataset.id = a.id;
+    const icon = Object.assign(document.createElement("span"), {className: "about-ref-icon"});
+    icon.innerHTML = TODO_ICON_SVG;
+    icon.setAttribute("aria-hidden", "true");
+    const t = Object.assign(document.createElement("span"), {className: "about-ref-title", textContent: a.title});
+    b.append(icon, t);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this._emit("alice-chat-about-open", {kind: a.kind, id: a.id, title: a.title});
+    });
+    return b;
   }
 
   // The pending reply, consumed by the next send (typed or spoken).
@@ -3922,6 +4015,11 @@ export class AliceChatElement extends HTMLElement {
       && !(row.attachments && row.attachments.length) && !!this._cancelUrl;
   }
 
+  _aboutOf(row) {
+    const a = row && row.about;
+    return a && a.kind && a.id ? {kind: String(a.kind), id: String(a.id), title: String(a.title || a.id)} : null;
+  }
+
   _replyOf(row) {
     return row && row.reply_to
       ? {at: String(row.reply_to), quote: row.reply_quote || "", label: row.reply_label || ""}
@@ -3984,7 +4082,7 @@ export class AliceChatElement extends HTMLElement {
     }
     if (this._edit !== edit) {
       // Cancelled while the pull was in flight: put the original back.
-      if (status === 200) await this._doSend(String(edit.row.text || ""), {reply: this._replyOf(edit.row)});
+      if (status === 200) await this._doSend(String(edit.row.text || ""), {reply: this._replyOf(edit.row), about: this._aboutOf(edit.row)});
       return;
     }
     if (status === 200) {
@@ -4053,7 +4151,7 @@ export class AliceChatElement extends HTMLElement {
     this._emit("alice-chat-edit-cancel", {row: edit.row});
     if (edit.mode === "queued") {
       // Taken out of the queue for this edit: queue the original again.
-      await this._doSend(String(edit.row.text || ""), {reply: this._replyOf(edit.row)});
+      await this._doSend(String(edit.row.text || ""), {reply: this._replyOf(edit.row), about: this._aboutOf(edit.row)});
     }
   }
 
@@ -4068,7 +4166,7 @@ export class AliceChatElement extends HTMLElement {
       this._endEdit();
       this._voiceSentAt = 0;
       if (this._conv) this._convStop("typed");
-      await this._doSend(text, {reply: this._replyOf(edit.row)});
+      await this._doSend(text, {reply: this._replyOf(edit.row), about: this._aboutOf(edit.row)});
       return;
     }
     edit.busy = true;
@@ -6076,7 +6174,7 @@ export class AliceChatElement extends HTMLElement {
     this._tableRenderLive(L);
     this._tablePaint();
     try {
-      await this._doSend(tableMessage({gameLabel: L.label, trigger, lines: win}), {voiceMode: "table"});
+      await this._doSend(tableMessage({gameLabel: L.label, trigger, lines: win}), {voiceMode: "table", reply: null, about: null});
     } finally {
       L.asking = false;
       this._tablePaint();
@@ -6412,7 +6510,7 @@ export class AliceChatElement extends HTMLElement {
           JSON.stringify({client_id: clientId, partners: S.partners, at: Date.now()}));
       } catch {}
     }
-    await this._doSend(text, {clientId, reply: null, voiceMode: "counselor"});
+    await this._doSend(text, {clientId, reply: null, about: null, voiceMode: "counselor"});
   }
 
   _counselOnReply(row, S) {

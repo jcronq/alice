@@ -27,7 +27,8 @@ household emails, so it lives on the host and never in the repo
   A broken file **fails safe**: logged, and only the primary can sign in.
 
 Roles: ``owner`` reaches everything. ``household`` is deny-by-default:
-only ``HOUSEHOLD_ROUTES`` (chat, their own account, push-to-talk).
+only ``HOUSEHOLD_ROUTES`` (chat, their own account, their own to-dos,
+push-to-talk).
 ``email`` (optional) is the person's Cloudflare Access identity: an
 away-from-home passkey setup link only works when Access says it's them.
 """
@@ -208,6 +209,10 @@ HOUSEHOLD_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     (frozenset({"GET"}), _R(r"/api/account/avatar")),
     (frozenset({"POST"}), _R(r"/api/account/avatar(?:/preview|/save|/delete)?")),
     (frozenset({"GET"}), _R(r"/api/account/avatar/preview/[A-Za-z0-9_-]+")),
+    # Their own to-dos (items marked ``for: <id>``; backend/nav.py scopes
+    # both the list and Done / Snooze to the caller's own items).
+    (frozenset({"GET"}), _R(r"/api/nav/tasks")),
+    (frozenset({"POST"}), _R(r"/api/nav/task-action")),
     # Push-to-talk in chat: speech → text, replies read aloud.
     (frozenset({"GET"}), _R(r"/api/voice/status")),
     (frozenset({"POST"}), _R(r"/api/voice/(?:transcribe|speakable|speak)")),

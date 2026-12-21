@@ -3430,13 +3430,15 @@ def speaker_note(speaker: str | None) -> str:
 def _podman_prompt(
     text: str, attachments: list[dict[str, Any]] | None, *, voice: bool = False,
     speaker: str | None = None, reply: dict[str, str] | None = None,
+    about: dict[str, str] | None = None,
 ) -> str:
     """Prompt for alice-client (sent on stdin): the text, plus — when attachments
     are present — their in-container paths (via CHAT_ATTACH_CONTAINER_DIR)
     as a short reference section so Alice can read them if addressed.
     ``voice``: the text is a speech transcript (see CHAT_VOICE_NOTE)."""
     reply = reply or {}
-    notes = "\n".join(n for n in (reply_note(reply.get("reply_label"), reply.get("reply_quote")),
+    notes = "\n".join(n for n in (about_note(about),
+                                   reply_note(reply.get("reply_label"), reply.get("reply_quote")),
                                    CHAT_VOICE_NOTE if voice else "", speaker_note(speaker)) if n)
     prompt = f"{notes}\n{text}" if notes and text else text
     if attachments:
@@ -4563,6 +4565,69 @@ def _reply_meta(quote: Any, label: Any) -> dict[str, str]:
     return out
 
 
+# "Ask Alice about this todo": the browser sends only ``about: {kind, id,
+# title}``; the item itself is looked up server-side in the sender's own
+# Tasks list (backend/nav.py::resolve_about) — so a household member can't
+# reference an item she can't see, and Speaking gets the status site's
+# title + full text, not whatever the browser claimed.
+_ABOUT_REQ: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar("about_req", default=None)
+_ABOUT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+ABOUT_GONE_NOTE = "(Not on the to-do list right now: done, snoozed, or the list is unavailable.)"
+
+
+def _about_req(raw: Any) -> dict[str, str] | None:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else None
+        except ValueError:
+            return None
+    if not isinstance(raw, dict):
+        return None
+    kind = str(raw.get("kind") or "").strip().lower()
+    iid = str(raw.get("id") or "").strip()
+    if kind not in ("ask", "woy", "task") or not _ABOUT_ID_RE.match(iid):
+        return None
+    return {"kind": kind, "id": iid, "title": " ".join(str(raw.get("title") or "").split())[:200]}
+
+
+async def _resolve_about(s: dict[str, Any] | None,
+                         principal: "_principals.Principal | None") -> dict[str, str] | None:
+    """The request's ``about`` → ``{kind: ask|task, id, title, excerpt, text}``.
+
+    Not on the sender's list: the owner keeps the reference (he sees every
+    item; it was done/snoozed meanwhile, or this host has no Tasks list),
+    marked as gone; anyone else loses it (can't be verified as theirs)."""
+    req = _ABOUT_REQ.get()
+    if not req:
+        return None
+    item = await _NAV_ROUTER.about_item(s or {}, req["kind"], req["id"])
+    if item:
+        return item
+    if principal is not None and not principal.is_owner:
+        log.info("chat about: %s:%s not on %s's list; reference dropped", req["kind"], req["id"], principal.id)
+        return None
+    return {"kind": "ask" if req["kind"] == "ask" else "task", "id": req["id"],
+            "title": req["title"] or req["id"], "excerpt": "", "text": ABOUT_GONE_NOTE}
+
+
+def about_row(about: dict[str, str] | None) -> dict[str, str] | None:
+    """The stored-row / bubble-chip shape (no full text)."""
+    if not about:
+        return None
+    out = {k: about[k] for k in ("kind", "id", "title")}
+    if about.get("excerpt"):
+        out["excerpt"] = about["excerpt"]
+    return out
+
+
+def about_note(about: dict[str, str] | None) -> str:
+    """podman-exec prompt line (the status site writes its own into the surface)."""
+    if not about:
+        return ""
+    body = " ".join(str(about.get("text") or about.get("excerpt") or "").split())[:1500]
+    return f"(Asking about todo {about['id']}: {about['title']}" + (f" — {body}" if body else "") + ")"
+
+
 def reply_note(label: str | None, quote: str | None) -> str:
     """(Replying to Alice, 9:48 PM: "…") — what the message answers."""
     if not quote:
@@ -4609,6 +4674,7 @@ async def _parse_chat_post(
         # runtime (FastAPI 0.100+ wraps the starlette type), so
         # ``isinstance`` on the fastapi alias skips real uploads.
         _REPLY_META.set(_reply_meta(form.get("reply_quote"), form.get("reply_label")))
+        _ABOUT_REQ.set(_about_req(form.get("about")))
         _VOICE_MODE.set(_voice_mode(form.get("voice_mode")))
         _VOICE_TOKENS.set(_voice_tokens(form.get("voice_tokens")))
         uploads = [
@@ -4621,6 +4687,7 @@ async def _parse_chat_post(
                 str(form.get("voice_token") or "")[:64] or None)
     body = await request.json()
     _REPLY_META.set(_reply_meta(body.get("reply_quote"), body.get("reply_label")))
+    _ABOUT_REQ.set(_about_req(body.get("about")))
     _VOICE_MODE.set(_voice_mode(body.get("voice_mode")))
     _VOICE_TOKENS.set(_voice_tokens(body.get("voice_tokens")))
     text = (body.get("text") or "").strip()
@@ -5043,13 +5110,14 @@ async def chat_post(
     global _CHAT_INFLIGHT
     _CHAT_INFLIGHT += 1
     try:
-        return await _chat_post(request, _chat_thread(_s), _session_principal(_s))
+        return await _chat_post(request, _chat_thread(_s), _session_principal(_s), _s)
     finally:
         _CHAT_INFLIGHT -= 1
 
 
 async def _chat_post(
-    request: Request, thread: str = "", principal: "_principals.Principal | None" = None
+    request: Request, thread: str = "", principal: "_principals.Principal | None" = None,
+    session: dict[str, Any] | None = None,
 ) -> Response:
     if thread and CHAT_MODE == "podman-exec":
         raise HTTPException(status_code=403, detail=_THREAD_UNAVAILABLE + " on this host")
@@ -5065,6 +5133,7 @@ async def _chat_post(
         if lab.startswith("Jason") and principal is not None:
             rm["reply_label"] = principal.display_name + lab[len("Jason"):]
             _REPLY_META.set(rm)
+    about = await _resolve_about(session, principal)
     # Who spoke (server's verdict on the transcribed clip), or None when
     # speaker ID is off / it isn't a voice message.
     vtoks = _VOICE_TOKENS.get()
@@ -5130,9 +5199,11 @@ async def _chat_post(
         if reply_to:
             user_row["reply_to"] = reply_to
             user_row.update(rmeta)
+        if about:
+            user_row["about"] = about_row(about)
         _chat_podman_append(user_row)
         _start_podman_turn(_podman_prompt(text, attach_meta, voice=voice, speaker=speaker,
-                                          reply=rmeta), user_row["id"])
+                                          reply=rmeta, about=about), user_row["id"])
         # Accepted: replies (and live drafts) arrive on /api/chat/stream
         # and GET /api/chat. Never hold this POST open for the turn.
         return JSONResponse(
@@ -5149,6 +5220,7 @@ async def _chat_post(
         return await _forward_multipart_to_statussite(
             c, key, files, text=text, reply_to=reply_to, client_id=client_id, voice=voice,
             speaker=speaker, voice_clip=voice_clip, voice_mode=_VOICE_MODE.get(), thread=thread,
+            about=about,
         )
     # status-site's handle_chat expects the shared key in the BODY
     # (not the ?k= query param — that's for SSE/reads only), plus
@@ -5160,6 +5232,8 @@ async def _chat_post(
     }
     if thread:
         payload["thread"] = thread
+    if about:
+        payload["about"] = about
     if reply_to:
         payload["reply_to"] = reply_to
         payload.update(_REPLY_META.get())
@@ -5196,6 +5270,7 @@ async def _forward_multipart_to_statussite(
     voice_clip: str | None = None,
     voice_mode: str | None = None,
     thread: str = "",
+    about: dict[str, str] | None = None,
 ) -> Response:
     """Stream staged files to status-site as ``multipart/form-data``.
 
@@ -5207,6 +5282,8 @@ async def _forward_multipart_to_statussite(
     data: dict[str, str] = {"text": text}
     if thread:
         data["thread"] = thread
+    if about:
+        data["about"] = json.dumps(about)
     if reply_to:
         data["reply_to"] = reply_to
         data.update(_REPLY_META.get())
@@ -6164,5 +6241,6 @@ app.include_router(_transcripts.router, dependencies=[Depends(require_session)])
 
 # Primary nav: Tasks / Activity (status-site Overview tiers) / Pages / About-you / usage.
 from . import nav as _nav  # noqa: E402
-app.include_router(_nav.build_router(require_session, ALICE_MIND, STATUS_SITE_URL, _status_key))
+_NAV_ROUTER = _nav.build_router(require_session, ALICE_MIND, STATUS_SITE_URL, _status_key)
+app.include_router(_NAV_ROUTER)
 app.on_event("startup")(_voice.start_warmup)

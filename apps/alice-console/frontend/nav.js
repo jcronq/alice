@@ -226,15 +226,21 @@
     tpl.innerHTML = window.marked.parseInline(String(text ?? ""), { gfm: true });
     return sanitize(tpl);
   };
+  // Waiting items by "kind:id" (Ask Alice + jump-back from a chat chip).
+  let woyItems = new Map();
   function woyCard(t) {
     const kind = t.kind === "ask" ? "ask" : "woy";
-    const actions = t.actionable
-      ? `<div class="task-actions"><button class="btn-primary btn-sm" data-act="done" data-kind="${kind}" data-id="${esc(t.id)}">Done</button><button class="btn-link btn-sm" data-act="snooze" data-kind="${kind}" data-id="${esc(t.id)}" title="Snooze until tomorrow 9 AM">Snooze</button></div>` : "";
+    const ask = t.id ? `<button class="btn-link btn-sm task-ask" data-ask="1" title="Ask Alice about this" aria-label="Ask Alice about this"><svg class="ask-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>Ask</button>` : "";
+    const done = t.actionable
+      ? `<button class="btn-primary btn-sm" data-act="done" data-kind="${kind}" data-id="${esc(t.id)}">Done</button><button class="btn-link btn-sm" data-act="snooze" data-kind="${kind}" data-id="${esc(t.id)}" title="Snooze until tomorrow 9 AM">Snooze</button>` : "";
+    const actions = ask || done ? `<div class="task-actions">${done}${ask}</div>` : "";
     // Asks are markdown: inline title, a body that can hold a numbered
     // list, and link pills (from ``waiting-ask --link`` / title links).
     const links = (t.links || []).filter(l => /^https?:\/\//i.test(l.url || ""))
       .map(l => `<a class="task-link" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label || "Open →")}</a>`).join("");
-    return `<li class="task-card woy" data-kind="${kind}" data-id="${esc(t.id)}">
+    // The whole card is tappable (→ Chat with an "About:" chip); buttons and
+    // links inside it keep doing their own thing (see the #woyList handler).
+    return `<li class="task-card woy${t.id ? " askable" : ""}" data-kind="${kind}" data-id="${esc(t.id)}"${t.id ? ` title="Tap to ask Alice about this"` : ""}>
       <div class="task-main"><div class="task-title">${mdInline(t.title)}</div>
         ${t.detail ? `<div class="task-ctx${kind === "ask" ? " task-md" : ""}">${kind === "ask" ? md(t.detail) : mdInline(t.detail)}</div>` : ""}
         ${links ? `<div class="task-links">${links}</div>` : ""}
@@ -262,12 +268,43 @@
     if (d.available === false) $("#tasksErr").textContent = `Tasks unavailable: ${d.reason || "status site unreachable"}`;
     setTasksBadge(d.count || 0);
     setCount("#woyCount", d.waiting.length);
+    woyItems = new Map(d.waiting.filter(t => t.id).map(t => [`${t.kind === "ask" ? "ask" : "woy"}:${t.id}`, t]));
+    document.body.classList.toggle("has-own-tasks", d.waiting.length > 0);
     $("#woyList").innerHTML = d.waiting.map(woyCard).join("") || `<li class="empty">Nothing waiting on you.</li>`;
     $("#reviewGroup").hidden = !d.reviews.length; setCount("#reviewCount", d.reviews.length);
     $("#reviewList").innerHTML = d.reviews.map(reviewCard).join("");
     $("#notesGroup").hidden = !d.notes.length; setCount("#notesCount", d.notes.length);
     $("#notesList").innerHTML = d.notes.map(noteCard).join("");
     $("#tasksFoot").textContent = d.ts ? `Same list as the status site's "Your to-do" · as of ${new Date(d.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
+  }
+  // Plain-text title for the chip (titles are inline markdown).
+  const plain = (mdText) => {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = mdInline(mdText);
+    return (tpl.content.textContent || "").replace(/\s+/g, " ").trim();
+  };
+  function askAbout(card) {
+    const t = woyItems.get(`${card.dataset.kind}:${card.dataset.id}`);
+    const chat = $("#aliceChat");
+    if (!t || !chat || typeof chat.setAbout !== "function") return;
+    window.consoleActivateTab("chat");
+    chat.setAbout({ kind: t.kind === "ask" ? "ask" : "task", id: t.id, title: plain(t.title) || t.id });
+  }
+  // A chip in a sent bubble → back to that item on the Tasks tab.
+  async function openTodo(kind, id) {
+    window.consoleActivateTab("tasks");
+    await loadTasks();
+    const k = kind === "ask" ? "ask" : "woy";
+    const card = [...document.querySelectorAll("#woyList .task-card")]
+      .find(c => c.dataset.kind === k && c.dataset.id === id);
+    if (!card) {
+      $("#tasksErr").hidden = false;
+      $("#tasksErr").textContent = `${id} isn't on your list any more (done or snoozed).`;
+      return;
+    }
+    card.scrollIntoView({ block: "center", behavior: "smooth" });
+    card.classList.add("flash");
+    setTimeout(() => card.classList.remove("flash"), 1600);
   }
   async function taskAction(btn) {
     const card = btn.closest(".task-card");
@@ -460,7 +497,20 @@
     });
     $("#pagesSheet").addEventListener("click", (e) => { if (e.target.id === "pagesSheet" || e.target.closest(".menu-item")) closeMenus(); });
     $("#pageBody").addEventListener("click", (e) => { const i = e.target.closest("img.md-thumb"); if (i) openLightbox(i); });
-    $("#woyList").addEventListener("click", (e) => { const b = e.target.closest("button[data-act]"); if (b) taskAction(b); });
+    $("#woyList").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-act]");
+      if (b) { e.stopPropagation(); taskAction(b); return; }   // Done / Snooze never open the chat
+      const card = e.target.closest(".task-card.askable");
+      if (!card) return;
+      if (e.target.closest("button[data-ask]")) { e.stopPropagation(); askAbout(card); return; }
+      if (e.target.closest("a, button, input, textarea, select")) return;    // links open; other controls keep theirs
+      if (String(window.getSelection?.() || "").trim()) return;              // selecting text isn't a tap
+      askAbout(card);
+    });
+    document.addEventListener("alice-chat-about-open", (e) => {
+      const d = e.detail || {};
+      if (d.id) openTodo(d.kind, d.id);
+    });
     $("#waitList").addEventListener("click", (e) => {
       const a = e.target.closest("[data-goto]"); if (!a) return;
       e.preventDefault(); document.querySelector(`.tab[data-tab="${a.dataset.goto}"]`)?.click();
@@ -476,7 +526,12 @@
       $("#menuName").textContent = me.username.charAt(0).toUpperCase() + me.username.slice(1);
       $("#menuInstance").textContent = `${me.instance} instance`;
     } catch { /* app.js handles 401 */ }
-    if (!owner) return;   // Tasks / Activity / Pages / usage are the owner's (server: 403)
+    if (!owner) {
+      // Household: only their own to-dos (items marked ``for: <them>``; the
+      // server scopes them). The Tasks tab shows up once there are any.
+      loadTasks(); setInterval(loadTasks, 30000);
+      return;   // Activity / Pages / usage are the owner's (server: 403)
+    }
     loadTasks(); loadActivity(); loadUsage();   // badges on boot
     await loadPages();
     const m = /^#page\/([a-z0-9-]+)$/.exec(initialHash);

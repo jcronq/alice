@@ -201,6 +201,9 @@ def build_card_rows(
             card["detailsExcerpt"] = details
         if links:
             card["links"] = links
+        owner = str(rec.get("for") or "").strip().lower()
+        if owner:
+            card["for"] = owner   # alice-console principal this ask is for
         out.append(card)
     return out
 
