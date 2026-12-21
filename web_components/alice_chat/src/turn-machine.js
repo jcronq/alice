@@ -461,7 +461,7 @@ export function tmStep(prev, ev) {
         st.tentative = {kind: "barge", start: at, ducked: !tmNoisy(st)};
       }
       let u = st.utt;
-      const id = (u && u.speaker) || ev.speaker || TM_DEFAULT_SPEAKER;
+      let id = (u && u.speaker) || ev.speaker || TM_DEFAULT_SPEAKER;
       if (u && u.status === "open") {
         if (u.lastEnd != null) notePause(st, id, at - u.lastEnd);
         u.deadline = null;
@@ -476,6 +476,7 @@ export function tmStep(prev, ev) {
         }
       } else {
         u = st.utt = newUtt(st, ev.speaker);
+        id = ev.speaker || TM_DEFAULT_SPEAKER;     // a new utterance: not the previous one's speaker
       }
       u.clips.push({start: at, end: null, pending: true, text: "", speaker: "", confidence: "none"});
       speaker(st, id).state = "speaking";
