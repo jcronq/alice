@@ -63,7 +63,7 @@ Entirely file-mediated. Two-way. Under `alice-mind/inner/`.
 ```
 alice-mind/inner/
 ├── directive.md          # standing orders for thinking. Speaking edits freely.
-├── notes/                # speaking drops observations here. Thinking drains each wake.
+├── notes/                # speaking drops observations here. Memory worker drains (thinking if disabled/stalled).
 │   └── YYYY-MM-DD-HHMMSS-<slug>.md
 ├── thoughts/             # thinking writes here. Speaking reads on her own time.
 │   └── YYYY-MM-DD/
@@ -171,7 +171,7 @@ This mechanism is how Alice gains the ability to initiate. Today's `CLAUDE.md` r
 
 ### Three note tiers (Zettelkasten-flavored)
 
-- **Fleeting** — `alice-mind/inner/notes/`. Transient observations speaking drops; thinking drains each wake. Consumed files move to `inner/notes/.consumed/` with a processing trailer, or are deleted with reason.
+- **Fleeting** — `alice-mind/inner/notes/`. Transient observations speaking drops; the memory worker drains them when `memory_worker.enabled: true`, thinking drains as fallback when it is disabled or stalled (oldest note > ~24h). Consumed files move to `inner/notes/.consumed/` with a processing trailer, or are deleted with reason.
 - **Literature** — `alice-mind/memory/sources/<topic>/`. Digested external input: articles, papers, conversations, experiment readouts. Each source: metadata header (url, date, author) + extracted claims + links into permanent notes it supports or contradicts.
 - **Permanent** — the rest of `alice-mind/memory/`. Atomic (one idea per note). Self-contained (readable without context). Linked to siblings via `[[wikilinks]]`. This is the knowledge graph. Grows incrementally.
 
