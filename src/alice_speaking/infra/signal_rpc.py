@@ -40,6 +40,11 @@ _SELF_SENT_TEXT_WINDOW_S = 120.0   # how long an outbound text counts as "ours"
 _SELF_RATE_LIMIT = 5               # max accepted self-notes ...
 _SELF_RATE_WINDOW_S = 60.0         # ... per this many seconds (circuit breaker)
 
+# Timestamps of our own outbound *messages* (not reactions / typing), kept
+# so the missed-reply guardrail can tell a delivery receipt for a real
+# reply apart from one acking a reaction or an earlier turn's send.
+_OUTBOUND_TS_MEMORY = 512
+
 # Where signal-cli stores attachment files. Resolution order:
 #   1. SIGNAL_ATTACHMENTS_DIR env var (explicit override).
 #   2. ~/.local/share/signal-cli/attachments — the single ``alice`` container
@@ -118,6 +123,11 @@ class SignalRPC:
         self._accepted_at: collections.deque[float] = collections.deque(
             maxlen=_SELF_RATE_LIMIT
         )
+        # (recipient, signal timestamp ms) for every successful message
+        # ``send`` — see :meth:`sent_message_timestamps`.
+        self._outbound_ts: collections.deque[tuple[str, int]] = collections.deque(
+            maxlen=_OUTBOUND_TS_MEMORY
+        )
         self.log_path = log_path
         self.offset_path = offset_path
         self._http = httpx.AsyncClient(
@@ -186,8 +196,26 @@ class SignalRPC:
                 # automations/scripts sharing the account.
                 request_id=f"speaking-send-{i}",
             )
+            ts = _response_timestamp(resp)
+            if ts is not None:
+                self._outbound_ts.append((recipient, ts))
             if self.note_to_self and _same_account(recipient, self.account):
                 self._remember_self_send(payload, resp)
+
+    def sent_message_timestamps(self, recipient: str, since_ms: int) -> set[int]:
+        """Signal timestamps of messages we sent to ``recipient`` at/after
+        ``since_ms``.
+
+        Only ``send`` calls are recorded — reactions (the turn-state emoji),
+        typing indicators and receipts are deliberately excluded: the
+        recipient's phone acks reactions with delivery receipts too, and
+        those must not count as a reply. The timestamp is the one
+        signal-cli returned from the ``send`` RPC, i.e. exactly what a
+        delivery receipt will ack.
+        """
+        return {
+            ts for r, ts in self._outbound_ts if r == recipient and ts >= since_ms
+        }
 
     async def send_typing(self, recipient: str) -> None:
         try:
@@ -377,6 +405,15 @@ class SignalRPC:
 
 
 # -- module-level helpers (testable in isolation) ------------------------------
+
+
+def _response_timestamp(resp: Any) -> Optional[int]:
+    """Pull the message timestamp out of a signal-cli ``send`` response."""
+    result = resp.get("result") if isinstance(resp, dict) else None
+    ts = result.get("timestamp") if isinstance(result, dict) else None
+    if isinstance(ts, bool) or not isinstance(ts, int):
+        return None
+    return ts
 
 
 def _chunk(text: str, limit: int) -> list[str]:

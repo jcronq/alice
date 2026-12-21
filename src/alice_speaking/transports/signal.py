@@ -599,6 +599,18 @@ class SignalTransport:
             )
         return total
 
+    def sent_message_timestamps(self, address: str, since_ms: int) -> set[int]:
+        """Timestamps of messages (not reactions) we sent to ``address``
+        since ``since_ms``. Empty when the client doesn't track them."""
+        getter = getattr(self._signal, "sent_message_timestamps", None)
+        if getter is None:
+            return set()
+        try:
+            return set(getter(address, since_ms))
+        except Exception:  # noqa: BLE001 — advisory only
+            log.exception("sent_message_timestamps lookup failed")
+            return set()
+
     async def typing(self, channel: ChannelRef, on: bool) -> None:
         """Drive the typing-indicator heartbeat for a recipient."""
         if on:
