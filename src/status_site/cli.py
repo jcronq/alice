@@ -115,13 +115,18 @@ def _parse_chat_args(args: list[str]) -> tuple[str, list[str], bool] | None:
             attach.append(a.split("=", 1)[1])
         elif opts and a == "--status":
             force_status = True
+        elif opts and (a == "-h" or (a.startswith("--") and len(a) > 2)):
+            # --help / -h, or any unknown --flag: usage, never post it as
+            # text (``status-chat --help`` once landed in Jason's chat).
+            # A literal leading ``--word`` can still be sent after ``--``.
+            return None
         else:
             texts.append(a)
         i += 1
     if len(texts) > 1:
         return None
     text = texts[0].strip() if texts else ""
-    if not text and not attach:
+    if not text and not attach:  # never post an empty bubble
         return None
     return text, attach, force_status
 

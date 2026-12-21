@@ -44,10 +44,10 @@
     </div>
   </nav>
   <div class="header-right">
-    <button class="avatar-btn" id="profileBtn" aria-haspopup="menu" aria-expanded="false" aria-label="Profile and system menu"><span id="avatarInitial">J</span></button>
+    <button class="avatar-btn" id="profileBtn" aria-haspopup="menu" aria-expanded="false" aria-label="Profile and system menu"><span id="avatarInitial">J</span><img class="avatar-img" id="avatarImg" alt="" hidden></button>
     <div class="menu menu-right profile-menu" id="profileMenu" role="menu" hidden>
       <div class="menu-head">
-        <span class="avatar-lg" id="avatarInitialLg">J</span>
+        <span class="avatar-lg" id="avatarLg"><span id="avatarInitialLg">J</span><img class="avatar-img" id="avatarImgLg" alt="" hidden></span>
         <div><div class="menu-head-name" id="menuName">—</div><span id="userChip" hidden></span><div class="dim" id="menuInstance">—</div></div>
       </div>
       <div class="usage" id="usageRow" hidden title="Anthropic subscription usage (fetched server-side)">
@@ -332,6 +332,19 @@
   <!-- ACCOUNT TAB — account.js -->
   <section class="tab-panel" data-panel="account">
     <div class="account-shell">
+      <section>
+        <h2>Profile picture</h2>
+        <p class="muted">Shown in the top-right corner instead of your initial. Saved on this console only.</p>
+        <div class="avatar-edit">
+          <span class="avatar-xl" id="avatarPreview"><span id="avatarInitialXl">J</span><img class="avatar-img" id="avatarImgXl" alt="Your profile picture" hidden></span>
+          <div class="account-actions">
+            <label class="btn-primary avatar-pick" for="avatarFile">Choose picture</label>
+            <input type="file" id="avatarFile" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" hidden>
+            <button type="button" class="btn-link btn-danger" id="avatarRemoveBtn" hidden>Remove</button>
+          </div>
+        </div>
+        <p id="avatarMsg" class="account-msg" hidden></p>
+      </section>
       <section>
         <h2>Change password</h2>
         <p class="muted">Signs out every other browser and device.</p>

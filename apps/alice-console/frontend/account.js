@@ -103,6 +103,56 @@
     }
   });
 
+  // ---- profile picture (backend/avatar.py) ----
+  const avFile = $("#avatarFile");
+  const avMsg = $("#avatarMsg");
+  const avRemove = $("#avatarRemoveBtn");
+  const avatarSet = (v) => {
+    if (window.consoleSetAvatar) window.consoleSetAvatar(v);
+    if (avRemove) avRemove.hidden = !v;
+  };
+  async function loadAvatar() {
+    try {
+      const me = await fetch("/api/me", { credentials: "same-origin" }).then((r) => r.json());
+      avatarSet(me.avatar_version || null);
+    } catch {}
+  }
+  avFile?.addEventListener("change", async () => {
+    const f = avFile.files && avFile.files[0];
+    if (!f) return;
+    avMsg.hidden = true;
+    const fd = new FormData();
+    fd.append("file", f, f.name || "avatar");
+    try {
+      const r = await fetch("/api/account/avatar", { method: "POST", credentials: "same-origin", body: fd });
+      let j = {};
+      try { j = await r.json(); } catch {}
+      if (r.status === 401) { location.href = "/login"; return; }
+      if (!r.ok) return say(avMsg, false, j.detail || `Upload failed (${r.status}).`);
+      avatarSet(j.avatar_version);
+      say(avMsg, true, "Profile picture updated.");
+    } catch (ex) {
+      say(avMsg, false, "Network error: " + ex.message);
+    } finally {
+      avFile.value = "";
+    }
+  });
+  avRemove?.addEventListener("click", async () => {
+    avMsg.hidden = true;
+    try {
+      const r = await fetch("/api/account/avatar/delete", { method: "POST", credentials: "same-origin" });
+      if (r.status === 401) { location.href = "/login"; return; }
+      if (!r.ok) return say(avMsg, false, `Remove failed (${r.status}).`);
+      avatarSet(null);
+      say(avMsg, true, "Profile picture removed.");
+    } catch (ex) {
+      say(avMsg, false, "Network error: " + ex.message);
+    }
+  });
+
+  document.querySelector('.tab[data-tab="account"]')?.addEventListener("click", loadAvatar);
+  if (document.querySelector('.tab-panel[data-panel="account"]')?.classList.contains("active")) loadAvatar();
+
   document.querySelector('.tab[data-tab="account"]')?.addEventListener("click", loadPasskeys);
   if (document.querySelector('.tab-panel[data-panel="account"]')?.classList.contains("active")) loadPasskeys();
 })();

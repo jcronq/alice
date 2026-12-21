@@ -1517,6 +1517,14 @@ table.channels-table select {
 .menu-head .dim { font-size: 0.8rem; }
 .menu-head-name { font-weight: 600; }
 .avatar-lg { width: 38px; height: 38px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-weight: 700; }
+/* profile picture (backend/avatar.py) — the image covers the initial */
+.avatar-btn, .avatar-lg, .avatar-xl { position: relative; overflow: hidden; padding: 0; }
+.avatar-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.avatar-img[hidden] { display: none; }
+.avatar-xl { width: 72px; height: 72px; flex: none; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-weight: 700; font-size: 1.8rem; }
+.avatar-edit { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.avatar-edit .account-actions { margin: 0; display: flex; gap: 0.8rem; align-items: center; }
+.avatar-pick { cursor: pointer; display: inline-block; }
 .menu-item {
   display: flex; width: 100%; align-items: baseline; justify-content: space-between; gap: 1rem;
   text-align: left; padding: 0.5rem 0.65rem; border-radius: var(--radius);
