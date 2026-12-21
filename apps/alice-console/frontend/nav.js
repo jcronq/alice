@@ -108,9 +108,54 @@
     $("#pagesMoreBtn")?.classList.toggle("active", anyMore);
     $("#pagesSheetBtn")?.classList.toggle("active", !!currentPage);
   }
+  // Published-page extras on top of md(): a colour chip next to inline-code
+  // hex colours (and ▇ placeholder cells in the same table row take that
+  // colour), tables in a horizontal scroller (phones), and relative
+  // ``assets/…`` images proxied from the status site as lazy thumbnails
+  // that open full size in a lightbox.
+  const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+  function renderPage(body, markdown) {
+    body.innerHTML = md(markdown);
+    body.querySelectorAll("code").forEach(c => {
+      const hex = c.textContent.trim();
+      if (!HEX.test(hex) || c.closest("pre")) return;
+      const chip = document.createElement("span");
+      chip.className = "swatch"; chip.style.background = hex; chip.setAttribute("aria-hidden", "true");
+      const pair = Object.assign(document.createElement("span"), { className: "hex-chip" });
+      c.replaceWith(pair); pair.append(chip, c);
+      c.closest("tr")?.querySelectorAll("td").forEach(td => {
+        if (/^[▇█■▉◼]+$/.test(td.textContent.trim())) { td.classList.add("swatch-cell"); td.style.color = hex; }
+      });
+    });
+    body.querySelectorAll("table").forEach(t => {
+      const wrap = Object.assign(document.createElement("div"), { className: "md-table-wrap" });
+      t.before(wrap); wrap.append(t);
+    });
+    body.querySelectorAll("img").forEach(img => {
+      const m = /^(?:\.\/)?assets\/([A-Za-z0-9_./-]+)$/.exec(img.getAttribute("src") || "");
+      if (m && !m[1].includes("..")) img.src = `/api/nav/asset/${m[1]}`;
+      img.loading = "lazy"; img.decoding = "async";
+      if (!img.closest("a")) img.classList.add("md-thumb");
+    });
+  }
+  function openLightbox(img) {
+    let box = $("#imgLightbox");
+    if (!box) {
+      box = Object.assign(document.createElement("div"), { id: "imgLightbox", className: "img-lightbox", hidden: true });
+      box.append(document.createElement("img"));
+      box.addEventListener("click", () => { box.hidden = true; });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape") box.hidden = true; });
+      document.body.append(box);
+    }
+    const big = box.querySelector("img");
+    big.src = img.currentSrc || img.src; big.alt = img.alt;
+    box.hidden = false;
+  }
+  let pageMarkdown = null;  // markdown last rendered into #pageBody (live refresh diff)
   async function openPage(slug) {
     window.consoleActivateTab("page");
     currentPage = slug;
+    pageMarkdown = null;
     history.replaceState(null, "", `#page/${slug}`);
     const title = (pages.find(p => p.slug === slug) || {}).title || slug;
     $("#mobileTitle").textContent = title;
@@ -119,14 +164,57 @@
     body.innerHTML = `<p class="dim">Loading ${esc(title)}…</p>`;
     try {
       const d = await getJSON(`/api/nav/page/${encodeURIComponent(slug)}`);
-      body.innerHTML = md(d.markdown);
+      if (currentPage !== slug) return;
+      pageMarkdown = d.markdown;
+      renderPage(body, d.markdown);
     } catch (e) {
-      body.innerHTML = `<p class="err">Couldn't load ${esc(title)}: ${esc(e.message)}</p>`;
+      if (currentPage === slug) body.innerHTML = `<p class="err">Couldn't load ${esc(title)}: ${esc(e.message)}</p>`;
     }
   }
+  // Silent re-fetch of the open page: swap the body only when the markdown
+  // changed, so there's no "Loading…" flash; the scroller keeps its offset.
+  async function refreshOpenPage() {
+    const slug = currentPage;
+    if (!slug || pageMarkdown === null) return;
+    let d;
+    try { d = await getJSON(`/api/nav/page/${encodeURIComponent(slug)}`); } catch { return; }
+    if (currentPage !== slug || d.markdown === pageMarkdown) return;
+    pageMarkdown = d.markdown;
+    const body = $("#pageBody");
+    const scrollers = [];
+    for (let el = body; el; el = el.parentElement) if (el.scrollTop) scrollers.push([el, el.scrollTop]);
+    if (document.scrollingElement?.scrollTop) scrollers.push([document.scrollingElement, document.scrollingElement.scrollTop]);
+    renderPage(body, d.markdown);
+    for (const [el, top] of scrollers) el.scrollTop = top;
+  }
+  let renderedPages = false;
+  // Re-render only when the list really changed, so an open More menu /
+  // phone sheet isn't replaced (and closed) every poll.
   async function loadPages() {
-    try { pages = (await getJSON("/api/nav/pages")).pages || []; } catch { pages = []; }
+    let next;
+    try { next = (await getJSON("/api/nav/pages")).pages; }
+    catch { if (!renderedPages) renderPageNav(); return; }  // keep the last list on a blip
+    next = Array.isArray(next) ? next : [];
+    const sig = (l) => JSON.stringify(l.map(p => [p.slug, p.title]));
+    if (renderedPages && sig(next) === sig(pages)) return;
+    pages = next;
+    renderedPages = true;
     renderPageNav();
+    if (currentPage) {
+      const p = pages.find(x => x.slug === currentPage);
+      if (p) $("#mobileTitle").textContent = p.title;
+    }
+  }
+  // Pages are live: poll every few seconds while the tab is visible, and
+  // catch up at once when it becomes visible again.
+  const PAGES_POLL_MS = 5000;
+  let pagesTimer = null;
+  const pollPages = () => { loadPages(); refreshOpenPage(); };
+  function syncPagesPolling() {
+    clearInterval(pagesTimer); pagesTimer = null;
+    if (document.hidden) return;
+    pollPages();
+    pagesTimer = setInterval(pollPages, PAGES_POLL_MS);
   }
 
   // ─── Tasks (yours) — status-site "Your to-do" tier ───
@@ -327,6 +415,7 @@
       e.stopPropagation(); const s = $("#pagesSheet"); const open = s.hidden; closeMenus(); s.hidden = !open;
     });
     $("#pagesSheet").addEventListener("click", (e) => { if (e.target.id === "pagesSheet" || e.target.closest(".menu-item")) closeMenus(); });
+    $("#pageBody").addEventListener("click", (e) => { const i = e.target.closest("img.md-thumb"); if (i) openLightbox(i); });
     $("#woyList").addEventListener("click", (e) => { const b = e.target.closest("button[data-act]"); if (b) taskAction(b); });
     // Phones hide <alice-chat>'s own header (style.css); its Clear view lives here.
     $("#clearChatBtn")?.addEventListener("click", () => { closeMenus(); $("#aliceChat")?.clear?.(); });
@@ -343,5 +432,7 @@
     const m = /^#page\/([a-z0-9-]+)$/.exec(initialHash);
     if (m) openPage(m[1]);
     setInterval(() => { loadTasks(); loadActivity(); }, 30000);
+    if (!document.hidden) pagesTimer = setInterval(pollPages, PAGES_POLL_MS);
+    document.addEventListener("visibilitychange", syncPagesPolling);
   });
 })();

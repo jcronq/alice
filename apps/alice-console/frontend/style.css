@@ -1638,6 +1638,18 @@ table.channels-table select {
 .md-page h1 { font-size: 1.4rem; } .md-page h2 { margin-top: 1.4rem; }
 .md-page ul { padding-left: 1.3rem; }
 .md-page code { background: var(--bg-elev-2); padding: 0.05rem 0.3rem; border-radius: 4px; font-size: 0.88em; }
+.md-page .md-table-wrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0.6rem 0; }
+.md-page .swatch { display: inline-block; width: 0.95em; height: 0.95em; border-radius: 3px; margin-right: 0.3em;
+  vertical-align: -0.12em; border: 1px solid rgba(127,127,127,0.5); }
+.md-page .hex-chip { white-space: nowrap; }
+.md-page td.swatch-cell { font-size: 1.4em; line-height: 1; text-align: center; }
+.md-page img { max-width: 100%; height: auto; }
+.md-page img.md-thumb { max-width: min(100%, 512px); border-radius: 6px; cursor: zoom-in; }
+.md-page td img.md-thumb { display: block; width: 160px; max-width: 160px; margin-top: 0.3rem; }
+.img-lightbox { position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,0.88); display: flex;
+  align-items: center; justify-content: center; padding: env(safe-area-inset-top) 0.5rem env(safe-area-inset-bottom); cursor: zoom-out; }
+.img-lightbox[hidden] { display: none; }
+.img-lightbox img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
 .md-page table { border-collapse: collapse; } .md-page td, .md-page th { border: 1px solid var(--border); padding: 0.3rem 0.6rem; }
 .about-note { background: var(--accent-soft); color: var(--accent); padding: 0.5rem 0.8rem; border-radius: var(--radius); font-size: 0.85rem; }
 .edit-btn { border: 1px solid var(--border); flex: none; }

@@ -221,6 +221,12 @@ _ALICE_CHAT_FILES = {
 CONTENT_NAME_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\.(md|json|png|jpe?g|gif|webp|txt)$"
 )
+# Page images under STATUS_DIR/assets/ (publisher thumbnails, e.g.
+# assets/style-bible/rooms/<id>.webp): images only, ≤3 subdirs, plain names.
+ASSET_PATH_RE = re.compile(
+    r"^assets/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,79}/){0,3}"
+    r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(png|jpe?g|gif|webp)$"
+)
 CONTENT_TYPES = {
     ".md": "text/markdown; charset=utf-8",
     ".json": "application/json",
@@ -5780,6 +5786,11 @@ class Handler(BaseHTTPRequestHandler):
         if CONTENT_NAME_RE.fullmatch(name):
             p = self.cfg.status_dir / name
             if p.is_file():
+                return p
+        if ASSET_PATH_RE.fullmatch(name) and ".." not in name:
+            root = (self.cfg.status_dir / "assets").resolve()
+            p = (self.cfg.status_dir / name).resolve()
+            if p.is_relative_to(root) and p.is_file():
                 return p
         return None
 

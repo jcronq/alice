@@ -3952,22 +3952,37 @@ function nextTabIndex(current, key, count) {
 
 function NavTabs() {
   const [pages, setPages] = useState([]);
+  // Live: re-read pages.json every 5 s while the tab is visible (and at
+  // once when it becomes visible), so a newly published / renamed /
+  // hidden page shows up without a reload. setPages only on a real
+  // change, so the tab row doesn't re-render every poll.
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
+    let cancelled = false, timer = null, sig = null;
+    const load = async () => {
       try {
         const r = await fetch("pages.json?" + Date.now());
         if (!r.ok) return;
         const raw = await r.json();
-        if (cancelled) return;
-        const visible = raw.filter(p => !p.hidden && p.slug !== "index");
+        if (cancelled || !Array.isArray(raw)) return;
+        const visible = raw.filter(p => p && !p.hidden && p.slug !== "index");
         if (!visible.some(p => p.slug === "chat")) {
           visible.push({slug: "chat", title: "Chat"});
         }
+        const next = JSON.stringify(visible.map(p => [p.slug, p.title]));
+        if (next === sig) return;
+        sig = next;
         setPages(visible);
-      } catch (e) { /* nav is best-effort */ }
-    })();
-    return () => { cancelled = true; };
+      } catch (e) { /* nav is best-effort; keep the last list */ }
+    };
+    const sync = () => {
+      clearInterval(timer); timer = null;
+      if (document.hidden) return;
+      load();
+      timer = setInterval(load, 5000);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => { cancelled = true; clearInterval(timer); document.removeEventListener("visibilitychange", sync); };
   }, []);
   const route = useHashRoute();
   const current = route.route === "review" ? "review-" + route.slug : route.route;
