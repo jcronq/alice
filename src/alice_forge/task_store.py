@@ -283,6 +283,39 @@ def _format_task_id(n: int) -> str:
     return f"task-{n:04d}"
 
 
+def _match_parent_owner(path: pathlib.Path) -> None:
+    """When running as root, chown ``path`` to its parent dir's owner.
+
+    The task store is shared: the ``alice`` container writes it as uid
+    1000, while the ``alice-status`` container (console Done / Dismiss /
+    Snooze buttons) runs as root. A root-owned ``index.jsonl`` or
+    ``task.yaml`` would lock the uid-1000 writers out (index is 0600),
+    so every file/dir root creates or replaces here inherits the owner
+    of the directory it lives in. No-op for non-root callers.
+    """
+    if os.geteuid() != 0:
+        return
+    parent = os.stat(path.parent)
+    st = os.lstat(path)
+    if (st.st_uid, st.st_gid) != (parent.st_uid, parent.st_gid):
+        os.chown(path, parent.st_uid, parent.st_gid)
+
+
+def _mkdir_owned(path: pathlib.Path) -> None:
+    """``mkdir -p`` that chowns each newly created level (see
+    :func:`_match_parent_owner`)."""
+    missing: list[pathlib.Path] = []
+    p = path
+    while not p.exists():
+        missing.append(p)
+        if p.parent == p:
+            break
+        p = p.parent
+    path.mkdir(parents=True, exist_ok=True)
+    for d in reversed(missing):
+        _match_parent_owner(d)
+
+
 # ---------------------------------------------------------------------------
 # Store
 
@@ -318,8 +351,10 @@ class TaskStore:
         Creates the index file if missing so the lock has something
         to bite. Releases on exception.
         """
-        self.root.mkdir(parents=True, exist_ok=True)
-        self.index_path.touch(exist_ok=True)
+        _mkdir_owned(self.root)
+        if not self.index_path.exists():
+            self.index_path.touch(exist_ok=True)
+            _match_parent_owner(self.index_path)
         with open(self.index_path, "a+") as fh:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             try:
@@ -334,19 +369,39 @@ class TaskStore:
         ``os.rename`` within the same directory is atomic on POSIX,
         so a crash leaves either the old file intact or the new file
         complete — never a half-written file.
+
+        Replacing an existing file keeps its mode (new files keep
+        ``mkstemp``'s 0600, the mode every store-written file has had
+        so far); as root the result is chowned to the parent dir's
+        owner so a root writer never leaves a root-owned file behind.
         """
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _mkdir_owned(path.parent)
+        try:
+            prior_mode: Optional[int] = os.stat(path).st_mode & 0o7777
+        except FileNotFoundError:
+            prior_mode = None
         fd, tmp = tempfile.mkstemp(
             dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
         )
         try:
             with os.fdopen(fd, "w") as fh:
                 fh.write(text)
+            if prior_mode is not None:
+                os.chmod(tmp, prior_mode)
+            _match_parent_owner(pathlib.Path(tmp))
             os.rename(tmp, path)
         except Exception:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
             raise
+
+    def _append_transition(self, task_id: str, entry: Mapping[str, Any]) -> None:
+        """Append one line to ``<task>/transitions.jsonl``; a file
+        created by root is chowned to the task dir's owner."""
+        path = self._task_dir(task_id) / "transitions.jsonl"
+        with open(path, "a") as fh:
+            fh.write(json.dumps(entry) + "\n")
+        _match_parent_owner(path)
 
     @staticmethod
     def _yaml_dump(data: Mapping[str, Any]) -> str:
@@ -544,6 +599,7 @@ class TaskStore:
             )
             task_dir = self._task_dir(task_id)
             task_dir.mkdir(parents=True, exist_ok=False)
+            _match_parent_owner(task_dir)
             self._atomic_write_text(
                 task_dir / "task.yaml", self._yaml_dump(record.to_yaml_dict())
             )
@@ -554,8 +610,7 @@ class TaskStore:
                 "actor": actor,
                 "reason": reason or f"Task created by {actor}",
             }
-            with open(task_dir / "transitions.jsonl", "a") as fh:
-                fh.write(json.dumps(transition) + "\n")
+            self._append_transition(task_id, transition)
             self._append_index(record)
         return record
 
@@ -628,10 +683,7 @@ class TaskStore:
                 transition["validation_evidence"] = validation_evidence
             if unblocked_by is not None:
                 transition["unblocked_by"] = unblocked_by
-            with open(
-                self._task_dir(task_id) / "transitions.jsonl", "a"
-            ) as fh:
-                fh.write(json.dumps(transition) + "\n")
+            self._append_transition(task_id, transition)
 
             # Refresh index — the simplest correct approach is to
             # re-read and rewrite the file under the lock. The index
@@ -714,10 +766,7 @@ class TaskStore:
                 "reason": reason or f"WoY {outcome}",
                 "action": "woy_close",
             }
-            with open(
-                self._task_dir(task_id) / "transitions.jsonl", "a"
-            ) as fh:
-                fh.write(json.dumps(transition) + "\n")
+            self._append_transition(task_id, transition)
             self._rewrite_index_replacing(record)
         return record
 
@@ -766,10 +815,7 @@ class TaskStore:
                 "action": "snooze",
                 "snooze_until": until or None,
             }
-            with open(
-                self._task_dir(task_id) / "transitions.jsonl", "a"
-            ) as fh:
-                fh.write(json.dumps(audit) + "\n")
+            self._append_transition(task_id, audit)
             self._rewrite_index_replacing(record)
         return record
 
