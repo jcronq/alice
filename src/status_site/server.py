@@ -526,6 +526,11 @@ def now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
+def _resolved_asks_on(asks: list[dict], day) -> list[dict]:
+    """Asks resolved on ``day``, minus superseded / re-posted versions."""
+    return _done_today.dedupe_resolved(_done_today.resolved_today(asks, day), asks)
+
+
 # ─── Presence (slice-presence-aware-notifs) ────────────────────────────
 #
 # A tiny shared-key heartbeat. The browser tab POSTs ``focused=true``
@@ -2782,9 +2787,9 @@ class OverviewPollers:
     def _loop_done_today(self) -> None:
         while not self.stop.is_set():
             try:
-                repos = _done_today.repos_pr_from_config()
+                repos = _done_today.done_today_repos()
                 today = _done_today.today_local()
-                prs, failed = _done_today.fetch_merged_prs(repos, today=today)
+                prs, failed = _done_today.fetch_done_prs(repos, today=today)
                 self._set(
                     "done_today",
                     {"prs": prs, "today": today, "failed": failed},
@@ -2794,10 +2799,10 @@ class OverviewPollers:
                     _done_today.roll_day(
                         self.cfg.status_dir,
                         today=today,
-                        load_prs=lambda d, repos=repos: _done_today.fetch_merged_prs(
+                        load_prs=lambda d, repos=repos: _done_today.fetch_done_prs(
                             repos, today=d
                         )[0],
-                        load_asks=lambda d: _done_today.resolved_today(
+                        load_asks=lambda d: _resolved_asks_on(
                             _read_asks(_asks_path(self.cfg.status_dir)), d
                         ),
                     )
@@ -3144,7 +3149,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         cached = (pollers.get("done_today") if pollers else None) or {}
         today = cached.get("today") or _done_today.today_local()
         asks = _read_asks(_asks_path(cfg.status_dir))
-        resolved = _done_today.resolved_today(asks, today)
+        resolved = _resolved_asks_on(asks, today)
         md = _done_today.render(cached.get("prs", []), resolved)
         prs_rows: list[dict] = []
         for pr in cached.get("prs", []) or []:  # type: ignore[attr-defined]
@@ -3157,6 +3162,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
             {
                 "id": r.get("id", ""),
                 "text": str(r.get("text") or "").strip(),
+                "title": _done_today.ask_title(str(r.get("text") or "")),
                 "resolved_at": r.get("resolved_at", ""),
                 **({"link": _ask_link(r)} if _ask_link(r) else {}),
                 "md": _ask_markdown_block(str(r.get("text") or "").strip(), _ask_link(r)),

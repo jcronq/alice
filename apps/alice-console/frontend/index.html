@@ -433,6 +433,11 @@
       <ul class="card-list" id="pipeList"></ul>
       <h3 class="group-head">Blocked <span class="count" id="blockedCount"></span></h3>
       <ul class="card-list" id="blockedList"></ul>
+      <!-- Pipeline rows untouched for a week with no worker on them. -->
+      <details class="stalled-group" id="staleGroup" hidden>
+        <summary class="group-head">Stale <span class="count" id="staleCount"></span></summary>
+        <ul class="card-list" id="staleList"></ul>
+      </details>
       <h3 class="group-head">Done today <span class="count" id="doneCount"></span></h3>
       <ul class="card-list" id="doneList"></ul>
       <p class="muted backlog-line" id="activityFoot"></p>

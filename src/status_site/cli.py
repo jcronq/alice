@@ -312,6 +312,7 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
     Usage:
       waiting-ask "<text>"           append a new pending ask (prints id)
       waiting-ask "<text>" --step "do X" --step "do Y" --link "Open=https://…"
+      waiting-ask "<text>" --replace <id>   post a new version of ask <id>
       waiting-ask --resolve <id>     mark an ask resolved
       waiting-ask --list             print unresolved asks, oldest first
 
@@ -361,6 +362,14 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
         help=(
             "Attach a tappable link, shown after the ask as 'Open →' "
             "(or LABEL). http(s) URLs only."
+        ),
+    )
+    parser.add_argument(
+        "--replace",
+        metavar="ID",
+        help=(
+            "Post TEXT as the new version of ask ID: the old one is resolved "
+            "as superseded, so Done today shows only the final version."
         ),
     )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
@@ -441,6 +450,19 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
     }
     if link:
         record["link"] = link
+    old_id = str(args.replace or "").strip()
+    if old_id:
+        records = read_asks(path)
+        if not any(r.get("id") == old_id for r in records):
+            print(f"waiting-ask: no ask with id {old_id} to replace", file=sys.stderr)
+            return 1
+        for r in records:
+            if r.get("id") == old_id and not r.get("resolved"):
+                r.update(resolved=True, resolved_at=record["created"], resolution="superseded")
+        record["supersedes"] = old_id
+        _write_asks(path, records + [record])
+        print(record["id"])
+        return 0
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as f:
         f.write(json.dumps(record, sort_keys=True) + "\n")
