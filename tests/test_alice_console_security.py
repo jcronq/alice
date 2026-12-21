@@ -76,6 +76,8 @@ PUBLIC = {
     "/login/passkey/verify", "/logout", "/healthz", "/favicon.ico",
     "/style.css", "/app.js", "/nav.js", "/account.js", "/voice_config.js", "/pi_models_form.js",
     "/inference_cache.js", "/inference_cache.css",
+    "/manifest.webmanifest", "/apple-touch-icon.png", "/icons/icon-192.png",
+    "/icons/icon-512.png", "/icons/icon-maskable-512.png",
 }
 
 

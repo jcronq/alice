@@ -53,7 +53,8 @@ container). One command per host; it:
    processes (a podman-exec send is a child for the whole Alice turn).
 5. **Verifies by hash** — sha256 of every deployed file on disk, plus the
    bytes the running service serves for `/app.js`, `/style.css`, `/login`,
-   `/inference_cache.{js,css}`, `/shared/alice-chat/alice-chat.js`, must
+   `/inference_cache.{js,css}`, `/shared/alice-chat/alice-chat.js`, the PWA
+   manifest + icons, must
    match the commit. Then writes the deployed-commit marker.
 
 Only the console unit is restarted — never Alice, llama, ComfyUI, manga-ui.
@@ -97,6 +98,26 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
 - Browser pass (desktop + phone, full page, every view): fakes —
   `python3 apps/alice-console/scripts/verify_nav_redesign.py --out /tmp/nav-shots`; real
   data (read-only) — add `--live-status http://10.20.30.177:8095`.
+
+## Home-screen app (PWA)
+
+iPhone: Safari → Share → Add to Home Screen (log in once inside the app; it has
+its own cookie jar). `frontend/manifest.webmanifest` (name "Alice", standalone,
+`start_url`/`scope` `/`) + icons in `frontend/icons/` (regenerate with
+`scripts/make_icons.py`, Pillow, committed PNGs) + apple-* meta tags in both
+`index.html` and `login.html`. Manifest + icons are public
+(`backend/main.py:_PWA_FILES`, `security.PUBLIC_PATHS`, deploy.sh `SERVED`).
+**Cloudflare Access** still answers them with a login redirect for a browser
+that isn't signed in to Access; the manifest link is
+`crossorigin="use-credentials"` so the CF_Authorization cookie rides along
+(manifests are fetched cookieless by default), and iOS installs from the apple-*
+tags regardless. No service worker (not needed for install on iOS or current
+Chrome; nothing cached → no stale UI after a deploy). Safe areas: the header
+carries `env(safe-area-inset-top)` as a top border (its colour runs under the
+black-translucent status bar), `body.app-page::before` keeps that strip opaque
+while a view scrolls, the bottom bar pads `safe-area-inset-bottom`.
+Browser pass (390x844, iPhone insets, standalone):
+`python3 apps/alice-console/scripts/verify_pwa_standalone.py --out /tmp/pwa-shots`.
 
 ## Chat rewind / edit / delete
 
