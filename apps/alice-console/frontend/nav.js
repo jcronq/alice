@@ -209,9 +209,22 @@
   }
 
   // ─── subscription usage (server-side fetch; token never reaches the browser) ───
+  // At most one /api/nav/usage request per 5 min across tabs (the backend
+  // separately allows ≤1 upstream call per 5 min per process).
+  const USAGE_MIN_MS = 5 * 60 * 1000;
   async function loadUsage() {
     try {
-      const d = await getJSON("/api/nav/usage");
+      let d = null, fresh = false;
+      try {
+        const c = JSON.parse(localStorage.getItem("aliceUsage") || "null");
+        if (c && Date.now() - c.at < USAGE_MIN_MS) { d = c.d; fresh = true; }
+      } catch { /* bad cache: refetch */ }
+      if (!fresh) {
+        try { localStorage.setItem("aliceUsage", JSON.stringify({ at: Date.now(), d: null })); } catch {}
+        d = await getJSON("/api/nav/usage");
+        try { localStorage.setItem("aliceUsage", JSON.stringify({ at: Date.now(), d })); } catch {}
+      }
+      if (!d) return;  // another tab's request is in flight; keep the panel as is
       const fill = $("#usageFill");
       if (!d.available || !d.seven_day) {
         // Say why instead of hiding the panel (expired login, rate limit, …).

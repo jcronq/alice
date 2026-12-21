@@ -24,6 +24,7 @@ the task store + item thread update exactly as they do from :8095.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -42,7 +43,7 @@ SNAPSHOT_TTL_S = 10.0
 # leaves this process. URL is overridable so local verify scripts can
 # point it at a fake (same pattern as ALICE_CONSOLE_STATUS_SITE_URL).
 USAGE_URL = os.environ.get("ALICE_CONSOLE_USAGE_URL", "https://api.anthropic.com/api/oauth/usage")
-USAGE_TTL_S = 300            # a good reading is reused this long
+USAGE_TTL_S = 300            # hard floor: ≤1 upstream request per 5 min, success or failure
 USAGE_BACKOFF_MIN_S = 300    # first failure → wait 5 min, doubling …
 USAGE_BACKOFF_MAX_S = 3600   # … up to 1 h (a 429 Retry-After wins)
 # Claude Code credential files, tried in order; the first whose access token
@@ -55,17 +56,20 @@ USAGE_BACKOFF_MAX_S = 3600   # … up to 1 h (a 429 Retry-After wins)
 USAGE_CREDENTIALS_DEFAULT = "~/.alice-claude/.credentials.json:~/.claude/.credentials.json"
 log = logging.getLogger("alice-console.usage")
 _now = time.monotonic  # patched in tests
-# good: last successful payload; failures: consecutive failed upstream
-# calls; next_at: no upstream call before this (monotonic); reason: why
-# the last attempt failed.
-_usage_state: dict[str, Any] = {"good": None, "good_at": 0.0, "failures": 0, "next_at": 0.0, "reason": ""}
+# good: last successful payload; attempt_at: when the last upstream request
+# was sent (monotonic); failures: consecutive failed requests; next_at: no
+# request before this; reason: why the last attempt failed; rejected:
+# token fingerprint → when Anthropic answered 401/403 for it.
+_USAGE_FRESH = {"good": None, "attempt_at": float("-inf"), "failures": 0, "next_at": 0.0,
+                "reason": "", "rejected": {}}
+_usage_state: dict[str, Any] = {**_USAGE_FRESH, "rejected": {}}
 _usage_lock = asyncio.Lock()
 
 
 def _usage_reset() -> None:
     """Forget cached usage + backoff (tests; a fresh lock per event loop)."""
     global _usage_lock
-    _usage_state.update(good=None, good_at=0.0, failures=0, next_at=0.0, reason="")
+    _usage_state.update(_USAGE_FRESH, rejected={})
     _usage_lock = asyncio.Lock()
 
 
@@ -231,72 +235,90 @@ class _UsageFailure(Exception):
         self.reason, self.retry_after, self.upstream = reason, retry_after, upstream
 
 
-async def _fetch_usage(home: Path) -> dict:
-    """One upstream round: tokens in order, next one only on 401/403."""
+def _fp(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+async def _fetch_usage(home: Path, st: dict) -> dict:
+    """At most ONE upstream request: the first usable token not already
+    rejected. A 401/403 marks that token rejected (by fingerprint, so a
+    refreshed token in the same file is tried again) and the NEXT attempt
+    — after the backoff — uses the next candidate."""
+    now = _now()
+    rejected = {k: v for k, v in st["rejected"].items() if now - v < USAGE_BACKOFF_MAX_S}
+    st["rejected"] = rejected
     tokens, expired = usage_tokens(home)
-    if not tokens:
-        raise _UsageFailure("Claude login on this host expired" if expired
+    live = [(src, tok) for src, tok in tokens if _fp(tok) not in rejected]
+    if not live:
+        raise _UsageFailure("Claude login on this host expired" if expired or tokens
                             else "no Claude credentials on this host", upstream=False)
-    rejected = 0
-    for source, token in tokens:
-        try:
-            async with httpx.AsyncClient(timeout=8) as c:
-                resp = await c.get(USAGE_URL, headers={
-                    "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20"})
-        except httpx.HTTPError as e:
-            log.warning("usage fetch via %s failed: %s", source, type(e).__name__)
-            raise _UsageFailure(f"usage fetch failed: {type(e).__name__}") from e
-        log.info("usage fetch via %s → HTTP %s", source, resp.status_code)
-        if resp.status_code in (401, 403):
-            rejected += 1
-            continue
-        if resp.status_code == 429:
-            raise _UsageFailure("Anthropic is rate-limiting the usage check", _retry_after_s(resp))
-        if resp.status_code != 200:
-            raise _UsageFailure(f"usage fetch failed: HTTP {resp.status_code}")
-        try:
-            raw = resp.json()
-        except ValueError as e:
-            raise _UsageFailure("usage fetch failed: bad JSON") from e
-        if not isinstance(raw, dict):
-            raise _UsageFailure("usage fetch failed: bad JSON")
-        return {"available": True, "stale": False, "seven_day": _window(raw.get("seven_day")),
-                "five_hour": _window(raw.get("five_hour")),
-                "fetched_at": datetime.now(timezone.utc).isoformat()}
-    raise _UsageFailure("Claude login on this host expired (Anthropic rejected "
-                        f"{rejected} token{'s' if rejected != 1 else ''})")
+    source, token = live[0]
+    st["attempt_at"] = _now()  # stamped BEFORE the request goes out
+    try:
+        async with httpx.AsyncClient(timeout=8) as c:
+            resp = await c.get(USAGE_URL, headers={
+                "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20"})
+    except httpx.HTTPError as e:
+        log.warning("usage fetch via %s failed: %s", source, type(e).__name__)
+        raise _UsageFailure(f"usage fetch failed: {type(e).__name__}") from e
+    log.info("usage fetch via %s → HTTP %s", source, resp.status_code)
+    if resp.status_code in (401, 403):
+        rejected[_fp(token)] = _now()
+        more = len(live) > 1
+        raise _UsageFailure("Claude login on this host expired" + (
+            " (trying the next saved login shortly)" if more else ""))
+    if resp.status_code == 429:
+        raise _UsageFailure("Anthropic is rate-limiting the usage check", _retry_after_s(resp))
+    if resp.status_code != 200:
+        raise _UsageFailure(f"usage fetch failed: HTTP {resp.status_code}")
+    try:
+        raw = resp.json()
+    except ValueError as e:
+        raise _UsageFailure("usage fetch failed: bad JSON") from e
+    if not isinstance(raw, dict):
+        raise _UsageFailure("usage fetch failed: bad JSON")
+    return {"available": True, "stale": False, "seven_day": _window(raw.get("seven_day")),
+            "five_hour": _window(raw.get("five_hour")),
+            "fetched_at": datetime.now(timezone.utc).isoformat()}
 
 
 def _usage_fallback(st: dict) -> dict:
     """Payload while failing / backing off: last good value marked stale."""
     if st["good"]:
+        if not st["reason"]:
+            return st["good"]  # last attempt succeeded; still inside its 5 min
         return {**st["good"], "stale": True, "reason": st["reason"]}
     return {"available": False, "reason": st["reason"] or "usage not fetched yet"}
 
 
 async def get_usage(home: Path) -> dict:
-    """Cached, backed-off, single-flight usage read."""
+    """Rate-limited, single-flight usage read.
+
+    Hard floor: at most one upstream request per USAGE_TTL_S per process,
+    success or failure (``attempt_at`` is stamped before sending). Failures
+    push ``next_at`` further out: Retry-After, else 5 min doubling to 1 h,
+    never under USAGE_TTL_S.
+    """
     st = _usage_state
     async with _usage_lock:  # concurrent requests share one upstream call
         now = _now()
-        if st["good"] and st["failures"] == 0 and now - st["good_at"] < USAGE_TTL_S:
-            return st["good"]
-        if now < st["next_at"]:
+        if now < max(st["attempt_at"] + USAGE_TTL_S, st["next_at"]):
             return _usage_fallback(st)
         try:
-            data = await _fetch_usage(home)
+            data = await _fetch_usage(home, st)
         except _UsageFailure as e:
+            st["reason"] = e.reason
             if not e.upstream:  # nothing was sent; re-check the files next time
-                st["reason"] = e.reason
                 return _usage_fallback(st)
             st["failures"] += 1
             delay = min(USAGE_BACKOFF_MIN_S * 2 ** (st["failures"] - 1), USAGE_BACKOFF_MAX_S)
             if e.retry_after is not None:
-                delay = max(e.retry_after, 60.0)
-            st.update(next_at=_now() + delay, reason=e.reason)
+                delay = e.retry_after
+            delay = max(delay, USAGE_TTL_S)
+            st["next_at"] = st["attempt_at"] + delay
             log.info("usage unavailable (%s); next try in %ds", e.reason, int(delay))
             return _usage_fallback(st)
-        st.update(good=data, good_at=_now(), failures=0, next_at=0.0, reason="")
+        st.update(good=data, failures=0, next_at=0.0, reason="")
         return data
 
 

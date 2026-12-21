@@ -151,27 +151,84 @@ def test_429_honors_retry_after(env):
     assert len(up.calls) == 2
 
 
-def test_concurrent_requests_share_one_fetch(env):
-    up, _clock, home = env
+@pytest.mark.parametrize("reply", [None, 429, 500])
+def test_50_concurrent_requests_make_exactly_one_upstream_call(env, reply):
+    up, clock, home = env
+    if reply:
+        up.replies = [httpx.Response(reply)]
 
     async def go():
         up.gate = asyncio.Event()
-        tasks = [asyncio.create_task(nav.get_usage(home)) for _ in range(8)]
+        tasks = [asyncio.create_task(nav.get_usage(home)) for _ in range(50)]
         await asyncio.sleep(0.05)
         up.gate.set()
         return await asyncio.gather(*tasks)
 
     results = run(go())
     assert len(up.calls) == 1
-    assert all(r["available"] and r["seven_day"]["used_pct"] == 41.0 for r in results)
+    assert len({json.dumps(r, sort_keys=True) for r in results}) == 1
+    # and nothing more for the rest of the 5 minutes, success or failure
+    clock["t"] += nav.USAGE_TTL_S - 1
+
+    async def burst():
+        return await asyncio.gather(*[nav.get_usage(home) for _ in range(50)])
+
+    run(burst())
+    assert len(up.calls) == 1
 
 
-def test_rejected_token_falls_through_to_next(env, monkeypatch):
-    up, _clock, home = env
+def test_short_retry_after_never_beats_five_minute_floor(env):
+    up, clock, home = env
+    up.replies = [httpx.Response(429, headers={"retry-after": "5"})]
+    run(nav.get_usage(home))
+    clock["t"] += nav.USAGE_TTL_S - 1
+    run(nav.get_usage(home))
+    assert len(up.calls) == 1
+    clock["t"] += 1
+    run(nav.get_usage(home))
+    assert len(up.calls) == 2
+
+
+def test_attempt_stamped_before_request(env):
+    up, clock, home = env
+
+    async def slow():
+        up.gate = asyncio.Event()
+        t = asyncio.create_task(nav.get_usage(home))
+        await asyncio.sleep(0.01)
+        clock["t"] += 100  # request takes 100 s to come back
+        up.gate.set()
+        await t
+
+    run(slow())
+    up.gate = None
+    clock["t"] += nav.USAGE_TTL_S - 100  # 5 min after SENDING, not after the reply
+    run(nav.get_usage(home))
+    assert len(up.calls) == 2
+
+
+def test_rejected_token_moves_to_next_on_next_window(env):
+    up, clock, home = env
     _creds(home / ".alice-claude/.credentials.json", "tok-alice", None)
     up.replies = [httpx.Response(401)]
+    d = run(nav.get_usage(home))
+    assert d["available"] is False and "expired" in d["reason"]
+    assert up.calls == ["tok-alice"]  # one call per attempt, no same-round fall-through
+    clock["t"] += nav.USAGE_TTL_S
     assert run(nav.get_usage(home))["available"] is True
     assert up.calls == ["tok-alice", "tok-host"]
+
+
+def test_rejected_token_not_retried_until_file_refreshes(env):
+    up, clock, home = env
+    up.replies = [httpx.Response(401)]
+    run(nav.get_usage(home))
+    clock["t"] += nav.USAGE_TTL_S + 100
+    assert run(nav.get_usage(home)) == {"available": False, "reason": "Claude login on this host expired"}
+    assert len(up.calls) == 1  # same rejected token: no request
+    _creds(home / ".claude/.credentials.json", "tok-host-refreshed", None)
+    assert run(nav.get_usage(home))["available"] is True
+    assert up.calls == ["tok-host", "tok-host-refreshed"]
 
 
 def test_all_expired_says_login_expired_without_calling(env):
@@ -186,7 +243,7 @@ def test_all_rejected_says_login_expired(env):
     up, _clock, home = env
     up.replies = [httpx.Response(401)]
     d = run(nav.get_usage(home))
-    assert d["available"] is False and d["reason"].startswith("Claude login on this host expired")
+    assert d == {"available": False, "reason": "Claude login on this host expired"}
     assert "tok-host" not in json.dumps(d)
 
 
