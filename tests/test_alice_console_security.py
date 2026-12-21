@@ -165,6 +165,17 @@ def test_healthz_leaks_nothing(auth):
     assert _client().get("/healthz").json() == {"ok": True, "chat_inflight": 0}
 
 
+def test_healthz_idle_only_for_direct_loopback(auth):
+    # deploy.sh's quiet window reads idle_s with curl on the host itself.
+    h = _client(("127.0.0.1", 50000)).get("/healthz").json()
+    assert set(h) == {"ok", "chat_inflight", "idle_s"} and h["idle_s"] >= 0
+    # The same loopback peer carrying proxy headers is Caddy / cloudflared.
+    for hdr in ({"X-Forwarded-For": "10.20.30.5"}, {"X-Forwarded-Proto": "https"},
+                {"CF-Connecting-IP": "203.0.113.9"}):
+        assert "idle_s" not in _client(("127.0.0.1", 50000)).get("/healthz", headers=hdr).json(), hdr
+    assert "idle_s" not in _client(LAN).get("/healthz").json()
+
+
 def test_docs_disabled():
     assert main.app.docs_url is None and main.app.redoc_url is None and main.app.openapi_url is None
 
