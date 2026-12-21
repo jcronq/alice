@@ -137,11 +137,118 @@ SCENARIOS: dict[str, list[dict]] = {
         {"type": "snap", "at": 6010},               # tentative: turn 1 still in flight
         {"type": "clip_transcribed", "at": 6050, "capture_start": 4500, "text": "Especially the hotel.",
          "speaker": "jason", "confidence": "high"},
-        {"type": "reply_arrived", "at": 6100, "kind": "reply", "key": "stale"},
         {"type": "fire", "at": 9000},
+        # replies to turn 1 arriving AFTER the continuation went out
+        {"type": "reply_arrived", "at": 9050, "kind": "reply", "key": "stale"},
         {"type": "reply_arrived", "at": 9100, "kind": "reply", "key": "stale2"},
         {"type": "turn_ingested", "at": 9200, "turn": 2},
         {"type": "reply_arrived", "at": 9500, "kind": "reply", "key": "real"},
+    ],
+    # Live 2026-12-20 19:12:55–19:14:56 (status-site chat log): every reply
+    # landed after Jason resumed but before his continuation went out, and
+    # was hidden. T1 "All right, we're testing um the voice stuff now." soft
+    # sent; he resumes at 19:13:03; his words confirm the resume; Alice's
+    # reply to T1 (19:13:04, in_reply_to T1) lands; he finishes; the
+    # continuation goes out 19:13:09. Then 19:13:54 he resumes over T2,
+    # that continuation goes out 19:13:58, and the reply to T2 (19:14:45)
+    # arrives after it; the reply to T3 (19:14:56) speaks.
+    "live_hidden_replies": [
+        {"type": "vad_start", "at": 1000}, {"type": "vad_end", "at": 3300},
+        {"type": "clip_transcribed", "at": 3600, "capture_start": 1000,
+         "text": "All right, we're testing um the voice stuff now.", "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 5000},                               # T1 soft-sent (19:12:55)
+        {"type": "turn_ingested", "at": 5200, "turn": 1},
+        {"type": "vad_start", "at": 13000}, {"type": "vad_end", "at": 13900},
+        {"type": "clip_transcribed", "at": 14100, "capture_start": 13000, "text": "So that took",
+         "speaker": "jason", "confidence": "high"},                 # confirms: T1 superseded
+        {"type": "snap", "at": 14150},
+        {"type": "reply_arrived", "at": 14300, "kind": "reply", "turn": 1, "key": "A1"},   # 19:13:04
+        {"type": "snap", "at": 14350},
+        {"type": "vad_start", "at": 14500}, {"type": "vad_end", "at": 17200},
+        {"type": "clip_transcribed", "at": 17500, "capture_start": 14500,
+         "text": "a really long time to show up. Well", "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 19000},                              # T2 sent (19:13:09)
+        {"type": "snap", "at": 19010},
+        {"type": "tts_started", "at": 19400}, {"type": "tts_ended", "at": 23000},
+        {"type": "snap", "at": 23010},
+        {"type": "turn_ingested", "at": 23100, "turn": 2},
+        {"type": "vad_start", "at": 64000}, {"type": "vad_end", "at": 66000},
+        {"type": "clip_transcribed", "at": 66300, "capture_start": 64000, "text": "Are you going to respond?",
+         "speaker": "jason", "confidence": "high"},                 # supersedes T2
+        {"type": "fire", "at": 68000},                              # T3 continuation sent (19:13:58)
+        {"type": "turn_ingested", "at": 68200, "turn": 3},
+        {"type": "reply_arrived", "at": 115000, "kind": "reply", "turn": 2, "key": "A2"},  # 19:14:45
+        {"type": "reply_arrived", "at": 126000, "kind": "reply", "turn": 3, "key": "A3"},  # 19:14:56
+    ],
+    # A crying baby while Alice talks (live 2026-12-20 19:18): clips cut at
+    # 1.5 s, each transcribed as nothing / "Uh uh". Never stops her; only the
+    # first onset ducks; she finishes. Then real words still barge in.
+    "baby_during_tts": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1500},
+        {"type": "clip_transcribed", "at": 1700, "capture_start": 0, "text": "What's the weather?",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 3000},
+        {"type": "reply_arrived", "at": 3500, "kind": "reply", "key": "r1"},
+        {"type": "tts_started", "at": 3600},
+        {"type": "vad_start", "at": 4000}, {"type": "vad_end", "at": 5500},
+        {"type": "vad_start", "at": 5500},
+        {"type": "clip_transcribed", "at": 5800, "capture_start": 4000, "text": "", "noise": True},
+        {"type": "vad_end", "at": 7000}, {"type": "vad_start", "at": 7000},
+        {"type": "clip_transcribed", "at": 7300, "capture_start": 5500, "text": "Uh uh",
+         "speaker": "unknown", "confidence": "none"},
+        {"type": "snap", "at": 7310},
+        {"type": "vad_end", "at": 8500}, {"type": "vad_start", "at": 8500},
+        {"type": "clip_transcribed", "at": 8800, "capture_start": 7000, "text": "Wah!",
+         "speaker": "unknown", "confidence": "none"},
+        {"type": "vad_end", "at": 10000},
+        {"type": "clip_transcribed", "at": 10300, "capture_start": 8500, "text": "", "noise": True},
+        {"type": "tts_ended", "at": 12000, "more": True}, {"type": "tts_started", "at": 12050},
+        {"type": "snap", "at": 12060},
+        # now Jason really interrupts
+        {"type": "vad_start", "at": 16000}, {"type": "vad_end", "at": 17000},
+        {"type": "clip_transcribed", "at": 17200, "capture_start": 16000, "text": "Okay, stop there.",
+         "speaker": "jason", "confidence": "high"},
+    ],
+    # A crying baby while Alice thinks: never supersedes his turn; her reply
+    # is shown AND spoken even though the crying goes on.
+    "baby_while_thinking": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1500},
+        {"type": "clip_transcribed", "at": 1700, "capture_start": 0, "text": "Tell me a story.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 3000},
+        {"type": "vad_start", "at": 4000}, {"type": "vad_end", "at": 5500},
+        {"type": "vad_start", "at": 5500},
+        {"type": "clip_transcribed", "at": 5800, "capture_start": 4000, "text": "", "noise": True},
+        {"type": "vad_end", "at": 7000}, {"type": "vad_start", "at": 7000},
+        {"type": "clip_transcribed", "at": 7100, "capture_start": 5500, "text": "", "noise": True},
+        {"type": "reply_arrived", "at": 7200, "kind": "reply", "turn": 1, "key": "r1"},
+        {"type": "snap", "at": 7210},
+        {"type": "tts_started", "at": 7400},
+        {"type": "vad_end", "at": 8500}, {"type": "vad_start", "at": 8500},
+        {"type": "clip_transcribed", "at": 8700, "capture_start": 7000, "text": "Huh.",
+         "speaker": "short", "confidence": "none"},
+        {"type": "vad_end", "at": 10000},
+        {"type": "clip_transcribed", "at": 10200, "capture_start": 8500, "text": "", "noise": True},
+        {"type": "tts_ended", "at": 15000},
+    ],
+    # The revived reply (A1) plays while his next turn (T2) is in flight; he
+    # talks over it: barge-in, and his new words go out as the next turn
+    # (the old soft utterance's speaker must not stay "speaking" forever).
+    "talk_over_revived_reply": [
+        {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1500},
+        {"type": "clip_transcribed", "at": 1700, "capture_start": 0, "text": "Tell me about the trip.",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 3000},
+        {"type": "vad_start", "at": 5000}, {"type": "vad_end", "at": 6000},
+        {"type": "clip_transcribed", "at": 6200, "capture_start": 5000, "text": "And the hotel",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "reply_arrived", "at": 6300, "kind": "reply", "turn": 1, "key": "A1"},
+        {"type": "fire", "at": 7500},
+        {"type": "tts_started", "at": 7600},
+        {"type": "vad_start", "at": 8000}, {"type": "vad_end", "at": 9000},
+        {"type": "clip_transcribed", "at": 9200, "capture_start": 8000, "text": "Okay stop, what about food?",
+         "speaker": "jason", "confidence": "high"},
+        {"type": "fire", "at": 12000},
     ],
     "resume_after_reply_new_turn": [
         {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 1000},
@@ -567,7 +674,8 @@ def test_reply_beats_tentative_resume(out):
     sends = _fx(o, "send")
     assert [s["text"] for s in sends] == ["Tell me about the trip.", "Especially the hotel."]
     assert sends[1]["continues"] == 0
-    assert _fx(o, "unqueue")                                   # stale now: shown, not spoken
+    # never dropped: the reply waits for the floor, then plays after his send
+    assert _fx(o, "play")[-1]["_ev"] == "window_elapsed" and o["alice"] == "reply_queued"
 
 
 def test_reply_beats_tentative_noise_then_plays(out):
@@ -616,3 +724,59 @@ def test_end_and_undo(out):
 def test_labels_and_continuation_round_trip(out):
     assert out["labels"] == ["Jason", "low confidence: Jason", "unrecognized", "unrecognized", "unrecognized"]
     assert out["cont"] == {"prev": "Tell me about the trip.", "text": "Tell me about the trip. Especially the hotel."}
+
+
+def test_live_hidden_replies_timeline(out):
+    """The 2026-12-20 live test: replies landing after he resumed but before
+    his continuation went out are shown AND spoken; only a reply that arrives
+    after the continuation was sent is superseded (still shown, marked)."""
+    o = out["live_hidden_replies"]
+    v = {e["key"]: e["verdict"] for e in _fx(o, "reply")}
+    assert v == {"A1": "speak", "A2": "superseded", "A3": "speak"}
+    assert o["snaps"][0]["alice"] == "idle"                     # T1 superseded on his words
+    un = _fx(o, "unsupersede")
+    assert len(un) == 1 and un[0]["turn"] == 1                  # A1 revives T1: his bubble is back
+    assert o["snaps"][1]["canSpeak"] is False                    # he is still talking: A1 waits
+    sends = _fx(o, "send")
+    # T2 is a fresh turn with only what he said after resuming (not a continuation of answered T1)
+    assert sends[1]["continues"] == 0
+    assert sends[1]["text"] == "So that took a really long time to show up. Well"
+    # A1 plays as soon as he's done, then Alice is back to thinking about T2
+    assert _fx(o, "play")[0]["_ev"] == "window_elapsed" and _fx(o, "play")[0]["_at"] == 18700
+    assert o["snaps"][2]["alice"] == "reply_queued"
+    assert o["snaps"][3]["alice"] == "thinking" and "#2" in o["snaps"][3]["dbg"]
+    # T3 continues T2 (A2 arrived after it went out → superseded, A3 speaks)
+    assert sends[2]["continues"] == 2
+    assert [s["turn"] for s in _fx(o, "supersede")] == [1, 2]
+    assert o["turns"]["1"]["status"] == "answered" and o["turns"]["2"]["status"] == "superseded"
+
+
+def test_baby_crying_during_tts_never_stops_her(out):
+    o = out["baby_during_tts"]
+    stops = _fx(o, "stop_tts")
+    # only Jason's real words at 16 s stop her; the crying never did
+    assert [(e["why"], e["_at"]) for e in stops] == [("barge-in", 17200)]
+    assert len([e for e in _fx(o, "duck") if e["_at"] < 16000]) == 1    # the first onset only
+    assert o["snaps"][0]["alice"] == "speaking" and o["snaps"][1]["alice"] == "speaking"
+    # the first wordless clip restores her at once (was: held until the crying stopped)
+    assert _fx(o, "unduck")[0]["_at"] == 5800
+    assert "tentative" not in o["snaps"][1]["dbg"]                      # nothing left undecided
+    assert len(_fx(o, "send")) == 1
+
+
+def test_baby_crying_while_thinking_keeps_turn_and_reply_speaks(out):
+    o = out["baby_while_thinking"]
+    assert not _fx(o, "supersede")
+    assert len(_fx(o, "send")) == 1
+    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"r1": "speak"}
+    assert o["snaps"][0]["canSpeak"] is True                            # crying holds no floor
+    assert _fx(o, "play") and not _fx(o, "stop_tts")
+    assert o["turns"]["1"]["status"] == "answered" and o["alice"] == "idle"
+
+
+def test_talk_over_revived_reply_barges_and_sends(out):
+    o = out["talk_over_revived_reply"]
+    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"A1": "speak"}
+    assert [e["why"] for e in _fx(o, "stop_tts")] == ["barge-in"]
+    sends = [s["text"] for s in _fx(o, "send")]
+    assert sends == ["Tell me about the trip.", "And the hotel", "Okay stop, what about food?"]

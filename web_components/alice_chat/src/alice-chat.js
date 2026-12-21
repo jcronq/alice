@@ -226,6 +226,7 @@ import {
   counselRecoverText,
   counselAddressed,
   splitClipMs,
+  bareUrlLinks,
   baseSpeaker,
   counselTalk,
   counselMessage,
@@ -241,6 +242,7 @@ import {
   tmInit,
   tmStep,
   tmCanSpeak,
+  tmNoisy,
   tmDebug,
   tmUttText,
   tmPausesOf,
@@ -825,6 +827,9 @@ const STYLE = `
   padding: 4px 10px;
   background: rgba(255,255,255,0.03);
 }
+/* Voice modes (conversation / table / counselor): no thinking or tool-step
+   blocks in the thread; the bar says "Thinking…". Back when the mode ends. */
+.voice-quiet .trace, .voice-quiet .working-group { display: none; }
 .working-group .steps { display: flex; flex-direction: column; gap: 2px; padding: 6px 0 0 8px; }
 .working-group .step { font-family: var(--ac-mono); font-size: 0.75rem; }
 .trace {
@@ -1022,11 +1027,12 @@ const STYLE = `
 .chat-bubble.jason.soft-sent::after { content: "still listening…"; display: block; font-size: 0.72rem; color: var(--ac-muted); margin-top: 2px; }
 .chat-bubble.voice-live[data-state="listening"] { opacity: 0.85; }
 .chat-bubble.jason.superseded { display: none; }
-/* The answer to a turn he carried on from: collapsed, never read aloud. */
-.chat-bubble.alice.reply-superseded:not(.expanded) > * { display: none; }
-.chat-bubble.alice.reply-superseded:not(.expanded) { padding: 6px 12px; opacity: 0.7; cursor: pointer; }
-.chat-bubble.alice.reply-superseded:not(.expanded)::before {
-  content: "Interrupted reply · you kept talking (tap to show)"; font-size: 0.78rem; color: var(--ac-muted); font-style: italic;
+/* The answer to a turn he carried on from (it arrived after his continuation
+   went out): shown in full, never hidden, just not read aloud. */
+.chat-bubble.alice.reply-superseded { border-left: 3px solid var(--ac-muted); }
+.chat-bubble.alice.reply-superseded::before {
+  content: "Not read aloud · you kept talking"; display: block; font-size: 0.72rem; color: var(--ac-muted);
+  font-style: italic; margin-bottom: 2px;
 }
 .tb-btn { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
 .conv-dot, .tb-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--ac-muted); flex: none; }
@@ -1503,6 +1509,41 @@ function renderBody(text, markedRef) {
     } catch {}
   }
   return chatTextToHtml(rest);
+}
+
+// Every link in a rendered message opens in a new tab (the console runs in a
+// wrapper where long-press is taken, so "open in new tab" isn't available),
+// and a bare scheme-less address ("console.cloud.google.com/apis") becomes
+// an https link. Runs on the rendered DOM: raw-HTML escaping is untouched,
+// and only text nodes outside links / code are linkified.
+function fixLinks(root) {
+  if (!root || !root.querySelectorAll) return;
+  const doc = root.ownerDocument || document;
+  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+  const hits = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.parentElement && n.parentElement.closest("a, code, pre")) continue;
+    const links = bareUrlLinks(n.nodeValue);
+    if (links.length) hits.push([n, links]);
+  }
+  for (const [n, links] of hits) {
+    const frag = doc.createDocumentFragment();
+    let pos = 0;
+    for (const l of links) {
+      if (l.start > pos) frag.append(n.nodeValue.slice(pos, l.start));
+      const a = doc.createElement("a");
+      a.href = l.href;
+      a.textContent = l.text;
+      frag.append(a);
+      pos = l.end;
+    }
+    if (pos < n.nodeValue.length) frag.append(n.nodeValue.slice(pos));
+    n.replaceWith(frag);
+  }
+  for (const a of root.querySelectorAll("a[href]")) {
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+  }
 }
 
 // Normalize a message row to the component's internal shape.
@@ -2106,6 +2147,7 @@ export class AliceChatElement extends HTMLElement {
         if (!d.dirty) continue;
         d.dirty = false;
         d.body.innerHTML = renderBody(d.text, this._marked);
+        fixLinks(d.body);
       }
       if (stick) this._log.scrollTop = this._log.scrollHeight;
       this._updateJump();
@@ -2357,6 +2399,7 @@ export class AliceChatElement extends HTMLElement {
       body.replaceChildren(this._tableMsgEl(cm, `Counselor · ${cm.label}`));
     } else {
       body.innerHTML = renderBody(row.text, this._marked);
+      fixLinks(body);
     }
     const ts = document.createElement("span");
     ts.className = "ts";
@@ -3100,6 +3143,8 @@ export class AliceChatElement extends HTMLElement {
     if (!f || !this._textarea) return;
     f.classList.toggle("voice-on", !!(this._conv || this._listen));
     f.classList.toggle("conv-on", !!this._conv);   // stop lives on the bar, not the toolbar
+    this._log?.classList.toggle("voice-quiet",
+      !!(this._conv || (this._listen && this._listen.kind !== "transcript")));
     f.classList.toggle("empty", !this._textarea.value.trim() && !(this._attachments || []).length);
   }
 
@@ -4194,7 +4239,6 @@ export class AliceChatElement extends HTMLElement {
           a.src = url;
           this._applyDuck(a);
           const p = a.play();
-          if (this._duckPaused) { try { a.pause(); } catch {} }   // ducked on iOS = held
           if (p && p.catch) p.catch((err) => {
             if (err && err.name === "NotAllowedError") {
               this._showComposerError("Tap the speaker button once so the browser lets Alice talk.");
@@ -4220,36 +4264,27 @@ export class AliceChatElement extends HTMLElement {
 
   // Tentative barge-in (turn-machine duck / unduck): her voice drops to
   // CONV_DUCK_VOLUME until his clip's words confirm the interruption.
-  // iOS WebKit ignores HTMLMediaElement.volume (read-only, always 1), so
-  // there "ducked" means held: paused in place, resumed on unduck.
+  // (No-op on iOS, see _applyDuck.)
   _duckSpeech(on) {
     this._ducked = !!on;
     const a = this._audio;
     if (!a) return;
     if (on) this._applyDuck(a);
-    else {
-      try { a.volume = 1; } catch {}
-      if (this._duckPaused) {
-        this._duckPaused = false;
-        if (this._speakingNow) { const p = a.play(); if (p && p.catch) p.catch(() => {}); }
-      }
-    }
+    else { try { a.volume = 1; } catch {} }
   }
 
+  // iOS WebKit ignores HTMLMediaElement.volume (read-only, always 1): there
+  // a duck does nothing and she keeps talking until his words confirm the
+  // interruption. (It used to pause her instead, so any sound — a crying
+  // baby — held her silent until its clip was transcribed.)
   _applyDuck(a) {
-    const want = this._ducked ? CONV_DUCK_VOLUME : 1;
-    try { a.volume = want; } catch {}
-    if (this._ducked && Math.abs(a.volume - want) > 0.01) {    // volume is read-only here
-      if (!a.paused) { try { a.pause(); } catch {} }
-      this._duckPaused = true;
-    }
+    try { a.volume = this._ducked ? CONV_DUCK_VOLUME : 1; } catch {}
   }
 
   _stopSpeaking() {
     this._speakGen += 1;
     this._speakQ = [];
     this._ducked = false;
-    this._duckPaused = false;
     const a = this._audio;
     if (a) {
       try { a.volume = 1; } catch {}
@@ -4360,13 +4395,10 @@ export class AliceChatElement extends HTMLElement {
       case "bubble": this._convBubble(c, e); break;
       case "send": this._convSend(c, e); break;
       case "supersede": this._convSupersede(c, e); break;
+      case "unsupersede": this._convUnsupersede(c, e); break;
       case "commit": this._convCommit(c, e); break;
       case "play":
         if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
-        break;
-      case "unqueue":            // a reply to an older turn: shown, not spoken
-        this._convMuteReplies();
-        if (!this._speakingNow) this._speakQ = [];
         break;
       case "duck": this._duckSpeech(true); break;
       case "unduck": this._duckSpeech(false); break;
@@ -4438,6 +4470,16 @@ export class AliceChatElement extends HTMLElement {
     this._convMuteReplies();
   }
 
+  // Her answer to that turn arrived before his continuation went out: the
+  // turn stands after all (his bubble is back, her reply speaks).
+  _convUnsupersede(c, e) {
+    const cid = c.turnClient.get(e.turn);
+    if (!cid) return;
+    c.superseded.delete(cid);
+    this._rowElByClient(cid)?.classList.remove("superseded");
+    for (const r of c.replies.values()) r.muted = false;
+  }
+
   _convCommit(c, e) {
     const cid = c.turnClient.get(e.turn);
     if (!cid) return;
@@ -4464,9 +4506,7 @@ export class AliceChatElement extends HTMLElement {
   }
 
   _collapseSuperseded(el) {
-    if (el.classList.contains("reply-superseded")) return;
     el.classList.add("reply-superseded");
-    el.addEventListener("click", () => el.classList.add("expanded"), {once: true});
   }
 
   // Every rendered row passes through here (stored, echo, or swapped):
@@ -4657,7 +4697,9 @@ export class AliceChatElement extends HTMLElement {
     // While an interruption is undecided, cut clips short (and end them on
     // a shorter pause) so their transcript — which decides it — comes back
     // fast; the rest of what he says is the next clip of the same utterance.
-    const tent = !!c.tm.tentative;
+    // Noise (a crying baby) is cut short too: each short clip that comes back
+    // wordless keeps the room "noisy" (turn-machine TM_NOISE_HOLD_MS).
+    const tent = !!c.tm.tentative || tmNoisy(c.tm);
     const {st, event} = vadStep(c.vad, frameDb(chunk), frameMs, {playing,
       flat: c.vad.inSpeech ? null : frameFlatness(chunk, mic.rate),
       maxMs: tent ? CONV_TENTATIVE_CUT_MS : undefined,
