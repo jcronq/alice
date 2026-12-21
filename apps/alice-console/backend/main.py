@@ -3802,6 +3802,8 @@ _CHAT_TASKS: set[asyncio.Task] = set()
 # still live, so a console restart (which ends every send) never leaves a
 # bubble stuck on "Queued".
 _QUEUED_ROWS: set[str] = set()
+# Live podman-exec sends by Jason's row id (for /api/chat/cancel-queued).
+_LIVE_SENDS: dict[str, "_TurnState"] = {}
 
 
 def _now_iso() -> str:
@@ -3835,6 +3837,8 @@ class _TurnState:
         self.steered = False
         self.queued = False  # daemon diverted it into the running turn
         self.user_row_id: str | None = None  # Jason's stored row for this send
+        self.prompt: str = ""  # exactly what alice-client sent (retract key)
+        self.retracted = False  # taken back while queued (Edit): no reply
         self.done = False  # saw the daemon's "done" (vs. connection lost)
 
 
@@ -3920,6 +3924,10 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
         if not st.queued:
             st.queued = True
             _set_row_queued(st, True)
+    elif t == "retracted":
+        # Jason took this queued message back (Edit) before Alice saw it.
+        st.retracted = True
+        _QUEUED_ROWS.discard(st.user_row_id or "")
     elif t == "steered":
         st.steered = True
         _set_row_queued(st, False)
@@ -4062,6 +4070,9 @@ async def _podman_turn(prompt: str, user_row_id: str | None = None) -> None:
     """
     st = _TurnState()
     st.user_row_id = user_row_id
+    st.prompt = prompt
+    if user_row_id:
+        _LIVE_SENDS[user_row_id] = st
     run_id = uuid.uuid4().hex
     _CHAT_HUB.begin_run(run_id, time.time())
     try:
@@ -4110,6 +4121,8 @@ async def _podman_turn(prompt: str, user_row_id: str | None = None) -> None:
         _finish_turn(st, proc.returncode, err)
     finally:
         _CHAT_HUB.end_run(run_id)
+        if user_row_id and _LIVE_SENDS.get(user_row_id) is st:
+            _LIVE_SENDS.pop(user_row_id, None)
         if proc.returncode is None:
             # The console itself is going down mid-turn: leave the daemon's
             # turn alone, just stop reading.
@@ -4133,6 +4146,11 @@ def _keep_partial_drafts(st: _TurnState) -> int:
 
 
 def _finish_turn(st: _TurnState, returncode: int | None, err: str) -> None:
+    if st.retracted:
+        # Taken back before delivery: no reply, no "empty response" row.
+        with contextlib.suppress(Exception):
+            _set_row_queued(st, False)
+        return
     lost = not st.done and not st.steered
     outcome = "lost" if lost else ("error" if st.error else "done")
     # Never leave the bubble on "Queued" once this send is over.
@@ -5112,6 +5130,106 @@ async def chat_mutate(
         result.get("message_count_after"),
     )
     return JSONResponse(result)
+
+
+def _chat_podman_remove(row_id: str) -> dict[str, Any] | None:
+    """Drop one stored row (atomic replace). Returns it, or None."""
+    if not row_id or not CHAT_PODMAN_LOG.exists():
+        return None
+    lines = CHAT_PODMAN_LOG.read_text(encoding="utf-8").splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if row_id not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("id") == row_id:
+            del lines[i]
+            tmp = CHAT_PODMAN_LOG.with_name(CHAT_PODMAN_LOG.name + ".tmp")
+            tmp.write_text("".join(lines), encoding="utf-8")
+            os.replace(tmp, CHAT_PODMAN_LOG)
+            return row
+    return None
+
+
+def _delivered(detail: str = "Already delivered to Alice") -> JSONResponse:
+    return JSONResponse({"detail": detail, "delivered": True}, status_code=409)
+
+
+@app.post("/api/chat/cancel-queued")
+async def chat_cancel_queued(
+    request: Request, _s: dict[str, Any] = Depends(require_session)
+) -> Response:
+    """Take back one of Jason's queued messages (Edit on a queued bubble)
+    so it is never delivered while he edits. Body: ``{target: {id?,
+    client_id?, at?}}``. Only his own rows. 200 ``{cancelled: true, row}``
+    = Alice will never see it and the row is gone from the log; 409
+    ``{delivered: true}`` = it reached her first (the component falls back
+    to rewind/edit). Never gated on a running turn: a queued message was
+    never delivered."""
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad json")
+    target = body.get("target") if isinstance(body, dict) else None
+    if not isinstance(target, dict):
+        raise HTTPException(status_code=400, detail="target must be an object")
+    want_id = str(target.get("id") or "")
+    want_cid = str(target.get("client_id") or "")
+    if CHAT_MODE == "podman-exec":
+        row = next(
+            (r for r in reversed(_chat_podman_read(limit=500))
+             if isinstance(r, dict) and (
+                 (want_id and r.get("id") == want_id)
+                 or (want_cid and r.get("client_id") == want_cid))),
+            None,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="message not found")
+        if row.get("from") != "jason":
+            raise HTTPException(status_code=403, detail="only your own messages can be taken back")
+        rid = str(row.get("id") or "")
+        st = _LIVE_SENDS.get(rid)
+        if st is None or st.steered or rid not in _QUEUED_ROWS:
+            return _delivered()
+        status, data = await asyncio.to_thread(
+            _daemon_context_call, {"action": "retract_queued", "text": st.prompt}
+        )
+        if status == 409:
+            return _delivered()
+        if status != 200:
+            raise HTTPException(
+                status_code=502 if status < 500 else status,
+                detail=str(data.get("error") or f"daemon {status}"),
+            )
+        st.retracted = True
+        _QUEUED_ROWS.discard(rid)
+        removed = _chat_podman_remove(rid) or row
+        _CHAT_HUB.publish({"type": "chat.removed", "id": rid, "client_id": row.get("client_id")})
+        log.info("chat: queued message taken back for editing")
+        return JSONResponse({"ok": True, "cancelled": True, "row": removed})
+    key = _status_key()
+    if not key:
+        raise HTTPException(status_code=503, detail="status-site key missing")
+    c = await _chat_client()
+    try:
+        r = await c.post(
+            "/api/chat/cancel-queued",
+            json={"key": key, "target": {"id": want_id, "client_id": want_cid,
+                                         "at": str(target.get("at") or "")}},
+        )
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"status-site: {e}")
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    if r.status_code == 409:
+        return _delivered()
+    if r.status_code != 200:
+        raise HTTPException(status_code=r.status_code, detail=str(data.get("error") or f"status-site {r.status_code}"))
+    return JSONResponse({"ok": True, "cancelled": True, "row": data.get("row")})
 
 
 @app.get("/api/chat/stream")

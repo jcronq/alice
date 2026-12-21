@@ -48,6 +48,11 @@ Wire protocol (line-delimited JSON, UTF-8):
                                                        arrives on that turn's
                                                        connection. Followed by
                                                        ``done`` for this message.
+    {"type": "retracted"}                          -- this queued message was taken
+                                                       back by its sender before
+                                                       Alice saw it (viewer-chat
+                                                       ``retract_queued``). Followed
+                                                       by ``done``.
     {"type": "error", "message": "..."}            -- something went wrong
 
   live reply drafts (additive; see ``pipeline/drafts.py``):
@@ -395,6 +400,16 @@ class CLITransport:
         if writer is None:
             return
         await self._write_event(writer, {"type": "queued"})
+
+    async def signal_retracted(self, channel: ChannelRef) -> None:
+        """Tell a client its queued message was taken back before Alice
+        saw it (console Edit on a queued bubble). Terminal: ``done``
+        follows so a one-shot ``alice-client -p`` exits."""
+        writer = self._writers.get(channel.address)
+        if writer is None:
+            return
+        await self._write_event(writer, {"type": "retracted"})
+        await self._write_event(writer, {"type": "done"})
 
     async def signal_error(self, channel: ChannelRef, message: str) -> None:
         writer = self._writers.get(channel.address)

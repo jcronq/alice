@@ -109,6 +109,27 @@ class PiSteerInbox:
         self._pending[entry_id] = text.strip()
         return True
 
+    def has_pending(self, entry_id: str) -> bool:
+        return entry_id in self._pending
+
+    def retract(self, entry_id: str) -> bool:
+        """Take back a pushed message the extension hasn't claimed yet.
+
+        The extension claims by renaming ``<file>`` → ``<file>.claimed``,
+        so unlinking the unclaimed file is the atomic arbiter: True =
+        pi will never see it; False = already claimed (on its way to the
+        model) or unknown."""
+        if entry_id not in self._pending:
+            return False
+        for path in self.directory.glob(f"*-{entry_id}.json"):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            self._pending.pop(entry_id, None)
+            return True
+        return False
+
     def observe(self, event: Any) -> Optional[str]:
         """Inspect one pi JSON event; return the entry id it confirms
         as delivered (and fire ``on_delivered``), else None."""

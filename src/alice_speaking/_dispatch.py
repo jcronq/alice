@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import logging
+import pathlib
 import re
 import time
 import uuid
@@ -1377,6 +1378,22 @@ def _is_chat_surface(body: str) -> bool:
     return _CHAT_SURFACE_TYPE.search(front) is not None
 
 
+def _claim_chat_surface(path: pathlib.Path, body: str) -> bool:
+    """Claim a status-chat surface for delivery (vs. its sender's Edit
+    taking it back — :mod:`status_site.chat_claim`). True = run the turn.
+    Never drops a message on an error."""
+    m = re.search(r"^message_at:\s*(\S+)\s*$", body.split("\n---", 1)[0], re.M)
+    if not m:
+        return True
+    try:
+        from status_site import chat_claim
+
+        return chat_claim.claim(path.parent, m.group(1), chat_claim.DELIVERED)
+    except Exception:  # noqa: BLE001
+        log.debug("chat claim failed for %s", path.name, exc_info=True)
+        return True
+
+
 async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     path = event.path
     if not path.is_file():
@@ -1384,7 +1401,15 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         # SurfaceWatcher.handle's finally block clears the
         # dispatched-set slot whether we ran a turn or not.
         return
-    body = path.read_text()
+    try:
+        body = path.read_text()
+    except FileNotFoundError:
+        return  # taken back (console Edit) between the check and the read
+    if _is_chat_surface(body) and not _claim_chat_surface(path, body):
+        # Jason took this queued message back (Edit) before its turn:
+        # status-site already archived the surface and dropped the row.
+        ctx.events.emit("surface_chat_retracted", surface_id=path.name)
+        return
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
     ctx.events.emit(
