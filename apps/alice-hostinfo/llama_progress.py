@@ -55,7 +55,7 @@ RESTART_BACKOFF_S = 5.0
 def _units_from_env() -> list[tuple[int, str]]:
     raw = os.environ.get(
         "ALICE_HOSTINFO_LLAMA_UNITS",
-        "8033=llama-server.service,8034=llama-server-q4base.service",
+        "8033=llama-server.service",
     )
     out: list[tuple[int, str]] = []
     for part in raw.split(","):

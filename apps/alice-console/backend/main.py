@@ -288,7 +288,6 @@ SESSION_TTL_SECONDS = 30 * 24 * 3600  # 30 days
 # http://<host>:9621 (GPU pills, prompt estimate, cache panel, spend log).
 _DEFAULT_LLAMA_SERVERS: list[dict[str, Any]] = [
     {"name": "swift-qwen4-35b-a3b", "port": 8033, "service": "llama-server.service"},
-    {"name": "qwen4-35b-a3b-abliterated-q4", "port": 8034, "service": "llama-server-q4base.service"},
 ]
 
 

@@ -35,7 +35,7 @@ In-container the default endpoint is the LiteLLM proxy
 (``LITELLM_BASE_URL=http://alice-litellm:4000/v1``), the single seam
 for all local-model traffic — matches viewer.lobe_labeler + thinking's
 stage_b/d call sites so backend moves never touch this code again.
-Fallback is the direct LAN desktop Qwen (3090, 10.20.30.147:8033) for
+Fallback is the direct aimax1 llama-server (swift-qwen4, 10.20.30.177:8033) for
 dev outside the container.
 """
 
@@ -63,16 +63,16 @@ log = logging.getLogger(__name__)
 
 # Default endpoint. In-container this is the LiteLLM proxy
 # (LITELLM_BASE_URL=http://alice-litellm:4000/v1), the single seam for
-# all local-model traffic. Fallback is the direct LAN desktop Qwen
-# (3090, 10.20.30.147:8033) for dev outside the container. NOTE: the
+# all local-model traffic. Fallback is the direct aimax1 llama-server
+# (swift-qwen4, 10.20.30.177:8033) for dev outside the container. NOTE: the
 # base includes ``/v1`` (the OpenAI convention these sites share);
 # :meth:`_post_chat` appends only ``/chat/completions``.
 DEFAULT_ENDPOINT = os.environ.get(
-    "LITELLM_BASE_URL", "http://10.20.30.147:8033/v1"
+    "LITELLM_BASE_URL", "http://10.20.30.177:8033/v1"
 )
 
 # Virtual model name resolved by sandbox/litellm/config.yaml -> the
-# 3090 desktop Qwen. The LAN llama.cpp server ignores the model field,
+# aimax1 swift-qwen4 llama-server (:8033). The LAN llama.cpp server ignores the model field,
 # so this also works against the direct fallback. The default value is
 # qwen-specific because it names the actual local backend; the
 # constant name itself is backend-neutral so non-cozylobe callers can

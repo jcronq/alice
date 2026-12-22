@@ -52,7 +52,7 @@ only reports tokens queued so far while a prompt is being ingested; the
 server's journal has `progress = 0.NN` on each `print_timing` line, which
 pins the total down. `llama_progress.py` follows
 `journalctl -u <unit> -f` for each unit in `ALICE_HOSTINFO_LLAMA_UNITS`
-(default `8033=llama-server.service,8034=llama-server-q4base.service`)
+(default `8033=llama-server.service`)
 and parses only the `select` / `launch_slot_` / `print_timing` /
 `release` lines with strict anchored regexes. Every other line is dropped
 unread, and no line text is stored. The service user needs journal read
