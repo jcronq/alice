@@ -2,24 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import os
-import sys
 import time
-from pathlib import Path
 
-import pytest
-
-APP = Path(__file__).resolve().parents[1] / "apps/alice-console"
-
-
-@pytest.fixture()
-def main(monkeypatch):
-    monkeypatch.syspath_prepend(str(APP))
-    mod = sys.modules.get("backend.main") or importlib.import_module("backend.main")
-    return mod
-
+from tests.test_alice_console_chat_backends import main
 
 def _links(frames):
     evs = [json.loads(f[6:]) for f in frames if f.startswith(b"data: ")]
@@ -36,7 +23,7 @@ async def _take(agen, n=None):
     return out
 
 
-def test_link_follows_first_upstream_frame_and_reports_the_drop(main, monkeypatch):
+def test_link_follows_first_upstream_frame_and_reports_the_drop(monkeypatch):
     monkeypatch.setattr(main, "_alice_alive", lambda: True)
 
     async def upstream():
@@ -49,7 +36,7 @@ def test_link_follows_first_upstream_frame_and_reports_the_drop(main, monkeypatc
     assert [e["chat"] for e in _links(frames)] == [True, False]
 
 
-def test_dead_chat_backend_still_says_the_console_is_up(main, monkeypatch):
+def test_dead_chat_backend_still_says_the_console_is_up(monkeypatch):
     monkeypatch.setattr(main, "_alice_alive", lambda: True)
 
     async def upstream():
@@ -60,7 +47,7 @@ def test_dead_chat_backend_still_says_the_console_is_up(main, monkeypatch):
     assert _links(frames) == [{"type": "console.link", "chat": False, "alice": True}]
 
 
-def test_link_repeats_while_idle_and_closes_upstream(main, monkeypatch):
+def test_link_repeats_while_idle_and_closes_upstream(monkeypatch):
     monkeypatch.setattr(main, "LINK_EVERY_S", 0.02)
     monkeypatch.setattr(main, "_alice_alive", lambda: False)
     closed = []
@@ -77,7 +64,7 @@ def test_link_repeats_while_idle_and_closes_upstream(main, monkeypatch):
     assert closed
 
 
-def test_alice_alive_reads_the_liveness_file(main, monkeypatch, tmp_path):
+def test_alice_alive_reads_the_liveness_file(monkeypatch, tmp_path):
     f = tmp_path / "speaking-alive"
     monkeypatch.setattr(main, "SPEAKING_ALIVE", f)
     assert main._alice_alive() is None
