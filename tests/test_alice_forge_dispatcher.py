@@ -6982,6 +6982,88 @@ def test_needs_study_untrusted_study_hint_does_not_block(
     assert label_rec.calls == []
 
 
+# ---------------------------------------------------------------------------
+# Test-suite leak into the live inbox (sm-needs-study-issue912/913, Dec 2026)
+# ---------------------------------------------------------------------------
+
+
+def _run_needs_study_default_dirs(issues, state_path):
+    return sm.run(
+        repo="jcronq/alice",
+        state_path=state_path,
+        enable_spawn=True,
+        enable_cleanup=False,
+        enable_verify=False,
+        list_issues=lambda _r: issues,
+        list_comments=lambda _r, _n: [],
+        post_comment=Recorder(),
+        edit_labels=LabelRecorder(),
+        find_linked_pr=_no_pr,
+        has_live_thinking_spawn=lambda _n: False,
+        count_running_thinking=lambda: 0,
+        spawn_thinking=_no_call,
+        now_iso=_frozen_now,
+        log=lambda _m: None,
+    )
+
+
+def test_default_notes_dir_is_resolved_at_call_time_not_live_mind(
+    state_path: pathlib.Path,
+) -> None:
+    """Omitting ``notes_dir`` must use the (conftest-isolated) constant
+    resolved per call — never the live ``/home/alice/alice-mind`` inbox
+    baked in at def time."""
+    from alice_forge.dispatcher import constants
+
+    exit_code, report = _run_needs_study_default_dirs(
+        [_design_issue(912, sm_label="sm:needs_study")], state_path
+    )
+
+    assert exit_code == 0
+    assert report.hinted == 1
+    hint = constants.NEEDS_STUDY_HINT_DIR / "sm-needs-study-issue912.md"
+    assert hint.is_file()
+    assert not str(hint).startswith(str(constants.LIVE_MIND_ROOT))
+
+
+@pytest.mark.parametrize("gh_state", ["CLOSED", "MERGED", "closed"])
+def test_needs_study_skips_non_open_item(
+    state_path: pathlib.Path, gh_state: str
+) -> None:
+    """A closed / merged item carrying ``sm:needs_study`` must not be
+    (re-)emitted as a study hint."""
+    from alice_forge.dispatcher import constants
+
+    issue = _design_issue(913, sm_label="sm:needs_study") | {"state": gh_state}
+    exit_code, report = _run_needs_study_default_dirs([issue], state_path)
+
+    assert exit_code == 0
+    assert report.hinted == 0
+    assert not (constants.NEEDS_STUDY_HINT_DIR / "sm-needs-study-issue913.md").exists()
+
+
+def test_guard_live_mind_write_trips_under_pytest(tmp_path: pathlib.Path) -> None:
+    from alice_forge.dispatcher import constants
+
+    with pytest.raises(constants.LiveMindWriteUnderTest):
+        constants.guard_live_mind_write(
+            pathlib.Path("/home/alice/alice-mind/inner/notes/sm-needs-study-issue912.md")
+        )
+    # Non-live paths pass.
+    constants.guard_live_mind_write(tmp_path / "x.md")
+
+
+def test_guard_live_mind_write_is_noop_in_production(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from alice_forge.dispatcher import constants
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    constants.guard_live_mind_write(
+        pathlib.Path("/home/alice/alice-mind/inner/notes/x.md")
+    )
+
+
 # ----- DispatcherState forward-compat for design_revisions -----
 
 

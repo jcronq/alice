@@ -182,6 +182,7 @@ def _write_triage_surface(
     issue number so the operator (and the dedup key parser) can
     identify the surface at a glance.
     """
+    guard_live_mind_write(surface_dir)
     surface_dir.mkdir(parents=True, exist_ok=True)
     stamp = now.strftime("%Y-%m-%d-%H%M%S")
     slug = f"sm-dispatcher-triage-{_slugify_repo(repo)}-{issue['number']}"
