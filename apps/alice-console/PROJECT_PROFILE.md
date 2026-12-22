@@ -173,6 +173,21 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   `python3 apps/alice-console/scripts/verify_nav_redesign.py --out /tmp/nav-shots`; real
   data (read-only) — add `--live-status http://10.20.30.177:8095`.
 
+## Connection mark (top left)
+
+The Alice mark (LCD "a" + cursor, same glyph as the app icon) shows whether a message can
+reach her: teal = connected; amber, pulsing, cursor "…" = reconnecting; grey, cursor "×" =
+not connected. Tap or keyboard-focus it for the reason. Plain mark on login / setup.
+`frontend/connection.js`, no poll of its own: `/api/chat/stream` (open on every tab) carries
+a `console.link` frame `{chat, alice}` every 10 s (`main.py:_with_link`). `chat` = the chat
+backend's stream is alive; `alice` = the speaking daemon's `speaking-alive` file is < 45 s
+old, read from `ALICE_CONSOLE_WORKER_STATE_DIR` (host path of the container's
+`/state/worker`; **set it in console.env on any host but aimax1**, otherwise `alice` is
+null = unknown and only the first two hops are covered). Blips < 1.2 s show nothing; amber
+turns grey after 15 s. Back from the background (> 10 s) or on `online` it opens a new
+stream at once; it also restarts streams the browser gave up on (a 502 while the console
+restarts). Browser pass: `python3 apps/alice-console/scripts/verify_connection.py --out /tmp/conn-shots`.
+
 ## Profile picture
 
 Avatar menu → **Profile & sign-in** → *Choose picture* (iPhone offers camera / photo

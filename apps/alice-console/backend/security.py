@@ -249,6 +249,7 @@ PUBLIC_PATHS = frozenset(
         "/style.css",
         "/app.js",
         "/nav.js",
+        "/connection.js",
         "/account.js",
         "/voice_config.js",
         "/pi_models_form.js",

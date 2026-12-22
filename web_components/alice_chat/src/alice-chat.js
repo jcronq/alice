@@ -2201,9 +2201,16 @@ export class AliceChatElement extends HTMLElement {
       const es = new EventSource(this._streamUrl, {withCredentials: true});
       this._es = es;
       es.addEventListener("message", (ev) => {
-        try { this._applyEvent(JSON.parse(ev.data)); } catch {}
+        let p = null;
+        try { p = JSON.parse(ev.data); } catch {}
+        const link = p && p.type === "console.link" ? p : null;
+        this._emit("alice-chat-link", {phase: "frame", link});
+        if (link) return;
+        try { this._applyEvent(p); } catch {}
       });
       es.addEventListener("error", () => {
+        // closed: an HTTP error — EventSource won't retry that by itself.
+        this._emit("alice-chat-link", {phase: "error", closed: es.readyState === 2});
         this._backend.textContent = "reconnecting…";
         this._authCheck();
         // Keep everything on screen; the reconnect snapshot + history
@@ -2227,6 +2234,16 @@ export class AliceChatElement extends HTMLElement {
         this._loadHistory().catch(() => {});
       }, this._pollMs);
     }
+  }
+
+  // Drop the stream and open a new one now (host page: back from the
+  // background, network change, stream given up by the browser). The new
+  // stream's snapshot reconciles drafts and history.
+  reconnectStream() {
+    if (!this._ready || !this._es) return;
+    try { this._es.close(); } catch {}
+    this._es = null;
+    this._startStream();
   }
 
   _applyEvent(payload) {
