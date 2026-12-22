@@ -203,3 +203,29 @@ def test_dedup_keeps_original_output_truncation(log_path: Path) -> None:
     assert entries[0]["count"] == 2
     # Original output (truncated 'a's) is preserved, not replaced with 'b's.
     assert entries[0]["output"].startswith("a" * 2048)
+
+
+def test_files_field_capped_with_total_and_hash(log_path: Path) -> None:
+    many = ",".join(f"cortex-memory/n{i}.md" for i in range(5000))
+    for _ in range(2):
+        log_mod.log_failure(
+            log_path=log_path,
+            timestamp="2026-12-22T02:24:29-05:00",
+            exit_code=1,
+            files=many,
+            output="lint failed",
+        )
+    [entry] = _lines(log_path)  # identical full list → deduped
+    assert entry["count"] == 2
+    assert len(entry["files"].split(",")) == log_mod.FILES_MAX_ENTRIES
+    assert entry["files_total"] == 5000
+    # Same first 50 paths but a different tail is a different failure.
+    log_mod.log_failure(
+        log_path=log_path,
+        timestamp="2026-12-22T02:39:29-05:00",
+        exit_code=1,
+        files=many + ",cortex-memory/extra.md",
+        output="lint failed",
+    )
+    assert len(_lines(log_path)) == 2
+    assert len(log_path.read_text()) < 10_000
