@@ -53,8 +53,19 @@
     } catch { return fresh(); }
   })();
   const visibleNow = () => document.visibilityState === "visible";
+  // redirect: "manual" — when the Cloudflare Access session lapses the edge
+  // 302s this to its login page; followed, that's a silent CORS failure, and
+  // the page looked healthy while every send died (Jason 2026-12-21). Seen
+  // as an opaqueredirect / 401 instead, it tells <alice-chat> to show
+  // "Signed out — tap to sign in".
   const beat = (visible) => {
-    post("/api/push/presence", { client_id: clientId, visible }, { keepalive: true }).catch(() => {});
+    post("/api/push/presence", { client_id: clientId, visible }, { keepalive: true, redirect: "manual" })
+      .then((r) => {
+        if (r && (r.type === "opaqueredirect" || r.status === 401 || r.status === 403)) {
+          window.dispatchEvent(new CustomEvent("alice-auth-lapsed", { detail: { source: "presence" } }));
+        }
+      })
+      .catch(() => {});
   };
   document.addEventListener("visibilitychange", () => beat(visibleNow()));
   window.addEventListener("pagehide", () => beat(false));

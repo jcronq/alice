@@ -1876,3 +1876,34 @@ export function composerTyping({touch = false, focused = false, hasText = false,
                                 voiceActive = false} = {}) {
   return !!touch && !voiceActive && (!!focused || !!hasText);
 }
+
+// ── signed-out detection (Jason 2026-12-21) ──
+// Away from home the console sits behind Cloudflare Access. When the Access
+// session lapses, every same-origin fetch / XHR is 302'd to
+// <team>.cloudflareaccess.com; the browser follows it cross-origin and the
+// request dies as a bare TypeError ("Load failed") — indistinguishable from
+// being offline, and it never reaches the server (nothing in its log). A
+// probe with ``redirect: "manual"`` sees that 302 as an ``opaqueredirect``
+// instead, and an origin-side lapse is a plain 401/403.
+//   "signed-out" | "ok" | "error" (server trouble) | "offline" (no response)
+export function authStateOf(r) {
+  if (!r) return "offline";
+  if (r.type === "opaqueredirect") return "signed-out";
+  if (r.status === 401 || r.status === 403) return "signed-out";
+  if (r.redirected && /cloudflareaccess\.com|\/login(?:[/?#]|$)/.test(String(r.url || ""))) return "signed-out";
+  return r.ok ? "ok" : "error";
+}
+
+// A failed send / transcribe worth probing for a lapsed sign-in: no HTTP
+// status (network-level failure — what a cross-origin Access redirect looks
+// like) or an explicit 401 / 403.
+export function mayBeAuthFailure(err) {
+  const s = err && err.status;
+  return !s || s === 401 || s === 403;
+}
+
+// Unsent text survives the sign-in round trip (a full page navigation) here.
+export const UNSENT_KEY_PREFIX = "alice-chat:unsent:";
+export function unsentKey(channel) {
+  return UNSENT_KEY_PREFIX + (String(channel || "") || "default");
+}

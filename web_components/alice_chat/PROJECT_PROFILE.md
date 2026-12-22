@@ -124,6 +124,18 @@ docker run --rm -v /tmp/x:/work -w /work/repo -e PATH=/work/ffbin:/usr/bin:/bin 
   long-press is iOS's Save to Photos / Copy / Share, not the link menu),
   ``-webkit-touch-callout: default``, and long-press on them never opens the
   bubble's message menu; a tap still opens the viewer.
+- **Signed out is said, not swallowed** (2026-12-21: away from home the
+  Cloudflare Access session lapsed; every send / transcribe was 302'd to
+  cloudflareaccess.com and died as a bare "Load failed" without reaching the
+  server). A failed send / clip / history fetch probes ``history`` with
+  ``redirect: "manual"`` (``authStateOf``: opaqueredirect or 401/403 =
+  signed out) → "Signed out — tap to sign in" banner (``signin-url``, default
+  ``/``). Unsent text is parked in localStorage (``alice-chat:unsent:<channel>``)
+  and put back in the box after the sign-in navigation (never auto-sent); an
+  unsent push-to-talk clip is parked in IndexedDB and offered ("Send it" /
+  "Discard"). alice-console's presence beat fires ``alice-auth-lapsed`` on the
+  same lapse. Test: ``test_auth_lapse_playwright.py`` (``ALICE_CHAT_ENGINE=webkit``
+  in the Playwright image for iPhone 13 WebKit).
 - ``guardAppNavigation`` (lightbox.js): in standalone display mode
   (``navigator.standalone`` / ``display-mode: standalone|fullscreen``) any
   same-window link clicked inside the chat is retargeted to ``_blank`` at

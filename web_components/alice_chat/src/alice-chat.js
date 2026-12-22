@@ -156,6 +156,9 @@ import {
   formatBytes,
   uploadProgressLabel,
   sendErrorMessage,
+  authStateOf,
+  mayBeAuthFailure,
+  unsentKey,
   jumpButtonState,
   distanceFromBottom,
   workingLabel,
@@ -394,6 +397,12 @@ const HTML = `
       <button type="button" class="about-strip-x" aria-label="Remove the todo reference" title="Remove">✕</button>
     </div>
     <div class="attachments" part="attachments" hidden></div>
+    <button type="button" class="signin-banner" part="signin-banner" role="alert" hidden>Signed out — tap to sign in</button>
+    <div class="unsent-clip" part="unsent-clip" hidden>
+      <span class="unsent-clip-label">Unsent voice clip</span>
+      <button type="button" class="unsent-clip-send">Send it</button>
+      <button type="button" class="unsent-clip-x">Discard</button>
+    </div>
     <p class="composer-error" part="composer-error" role="alert" hidden></p>
     <div class="conv-bar" part="conv-bar" data-state="" hidden>
       <button type="button" class="conv-main" part="conv-main" disabled>
@@ -744,6 +753,38 @@ const STYLE = `
   color: #e06060;
 }
 .composer-error[hidden] { display: none; }
+/* Signed out (Cloudflare Access / console session lapsed): sends can't reach
+   the server, so say so instead of failing quietly. */
+.signin-banner {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #e0a040;
+  border-radius: 10px;
+  background: rgba(224,160,64,0.14);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.signin-banner[hidden] { display: none; }
+.unsent-clip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+.unsent-clip[hidden] { display: none; }
+.unsent-clip-label { flex: 1; color: var(--ac-muted); }
+.unsent-clip button {
+  font: inherit;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ac-border);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
 .chat-bubble .bubble-attachment-chip {
   background: rgba(255,255,255,0.08);
   border: 1px solid var(--ac-border);
@@ -1795,6 +1836,11 @@ export class AliceChatElement extends HTMLElement {
     this._jumpBtn = r.querySelector(".jump-latest");
     this._jumpLabel = r.querySelector(".jump-label");
     this._composerErr = r.querySelector(".composer-error");
+    this._signinEl = r.querySelector(".signin-banner");
+    this._signinEl.addEventListener("click", () => this._goSignIn());
+    this._unsentClipEl = r.querySelector(".unsent-clip");
+    this._unsentClipEl.querySelector(".unsent-clip-send").addEventListener("click", () => this._sendStashedClip());
+    this._unsentClipEl.querySelector(".unsent-clip-x").addEventListener("click", () => this._dropStashedClip());
     this._wireSendHint(r);
 
     // Instance label
@@ -1872,8 +1918,12 @@ export class AliceChatElement extends HTMLElement {
 
     _loadMarked(import.meta.url).then((m) => { this._marked = m; });
 
+    // Host page (alice-console presence) saw the sign-in lapse first.
+    this._onAuthLapsed = () => { this._authCheck({force: true}); };
+    window.addEventListener("alice-auth-lapsed", this._onAuthLapsed);
+
     // Boot
-    this._loadHistory().then(() => this._startStream());
+    this._loadHistory().then(() => { this._startStream(); this._restoreUnsent(); });
   }
 
   // Send-button tooltip: only described (aria-describedby) where it can
@@ -1908,6 +1958,7 @@ export class AliceChatElement extends HTMLElement {
     this._micAbort();
     this._stopSpeaking();
     if (this._onVis) { document.removeEventListener("visibilitychange", this._onVis); this._onVis = null; }
+    if (this._onAuthLapsed) { window.removeEventListener("alice-auth-lapsed", this._onAuthLapsed); this._onAuthLapsed = null; }
     if (this._es) { try { this._es.close(); } catch {} this._es = null; }
     if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = null; }
     if (this._draftRaf) { cancelAnimationFrame(this._draftRaf); this._draftRaf = 0; }
@@ -1973,11 +2024,108 @@ export class AliceChatElement extends HTMLElement {
       this._placeLiveTraces();
       this._backend.textContent = "live";
       this._backend.classList.remove("err");
+      if (this._authLost) this._setSignedOut(false);
     } catch (e) {
       this._backend.textContent = "offline (" + (e.message || e) + ")";
       this._backend.classList.add("err");
       this._emit("alice-chat-error", {phase: "history", error: String(e)});
+      this._authCheck();
     }
+  }
+
+  // ── signed-out detection ──
+  // Is a failure a lapsed sign-in (Cloudflare Access or the console's own
+  // session)? See authStateOf. Throttled to one probe per 10 s unless
+  // ``force`` (a send / clip just failed); concurrent callers share it.
+  _authCheck({force = false} = {}) {
+    if (this._authProbe) return this._authProbe;
+    if (!force && this._authProbeAt && Date.now() - this._authProbeAt < 10000) {
+      return Promise.resolve(this._authLost ? "signed-out" : "unknown");
+    }
+    this._authProbeAt = Date.now();
+    this._authProbe = (async () => {
+      let state;
+      try {
+        const r = await fetch(this._historyUrl, {credentials: "same-origin", redirect: "manual", cache: "no-store"});
+        state = authStateOf(r);
+      } catch { state = "offline"; }
+      if (state === "signed-out") this._setSignedOut(true);
+      else if (state === "ok" && this._authLost) this._setSignedOut(false);
+      return state;
+    })().finally(() => { this._authProbe = null; });
+    return this._authProbe;
+  }
+
+  _setSignedOut(on) {
+    on = !!on;
+    if (this._signinEl) this._signinEl.hidden = !on;
+    if (on === !!this._authLost) return;
+    this._authLost = on;
+    if (on) {
+      this._backend.textContent = "signed out";
+      this._backend.classList.add("err");
+      this._status.textContent = "Signed out. Tap to sign in.";
+    }
+    this._emit("alice-chat-auth", {signedIn: !on});
+  }
+
+  // Sign in again: a full navigation (Cloudflare Access only answers those),
+  // so park whatever is in the composer first; _restoreUnsent puts it back.
+  _goSignIn() {
+    this._stashUnsent(this._textarea.value);
+    try { location.assign(this.getAttribute("signin-url") || "/"); } catch {}
+  }
+
+  _stashUnsent(text) {
+    const t = String(text || "");
+    if (!t.trim()) return;
+    try { globalThis.localStorage?.setItem(unsentKey(this._channel), JSON.stringify({text: t, at: Date.now()})); } catch {}
+  }
+
+  _putBackText(text) {
+    const t = String(text || "");
+    if (!t.trim() || this._textarea.value.trim()) return false;
+    this._textarea.value = t;
+    this._textarea.dispatchEvent(new Event("input", {bubbles: true}));
+    return true;
+  }
+
+  // After the sign-in round trip: unsent text back into the composer (he
+  // taps Send — never auto-sent), and an unsent voice clip offered.
+  async _restoreUnsent() {
+    const key = unsentKey(this._channel);
+    let saved = null;
+    try { saved = JSON.parse(globalThis.localStorage?.getItem(key) || "null"); } catch {}
+    if (saved && saved.text) {
+      if (this._putBackText(saved.text) || this._textarea.value === saved.text) {
+        try { globalThis.localStorage?.removeItem(key); } catch {}
+        this._showComposerError("Your unsent message is back in the box. Tap Send.");
+      }
+    }
+    const clip = await _unsentClipGet(key).catch(() => null);
+    if (clip && clip.pcm && clip.pcm.length && clip.rate) {
+      this._stashedClip = clip;
+      const secs = Math.max(1, Math.round(clip.pcm.length / clip.rate));
+      this._unsentClipEl.querySelector(".unsent-clip-label").textContent = `Unsent voice clip (${secs}s)`;
+      this._unsentClipEl.hidden = false;
+    }
+  }
+
+  async _stashClip(pcm, rate) {
+    this._stashedClip = {pcm, rate, at: Date.now()};
+    await _unsentClipPut(unsentKey(this._channel), this._stashedClip).catch(() => {});
+  }
+
+  _dropStashedClip() {
+    this._stashedClip = null;
+    if (this._unsentClipEl) this._unsentClipEl.hidden = true;
+    _unsentClipDel(unsentKey(this._channel)).catch(() => {});
+  }
+
+  _sendStashedClip() {
+    const clip = this._stashedClip;
+    this._dropStashedClip();
+    if (clip) this._sendClip(clip.pcm, clip.rate);
   }
 
   async _loadOlder() {
@@ -2017,6 +2165,7 @@ export class AliceChatElement extends HTMLElement {
       });
       es.addEventListener("error", () => {
         this._backend.textContent = "reconnecting…";
+        this._authCheck();
         // Keep everything on screen; the reconnect snapshot + history
         // fetch reconcile whatever happened meanwhile.
         if (this._working) { this._lost = true; this._paintWorking(); }
@@ -2997,9 +3146,18 @@ export class AliceChatElement extends HTMLElement {
       // A dropped connection (iOS Safari "Load failed", flaky Wi-Fi) or a
       // gateway error says nothing about whether the message landed.
       // Ask the server before showing a failure.
-      const ambiguous = !e.status || e.status >= 500;
+      // A lapsed sign-in looks like a dropped connection (the Access
+      // redirect dies as a bare "Load failed"): probe first, so it says
+      // "signed out" and keeps the text instead of failing quietly.
+      const signedOut = mayBeAuthFailure(e) && (await this._authCheck({force: true})) === "signed-out";
+      const ambiguous = !signedOut && (!e.status || e.status >= 500);
       const landed = ambiguous ? await this._sendLanded(clientId) : false;
       this._clearProgress(clientId);
+      if (signedOut) {
+        this._stashUnsent(text);
+        if (this._putBackText(text)) this._showComposerError("Signed out — your message is still in the box. Sign in, then tap Send.");
+        e = Object.assign(new Error("signed out"), {status: 401});
+      }
       if (!landed) {
         // Restore pending attachments so the user can retry — matches
         // the clear-on-dispatch (not clear-on-success) UX contract.
@@ -3018,6 +3176,13 @@ export class AliceChatElement extends HTMLElement {
 
     this._clearProgress(clientId);
     this._sending = Math.max(0, this._sending - 1);
+    // It went: a copy parked for the sign-in round trip is spent.
+    try {
+      const key = unsentKey(this._channel);
+      const parked = JSON.parse(globalThis.localStorage?.getItem(key) || "null");
+      if (parked && parked.text === text) globalThis.localStorage.removeItem(key);
+    } catch {}
+    if (this._authLost) this._setSignedOut(false);
 
     // If the backend returned an inline reply (podman-exec mode), render
     // it now and clear the indicator — no polling needed.
@@ -4630,7 +4795,7 @@ export class AliceChatElement extends HTMLElement {
     const r = await fetch(this._voiceUrl + "/transcribe", {method: "POST", body: fd, credentials: "same-origin"});
     let data = {};
     try { data = await r.json(); } catch {}
-    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    if (!r.ok) throw Object.assign(new Error(data.detail || `HTTP ${r.status}`), {status: r.status});
     return voiceResult(data);
   }
 
@@ -4657,6 +4822,12 @@ export class AliceChatElement extends HTMLElement {
         : "The mic didn't pick anything up. Try again.");
       return;
     }
+    return this._sendClip(pcm, rate);
+  }
+
+  // A finished push-to-talk clip (or one saved across a sign-in) →
+  // /transcribe → send.
+  async _sendClip(pcm, rate) {
     this._voiceBusy = true;
     this._paintMic();
     let text = "";
@@ -4667,6 +4838,11 @@ export class AliceChatElement extends HTMLElement {
     } catch (err) {
       this._voiceBusy = false;
       this._paintMic();
+      if (mayBeAuthFailure(err) && (await this._authCheck({force: true})) === "signed-out") {
+        await this._stashClip(pcm, rate);
+        this._showComposerError("Signed out — your voice clip is saved. Sign in to send it.");
+        return;
+      }
       this._showComposerError(`Transcription failed: ${err.message || err}`);
       return;
     }
@@ -5574,6 +5750,7 @@ export class AliceChatElement extends HTMLElement {
         preroll_ms: u.prerollMs || 0, trail_ms: Math.round(seg.trailMs || 0), cut: seg.cut || "vad"});
     } catch (err) {
       if (this._conv === c) this._showComposerError(`Transcription failed: ${err.message || err}`);
+      if (mayBeAuthFailure(err)) this._authCheck({force: true});
     }
     c.inflight -= 1;
     if (this._conv !== c) return;
@@ -5935,6 +6112,7 @@ export class AliceChatElement extends HTMLElement {
         preroll_ms: u.prerollMs || 0, cut});
     } catch (err) {
       L.err = `Transcription failed: ${err.message || err}`;
+      if (mayBeAuthFailure(err)) this._authCheck({force: true});
     }
     L.inflight -= 1;
     const text = res ? res.text : "";
@@ -7194,6 +7372,32 @@ function _fmtDuration(s) {
 }
 
 const _IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
+// One unsent push-to-talk clip per channel, kept across the sign-in page
+// navigation (Float32Array PCM is structured-cloneable).
+function _unsentClipDb() {
+  return new Promise((res, rej) => {
+    if (!globalThis.indexedDB) { rej(new Error("no indexedDB")); return; }
+    const q = indexedDB.open("alice-chat-unsent", 1);
+    q.onupgradeneeded = () => q.result.createObjectStore("clips");
+    q.onsuccess = () => res(q.result);
+    q.onerror = () => rej(q.error);
+  });
+}
+async function _unsentClipOp(mode, fn) {
+  const db = await _unsentClipDb();
+  try {
+    return await new Promise((res, rej) => {
+      const tx = db.transaction("clips", mode);
+      const q = fn(tx.objectStore("clips"));
+      tx.oncomplete = () => res(q ? q.result : undefined);
+      tx.onerror = () => rej(tx.error);
+    });
+  } finally { db.close(); }
+}
+const _unsentClipPut = (key, v) => _unsentClipOp("readwrite", st => st.put(v, key));
+const _unsentClipGet = (key) => _unsentClipOp("readonly", st => st.get(key));
+const _unsentClipDel = (key) => _unsentClipOp("readwrite", st => st.delete(key));
+
 function _isTouchScreen() {
   try { return window.matchMedia("(hover: none) and (pointer: coarse)").matches; } catch { return false; }
 }
