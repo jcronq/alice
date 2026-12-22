@@ -36,6 +36,25 @@ JASON = "+14357091512"
 MIKE = "+14352324944"
 CODY = "+15550001234"  # unknown to the address book
 
+_REAL_IN_GROUP_QUIET_HOURS = sg.in_group_quiet_hours
+_DAYTIME_ET = dt.datetime(2026, 12, 21, 12, 0, tzinfo=dt.timezone(dt.timedelta(hours=-5)))
+
+
+@pytest.fixture(autouse=True)
+def _pin_wall_clock_to_daytime(monkeypatch):
+    """Routing calls ``in_group_quiet_hours()`` with no ``now`` -> wall clock.
+
+    Unpinned, every member-routing test flips to ``history/quiet_hours``
+    whenever CI happens to run 23:00-08:00 ET. Default the clock to noon ET;
+    explicit ``now=`` calls (the quiet-hours unit tests) are unaffected, and
+    tests that want quiet hours patch it themselves.
+    """
+    monkeypatch.setattr(
+        sg,
+        "in_group_quiet_hours",
+        lambda now=None: _REAL_IN_GROUP_QUIET_HOURS(now or _DAYTIME_ET),
+    )
+
 
 def _book(*, mike_allowed: bool = True) -> AddressBook:
     return AddressBook(
@@ -411,6 +430,16 @@ def _ctx(book: AddressBook, groups=(GID,)):
 
 def _env(source, body, ts, gid=GID, **kw):
     return _parse_envelope(_group_line(source, body, gid=gid, ts=ts, **kw))
+
+
+def test_route_member_during_quiet_hours_is_history_owner_still_acts(monkeypatch) -> None:
+    monkeypatch.setattr(sg, "in_group_quiet_hours", lambda now=None: True)
+    t = SignalTransport(signal_client=_FakeRPC())
+    ctx = _ctx(_book())
+    assert t._route_group_envelope(ctx, _env(CODY, "Alice joke pls", 1)) is None
+    assert ctx._events_list[-1][1]["reason"] == "quiet_hours"
+    ev = t._route_group_envelope(ctx, _env(JASON, "Alice, lights off", 2))
+    assert ev is not None and ev.actionable
 
 
 def test_route_group_envelope_acl_matrix() -> None:
