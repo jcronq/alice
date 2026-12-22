@@ -459,6 +459,12 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
       above, table-driven) + `test_composer_toolbar_playwright.py` (no overlap at 320/375/390/430
       px in every mode state). Browser pass (fake mic/STT/TTS, desktop + iPhone UA):
       `python3 apps/alice-console/scripts/verify_turn_taking.py --out /tmp/turn-shots`.
+    - **Stream invariant:** the page's open stream is always an open clip of the machine's
+      utterance. Any step that drops a still-streaming clip (a rejected probe, an unsuperseded
+      continuation) emits `cancel_stream`, and `_convPcmWords` closes a stream the machine no
+      longer tracks. Without that, every later word went into a stream nobody read and the
+      mode went deaf after a send (live 2026-12-21). Fuzzed in `test_turn_machine_words.py`;
+      browser pass: `python3 apps/alice-console/scripts/verify_conv_rearm.py --out /tmp/rearm-shots`.
     - Table and counselor modes still use their own open-mic loop (iOS pauses the mic there).
   - **Noise gate** (`backend/vad.py`): every `/transcribe` clip goes through **Silero VAD**
     (MIT, sherpa-onnx, CPU, ~15-35 ms) before STT. Under 0.3 s of speech ⇒ `noise: true`, no STT,
