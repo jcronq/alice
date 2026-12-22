@@ -506,6 +506,12 @@ def _speaking_summary(event: str, rec: dict[str, Any]) -> str:
         err = rec.get("error")
         dur = rec.get("duration_ms")
         return f"viewer-chat end · {dur}ms" + (f" · error={err}" if err else "")
+    if event == "modern_mud_turn_start":
+        return f"modern-mud · {rec.get('display_name')} → {_trim(rec.get('inbound') or '', 120)}"
+    if event == "modern_mud_turn_end":
+        err = rec.get("error")
+        dur = rec.get("duration_ms")
+        return f"modern-mud end · {dur}ms" + (f" · error={err}" if err else "")
     if event == "a2a_turn_start":
         return f"a2a · {rec.get('display_name')} → {_trim(rec.get('inbound') or '', 120)}"
     if event == "a2a_turn_end":
@@ -2345,6 +2351,7 @@ _SPEAKING_KIND_LABELS = {
     "discord": "discord",
     "a2a": "a2a",
     "viewer_chat": "viewer-chat",
+    "modern_mud": "modern-mud",
     "viewer-chat": "viewer-chat",
     "surface": "surface",
     "emergency": "emergency",

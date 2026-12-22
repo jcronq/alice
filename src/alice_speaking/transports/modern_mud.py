@@ -10,8 +10,24 @@ Inbound (game -> daemon):
       Body: ``{"user_id": "...", "session_id": "...", "message": "..."}``
       Replies ``202 {"turn_id": ...}`` once the message is accepted into
       the dispatcher queue, ``401`` on a bad/missing key, ``403`` for a
-      non-admin ``user_id``, ``400`` on a malformed body, ``503`` when
-      the queue is full.
+      ``user_id`` no principal claims, ``400`` on a malformed body,
+      ``503`` when the queue is full.
+
+  ``POST /alice/run`` / ``POST /alice/tool-result``
+      AG-UI flow (what the game uses). Same key; the account id is
+      ``threadId`` and an unclaimed one gets the same ``403``.
+
+Identity
+========
+
+The game server authenticates the player and puts the account id in the
+key-protected payload (``user_id`` / ``threadId``). That id is looked up
+in the address book (``principals.yaml`` channel ``{transport:
+modern-mud, address: <account id>}``) and the turn runs as that
+principal. There is no default principal: an account nobody claims is
+refused before anything is queued. Nothing in the message text, the
+AG-UI ``messages`` or ``forwardedProps`` can influence who a turn is
+attributed to.
 
 Outbound (daemon -> game):
 
@@ -36,7 +52,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import AsyncIterator, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Optional
 
 import httpx
 import uvicorn
@@ -63,9 +79,13 @@ from .base import (
     Principal,
 )
 
+if TYPE_CHECKING:
+    from ..domain.principals import PrincipalRecord
+
 
 log = logging.getLogger(__name__)
 
+TRANSPORT_NAME = "modern-mud"
 KEY_HEADER = "X-Modern-Mud-Key"
 SIGNATURE_HEADER = "X-Modern-Mud-Signature"
 DEFAULT_KEY_PATH = "/srv/config/modern-mud-key"
@@ -113,6 +133,9 @@ class ModernMudEvent:
 # Callback sender signature: (url, body_bytes, headers) -> awaitable.
 CallbackSender = Callable[[str, bytes, dict], Awaitable[None]]
 
+# Game account id -> the principal that owns it, or None to refuse.
+PrincipalResolver = Callable[[str], Optional["PrincipalRecord"]]
+
 
 async def _httpx_post(url: str, body: bytes, headers: dict) -> None:
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -121,7 +144,7 @@ async def _httpx_post(url: str, body: bytes, headers: dict) -> None:
 
 
 class ModernMudTransport:
-    name = "modern-mud"
+    name = TRANSPORT_NAME
     caps: Capabilities = MODERN_MUD_CAPS
     event_type = ModernMudEvent
 
@@ -129,10 +152,8 @@ class ModernMudTransport:
         self,
         *,
         key: str,
-        admin_user_ids: set[str],
+        principal_for: PrincipalResolver,
         callback_url: str,
-        principal_name: str = "jason",
-        principal_display_name: str = "Jason",
         host: str = "0.0.0.0",
         port: int = 8182,
         inbox_size: int = 64,
@@ -140,14 +161,15 @@ class ModernMudTransport:
         agui_runner: Optional[AgentRunner] = None,
     ) -> None:
         self._key = key
-        self._admin_user_ids = set(admin_user_ids)
+        self._principal_for = principal_for
         self._callback_url = callback_url
-        self._principal_name = principal_name
-        self._principal_display_name = principal_display_name
         self._host = host
         self._port = port
         self._send_callback = callback_sender
         self._inbox: asyncio.Queue[InboundMessage] = asyncio.Queue(maxsize=inbox_size)
+        # Turn ids from acceptance until finish_turn. Text can only
+        # reach the game while its turn is open.
+        self._open_turns: set[str] = set()
         # turn_id -> text chunks emitted by Alice during the turn.
         self._pending: dict[str, list[str]] = {}
         # turn_id -> future resolved by finish_turn for /alice/run turns,
@@ -209,9 +231,20 @@ class ModernMudTransport:
 
     async def send(self, out: OutboundMessage) -> int:
         """Buffer Alice's text for the turn; delivered as one block by
-        :meth:`finish_turn`."""
+        :meth:`finish_turn`.
+
+        Raises when the turn is over (e.g. a background worker finished
+        after the game got its reply): the game has nowhere to show the
+        text, and a silent drop would look like a successful send."""
         from ..domain.render import render
 
+        if out.destination.address not in self._open_turns:
+            raise RuntimeError(
+                "this modern-mud turn has already ended and the game cannot "
+                "receive late messages. Not delivered. Reach the same person "
+                "by name on their durable channel instead; never send it to "
+                "anyone else."
+            )
         chunks = render(out.text, self.caps)
         if not chunks:
             return 0
@@ -226,6 +259,7 @@ class ModernMudTransport:
 
         /alice/run turns resolve their SSE waiter; legacy
         /api/modern-mud/turn turns get the signed callback POST."""
+        self._open_turns.discard(turn_id)
         chunks = self._pending.pop(turn_id, [])
         waiter = self._agui_waiters.pop(turn_id, None)
         if waiter is not None:
@@ -273,8 +307,37 @@ class ModernMudTransport:
     async def handle(self, ctx: DaemonContext, event: ModernMudEvent) -> None:
         import datetime
 
+        from core.sdk_compat import _short
+
+        from .._dispatch import (
+            _interrupted_snapshot,
+            _retire_mid_turn,
+            _tool_calls_snapshot,
+            _touch_inbound,
+            _vault_snapshot,
+        )
+        from ..domain.turn_log import new_turn
+        from ..tools.messaging import forget_self_sends
+
         msg = event.message
         turn_id = msg.origin.address
+        account = msg.principal.native_id
+        started = time.time()
+        # Idle tracking is per account, so the session-close flush (which
+        # writes memory notes) names the right person.
+        _touch_inbound(ctx, TRANSPORT_NAME, account)
+        ctx.events.emit(
+            "modern_mud_turn_start",
+            turn_id=turn_id,
+            principal_id=msg.metadata.get("principal_id"),
+            display_name=msg.principal.display_name,
+            account=account,
+            inbound_chars=len(msg.text),
+            inbound=_short(msg.text, 600),
+        )
+        # "self" sends are de-duplicated by text alone; without this, the
+        # same short answer to two people seconds apart drops the second.
+        forget_self_sends()
         prev = (
             ctx._current_turn_kind,
             ctx._current_reply_channel,
@@ -295,17 +358,41 @@ class ModernMudTransport:
                 text=msg.text,
             )
             await ctx._run_turn(
-                prompt, turn_id=turn_id, outbound_recipient=f"modern-mud:{turn_id}"
+                prompt, turn_id=turn_id, outbound_recipient=f"modern-mud:{account}"
             )
         except Exception as exc:  # noqa: BLE001
             log.exception("modern-mud turn failed")
             error = f"{type(exc).__name__}: {exc}"
         finally:
-            from .._dispatch import _retire_mid_turn
-
+            forget_self_sends()
             _retire_mid_turn(ctx)
             ctx._current_turn_kind, ctx._current_reply_channel, ctx._current_principal_display_name = prev
             await self.finish_turn(turn_id, error)
+            vault_context, vault_candidates = _vault_snapshot(ctx)
+            ctx.turns.append(
+                new_turn(
+                    sender_number=account,
+                    sender_name=msg.principal.display_name,
+                    inbound=msg.text,
+                    outbound=ctx._turn_last_outbound,
+                    error=error,
+                    vault_context=vault_context,
+                    vault_candidates=vault_candidates,
+                    tool_calls=_tool_calls_snapshot(ctx),
+                    interrupted=_interrupted_snapshot(
+                        ctx, [(msg.principal.display_name, msg.text)]
+                    ),
+                )
+            )
+            ctx.events.emit(
+                "modern_mud_turn_end",
+                turn_id=turn_id,
+                principal_id=msg.metadata.get("principal_id"),
+                display_name=msg.principal.display_name,
+                account=account,
+                error=error,
+                duration_ms=int((time.time() - started) * 1000),
+            )
 
     # ------------------------------------------------------------------
     # HTTP
@@ -327,19 +414,59 @@ class ModernMudTransport:
         supplied = request.headers.get(KEY_HEADER, "")
         return bool(self._key) and hmac.compare_digest(supplied, self._key)
 
+    def _refuse_unmapped(self, account: str) -> Optional[Response]:
+        """403 when no allowed principal owns ``account``, else None."""
+        if self._principal_for(account) is not None:
+            return None
+        log.warning(
+            "modern-mud: refused account %r: no allowed principal has a "
+            "{transport: modern-mud, address: %s} channel in principals.yaml",
+            account,
+            account,
+        )
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+
+    def _enqueue(
+        self,
+        *,
+        turn_id: str,
+        principal: "PrincipalRecord",
+        user_id: str,
+        session_id: str,
+        message: str,
+    ) -> None:
+        """Queue one turn as ``principal``. Raises ``asyncio.QueueFull``."""
+        self._inbox.put_nowait(
+            self._make_inbound(
+                turn_id=turn_id,
+                principal=principal,
+                user_id=user_id,
+                session_id=session_id,
+                message=message,
+            )
+        )
+        self._open_turns.add(turn_id)
+
     def _make_inbound(
-        self, *, turn_id: str, user_id: str, session_id: str, message: str
+        self,
+        *,
+        turn_id: str,
+        principal: "PrincipalRecord",
+        user_id: str,
+        session_id: str,
+        message: str,
     ) -> InboundMessage:
         return InboundMessage(
             principal=Principal(
-                transport="modern-mud",
-                native_id=self._principal_name,
-                display_name=self._principal_display_name,
+                transport=TRANSPORT_NAME,
+                native_id=user_id,
+                display_name=principal.display_name,
             ),
-            origin=ChannelRef(transport="modern-mud", address=turn_id, durable=False),
+            origin=ChannelRef(transport=TRANSPORT_NAME, address=turn_id, durable=False),
             text=message,
             timestamp=time.time(),
             metadata={
+                "principal_id": principal.id,
                 "modern_mud_user_id": user_id,
                 "modern_mud_session_id": session_id,
             },
@@ -360,18 +487,19 @@ class ModernMudTransport:
             return JSONResponse({"error": "user_id required"}, status_code=400)
         if not isinstance(message, str) or not message.strip():
             return JSONResponse({"error": "message required"}, status_code=400)
-        if user_id not in self._admin_user_ids:
-            return JSONResponse({"error": "forbidden"}, status_code=403)
+        principal = self._principal_for(user_id)
+        if principal is None:
+            return self._refuse_unmapped(user_id)
 
         turn_id = uuid.uuid4().hex[:12]
-        inbound = self._make_inbound(
-            turn_id=turn_id,
-            user_id=user_id,
-            session_id=str(payload.get("session_id") or ""),
-            message=message,
-        )
         try:
-            self._inbox.put_nowait(inbound)
+            self._enqueue(
+                turn_id=turn_id,
+                principal=principal,
+                user_id=user_id,
+                session_id=str(payload.get("session_id") or ""),
+                message=message,
+            )
         except asyncio.QueueFull:
             return JSONResponse({"error": "queue full"}, status_code=503)
         return JSONResponse({"turn_id": turn_id}, status_code=202)
@@ -379,12 +507,10 @@ class ModernMudTransport:
     # ------------------------------------------------------------------
     # /alice/run + /alice/tool-result — AG-UI companion endpoints.
     #
-    # Same shared-key gate as /api/modern-mud/turn — the private host
-    # boundary is the first layer, HMAC on the companion POSTs is the
-    # second. Admin-gating of ``user_id`` happens on the game-server
-    # side (modern-mud's /Alice command handler already checks it)
-    # before any of these endpoints is ever called; keeping that gate
-    # off the daemon lets non-admin tests exercise the flow.
+    # Same shared-key gate and same account gate as /api/modern-mud/turn.
+    # ``threadId`` is the account id, set by the game server from the
+    # player's authenticated session (never from the client frame). The
+    # game has its own admin gate; this one does not rely on it.
 
     async def _http_alice_run(self, request: Request) -> Response:
         if not self._authorized(request):
@@ -397,6 +523,9 @@ class ModernMudTransport:
             input = parse_run_agent_input(payload)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+        refused = self._refuse_unmapped(input.thread_id)
+        if refused is not None:
+            return refused
         headers = {
             # Starlette sets Content-Type for us from ``media_type``.
             "Cache-Control": "no-cache",
@@ -428,26 +557,31 @@ class ModernMudTransport:
         if not message:
             await ctx.emit(RunError(message="no user message"))
             return
+        principal = self._principal_for(input.thread_id)
+        if principal is None:
+            await ctx.emit(RunError(message="forbidden", code="forbidden"))
+            return
         turn_id = uuid.uuid4().hex[:12]
         waiter: asyncio.Future = asyncio.get_running_loop().create_future()
         self._agui_waiters[turn_id] = waiter
-        inbound = self._make_inbound(
-            turn_id=turn_id,
-            user_id=input.thread_id,
-            session_id=input.thread_id,
-            message=message,
-        )
         try:
-            self._inbox.put_nowait(inbound)
+            self._enqueue(
+                turn_id=turn_id,
+                principal=principal,
+                user_id=input.thread_id,
+                session_id=input.thread_id,
+                message=message,
+            )
         except asyncio.QueueFull:
             self._agui_waiters.pop(turn_id, None)
             await ctx.emit(RunError(message="queue full", code="busy"))
             return
         log.info(
-            "modern-mud agui run %s/%s queued as turn %s",
+            "modern-mud agui run %s/%s queued as turn %s for %s",
             input.thread_id,
             input.run_id,
             turn_id,
+            principal.id,
         )
         try:
             text, error = await asyncio.wait_for(
@@ -486,6 +620,9 @@ class ModernMudTransport:
         tool_call_id = payload.get("toolCallId")
         if not isinstance(thread_id, str) or not thread_id:
             return JSONResponse({"error": "threadId required"}, status_code=400)
+        refused = self._refuse_unmapped(thread_id)
+        if refused is not None:
+            return refused
         if not isinstance(run_id, str) or not run_id:
             return JSONResponse({"error": "runId required"}, status_code=400)
         if not isinstance(tool_call_id, str) or not tool_call_id:
