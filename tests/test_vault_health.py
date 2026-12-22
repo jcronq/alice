@@ -6328,3 +6328,41 @@ def test_fragmentation_bucket_boundary_size_101(tmp_path: Path) -> None:
     assert result["largest_cluster_size"] == 101
     assert result["alert"] is False
     assert result["mega_cluster_anomaly"] is True
+
+
+# ---------------------------------------------------------------------------
+# Inbox .failed lane visibility
+# ---------------------------------------------------------------------------
+
+
+def test_compute_failed_inbox_counts_recursively_and_ages_oldest(
+    tmp_path: Path,
+) -> None:
+    from metrics.vault_health import compute_failed_inbox
+
+    now = datetime(2026, 12, 21, 12, 0, tzinfo=_tz_module.utc)
+    notes = tmp_path / "inner" / "notes"
+    failed = notes / ".failed"
+    (failed / "2026-10-17").mkdir(parents=True)
+    (failed / "2026-12-20").mkdir(parents=True)
+    old = failed / "2026-10-17" / "a.md"
+    new = failed / "2026-12-20" / "b.md"
+    top = failed / "c.md"
+    for p in (old, new, top):
+        p.write_text("x")
+    os.utime(old, (now.timestamp() - 48 * 3600,) * 2)
+    os.utime(new, (now.timestamp() - 3600,) * 2)
+    os.utime(top, (now.timestamp() - 7200,) * 2)
+    # Live inbox files must not count.
+    (notes / "live.md").write_text("x")
+
+    got = compute_failed_inbox(notes, now)
+    assert got == {"inbox_failed_count": 3, "inbox_failed_oldest_age_h": 48.0}
+
+
+def test_compute_failed_inbox_missing_dir(tmp_path: Path) -> None:
+    from metrics.vault_health import compute_failed_inbox
+
+    now = datetime(2026, 12, 21, 12, 0, tzinfo=_tz_module.utc)
+    got = compute_failed_inbox(tmp_path / "inner" / "notes", now)
+    assert got == {"inbox_failed_count": 0, "inbox_failed_oldest_age_h": None}
