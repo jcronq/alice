@@ -20,6 +20,10 @@ principals:
       # Optional Discord — DM by user id, or guild scope by channel id:
       # - { transport: discord, address: "user:123456789012345678" }
       # - { transport: discord, address: "channel:987654321098765432" }
+      # Optional Modern MUD — address is the game account id. This is the
+      # only thing that lets an account use /Alice, and it decides whose
+      # turn it is; accounts nobody lists are refused.
+      # - { transport: modern-mud, address: "myaccount", durable: false }
 
   friend:
     display_name: Friend

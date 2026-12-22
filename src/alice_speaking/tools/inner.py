@@ -7,10 +7,11 @@ rather than filesystem paths. Each tool closes over the Config at build time.
 from __future__ import annotations
 
 import datetime
+import json
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Optional
 
 from claude_agent_sdk import SdkMcpTool, tool
 
@@ -51,7 +52,14 @@ def _derive_title(content: str) -> str:
     return "untitled"
 
 
-def build(cfg: Config, *, personae: Personae | None = None) -> list[SdkMcpTool[Any]]:
+def build(
+    cfg: Config,
+    *,
+    personae: Personae | None = None,
+    note_principal: Optional[Callable[[], Optional[str]]] = None,
+) -> list[SdkMcpTool[Any]]:
+    """``note_principal`` returns who the current turn belongs to when a
+    note should be stamped with it, else ``None``."""
     p = personae or placeholder_personae()
     agent = p.agent.name
     inner_dir = cfg.mind_dir / "inner"
@@ -113,6 +121,10 @@ def build(cfg: Config, *, personae: Personae | None = None) -> list[SdkMcpTool[A
         if tag:
             header += f"tag: {tag}\n"
         header += f"created: {created}\n"
+        principal = note_principal() if note_principal is not None else None
+        if principal:
+            # JSON string == valid double-quoted YAML scalar.
+            header += f"principal: {json.dumps(principal, ensure_ascii=False)}\n"
         header += "note_type: fleeting\n"
         header += "---\n"
         path.write_text(header + "\n" + content.rstrip() + "\n")

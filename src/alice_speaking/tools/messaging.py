@@ -131,6 +131,15 @@ def _seen_recently(key: tuple[str, str], now: float) -> bool:
     return last is not None and (now - last) <= _SEND_DEDUP_TTL_S
 
 
+def forget_self_sends() -> None:
+    """Drop remembered ``self`` sends from the idempotency guard.
+
+    ``self`` is keyed without its channel, so across a turn boundary the
+    same text to a different person would look like a replay."""
+    for key in [k for k in _recent_sends if k[0] == SELF_RECIPIENT]:
+        del _recent_sends[key]
+
+
 def _resolve_recipient(
     raw: str, address_book: AddressBook
 ) -> Optional[ResolvedRecipient]:

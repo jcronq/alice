@@ -13,7 +13,7 @@ hardcoding ``"Alice"`` / ``"owner"``.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from claude_agent_sdk import McpSdkServerConfig, create_sdk_mcp_server
 
@@ -103,6 +103,7 @@ def build(
     personae: Optional[Personae] = None,
     worker_steer: Optional[workers.SteerCallable] = None,
     worker_lister: Optional[workers.ListCallable] = None,
+    note_principal: Optional[Callable[[], Optional[str]]] = None,
 ) -> tuple[
     dict[str, McpSdkServerConfig],
     list[str],
@@ -130,7 +131,7 @@ def build(
     if personae is None:
         personae = placeholder_personae()
     tool_list: list[Any] = [
-        *inner.build(cfg, personae=personae),
+        *inner.build(cfg, personae=personae, note_principal=note_principal),
         *memory.build(cfg, personae=personae),
         *config_tools.build(cfg, personae=personae),
         *fs.build(cfg, personae=personae),

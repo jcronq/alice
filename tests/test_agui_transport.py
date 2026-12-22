@@ -40,6 +40,7 @@ from alice_speaking.transports._agui_router import (
     AGUIRouter,
     AgentContext,
 )
+from alice_speaking.domain.principals import PrincipalRecord
 from alice_speaking.transports.modern_mud import (
     KEY_HEADER,
     ModernMudTransport,
@@ -318,7 +319,7 @@ def _make_transport(runner=None):
 
     return ModernMudTransport(
         key=KEY,
-        admin_user_ids={"admin1"},
+        principal_for=lambda acct: PrincipalRecord(id="owner", display_name="Owner"),
         callback_url="http://game/callback",
         port=0,
         callback_sender=sender,
