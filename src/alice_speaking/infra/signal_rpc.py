@@ -105,6 +105,15 @@ class SignalEnvelope:
     mentions: list[str] = field(default_factory=list)
     # Author (number, else uuid) of the message this one quotes/replies to.
     quote_author: Optional[str] = None
+    # Text of the quoted message (replies), truncated by the caller.
+    quote_text: str = ""
+    # Mention spans: ``{"start", "length", "number", "uuid", "name"}``.
+    # Signal replaces each mention in ``body`` with U+FFFC; ``start`` /
+    # ``length`` are UTF-16 code-unit offsets into ``body``.
+    mention_spans: list[dict] = field(default_factory=list)
+    # Group display name when the envelope carries it (newer signal-cli
+    # emits ``groupInfo.groupName``); else resolved via ``listGroups``.
+    group_name: str = ""
 
 
 def _group_target(recipient: str) -> Optional[str]:
@@ -358,6 +367,41 @@ class SignalRPC:
         self._seen_self_ts.append(env.timestamp)
         return True
 
+    async def list_groups(self) -> list[dict]:
+        """signal-cli ``listGroups`` (id, name, members, ...). Raises on
+        transport / RPC error so callers can decide on retry."""
+        resp = await self._rpc(
+            "listGroups", {"account": self.account}, request_id="listGroups"
+        )
+        if resp.get("error"):
+            raise RuntimeError(f"listGroups error: {resp['error']}")
+        result = resp.get("result")
+        return [g for g in result if isinstance(g, dict)] if isinstance(result, list) else []
+
+    async def self_uuid(self) -> Optional[str]:
+        """ACI uuid of our own account via ``getUserStatus`` (cached).
+        Mentions/quotes of us may carry only the uuid. ``None`` on error."""
+        cached = getattr(self, "_self_uuid", None)
+        if cached:
+            return cached
+        try:
+            resp = await self._rpc(
+                "getUserStatus",
+                {"account": self.account, "recipient": [self.account]},
+                request_id="getUserStatus",
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.debug("getUserStatus failed: %s", exc)
+            return None
+        result = resp.get("result")
+        if isinstance(result, list):
+            for row in result:
+                uuid = row.get("uuid") if isinstance(row, dict) else None
+                if isinstance(uuid, str) and uuid.strip():
+                    self._self_uuid = uuid.strip()
+                    return self._self_uuid
+        return None
+
     # -- internals -------------------------------------------------------------
 
     async def _rpc(self, method: str, params: dict, *, request_id: str = "rpc") -> dict:
@@ -520,6 +564,9 @@ def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[Sig
         source_name=str(env.get("sourceName") or "").strip(),
         mentions=_parse_mentions(data_msg.get("mentions")),
         quote_author=_quote_author(data_msg.get("quote")),
+        quote_text=_quote_text(data_msg.get("quote")),
+        mention_spans=_parse_mention_spans(data_msg.get("mentions")),
+        group_name=_group_name(data_msg) if group_id else "",
     )
 
 
@@ -547,6 +594,49 @@ def _parse_mentions(raw: Any) -> list[str]:
             if isinstance(val, str) and val.strip():
                 out.append(val.strip())
     return out
+
+
+def _group_name(data_msg: dict) -> str:
+    for key in ("groupInfo", "groupV2"):
+        block = data_msg.get(key)
+        if isinstance(block, dict):
+            name = block.get("groupName") or block.get("name") or block.get("title")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+    return ""
+
+
+def _parse_mention_spans(raw: Any) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(raw, list):
+        return out
+    for m in raw:
+        if not isinstance(m, dict):
+            continue
+        try:
+            start = int(m.get("start"))
+            length = int(m.get("length", 1))
+        except (TypeError, ValueError):
+            continue
+        if start < 0 or length < 0:
+            continue
+        out.append(
+            {
+                "start": start,
+                "length": length,
+                "number": str(m.get("number") or "").strip(),
+                "uuid": str(m.get("uuid") or "").strip(),
+                "name": str(m.get("name") or "").strip(),
+            }
+        )
+    return out
+
+
+def _quote_text(raw: Any) -> str:
+    if not isinstance(raw, dict):
+        return ""
+    text = raw.get("text")
+    return text.strip() if isinstance(text, str) else ""
 
 
 def _quote_author(raw: Any) -> Optional[str]:

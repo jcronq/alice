@@ -158,6 +158,10 @@ class SignalEvent:
     # Group turns only: True when the sender is the owner (Jason). A
     # non-actionable group event drives a conversation-only turn.
     actionable: bool = False
+    # Group turns only: why the message counts as addressed to Alice
+    # (``signal_group.is_addressed``), or None — an owner message that
+    # may be aimed at others (she can stay silent).
+    addressed_by: Optional[str] = None
 
     @property
     def group_id(self) -> Optional[str]:
@@ -172,6 +176,10 @@ class SignalEvent:
 
 
 log = logging.getLogger(__name__)
+
+# Retry interval for a group-name lookup that missed (listGroups failure
+# or an unknown group id).
+GROUP_NAME_RETRY_S = 300.0
 
 
 # Per-message state -> emoji. The daemon transitions an inbound through
@@ -193,7 +201,12 @@ class SignalTransport:
     event_type = SignalEvent
 
     def __init__(
-        self, *, signal_client, inbox_size: int = 64, inbound_journal=None
+        self,
+        *,
+        signal_client,
+        inbox_size: int = 64,
+        inbound_journal=None,
+        group_store_dir: Optional[pathlib.Path] = None,
     ) -> None:
         # Delayed import-style annotation: SignalClient lives in a sibling
         # module and importing it eagerly would create a cycle through
@@ -225,6 +238,24 @@ class SignalTransport:
         self.group_rate_limiter = signal_group.GroupRateLimiter()
         # (group_id, source) pairs already logged as group-only principals.
         self._group_principals_seen: set[tuple[str, str]] = set()
+        # group id -> display name ("The Cult of Ghibbles"), from the
+        # envelope or signal-cli ``listGroups``. Lookups on a miss are
+        # throttled to one per GROUP_NAME_RETRY_S.
+        self._group_names: dict[str, str] = {}
+        self._group_names_tried_at: float = 0.0
+        # Our own account's uuid (mentions/quotes may carry only that).
+        self._self_uuid: Optional[str] = None
+        self._self_uuid_tried_at: float = 0.0
+        # Signal number/uuid -> last seen profile name (group members the
+        # address book doesn't know), for rendering @mentions.
+        self._member_names: dict[str, str] = {}
+        # Durable group log (every non-dropped group message + Alice's
+        # group replies) and the not-yet-seen chatter queued as context
+        # for Alice's next turn on any channel.
+        self.group_store = signal_group.GroupStore(group_store_dir)
+        self._group_cursor: dict[str, float] = {}
+        self._unseen_group: list[tuple[str, signal_group.HistoryEntry]] = []
+        self._seed_group_state()
 
     # ------------------------------------------------------------------
     # Lifecycle (no-op — SignalClient lifecycle stays on the daemon)
@@ -299,6 +330,111 @@ class SignalTransport:
             capability=capability_prompt_fragment("signal", SIGNAL_CAPS),
         )
 
+    def _seed_group_state(self) -> None:
+        """Rebuild group history + the unseen queue from the durable log."""
+        import time as _time
+
+        try:
+            since = _time.time() - signal_group.HISTORY_MAX_AGE_S
+            records = self.group_store.load(since=since)
+            self._group_cursor = self.group_store.load_cursor()
+        except Exception:  # noqa: BLE001 — never block startup
+            log.exception("group log seed failed")
+            return
+        for gid, entry, action in records:
+            self.group_history.add(
+                gid,
+                entry.sender_name,
+                entry.body,
+                at=entry.at,
+                from_alice=entry.from_alice,
+                source=entry.source,
+            )
+            if entry.source and entry.sender_name and not entry.from_alice:
+                self._member_names.setdefault(entry.source, entry.sender_name)
+            if action == "history" and entry.at > self._group_cursor.get(gid, 0.0):
+                self._unseen_group.append((gid, entry))
+
+    def take_unseen_group_context(
+        self, *, exclude_group: Optional[str] = None, owner_name: str = ""
+    ) -> str:
+        """Pop group chatter Alice hasn't seen into a prompt preamble.
+
+        ``exclude_group``: the group a group turn is running for — its
+        chatter is already in that turn's history block, so it's marked
+        seen without being repeated. Advances + persists the cursor.
+        """
+        if not self._unseen_group:
+            return ""
+        pending, self._unseen_group = self._unseen_group, []
+        for gid, entry in pending:
+            if entry.at > self._group_cursor.get(gid, 0.0):
+                self._group_cursor[gid] = entry.at
+        self.group_store.save_cursor(self._group_cursor)
+        shown = [(g, e) for g, e in pending if g != exclude_group]
+        return signal_group.render_unseen_context(shown, self.group_label, owner_name)
+
+    def group_label(self, group_id: str) -> str:
+        """Human label for a group: its name, else a short id."""
+        name = self._group_names.get(group_id or "")
+        return name or f"group {(group_id or '')[:8]}"
+
+    async def _ensure_group_meta(self, ctx: DaemonContext, env: SignalEnvelope) -> None:
+        """Best-effort: cache the group's name and our own uuid before
+        routing. Never raises; only queries for allowlisted groups."""
+        import time as _time
+
+        gid = env.group_id or ""
+        allowed = getattr(getattr(ctx, "cfg", None), "signal_groups", ()) or ()
+        if gid not in allowed:
+            return
+        if env.group_name:
+            self._group_names[gid] = env.group_name
+        if gid not in self._group_names:
+            now = _time.monotonic()
+            lister = getattr(self._signal, "list_groups", None)
+            if lister is not None and (
+                not self._group_names_tried_at
+                or now - self._group_names_tried_at >= GROUP_NAME_RETRY_S
+            ):
+                self._group_names_tried_at = now
+                try:
+                    for g in await lister():
+                        gid_ = g.get("id") or g.get("groupId")
+                        name = g.get("name") or g.get("title")
+                        if isinstance(gid_, str) and isinstance(name, str) and name.strip():
+                            self._group_names[gid_] = name.strip()
+                except Exception as exc:  # noqa: BLE001
+                    log.info("listGroups failed (group name lookup): %s", exc)
+        if self._self_uuid is None and (
+            not self._self_uuid_tried_at
+            or _time.monotonic() - self._self_uuid_tried_at >= GROUP_NAME_RETRY_S
+        ):
+            self._self_uuid_tried_at = _time.monotonic()
+            getter = getattr(self._signal, "self_uuid", None)
+            if getter is not None:
+                with contextlib.suppress(Exception):
+                    self._self_uuid = await getter()
+
+    def _self_ids(self) -> tuple[str, ...]:
+        acct = getattr(self._signal, "account", "") or ""
+        return tuple(i for i in (acct, self._self_uuid or "") if i)
+
+    def _mention_name(self, ctx: DaemonContext, span: dict, agent_name: str) -> str:
+        if signal_group.span_is_self(span, self._self_ids()):
+            return agent_name or "me"
+        book = getattr(ctx, "address_book", None)
+        for key in ("number", "uuid"):
+            addr = span.get(key) or ""
+            if not addr:
+                continue
+            rec = book.lookup_by_native("signal", addr) if book is not None else None
+            if rec is not None and getattr(rec, "display_name", ""):
+                return rec.display_name
+            if addr in self._member_names:
+                return self._member_names[addr]
+        return span.get("number") or "someone"
+
     def build_group_prompt(
         self,
         *,
@@ -315,15 +451,29 @@ class SignalTransport:
         head = batch[0]
         gid = head.group_id or ""
         actionable = all(ev.actionable for ev in batch)
+        addressed = any(getattr(ev, "addressed_by", None) for ev in batch)
         history = signal_group.render_history(
             self.group_history.recent(gid, before=head.envelope.timestamp / 1000.0)
         )
         messages = []
         for ev in batch:
             env = ev.envelope
+            quote = ""
+            if getattr(env, "quote_text", ""):
+                q = " ".join(env.quote_text.split())
+                if len(q) > 200:
+                    q = q[:199] + "…"
+                author = getattr(env, "quote_author", None) or ""
+                who = (
+                    "you"
+                    if author and author in self._self_ids()
+                    else self._member_names.get(author) or "someone"
+                )
+                quote = f'{who}: "{q}"'
             messages.append(
                 {
                     "body": env.body or "(no text — attachment only)",
+                    "quote": quote,
                     "attachments": [
                         {
                             "path": att.path,
@@ -337,10 +487,11 @@ class SignalTransport:
             )
         return load_prompt(
             "speaking.turn.signal_group",
-            group_label=f"group {gid[:8]}",
+            group_label=self.group_label(gid),
             sender_name=sender_name,
             stamp=stamp,
             actionable=actionable,
+            addressed=addressed,
             owner_name=owner_name or "the operator",
             history=history,
             messages=messages,
@@ -424,6 +575,7 @@ class SignalTransport:
 
         async for env in self._signal.receive():
             if getattr(env, "group_id", None) is not None:
+                await self._ensure_group_meta(ctx, env)
                 event = self._route_group_envelope(ctx, env)
                 if event is not None:
                     await self._inbox.put(event)
@@ -573,6 +725,10 @@ class SignalTransport:
         else:
             sender_name = env.source_name or env.source
         account = getattr(self._signal, "account", "") or ""
+        if env.source_name:
+            self._member_names[env.source] = env.source_name
+        if record is not None:
+            self._member_names.setdefault(env.source, record.display_name)
 
         # Cheap pre-checks before dedup / addressed detection.
         if gid not in allowed_groups:
@@ -582,6 +738,16 @@ class SignalTransport:
             log.debug("duplicate group ts=%d; skipping", env.timestamp)
             return None
         ctx.dedup.mark(env.timestamp)
+
+        # Signal sends @mentions as U+FFFC placeholders + a span list; put
+        # the names back so the turn (and history) read "hi @Alice".
+        spans = getattr(env, "mention_spans", None) or []
+        if spans or signal_group.MENTION_PLACEHOLDER in (env.body or ""):
+            env.body = signal_group.resolve_mentions(
+                env.body or "",
+                spans,
+                lambda sp: self._mention_name(ctx, sp, agent_name),
+            )
 
         if record is None and (gid, env.source) not in self._group_principals_seen:
             self._group_principals_seen.add((gid, env.source))
@@ -605,6 +771,7 @@ class SignalTransport:
             mentions=env.mentions,
             quote_author=env.quote_author,
             alice_spoke_at=self.group_history.alice_spoke_at(gid),
+            self_ids=self._self_ids(),
         )
         decision = signal_group.decide(
             group_id=gid,
@@ -617,6 +784,24 @@ class SignalTransport:
             quiet=signal_group.in_group_quiet_hours(),
             rate_ok=lambda: self.group_rate_limiter.allow(gid),
         )
+        debug: dict = {}
+        if decision.addressed_by is None and decision.action != "drop":
+            # Addressing inputs (never the body) so a missed "was I
+            # talked to?" call can be debugged from the event log.
+            debug = {
+                "mention_ids": [
+                    sp.get("number") or sp.get("uuid") or ""
+                    for sp in (getattr(env, "mention_spans", None) or [])
+                ]
+                or list(env.mentions),
+                "quote_author": env.quote_author,
+                "has_name": bool(
+                    agent_name
+                    and signal_group._name_pattern(agent_name).search(env.body or "")
+                ),
+                "self_ids": list(self._self_ids()),
+                "alice_spoke_at": self.group_history.alice_spoke_at(gid),
+            }
         with contextlib.suppress(Exception):
             ctx.events.emit(
                 "signal_group_inbound",
@@ -627,6 +812,7 @@ class SignalTransport:
                 reason=decision.reason,
                 addressed_by=decision.addressed_by,
                 actionable=decision.actionable,
+                **debug,
             )
         if decision.action == "drop":
             log.info("dropping group message from %s: %s", env.source, decision.reason)
@@ -635,13 +821,20 @@ class SignalTransport:
         body = env.body or ""
         if env.attachments:
             body = (body + f" [+{len(env.attachments)} attachment(s)]").strip()
-        self.group_history.add(
-            gid, sender_name, body, at=env.timestamp / 1000.0
+        entry = self.group_history.add(
+            gid, sender_name, body, at=env.timestamp / 1000.0, source=env.source
         )
+        self.group_store.append(gid, entry, action=decision.action)
         if decision.action != "turn":
+            # Not a turn — but Alice must still learn it was said: queue
+            # it as context for her next turn (any channel).
+            self._unseen_group.append((gid, entry))
             return None
         return SignalEvent(
-            envelope=env, sender_name=sender_name, actionable=decision.actionable
+            envelope=env,
+            sender_name=sender_name,
+            actionable=decision.actionable,
+            addressed_by=decision.addressed_by,
         )
 
     async def _consume(self, ctx: DaemonContext) -> None:
@@ -759,7 +952,8 @@ class SignalTransport:
         if group_id is not None:
             # Alice's own group replies are context for later group turns
             # (and open the "active exchange" window for follow-up questions).
-            self.group_history.add(group_id, "", out.text, from_alice=True)
+            entry = self.group_history.add(group_id, "", out.text, from_alice=True)
+            self.group_store.append(group_id, entry, action="alice")
         attachments = list(out.attachments) if out.attachments else None
         total = len(chunks)
         for i, chunk in enumerate(chunks, start=1):
