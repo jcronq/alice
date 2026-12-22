@@ -6479,7 +6479,41 @@ def make_server(cfg: Config) -> ThreadingHTTPServer:
     return srv
 
 
+def drop_root_privileges(status_dir: Path) -> Optional[tuple[int, int]]:
+    """When started as root, become the owner of ``status_dir`` for good.
+
+    The aimax1 override runs this container as root so its boot command
+    can ``apk add`` gh / ffmpeg. Every write the server then made — the
+    tmp + ``os.replace`` rewrites of ``.chat.jsonl`` (cancel-queued,
+    history ops), ``.item-state.json``, ``.woy-dismissed.jsonl``,
+    uploads, surfaces — landed root:root 0644 and locked the uid-1000
+    writers in the ``alice`` container (``status-chat``) out with
+    PermissionError. Dropping to the mounted dir's owner before any
+    file is touched fixes every writer at once instead of chowning per
+    helper. No-op when not root or when the dir itself is root-owned.
+    Returns the ``(uid, gid)`` switched to, else ``None``.
+    """
+    if os.geteuid() != 0:
+        return None
+    st = os.stat(status_dir)
+    if st.st_uid == 0:
+        return None
+    os.setgroups([])
+    os.setgid(st.st_gid)
+    os.setuid(st.st_uid)
+    # HOME=/root is 0700 and now unreadable; gh/git want a writable one.
+    home = os.environ.get("HOME", "")
+    if not home or not os.access(home, os.W_OK | os.X_OK):
+        os.environ["HOME"] = "/tmp"
+    return st.st_uid, st.st_gid
+
+
 def main() -> None:
+    dropped = drop_root_privileges(
+        Path(os.environ.get("STATUS_DIR", "/srv/status"))
+    )
+    if dropped:
+        print(f"status_site: dropped root -> uid={dropped[0]} gid={dropped[1]}", flush=True)
     cfg = Config.from_env()
     srv = make_server(cfg)
     # Slice-2: rename ``item-history/`` and ``threads/`` files that
