@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from .transports.gmail import GmailTransport
 
 from core.config.auth import ensure_auth_env
+from core.config.model_aliases import CLAUDE_BACKENDS, resolve_model
 from core.kernel import KernelSpec, make_kernel
 from claude_agent_sdk import HookMatcher
 from . import _dispatch as _dispatch_module
@@ -2254,6 +2255,25 @@ class SpeakingDaemon:
     # ------------------------------------------------------------------
     # Background-task dispatch (used by _intercept_task above)
 
+    def _worker_model(self) -> Optional[str]:
+        """Model for in-process background workers.
+
+        ``speaking.worker_model`` in alice.config.json (an exact id or a
+        ``<family>-latest`` alias) when speaking runs on a Claude backend;
+        otherwise the speaking model, as before.
+        """
+        speaking_model = self.turn_runner._model or self.cfg.speaking.get("model")
+        wanted = (self.cfg.speaking.get("worker_model") or "").strip()
+        if not wanted:
+            return speaking_model
+        try:
+            backend = self._model_config.speaking.backend
+        except Exception:  # noqa: BLE001
+            return speaking_model
+        if backend not in CLAUDE_BACKENDS:
+            return speaking_model
+        return resolve_model(wanted, backend, where="worker")
+
     async def _dispatch_subagent(
         self, description: str, instructions: str
     ) -> str:
@@ -2478,8 +2498,7 @@ class SpeakingDaemon:
                         name=f"bg-heartbeat-{handle}",
                     )
                 sub_spec = KernelSpec(
-                    model=self.turn_runner._model
-                    or self.cfg.speaking.get("model"),
+                    model=self._worker_model(),
                     allowed_tools=list(BUILTIN_TOOLS),
                     mcp_servers={},
                     cwd=self.turn_runner._skills_cwd or self.cfg.work_dir,
