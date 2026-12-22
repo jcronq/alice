@@ -20,11 +20,41 @@ REPO="${REPO:-$HOME/alice-mind}"
 cd "$REPO"
 
 FAILURE_LOG="$REPO/inner/state/auto-commit-failures.jsonl"
+SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
+
+# Push + backlog tracking (2026-12-22). Runs on EVERY tick that gets past
+# the pull, including ticks with nothing new to commit, so a commit whose
+# push failed earlier is retried next tick instead of waiting for the next
+# vault change. A failed push is logged to $FAILURE_LOG with stage="push"
+# + ahead-count; ahead > 0 for N consecutive ticks drops one surface
+# (bin/_autopush_push_backlog.py). Never blocks: no locks are taken here.
+# Design: cortex-memory/research/2026-12-22-autopush-push-failure-blind-spot.md
+push_backlog() {
+    local ahead push_out push_rc=0
+    git fetch -q 2>/dev/null || echo "auto-push: fetch failed — counting vs last-known upstream" >&2
+    ahead=$(git rev-list --count '@{u}..HEAD' 2>/dev/null) \
+        || { echo "auto-push: no upstream configured — not pushing" >&2; return 0; }
+    if (( ahead > 0 )); then
+        push_out=$(git push 2>&1) || push_rc=$?
+        if (( push_rc != 0 )); then
+            printf '%s' "$push_out" | python3 "$SCRIPT_DIR/_log_auto_commit_failure.py" \
+                --log-path "$FAILURE_LOG" --timestamp "$(date -Iseconds)" \
+                --exit-code "$push_rc" --files "" --stage push --ahead "$ahead" \
+                --output-stdin || true
+            echo "auto-push: push failed (rc=$push_rc, ahead=$ahead) — see $FAILURE_LOG" >&2
+        fi
+        ahead=$(git rev-list --count '@{u}..HEAD' 2>/dev/null || echo "$ahead")
+    fi
+    echo "auto-push: ahead=$ahead"
+    python3 "$SCRIPT_DIR/_autopush_push_backlog.py" --repo "$REPO" --ahead "$ahead" \
+        ${AUTOPUSH_PUSH_ALERT_AFTER:+--alert-after "$AUTOPUSH_PUSH_ALERT_AFTER"} || true
+}
 
 # Quick no-op check: nothing staged, nothing unstaged, nothing untracked.
 if git diff --quiet \
    && git diff --cached --quiet \
    && [[ -z "$(git ls-files --others --exclude-standard)" ]]; then
+    push_backlog
     exit 0
 fi
 
@@ -96,8 +126,6 @@ for f in "${SKIPPED_LOCKED[@]}"; do
     git reset HEAD -- "$f" >/dev/null 2>&1 || true
 done
 
-SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
-
 # Frontmatter repair + quarantine (2026-12-22). The pre-commit hook stays
 # a pure validator; the repair is an explicit, logged step HERE so that one
 # LLM-written note with an unquoted colon can't block the whole vault backup.
@@ -114,6 +142,7 @@ python3 "$SCRIPT_DIR/_autopush_frontmatter_repair.py" --repo "$REPO" \
 # Staging may have produced no change (e.g. all paths are gitignored,
 # or the only dirty files were skipped-locked / quarantined and got reset out).
 if git diff --cached --quiet; then
+    push_backlog
     exit 0
 fi
 
@@ -127,7 +156,7 @@ msg="auto: $(date -Iseconds) — ${count} file(s)"
 commit_output=$(git commit -m "$msg" 2>&1) && commit_rc=0 || commit_rc=$?
 
 if [[ $commit_rc -eq 0 ]]; then
-    git push
+    push_backlog
     exit 0
 fi
 
@@ -156,7 +185,7 @@ timestamp=$(date -Iseconds)
 # found there — silently breaking the failure-log path (the log stops
 # at 2026-05-27 but the service has kept running and failing every 15
 # min since, with no record of what was failing). SCRIPT_DIR is resolved
-# that way above, before the frontmatter repair step.
+# that way at the top of the script.
 printf '%s' "$commit_output" | python3 "$SCRIPT_DIR/_log_auto_commit_failure.py" \
     --log-path "$FAILURE_LOG" \
     --timestamp "$timestamp" \
@@ -166,4 +195,5 @@ printf '%s' "$commit_output" | python3 "$SCRIPT_DIR/_log_auto_commit_failure.py"
 
 echo "auto-push: commit failed (rc=$commit_rc) — see $FAILURE_LOG" >&2
 echo "auto-push: working tree left intact; next manual commit will hit the same error." >&2
+push_backlog  # earlier commits may still be unpushed
 exit "$commit_rc"
