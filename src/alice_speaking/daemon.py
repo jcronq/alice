@@ -188,6 +188,27 @@ def _a2a_outbound_tokens(
     return out
 
 
+def _with_unseen_group_context(daemon: Any, prompt: str) -> str:
+    """Prepend Signal group chatter Alice hasn't seen (non-addressed
+    member messages) so she knows what was said — on ANY channel's
+    next live turn. One agent everywhere; nothing is forgotten."""
+    transport = getattr(daemon, "signal_transport", None)
+    take = getattr(transport, "take_unseen_group_context", None)
+    if take is None:
+        return prompt
+    acl = getattr(daemon, "_current_group_acl", None)
+    personae = getattr(daemon, "_personae", None)
+    try:
+        preamble = take(
+            exclude_group=acl.group_id if acl is not None else None,
+            owner_name=getattr(getattr(personae, "user", None), "name", "") or "",
+        )
+    except Exception:  # noqa: BLE001 — context is best-effort
+        log.exception("unseen group context failed")
+        return prompt
+    return preamble + prompt if preamble else prompt
+
+
 class SpeakingDaemon:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -893,26 +914,6 @@ class SpeakingDaemon:
     def _pending_preamble(self, value: Optional[str]) -> None:
         self.turn_runner._pending_preamble = value
 
-    def _with_unseen_group_context(self, prompt: str) -> str:
-        """Prepend Signal group chatter Alice hasn't seen (non-addressed
-        member messages) so she knows what was said — on ANY channel's
-        next live turn. One agent everywhere; nothing is forgotten."""
-        transport = getattr(self, "signal_transport", None)
-        take = getattr(transport, "take_unseen_group_context", None)
-        if take is None:
-            return prompt
-        acl = getattr(self, "_current_group_acl", None)
-        personae = getattr(self, "_personae", None)
-        try:
-            preamble = take(
-                exclude_group=acl.group_id if acl is not None else None,
-                owner_name=getattr(getattr(personae, "user", None), "name", "") or "",
-            )
-        except Exception:  # noqa: BLE001 — context is best-effort
-            log.exception("unseen group context failed")
-            return prompt
-        return preamble + prompt if preamble else prompt
-
     async def _run_turn(
         self,
         prompt: str,
@@ -936,7 +937,7 @@ class SpeakingDaemon:
         self._turn_did_send = False
         self._turn_last_outbound = None
         if not silent:
-            prompt = self._with_unseen_group_context(prompt)
+            prompt = _with_unseen_group_context(self, prompt)
         # A live (non-silent) kernel run is what a Send-now chat correction
         # may be injected into — any turn kind, incl. a background-task
         # completion with no channel; never compaction / idle flush.

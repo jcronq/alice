@@ -245,7 +245,7 @@ class SignalTransport:
         self._group_names_tried_at: float = 0.0
         # Our own account's uuid (mentions/quotes may carry only that).
         self._self_uuid: Optional[str] = None
-        self._self_uuid_tried: bool = False
+        self._self_uuid_tried_at: float = 0.0
         # Signal number/uuid -> last seen profile name (group members the
         # address book doesn't know), for rendering @mentions.
         self._member_names: dict[str, str] = {}
@@ -406,8 +406,11 @@ class SignalTransport:
                             self._group_names[gid_] = name.strip()
                 except Exception as exc:  # noqa: BLE001
                     log.info("listGroups failed (group name lookup): %s", exc)
-        if self._self_uuid is None and not self._self_uuid_tried:
-            self._self_uuid_tried = True
+        if self._self_uuid is None and (
+            not self._self_uuid_tried_at
+            or _time.monotonic() - self._self_uuid_tried_at >= GROUP_NAME_RETRY_S
+        ):
+            self._self_uuid_tried_at = _time.monotonic()
             getter = getattr(self._signal, "self_uuid", None)
             if getter is not None:
                 with contextlib.suppress(Exception):
@@ -419,7 +422,7 @@ class SignalTransport:
 
     def _mention_name(self, ctx: DaemonContext, span: dict, agent_name: str) -> str:
         if signal_group.span_is_self(span, self._self_ids()):
-            return agent_name or "Alice"
+            return agent_name or "me"
         book = getattr(ctx, "address_book", None)
         for key in ("number", "uuid"):
             addr = span.get(key) or ""

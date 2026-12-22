@@ -879,7 +879,7 @@ def test_daemon_run_turn_prepends_unseen_group_context(cfg, monkeypatch) -> None
     t = d.signal_transport
     t._group_names[GID] = "The Cult of Ghibbles"
     t._route_group_envelope(d, _env(CODY, "anyone seen the new trailer", 1, source_name="Cody"))
-    out = d._with_unseen_group_context("[CLI from Jason] hi")
+    out = daemon_module._with_unseen_group_context(d, "[CLI from Jason] hi")
     assert out.endswith("[CLI from Jason] hi")
     assert 'Group "The Cult of Ghibbles"' in out and "anyone seen the new trailer" in out
-    assert d._with_unseen_group_context("again") == "again"
+    assert daemon_module._with_unseen_group_context(d, "again") == "again"
