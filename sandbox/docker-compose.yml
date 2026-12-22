@@ -276,7 +276,9 @@ services:
   # Chat video attachments: frames are extracted here with ffmpeg
   # (web_components/alice_chat/video_frames.py). The stock image has none;
   # production adds it at boot via the host override (`apk add ffmpeg`,
-  # needs user root). Without it videos still land, frameless.
+  # needs user root). Without it videos still land, frameless. A root-started
+  # server drops to the owner of STATUS_DIR before touching any file
+  # (status_site.server.drop_root_privileges), so writes stay uid 1000.
   status-site:
     image: python:3.12-alpine
     container_name: alice-status
