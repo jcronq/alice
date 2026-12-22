@@ -78,6 +78,10 @@ header a:hover, header button.hdr:hover {
  * readable cap (56rem) and relaxes to a dashboard-ish width when the
  * user picks Wide. */
 main { max-width: 62rem; margin: 0 auto; padding: 1rem 1.5rem 4rem; }
+.md-page img { max-width: 100%; height: auto; }
+.md-page table { display: block; overflow-x: auto; border-collapse: collapse; }
+.md-page th, .md-page td { border: 1px solid var(--border); padding: .3rem .5rem; }
+.md-page pre { overflow-x: auto; }
 html[data-width="wide"] main { max-width: min(1400px, 95vw); }
 /* Issue #810: Schedules side panel. On desktop (>=1024px) it's a
  * fixed-position persistent panel on the right edge. On mobile it
@@ -1151,7 +1155,7 @@ ul.todo-list {
 }
 </script>
 <script type="module">
-import React, {useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState} from "react";
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
 import {createPortal} from "react-dom";
 // Phase 4 — the chat-only helpers from chat-ux.js (row-key, stick-
@@ -3893,8 +3897,16 @@ function parseHash(raw) {
   if (h === "resources") return {route: "resources", slug: null};
   if (h === "todos") return {route: "todos", slug: null};
   if (h.startsWith("review-")) return {route: "review", slug: h.slice("review-".length)};
+  // Any other plain slug is a published markdown page
+  // (pages.json → STATUS_DIR/<slug>.md, e.g. #style-bible, #maps, WoY
+  // detail pages). Before this branch existed (dropped in #651) every
+  // such tab silently fell through to the Overview board. Same
+  // charset as the server's CONTENT_NAME_RE so we never fetch a name
+  // it refuses.
+  if (PAGE_SLUG_RE.test(h)) return {route: "page", slug: h};
   return {route: "overview", slug: null};
 }
+const PAGE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 function useHashRoute() {
   const [r, setR] = useState(() => parseHash(location.hash));
   useEffect(() => {
@@ -3922,6 +3934,53 @@ function usePingReviewSlug(slug) {
     })();
     return () => { cancelled = true; };
   }, [slug]);
+}
+
+// Published markdown page (``#<slug>`` → ``<slug>.md``). Live like the
+// tab row: re-fetch every 5 s while visible (conditional GET — the
+// server ETags .md files, so idle polls are bodiless 304s) and swap
+// the body only when the markdown actually changed. Relative
+// ``assets/…`` images resolve against ``/`` and the server serves
+// STATUS_DIR/assets/** directly.
+function MarkdownPage({slug}) {
+  const [doc, setDoc] = useState({slug: null, md: null, missing: false});
+  useEffect(() => {
+    let cancelled = false, timer = null, last = null;
+    const load = async () => {
+      try {
+        const r = await fetch(encodeURIComponent(slug) + ".md", {cache: "no-cache"});
+        if (cancelled) return;
+        if (r.status === 404) {
+          if (last !== "\0missing") { last = "\0missing"; setDoc({slug, md: null, missing: true}); }
+          return;
+        }
+        if (!r.ok) return;  // transient — keep what we have
+        const md = await r.text();
+        if (cancelled || md === last) return;
+        last = md;
+        setDoc({slug, md, missing: false});
+      } catch (e) { /* best-effort; next poll retries */ }
+    };
+    const sync = () => {
+      clearInterval(timer); timer = null;
+      if (document.hidden) return;
+      load();
+      timer = setInterval(load, 5000);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => { cancelled = true; clearInterval(timer); document.removeEventListener("visibilitychange", sync); };
+  }, [slug]);
+  const html = useMemo(
+    () => (doc.slug === slug && doc.md != null ? renderMarkdown(doc.md) : ""),
+    [doc, slug],
+  );
+  if (doc.slug !== slug) return h("div", {className: "md-page loading"}, "Loading…");
+  if (doc.missing) {
+    return h("div", {className: "notice"},
+      "No page called “" + slug + "”. ", h("a", {href: "#overview"}, "Back to Overview"));
+  }
+  return h("article", {className: "md-page", dangerouslySetInnerHTML: {__html: html}});
 }
 
 // ── 10. header ────────────────────────────────────────────────────
@@ -3985,7 +4044,8 @@ function NavTabs() {
     return () => { cancelled = true; clearInterval(timer); document.removeEventListener("visibilitychange", sync); };
   }, []);
   const route = useHashRoute();
-  const current = route.route === "review" ? "review-" + route.slug : route.route;
+  const current = route.route === "review" ? "review-" + route.slug
+    : route.route === "page" ? route.slug : route.route;
   // Overview is always first; the hardcoded header <a> that used to
   // render it is gone so the whole tab row lives inside one tablist.
   const tabs = [{slug: "overview", title: "Overview", href: "#"}]
@@ -4957,6 +5017,8 @@ function App() {
         "--muted": "var(--text-muted)",
       },
     });
+  } else if (route === "page") {
+    content = h(MarkdownPage, {key: "page:" + slug, slug});
   } else {
     const key = route === "review" ? "page:review" : ("page:" + route);
     const payload = state.sections[key];
