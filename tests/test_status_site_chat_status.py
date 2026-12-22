@@ -255,7 +255,7 @@ def _surface_ctx(status_dir, seen, fail=False):
         _current_turn_kind=None,
         turn_runner=_StubRunner(status_dir),
         _run_turn=run_turn,
-        _surface_watcher=SimpleNamespace(archive_unresolved=lambda p: None),
+        _surface_watcher=SimpleNamespace(settle_unresolved=lambda p, **kw: "archived"),
     )
     return ctx
 

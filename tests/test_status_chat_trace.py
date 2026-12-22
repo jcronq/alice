@@ -136,7 +136,7 @@ def _setup(cfg, monkeypatch, tmp_path, *, on: bool):
     monkeypatch.setattr("kernels.anthropic.kernel.query", lambda **kw: fake_query(**kw))
     monkeypatch.setattr(d.outbox, "dispatch", fake_dispatch)
     monkeypatch.setattr(drafts_module, "TRACE_MIN_INTERVAL_S", 0.0)
-    monkeypatch.setattr(d, "_surface_watcher", SimpleNamespace(archive_unresolved=lambda p: None),
+    monkeypatch.setattr(d, "_surface_watcher", SimpleNamespace(settle_unresolved=lambda p, **kw: "archived"),
                         raising=False)
     return d, status, captured, sent
 
