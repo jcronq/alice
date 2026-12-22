@@ -26,8 +26,9 @@ carries an `X-Request-ID` header.
 * If the client disconnects (streaming or not, including while waiting
   for the first byte), the upstream request is closed, so llama-server
   cancels the task and frees the slot.
-* `/v1/models` lists only `listed: true` models: the explicit swift and
-  abliterated entries, as Hermes' dropdown expects. Hidden aliases such as
+* `/v1/models` lists only `listed: true` models: the explicit swift
+  entry (the abliterated :8034 backend was retired 2026-12-21), as
+  Hermes' dropdown expects. Hidden aliases such as
   `qwen-local` still route.
 
 Metadata (no auth, no content, same posture as alice-hostinfo):
@@ -54,7 +55,7 @@ is a SHA-256 prefix held in memory and never written anywhere.
 
 ## Slot affinity
 
-The swift (:8033) and abliterated (:8034) backends run `--parallel 2`.
+The swift (:8033) backend runs `--parallel 2`.
 For chat/completions the proxy derives a conversation key from the system
 prompt plus the first user message and sets `id_slot`:
 
