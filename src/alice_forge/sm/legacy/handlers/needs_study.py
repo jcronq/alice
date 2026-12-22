@@ -79,6 +79,17 @@ def _process_needs_study(
     """
     number = issue["number"]
 
+    # Never emit for an item that isn't open. The live poll is
+    # ``--state open`` so this only bites stale / injected payloads,
+    # but a closed or merged item must not resurface as a study hint.
+    issue_state = str(issue.get("state") or "OPEN").upper()
+    if issue_state != "OPEN":
+        log(
+            f"[sm-dispatcher] needs_study #{number}: skipping "
+            f"non-open item (state={issue_state})"
+        )
+        return
+
     # ----- step 1: hint emission -----
     # The comments list is needed for both the audit-comment dedup
     # check and the transition scan below, so fetch once and reuse.
@@ -117,6 +128,7 @@ def _process_needs_study(
             report.hinted += 1
         else:
             try:
+                guard_live_mind_write(note_path)
                 notes_dir.mkdir(parents=True, exist_ok=True)
                 note_path.write_text(note_body)
             except OSError as exc:

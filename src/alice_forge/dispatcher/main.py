@@ -416,9 +416,9 @@ def run(
     verify_pr: VerifyFn | None = None,
     enable_verify: bool = True,
     list_comments: ListCommentsFn | None = None,
-    notes_dir: pathlib.Path = NEEDS_STUDY_HINT_DIR,
-    research_dir: pathlib.Path = RESEARCH_NOTES_DIR,
-    triage_surface_dir: pathlib.Path = TRIAGE_SURFACE_DIR,
+    notes_dir: pathlib.Path | None = None,
+    research_dir: pathlib.Path | None = None,
+    triage_surface_dir: pathlib.Path | None = None,
     triage_surface_body_char_limit: int = TRIAGE_SURFACE_BODY_CHAR_LIMIT,
     trusted_authors: frozenset[str] = TRUSTED_AUTHORS,
     dry_run: bool = False,
@@ -453,6 +453,17 @@ def run(
          auth, rate limit, transport error. State NOT written;
          s6 supervisor will retry on the next cadence.
     """
+    # Resolve live-mind dir defaults at call time (not def time) so the
+    # suite-wide conftest fixture can redirect them to tmp dirs.
+    from alice_forge.dispatcher import constants as _constants
+
+    if notes_dir is None:
+        notes_dir = _constants.NEEDS_STUDY_HINT_DIR
+    if triage_surface_dir is None:
+        triage_surface_dir = _constants.TRIAGE_SURFACE_DIR
+    if research_dir is None:
+        research_dir = _constants.RESEARCH_NOTES_DIR
+
     # Phase 4 (#301): merge legacy v3-dry-run kwargs into the new
     # authoritative kwargs. Callers that haven't migrated yet still
     # work; once the legacy/ package is deleted these aliases go
