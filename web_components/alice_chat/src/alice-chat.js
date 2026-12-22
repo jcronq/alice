@@ -273,6 +273,7 @@ import {
   tmUttLiveText,
   tmPartialEvent,
   tmHearing,
+  tmStreamOpen,
   parseContinuation,
 } from "./turn-machine.js";
 import { MediaViewer, guardAppNavigation, wireShareSave } from "./lightbox.js";
@@ -5755,6 +5756,14 @@ export class AliceChatElement extends HTMLElement {
   }
 
   _convPcmWords(c, mic, chunk, st, event) {
+    // A stream the machine no longer has as an open clip would swallow every
+    // later word (its partials are ignored, no new stream ever opens): close
+    // it, so the next onset opens a fresh one. The machine says so itself
+    // (cancel_stream); this keeps a missed case from making the mode deaf.
+    if (c.stream && !tmStreamOpen(c.tm, c.stream.start)) {
+      this._convCancelStream(c, {capture_start: c.stream.start});
+      st = c.vad;               // _convAfterStream reset the VAD: an onset can open the next stream
+    }
     const s = c.stream;
     // No partial for CONV_STREAM_STALL_MS on an open stream: the server is
     // stuck; drop the socket (→ /transcribe fallback, VAD clips from here on).

@@ -464,6 +464,10 @@ function unsupersede(st, fx) {
   u.turn = turn;
   u.continues = tr.continues || 0;
   u.deadline = null;
+  // What he said since the resume added nothing (a re-hearing of the sent
+  // words): its clips get a clip-log outcome, like a rejected probe.
+  const again = u.resumeAt != null ? u.clips.filter(c => c.text && c.start >= u.resumeAt).map(c => c.start) : [];
+  if (again.length) fx.push({do: "clips_dropped", starts: again, why: "no-new-words"});
   u.clips = u.clips.filter(c => c.text);
   if (st.alice.state === "idle") st.alice = {state: "thinking", turn};
   fx.push({do: "unsupersede", turn, utt: u.id, drop: true});
@@ -502,6 +506,32 @@ function cancelStreams(u, fx) {
 
 function isWordlessStream(st, c) {
   return st.words && c.streaming && !c.finalizing && c.lastWord == null;
+}
+
+function openStreams(u) {
+  return u ? u.clips.filter(c => c.streaming && !c.finalizing) : [];
+}
+
+// Word mode: is the client's stream (capture start ``start``) still an open
+// clip of the utterance? alice-chat feeds every frame into its open stream;
+// one the machine no longer tracks would swallow all later speech.
+export function tmStreamOpen(st, start) {
+  return openStreams(st.utt).some(c => c.start === start);
+}
+
+// Every open stream is a streaming clip of the utterance. A transition that
+// drops one (a rejected probe, an unsuperseded continuation, a committed
+// turn) must tell the client to close it: otherwise the client keeps feeding
+// every later word into a stream nobody reads and conversation mode goes
+// deaf (live 2026-12-21 19:51: "it never started recording again").
+function closeDropped(prev, st, fx) {
+  const still = new Set((st.utt ? st.utt.clips : []).map(c => c.start));
+  const told = new Set(fx.filter(e => e.do === "finalize" || e.do === "cancel_stream").map(e => e.capture_start));
+  for (const c of openStreams(prev.utt)) {
+    if (!still.has(c.start) && !told.has(c.start)) {
+      fx.push({do: "cancel_stream", capture_start: c.start, why: "dropped"});
+    }
+  }
 }
 
 // Word mode: a probe (the sound since an interruption began) that has words
@@ -993,6 +1023,7 @@ export function tmStep(prev, ev) {
     default:
       break;
   }
+  closeDropped(prev, st, fx);
   return {st, effects: fx};
 }
 
