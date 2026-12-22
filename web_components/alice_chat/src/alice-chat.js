@@ -12,7 +12,7 @@
 //   instance-id  short label shown in the header       default ""
 //   channel      channel / room name                   default "default"
 //   max-files    override MAX_FILES                    default 5
-//   poll-ms      fallback poll interval                default 3000
+//   poll-ms      fallback poll interval                default 5000
 //   mutate-url   POST URL for rewind / edit / delete   default "" (off)
 //   fit-viewport boolean: app-like page layout          default off
 //   voice-url    voice API base (push-to-talk + hands-free conversation mode) default "" (off)
@@ -258,6 +258,7 @@ import {
   sendNowOutcome,
   sendNowView,
   composerTyping,
+  historyRefreshEvent,
 } from "./chat-helpers.js";
 import {
   tmInit,
@@ -1788,7 +1789,7 @@ export class AliceChatElement extends HTMLElement {
     this._cutoff = Math.floor(Date.now() / 1000);
     const log = this._log;
     if (log) log.innerHTML = "";
-    this._rendered.clear();
+    this._rendered.clear(); this._historyText = null;
     this._pending = [];
     this._drafts.clear();
     this._traces.clear();
@@ -1973,7 +1974,7 @@ export class AliceChatElement extends HTMLElement {
     if (!this._ready) return;
     if (["endpoint", "history", "stream"].includes(name)) {
       if (this._es) { try { this._es.close(); } catch {} this._es = null; }
-      this._rendered.clear();
+      this._rendered.clear(); this._historyText = null;
       this._pending = [];
       this._drafts.clear();
       this._traces.clear();
@@ -2011,17 +2012,56 @@ export class AliceChatElement extends HTMLElement {
   }
   get _pollMs() {
     const n = parseInt(this.getAttribute("poll-ms") || "", 10);
-    return Number.isFinite(n) && n > 0 ? n : 3000;
+    return Number.isFinite(n) && n > 0 ? n : 5000;
   }
 
   // ── history ──
-  async _loadHistory() {
+  // Single-flight: callers that arrive while a fetch is running share it
+  // and get one trailing re-fetch (bursts of stream events used to fan
+  // out into a full-history GET each).
+  _loadHistory() {
+    if (this._historyInFlight) {
+      this._historyAgain = true;
+      return this._historyInFlight;
+    }
+    this._historyInFlight = this._fetchHistory().finally(() => {
+      this._historyInFlight = null;
+      if (this._historyAgain) {
+        this._historyAgain = false;
+        this._loadHistory();
+      }
+    });
+    return this._historyInFlight;
+  }
+
+  async _fetchHistory() {
     try {
-      const r = await fetch(this._historyUrl, {credentials: "same-origin"});
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      const data = await r.json();
-      (data.messages || data.rows || []).forEach(m => this._renderRow(m));
-      this._placeLiveTraces();
+      // Conditional GET by hand: backends ETag the history, and nearly
+      // every poll is "unchanged" → a bodiless 304. (Done explicitly
+      // because browsers won't revalidate status-site's HTTP/1.0
+      // responses from their own cache.) ``_historyText`` is nulled
+      // whenever the rendered rows are cleared, forcing a full body.
+      const url = this._historyUrl;
+      const cond = this._historyText != null && this._historyEtag
+        && this._historyUrlSeen === url;
+      const r = await fetch(url, {
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: cond ? {"If-None-Match": this._historyEtag} : {},
+      });
+      if (r.status !== 304) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const text = await r.text();
+        this._historyEtag = r.headers.get("ETag") || null;
+        // Same body as last time (a backend without ETags): skip work.
+        if (text !== this._historyText || this._historyUrlSeen !== url) {
+          this._historyText = text;
+          this._historyUrlSeen = url;
+          const data = JSON.parse(text);
+          (data.messages || data.rows || []).forEach(m => this._renderRow(m));
+          this._placeLiveTraces();
+        }
+      }
       this._backend.textContent = "live";
       this._backend.classList.remove("err");
       if (this._authLost) this._setSignedOut(false);
@@ -2270,12 +2310,10 @@ export class AliceChatElement extends HTMLElement {
       this._reloadAll();
       return;
     }
-    if (payload.type === "snapshot"
-        || payload.type === "section.update"
-        || payload.section === "chat"
-        || payload.page === "chat") {
-      this._loadHistory();
-    }
+    // Only chat-relevant stream events refetch history. The console
+    // relays status-site's whole /api/events stream, so any other
+    // dashboard section's update used to trigger a full-history GET too.
+    if (historyRefreshEvent(payload)) this._loadHistory();
   }
 
   // ── rendering ──
@@ -4381,6 +4419,7 @@ export class AliceChatElement extends HTMLElement {
   // Remove rendered bubbles whose row matches ``pred`` (and keep a later
   // poll from re-adding them).
   _dropRendered(pred) {
+    this._historyText = null;  // next history fetch re-renders in full
     this._removedKeys = this._removedKeys || new Set();
     for (const [k, el] of Array.from(this._rendered)) {
       const r = el && el._row;
@@ -4430,7 +4469,7 @@ export class AliceChatElement extends HTMLElement {
   }
 
   async _reloadAll() {
-    this._rendered.clear();
+    this._rendered.clear(); this._historyText = null;
     this._pending = [];
     this._drafts.clear();
     this._traces.clear();

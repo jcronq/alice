@@ -25,6 +25,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from status_site.jsonl_tail import tail_rows
+
 ROLE = "alice-status"
 VARIANT = "working-group"
 STATUS_FILE = ".chat-status.jsonl"
@@ -185,17 +187,13 @@ class ChatStatusWriter:
 
 
 def read_status_rows(status_dir: Path, limit: int = MAX_STATUS_ROWS) -> list[dict]:
-    p = status_path(status_dir)
-    if not p.is_file():
-        return []
-    rows: list[dict] = []
-    for line in p.read_text(errors="replace").splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict) and row.get("turn_id"):
-            rows.append(row)
+    # Tail-read through the shared append-incremental cache: the sidecar
+    # grows without bound and is read on every SSE tick and chat request.
+    # Rows are shared — callers must not mutate them.
+    rows = [
+        r for r in tail_rows(status_path(status_dir), keep=limit)
+        if isinstance(r, dict) and r.get("turn_id")
+    ]
     return rows[-limit:] if limit else rows
 
 

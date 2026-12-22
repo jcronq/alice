@@ -29,6 +29,7 @@ from __future__ import annotations
 import hmac
 import json
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -46,6 +47,19 @@ DEFAULT_HEARTBEAT_SECONDS = 15.0
 # each closure just formats already-polled dicts / reads a couple of
 # small files.
 DEFAULT_TICK_SECONDS = 2.0
+
+# Volatile-only changes (see ``stable_form``) re-broadcast at most this
+# often per section. Every tick used to re-ship every section because
+# ``age_seconds`` / ``last_rendered:`` stamps move each render — ~3 MB a
+# minute per open tab, and every console chat re-fetched its history on
+# each of those events. Ages are minutes-to-days, so a 60 s refresh is
+# plenty.
+DEFAULT_VOLATILE_REFRESH_SECONDS = 60.0
+
+# Payload keys whose value moves on every render without anything
+# having happened (wall-clock-derived).
+VOLATILE_KEYS = frozenset({"age_seconds"})
+_LAST_RENDERED_RE = re.compile(r"last_rendered: [^\s*·]+")
 
 # Per-subscriber mailbox cap. A slow client that fills this gets
 # closed — better to drop one laggy consumer than block the broadcaster.
@@ -104,6 +118,8 @@ class SectionBroadcaster:
         # spliced into every ``type: snapshot`` payload. ``None`` means
         # "Phase 1 only", tests spin up the broadcaster without this.
         snapshot_augmentor: "Callable[[], dict] | None" = None,
+        volatile_refresh_seconds: float = DEFAULT_VOLATILE_REFRESH_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self._renderers = dict(renderers)
         self._tick_seconds = tick_seconds
@@ -120,6 +136,12 @@ class SectionBroadcaster:
         # without re-parsing markdown. Dict ``==`` in Python is deep, so
         # the change-detection compare still works as before.
         self._rendered: dict[str, dict] = {}
+        # What subscribers last got per section, volatile fields masked,
+        # and when — see ``tick``.
+        self._volatile_refresh_seconds = volatile_refresh_seconds
+        self._clock = clock
+        self._sent_stable: dict[str, object] = {}
+        self._sent_at: dict[str, float] = {}
         self._subs: "set[_Subscriber]" = set()
         self._thread: threading.Thread | None = None
 
@@ -207,13 +229,27 @@ class SectionBroadcaster:
         the broadcast without waiting on the background thread.
         """
         events: list[dict] = []
+        now = self._clock()
         for name, fn in self._renderers.items():
             payload = _safe_render(fn)
             with self._lock:
                 prev = self._rendered.get(name)
                 if prev == payload:
                     continue
+                # Only wall-clock fields moved (ages, render stamps):
+                # hold it back until the refresh floor passes, so ages
+                # still advance but an idle page stops re-shipping
+                # every section every tick.
+                stable = stable_form(payload)
+                base = self._sent_stable.get(name)
+                if base is None and prev is not None:
+                    base = stable_form(prev)
+                sent_at = self._sent_at.setdefault(name, now)
+                if base == stable and now - sent_at < self._volatile_refresh_seconds:
+                    continue
                 self._rendered[name] = payload
+                self._sent_stable[name] = stable
+                self._sent_at[name] = now
             events.append(
                 {
                     "type": "section.update",
@@ -254,9 +290,11 @@ class SectionBroadcaster:
         # so a fresh client's snapshot and the first delta aren't the
         # same payload. The handler's snapshot() call does this too, but
         # the loop may run before any client connects.
+        start = self._clock()
         for name, fn in self._renderers.items():
             with self._lock:
                 self._rendered.setdefault(name, _safe_render(fn))
+                self._sent_at.setdefault(name, start)
         while not self.stop.is_set():
             try:
                 self.tick()
@@ -362,6 +400,19 @@ def _safe_render(fn: "Callable[[], dict | str]") -> dict:
     # Anything else: coerce to a markdown string so the widget layer
     # still has *something* to show.
     return {"markdown": str(out)}
+
+
+def stable_form(obj: object) -> object:
+    """``obj`` with wall-clock noise masked: :data:`VOLATILE_KEYS`
+    dropped from dicts, ``last_rendered: <ts>`` stamps blanked in
+    strings. Two renders with equal stable forms differ only in time."""
+    if isinstance(obj, dict):
+        return {k: stable_form(v) for k, v in obj.items() if k not in VOLATILE_KEYS}
+    if isinstance(obj, list):
+        return [stable_form(v) for v in obj]
+    if isinstance(obj, str) and "last_rendered: " in obj:
+        return _LAST_RENDERED_RE.sub("last_rendered: ~", obj)
+    return obj
 
 
 def _write(wfile, data: bytes) -> bool:
