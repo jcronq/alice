@@ -82,6 +82,12 @@ _SOURCE_ID_RE = re.compile(r"^source-id:\s*(.+?)\s*$", re.MULTILINE)
 _FRONTMATTER_DATE_RE = re.compile(r"^date:\s*(\S+)\s*$", re.MULTILINE)
 _FILENAME_DATE_SLUG_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})-\d{6}-(.+)$")
 _VIOLATION_COUNT_RE = re.compile(r"^violation_count:\s*(\d+)\s*$", re.MULTILINE)
+_REPLY_EXPECTED_RE = re.compile(r"^reply_expected:\s*[\"']?true[\"']?\s*$", re.M | re.I)
+_RETRY_COUNT_RE = re.compile(r"^retry_count:\s*(\d+)\s*$", re.MULTILINE)
+
+# Unresolved reply_expected / errored surfaces are requeued at most this
+# many times before being archived loudly (``surface_dropped`` event).
+MAX_SURFACE_RETRIES = 2
 
 # Rolling window for id-based intake dedup: if the same key appears
 # within this many hours, the second occurrence is suppressed.
@@ -362,6 +368,10 @@ class SurfaceWatcher:
             self._record_dedup_entry(key, path.name, now)
             return False
         prior_filename = str(prior.get("filename") or "<unknown>")
+        if prior_filename == path.name:
+            # Same file re-dispatching (requeued unresolved surface, or a
+            # leftover after restart) — not a duplicate of itself.
+            return False
         handled_path = self._find_in_handled(prior_filename)
         if handled_path is not None:
             self._archive_id_duplicate(
@@ -513,7 +523,44 @@ class SurfaceWatcher:
         finally:
             self._dispatched.discard(event.path.name)
 
-    def archive_unresolved(self, path: pathlib.Path) -> None:
+    def settle_unresolved(self, path: pathlib.Path, *, errored: bool) -> str:
+        """Decide the fate of a surface still on disk after its turn.
+
+        Errored turns and ``reply_expected: true`` surfaces are requeued
+        in place (``retry_count`` bumped in frontmatter; the 5s poll
+        re-dispatches once :meth:`handle` releases the dispatched slot),
+        up to :data:`MAX_SURFACE_RETRIES`. Past the cap → archived with a
+        ``dropped-after-retries`` verdict. Everything else archives as
+        before. Returns ``"requeued"`` / ``"dropped"`` / ``"archived"``.
+        """
+        head = (_read_frontmatter_head(path) or "").split("\n---", 1)[0]
+        if not (errored or _REPLY_EXPECTED_RE.search(head)):
+            self.archive_unresolved(path)
+            return "archived"
+        m = _RETRY_COUNT_RE.search(head)
+        retries = int(m.group(1)) if m else 0
+        if retries >= MAX_SURFACE_RETRIES:
+            self.archive_unresolved(path, verdict=f"dropped-after-retries ({retries})")
+            return "dropped"
+        body = path.read_text()
+        line = f"retry_count: {retries + 1}"
+        if m:
+            body = _RETRY_COUNT_RE.sub(line, body, count=1)
+        elif body.startswith("---\n"):
+            body = f"---\n{line}\n{body[4:]}"
+        else:
+            body = f"---\n{line}\n---\n{body}"
+        tmp = path.with_name(f".{path.name}.tmp")  # dot-prefixed: poll skips it
+        tmp.write_text(body)
+        tmp.replace(path)
+        log.warning("requeued unresolved surface %s (retry %d)", path.name, retries + 1)
+        return "requeued"
+
+    def archive_unresolved(
+        self,
+        path: pathlib.Path,
+        verdict: str = "(unresolved — agent did not call resolve_surface)",
+    ) -> None:
         """Move a surface that closed without a ``resolve_surface``
         call into the dated handled-dir, with an inline trailer
         documenting the auto-archival.
@@ -531,7 +578,7 @@ class SurfaceWatcher:
         trailer = (
             "\n\n---\n"
             + f"resolved: {datetime.datetime.now().astimezone().isoformat(timespec='seconds')}\n"
-            + "verdict: (unresolved — agent did not call resolve_surface)\n"
+            + f"verdict: {verdict}\n"
             + "action_taken: auto-archived by daemon\n"
         )
         dest.write_text(body + trailer)
