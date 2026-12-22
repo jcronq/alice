@@ -133,6 +133,37 @@ STUDY_HINT_WRITTEN_PREFIX = "[SM] study-hint-written"
 # import cycle and to let tests override per-call.
 NEEDS_STUDY_HINT_DIR = pathlib.Path("/home/alice/alice-mind/inner/notes")
 
+# The live mind root every ``*_DIR`` default above points into. Tests
+# must never write here: on 2026-12-14..21 three dispatcher tests that
+# omitted ``notes_dir`` wrote fixture hints (``sm-needs-study-issue912``
+# / ``913``, title "Design task", body "design this") into the real
+# inbox on every suite run, which the memory worker then drained as if
+# the dispatcher had emitted them. :func:`guard_live_mind_write` turns
+# that leak into a loud failure.
+LIVE_MIND_ROOT = pathlib.Path("/home/alice/alice-mind")
+
+
+class LiveMindWriteUnderTest(RuntimeError):
+    """Raised when code under pytest tries to write into the live mind."""
+
+
+def guard_live_mind_write(path: pathlib.Path) -> None:
+    """Refuse to write ``path`` into :data:`LIVE_MIND_ROOT` under pytest.
+
+    No-op in production (``PYTEST_CURRENT_TEST`` unset). Under pytest,
+    raises :class:`LiveMindWriteUnderTest` so a test that forgot to
+    inject a tmp dir fails instead of polluting ``inner/notes``.
+    """
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        pathlib.Path(path).resolve().relative_to(LIVE_MIND_ROOT.resolve())
+    except ValueError:
+        return
+    raise LiveMindWriteUnderTest(
+        f"test attempted to write into the live mind: {path}"
+    )
+
 # Issue #235 — directory where Speaking's surface_watcher polls. The
 # draft handler writes a triage surface here on the first cycle that
 # encounters an ``sm:draft`` issue without a trusted ``[SM] route-to-study``

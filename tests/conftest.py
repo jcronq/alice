@@ -194,3 +194,29 @@ def address_book() -> AddressBook:
             ),
         ]
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_sm_dispatcher_mind_dirs(tmp_path_factory, monkeypatch):
+    """Point the SM dispatcher's live-mind dirs at tmp for every test.
+
+    ``alice_forge.dispatcher.run`` defaults ``notes_dir`` /
+    ``triage_surface_dir`` / ``research_dir`` to
+    ``/home/alice/alice-mind/...`` and the deferral check reads
+    ``gh_state_mirror.GH_STATE_DIR``. Tests that omitted those kwargs
+    wrote fixture hints (``sm-needs-study-issue912/913``, "Design task"
+    / "design this") into the real inbox on every suite run, and read
+    live gh-state notes that changed their outcome. Defaults are now
+    resolved at call time, so patching the constants here is enough;
+    ``guard_live_mind_write`` is the tripwire if anything slips past.
+    """
+    from alice_forge import gh_state_mirror
+    from alice_forge.dispatcher import constants
+
+    root = tmp_path_factory.mktemp("sm-mind-isolation")
+    monkeypatch.setattr(gh_state_mirror, "GH_STATE_DIR", root / "gh-state")
+    monkeypatch.setattr(gh_state_mirror, "LOG_FILE", root / "gh-state-mirror.log")
+    monkeypatch.setattr(constants, "NEEDS_STUDY_HINT_DIR", root / "notes")
+    monkeypatch.setattr(constants, "TRIAGE_SURFACE_DIR", root / "surface")
+    monkeypatch.setattr(constants, "RESEARCH_NOTES_DIR", root / "research")
+    yield
