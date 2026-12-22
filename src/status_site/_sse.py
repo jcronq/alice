@@ -244,10 +244,8 @@ class SectionBroadcaster:
                 base = self._sent_stable.get(name)
                 if base is None and prev is not None:
                     base = stable_form(prev)
-                if (
-                    base == stable
-                    and now - self._sent_at.get(name, now) < self._volatile_refresh_seconds
-                ):
+                sent_at = self._sent_at.setdefault(name, now)
+                if base == stable and now - sent_at < self._volatile_refresh_seconds:
                     continue
                 self._rendered[name] = payload
                 self._sent_stable[name] = stable
