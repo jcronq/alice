@@ -277,10 +277,39 @@ def test_run_tick_no_alice_descendant_does_not_intervene(tmp_path, monkeypatch):
         events_log=mind / "memory" / "events.jsonl",
         today=today,
     )
-    # pid resolved to None → ORPHAN_LOCK (lock exists, no live holder
-    # we can act on). Intervention is skipped.
+    # pid resolved to None but the wrapper still holds the flock → NOT
+    # an orphan (2026-12-22 singleton-gap design): skip the tick, keep
+    # the lock file so the holder isn't left on an unlinked inode.
     assert result.pid is None
     assert called["n"] == 0
+    assert result.decision == wd.Decision.IDLE
+    assert lock.exists()
+
+
+def test_run_tick_orphan_skips_unlink_if_holder_appears(tmp_path, monkeypatch):
+    """Snapshot sees no holder, but a supervisor firing acquires the lock
+    before the unlink → the liveness re-check skips the unlink."""
+    state = _make_state_dir(tmp_path, cadence=300)
+    mind = _make_mind(tmp_path)
+    lock = _make_lock(tmp_path)
+    inode = lock.stat().st_ino
+    calls = {"n": 0}
+
+    def _locks():
+        calls["n"] += 1
+        return [] if calls["n"] == 1 else [(4242, inode)]
+
+    monkeypatch.setattr(wd, "_read_proc_locks", _locks)
+    result = wd.run_tick(
+        lock_path=lock,
+        state_dir=state,
+        mind=mind,
+        events_log=mind / "memory" / "events.jsonl",
+    )
+    assert result.decision == wd.Decision.ORPHAN_LOCK
+    assert lock.exists()
+    assert result.extra.get("orphan_skipped_live_holder") is True
+    assert _read_events(mind / "memory" / "events.jsonl") == []
 
 
 # ---------- wake_file_age ----------
@@ -304,6 +333,7 @@ def test_wake_file_age_default_today_is_utc(tmp_path, monkeypatch):
     ~19:00-23:59) would skew — local-today's dir still holds
     yesterday-UTC's old wake files, tripping a false-positive STUCK.
     """
+
     # Simulate "local Nov 6, UTC Nov 7" — the exact skew window.
     class _FakeDT:
         @classmethod
@@ -687,6 +717,7 @@ def test_fresh_thinker_not_stuck_within_threshold(tmp_path, monkeypatch):
     wake), falls through to ``_classify_no_wake_file`` with a small
     process age, and correctly returns WORKING.
     """
+
     # Simulate "local Nov 6, UTC Nov 7" — same skew window as the report.
     class _FakeDT:
         @classmethod
