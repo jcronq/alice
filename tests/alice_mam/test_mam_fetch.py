@@ -301,3 +301,21 @@ def test_main_error_exit_codes(monkeypatch, capsys, exc, code, label):
     monkeypatch.setattr(mam_fetch, "fetch", raise_it)
     assert mam_fetch.main(["t", "a"]) == code
     assert label in capsys.readouterr().err
+
+
+def test_uppercase_lang_code_is_english():
+    row = {"id": 1, "title": "x", "filetype": "epub", "lang_code": "ENG"}
+    assert mam_fetch.is_english_ebook(row)
+
+
+def test_no_candidates_reports_raw_row_count():
+    class FakeClient:
+        pass
+    rows = [{"id": 1, "title": "x", "filetype": "epub", "lang_code": "FRA"}]
+    orig = mam_fetch.search
+    mam_fetch.search = lambda client, q: rows
+    try:
+        out = mam_fetch.fetch("t", "a", client=FakeClient())
+    finally:
+        mam_fetch.search = orig
+    assert out == {"sent": False, "reason": "no_candidates", "raw_rows": 1, "top3": []}
