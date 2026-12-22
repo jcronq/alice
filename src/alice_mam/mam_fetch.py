@@ -183,7 +183,8 @@ def is_freeleech(row: dict) -> bool:
 def is_english_ebook(row: dict) -> bool:
     filetypes = set(str(row.get("filetype", "")).lower().split())
     # Rows without a language code are kept; older uploads often lack one.
-    return (row.get("lang_code") or "eng") == "eng" and bool(filetypes & EBOOK_FILETYPES)
+    lang = str(row.get("lang_code") or "eng").strip().lower()  # MAM sends "ENG"
+    return lang == "eng" and bool(filetypes & EBOOK_FILETYPES)
 
 
 def pick(rows: list[dict], allow_non_freeleech: bool = False) -> dict | None:
@@ -233,7 +234,8 @@ def fetch(title: str, author: str, allow_non_freeleech: bool = False,
     chosen = pick(rows, allow_non_freeleech)
     if chosen is None:
         usable = [summarize(r) for r in rows if is_english_ebook(r)]
-        return {"sent": False, "reason": "no_freeleech" if usable else "no_candidates", "top3": usable[:3]}
+        return {"sent": False, "reason": "no_freeleech" if usable else "no_candidates",
+                "raw_rows": len(rows), "top3": usable[:3]}
     torrent = download_torrent(client, chosen)
     dest = send_to_seedbox(torrent, f"{title}-{chosen['id']}", run=run)
     return {"sent": True, "chosen": summarize(chosen), "dest": dest}
