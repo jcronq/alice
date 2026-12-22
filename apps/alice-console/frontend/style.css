@@ -90,13 +90,47 @@ input:focus, textarea:focus, select:focus {
 }
 
 /* ─── brand ─── */
-.brand-dot {
-  display: inline-block;
-  width: 10px; height: 10px; border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 10px var(--accent);
-  margin-right: 0.5rem;
-  vertical-align: middle;
+/* The Alice mark: LCD "a" + block cursor, as on the app icon. 11x8 cells at
+   exactly 3px each, so it stays sharp on a 1x screen. */
+.alice-mark {
+  display: inline-block; width: 33px; height: 24px; flex: none;
+  fill: var(--accent); vertical-align: middle;
+}
+.brand .alice-mark { margin-right: 0.5rem; }
+.mark-cursor { opacity: 0.35; }
+.mark-wait, .mark-off { display: none; }
+
+/* Connection state (connection.js). Colour is never the only signal: the
+   cursor becomes "…" while reconnecting and "×" when not connected. */
+.conn { position: relative; display: inline-flex; flex: none; }
+.conn-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; min-height: 44px; margin: -8px; padding: 0 8px;
+  border-radius: var(--radius); -webkit-tap-highlight-color: transparent;
+}
+.conn-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; }
+.conn-btn[data-state="starting"] .alice-mark { fill: var(--text-muted); }
+.conn-btn[data-state="reconnecting"] .alice-mark { fill: var(--warn); animation: conn-pulse 1.4s ease-in-out infinite; }
+.conn-btn[data-state="disconnected"] .alice-mark { fill: var(--text-muted); }
+.conn-btn[data-state="reconnecting"] .mark-cursor,
+.conn-btn[data-state="disconnected"] .mark-cursor { display: none; }
+.conn-btn[data-state="reconnecting"] .mark-wait,
+.conn-btn[data-state="disconnected"] .mark-off { display: inline; }
+@keyframes conn-pulse { 50% { opacity: 0.4; } }
+@media (prefers-reduced-motion: reduce) {
+  .conn-btn[data-state="reconnecting"] .alice-mark { animation: none; }
+}
+.conn-tip {
+  position: absolute; top: calc(100% + 8px); left: 0; z-index: 50;
+  width: max-content; max-width: min(280px, calc(100vw - 1.5rem));
+  padding: 0.5rem 0.75rem; border-radius: var(--radius);
+  background: var(--bg-elev-2); border: 1px solid var(--border);
+  box-shadow: var(--shadow); font-size: 0.88rem; line-height: 1.4;
+}
+.conn-tip[hidden] { display: none; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
 }
 .brand-name {
   font-weight: 600; letter-spacing: 0.02em;
