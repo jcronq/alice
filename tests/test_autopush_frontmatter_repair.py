@@ -356,3 +356,12 @@ def test_autopush_script_end_to_end(tmp_path: Path, vault: Path) -> None:
     assert _git(vault, "rev-parse", "HEAD") == _git(vault, "rev-parse", "origin/master")
     assert _git(vault, "status", "--porcelain").strip() == "?? broken.md"
     assert not (vault / "inner/state/auto-commit-failures.jsonl").exists()
+
+
+def test_quoted_wikilink_with_annotation_unwraps_inner_quotes() -> None:
+    # Seen in calibration: the writer quoted the link, then appended a note.
+    result = rep.repair_text(
+        _doc('related:\n  - "[[a-design]]" — umbrella + changelog\n')
+    )
+    assert result.ok and result.new_text
+    assert _fm(result.new_text)["related"] == ["[[a-design]] — umbrella + changelog"]

@@ -56,6 +56,7 @@ MD_SUFFIXES = (".md", ".markdown")
 _TOP_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_\-]*)[ \t]*:(?:[ \t]+(.*?))?[ \t]*$")
 _ITEM_RE = re.compile(r"^([ \t]*)-[ \t]+(.*?)[ \t]*$")
 _WIKILINK_RE = re.compile(r"^\[\[[^\[\]\n]+\]\]$")
+_QUOTED_LINK_ANNOTATED_RE = re.compile(r"""^(["'])(\[\[[^\[\]"'\n]+\]\])\1(\s+\S.*)$""")
 _WIKILINK_CSV_RE = re.compile(
     r"^\[\[[^\[\]]+\]\](?:[ \t]*,[ \t]*\[\[[^\[\]]+\]\])+[ \t]*,?$"
 )
@@ -137,12 +138,18 @@ def _quote(value: str) -> Optional[str]:
 def _scalar_text(raw: str) -> Optional[str]:
     """Decide the literal string a broken scalar meant. None == ambiguous.
 
+    * ``"[[x]]" — note`` — quoted wikilink + annotation → ``[[x]] — note``.
     * ``'Jason's note'`` — single-quoted whose only inner quotes are
       apostrophes (word'word) → the inner text.
     * ``"..."`` wrapped in double quotes but still invalid (inner quotes /
       bad escapes) → ambiguous, quarantine.
     * Everything else → the raw text verbatim (stray quotes included).
     """
+    m = _QUOTED_LINK_ANNOTATED_RE.match(raw)
+    if m:
+        # `"[[x]]" — note`: a quoted wikilink with a trailing annotation.
+        # Same reading as the unquoted `[[x]] — note` form.
+        return m.group(2) + m.group(3)
     if len(raw) >= 2 and raw[0] == raw[-1] == "'":
         inner = raw[1:-1]
         if all(
