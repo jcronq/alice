@@ -254,8 +254,11 @@ def _scalar_item(text: str) -> bool:
     """A single-line list item that is plainly a scalar (no nested mapping/list)."""
     if _unquote_wikilink(text) is not None:
         return True
-    if text.endswith(":") or not _isolated_ok(f"- {text}\n"):
+    if text.endswith(":"):
         return False
+    if not _isolated_ok(f"- {text}\n"):
+        # Broken but quotable as one scalar (quote-list-item will fix it).
+        return _scalar_text(text) is not None
     val = yaml.safe_load(f"- {text}\n")[0]
     return not isinstance(val, (list, dict))
 

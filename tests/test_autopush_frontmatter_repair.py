@@ -365,3 +365,21 @@ def test_quoted_wikilink_with_annotation_unwraps_inner_quotes() -> None:
     )
     assert result.ok and result.new_text
     assert _fm(result.new_text)["related"] == ["[[a-design]] — umbrella + changelog"]
+
+
+def test_ragged_list_with_items_needing_quotes() -> None:
+    # Calibration case: one dedented item among annotated, quoted links.
+    fm = (
+        "related:\n"
+        '  - "[[a]]" — first\n'
+        '- "[[b]]" — dedented\n'
+        '  - "[[c]]"\n'
+        "created: 2026-05-09\n"
+    )
+    result = rep.repair_text(_doc(fm))
+    assert result.ok and result.new_text
+    assert _fm(result.new_text)["related"] == [
+        "[[a]] — first",
+        "[[b]] — dedented",
+        "[[c]]",
+    ]
