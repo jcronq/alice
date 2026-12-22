@@ -4047,6 +4047,33 @@ def _compute_index_staleness(index_db_path: Path | None) -> dict[str, Any] | Non
     }
 
 
+def compute_failed_inbox(notes_dir: Path, now: datetime) -> dict[str, Any]:
+    """Count files under ``inner/notes/.failed/`` (recursive) and the age
+    in hours of the oldest one (by mtime). ``.failed/`` is where the drain
+    parks notes it couldn't process; without this metric they sit there
+    invisibly. See [[2026-12-22-failed-inbox-backlog-audit]]."""
+    count = 0
+    oldest_mtime: float | None = None
+    failed = notes_dir / ".failed"
+    if failed.is_dir():
+        for p in failed.rglob("*"):
+            try:
+                if not p.is_file():
+                    continue
+                mtime = p.stat().st_mtime
+            except OSError:
+                continue
+            count += 1
+            if oldest_mtime is None or mtime < oldest_mtime:
+                oldest_mtime = mtime
+    age_h = (
+        None
+        if oldest_mtime is None
+        else round(max(0.0, now.timestamp() - oldest_mtime) / 3600.0, 1)
+    )
+    return {"inbox_failed_count": count, "inbox_failed_oldest_age_h": age_h}
+
+
 def build_vault_health_event(
     vault_dir: Path,
     thoughts_dir: Path,
@@ -4293,6 +4320,9 @@ def build_vault_health_event(
     event["memory_worker_heartbeat_age_s"] = (
         None if hb_age is None else int(hb_age)
     )
+    # Inbox .failed lane — notes the drain gave up on (inner/notes/.failed/).
+    # Sibling of thoughts_dir: inner/thoughts -> inner/notes.
+    event.update(compute_failed_inbox(thoughts_dir.parent / "notes", now))
     reasons: list[str] = []
     if hb_age is not None and hb_age > MEMORY_WORKER_STALE_SECONDS:
         reasons.append("memory_worker_heartbeat_stale")
