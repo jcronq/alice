@@ -180,6 +180,36 @@ SCENARIOS: dict[str, list[dict]] = {
         *[P(t, [("turn", 100, 350), ("off", 400, 500), ("now", 560, 760)]) for t in range(1200, 2801, 400)],
         {"type": "fire", "at": 3300},
     ],
+    # Live 2026-12-21 19:51: his turn went out, he carried on ("off now" in
+    # the partials confirms a supersede), the final pass of that stream adds
+    # no word ("Turn off."), so the turn is unsuperseded — while a breath has
+    # already opened the next stream. That stream must be closed, or every
+    # later word goes into it and nothing is heard again.
+    "unsupersede_closes_open_stream": [
+        *said(), {"type": "fire", "at": D},
+        {"type": "clip_transcribed", "at": 3400, "capture_start": 0, "text": "Turn off.", "speaker": "jason",
+         "confidence": "high"},
+        {"type": "vad_start", "at": 3600},
+        P(4000, [("off", 3700, 3800), ("now", 3850, 3950)], start=3600),
+        {"type": "vad_end", "at": 4100},
+        *[P(t, [("off", 3700, 3800), ("now", 3850, 3950)], start=3600) for t in range(4400, 6401, 400)],
+        {"type": "fire", "at": 6450},
+        {"type": "vad_start", "at": 6600}, P(7000, [], start=6600),
+        {"type": "clip_transcribed", "at": 7100, "capture_start": 3600, "text": "Turn off.", "speaker": "short",
+         "confidence": "none", "clip": "c2"},
+    ],
+    # A probe whose final pass is noise is rejected while the next stream
+    # (more sound) is already open: that stream goes too, and is closed.
+    "rejected_probe_closes_open_stream": [
+        *said(), {"type": "fire", "at": D},
+        {"type": "clip_transcribed", "at": 3400, "capture_start": 0, "text": "Turn off.", "speaker": "jason",
+         "confidence": "high"},
+        {"type": "vad_start", "at": 3600},
+        P(4000, [("yeah", 3700, 3900)], start=3600), {"type": "vad_end", "at": 4000},
+        P(4400, [("yeah", 3700, 3900)], start=3600),
+        {"type": "vad_start", "at": 4500},
+        {"type": "clip_transcribed", "at": 4700, "capture_start": 3600, "text": "", "noise": True},
+    ],
     "stream_lost_falls_back": [
         {"type": "vad_start", "at": 0}, P(800, TURN),
         {"type": "stream_lost", "at": 900},
@@ -250,6 +280,90 @@ def _fx(o, kind):
 
 def _fx(o, kind):
     return [e for e in o["fx"] if e["do"] == kind]
+
+
+def test_unsupersede_closes_a_stream_it_drops(out):
+    o = out["unsupersede_closes_open_stream"]
+    assert len(_fx(o, "supersede")) == 1 and _fx(o, "unsupersede")[0]["drop"] is True
+    assert len(_fx(o, "send")) == 1                              # the earlier turn stands, nothing re-sent
+    assert [(e["capture_start"], e["why"]) for e in _fx(o, "cancel_stream")] == [(6600, "dropped")]
+    assert [(e["starts"], e["why"]) for e in _fx(o, "clips_dropped")] == [([3600], "no-new-words")]
+    assert o["utt"] == "soft" and o["alice"] == "thinking"
+
+
+def test_rejected_probe_closes_the_stream_opened_after_it(out):
+    o = out["rejected_probe_closes_open_stream"]
+    assert len(_fx(o, "send")) == 1 and not _fx(o, "supersede")
+    assert [(e["capture_start"], e["why"]) for e in _fx(o, "cancel_stream")] == [(4500, "dropped")]
+
+
+# Model of alice-chat's stream bookkeeping (_convPcmWords / _convFinalize /
+# _convCancelStream): a stream opens on vad_start when none is open and is
+# forgotten only on finalize / cancel_stream. Random event sequences must
+# never leave the client's open stream untracked by the machine, or the
+# machine waiting on a stream the client doesn't have — either way
+# conversation mode would go deaf.
+FUZZ = r"""
+const tm = await import(%(mod)s);
+let seed = 1;
+const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+const pick = (xs) => xs[Math.floor(rnd() * xs.length)];
+const WORDS = ["turn", "off", "the", "lights", "so", "and", "please", "yeah"];
+const bad = [];
+for (let s = 1; s <= %(runs)d && bad.length < 3; s++) {
+  seed = s;
+  let st = tm.tmInit({words: true}), t = 0, stream = null, replies = 0;
+  const finals = [], trace = [];
+  const apply = (ev) => {
+    const r = tm.tmStep(st, ev); st = r.st;
+    trace.push(ev.type + "@" + ev.at + ":" + r.effects.map(e => e.do).join(","));
+    for (const e of r.effects) {
+      if (e.do === "finalize" && stream && stream.start === e.capture_start) { finals.push(stream); stream = null; }
+      if (e.do === "cancel_stream" && stream && stream.start === e.capture_start) stream = null;
+    }
+  };
+  for (let i = 0; i < 60; i++) {
+    t += Math.round(100 + rnd() * 900);
+    const k = rnd();
+    if (k < 0.18) { if (!stream) stream = {start: t, words: []}; apply({type: "vad_start", at: t}); }
+    else if (k < 0.3) apply({type: "vad_end", at: t});
+    else if (k < 0.55) {
+      if (stream) {
+        if (rnd() < 0.5) stream.words.push([t - 300, t - 100]);
+        apply({type: "partial", at: t, capture_start: stream.start, text: stream.words.map(() => pick(WORDS)).join(" "),
+               spans: stream.words, last: stream.words.length ? pick(WORDS) : "", tail: rnd() < 0.2 ? 1 : 0,
+               covered_at: t - 100});
+      }
+    } else if (k < 0.68) {
+      if (finals.length) {
+        const f = finals.shift(), noise = rnd() < 0.3;
+        apply({type: "clip_transcribed", at: t, capture_start: f.start, noise,
+               text: noise ? "" : pick(["I suppose.", "turn off the lights", "and the fan please", "so"]),
+               speaker: pick(["jason", "short", "unknown"]), confidence: pick(["high", "none", "low"])});
+      }
+    } else if (k < 0.8) apply({type: "window_elapsed", at: t});
+    else if (k < 0.88) apply({type: "reply_arrived", at: t, kind: "reply", key: "r" + (++replies)});
+    else if (k < 0.93) apply({type: "tts_started", at: t});
+    else apply({type: "tts_ended", at: t});
+    const open = st.utt ? st.utt.clips.filter(c => c.streaming && !c.finalizing).map(c => c.start) : [];
+    const want = stream ? [stream.start] : [];
+    if (JSON.stringify(open) !== JSON.stringify(want)
+        || (stream && !tm.tmStreamOpen(st, stream.start))) {
+      bad.push({seed: s, client: want, machine: open, trace: trace.slice(-6)});
+      break;
+    }
+  }
+}
+console.log(JSON.stringify(bad));
+"""
+
+
+def test_client_stream_and_machine_never_disagree():
+    mod = json.dumps((SRC / "turn-machine.js").as_uri())
+    r = subprocess.run(["node", "--input-type=module"], input=FUZZ % {"mod": mod, "runs": 3000},
+                       capture_output=True, text=True, timeout=60, check=False)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == []
 
 
 def test_window_is_the_one_constant(out):
