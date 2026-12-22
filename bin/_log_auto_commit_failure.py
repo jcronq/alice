@@ -12,6 +12,10 @@ Bounds the growth of the failure log by:
    into a single record (`count` + `last_seen_at`), so a hook that fails
    the same way 85x/day produces one line, not 85.
 
+Each record carries `stage` ("commit" | "push"); push records also carry
+`ahead` (local commits not on the upstream) so the two failure kinds are
+distinguishable. Records predating the field are treated as "commit".
+
 Invoked by bin/alice-mind-autopush as a child process. Kept dependency-free
 (stdlib only) so it can run in any Python 3.8+ environment the autopush
 timer happens to land in.
@@ -119,6 +123,8 @@ def log_failure(
     exit_code: int,
     files: str,
     output: str,
+    stage: str = "commit",
+    ahead: Optional[int] = None,
 ) -> dict[str, Any]:
     """Append (or dedupe-merge) a failure entry. Returns the entry as written.
 
@@ -145,6 +151,7 @@ def log_failure(
 
     if (
         prev is not None
+        and prev.get("stage", "commit") == stage
         and prev.get("exit_code") == exit_code
         and prev.get(
             "files_sha256",
@@ -156,6 +163,8 @@ def log_failure(
         merged = dict(prev)
         merged["count"] = int(prev.get("count", 1)) + 1
         merged["last_seen_at"] = timestamp
+        if ahead is not None:
+            merged["ahead"] = ahead
         # Preserve original `timestamp` and `output` (output is already truncated).
         new_line = json.dumps(merged, ensure_ascii=False)
         _atomic_rewrite_last_line(log_path, new_line)
@@ -163,6 +172,7 @@ def log_failure(
 
     entry: dict[str, Any] = {
         "timestamp": timestamp,
+        "stage": stage,
         "exit_code": exit_code,
         "files": capped_files,
         "files_total": files_total,
@@ -170,6 +180,8 @@ def log_failure(
         "output": truncated,
         "count": 1,
     }
+    if ahead is not None:
+        entry["ahead"] = ahead
     with log_path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return entry
@@ -187,6 +199,8 @@ def _cli(argv: list[str]) -> int:
         help="Read `output` body from stdin (avoids argv-size limits).",
     )
     parser.add_argument("--output", default=None)
+    parser.add_argument("--stage", default="commit", choices=["commit", "push"])
+    parser.add_argument("--ahead", type=int, default=None)
     args = parser.parse_args(argv)
 
     if args.output_stdin:
@@ -202,6 +216,8 @@ def _cli(argv: list[str]) -> int:
         exit_code=args.exit_code,
         files=args.files,
         output=output,
+        stage=args.stage,
+        ahead=args.ahead,
     )
     return 0
 
