@@ -47,6 +47,7 @@ from core.config.personae import (
 from core.events import EventLogger
 
 from . import backoff
+from . import singleton as _singleton
 from ._prompt_assembly import WAKE_TZ
 from . import design_pipeline as _design_pipeline
 from .kernel_adapter import run_wake
@@ -461,6 +462,52 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    # In-process singleton (2026-12-22 singleton-gap design). The s6
+    # supervisor's ``flock -n thinking.lock`` only covers supervisor
+    # firings; this covers every invocation path. Sidecar file, not
+    # thinking.lock itself — see ``alice_thinking.singleton``. ``--quick``
+    # is exempt: a 30s no-tools plumbing smoke test touches no vault
+    # state and must stay runnable while a real wake is in flight.
+    if args.quick:
+        return _run_wake_body(args)
+    lock_fd = _singleton.acquire_wake_lock(pathlib.Path(args.state_dir))
+    if lock_fd is None:
+        holder = _singleton.read_lock_holder(pathlib.Path(args.state_dir))
+        print(
+            f"thinking: another wake holds "
+            f"{_singleton.wake_lock_path(pathlib.Path(args.state_dir))} "
+            f"(pid {holder}); skipping (skipped_concurrent)",
+            file=sys.stderr,
+            flush=True,
+        )
+        try:
+            EventLogger(pathlib.Path(args.log), echo=args.echo).emit(
+                "skipped_concurrent",
+                pid=os.getpid(),
+                holder_pid=holder,
+                lock_path=str(_singleton.wake_lock_path(pathlib.Path(args.state_dir))),
+            )
+        except OSError:
+            pass
+        return 0
+    started_ts = time.time()
+    try:
+        return _run_wake_body(args)
+    finally:
+        try:
+            _singleton.stamp_wake_provenance(
+                pathlib.Path(args.mind),
+                started_ts=started_ts,
+                ended_ts=time.time(),
+            )
+        except Exception as exc:  # noqa: BLE001 — provenance never fails a wake
+            print(f"thinking: provenance stamp failed: {exc}", file=sys.stderr)
+        _singleton.release_wake_lock(lock_fd)
+
+
+def _run_wake_body(args: argparse.Namespace) -> int:
+    """Everything after argparse + the singleton lock: config, preempts,
+    the kernel wake, and backoff bookkeeping."""
     _apply_config_overrides(args)
 
     # Plan 06 Phase 4: model.yml's thinking block drives auth + model.
@@ -623,9 +670,7 @@ def main() -> int:
         # anthropic_api_key if the dedicated key is unset (and warns —
         # the operator should set the dedicated key for production).
         try:
-            blob = json.loads(
-                (mind / "config" / "alice.config.json").read_text()
-            )
+            blob = json.loads((mind / "config" / "alice.config.json").read_text())
         except (OSError, json.JSONDecodeError):
             blob = {}
         think_block = (blob or {}).get("thinking") or {}

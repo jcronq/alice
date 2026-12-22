@@ -707,7 +707,11 @@ def run_tick(
     else:
         pid = None
 
-    lock_exists = lock_path.exists()
+    # A live flock holder with no resolvable alice child (wrapper not yet
+    # reaped) is NOT an orphan — unlinking then would leave the holder on
+    # an unlinked inode and let the next supervisor firing acquire a fresh
+    # file uncontended. Treat the lock as held and re-evaluate next tick.
+    lock_exists = lock_path.exists() and raw_pid is None
     cadence = current_cadence_seconds(state_dir)
     threshold = stale_threshold_seconds(cadence)
     wake_path, wake_age = wake_file_age(mind, today=today, now=now)
@@ -740,6 +744,11 @@ def run_tick(
             },
         )
         state.extra["intervention"] = timeline
+    elif decision == Decision.ORPHAN_LOCK and find_thinker_pid(lock_path) is not None:
+        # Liveness re-check right before unlink: a supervisor firing may
+        # have acquired the lock since the snapshot above. Skip the unlink.
+        state.extra["orphan_cleared"] = False
+        state.extra["orphan_skipped_live_holder"] = True
     elif decision == Decision.ORPHAN_LOCK:
         try:
             lock_path.unlink()
