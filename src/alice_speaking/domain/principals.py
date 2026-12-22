@@ -142,6 +142,14 @@ class AddressBook:
         record = self.lookup_by_native(transport, native_id)
         return record is not None and record.allowed
 
+    def allowed_by_native(
+        self, transport: str, native_id: str
+    ) -> Optional[PrincipalRecord]:
+        """The principal owning ``native_id``, or ``None`` when nobody
+        does or that principal is ``allowed: false``."""
+        record = self.lookup_by_native(transport, native_id)
+        return record if record is not None and record.allowed else None
+
     def display_name_for(self, transport: str, native_id: str) -> str:
         """Display name lookup with a sane fallback (returns ``native_id``
         when no principal claims this address)."""
@@ -374,7 +382,8 @@ def _normalize_address(transport: str, address: str) -> str:
     """
     if transport == "discord" and ":" not in address:
         return f"user:{address}"
-    if transport == "gmail":
+    # Modern MUD account ids are lowercase usernames.
+    if transport in ("gmail", "modern-mud"):
         return address.strip().lower()
     return address
 

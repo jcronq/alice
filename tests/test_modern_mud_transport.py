@@ -9,6 +9,7 @@ import json
 
 import httpx
 
+from alice_speaking.domain.principals import PrincipalRecord
 from alice_speaking.transports.base import ChannelRef, OutboundMessage
 from alice_speaking.transports.modern_mud import (
     KEY_HEADER,
@@ -27,7 +28,10 @@ def _make(calls=None, **kw):
 
     return ModernMudTransport(
         key=KEY,
-        admin_user_ids={"admin1"},
+        principal_for={
+            "admin1": PrincipalRecord(id="owner", display_name="Owner"),
+            "acct-1": PrincipalRecord(id="owner", display_name="Owner"),
+        }.get,
         callback_url="http://game/api/alice-callback",
         port=0,
         callback_sender=sender,
@@ -52,7 +56,8 @@ def test_valid_request_returns_202_and_queues():
     turn_id = r.json()["turn_id"]
     msg = t._inbox.get_nowait()
     assert msg.origin.address == turn_id
-    assert msg.principal.native_id == "jason"
+    assert msg.principal.native_id == "admin1"
+    assert msg.principal.display_name == "Owner"
     assert msg.text == "hello"
 
 
@@ -63,7 +68,7 @@ def test_bad_key_401_and_missing_key_401():
     assert t._inbox.empty()
 
 
-def test_non_admin_403():
+def test_unmapped_account_403():
     t = _make()
     r = asyncio.run(_post(t, {**BODY, "user_id": "someone"}))
     assert r.status_code == 403
@@ -73,6 +78,8 @@ def test_non_admin_403():
 def test_callback_success_is_signed_and_carries_turn_id():
     calls = []
     t = _make(calls)
+
+    t._open_turns.add("t1")
 
     async def go():
         await t.send(

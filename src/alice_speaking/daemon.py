@@ -319,6 +319,11 @@ class SpeakingDaemon:
                 personae=self._personae,
                 worker_steer=self._steer_worker,
                 worker_lister=self._list_workers,
+                note_principal=lambda: (
+                    self._current_principal_display_name
+                    if self._current_turn_kind == ModernMudTransport.name
+                    else None
+                ),
             )
         )
 
@@ -562,7 +567,12 @@ class SpeakingDaemon:
             )
 
         # Modern-mud transport — opt-in: built only when the shared key
-        # file exists and a callback URL + admin ids are configured.
+        # file exists, a callback URL is configured, and someone is meant
+        # to use it. WHO may use it (and as whom) comes only from the
+        # address book: a ``modern-mud`` channel per principal, address =
+        # game account id. ALICE_MODERN_MUD_ADMIN_IDS no longer grants
+        # access; it still switches the listener on, so a deploy that has
+        # it but no mapped account answers 403 instead of going dark.
         self.modern_mud_transport: Optional[ModernMudTransport] = None
         _mm_key = load_modern_mud_key(
             os.environ.get("ALICE_MODERN_MUD_KEY_FILE", DEFAULT_MODERN_MUD_KEY_PATH)
@@ -573,10 +583,24 @@ class SpeakingDaemon:
             for a in os.environ.get("ALICE_MODERN_MUD_ADMIN_IDS", "").split(",")
             if a.strip()
         }
-        if _mm_key and _mm_callback and _mm_admins:
+        _mm_accounts = {
+            ch.address
+            for record in self.address_book.all_principals()
+            for ch in record.channels
+            if ch.transport == ModernMudTransport.name
+        }
+        if _mm_key and _mm_callback and (_mm_admins or _mm_accounts):
+            if _mm_admins - _mm_accounts:
+                log.warning(
+                    "modern-mud: accounts in ALICE_MODERN_MUD_ADMIN_IDS without "
+                    "a modern-mud channel in principals.yaml will be refused: %s",
+                    ", ".join(sorted(_mm_admins - _mm_accounts)),
+                )
             self.modern_mud_transport = ModernMudTransport(
                 key=_mm_key,
-                admin_user_ids=_mm_admins,
+                principal_for=lambda account: self.address_book.allowed_by_native(
+                    ModernMudTransport.name, account
+                ),
                 callback_url=_mm_callback,
                 port=int(os.environ.get("ALICE_MODERN_MUD_PORT", "8182")),
             )
