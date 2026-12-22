@@ -518,10 +518,10 @@ def test_healthz_reports_inflight_only_config_behind_session():
 @pytest.mark.parametrize(
     "raw,expect",
     [
-        ("", [8033, 8034]),
+        ("", [8033]),
         ('[{"name":"a","port":9001,"service":"x.service","host":"10.0.0.5"}]', [9001]),
-        ("not json", [8033, 8034]),
-        ('[{"name":"a","port":"9001","service":"x"}]', [8033, 8034]),
+        ("not json", [8033]),
+        ('[{"name":"a","port":"9001","service":"x"}]', [8033]),
     ],
 )
 def test_llama_servers_config(raw, expect):
