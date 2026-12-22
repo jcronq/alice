@@ -383,3 +383,13 @@ def test_ragged_list_with_items_needing_quotes() -> None:
         "[[b]] — dedented",
         "[[c]]",
     ]
+
+
+def test_repo_linter_import_writes_no_bytecode(vault: Path) -> None:
+    _write(
+        vault,
+        "scripts/lint_markdown.py",
+        "def lint_frontmatter(path):\n    return []\n",
+    )
+    rep._load_repo_linter(vault)
+    assert not (vault / "scripts" / "__pycache__").exists()

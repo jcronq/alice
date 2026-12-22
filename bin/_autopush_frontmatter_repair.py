@@ -574,7 +574,13 @@ def _load_repo_linter(repo: Path) -> Callable[[Path], list[str]]:
         )
         if spec and spec.loader:
             mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
+            # Don't drop a .pyc into the vault: alice-mind tracks
+            # scripts/__pycache__/, so a rewrite would dirty the tree.
+            prev, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.dont_write_bytecode = prev
             return mod.lint_frontmatter  # type: ignore[no-any-return]
 
     def _fallback(path: Path) -> list[str]:
