@@ -59,8 +59,8 @@ ALIASES: dict[str, str] = {
 # Fallback "newest of family" when the models API is unreachable.
 # Bump these when Anthropic ships a new generation.
 STATIC_LATEST: dict[str, str] = {
-    "opus": "claude-opus-5-5",
-    "sonnet": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-6",
+    "sonnet": "claude-sonnet-5-6",
     "haiku": "claude-haiku-5-5",
     "fable": "claude-fable-5-2",
 }
@@ -68,6 +68,8 @@ STATIC_LATEST: dict[str, str] = {
 # Maintained list for the console dropdown: current generation first,
 # then older ids still referenced across configs.
 STATIC_CLAUDE_MODELS: list[str] = [
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
     "claude-haiku-5-5",
