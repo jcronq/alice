@@ -181,6 +181,14 @@ CHAT_STATUS_DIR = Path(
     os.environ.get("ALICE_CONSOLE_STATUS_DIR") or ALICE_MIND / "inner/status"
 )
 CHAT_STATUS_TRACE_LOG = CHAT_STATUS_DIR / ".chat-trace.jsonl"
+# The speaking daemon touches this from its event loop every 5 s (the
+# container healthcheck reads it too); /state/worker in the container.
+SPEAKING_ALIVE = Path(
+    os.environ.get("ALICE_CONSOLE_WORKER_STATE_DIR") or HOME / ".local/state/alice/worker"
+) / "speaking-alive"
+SPEAKING_ALIVE_STALE_S = 45.0
+LINK_EVERY_S = 10.0       # one ~60-byte console.link frame per open chat stream
+LINK_UPSTREAM_STALE_S = 60.0   # status-site pings every 15 s
 CHAT_STATUS_TRACE_POLL_S = 0.3
 CHAT_STATUS_TRACE_STALE_S = 3600  # unfinished turn older than this → interrupted
 # No turn timeout: a chat turn runs until the daemon finishes it (local
@@ -3243,6 +3251,11 @@ async def nav_js() -> Response:
     return FileResponse(FRONTEND_DIR / "nav.js", media_type="application/javascript")
 
 
+@app.get("/connection.js", include_in_schema=False)
+async def connection_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "connection.js", media_type="application/javascript")
+
+
 @app.get("/pi_models_form.js", include_in_schema=False)
 async def pi_models_form_js() -> Response:
     return FileResponse(FRONTEND_DIR / "pi_models_form.js", media_type="application/javascript")
@@ -5749,6 +5762,68 @@ async def chat_send_now(
     return JSONResponse({"ok": True, "requested": True}, status_code=202)
 
 
+# Reads stay open for as long as the stream does; a status site that doesn't
+# accept the connection must fail, not hang.
+_STREAM_TIMEOUT = httpx.Timeout(None, connect=5.0)
+
+
+def _alice_alive() -> bool | None:
+    """Is the speaking daemon's event loop running? None = this host has no
+    liveness file to go by."""
+    try:
+        return time.time() - SPEAKING_ALIVE.stat().st_mtime < SPEAKING_ALIVE_STALE_S
+    except OSError:
+        return None
+
+
+async def _with_link(upstream: Any) -> Any:
+    """Add ``console.link`` frames to a chat stream for the header mark
+    (frontend/connection.js): the first as soon as the chat backend has
+    answered, then every ``LINK_EVERY_S``. When the backend drops, a last
+    ``chat: false`` tells the browser the console itself is fine, then the
+    stream ends and the client reconnects as before."""
+    q: asyncio.Queue = asyncio.Queue(maxsize=256)
+    done = object()
+
+    async def pump() -> None:
+        try:
+            async for frame in upstream:
+                await q.put(frame)
+        except Exception:  # noqa: BLE001 — upstream dropped; client reconnects
+            log.debug("chat stream upstream dropped", exc_info=True)
+        await q.put(done)
+
+    def link(chat: bool) -> bytes:
+        return _sse_frame({"type": "console.link", "chat": chat, "alice": _alice_alive()})
+
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(pump())
+    seen = 0.0     # last upstream frame; 0 = nothing yet
+    beat = loop.time() + LINK_EVERY_S
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(q.get(), timeout=max(0.0, beat - loop.time()))
+            except asyncio.TimeoutError:
+                beat = loop.time() + LINK_EVERY_S
+                yield link(bool(seen) and loop.time() - seen < LINK_UPSTREAM_STALE_S)
+                continue
+            if item is done:
+                yield link(False)
+                return
+            yield item
+            if not seen:
+                beat = loop.time() + LINK_EVERY_S
+                yield link(True)
+            seen = loop.time()
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
+        with contextlib.suppress(Exception):
+            await upstream.aclose()
+
+
 @app.get("/api/chat/stream")
 async def chat_stream(
     _s: dict[str, Any] = Depends(require_session),
@@ -5772,7 +5847,7 @@ async def chat_stream(
 
         async def thread_gen():
             buf = b""
-            async with httpx.AsyncClient(base_url=STATUS_SITE_URL, timeout=None) as c:
+            async with httpx.AsyncClient(base_url=STATUS_SITE_URL, timeout=_STREAM_TIMEOUT) as c:
                 async with c.stream(
                     "GET", "/api/chat/stream", params={"k": tkey, "thread": thread}
                 ) as r:
@@ -5785,7 +5860,7 @@ async def chat_stream(
                             yield _thread_frame_for_client(frame + b"\n\n", thread)
 
         return StreamingResponse(
-            thread_gen(),
+            _with_link(thread_gen()),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
         )
@@ -5811,7 +5886,7 @@ async def chat_stream(
                 _CHAT_HUB.unsubscribe(q)
 
         return StreamingResponse(
-            live(),
+            _with_link(live()),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache, no-transform",
@@ -5825,9 +5900,11 @@ async def chat_stream(
 
     async def gen():
         async with httpx.AsyncClient(
-            base_url=STATUS_SITE_URL, timeout=None
+            base_url=STATUS_SITE_URL, timeout=_STREAM_TIMEOUT
         ) as c:
             async with c.stream("GET", "/api/events", params={"k": key}) as r:
+                if r.status_code != 200:
+                    return
                 buf = b""
                 async for chunk in r.aiter_bytes():
                     buf += chunk
@@ -5838,7 +5915,7 @@ async def chat_stream(
                             yield out
 
     return StreamingResponse(
-        _with_status_trace(gen()) if CHAT_TRACE else gen(),
+        _with_link(_with_status_trace(gen()) if CHAT_TRACE else gen()),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

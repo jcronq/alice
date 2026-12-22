@@ -22,7 +22,13 @@
 <body class="app-page">
 <header class="app-header">
   <div class="header-left">
-    <span class="brand-dot"></span>
+    <!-- The Alice mark (same glyph as scripts/make_icons.py) = connection state.
+         connection.js sets data-state + label; the cursor half changes shape too. -->
+    <span class="conn" id="conn">
+      <button type="button" class="conn-btn" id="connBtn" data-state="starting" aria-label="Alice: connecting" aria-expanded="false" aria-controls="connTip"><svg class="alice-mark" viewBox="0 0 110 80" aria-hidden="true" focusable="false"><path d="M10.6 20.6h8.8v8.8h-8.8zM20.6 20.6h8.8v8.8h-8.8zM30.6 20.6h8.8v8.8h-8.8zM40.6 30.6h8.8v8.8h-8.8zM10.6 40.6h8.8v8.8h-8.8zM20.6 40.6h8.8v8.8h-8.8zM30.6 40.6h8.8v8.8h-8.8zM40.6 40.6h8.8v8.8h-8.8zM0.6 50.6h8.8v8.8h-8.8zM40.6 50.6h8.8v8.8h-8.8zM10.6 60.6h8.8v8.8h-8.8zM20.6 60.6h8.8v8.8h-8.8zM30.6 60.6h8.8v8.8h-8.8zM40.6 60.6h8.8v8.8h-8.8z"/><path class="mark-cursor" d="M60.6 0.6h8.8v8.8h-8.8zM70.6 0.6h8.8v8.8h-8.8zM80.6 0.6h8.8v8.8h-8.8zM90.6 0.6h8.8v8.8h-8.8zM100.6 0.6h8.8v8.8h-8.8zM60.6 10.6h8.8v8.8h-8.8zM70.6 10.6h8.8v8.8h-8.8zM80.6 10.6h8.8v8.8h-8.8zM90.6 10.6h8.8v8.8h-8.8zM100.6 10.6h8.8v8.8h-8.8zM60.6 20.6h8.8v8.8h-8.8zM70.6 20.6h8.8v8.8h-8.8zM80.6 20.6h8.8v8.8h-8.8zM90.6 20.6h8.8v8.8h-8.8zM100.6 20.6h8.8v8.8h-8.8zM60.6 30.6h8.8v8.8h-8.8zM70.6 30.6h8.8v8.8h-8.8zM80.6 30.6h8.8v8.8h-8.8zM90.6 30.6h8.8v8.8h-8.8zM100.6 30.6h8.8v8.8h-8.8zM60.6 40.6h8.8v8.8h-8.8zM70.6 40.6h8.8v8.8h-8.8zM80.6 40.6h8.8v8.8h-8.8zM90.6 40.6h8.8v8.8h-8.8zM100.6 40.6h8.8v8.8h-8.8zM60.6 50.6h8.8v8.8h-8.8zM70.6 50.6h8.8v8.8h-8.8zM80.6 50.6h8.8v8.8h-8.8zM90.6 50.6h8.8v8.8h-8.8zM100.6 50.6h8.8v8.8h-8.8zM60.6 60.6h8.8v8.8h-8.8zM70.6 60.6h8.8v8.8h-8.8zM80.6 60.6h8.8v8.8h-8.8zM90.6 60.6h8.8v8.8h-8.8zM100.6 60.6h8.8v8.8h-8.8zM60.6 70.6h8.8v8.8h-8.8zM70.6 70.6h8.8v8.8h-8.8zM80.6 70.6h8.8v8.8h-8.8zM90.6 70.6h8.8v8.8h-8.8zM100.6 70.6h8.8v8.8h-8.8z"/><path class="mark-wait" d="M60.6 60.6h8.8v8.8h-8.8zM80.6 60.6h8.8v8.8h-8.8zM100.6 60.6h8.8v8.8h-8.8z"/><path class="mark-off" d="M60.6 20.6h8.8v8.8h-8.8zM100.6 20.6h8.8v8.8h-8.8zM70.6 30.6h8.8v8.8h-8.8zM90.6 30.6h8.8v8.8h-8.8zM80.6 40.6h8.8v8.8h-8.8zM70.6 50.6h8.8v8.8h-8.8zM90.6 50.6h8.8v8.8h-8.8zM60.6 60.6h8.8v8.8h-8.8zM100.6 60.6h8.8v8.8h-8.8z"/></svg></button>
+      <span class="conn-tip" id="connTip" hidden></span>
+      <span class="sr-only" id="connLive" role="status"></span>
+    </span>
     <span class="brand-name">alice</span>
     <select class="instance-switcher" aria-label="Instance" id="instanceSwitcher">
       <!-- Filled from /api/me (ALICE_CONSOLE_INSTANCE) — same HTML on every host. -->
@@ -523,6 +529,7 @@
 </div>
 
 <script src="/shared/alice-chat/marked.min.js"></script>
+<script src="/connection.js"></script>
 <script src="/nav.js"></script>
 <script src="/pi_models_form.js"></script>
 <script src="/app.js"></script>
