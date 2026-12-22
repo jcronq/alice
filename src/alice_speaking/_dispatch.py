@@ -1539,6 +1539,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     # isn't a "status-chat turn" for presence suppression — Jason's
     # focused tab must never swallow a Signal meant for her.
     is_chat_turn = _is_chat_surface(body) and _chat_surface_thread(body) is None
+    turn_ok = False
     ctx._current_turn_kind = "surface"
     try:
         ctx._current_turn_is_status_chat = is_chat_turn
@@ -1565,6 +1566,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             outbound_recipient=None,
             **_voice_mode_kw(vm.group(1) if vm else None),
         )
+        turn_ok = True
     except Exception as exc:  # noqa: BLE001
         log.exception("surface turn failed for %s", path.name)
         error = f"{type(exc).__name__}: {exc}"
@@ -1579,7 +1581,24 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             ctx.turn_runner.end_chat_status(error)
         if path.is_file():
             try:
-                ctx._surface_watcher.archive_unresolved(path)
+                # Errored / cancelled turns and reply_expected surfaces
+                # requeue (bounded) instead of silently archiving.
+                outcome = ctx._surface_watcher.settle_unresolved(
+                    path, errored=not turn_ok
+                )
+                if outcome == "requeued":
+                    ctx.events.emit("surface_requeued", turn_id=turn_id, surface_id=path.name, error=error)
+                elif outcome == "dropped":
+                    from .internal.surfaces import MAX_SURFACE_RETRIES
+
+                    log.error("surface %s dropped after retries (last error: %s)", path.name, error)
+                    ctx.events.emit(
+                        "surface_dropped",
+                        turn_id=turn_id,
+                        surface_id=path.name,
+                        retries=MAX_SURFACE_RETRIES,
+                        error=error,
+                    )
             except OSError as exc:
                 log.warning("unresolved-archive failed for %s: %s", path.name, exc)
         # Dispatched-set release is owned by SurfaceWatcher.handle's

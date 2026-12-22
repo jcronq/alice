@@ -311,7 +311,7 @@ def _surface_ctx(seen):
         _current_turn_kind=None,
         turn_runner=_Runner(),
         _run_turn=run_turn,
-        _surface_watcher=SimpleNamespace(archive_unresolved=lambda p: None),
+        _surface_watcher=SimpleNamespace(settle_unresolved=lambda p, **kw: "archived"),
     )
 
 

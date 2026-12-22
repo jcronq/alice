@@ -200,7 +200,7 @@ def _surface_ctx(seen):
             end_chat_status=lambda *a, **k: None,
         ),
         _run_turn=run_turn,
-        _surface_watcher=SimpleNamespace(archive_unresolved=lambda p: None),
+        _surface_watcher=SimpleNamespace(settle_unresolved=lambda p, **kw: "archived"),
     )
 
 
