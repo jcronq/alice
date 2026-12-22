@@ -74,6 +74,8 @@ from core.forge_repos import primary_repo as _primary_repo
 import base64
 import binascii
 import contextlib
+import gzip
+import hashlib
 import hmac
 import json
 import mimetypes
@@ -138,6 +140,7 @@ from status_site.sources import (
 from status_site.sources import chat_shim as _chat_shim
 from status_site import multipart_stream as _multipart
 from status_site import chat_status as _chat_status
+from status_site import jsonl_tail as _jsonl_tail
 from status_site import chat_claim as _chat_claim
 from status_site.sources.bugs import (
     format_pricing_segment as _format_pricing_segment,
@@ -782,15 +785,12 @@ def read_chat(
     no queued / working-status merge: speaking's status sidecar tracks
     the default thread only.
     """
-    p = cfg.chat_log_for(thread)
-    if not p.is_file():
-        return []
-    msgs: list[dict] = []
-    for line in p.read_text(errors="replace").splitlines():
-        try:
-            msgs.append(json.loads(line))
-        except ValueError:
-            pass
+    # Parsed rows come from a stat-keyed, append-incremental cache (the
+    # log only grows, or is replaced wholesale) and are shared: copy a
+    # row before mutating it (the attachment loop below does).
+    msgs: list[dict] = [
+        m for m in _jsonl_tail.tail_rows(cfg.chat_log_for(thread)) if isinstance(m, dict)
+    ]
     if before is not None:
         cutoff = _chat_ts(before)
         if cutoff is None:
@@ -803,6 +803,13 @@ def read_chat(
             and ts < cutoff
         ]
     msgs = msgs[-limit:] if limit else msgs
+    # Copy out of the shared cache: the loop below and merge_reactions
+    # mutate rows in place.
+    msgs = [
+        {**m, "attachments": [dict(a) if isinstance(a, dict) else a for a in m["attachments"]]}
+        if m.get("attachments") else dict(m)
+        for m in msgs
+    ]
     # Extract the <date>/<filename> suffix from each attachment's path
     # so the client can build /chat-upload/<date>/<filename>. The stored
     # path may be any absolute host prefix (alias) ending in
@@ -863,6 +870,61 @@ def inline_safe(ctype: str) -> bool:
     if ctype == "image/svg+xml":
         return False
     return ctype.startswith(_INLINE_SAFE_PREFIXES) or ctype in _INLINE_SAFE_TYPES
+
+
+# ─── response compression + revalidation ─────────────────────────────
+
+GZIP_MIN_BYTES = 1024
+_GZIP_TYPES = ("text/", "application/json", "application/javascript", "image/svg+xml")
+_gzip_cache: dict[str, bytes] = {}
+_GZIP_CACHE_MAX = 32
+_gzip_lock = threading.Lock()
+
+
+def body_etag(body: bytes) -> str:
+    """Weak validator over the uncompressed bytes (``W/`` because the
+    wire bytes differ between gzip and identity)."""
+    return 'W/"' + hashlib.blake2b(body, digest_size=12).hexdigest() + '"'
+
+
+def etag_matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    tags = [t.strip() for t in if_none_match.split(",")]
+    bare = etag[2:] if etag.startswith("W/") else etag
+    return "*" in tags or any((t[2:] if t.startswith("W/") else t) == bare for t in tags)
+
+
+def wants_gzip(accept_encoding: str | None, ctype: str, size: int) -> bool:
+    if size < GZIP_MIN_BYTES or not accept_encoding:
+        return False
+    if not ctype.split(";")[0].strip().lower().startswith(_GZIP_TYPES):
+        return False
+    for part in accept_encoding.split(","):
+        name, _, params = part.strip().partition(";")
+        if name.strip().lower() in ("gzip", "*"):
+            q = params.replace(" ", "")
+            try:
+                return not q.startswith("q=") or float(q[2:]) > 0
+            except ValueError:
+                return True
+    return False
+
+
+def gzip_bytes(body: bytes, etag: str | None = None) -> bytes:
+    """gzip ``body``; memoised by ``etag`` (static assets repeat)."""
+    if etag is None:
+        return gzip.compress(body, compresslevel=6, mtime=0)
+    with _gzip_lock:
+        hit = _gzip_cache.get(etag)
+    if hit is not None:
+        return hit
+    out = gzip.compress(body, compresslevel=6, mtime=0)
+    with _gzip_lock:
+        if len(_gzip_cache) >= _GZIP_CACHE_MAX:
+            _gzip_cache.pop(next(iter(_gzip_cache)))
+        _gzip_cache[etag] = out
+    return out
 
 
 def original_filename(stored: str) -> str:
@@ -5912,20 +5974,49 @@ class Handler(BaseHTTPRequestHandler):
         ctype: str,
         mtime: float | None = None,
         head: bool = False,
+        revalidate: bool = False,
     ) -> None:
+        """Send ``body``; gzip it when the client accepts gzip.
+
+        ``revalidate`` (static files, polled content, ``/api/chat``)
+        swaps ``no-store`` for ``no-cache`` + a body-hash ``ETag`` so a
+        repeat GET of unchanged bytes is a bodiless 304.
+        """
+        etag = None
+        if revalidate and code == 200:
+            etag = body_etag(body)
+            if etag_matches(self.headers.get("If-None-Match"), etag):
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Vary", "Accept-Encoding")
+                self.end_headers()
+                return
+        gz = code == 200 and wants_gzip(self.headers.get("Accept-Encoding"), ctype, len(body))
+        if gz:
+            body = gzip_bytes(body, etag)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "no-cache" if etag else "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Vary", "Accept-Encoding")
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+        if etag:
+            self.send_header("ETag", etag)
         if mtime is not None:
             self.send_header("Last-Modified", formatdate(mtime, usegmt=True))
         self.end_headers()
         if not head:
             self.wfile.write(body)
 
-    def _json(self, code: int, obj: object, head: bool = False) -> None:
-        self._send(code, json.dumps(obj).encode(), "application/json", head=head)
+    def _json(
+        self, code: int, obj: object, head: bool = False, revalidate: bool = False
+    ) -> None:
+        self._send(
+            code, json.dumps(obj).encode(), "application/json", head=head, revalidate=revalidate
+        )
 
     def _sse(self, head: bool) -> None:
         """Serve ``GET /api/events`` — long-lived Server-Sent Events.
@@ -6191,8 +6282,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(e.code, {"error": e.msg}, head=head)
             before = (q.get("before") or [None])[0]
             if before is None:
+                # Polled every few seconds by every open chat: unchanged
+                # history is a bodiless 304 (ETag over the JSON body).
                 return self._json(
-                    200, {"messages": read_chat(self.cfg, thread=thread)}, head=head
+                    200,
+                    {"messages": read_chat(self.cfg, thread=thread)},
+                    head=head,
+                    revalidate=True,
                 )
             try:
                 limit = int((q.get("limit") or [CHAT_PAGE_DEFAULT])[0])
@@ -6379,7 +6475,7 @@ class Handler(BaseHTTPRequestHandler):
         )
         if p.suffix in (".html", ".js"):
             ctype += "; charset=utf-8"
-        self._send(200, body, ctype, mtime=mtime, head=head)
+        self._send(200, body, ctype, mtime=mtime, head=head, revalidate=True)
 
     def do_GET(self) -> None:
         self._get(head=False)

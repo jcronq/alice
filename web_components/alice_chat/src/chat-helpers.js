@@ -1907,3 +1907,18 @@ export const UNSENT_KEY_PREFIX = "alice-chat:unsent:";
 export function unsentKey(channel) {
   return UNSENT_KEY_PREFIX + (String(channel || "") || "default");
 }
+
+// Does a chat-stream event mean "history may have changed — refetch"?
+// Snapshots (stream (re)connect) and chat-page section updates do; other
+// dashboard sections' ``section.update`` frames (status-site's
+// /api/events, relayed whole by alice-console) don't — refetching on each
+// of those was a full-history GET per section per tick.
+export function historyRefreshEvent(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  if (payload.type === "snapshot") return true;
+  if (payload.type === "section.update") {
+    return typeof payload.name === "string"
+      && (payload.name === "chat" || payload.name.startsWith("page:chat"));
+  }
+  return payload.section === "chat" || payload.page === "chat";
+}

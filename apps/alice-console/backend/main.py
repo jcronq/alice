@@ -3863,13 +3863,39 @@ def _status_trace_fold(rows: list[dict[str, Any]], turns: dict[str, dict[str, An
     return touched
 
 
-def _status_trace_read() -> dict[str, dict[str, Any]]:
-    turns: dict[str, dict[str, Any]] = {}
+# Folded ``.chat-trace.jsonl`` turns, kept across calls: the sidecar is
+# MBs and GET /api/chat used to re-read + re-fold all of it per request.
+# Appends fold in only the new bytes; a new inode / shrink / in-place
+# rewrite re-folds from scratch.
+_STATUS_TRACE_CACHE: dict[str, Any] = {}
+
+
+def _status_trace_read(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Folded turns (shared: callers must not mutate them)."""
+    path = path or CHAT_STATUS_TRACE_LOG
+    c = _STATUS_TRACE_CACHE
     try:
-        text = CHAT_STATUS_TRACE_LOG.read_text(encoding="utf-8", errors="replace")
+        st = path.stat()
     except OSError:
-        return turns
+        c.clear()
+        return {}
+    sig = (str(path), st.st_ino)
+    if c.get("sig") == sig and c.get("size") == st.st_size and c.get("mtime") == st.st_mtime_ns:
+        return c["turns"]
+    grown = c.get("sig") == sig and st.st_size > c.get("size", 0) and st.st_size >= c.get("offset", 0)
+    turns: dict[str, dict[str, Any]] = c["turns"] if grown else {}
+    offset = c.get("offset", 0) if grown else 0
+    try:
+        with path.open("rb") as f:
+            f.seek(offset)
+            blob = f.read()
+    except OSError:
+        c.clear()
+        return {}
+    end = blob.rfind(b"\n") + 1  # complete lines only
+    text = blob[:end].decode("utf-8", errors="replace")
     _status_trace_fold([_json_or_none(ln) for ln in text.splitlines()], turns)
+    c.update(sig=sig, size=st.st_size, mtime=st.st_mtime_ns, offset=offset + end, turns=turns)
     return turns
 
 
@@ -4940,9 +4966,35 @@ def _thread_frame_for_client(frame: bytes, thread: str) -> bytes:
 
 @app.get("/api/chat")
 async def chat_get(
+    request: Request = None,  # type: ignore[assignment]  # None: direct calls (tests)
     _s: dict[str, Any] = Depends(require_session),
     before: str | None = None,
     limit: int | None = None,
+) -> Any:
+    data = await _chat_get_data(_s, before, limit)
+    if request is None:
+        return data
+    return _revalidated_json(request, data)
+
+
+def _revalidated_json(request: Request, data: Any) -> Response:
+    """JSON with a body-hash ETag; a matching ``If-None-Match`` gets a
+    bodiless 304. Every open console polls history every few seconds
+    through the tunnel, and it's almost always unchanged."""
+    body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+    etag = 'W/"' + hashlib.blake2b(body, digest_size=12).hexdigest() + '"'
+    inm = request.headers.get("if-none-match") or ""
+    if any(t.strip().removeprefix("W/") == etag[2:] for t in inm.split(",")):
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+    return Response(
+        body,
+        media_type="application/json",
+        headers={"ETag": etag, "Cache-Control": "no-cache"},
+    )
+
+
+async def _chat_get_data(
+    _s: dict[str, Any], before: str | None, limit: int | None
 ) -> dict[str, Any]:
     thread = _chat_thread(_s)
     if thread:
@@ -5777,8 +5829,14 @@ async def chat_stream(
             base_url=STATUS_SITE_URL, timeout=None
         ) as c:
             async with c.stream("GET", "/api/events", params={"k": key}) as r:
+                buf = b""
                 async for chunk in r.aiter_bytes():
-                    yield chunk
+                    buf += chunk
+                    while b"\n\n" in buf:
+                        frame, buf = buf.split(b"\n\n", 1)
+                        out = _chat_relevant_frame(frame + b"\n\n")
+                        if out:
+                            yield out
 
     return StreamingResponse(
         _with_status_trace(gen()) if CHAT_TRACE else gen(),
@@ -5788,6 +5846,35 @@ async def chat_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# Status-site's /api/events carries the whole dashboard; the chat only
+# needs its own section and the non-dashboard events (chat.*, …).
+_DASHBOARD_SNAPSHOT_KEYS = ("sections", "todos", "workStatuses", "agentStatus")
+
+
+def _chat_relevant_frame(frame: bytes) -> bytes | None:
+    """One status-site SSE frame as the chat client should see it:
+    other sections' ``section.update`` dropped (each one made every
+    open chat refetch its whole history, through the tunnel), and the
+    snapshot stripped of the dashboard payload. Comments and anything
+    unparsable pass through untouched."""
+    if not frame.startswith(b"data:"):
+        return frame
+    try:
+        ev = json.loads(frame[5:].strip())
+    except ValueError:
+        return frame
+    if not isinstance(ev, dict):
+        return frame
+    kind = ev.get("type")
+    if kind == "section.update":
+        name = str(ev.get("name") or "")
+        return frame if name == "chat" or name.startswith("page:chat") else None
+    if kind == "snapshot" and any(k in ev for k in _DASHBOARD_SNAPSHOT_KEYS):
+        slim = {k: v for k, v in ev.items() if k not in _DASHBOARD_SNAPSHOT_KEYS}
+        return b"data: " + json.dumps(slim, ensure_ascii=False).encode() + b"\n\n"
+    return frame
 
 
 async def _with_status_trace(upstream: Any, path: Path | None = None) -> Any:
