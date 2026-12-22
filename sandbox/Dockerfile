@@ -294,11 +294,16 @@ RUN find /etc/s6-overlay/s6-rc.d \( -name 'run' -o -name 'up' -o -name 'finish' 
 # stay on localhost (no inter-container DNS hop).
 EXPOSE 7777
 
-# Readiness = viewer responding AND speaking + thinking heartbeats fresh.
-# Docker honors only one HEALTHCHECK per image, so the three probes combine
-# in a single shell test:
+# Readiness = viewer responding (when enabled) AND speaking + thinking
+# heartbeats fresh. Docker honors only one HEALTHCHECK per image, so the
+# three probes combine in sandbox/healthcheck.sh (copied to
+# /usr/local/bin/alice-healthcheck):
 #
-#   - viewer `/` returns 2xx (cheapest visible signal that the pod is up).
+#   - viewer /healthz returns 2xx (cheapest visible signal that the pod is
+#     up). Skipped when model.yml sets `viewer.enabled: false` — the viewer
+#     run() gate exits 0 and nothing binds :7777, which otherwise pinned the
+#     container `unhealthy` permanently (2026-12-21, FailingStreak 235+).
+#     Missing file/key or a parse error means enabled (probe runs).
 #   - /state/worker/speaking-alive mtime within the last 300s. Speaking's
 #     event-loop tick (SurfaceWatcher._run, 5s cadence) refreshes this
 #     regardless of inbound traffic, so a wedged turn shows up as a stuck
@@ -323,11 +328,10 @@ EXPOSE 7777
 # on first paint and tripped the old 3s wall every retry. Timeout bumped
 # to 10s and start_period to 120s for belt-and-suspenders headroom on
 # slow mounts and cold uvicorn imports.
+COPY sandbox/healthcheck.sh /usr/local/bin/alice-healthcheck
+RUN chmod 0755 /usr/local/bin/alice-healthcheck
 HEALTHCHECK --interval=15s --timeout=10s --retries=5 --start-period=120s \
-    CMD (curl -sf http://127.0.0.1:7777/healthz >/dev/null 2>&1 && \
-         test $(($(date +%s) - $(stat -c %Y /state/worker/speaking-alive 2>/dev/null || echo 0))) -lt 300 && \
-         test $(($(date +%s) - $(stat -c %Y /state/worker/thinking-alive 2>/dev/null || echo 0))) -lt 600) \
-        || exit 1
+    CMD /usr/local/bin/alice-healthcheck || exit 1
 
 ENTRYPOINT ["/init"]
 CMD ["/usr/local/bin/entrypoint.sh", "sleep", "infinity"]
