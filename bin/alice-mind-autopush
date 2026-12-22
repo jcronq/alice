@@ -9,6 +9,10 @@
 # record to inner/state/auto-commit-failures.jsonl, and leave the working
 # tree untouched. The next manual `git commit` will catch the lint error
 # and Jason can fix it interactively.
+#
+# Since 2026-12-22 a repair/quarantine pass runs between `git add` and
+# `git commit` (see below), so frontmatter lint should no longer reach the
+# failure path except for files edited between the pass and the hook.
 
 set -euo pipefail
 
@@ -92,8 +96,23 @@ for f in "${SKIPPED_LOCKED[@]}"; do
     git reset HEAD -- "$f" >/dev/null 2>&1 || true
 done
 
+SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
+
+# Frontmatter repair + quarantine (2026-12-22). The pre-commit hook stays
+# a pure validator; the repair is an explicit, logged step HERE so that one
+# LLM-written note with an unquoted colon can't block the whole vault backup.
+#   - mechanically repairable frontmatter → fixed in place, re-staged,
+#     logged (file/field/before/after) to inner/state/frontmatter-repairs.jsonl
+#   - anything else (or a file whose .<name>.lock a worker holds right now —
+#     never waited on) → unstaged for this cycle and listed; the rest commits
+#   - quarantined ≥8 consecutive cycles (~2h) → one inner/surface/ alert
+# If the repair step itself crashes we fall through: the hook still gates.
+# Design: cortex-memory/research/2026-12-22-autopush-frontmatter-resilience-design.md
+python3 "$SCRIPT_DIR/_autopush_frontmatter_repair.py" --repo "$REPO" \
+    || echo "auto-push: frontmatter repair step failed (rc=$?) — continuing; hook still gates" >&2
+
 # Staging may have produced no change (e.g. all paths are gitignored,
-# or the only dirty files were skipped-locked and got reset out).
+# or the only dirty files were skipped-locked / quarantined and got reset out).
 if git diff --cached --quiet; then
     exit 0
 fi
@@ -136,8 +155,8 @@ timestamp=$(date -Iseconds)
 # realpath, BASH_SOURCE[0] stays as /usr/local/bin/ and the helper isn't
 # found there — silently breaking the failure-log path (the log stops
 # at 2026-05-27 but the service has kept running and failing every 15
-# min since, with no record of what was failing).
-SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
+# min since, with no record of what was failing). SCRIPT_DIR is resolved
+# that way above, before the frontmatter repair step.
 printf '%s' "$commit_output" | python3 "$SCRIPT_DIR/_log_auto_commit_failure.py" \
     --log-path "$FAILURE_LOG" \
     --timestamp "$timestamp" \

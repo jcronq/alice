@@ -5,7 +5,10 @@ Bounds the growth of the failure log by:
 
 1. Truncating the `output` field to 2 KB so a repeated 40-KB lint stderr
    stops dominating the file.
-2. Collapsing consecutive failures with matching `exit_code` and `files`
+2. Capping the `files` field at FILES_MAX_ENTRIES paths (a 65k-file backlog
+   used to write ~100 KB per entry). The full count lands in `files_total`
+   and a sha256 of the full list in `files_sha256` so dedup stays exact.
+3. Collapsing consecutive failures with matching `exit_code` and `files`
    into a single record (`count` + `last_seen_at`), so a hook that fails
    the same way 85x/day produces one line, not 85.
 
@@ -19,6 +22,7 @@ Closes jcronq/alice#403.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -27,6 +31,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 OUTPUT_MAX_BYTES = 2048
+FILES_MAX_ENTRIES = 50
 TRUNCATION_MARKER = "\n...[truncated, {n} bytes omitted]"
 
 
@@ -36,6 +41,13 @@ def truncate_output(output: str) -> str:
         return output
     omitted = len(output) - OUTPUT_MAX_BYTES
     return output[:OUTPUT_MAX_BYTES] + TRUNCATION_MARKER.format(n=omitted)
+
+
+def cap_files(files: str) -> tuple[str, int, str]:
+    """Return (capped comma-list, total count, sha256 of the full list)."""
+    paths = [p for p in files.split(",") if p]
+    digest = hashlib.sha256(files.encode("utf-8")).hexdigest()
+    return ",".join(paths[:FILES_MAX_ENTRIES]), len(paths), digest
 
 
 def _read_last_line(path: Path) -> Optional[str]:
@@ -119,6 +131,7 @@ def log_failure(
     """
     log_path.parent.mkdir(parents=True, exist_ok=True)
     truncated = truncate_output(output)
+    capped_files, files_total, files_sha = cap_files(files)
 
     last_line = _read_last_line(log_path)
     prev: Optional[dict[str, Any]] = None
@@ -133,7 +146,11 @@ def log_failure(
     if (
         prev is not None
         and prev.get("exit_code") == exit_code
-        and prev.get("files") == files
+        and prev.get(
+            "files_sha256",
+            hashlib.sha256(str(prev.get("files", "")).encode("utf-8")).hexdigest(),
+        )
+        == files_sha
     ):
         # Merge into the existing trailing entry.
         merged = dict(prev)
@@ -147,7 +164,9 @@ def log_failure(
     entry: dict[str, Any] = {
         "timestamp": timestamp,
         "exit_code": exit_code,
-        "files": files,
+        "files": capped_files,
+        "files_total": files_total,
+        "files_sha256": files_sha,
         "output": truncated,
         "count": 1,
     }
