@@ -14,11 +14,14 @@ sees two messages per turn: the real one and the canned "something
 went wrong on my end" fallback.
 
 This module is the second source of truth the guardrail checks
-before firing the apology. Two advisory signals, cheapest first:
+before firing the apology. Three advisory signals, cheapest first:
 
 * :func:`has_oob_curl_send` scans the turn's captured tool calls
   for a Bash ``curl`` to the signal-cli JSON-RPC daemon whose
   payload targets the current inbound sender.
+* :func:`has_logged_shell_send` matches a Bash ``notify`` (or a curl
+  whose captured command was cut short) with a send to the sender in
+  the outbound log.
 * :func:`scan_signal_log_for_delivery_receipt` tails the signal-cli
   daemon log for a delivery receipt from the inbound sender that acks
   one of OUR message sends made during this turn — the recipient's
@@ -34,8 +37,8 @@ signal client got back from a ``send`` RPC to this recipient during
 the turn (``sent_timestamps``). Reactions, typing indicators and
 earlier turns' sends are never in that set.
 
-:func:`detect_oob_recovery` composes both and returns a structured
-:class:`OutOfBandRecovery` or ``None``. A positive hit on either
+:func:`detect_oob_recovery` composes them and returns a structured
+:class:`OutOfBandRecovery` or ``None``. A positive hit on any
 suppresses the fallback. False negatives leak back into the
 existing fallback path — which is the pre-fix behavior, so nothing
 regresses when the signals are unreliable.
@@ -44,12 +47,14 @@ regresses when the signals are unreliable.
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import json
 import logging
 import pathlib
 import re
 from typing import Any, Collection, Iterable, Optional
 
+from . import signal_outbound
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +81,12 @@ _CURL_TARGET = re.compile(
     re.IGNORECASE,
 )
 _METHOD_SEND = re.compile(r'"method"\s*:\s*"send"')
+_NOTIFY = re.compile(r"(?:^|[\s;&|(/])notify\s")
+
+
+def _is_shell(tc: dict[str, Any]) -> bool:
+    # "Bash" from Claude Code, "bash" from pi.
+    return str(tc.get("name") or "").lower() == "bash"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -88,7 +99,7 @@ class OutOfBandRecovery:
     the guardrail stayed quiet.
     """
 
-    source: str  # "tool_call" | "signal_log"
+    source: str  # "tool_call" | "outbound_log" | "signal_log"
     detail: str  # short free-form note (tool index, log line timestamp, …)
 
 
@@ -128,7 +139,7 @@ def has_oob_curl_send(
     if not recipient:
         return None
     for idx, tc in enumerate(tool_calls or ()):
-        if tc.get("name") != "Bash":
+        if not _is_shell(tc):
             continue
         blob = _tool_input_as_text(tc)
         if not blob:
@@ -143,6 +154,42 @@ def has_oob_curl_send(
             source="tool_call",
             detail=f"Bash#{idx} matched recipient {recipient}",
         )
+    return None
+
+
+def has_logged_shell_send(
+    tool_calls: Iterable[dict[str, Any]],
+    *,
+    recipient: str,
+    since_ms: int,
+    outbound_log_path: Optional[pathlib.Path],
+) -> Optional[OutOfBandRecovery]:
+    """Return evidence that a shell command this turn reached ``recipient``.
+
+    Takes both a ``notify`` or signal-cli ``curl`` command from this turn
+    and a delivered send in the outbound log since the turn began. The log
+    alone isn't enough: Home Assistant and other scripts write to it too.
+    """
+    if outbound_log_path is None or not recipient:
+        return None
+    blobs = [_tool_input_as_text(tc) for tc in tool_calls or () if _is_shell(tc)]
+    if not any(_NOTIFY.search(b) or _CURL_TARGET.search(b) for b in blobs):
+        return None
+    try:
+        recent = signal_outbound.recent_external(
+            recipient, path=pathlib.Path(outbound_log_path)
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.debug("outbound log read failed: %s", exc)
+        return None
+    # The log keeps whole seconds.
+    since = datetime.datetime.fromtimestamp(since_ms // 1000, datetime.timezone.utc)
+    for rec in reversed(recent):
+        source = str(rec.get("source") or "")
+        if rec["_t"] >= since and not source.endswith("home-assistant"):
+            return OutOfBandRecovery(
+                source="outbound_log", detail=f"{source} send at {rec.get('ts')}"
+            )
     return None
 
 
@@ -238,13 +285,14 @@ def detect_oob_recovery(
     recipient: str,
     turn_start_ms: int,
     sent_timestamps: Collection[int] = (),
+    outbound_log_path: Optional[pathlib.Path] = None,
 ) -> Optional[OutOfBandRecovery]:
-    """Composite detector — tool-call evidence first, log scan second.
+    """Composite detector — tool-call evidence first, log scans after.
 
     Cheapest signal first: the tool-call list is in-memory and the
     scan is a dozen dict lookups. The log scan is a bounded disk
-    read, only reached when the tool-call check missed. Either
-    matching suppresses the apology; both missing means the turn
+    read, only reached when the tool-call check missed. Any
+    match suppresses the apology; all missing means the turn
     truly produced no reply and the guardrail should fire.
 
     ``sent_timestamps`` are the Signal timestamps of messages the
@@ -255,6 +303,14 @@ def detect_oob_recovery(
     tc_hit = has_oob_curl_send(tool_calls, recipient=recipient)
     if tc_hit is not None:
         return tc_hit
+    shell_hit = has_logged_shell_send(
+        tool_calls,
+        recipient=recipient,
+        since_ms=turn_start_ms,
+        outbound_log_path=outbound_log_path,
+    )
+    if shell_hit is not None:
+        return shell_hit
     return scan_signal_log_for_delivery_receipt(
         signal_log_path,
         sender=recipient,
@@ -266,6 +322,7 @@ def detect_oob_recovery(
 __all__ = [
     "OutOfBandRecovery",
     "detect_oob_recovery",
+    "has_logged_shell_send",
     "has_oob_curl_send",
     "scan_signal_log_for_delivery_receipt",
 ]

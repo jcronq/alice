@@ -17,7 +17,7 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUse
 from alice_speaking import _dispatch as _dispatch_module
 from alice_speaking import daemon as daemon_module
 from alice_speaking import signal_group as sg
-from alice_speaking import silent_ack
+from alice_speaking import signal_outbound, silent_ack
 from alice_speaking.daemon import SpeakingDaemon
 from alice_speaking.domain.principals import (
     AddressBook,
@@ -25,6 +25,8 @@ from alice_speaking.domain.principals import (
     PrincipalRecord,
 )
 from alice_speaking.infra.signal_rpc import SignalEnvelope, _parse_envelope
+from alice_speaking.missed_reply import FALLBACK_REPLY_GENERIC, FALLBACK_REPLY_GRANDPARENT
+from alice_speaking.missed_reply_recovery import has_logged_shell_send
 from alice_speaking.signal_group import HistoryEntry
 from alice_speaking.tools import messaging
 from alice_speaking.tools.messaging import SELF_RECIPIENT
@@ -38,6 +40,7 @@ OWNER = "+15555550100"
 CASEY = "+15555550120"
 ROBIN = "+15555550121"
 UP = "👍"
+FALLBACKS = (FALLBACK_REPLY_GENERIC, FALLBACK_REPLY_GRANDPARENT)
 
 
 @pytest.fixture(autouse=True)
@@ -206,6 +209,231 @@ def test_quiet_hours_do_not_hold_back_a_dm_thumbs_up(cfg, monkeypatch):
     _model(monkeypatch)
     _handle(d, _dm(ts=10))
     assert d.signal.shown(10) == UP
+
+
+# --------------------------------------------- questions left unanswered
+
+
+def _missed(d: SpeakingDaemon, kinds: list[str]) -> bool:
+    """One apology and one fault report, and no thumbs up; or none of it."""
+    apologies = [t for _, t in d.signal.sent if t in FALLBACKS]
+    faults = list((d.cfg.mind_dir / "inner" / "surface").glob("*missed-reply*"))
+    assert len(apologies) == len(faults) == kinds.count("fallback_reply_sent")
+    assert kinds.count("missed_reply") == len(apologies) <= 1
+    if apologies:
+        assert "silent_turn" not in kinds
+        assert UP not in [r[3] for r in d.signal.reactions]
+    return bool(apologies)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "what time is dinner?",
+        "Please turn the porch light off",
+        "can you check on the oven",
+        "have you seen https://example.org/news?",
+    ],
+)
+def test_dm_question_answered_only_as_plain_text_is_a_missed_reply(cfg, monkeypatch, body):
+    d = _daemon(cfg, monkeypatch)
+    _model(monkeypatch)
+    assert _missed(d, _handle(d, _dm(body, 10)))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "thanks!",
+        "we got home safe",
+        "lovely day here",
+        "",
+        "https://example.org/watch?v=abc",
+        "this one: https://example.org/watch?v=abc&t=1 made me laugh",
+    ],
+)
+def test_dm_statement_still_gets_a_thumbs_up(cfg, monkeypatch, body):
+    d = _daemon(cfg, monkeypatch)
+    _model(monkeypatch)
+    assert not _missed(d, _handle(d, _dm(body, 10)))
+    assert d.signal.shown(10) == UP
+
+
+def test_dm_batch_with_a_question_gets_one_apology(cfg, monkeypatch):
+    d = _daemon(cfg, monkeypatch)
+    _model(monkeypatch)
+    kinds = _handle(d, _dm("is it open?", 10), _dm("and until when?", 11), _dm("thanks", 12))
+    assert _missed(d, kinds)
+
+
+def test_the_question_does_not_carry_over_to_the_next_turn(cfg, monkeypatch):
+    d = _daemon(cfg, monkeypatch)
+    _model(monkeypatch)
+    assert _missed(d, _handle(d, _dm("is it open?", 10)))
+    kinds = _handle(d, _dm("never mind, found it", 11))
+    assert kinds.count("fallback_reply_sent") == 1
+    assert d.signal.shown(11) == UP
+
+
+def test_the_fault_report_turn_does_not_apologise_again(cfg, monkeypatch):
+    d = _daemon(cfg, monkeypatch)
+    _model(monkeypatch)
+    _handle(d, _dm("is it open?", 10))
+    d._current_turn_kind = "surface"
+    asyncio.run(d._run_turn("look into it", turn_id="t2", outbound_recipient=None))
+    assert _kinds(d).count("fallback_reply_sent") == 1
+    assert len(d.signal.sent) == 1
+
+
+def _read_mid_turn(d: SpeakingDaemon, body: str, ts: int):
+    async def step():
+        d._mid_turn_delivered(f"signal:{OWNER}", [("x", _dm(body, ts), "e1")], "inbox")
+        await asyncio.sleep(0.01)
+
+    return step
+
+
+def test_question_read_mid_turn_counts(cfg, monkeypatch):
+    d = _daemon(cfg, monkeypatch)
+    _model(monkeypatch, _read_mid_turn(d, "is it open?", 15))
+    assert _missed(d, _handle(d, _dm("hello", 10)))
+
+
+@pytest.mark.parametrize("question_first", [True, False])
+def test_answer_sent_mid_turn_is_not_a_missed_reply(cfg, monkeypatch, question_first):
+    d = _daemon(cfg, monkeypatch)
+    steps = [lambda: d._send_message(SELF_RECIPIENT, "till nine")]
+    if not question_first:
+        steps.insert(0, _read_mid_turn(d, "is it open?", 15))
+    _model(monkeypatch, *steps)
+    kinds = _handle(d, _dm("is it open?" if question_first else "hello", 10))
+    assert not _missed(d, kinds)
+    assert [t for _, t in d.signal.sent] == ["till nine"]
+    assert d.signal.shown(10) == "✅"
+
+
+def test_own_reaction_answers_a_question(cfg, monkeypatch):
+    d = _daemon(cfg, monkeypatch)
+    _model(monkeypatch, lambda: d._react("❤️"))
+    assert not _missed(d, _handle(d, _dm("do you like it?", 10)))
+    assert [r[3] for r in d.signal.reactions] == ["👀", "❤️"]
+
+
+def test_question_read_after_her_reaction_is_still_open(cfg, monkeypatch):
+    d = _daemon(cfg, monkeypatch)
+    _model(monkeypatch, lambda: d._react("❤️"), _read_mid_turn(d, "is it open?", 15))
+    assert _missed(d, _handle(d, _dm("we got home safe", 10)))
+
+
+def test_reaction_that_never_arrived_does_not_answer_a_question(cfg, monkeypatch):
+    d = _daemon(cfg, monkeypatch)
+
+    async def react():
+        d.signal.fail_reactions = True
+        with pytest.raises(RuntimeError):
+            await d._react("❤️")
+        d.signal.fail_reactions = False
+
+    _model(monkeypatch, react)
+    assert _missed(d, _handle(d, _dm("do you like it?", 10)))
+
+
+@pytest.mark.parametrize("shell", ["Bash", "bash"])  # Claude Code, pi
+def test_question_answered_by_curl_gets_no_apology(cfg, monkeypatch, shell):
+    d = _daemon(cfg, monkeypatch)
+    cmd = (
+        "curl http://127.0.0.1:8080/api/v1/rpc -d "
+        f'\'{{"method":"send","params":{{"recipients":["{OWNER}"]}}}}\''
+    )
+    _model(monkeypatch, _tool(shell, command=cmd))
+    kinds = _handle(d, _dm("is it open?", 10))
+    assert "guardrail_suppressed" in kinds
+    assert d.signal.sent == []
+
+
+@pytest.mark.parametrize(
+    "command, rpc_id, to, answered",
+    [
+        ('notify owner "till nine"', "notify", OWNER, True),
+        ('notify casey "till nine"', "notify", CASEY, False),
+        ("ls", "notify", OWNER, False),  # somebody else's notify
+        ('notify owner "till nine"', "ha-alert", OWNER, False),  # only an alert got out
+    ],
+)
+def test_question_answered_with_notify_gets_no_apology(
+    cfg, monkeypatch, tmp_path, command, rpc_id, to, answered
+):
+    log = tmp_path / "outbound.jsonl"
+    monkeypatch.setattr(signal_outbound, "DEFAULT_LOG_PATH", log)
+    d = _daemon(cfg, monkeypatch)
+
+    async def deliver():
+        request = {
+            "method": "send",
+            "id": rpc_id,
+            "params": {"recipients": [to], "message": "till nine"},
+        }
+        response = {"id": rpc_id, "result": {}}
+        signal_outbound.append_records(
+            signal_outbound.records_from_rpc(request, response), log
+        )
+
+    _model(monkeypatch, _tool("Bash", command=command), deliver)
+    kinds = _handle(d, _dm("is it open?", 10))
+    assert ("guardrail_suppressed" in kinds) is answered
+    assert ("fallback_reply_sent" in kinds) is not answered
+
+
+def test_notify_sent_before_the_turn_is_not_an_answer(tmp_path):
+    log = tmp_path / "outbound.jsonl"
+    request = {"method": "send", "id": "notify", "params": {"recipients": [OWNER]}}
+    records = signal_outbound.records_from_rpc(request, {"id": "notify", "result": {}})
+    signal_outbound.append_records(records, log)
+    calls = [{"name": "Bash", "input": {"command": "notify owner hi"}}]
+    now_ms = int(time.time() * 1000)
+
+    def hit(since_ms):
+        return has_logged_shell_send(
+            calls, recipient=OWNER, since_ms=since_ms, outbound_log_path=log
+        )
+
+    assert hit(now_ms - 5_000) is not None
+    assert hit(now_ms + 5_000) is None
+
+
+def _group_says(body: str, ts: int = 20, **kw) -> SignalEvent:
+    ev = _group_ev(ts=ts, **kw)
+    ev.envelope.body = body
+    return ev
+
+
+def test_group_question_to_her_is_logged_but_never_apologised_for(cfg, monkeypatch):
+    d = _daemon(cfg, monkeypatch)
+    _model(monkeypatch)
+    kinds = _handle(d, _group_says("Alice, is it open?", addressed_by="name"))
+    assert "missed_reply" in kinds and "signal_group_no_reply" in kinds
+    assert "silent_turn" not in kinds and "fallback_reply_sent" not in kinds
+    assert d.signal.reactions == [] and d.signal.sent == []
+
+
+def test_group_question_to_the_room_may_be_left_alone(cfg, monkeypatch):
+    d = _daemon(cfg, monkeypatch)
+    _model(monkeypatch)
+    kinds = _handle(
+        d,
+        _group_says("thanks Alice", 20, addressed_by="name"),
+        _group_says("Robin, are you coming?", 21),
+    )
+    assert "missed_reply" not in kinds
+    assert d.signal.reactions == [(GROUP, CASEY, 20, UP)]
+
+
+def test_group_question_answered_with_her_own_reaction(cfg, monkeypatch):
+    d = _daemon(cfg, monkeypatch)
+    _model(monkeypatch, lambda: d._react("❤️"))
+    kinds = _handle(d, _group_says("Alice, do you like it?", addressed_by="name"))
+    assert "missed_reply" not in kinds
+    assert d.signal.reactions == [(GROUP, CASEY, 20, "❤️")]
 
 
 # ------------------------------------------------- turns that went wrong
@@ -640,6 +868,7 @@ def test_prompts_say_what_silence_shows():
     t = SignalTransport(signal_client=FakeSignal())
     dm = t.build_prompt(sender_name="Owner", stamp="now", batch=[_dm()])
     assert "a 👍 then goes on Owner's last message" in dm and "`react`" in dm
+    assert "counts as a missed reply, and Owner gets an automatic apology" in dm
 
     def group(**kw):
         return t.build_group_prompt(
@@ -648,4 +877,5 @@ def test_prompts_say_what_silence_shows():
 
     assert "a 👍 then goes on Casey's message" in group(addressed_by="name")
     assert "a 👍 then goes on Casey's message" in group(follow_up=True)
-    assert "nothing is shown" in group()
+    assert "logged as a missed reply" in group(addressed_by="name")
+    assert "nothing is shown" in group() and "missed reply" not in group()

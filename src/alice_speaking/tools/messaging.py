@@ -461,7 +461,9 @@ def build(
             "that same chat. Use it instead of a reply when a reaction says "
             "enough. If you end a turn without sending or reacting, a 👍 is "
             "added for you, so pick something fitting (❤️, 😢, 🙏) when the "
-            "news is bad or upsetting."
+            "news is bad or upsetting. After a question or request there is "
+            "no automatic 👍: ending without a reply or reaction counts as a "
+            "missed reply."
         ),
         input_schema={"emoji": str},
     )

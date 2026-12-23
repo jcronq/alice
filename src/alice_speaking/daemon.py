@@ -31,6 +31,9 @@ Outbox (v3):
 - The daemon no longer auto-sends the final assistant text. Alice must
   call the ``send_message`` tool explicitly. A turn that closes without
   any send_message call logs a ``missed_reply`` event for auditing.
+  Exception: a Signal turn that ran to a clean end, never tried to send
+  and leaves no question or request unanswered logs ``silent_turn``, and
+  the sender gets a 👍 (see ``silent_ack``).
 """
 
 from __future__ import annotations
@@ -60,6 +63,7 @@ from . import auto_fix as auto_fix_module
 from . import cron_hook as cron_hook_module
 from . import factory as factory_module
 from . import signal_group as signal_group_module
+from . import silent_ack as silent_ack_module
 from . import stage_run_client as stage_run_client_module
 from . import tools as tools_module
 from . import worker_markers as worker_markers_module
@@ -347,6 +351,9 @@ class SpeakingDaemon:
         # timestamp), and the timestamp of the one Alice reacted to herself.
         self._react_target: Optional[tuple[ChannelRef, str, int]] = None
         self._turn_reacted_ts: Optional[int] = None
+        # Signal turns: the person asked something and hasn't got a reaction
+        # since. Ending the turn without a reply is then a missed reply.
+        self._turn_unanswered_ask: bool = False
         # Current turn kind — set by _handle_signal/_handle_surface/
         # _handle_emergency/_handle_cli at entry, reset in finally.
         # _send_message uses this to decide whether to honor quiet hours:
@@ -795,7 +802,9 @@ class SpeakingDaemon:
             compaction=self.compaction,
             cli_transport=self.cli_transport,
             turn_did_send_getter=lambda: self._turn_did_send,
-            may_stay_silent_getter=lambda: self._current_turn_kind == "signal",
+            may_stay_silent_getter=lambda: (
+                self._current_turn_kind == "signal" and not self._turn_unanswered_ask
+            ),
             current_reply_channel_getter=lambda: self._current_reply_channel,
             # Resolve transport name → instance for the lifecycle handler.
             # Same registry shape as the OutboxRouter above, evaluated
@@ -1884,6 +1893,8 @@ class SpeakingDaemon:
             if target is not None and target[0] == channel:
                 # She has read a newer message: reactions go on that one.
                 self._react_target = (channel, env.source, env.timestamp)
+                if silent_ack_module.asks(env.body):
+                    self._turn_unanswered_ask = True
             with contextlib.suppress(RuntimeError):
                 asyncio.get_running_loop().create_task(
                     sig.set_message_state(channel, env.timestamp, "received"),
@@ -3169,6 +3180,7 @@ class SpeakingDaemon:
         self.events.emit("signal_react", channel=channel.address, emoji=emoji, ok=ok)
         if not ok:
             raise RuntimeError("Signal didn't accept the reaction")
+        self._turn_unanswered_ask = False
 
     def _deliver_status_to_peer_inbox(self, inbox: ChannelRef, text: str) -> None:
         """Also deliver a STATUS reply to a scoped peer's A2A inbox.

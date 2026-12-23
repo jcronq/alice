@@ -29,6 +29,7 @@ from . import missed_reply as missed_reply_module
 from . import missed_reply_recovery as missed_reply_recovery_module
 from . import signal_group
 from . import signal_outbound
+from . import silent_ack
 from . import slash_commands
 from . import stage_run_client as stage_run_client_module
 from . import worker_markers as worker_markers_module
@@ -209,9 +210,10 @@ async def _fire_missed_reply_guardrail(
 
     Pre-emit gate: before the apology goes out, we check for evidence
     that an out-of-band send already delivered a reply during the turn
-    window — either a captured Bash ``curl`` to the signal-cli daemon
+    window — a captured Bash ``curl`` to the signal-cli daemon
     (the documented fallback when MCP's ``send_message`` flakes; see
-    ``feedback_mcp_send_message_fallback``) or a Signal delivery receipt
+    ``feedback_mcp_send_message_fallback``), a ``notify`` command whose
+    send is in the outbound log, or a Signal delivery receipt
     from the inbound sender dated inside the turn window. On a hit, we
     skip the fallback send, drop a ``mcp-flake-recovered`` audit
     surface instead of ``fault-detected``, and still return ``True``
@@ -271,6 +273,7 @@ async def _fire_missed_reply_guardrail(
         recipient=source,
         turn_start_ms=turn_start_ms,
         sent_timestamps=sent_timestamps,
+        outbound_log_path=signal_outbound.DEFAULT_LOG_PATH,
     )
     if recovery is not None:
         recovered_surface_path = missed_reply_module.write_fault_surface(
@@ -633,6 +636,13 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     target_ts = (for_alice if is_group and for_alice else batch)[-1].envelope.timestamp
     prev_react_target = getattr(ctx, "_react_target", None)
     ctx._react_target = (channel, source, target_ts)
+    # In a group only what was addressed to her counts: she can leave the
+    # room's other questions alone.
+    ctx._turn_unanswered_ask = any(
+        silent_ack.asks(ev.envelope.body)
+        for ev in batch
+        if not is_group or getattr(ev, "addressed_by", None)
+    )
     try:
         now = datetime.datetime.now().astimezone()
         stamp = now.strftime("%A, %B %-d, %Y at %-I:%M %p %Z")
@@ -676,7 +686,8 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 )
         else:
             # Missed-reply guardrail: nothing was sent, and not by choice
-            # (cut off, timed out, or a send that failed). Send a
+            # (cut off, timed out, a send that failed, or a question left
+            # without a reply or reaction). Send a
             # principal-aware fallback so the user doesn't see dead air,
             # drop a fault-detected surface so Speaking can investigate
             # the backend, and —
