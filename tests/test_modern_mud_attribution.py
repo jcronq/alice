@@ -170,6 +170,7 @@ def make(cfg, tmp_path, monkeypatch):
             if not isinstance(prompt, str):
                 async for m in prompt:
                     text += str(m["message"]["content"])
+                    break  # the kernel holds the prompt stream open
             h.prompts.append(text)
             if h.script is not None:
                 await h.script(h.d, text)

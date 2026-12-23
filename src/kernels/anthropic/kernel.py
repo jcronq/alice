@@ -56,7 +56,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from typing import Any, Optional
+import uuid
+from typing import Any, AsyncIterator, Callable, Optional
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -92,6 +93,98 @@ from core.sdk_compat import _short
 
 
 __all__ = ["AnthropicKernel"]
+
+
+#: How long to keep listening after a result we can't tie to our prompt.
+#: The CLI starts on the queued prompt within milliseconds of such a
+#: result, so silence for this long means the result was the answer.
+UNMATCHED_RESULT_GRACE_S = 5.0
+
+
+async def _own_turn_messages(
+    prompt: str,
+    options: ClaudeAgentOptions,
+    *,
+    on_prompt_start: Callable[[], None],
+    on_unmatched_result: Callable[[ResultMessage], None],
+) -> AsyncIterator[Any]:
+    """Yield the messages of one ``query()`` up to this prompt's result.
+
+    Two things about the Claude CLI make "read until the stream closes"
+    and "stop at the first result" both wrong:
+
+    - After a result the CLI stays alive while a background command it
+      started is running, then runs another model turn about it.
+    - Resuming a session whose background command was cut off makes the
+      CLI emit an empty result (``num_turns=0``) for the leftover task
+      notification BEFORE it starts on our prompt.
+
+    With a plain string prompt the SDK closes the CLI's stdin at that
+    first result. Hooks and in-process MCP tools answer over stdin, so
+    from then on the CLI rejects every tool call with "The user doesn't
+    want to take this action right now".
+
+    So: hold stdin open by streaming the prompt from a generator that
+    doesn't finish, tag the prompt with a uuid, and have the CLI echo it
+    (``--replay-user-messages``) when it starts on it. The first result
+    after the echo is ours. Closing the query then ends the CLI.
+    """
+    prompt_uuid = str(uuid.uuid4())
+
+    async def _held_open_prompt() -> AsyncIterator[dict[str, Any]]:
+        yield {
+            "type": "user",
+            "session_id": "",
+            "message": {"role": "user", "content": prompt},
+            "parent_tool_use_id": None,
+            "uuid": prompt_uuid,
+        }
+        await asyncio.Event().wait()  # until the SDK cancels us on close
+
+    options = dataclasses.replace(
+        options,
+        extra_args={**(options.extra_args or {}), "replay-user-messages": None},
+    )
+    stream = query(prompt=_held_open_prompt(), options=options)
+    started = False
+    unmatched: Optional[ResultMessage] = None
+    try:
+        while True:
+            try:
+                async with asyncio.timeout(
+                    None if unmatched is None else UNMATCHED_RESULT_GRACE_S
+                ):
+                    msg = await anext(stream)
+            except StopAsyncIteration:
+                if unmatched is not None:
+                    yield unmatched
+                return
+            except TimeoutError:
+                if unmatched is None:  # the SDK's own, not our grace
+                    raise
+                yield unmatched
+                return
+            if unmatched is not None:
+                on_unmatched_result(unmatched)
+                unmatched = None
+            if (
+                isinstance(msg, UserMessage)
+                and getattr(msg, "uuid", None) == prompt_uuid
+            ):
+                started = True
+                on_prompt_start()
+                continue
+            if isinstance(msg, ResultMessage):
+                if not started and not msg.is_error:
+                    unmatched = msg
+                    continue
+                yield msg
+                return
+            yield msg
+    finally:
+        aclose = getattr(stream, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
 
 def _thinking_to_sdk_dict(level: Optional[ThinkingLevel]) -> Optional[dict]:
@@ -244,9 +337,25 @@ class AnthropicKernel:
         prompt_arg: Any = prompt
         stream_state = _StreamState()
 
+        def _prompt_started() -> None:
+            # Anything before this belonged to a leftover notification.
+            parts.clear()
+            iter_usages.clear()
+
+        own_turn: Any = None
+        if spec.end_on_result:
+            own_turn = _own_turn_messages(
+                prompt,
+                options,
+                on_prompt_start=_prompt_started,
+                on_unmatched_result=lambda m: self._emit(
+                    "result_skipped", num_turns=getattr(m, "num_turns", None)
+                ),
+            )
+
         async def _drive() -> None:
             nonlocal session_id, usage_info, duration_ms, cost_usd, is_error, num_turns
-            async for msg in query(prompt=prompt_arg, options=options):
+            async for msg in own_turn or query(prompt=prompt_arg, options=options):
                 if StreamEvent is not None and isinstance(msg, StreamEvent):
                     if spec.stream_partial:
                         await _fan_stream_event(
@@ -341,6 +450,9 @@ class AnthropicKernel:
                 num_turns=num_turns,
                 error="timeout",
             )
+        finally:
+            if own_turn is not None:
+                await own_turn.aclose()
 
         return KernelResult(
             text="".join(parts).strip(),
