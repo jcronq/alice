@@ -16,6 +16,8 @@
 //   mutate-url   POST URL for rewind / edit / delete   default "" (off)
 //   fit-viewport boolean: app-like page layout          default off
 //   voice-url    voice API base (push-to-talk + hands-free conversation mode) default "" (off)
+//   activity     boolean: keep a place for the "what Alice is doing" line
+//                from the start (it shows anyway once the backend sends it)
 //   pending-from-history boolean: keep the working bar up for the newest
 //                unanswered question in the history   default off
 //
@@ -85,6 +87,10 @@
 //                       (phase "progress": detail = tool status line)
 //   {type:"chat.activity", turn_id, state}            "thinking…" / "writing…"
 //   {type:"chat.turn", turn_id, phase:"start"|"end", since?, outcome?}
+//   {type:"alice.activity", state:"working"|"idle"|"offline"|"unknown", text,
+//                     now, since?, jobs?:[{text, since}]}   status line under the
+//                       header. Re-sent at least every 10 s; when it stops coming
+//                       the line says so instead of keeping the last text.
 //   {type:"snapshot", drafts?:[chat.draft…], working?, since?, activity?, step?, detail?,
 //                     traces?:[trace row…]}
 //   {type:"chat.trace", turn_id, step, after_at?}    one thinking / tool-call step
@@ -168,6 +174,8 @@ import {
   jumpButtonState,
   distanceFromBottom,
   workingLabel,
+  activityLost,
+  activityView,
   mergeTraceStep,
   traceSummary,
   traceStepMeta,
@@ -344,6 +352,15 @@ const HTML = `
       <button type="button" class="btn-link" data-action="clear" part="btn-clear">Clear view</button>
     </div>
   </header>
+  <div class="activity" part="activity" hidden>
+    <button type="button" class="activity-line" aria-expanded="false">
+      <span class="activity-dot" aria-hidden="true"></span>
+      <span class="activity-text"></span>
+      <span class="activity-time"></span>
+      <span class="activity-more" hidden></span>
+    </button>
+    <ul class="activity-jobs" aria-label="Background jobs" hidden></ul>
+  </div>
   <div class="log-wrap">
     <div class="chat-log" part="log" role="log" aria-live="polite" aria-relevant="additions"></div>
     <button type="button" class="jump-latest" part="jump-latest" hidden
@@ -540,6 +557,38 @@ const STYLE = `
 .chat-header .sep { margin: 0 6px; opacity: 0.6; }
 .chat-header .backend.err { color: #e06060; }
 .chat-header .actions { display: flex; gap: 8px; align-items: center; }
+/* What Alice is doing right now: one line, tap for the rest. */
+.activity { flex: none; border-bottom: 1px solid var(--ac-border); font-size: 0.85rem; }
+.activity[hidden] { display: none; }
+.activity-line {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px;
+  padding: 6px var(--ac-pad); border: 0; background: transparent;
+  color: var(--ac-fg); font: inherit; text-align: left; cursor: pointer;
+}
+.activity-line:focus-visible { outline: 2px solid var(--ac-primary); outline-offset: -2px; }
+.activity-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity.open .activity-text { white-space: normal; overflow-wrap: anywhere; }
+.activity-time, .activity-more { flex: none; color: var(--ac-muted); font-variant-numeric: tabular-nums; }
+.activity-more { margin-left: auto; }
+.activity-more[hidden] { display: none; }
+.activity-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ac-muted); }
+.activity[data-state="working"] .activity-dot {
+  background: #3fae7a; animation: ac-activity 1.8s ease-in-out infinite;
+}
+@keyframes ac-activity { 50% { opacity: 0.55; } }
+.activity[data-state="offline"] .activity-dot { background: #d9534f; }
+.activity[data-state="unknown"] .activity-dot { background: transparent; border: 1.5px solid var(--ac-muted); }
+.activity:not([data-state="working"]) .activity-text { color: var(--ac-muted); }
+.activity-jobs {
+  list-style: none; margin: 0; padding: 0 var(--ac-pad) 8px calc(var(--ac-pad) + 16px);
+  max-height: 30vh; overflow-y: auto;
+}
+.activity-jobs[hidden] { display: none; }
+.activity-jobs li { display: flex; gap: 8px; justify-content: space-between; padding: 3px 0; }
+.activity-jobs li > :first-child { min-width: 0; overflow-wrap: anywhere; }
+@media (pointer: coarse) { .activity-line { min-height: 44px; } }
+:host([keyboard-open]) .activity-line { min-height: 32px; padding-top: 2px; padding-bottom: 2px; }
+@media (prefers-reduced-motion: reduce) { .activity .activity-dot { animation: none !important; } }
 .btn-link {
   background: transparent;
   border: 0;
@@ -1791,6 +1840,11 @@ export class AliceChatElement extends HTMLElement {
     this._traceRaf = 0;
     this._traceTick = 0;           // 1 s summary timer while a trace is live
     this._openTraces = loadOpenTraces(globalThis.localStorage);
+    this._act = null;              // last alice.activity event
+    this._actAt = 0;               // epoch ms it arrived
+    this._actErrAt = 0;            // epoch ms the stream dropped (0 = up)
+    this._actLostAt = 0;           // epoch ms the line stopped being current
+    this._actTimer = null;
     this._ready = false;
     this._marked = null;
     this._press = null;         // in-flight long-press {timer, x, y, el}
@@ -1850,6 +1904,13 @@ export class AliceChatElement extends HTMLElement {
     this._instance = r.querySelector(".instance");
     this._working_el = r.querySelector(".chat-working");
     this._working_label = r.querySelector(".working-label");
+    this._actEl = r.querySelector(".activity");
+    this._actEl.querySelector(".activity-line").addEventListener("click", () => {
+      this._actEl.classList.toggle("open");
+      this._paintActivity();
+      this._repin();
+    });
+    this._startActivity();
     this._form = r.querySelector(".chat-composer");
     this._textarea = r.querySelector("textarea");
     this._attBox = r.querySelector(".attachments");
@@ -1903,6 +1964,9 @@ export class AliceChatElement extends HTMLElement {
     this._log.addEventListener("scroll", () => {
       if (!this.isConnected) return;
       this._logTop = this._log.scrollTop;
+      // The log's box just changed size: the browser moved the scroll
+      // position, not the user. The observer below re-pins right after.
+      if (this._stickToBottom && this._logRO && this._log.clientHeight !== this._logH) return;
       const near = isNearBottom(this._log, STICK_THRESHOLD_PX);
       // While a jump's smooth scroll is travelling, intermediate scroll
       // events are not the user scrolling up — keep sticking.
@@ -1930,6 +1994,7 @@ export class AliceChatElement extends HTMLElement {
     // re-pin when the user was at the bottom.
     if (typeof ResizeObserver === "function") {
       this._logRO = new ResizeObserver(() => {
+        this._logH = this._log.clientHeight;
         if (this._stickToBottom) this._log.scrollTop = this._log.scrollHeight;
       });
       this._logRO.observe(this._log);
@@ -1984,6 +2049,7 @@ export class AliceChatElement extends HTMLElement {
     };
     place();
     requestAnimationFrame(place);
+    this._startActivity();
     if (this._working) this.setWorking(true);  // timer: still from _workingSince
     this._scheduleDraftPaint();
     for (const tid of Array.from(this._traceDirty)) this._markTrace(tid);
@@ -2028,6 +2094,7 @@ export class AliceChatElement extends HTMLElement {
     if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = null; }
     if (this._draftRaf) { cancelAnimationFrame(this._draftRaf); this._draftRaf = 0; }
     if (this._workTimer) { clearInterval(this._workTimer); this._workTimer = null; }
+    if (this._actTimer) { clearInterval(this._actTimer); this._actTimer = null; }
     if (this._traceRaf) { cancelAnimationFrame(this._traceRaf); this._traceRaf = 0; }
     if (this._traceTick) { clearInterval(this._traceTick); this._traceTick = 0; }
     clearTimeout(this._connTimer);
@@ -2372,6 +2439,7 @@ export class AliceChatElement extends HTMLElement {
       es.addEventListener("error", () => {
         // closed: an HTTP error — EventSource won't retry that by itself.
         this._emit("alice-chat-link", {phase: "error", closed: es.readyState === 2});
+        if (!this._actErrAt) this._actErrAt = Date.now();
         this._backend.textContent = "reconnecting…";
         this._authCheck();
         // Keep everything on screen; the reconnect snapshot + history
@@ -2421,6 +2489,7 @@ export class AliceChatElement extends HTMLElement {
 
   _applyEvent(payload) {
     if (!payload) return;
+    if (payload.type === "alice.activity") { this._onActivity(payload); return; }
     if (payload.type === "chat.draft") { this._onDraft(payload); return; }
     if (payload.type === "chat.trace") { this._onTraceStep(payload); return; }
     if (payload.type === "chat.draft_cancel") {
@@ -3596,6 +3665,65 @@ export class AliceChatElement extends HTMLElement {
       if (this._workTimer) { clearInterval(this._workTimer); this._workTimer = null; }
     }
     this._paintWorking();
+  }
+
+  // ── what Alice is doing right now ──
+  _startActivity() {
+    if (!this._actTimer) this._actTimer = setInterval(() => this._paintActivity(), 1000);
+    this._paintActivity();
+  }
+
+  _onActivity(ev) {
+    this._act = ev;
+    this._actAt = Date.now();
+    this._actErrAt = 0;
+    this._actLostAt = 0;
+    this._paintActivity();
+  }
+
+  _paintActivity() {
+    const el = this._actEl;
+    if (!el) return;
+    const now = Date.now();
+    const lost = activityLost({now, at: this._actAt, errAt: this._actErrAt});
+    if (!lost) this._actLostAt = 0;
+    else if (!this._actLostAt) this._actLostAt = now;
+    const v = activityView(this._act, {
+      now, at: this._actAt, lostFor: lost ? now - this._actLostAt : null,
+      expected: this.hasAttribute("activity"),
+    });
+    const wasHidden = el.hidden;
+    el.hidden = !v;
+    if (v) {
+      const open = el.classList.contains("open");
+      el.dataset.state = v.state;
+      const set = (sel, text) => {
+        const n = el.querySelector(sel);
+        if (n.textContent !== text) n.textContent = text;
+        return n;
+      };
+      set(".activity-text", v.text);
+      set(".activity-time", v.time);
+      set(".activity-more", v.jobs.length
+        ? v.jobs.length + (v.jobs.length === 1 ? " job " : " jobs ") + (open ? "▴" : "▾") : "")
+        .hidden = !v.jobs.length;
+      el.querySelector(".activity-line").setAttribute("aria-expanded", String(open));
+      const ul = el.querySelector(".activity-jobs");
+      ul.hidden = !(open && v.jobs.length);
+      while (ul.children.length > v.jobs.length) ul.lastChild.remove();
+      v.jobs.forEach((j, i) => {
+        let li = ul.children[i];
+        if (!li) {
+          li = document.createElement("li");
+          li.append(document.createElement("span"), document.createElement("span"));
+          li.lastChild.className = "activity-time";
+          ul.appendChild(li);
+        }
+        if (li.firstChild.textContent !== j.text) li.firstChild.textContent = j.text;
+        if (li.lastChild.textContent !== j.time) li.lastChild.textContent = j.time;
+      });
+    }
+    if (wasHidden !== el.hidden) this._repin();
   }
 
   _paintWorking() {

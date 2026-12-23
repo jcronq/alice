@@ -188,6 +188,25 @@ turns grey after 15 s. Back from the background (> 10 s) or on `online` it opens
 stream at once; it also restarts streams the browser gave up on (a 502 while the console
 restarts). Browser pass: `python3 apps/alice-console/scripts/verify_connection.py --out /tmp/conn-shots`.
 
+## What Alice is doing right now (line at the top of the chat)
+
+One line, always up to date: "Checking the power readings · 2m 5s", "Idle", or that she isn't
+responding; tap for the background jobs. Built in code, no model call.
+- **Source:** the daemon keeps `~/alice-mind/inner/state/activity.json`
+  (`src/alice_speaking/internal/activity.py`): kind of turn, running tool, jobs. Its mtime is the
+  heartbeat (5 s); over 30 s old = not responding, and nothing old is shown.
+- **Who sees what** (`web_components/alice_chat/activity_view.py`): only the **primary** owner's
+  session gets the text, times and jobs. Everyone else, and the status site's own chat page (a
+  shared key, no sign-in), gets "Working" / "Idle". CozyHem shows the detail to Jason signed in.
+- **Private in the owner's view too:** anyone else's turn, groups, table / counselor mode =
+  "In another conversation"; descriptions pass an allow-list filter (names, paths, ids, commands
+  and sensitive topics fall back to a fixed phrase). A new project or product name shows up only
+  once it's in `_KNOWN_TERMS`.
+- **Transport:** `alice.activity` frames on `/api/chat/stream` (`_with_link`), on change (looked at
+  every 1 s) and every 10 s. After 25 s of silence the browser says it can't tell.
+- Browser pass (fakes, Jason + Katie, phone + desktop):
+  `python3 apps/alice-console/scripts/verify_activity_line.py --out /tmp/activity-line`.
+
 ## Profile picture
 
 Avatar menu → **Profile & sign-in** → *Choose picture* (iPhone offers camera / photo
