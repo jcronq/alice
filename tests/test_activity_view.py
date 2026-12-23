@@ -166,6 +166,7 @@ def console(tmp_path, monkeypatch):
 
 async def _frames(main, who, *, until, upstream_frames=()):
     async def upstream():
+        yield b": hi\n\n"
         for f in upstream_frames:
             yield f
         await asyncio.sleep(30)
@@ -183,15 +184,20 @@ async def _frames(main, who, *, until, upstream_frames=()):
     return [json.loads(f[6:]) for f in out if f.startswith(b"data: ")]
 
 
+def _one(out):
+    return b"alice.activity" in out[-1]
+
+
 def _activity(evs):
     return [e for e in evs if e["type"] == "alice.activity"]
 
 
 def test_console_owner_gets_detail_and_live_changes(console):
     def until(out):
-        if len(out) == 1:
+        lines = [f for f in out if b"alice.activity" in f]
+        if len(lines) == 1:
             console.activity_file.write_text(json.dumps(IDLE))
-        return len(out) >= 2
+        return len(lines) >= 2
 
     evs = _activity(asyncio.run(_frames(console, "jason", until=until)))
     assert [e["text"] for e in evs] == ["Checking the power readings", "Idle"]
@@ -199,7 +205,7 @@ def test_console_owner_gets_detail_and_live_changes(console):
 
 @pytest.mark.parametrize("who", ["katie", "other"])
 def test_console_everyone_else_gets_one_word(console, who):
-    evs = _activity(asyncio.run(_frames(console, who, until=lambda out: True)))
+    evs = _activity(asyncio.run(_frames(console, who, until=_one)))
     assert [set(e) for e in evs] == [{"type", "state", "text", "now"}]
     assert evs[0]["text"] == "Working"
 
@@ -208,13 +214,13 @@ def test_console_drops_the_status_sites_own_line(console):
     foreign = b'data: {"type": "alice.activity", "state": "idle", "text": "Idle", "now": 1}\n\n'
     evs = asyncio.run(_frames(
         console, "jason", upstream_frames=(foreign, b'data: {"type": "chat.reset"}\n\n'),
-        until=lambda out: b"console.link" in out[-1]))
-    assert [e["type"] for e in evs] == ["alice.activity", "chat.reset", "console.link"]
-    assert evs[0]["text"] == "Checking the power readings"
+        until=lambda out: b"chat.reset" in out[-1]))
+    assert [e["type"] for e in evs] == ["console.link", "alice.activity", "chat.reset"]
+    assert evs[1]["text"] == "Checking the power readings"
 
 
 def test_console_says_when_the_daemon_is_gone(console):
     old = time.time() - 300
     os.utime(console.activity_file, (old, old))
-    evs = _activity(asyncio.run(_frames(console, "jason", until=lambda out: True)))
+    evs = _activity(asyncio.run(_frames(console, "jason", until=_one)))
     assert evs[0]["state"] == "offline" and "jobs" not in evs[0]
