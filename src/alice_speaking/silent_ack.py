@@ -3,8 +3,12 @@
 Jason, 2026-12-23: "When someone talks to you on signal, and you don't have
 a response, you should acknowledge with a thumbs up."
 
-Pure logic, no I/O. Two questions are answered here:
+Pure logic, no I/O. Three questions are answered here:
 
+* :func:`asks` — does a message plainly ask for something? Then ending the
+  turn without a reply or a reaction is a missed reply, not a choice: a
+  backend that writes its answer as plain text and forgets ``send_message``
+  looks exactly like that, and a thumbs up would read as "got it".
 * :func:`reply_was_attempted` — did a turn that sent nothing at least try?
   If so the silence is a fault (the missed-reply guardrail's business), not
   a choice.
@@ -34,19 +38,29 @@ MAX_CHARS = 200
 # A thumbs up is wrong for a question or request (it reads as "will do") and
 # for bad news. No model runs here, so anything that might be either is left
 # alone.
-_NOT_FOR_A_THUMBS_UP = re.compile(
+_ASKS = re.compile(
     r"\?"
     r"|\b(?:please|pls|plz)\b"
     r"|\b(?:can|could|would|will) (?:you|u|ya)\b"
     r"|\b(?:let|tell|send|show|give|help|remind) (?:me|us)\b"
-    r"|\bi (?:need|want) you\b"
-    r"|\b(?:sad|sadly|sorry|unfortunately|bad news|awful|terrible|worst|upset"
+    r"|\bi (?:need|want) you\b",
+    re.IGNORECASE,
+)
+_MAYBE_BAD_NEWS = re.compile(
+    r"\b(?:sad|sadly|sorry|unfortunately|bad news|awful|terrible|worst|upset"
     r"|angry|die|dies|died|dead|death|dying|passed away|funeral|cancer"
     r"|hospital|surgery|emergency|accident|sick|hurt|injured|pain|crash"
     r"|crashed|lost|fired|laid off|divorce|broke|broken|hate|stop|wrong)\b"
     r"|[😢😭😞😔😟🙁☹💔😡😠🤬👎]",
     re.IGNORECASE,
 )
+# "watch?v=…" is not a question. A "?" that ends the link is kept.
+_URL = re.compile(r"https?://\S*[^\s?]", re.IGNORECASE)
+
+
+def asks(text: Optional[str]) -> bool:
+    """True when the message has a question mark or a clear request in it."""
+    return _ASKS.search(_URL.sub(" ", text or "")) is not None
 
 
 def reply_was_attempted(tool_calls: Iterable[dict], recipient: str) -> bool:
@@ -115,7 +129,9 @@ def is_follow_up(
     text = (body or "").strip()
     if not any(c.isalnum() for c in text) or len(text) > MAX_CHARS:
         return False
-    if quote_author or any(mentions) or _NOT_FOR_A_THUMBS_UP.search(text):
+    if quote_author or any(mentions):
+        return False
+    if _ASKS.search(text) or _MAYBE_BAD_NEWS.search(text):
         return False
     others = [
         name
@@ -147,4 +163,4 @@ def is_follow_up(
     return not answered or before.source == source
 
 
-__all__ = ["THUMBS_UP", "EXCHANGE_S", "is_follow_up", "reply_was_attempted"]
+__all__ = ["THUMBS_UP", "EXCHANGE_S", "asks", "is_follow_up", "reply_was_attempted"]

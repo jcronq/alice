@@ -23,7 +23,7 @@ What it borrows (callables, not mutated):
 - ``turn_did_send_getter`` — read whether the in-flight turn has
   called ``send_message`` yet (the daemon's ``_send_message``
   flips that flag from False to True). Used to emit
-  ``missed_reply`` events.
+  ``missed_reply`` / ``silent_turn`` events.
 - ``current_reply_channel_getter`` — the per-turn reply channel
   the handlers set on entry. Threaded into
   :class:`CLITraceHandler` so the CLI trace events fire on the
@@ -353,8 +353,9 @@ class TurnRunner:
         self._turn_did_send_getter = turn_did_send_getter
         self._may_stay_silent_getter = may_stay_silent_getter
         # True when the last turn sent nothing on purpose: it ran to a clean
-        # end, never tried to send, and its channel allows silence (Signal,
-        # where ``_dispatch.handle_signal`` answers with a 👍).
+        # end, never tried to send, and may stay silent (a Signal turn that
+        # leaves no question unanswered; ``_dispatch.handle_signal`` then
+        # answers with a 👍).
         self.last_silence_deliberate: bool = False
         self._current_reply_channel_getter = current_reply_channel_getter
         self._transport_for = transport_for

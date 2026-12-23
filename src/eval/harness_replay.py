@@ -396,7 +396,8 @@ def offline_result(label: dict) -> HarnessResult:
 
     - On a **Signal** turn a non-empty historical outbound means
       ``send_message`` was called with that text (that's how it reached the
-      user); an empty outbound means ``missed_reply`` — no send. So we
+      user); an empty outbound means no send (``missed_reply`` or
+      ``silent_turn``). So we
       synthesise a ``send_message`` call (with the real message body, so the
       bare-ack check can see whether it was emoji-only) iff the outbound is
       non-empty.
