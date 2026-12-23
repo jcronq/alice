@@ -1763,9 +1763,11 @@ async def handle_background_task_complete(
     # imports from alice_forge which imports back here in tests.
     from . import auto_fix as _auto_fix
 
-    _auto_fix.record_auto_fix_task_complete(
-        event.handle, event.result_text or "", is_error=event.is_error
-    )
+    is_command = getattr(event, "kind", "agent") == "command"
+    if not is_command:
+        _auto_fix.record_auto_fix_task_complete(
+            event.handle, event.result_text or "", is_error=event.is_error
+        )
 
     framing = "failed" if event.is_error else "completed"
     body = (event.result_text or "").strip() or "(sub-agent returned no text)"
@@ -1778,7 +1780,9 @@ async def handle_background_task_complete(
     # discriminator — the schema itself gates enforcement.
     report = worker_report_module.parse_worker_report(event.result_text or "")
     report_issues: list[str] = []
-    if report is None:
+    if is_command:
+        pass  # a shell command owes no report
+    elif report is None:
         if not event.is_error:
             report_issues.append(
                 "No trailing JSON report block found — the worker "
@@ -1797,6 +1801,7 @@ async def handle_background_task_complete(
     # exactly which tier caught it.
     if (
         not event.is_error
+        and not is_command
         and worker_report_module.looks_like_done_without_evidence(
             event.result_text or ""
         )
@@ -1863,16 +1868,17 @@ async def handle_background_task_complete(
     # completion turn still runs.
     try:
         mind_dir_done = getattr(getattr(ctx, "cfg", None), "mind_dir", None)
-        worker_markers_module.write_done_marker(
-            mind_dir_done,
-            bg_id=event.handle,
-            outcome=worker_markers_module.outcome_from_report(
-                report, is_error=event.is_error
-            ),
-            pr_url=worker_markers_module.pr_url_from_report(report),
-            commit_sha=worker_markers_module.commit_sha_from_report(report),
-            error=(event.result_text or None) if event.is_error else None,
-        )
+        if not is_command:
+            worker_markers_module.write_done_marker(
+                mind_dir_done,
+                bg_id=event.handle,
+                outcome=worker_markers_module.outcome_from_report(
+                    report, is_error=event.is_error
+                ),
+                pr_url=worker_markers_module.pr_url_from_report(report),
+                commit_sha=worker_markers_module.commit_sha_from_report(report),
+                error=(event.result_text or None) if event.is_error else None,
+            )
     except Exception:  # noqa: BLE001 — never block the completion turn
         log.exception(
             "worker done marker write failed for %s", event.handle
@@ -1889,10 +1895,12 @@ async def handle_background_task_complete(
             "note has been dropped in inner/notes/."
         )
 
+    what = "command" if is_command else "task"
+    output = "the result" if is_command else "the sub-agent's final output"
     prompt = (
-        f"Background task `{event.handle}` ({event.description!r}) "
+        f"Background {what} `{event.handle}` ({event.description!r}) "
         f"{framing}. You dispatched it earlier on behalf of "
-        f"{event.principal_name}; here's the sub-agent's final output:\n\n"
+        f"{event.principal_name}; here's {output}:\n\n"
         f"{body}\n\n"
         f"Decide what (if anything) to forward to "
         f"{event.principal_name}. Use send_message(recipient='self') "

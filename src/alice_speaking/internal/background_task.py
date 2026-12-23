@@ -76,6 +76,9 @@ class BackgroundTaskCompleteEvent:
     item_slug: Optional[str] = None
     stage: Optional[str] = None
     started_at: str = ""
+    #: ``"agent"`` for a sub-agent, ``"command"`` for a background shell
+    #: command (:mod:`.bg_command`), which owes no worker report.
+    kind: str = "agent"
 
 
 class BackgroundTaskCompletionSource:
