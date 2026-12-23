@@ -9,130 +9,24 @@ the plan runs out. Signal and the household are made up.
 from __future__ import annotations
 
 import asyncio
-import json
 import re
-import types
 
 import pytest
 
-from alice_speaking import _dispatch
-from alice_speaking import daemon as daemon_module
-from alice_speaking.domain.principals import AddressBook, PrincipalChannel, PrincipalRecord
-from alice_speaking.infra.signal_rpc import _parse_envelope
-from alice_speaking.internal import BackgroundTaskCompleteEvent
-from alice_speaking.transports.signal import SignalEvent
-from core.config.model import from_mapping
-
+from tests.house import GROUP, GUEST, OWNER, House
 from tests.pi_fake_openai import FakeOpenAI, install, real_pi
 
 pytestmark = pytest.mark.skipif(real_pi() is None, reason="needs pi 1.x")
 
-OWNER = "+15555550101"
-GUEST = "+15555550102"
-GROUP = "Z3JvdXA="
 SEND = "mcp__alice__send_message"
-
-
-class FakeSignal:
-    def __init__(self) -> None:
-        self.sent: list[tuple[str, str]] = []
-
-    async def send(self, recipient, text, attachments=None):
-        self.sent.append((recipient, text))
-
-    def sent_message_timestamps(self, *_a, **_k):
-        return []
-
-    def __getattr__(self, _name):
-        async def nothing(*_a, **_k):
-            return None
-
-        return nothing
-
-
-class House:
-    """A throwaway Alice."""
-
-    def __init__(self, cfg, monkeypatch, tmp_path) -> None:
-        self.cfg, self._mp = cfg, monkeypatch
-        self.signal = FakeSignal()
-        self._ts = 1000
-        monkeypatch.setattr(daemon_module, "SignalClient", lambda **_k: self.signal)
-        monkeypatch.setattr(daemon_module, "SUBAGENT_STOP_LOG", str(tmp_path / "stop.jsonl"))
-        monkeypatch.setattr(
-            daemon_module.dispatch_row_module, "DISPATCH_LOG", tmp_path / "dispatch.jsonl"
-        )
-        monkeypatch.setattr(
-            daemon_module.factory_module,
-            "build_model_config",
-            lambda _cfg: from_mapping(
-                {"speaking": {"harness": "pi-mono", "backend": "pi", "model": "fake/m"}}
-            ),
-        )
-        cfg.signal_groups = (GROUP,)
-        self.start()
-
-    def start(self) -> None:
-        d = daemon_module.SpeakingDaemon(self.cfg)
-        d.address_book = AddressBook(
-            [
-                PrincipalRecord(
-                    id="robin", display_name="Robin",
-                    channels=[PrincipalChannel("signal", OWNER, preferred=True)],
-                )
-            ]
-        )
-        d._personae = types.SimpleNamespace(
-            user=types.SimpleNamespace(name="Robin"), agent=types.SimpleNamespace(name="Alice")
-        )
-        d._skills_cwd.mkdir(parents=True, exist_ok=True)
-        self.daemon = d
-        self.ctx = _dispatch.DaemonContext(d)
-
-    async def message(self, text: str, *, sender=OWNER, name="Robin", group=False) -> None:
-        self._ts += 1000
-        data: dict = {"message": text, "timestamp": self._ts}
-        if group:
-            data["groupInfo"] = {"groupId": GROUP, "type": "DELIVER"}
-        envelope = _parse_envelope(
-            json.dumps(
-                {
-                    "envelope": {
-                        "source": sender, "sourceNumber": sender, "sourceName": name,
-                        "timestamp": self._ts, "dataMessage": data,
-                    }
-                }
-            )
-        )
-        event = SignalEvent(
-            envelope=envelope, sender_name=name, actionable=not group or sender == OWNER
-        )
-        await self.daemon._pre_turn(event)
-        await _dispatch.handle_signal(self.ctx, [event])
-
-    async def finished_job(self) -> BackgroundTaskCompleteEvent:
-        while True:
-            event = await asyncio.wait_for(self.daemon._queue.get(), 60)
-            if isinstance(event, BackgroundTaskCompleteEvent):
-                await _dispatch.handle_background_task_complete(self.ctx, event)
-                return event
-
-    def events(self, name: str) -> list[dict]:
-        rows = map(json.loads, self.cfg.event_log_path.read_text().splitlines())
-        return [r for r in rows if r["event"] == name]
-
-    @property
-    def notes(self) -> str:
-        return "\n".join(
-            p.read_text() for p in (self.cfg.mind_dir / "inner" / "notes").glob("*.md")
-        )
+PI = {"harness": "pi-mono", "backend": "pi", "model": "fake/m"}
 
 
 @pytest.fixture
 def house(cfg, monkeypatch, tmp_path):
     def build(url: str) -> House:
         install(monkeypatch, tmp_path, url)
-        return House(cfg, monkeypatch, tmp_path)
+        return House(cfg, monkeypatch, tmp_path, PI)
 
     return build
 
