@@ -13,6 +13,7 @@ from alice_speaking.signal_group import GroupTurnACL
 from core.events import CapturingEmitter
 from core.kernel import KernelSpec
 from kernels import harness_tools
+from kernels.pi import kernel as pi_kernel
 from kernels.pi.kernel import PiKernel
 from kernels.tool_bridge import ToolBridge, claude_tool_call, run_pre_tool_hooks
 
@@ -81,6 +82,11 @@ def test_native_names_reach_hooks_as_claude_names() -> None:
         "Read", {"path": "/a", "file_path": "/a"},
     )
     assert claude_tool_call("mcp__harness__ReadPdf", {"path": "/a"})[0] == "Read"
+    # ``path`` is what these tools act on; a second name can't hide it.
+    both = {"path": "/secret", "file_path": "/posted"}
+    for name in ("read", "write", "edit", "mcp__harness__ReadPdf"):
+        assert claude_tool_call(name, both)[1]["file_path"] == "/secret"
+        assert claude_tool_call(name, {"file_path": "/posted"})[1]["file_path"] is None
     assert claude_tool_call("mcp__x__y", None) == ("mcp__x__y", {})
 
 
@@ -109,7 +115,7 @@ async def test_bridge_needs_the_token_and_binds_loopback() -> None:
     async with ToolBridge(_alice([]), allowed_tools=ALICE_TOOLS) as b:
         assert b.url.startswith("http://127.0.0.1:")
         async with httpx.AsyncClient(base_url=b.url) as c:
-            for path in ("/hello", "/gate", "/mcp/alice"):
+            for path in ("/hello", "/ready", "/gate", "/mcp/alice"):
                 assert (await c.post(path, json={})).status_code == 401
                 bad = {"authorization": "Bearer nope"}
                 assert (await c.post(path, json={}, headers=bad)).status_code == 401
@@ -239,6 +245,8 @@ async def test_real_pi_group_member_gets_conversation_only(tmp_path, monkeypatch
         ("edit", {"path": str(secret), "edits": [{"oldText": "top", "newText": "x"}]}),
         ("read", {"path": str(secret)}),
         ("read", {"path": f"{posted}/../secret.txt"}),
+        ("read", {"path": str(secret), "file_path": str(posted)}),
+        ("mcp__harness__ReadPdf", {"path": str(secret), "file_path": str(posted)}),
         ("grep", {"pattern": "secret", "path": str(tmp_path)}),
         ("find", {"pattern": "*", "path": str(tmp_path)}),
         ("mcp__harness__ReadPdf", {"path": str(secret)}),
@@ -279,6 +287,57 @@ async def test_real_pi_blocks_when_the_check_breaks(tmp_path, monkeypatch) -> No
         await _run(tmp_path, hooks=_hooks(boom))
         assert "Blocked" in api.tool_results()[-1]
     assert not marker.exists()
+
+
+@needs_pi
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "break_it",
+    [
+        lambda js: "export default (((",
+        lambda js: "export default function () {}",
+        lambda js: js.replace("for (const server of", 'throw new Error("x");\n\tfor (const server of'),
+        lambda js: js.replace("const verdict =", "process.exit(1);\n\t\t\tconst verdict ="),
+        lambda js: js.replace('await post("/ready", {});', ""),
+    ],
+    ids=["unparsable", "does nothing", "fails halfway", "dies when asked", "not ready"],
+)
+async def test_real_pi_stops_when_the_gate_is_broken(tmp_path, monkeypatch, break_it) -> None:
+    source = pathlib.Path(pi_kernel._alice_bridge_extension_path()).read_text()
+    broken = tmp_path / "broken.js"
+    broken.write_text(break_it(source))
+    assert broken.read_text() != source
+    monkeypatch.setattr(pi_kernel, "_alice_bridge_extension_path", lambda: str(broken))
+
+    async def fine(*_a):
+        return {}
+
+    marker = tmp_path / "ran"
+    script = [{"tools": [("bash", {"command": f"touch {marker}"})]}, {"text": "ok"}]
+    with FakeOpenAI(script) as api:
+        install(monkeypatch, tmp_path, api.url)
+        with pytest.raises(RuntimeError):
+            await _run(tmp_path, hooks=_hooks(fine))
+    assert not marker.exists()
+
+
+@needs_pi
+@pytest.mark.asyncio
+async def test_real_pi_is_stopped_if_it_does_not_ask(tmp_path, monkeypatch) -> None:
+    """Should a later pi rename the event the gate hangs on."""
+    source = pathlib.Path(pi_kernel._alice_bridge_extension_path()).read_text()
+    deaf = tmp_path / "deaf.js"
+    deaf.write_text(source.replace('pi.on("tool_call"', 'pi.on("renamed"'))
+    monkeypatch.setattr(pi_kernel, "_alice_bridge_extension_path", lambda: str(deaf))
+
+    async def fine(*_a):
+        return {}
+
+    script = [{"tools": [("bash", {"command": "true"})]}, {"text": "ok"}]
+    with FakeOpenAI(script) as api:
+        install(monkeypatch, tmp_path, api.url)
+        with pytest.raises(pi_kernel.PiGateMissing):
+            await _run(tmp_path, hooks=_hooks(fine))
 
 
 @needs_pi

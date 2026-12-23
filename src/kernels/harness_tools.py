@@ -232,6 +232,8 @@ async def _read_pdf(args: dict, cwd: Optional[str] = None) -> dict:
     path = pathlib.Path(os.path.expanduser(str(args.get("path") or "")))
     if cwd and not path.is_absolute():
         path = pathlib.Path(cwd) / path
+    # Without following "..", as the permission check reads it.
+    path = pathlib.Path(os.path.normpath(path))
     if not path.is_file():
         return _error(f"error: no such file: {path}")
     if shutil.which("pdftotext") is None:

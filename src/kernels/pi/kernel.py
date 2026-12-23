@@ -137,8 +137,8 @@ __all__ = ["PiGateMissing", "PiKernel", "PiTurnStalled", "pi_session_exists"]
 
 
 class PiGateMissing(RuntimeError):
-    """The permission gate extension did not load into pi. The run is
-    stopped: a turn without its gate must never reach a tool."""
+    """The permission gate extension did not load into pi, or pi doesn't ask
+    it. The run is stopped."""
 
 
 class PiTurnStalled(Exception):
@@ -736,6 +736,17 @@ class PiKernel:
                         raise PiGateMissing(
                             "pi started without its permission gate; turn stopped"
                         )
+                if (
+                    bridge is not None
+                    and bridge.gated
+                    and event.get("type") == "tool_execution_end"
+                    and not event.get("isError")
+                    and not bridge.was_checked(event.get("toolCallId"))
+                ):
+                    self._emit("pi_gate_bypassed", tool=event.get("toolName"))
+                    raise PiGateMissing(
+                        "pi ran a tool without asking the permission gate; turn stopped"
+                    )
                 if on_first_event is not None:
                     # Pi has finished startup (system prompt files read,
                     # stdin consumed) before it emits anything.

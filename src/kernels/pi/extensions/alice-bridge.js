@@ -106,4 +106,5 @@ export default async function aliceBridgeExtension(pi) {
 			});
 		}
 	}
+	await post("/ready", {});
 }

@@ -15,7 +15,9 @@ from typing import Literal, Optional
 
 __all__ = ["LOGIN_COMMAND", "PlanProblem", "classify"]
 
-LOGIN_COMMAND = "alice-chatgpt login"
+LOGIN_COMMAND = "codex login --device-auth"
+# The sign-in is handed to pi when the container starts.
+RESTART_COMMAND = "docker restart alice"
 USAGE_PAGE = "ChatGPT > Settings > Usage"
 
 _LIMIT = re.compile(
@@ -46,7 +48,7 @@ class PlanProblem:
             return (
                 "I can't reach ChatGPT because my sign-in has stopped working, so I "
                 "can't answer until it's renewed. On the computer I run on, open a "
-                f"terminal and run: {LOGIN_COMMAND}"
+                f"terminal and run: {LOGIN_COMMAND}\nThen restart me with: {RESTART_COMMAND}"
             )
         if self.workspace:
             return (

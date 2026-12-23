@@ -10,8 +10,9 @@ both over loopback HTTP for the length of one kernel run:
 * ``POST /gate`` — asks the spec's own ``PreToolUse`` hooks about one tool
   call. Answers ``{"allow": bool, "reason": str}``. Anything unexpected is
   a "no": the caller must treat every non-answer as a refusal too.
-* ``POST /hello`` — the harness-side gate reports that it is loaded. The
-  kernel refuses to run a gated turn whose gate never said hello.
+* ``POST /hello`` — the harness-side gate asks what there is to serve.
+* ``POST /ready`` — it has loaded completely. The kernel refuses to run a
+  gated turn whose gate never got this far.
 
 There is one extra server, ``harness``, for abilities Claude Code has built
 in and other harnesses lack (see :mod:`kernels.harness_tools`).
@@ -84,8 +85,10 @@ def claude_tool_call(name: str, tool_input: Any) -> tuple[str, dict]:
     """A harness's tool call in Claude Code's vocabulary."""
     args = dict(tool_input) if isinstance(tool_input, dict) else {}
     claude = _CLAUDE_NAMES.get(name, name)
-    if claude in ("Read", "Write", "Edit") and "file_path" not in args and "path" in args:
-        args["file_path"] = args["path"]
+    if claude != name and claude in ("Read", "Write", "Edit"):
+        # These tools act on ``path`` and ignore a stray ``file_path``, so
+        # the hooks must never judge the latter.
+        args["file_path"] = args.get("path")
     return claude, args
 
 
@@ -177,6 +180,8 @@ class ToolBridge:
         self.token = secrets.token_urlsafe(32)
         self.url = ""
         self.gate_ready = False
+        # Ids of the calls the gate let through (see :meth:`was_checked`).
+        self._passed: set[str] = set()
         self._server: Optional[_Server] = None
         self._task: Optional[asyncio.Task] = None
 
@@ -185,6 +190,11 @@ class ToolBridge:
     @property
     def gated(self) -> bool:
         return bool((self._hooks or {}).get("PreToolUse"))
+
+    def was_checked(self, tool_use_id: Any) -> bool:
+        """Whether the gate let this call through. False for a tool that ran
+        means the harness isn't asking."""
+        return str(tool_use_id) in self._passed
 
     @property
     def tool_names(self) -> list[str]:
@@ -210,6 +220,7 @@ class ToolBridge:
         app = Starlette(
             routes=[
                 Route("/hello", self._hello, methods=["POST"]),
+                Route("/ready", self._ready, methods=["POST"]),
                 Route("/gate", self._gate, methods=["POST"]),
                 Route("/mcp/{server}", self._mcp, methods=["POST"]),
             ]
@@ -257,8 +268,13 @@ class ToolBridge:
     async def _hello(self, request: Request) -> Response:
         if not self._authorized(request):
             return Response(status_code=401)
-        self.gate_ready = True
         return JSONResponse({"servers": sorted(self._tools), "gated": self.gated})
+
+    async def _ready(self, request: Request) -> Response:
+        if not self._authorized(request):
+            return Response(status_code=401)
+        self.gate_ready = True
+        return JSONResponse({})
 
     async def _gate(self, request: Request) -> Response:
         if not self._authorized(request):
@@ -271,11 +287,14 @@ class ToolBridge:
         except Exception:  # noqa: BLE001
             return JSONResponse({"allow": False, "reason": "Blocked: unreadable tool call."})
         if raw_name in _SELF_GATED:
+            self._passed.add(str(call_id))
             return JSONResponse({"allow": True})
         name, args = claude_tool_call(raw_name, raw_input)
         reason = await run_pre_tool_hooks(
             self._hooks, name, args, tool_use_id=call_id, cwd=self._cwd
         )
+        if reason is None:
+            self._passed.add(str(call_id))
         return JSONResponse({"allow": reason is None, "reason": reason or ""})
 
     async def _mcp(self, request: Request) -> Response:
