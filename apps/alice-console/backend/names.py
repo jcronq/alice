@@ -7,17 +7,16 @@ only on a high-confidence match:
 * one edit away from exactly one household name of 5+ letters, same first
   and last letter ("Kathie" → "Katie").
 
-Household names: ``ALICE_CONSOLE_HOUSEHOLD_NAMES`` (default
-``DEFAULT_NAMES``) plus everyone enrolled for voice ID. A word that is itself a
-household name is never changed. Never logs text.
+Household names: ``ALICE_CONSOLE_HOUSEHOLD_NAMES`` plus everyone enrolled for
+voice ID. Both knobs live in the host's console.env and default to empty: real
+names stay out of the repo. A word that is itself a household name is never
+changed. Never logs text.
 """
 from __future__ import annotations
 
 import os
 import re
 
-DEFAULT_NAMES = "Addie,Katie,Jason"
-DEFAULT_FIXES = "Annie=Addie,Anne=Addie"
 _WORD = re.compile(r"\b[A-Z][a-z]{2,}\b")
 
 
@@ -26,7 +25,7 @@ def _split(raw: str) -> list[str]:
 
 
 def household() -> list[str]:
-    names = _split(os.environ.get("ALICE_CONSOLE_HOUSEHOLD_NAMES", DEFAULT_NAMES))
+    names = _split(os.environ.get("ALICE_CONSOLE_HOUSEHOLD_NAMES", ""))
     try:
         from . import speaker as _speaker
         for slug, v in (_speaker.enrolled() or {}).items():
@@ -43,7 +42,7 @@ def household() -> list[str]:
 
 def fixes(names: list[str]) -> dict[str, str]:
     out = {}
-    for pair in _split(os.environ.get("ALICE_CONSOLE_STT_NAME_FIXES", DEFAULT_FIXES)):
+    for pair in _split(os.environ.get("ALICE_CONSOLE_STT_NAME_FIXES", "")):
         a, _, b = pair.partition("=")
         a, b = a.strip().capitalize(), b.strip().capitalize()
         if a and b in names and a not in names:

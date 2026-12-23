@@ -217,3 +217,17 @@ def test_name_correction_high_confidence_only(monkeypatch):
     assert names.correct("Annie is here", ["Katie", "Jason"]) == "Annie is here"
     monkeypatch.setenv("ALICE_CONSOLE_STT_NAME_FIXES", "")
     assert names.correct("Annie is here", H) == "Annie is here"
+
+
+def test_household_names_default_empty(monkeypatch):
+    """No names ship in the code: unset knobs leave only the enrolled voices."""
+    from backend import speaker
+
+    monkeypatch.delenv("ALICE_CONSOLE_HOUSEHOLD_NAMES", raising=False)
+    monkeypatch.delenv("ALICE_CONSOLE_STT_NAME_FIXES", raising=False)
+    monkeypatch.setattr(speaker, "enrolled", lambda: {})
+    assert names.household() == [] and names.fixes(["Junie"]) == {}
+    assert names.correct("Kathie said June was late") == "Kathie said June was late"
+    monkeypatch.setenv("ALICE_CONSOLE_HOUSEHOLD_NAMES", "Junie,Katie")
+    monkeypatch.setenv("ALICE_CONSOLE_STT_NAME_FIXES", "June=Junie")
+    assert names.correct("Kathie said June was late") == "Katie said Junie was late"

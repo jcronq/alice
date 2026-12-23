@@ -181,7 +181,7 @@ def test_new_concept_creates_atomic_note(vault: pathlib.Path) -> None:
 def test_concept_duplicate_slug_merges_dated_section(vault: pathlib.Path) -> None:
     """Re-dropping a note with the same slug appends, doesn't overwrite.
 
-    Retry semantics: a prior tick already consumed ``mike.md`` (so it
+    Retry semantics: a prior tick already consumed ``sam.md`` (so it
     sits under ``.consumed/<date>/``). The current tick sees the same
     filename in the inbox and the same slug in the vault — that's a
     crash-retry, not a genuine collision, so the existing merge
@@ -189,9 +189,9 @@ def test_concept_duplicate_slug_merges_dated_section(vault: pathlib.Path) -> Non
     """
     target_dir = vault / "cortex-memory" / "people"
     target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / "mike.md"
+    target = target_dir / "sam.md"
     target.write_text(
-        "---\ntitle: Mike\ntags: [person]\ncreated: 2026-04-01\n---\n\n# Mike\n\nJason's younger brother.\n",
+        "---\ntitle: Sam\ntags: [person]\ncreated: 2026-04-01\n---\n\n# Sam\n\nPlays chess on Tuesdays.\n",
         encoding="utf-8",
     )
 
@@ -199,24 +199,24 @@ def test_concept_duplicate_slug_merges_dated_section(vault: pathlib.Path) -> Non
     today = datetime.date.today().isoformat()
     consumed_dir = vault / "inner" / "notes" / ".consumed" / today
     consumed_dir.mkdir(parents=True, exist_ok=True)
-    (consumed_dir / "mike.md").write_text(
+    (consumed_dir / "sam.md").write_text(
         "---\ntag: person\n---\n\nPrior consumed copy.\n", encoding="utf-8"
     )
 
     _drop_note(
         vault,
-        "mike.md",
-        "---\ntag: person\n---\n\nLives in Utah. Helps with Plex questions.\n",
+        "sam.md",
+        "---\ntag: person\n---\n\nLives in Oregon. Asks about printers.\n",
     )
     report = stage_b.run(vault)
     assert report.routed_concept == 1
 
     text = target.read_text(encoding="utf-8")
     # Original content preserved.
-    assert "Jason's younger brother." in text
+    assert "Plays chess on Tuesdays." in text
     # Merge section appended with today's date.
     assert f"## Update {today}" in text
-    assert "Lives in Utah." in text
+    assert "Lives in Oregon." in text
 
 
 def test_concept_same_folder_genuine_collision_renames_existing(

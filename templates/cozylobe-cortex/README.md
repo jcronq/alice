@@ -18,7 +18,7 @@ onboarding CLI (`scripts/cozylobe_cortex_onboard.py`) on first run.
 | --------------- | ------------------------------------------------------------------ |
 | `rooms/`        | One note per room (name, adjacency, sensors that cover it)         |
 | `sensors/`      | One note per motion sensor (entity_id, room, kind, install date)   |
-| `people/`       | Jason, Katie, Mike, unknown — time-of-day patterns                 |
+| `people/`       | Residents, regular visitors, unknown — time-of-day patterns        |
 | `destinations/` | Semantic locations (kitchen at 07:00 = breakfast)                  |
 | `trajectories/` | Observed room sequences with weights (initially empty)             |
 | `guesses/`      | Current and recent positional inferences (initially empty)         |

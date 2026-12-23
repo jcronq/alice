@@ -362,7 +362,7 @@ def test_to_kernel_result_with_timeout_marks_error() -> None:
 # ---------------------------------------------------------------------
 
 
-def _codex_quota_message_end(session_id: str = "sess-doug") -> list[dict]:
+def _codex_quota_message_end(session_id: str = "sess-quota") -> list[dict]:
     """A captured-shape message_end carrying codex's usage-limit error.
     Session is pre-seeded so the result event also carries the session
     id (that's how a real turn would arrive)."""
@@ -419,7 +419,7 @@ def test_message_end_stop_reason_error_emits_pi_backend_error_event() -> None:
     be = backend_errors[0]
     assert be["stop_reason"] == "error"
     assert "ChatGPT usage limit" in be["message"]
-    assert be["session_id"] == "sess-doug"
+    assert be["session_id"] == "sess-quota"
 
 
 def test_message_end_stop_reason_error_result_event_carries_error_fields() -> None:

@@ -773,10 +773,10 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   track state, and logs it to the console. Browser pass (an init script makes getUserMedia act like iOS):
   `python3 apps/alice-console/scripts/verify_audio_session.py --out /tmp/session-shots [--webkit]`.
 - **Household names** (`backend/names.py`): after STT, capitalized words that are an explicit
-  alias (`ALICE_CONSOLE_STT_NAME_FIXES`, e.g. `June=Junie`; default `DEFAULT_FIXES`) or one edit from exactly
+  alias (`ALICE_CONSOLE_STT_NAME_FIXES`, e.g. `June=Junie`; default none) or one edit from exactly
   one 5+-letter household name with the same first/last letter are replaced. Names:
-  `ALICE_CONSOLE_HOUSEHOLD_NAMES` (default `DEFAULT_NAMES`) + enrolled voices. Clips keep the
-  raw text. Set the fixes knob empty to turn aliases off.
+  `ALICE_CONSOLE_HOUSEHOLD_NAMES` (default none) + enrolled voices. Clips keep the
+  raw text. Both are set per host in `console.env`.
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
   live LLM resource. STT is NVIDIA Parakeet TDT 0.6B **v2, English-only** (int8 ONNX via
   onnx-asr, 8 threads, CC-BY-4.0 weights); `ALICE_CONSOLE_STT=whisper` falls back to
