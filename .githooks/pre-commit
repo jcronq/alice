@@ -13,7 +13,11 @@ set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
 
-python3 "$repo_root/scripts/check_phone_numbers.py" --staged
+# Worktrees share this hook, and older branches don't have the script yet.
+phone_check="$repo_root/scripts/check_phone_numbers.py"
+if [[ -f "$phone_check" ]]; then
+    python3 "$phone_check" --staged
+fi
 
 # Collect staged markdown files (Added / Copied / Modified / Renamed).
 staged=$(git diff --cached --name-only --diff-filter=ACMR \
