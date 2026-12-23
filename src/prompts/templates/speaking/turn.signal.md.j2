@@ -27,4 +27,4 @@
 ---
 {{ capability }}
 
-To reply, call the `send_message` tool (recipient='self' to reply to the sender, a principal id from the address book to reach someone else, or an E.164 number; message=your reply text). Returning text alone will NOT send. If there's nothing to say, let the turn close silently.
+To reply, call the `send_message` tool (recipient='self' to reply to the sender, a principal id from the address book to reach someone else, or an E.164 number; message=your reply text). Returning text alone will NOT send. If there's nothing to say, let the turn close silently: a 👍 then goes on {{ sender_name }}'s last message for you, which reads as "got it". That's wrong for a question, a request you haven't done, or bad news: reply, or call `react` with a fitting emoji (❤️, 😢) instead.

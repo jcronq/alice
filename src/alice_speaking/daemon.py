@@ -318,6 +318,7 @@ class SpeakingDaemon:
                 cfg,
                 address_book=self.address_book,
                 sender=self._send_message,
+                reactor=self._react,
                 personae=self._personae,
                 worker_steer=self._steer_worker,
                 worker_lister=self._list_workers,
@@ -342,6 +343,10 @@ class SpeakingDaemon:
         # _send_message records the most recent outbound text here so the
         # turn_log entry can attach it (Layer 2 bootstrap relies on this).
         self._turn_last_outbound: Optional[str] = None
+        # Signal turns: the message a reaction goes on, as (chat, author,
+        # timestamp), and the timestamp of the one Alice reacted to herself.
+        self._react_target: Optional[tuple[ChannelRef, str, int]] = None
+        self._turn_reacted_ts: Optional[int] = None
         # Current turn kind — set by _handle_signal/_handle_surface/
         # _handle_emergency/_handle_cli at entry, reset in finally.
         # _send_message uses this to decide whether to honor quiet hours:
@@ -790,6 +795,7 @@ class SpeakingDaemon:
             compaction=self.compaction,
             cli_transport=self.cli_transport,
             turn_did_send_getter=lambda: self._turn_did_send,
+            may_stay_silent_getter=lambda: self._current_turn_kind == "signal",
             current_reply_channel_getter=lambda: self._current_reply_channel,
             # Resolve transport name → instance for the lifecycle handler.
             # Same registry shape as the OutboxRouter above, evaluated
@@ -976,6 +982,7 @@ class SpeakingDaemon:
         self._turn_last_outbound = None
         if not silent:
             prompt = _with_unseen_group_context(self, prompt)
+        self._turn_reacted_ts = None
         # A live (non-silent) kernel run is what a Send-now chat correction
         # may be injected into — any turn kind, incl. a background-task
         # completion with no channel; never compaction / idle flush.
@@ -1873,6 +1880,10 @@ class SpeakingDaemon:
                 continue
             env = event.envelope
             channel = ChannelRef(transport="signal", address=env.source, durable=True)
+            target = getattr(self, "_react_target", None)
+            if target is not None and target[0] == channel:
+                # She has read a newer message: reactions go on that one.
+                self._react_target = (channel, env.source, env.timestamp)
             with contextlib.suppress(RuntimeError):
                 asyncio.get_running_loop().create_task(
                     sig.set_message_state(channel, env.timestamp, "received"),
@@ -3141,6 +3152,23 @@ class SpeakingDaemon:
             and text.lstrip().startswith("STATUS ")
         ):
             self._deliver_status_to_peer_inbox(peer_inbox, text)
+
+    async def _react(self, emoji: str) -> None:
+        """The ``react`` tool: react to the Signal message this turn is
+        answering. There is no recipient to choose, so a group member's
+        turn can't reach outside its group."""
+        target = self._react_target
+        if target is None or self.signal_transport is None:
+            raise RuntimeError("react only works while answering a Signal message")
+        channel, author, timestamp = target
+        # Set even if the send fails: she chose this emoji over a 👍.
+        self._turn_reacted_ts = timestamp
+        ok = await self.signal_transport.react(
+            channel, timestamp, emoji, target_author=author
+        )
+        self.events.emit("signal_react", channel=channel.address, emoji=emoji, ok=ok)
+        if not ok:
+            raise RuntimeError("Signal didn't accept the reaction")
 
     def _deliver_status_to_peer_inbox(self, inbox: ChannelRef, text: str) -> None:
         """Also deliver a STATUS reply to a scoped peer's A2A inbox.
