@@ -41,7 +41,7 @@ def test_from_mapping_happy_path():
         {
             "forwards": [
                 {
-                    "senders": ["+14357091396", "+14357091400"],
+                    "senders": ["+15555550103", "+15555550104"],
                     "target": "http://10.200.0.2:7878",
                     "label": "grandparents-home",
                 }
@@ -50,7 +50,7 @@ def test_from_mapping_happy_path():
     )
     assert len(cfg.forwards) == 1
     rule = cfg.forwards[0]
-    assert rule.senders == frozenset({"+14357091396", "+14357091400"})
+    assert rule.senders == frozenset({"+15555550103", "+15555550104"})
     assert rule.target == "http://10.200.0.2:7878"
     assert rule.label == "grandparents-home"
 
@@ -60,7 +60,7 @@ def test_from_mapping_strips_whitespace_senders():
         {
             "forwards": [
                 {
-                    "senders": [" +14357091396 "],
+                    "senders": [" +15555550103 "],
                     "target": "http://10.200.0.2:7878 ",
                     "label": " grandparents-home ",
                 }
@@ -68,7 +68,7 @@ def test_from_mapping_strips_whitespace_senders():
         }
     )
     rule = cfg.forwards[0]
-    assert rule.senders == frozenset({"+14357091396"})
+    assert rule.senders == frozenset({"+15555550103"})
     assert rule.target == "http://10.200.0.2:7878"
     assert rule.label == "grandparents-home"
 
@@ -118,13 +118,13 @@ def test_lookup_returns_matching_rule():
     cfg = SignalDispatchConfig(
         forwards=(
             ForwardRule(
-                senders=frozenset({"+14357091396"}),
+                senders=frozenset({"+15555550103"}),
                 target="http://10.200.0.2:7878",
                 label="grandparents-home",
             ),
         )
     )
-    assert cfg.lookup("+14357091396").label == "grandparents-home"
+    assert cfg.lookup("+15555550103").label == "grandparents-home"
     assert cfg.lookup("+15555550001") is None
 
 
@@ -169,7 +169,7 @@ def test_infra_config_loads_signal_dispatch(
                     "dispatch": {
                         "forwards": [
                             {
-                                "senders": ["+14357091396"],
+                                "senders": ["+15555550103"],
                                 "target": "http://10.200.0.2:7878",
                                 "label": "grandparents-home",
                             }
@@ -193,7 +193,7 @@ def test_infra_config_loads_signal_dispatch(
     assert cfg.signal_dispatch.forwards
     rule = cfg.signal_dispatch.forwards[0]
     assert rule.target == "http://10.200.0.2:7878"
-    assert "+14357091396" in rule.senders
+    assert "+15555550103" in rule.senders
 
 
 def test_infra_config_missing_signal_dispatch_is_empty(
@@ -232,8 +232,8 @@ def test_infra_config_missing_signal_dispatch_is_empty(
 def test_build_forward_payload_structure():
     payload = build_forward_payload(
         body="hi alice",
-        sender="+14357091396",
-        sender_name="Carolyn Cronquist",
+        sender="+15555550103",
+        sender_name="Carol Example",
         timestamp_ms=1_700_000_000_000,
         label="grandparents-home",
     )
@@ -252,8 +252,8 @@ def test_build_forward_payload_structure():
     # Metadata lives on both the message and the envelope so either
     # inspection point sees it.
     for meta in (message["metadata"], params["metadata"]):
-        assert meta["signal_sender"] == "+14357091396"
-        assert meta["signal_sender_name"] == "Carolyn Cronquist"
+        assert meta["signal_sender"] == "+15555550103"
+        assert meta["signal_sender_name"] == "Carol Example"
         assert meta["signal_timestamp"] == 1_700_000_000_000
         assert meta["dispatch_label"] == "grandparents-home"
 
@@ -302,7 +302,7 @@ def test_forward_payload_includes_attachments(tmp_path: pathlib.Path):
     payload = build_forward_payload(
         body="look at this",
         sender="+1",
-        sender_name="Carolyn",
+        sender_name="Carol",
         timestamp_ms=1,
         label="l",
         attachments=[attachment],
@@ -319,8 +319,8 @@ def test_forward_payload_includes_attachments(tmp_path: pathlib.Path):
 def test_build_forward_payload_empty_body_renders_empty_text():
     payload = build_forward_payload(
         body="",
-        sender="+14357091396",
-        sender_name="Carolyn",
+        sender="+15555550103",
+        sender_name="Carol",
         timestamp_ms=1,
         label="l",
     )
@@ -347,7 +347,7 @@ async def test_forward_to_a2a_calls_injected_poster():
         rule=rule,
         body="hello",
         sender="+1",
-        sender_name="Carolyn",
+        sender_name="Carol",
         timestamp_ms=99,
         http_post=fake_post,
     )
@@ -507,7 +507,7 @@ async def _run_producer_once(
 
 
 _FORWARD_RULE = ForwardRule(
-    senders=frozenset({"+14357091396"}),
+    senders=frozenset({"+15555550103"}),
     target="http://10.200.0.2:7878",
     label="grandparents-home",
 )
@@ -519,7 +519,7 @@ async def test_forwarded_sender_hits_poster_not_inbox(
     monkeypatch: pytest.MonkeyPatch,
 ):
     envelopes = [
-        SignalEnvelope(timestamp=10, source="+14357091396", body="hi alice"),
+        SignalEnvelope(timestamp=10, source="+15555550103", body="hi alice"),
     ]
     transport, captured = await _run_producer_once(
         envelopes, _DISPATCH, monkeypatch=monkeypatch
@@ -534,7 +534,7 @@ async def test_forwarded_sender_hits_poster_not_inbox(
     )
     assert (
         payload["params"]["message"]["metadata"]["signal_sender"]
-        == "+14357091396"
+        == "+15555550103"
     )
 
 
@@ -573,7 +573,7 @@ async def test_forward_failure_sends_unreachable_and_drops(
     envelopes = [
         SignalEnvelope(
             timestamp=12,
-            source="+14357091396",
+            source="+15555550103",
             body="SECRET-BODY-CONTENT",
         ),
     ]
@@ -594,7 +594,7 @@ async def test_forward_failure_sends_unreachable_and_drops(
     # An unreachable notice was sent back to the original sender.
     assert len(transport._signal.sends) == 1
     recipient, text = transport._signal.sends[0]
-    assert recipient == "+14357091396"
+    assert recipient == "+15555550103"
     assert "reach" in text.lower()
     # A log line records the failure so operators can trace it.
     msgs = "\n".join(rec.message for rec in caplog.records)
@@ -604,7 +604,7 @@ async def test_forward_failure_sends_unreachable_and_drops(
     assert len(surfaces) == 1, f"expected one surface file, got {surfaces}"
     surface_text = surfaces[0].read_text()
     assert "type: signal-forward-failure" in surface_text
-    assert "+14357091396" in surface_text  # sender number is metadata
+    assert "+15555550103" in surface_text  # sender number is metadata
     assert "grandparents-home" in surface_text  # label is metadata
     assert "http://10.200.0.2:7878" in surface_text  # target is metadata
     assert "RuntimeError" in surface_text  # error class is metadata
@@ -622,8 +622,8 @@ async def test_empty_dispatch_preserves_existing_behaviour(
     normal Signal path (sender -> local inbox) must be unchanged.
     """
     envelopes = [
-        SignalEnvelope(timestamp=13, source="+14357091512", body="jason here"),
-        SignalEnvelope(timestamp=14, source="+15857544003", body="katie here"),
+        SignalEnvelope(timestamp=13, source="+15555550100", body="jason here"),
+        SignalEnvelope(timestamp=14, source="+15555550101", body="katie here"),
     ]
     transport, captured = await _run_producer_once(
         envelopes, SignalDispatchConfig(), monkeypatch=monkeypatch
@@ -645,17 +645,17 @@ def test_a2a_build_prompt_signal_forward_branch():
         stamp="Friday, November 20, 2026 at 3:00 PM EST",
         text="hi alice",
         metadata={
-            "signal_sender": "+14357091396",
-            "signal_sender_name": "Carolyn Cronquist",
+            "signal_sender": "+15555550103",
+            "signal_sender_name": "Carol Example",
             "dispatch_label": "grandparents-home",
         },
     )
-    assert "Carolyn Cronquist" in prompt
-    assert "+14357091396" in prompt
+    assert "Carol Example" in prompt
+    assert "+15555550103" in prompt
     # The forwarded branch steers Alice to reply by Signal number
     # (the template also includes a "do NOT reply with recipient='self'"
     # negative-cue line, so we only assert the positive directive).
-    assert "recipient='+14357091396'" in prompt
+    assert "recipient='+15555550103'" in prompt
     assert "Do NOT reply with `recipient='self'`" in prompt
 
 
@@ -698,7 +698,7 @@ async def test_produce_forwards_attachments_to_a2a(
     envelopes = [
         SignalEnvelope(
             timestamp=20,
-            source="+14357091396",
+            source="+15555550103",
             body="see this",
             attachments=[attachment],
         )
@@ -786,7 +786,7 @@ def test_signal_dispatch_hot_reload_picks_up_new_forwards(
                     "dispatch": {
                         "forwards": [
                             {
-                                "senders": ["+14357091396"],
+                                "senders": ["+15555550103"],
                                 "target": "http://10.200.0.2:7878",
                                 "label": "grandparents-home",
                             }
@@ -806,7 +806,7 @@ def test_signal_dispatch_hot_reload_picks_up_new_forwards(
     # Hot-reload must have swapped signal_dispatch — the sender now
     # resolves via the new ruleset without a container restart.
     assert len(shim.cfg.signal_dispatch.forwards) == 1
-    rule = shim.cfg.signal_dispatch.lookup("+14357091396")
+    rule = shim.cfg.signal_dispatch.lookup("+15555550103")
     assert rule is not None
     assert rule.target == "http://10.200.0.2:7878"
     assert rule.label == "grandparents-home"
@@ -861,7 +861,7 @@ async def test_forwarded_sender_presents_identity_token(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.delenv("ALICE_A2A_IDENTITY_TOKEN", raising=False)
-    envelopes = [SignalEnvelope(timestamp=11, source="+14357091396", body="hi")]
+    envelopes = [SignalEnvelope(timestamp=11, source="+15555550103", body="hi")]
     transport, captured = await _run_producer_once(
         envelopes, _DISPATCH, monkeypatch=monkeypatch, identity_token="relay-tok"
     )
@@ -874,7 +874,7 @@ async def test_forwarded_sender_without_token_stays_anonymous(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.delenv("ALICE_A2A_IDENTITY_TOKEN", raising=False)
-    envelopes = [SignalEnvelope(timestamp=12, source="+14357091396", body="hi")]
+    envelopes = [SignalEnvelope(timestamp=12, source="+15555550103", body="hi")]
     transport, captured = await _run_producer_once(
         envelopes, _DISPATCH, monkeypatch=monkeypatch
     )

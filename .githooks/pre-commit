@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Pre-commit: lint staged markdown files for YAML-frontmatter validity.
+# Pre-commit: refuse real phone numbers (scripts/check_phone_numbers.py), then
+# lint staged markdown files for YAML-frontmatter validity.
 #
 # Motivated by alice-mind commit 4f180ad (2026-05-20), where an unquoted
 # multi-word value containing colons slipped through into master because
@@ -11,6 +12,12 @@
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
+
+# Worktrees share this hook, and older branches don't have the script yet.
+phone_check="$repo_root/scripts/check_phone_numbers.py"
+if [[ -f "$phone_check" ]]; then
+    python3 "$phone_check" --staged
+fi
 
 # Collect staged markdown files (Added / Copied / Modified / Renamed).
 staged=$(git diff --cached --name-only --diff-filter=ACMR \

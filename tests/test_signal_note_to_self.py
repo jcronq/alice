@@ -18,7 +18,7 @@ from alice_speaking.infra.signal_rpc import SignalRPC, _parse_envelope
 
 ME = "+15555550100"
 OTHER = "+15555550199"
-UUID = "184b7dd7-3315-4a8c-b7e8-df9010762d09"
+UUID = "00000000-0000-4000-8000-000000000002"
 
 
 def _sync_line(

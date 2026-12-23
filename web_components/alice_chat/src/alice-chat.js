@@ -4237,7 +4237,7 @@ export class AliceChatElement extends HTMLElement {
       const input = document.createElement("input");
       input.type = "text";
       input.className = "sheet-input";
-      input.placeholder = "Their name (e.g. Addie)";
+      input.placeholder = "Their name (e.g. Junie)";
       input.maxLength = 40;
       const save = this._btn("Save", "primary", () => input.value.trim() && pick(input.value.trim()), "who-save");
       input.addEventListener("keydown", (e) => { if (e.key === "Enter" && input.value.trim()) pick(input.value.trim()); });

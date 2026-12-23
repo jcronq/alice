@@ -238,7 +238,7 @@ class SignalTransport:
         self.group_rate_limiter = signal_group.GroupRateLimiter()
         # (group_id, source) pairs already logged as group-only principals.
         self._group_principals_seen: set[tuple[str, str]] = set()
-        # group id -> display name ("The Cult of Ghibbles"), from the
+        # group id -> display name ("The Example Group"), from the
         # envelope or signal-cli ``listGroups``. Lookups on a miss are
         # throttled to one per GROUP_NAME_RETRY_S.
         self._group_names: dict[str, str] = {}

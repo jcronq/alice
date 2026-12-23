@@ -13,8 +13,8 @@ from starlette.testclient import TestClient
 from alice_speaking import _dispatch, signal_outbound as so
 from alice_speaking.infra.signal_outbound_proxy import build_app
 
-JASON = "+14357091512"
-KATIE = "+15857544003"
+JASON = "+15555550100"
+KATIE = "+15555550101"
 UTC = dt.timezone.utc
 
 
@@ -23,7 +23,7 @@ def _send(rid, msg, to=JASON):
         "jsonrpc": "2.0",
         "method": "send",
         "id": rid,
-        "params": {"account": "+15853109661", "message": msg, "recipients": [to]},
+        "params": {"account": "+15555550110", "message": msg, "recipients": [to]},
     }
 
 

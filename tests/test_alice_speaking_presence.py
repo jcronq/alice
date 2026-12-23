@@ -204,7 +204,7 @@ def _signal_channel():
     from alice_speaking.transports import ChannelRef
 
     return ChannelRef(
-        transport="signal", address="+14357091512", durable=True
+        transport="signal", address="+15555550100", durable=True
     )
 
 

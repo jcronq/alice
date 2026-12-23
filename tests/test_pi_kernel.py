@@ -644,7 +644,7 @@ def test_pi_kernel_argv_session_dir_unavailable_falls_back_to_no_session(
 ) -> None:
     """If the session-dir can't be created (read-only mount, perm
     denied), PiKernel must degrade to ephemeral ``--no-session``
-    rather than crash the turn — Carolyn's reply still goes out
+    rather than crash the turn — Carol's reply still goes out
     even if persistence breaks."""
     # Point at a path whose *parent* is a regular file — mkdir can't
     # create a subdir under it, so the OSError path fires.

@@ -158,10 +158,10 @@ def scan_signal_log_for_delivery_receipt(
 
     A receipt in the signal-cli daemon log looks like::
 
-        {"envelope": {"source": "+14357091512", ...,
+        {"envelope": {"source": "+15555550100", ...,
            "receiptMessage": {"isDelivery": true,
                               "timestamps": [1797310357937]}},
-         "account": "+15853109661"}
+         "account": "+15555550110"}
 
     where ``timestamps`` are the message timestamps the recipient is
     acknowledging. A receipt only counts when an acked timestamp is in

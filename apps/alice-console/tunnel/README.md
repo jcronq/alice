@@ -13,7 +13,7 @@ and the household's secrets. A console compromise is a compromise of all of
 it. Two independent gates are required on the internet:
 
 1. **Cloudflare Access** at the edge. Requests that aren't signed in never
-   reach aimax1. Identity: Google login restricted to `jcronq@gmail.com`.
+   reach aimax1. Identity: Google login restricted to the owner's Google account.
    Google sign-in can use his phone's passkey or biometrics. Email OTP is the
    fallback. Both are on the free Zero Trust plan.
 2. **The console's own login** (password + passkey), which must stand alone if
@@ -30,7 +30,7 @@ Organizations, Identity Providers, and Groups › Edit* and drops it at
    (keep One-time PIN as a backup).
 2. Access → Applications → Add self-hosted app `alice-console`, domain
    `console.jcronq.com`, session 24h. Policy `jason-only`: Allow, Include
-   Emails = `jcronq@gmail.com`. Nothing else.
+   Emails = the owner's Google account. Nothing else.
 3. Networks → Tunnels → Create `alice-console` (cloudflared). Public hostname
    `console.jcronq.com` → `http://127.0.0.1:8089`. Copy the connector token.
 4. On aimax1: `umask 077; echo TUNNEL_TOKEN=<token> > ~/.config/alice-console/tunnel.env`,

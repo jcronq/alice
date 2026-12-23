@@ -8,7 +8,7 @@ A2A *server*; peers POST text tasks to her and stream replies. That
 asymmetry is the wrong shape for the main-alice ↔ grand-alice pairing:
 either Alice should be able to initiate. A grandparents-home instance
 nudging main Alice when something interesting happens, or main Alice
-pinging grand-alice to ask "Carolyn home yet?", both need the same
+pinging grand-alice to ask "Carol home yet?", both need the same
 request/response shape just pointed the other way.
 
 ## Design

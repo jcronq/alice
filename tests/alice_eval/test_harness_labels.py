@@ -244,7 +244,7 @@ class TestOfflineScoringRoundTrip:
         label = {
             "turn_id": "bad", "channel": "signal", "action_required": True,
             "acceptable_ack_only": False, "expected_tools": ["send_message"],
-            "inbound": "just fix things and get it working",
+            "inbound": "please just fix it",
             "historical_outbound": "👍",
         }
         rows = score_label_results([label], [offline_result(label)])

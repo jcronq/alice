@@ -6,16 +6,16 @@ from eval.pii import redact
 
 
 def test_redact_e164_phone_number():
-    text = "call me at +14357091512 when you can"
+    text = "call me at +15555550100 when you can"
     out = redact(text)
-    assert "+14357091512" not in out
+    assert "+15555550100" not in out
     assert "[REDACTED_PHONE]" in out
 
 
 def test_redact_dashed_phone_number():
-    text = "ring 435-709-1512 tonight"
+    text = "ring 555-555-0100 tonight"
     out = redact(text)
-    assert "435-709-1512" not in out
+    assert "555-555-0100" not in out
     assert "[REDACTED_PHONE]" in out
 
 

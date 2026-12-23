@@ -228,7 +228,7 @@ def test_load_parses_acts_on_behalf_of_and_renders_proxy_header(
           jcronq:
             display_name: Jason
             channels:
-              - {transport: signal, address: "+14357091512", preferred: true}
+              - {transport: signal, address: "+15555550100", preferred: true}
           host_agent:
             display_name: host-agent
             acts_on_behalf_of: jcronq
@@ -242,7 +242,7 @@ def test_load_parses_acts_on_behalf_of_and_renders_proxy_header(
     assert host.acts_on_behalf_of == "jcronq"
     assert book.acts_on_behalf_of_for("cli", "1000") == "Jason"
     # Operator's own principal speaks for themselves — no delegation.
-    assert book.acts_on_behalf_of_for("signal", "+14357091512") is None
+    assert book.acts_on_behalf_of_for("signal", "+15555550100") is None
 
     rendered = load_prompt(
         "speaking.turn.cli",

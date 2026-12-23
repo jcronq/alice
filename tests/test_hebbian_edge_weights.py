@@ -79,7 +79,7 @@ VAULT_NOTES: list[tuple[str, str, str]] = [
     (
         "signal-ref",
         "---\ntitle: Signal messaging reference\ntags: [reference, messaging]\nnote_type: reference\ncreated: 2026-04-20\naccess_count: 85\n---\n",
-        "Signal messaging: account +15853109661, daemon port 8080, JSON-RPC API.",
+        "Signal messaging: account +15555550110, daemon port 8080, JSON-RPC API.",
     ),
     (
         "fitness-notes",

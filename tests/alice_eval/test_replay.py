@@ -23,9 +23,9 @@ from eval.replay import Candidate, ReplayResult
 def synthetic_turn():
     return {
         "ts": 1_779_131_000.0,
-        "sender_number": "+14357091512",
+        "sender_number": "+15555550100",
         "sender_name": "Jason",
-        "inbound": "ping me at +14357091512 please",
+        "inbound": "ping me at +15555550100 please",
         "outbound": "ok",
         "error": None,
         "turn_id": "turn_1779131000000",
@@ -95,7 +95,7 @@ def candidates():
 
 def test_build_messages_redacts_phone(synthetic_turn):
     messages = replay.build_messages(synthetic_turn, [synthetic_turn])
-    assert "+14357091512" not in messages[-1]["content"]
+    assert "+15555550100" not in messages[-1]["content"]
     assert "[REDACTED_PHONE]" in messages[-1]["content"]
 
 

@@ -5,9 +5,9 @@
 
 ## Problem
 
-Jason's shared Alice Signal account (`+15853109661`) accepts inbound
+Jason's shared Alice Signal account (`+15555550110`) accepts inbound
 messages from a growing set of family members. Some of those senders
-(Carolyn and Doug Cronquist — Jason's parents) belong to a separate
+(relatives in another household) belong to a separate
 Alice deployment on their own network (`grandparents-home`,
 `10.200.0.2` over WireGuard) with its own vault, principals, and
 tool set. Handling their messages on the main Alice conflates two
@@ -41,7 +41,7 @@ main container's signal-cli RPC endpoint (`SIGNAL_API=http://10.200.0.1:8080`).
                                                             |
                                                             v
                                                           Signal
-                                                          (reply to Carolyn)
+                                                          (reply to Carol)
 ```
 
 The reverse-path is a plain Signal outbound that happens to go
@@ -59,7 +59,7 @@ we'd rather keep all Signal credentials pinned to one host).
     "dispatch": {
       "forwards": [
         {
-          "senders": ["+14357091396"],
+          "senders": ["+15555550103"],
           "target": "http://10.200.0.2:7878",
           "label": "grandparents-home"
         }
@@ -131,12 +131,12 @@ switches to the forwarded-Signal framing:
 
 > This message was forwarded to you over A2A because another Alice
 > relay is routing {{name}}'s Signal messages to you. To reply, call
-> the `send_message` tool with `recipient='+14357091396'` — your
+> the `send_message` tool with `recipient='+15555550103'` — your
 > outbound Signal transport will deliver the reply back to them over
 > Signal. Do NOT reply with `recipient='self'`.
 
 The peer's `send_message` tool then resolves the E.164 recipient to
-a `ChannelRef(transport="signal", address="+14357091396")` the same
+a `ChannelRef(transport="signal", address="+15555550103")` the same
 way any direct Signal outbound would, and her SignalClient POSTs to
 the configured `SIGNAL_API` — which is the main container's
 signal-cli RPC. aimax's signal-cli sends the reply out over the
@@ -158,7 +158,7 @@ without a trail; the unreachable notice gives them a visible retry
 path. The operator sees the failure in `speaking.log`:
 
 ```
-signal forward failed (sender=+14357091396 target=http://10.200.0.2:7878 label=grandparents-home): ConnectError('Connection refused'); sending unreachable notice + surface drop + dropping
+signal forward failed (sender=+15555550103 target=http://10.200.0.2:7878 label=grandparents-home): ConnectError('Connection refused'); sending unreachable notice + surface drop + dropping
 ```
 
 Alongside the log line, a metadata-only surface is dropped into

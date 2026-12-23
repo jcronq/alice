@@ -66,6 +66,9 @@ cd firmware/qualia-face-arduino
 # (One-off) regenerate sprites from BMPs.
 python3 tools/convert_sprites.py
 
+# (One-off) Wi-Fi credentials; the copy is gitignored.
+cp src/wifi_secrets.example.h src/wifi_secrets.h   # then edit it
+
 # Build.
 pio run
 

@@ -136,7 +136,7 @@ def _read_events(path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
-JASON = "+14357091512"
+JASON = "+15555550100"
 
 
 # --------------------------------------------------------------------- unit tests
@@ -153,15 +153,15 @@ def test_has_oob_curl_send_matches_recipient_in_bash_command() -> None:
                 "command": (
                     'curl -X POST http://127.0.0.1:8080/api/v1/rpc '
                     '-d \'{"jsonrpc":"2.0","method":"send",'
-                    '"params":{"recipients":["+14357091512"]}}\''
+                    '"params":{"recipients":["+15555550100"]}}\''
                 ),
             },
         },
     ]
-    hit = recovery_module.has_oob_curl_send(calls, recipient="+14357091512")
+    hit = recovery_module.has_oob_curl_send(calls, recipient="+15555550100")
     assert hit is not None
     assert hit.source == "tool_call"
-    assert "+14357091512" in hit.detail
+    assert "+15555550100" in hit.detail
 
 
 def test_has_oob_curl_send_requires_all_three_signals() -> None:
@@ -187,13 +187,13 @@ def test_has_oob_curl_send_requires_all_three_signals() -> None:
             "input": {
                 "command": (
                     'curl -X POST http://127.0.0.1:8080/api/v1/rpc '
-                    '-d \'{"method":"receive","params":{}}\' +14357091512'
+                    '-d \'{"method":"receive","params":{}}\' +15555550100'
                 ),
             },
         },
     ]
     assert (
-        recovery_module.has_oob_curl_send(calls, recipient="+14357091512") is None
+        recovery_module.has_oob_curl_send(calls, recipient="+15555550100") is None
     )
 
 
@@ -202,11 +202,11 @@ def test_has_oob_curl_send_skips_non_bash_calls() -> None:
     or a Read) carry no shell command, so they can't be OOB curl
     evidence even if the input blob happens to mention the recipient."""
     calls = [
-        {"name": "send_message", "id": "t-1", "input": {"recipient": "+14357091512"}},
-        {"name": "Read", "id": "t-2", "input": {"file_path": "/tmp/+14357091512"}},
+        {"name": "send_message", "id": "t-1", "input": {"recipient": "+15555550100"}},
+        {"name": "Read", "id": "t-2", "input": {"file_path": "/tmp/+15555550100"}},
     ]
     assert (
-        recovery_module.has_oob_curl_send(calls, recipient="+14357091512") is None
+        recovery_module.has_oob_curl_send(calls, recipient="+15555550100") is None
     )
 
 
@@ -279,7 +279,7 @@ _B812_RECEIPT = json.dumps({
             "isViewed": False, "timestamps": [_B812_REACTION_TS],
         },
     },
-    "account": "+15853109661",
+    "account": "+15555550110",
 })
 
 
@@ -397,7 +397,7 @@ def test_detect_oob_recovery_prefers_tool_call_over_log(tmp_path) -> None:
         "id": "t-1",
         "input": {"command": (
             'curl -X POST http://127.0.0.1:8080/api/v1/rpc '
-            '-d \'{"method":"send","params":{"recipients":["+14357091512"]}}\''
+            '-d \'{"method":"send","params":{"recipients":["+15555550100"]}}\''
         )},
     }]
     hit = recovery_module.detect_oob_recovery(
@@ -418,8 +418,8 @@ def _oob_curl_msgs() -> list[Any]:
         'curl -X POST http://127.0.0.1:8080/api/v1/rpc '
         '-H "Content-Type: application/json" '
         '-d \'{"jsonrpc":"2.0","method":"send","id":"1",'
-        '"params":{"account":"+15853109661",'
-        '"message":"hi back","recipients":["+14357091512"]}}\''
+        '"params":{"account":"+15555550110",'
+        '"message":"hi back","recipients":["+15555550100"]}}\''
     )
     return [_bash_tool_use(cmd, tool_id="t-curl"), _result("s-oob")]
 
@@ -629,13 +629,13 @@ def test_recovered_surface_fields(cfg, monkeypatch, tmp_path) -> None:
         turn_id="turn-xyz",
         surface_type=missed_reply_module.SURFACE_TYPE_RECOVERED,
         recovery_source="tool_call",
-        recovery_detail="Bash#0 matched recipient +14357091512",
+        recovery_detail="Bash#0 matched recipient +15555550100",
     )
     assert surface_path is not None
     body = surface_path.read_text()
     assert "type: mcp-flake-recovered" in body
     assert "recovery_source: tool_call" in body
-    assert "Bash#0 matched recipient +14357091512" in body
+    assert "Bash#0 matched recipient +15555550100" in body
     # The filename carries the recovered tag — easy to grep/count.
     assert "mcp-flake-recovered" in surface_path.name
 

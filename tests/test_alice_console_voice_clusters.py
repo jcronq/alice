@@ -67,8 +67,8 @@ def enroll(client, name, hz):
 
 
 @pytest.mark.parametrize("text,name", [
-    ("I'm Addie.", "Addie"), ("It's Grandma.", "Grandma"), ("My name is carolyn", "Carolyn"),
-    ("Addie.", "Addie"), ("Addie here", "Addie"), ("this is Doug, hi", "Doug"),
+    ("I'm Junie.", "Junie"), ("It's Grandma.", "Grandma"), ("My name is carol", "Carol"),
+    ("Junie.", "Junie"), ("Junie here", "Junie"), ("this is Ralph, hi", "Ralph"),
     ("Yes.", None), ("I'm not sure", None), ("Turn off the lights", None), ("", None), ("Hi", None),
 ])
 def test_parse_name(text, name):
@@ -102,11 +102,11 @@ def test_name_a_cluster_in_config_then_recognised(client):
     cid = client.get("/api/voice/clusters").json()["clusters"][0]["cid"]
     s = client.get(f"/api/voice/clusters/{cid}/sample")
     assert s.status_code == 200 and s.headers["content-type"] == "audio/wav" and s.content[:4] == b"RIFF"
-    r = client.post(f"/api/voice/clusters/{cid}/confirm", json={"display": "Addie"})
-    assert r.json() == {"ok": True, "name": "addie", "display": "Addie", "merged": False}
+    r = client.post(f"/api/voice/clusters/{cid}/confirm", json={"display": "Junie"})
+    assert r.json() == {"ok": True, "name": "junie", "display": "Junie", "merged": False}
     assert client.get("/api/voice/clusters").json()["clusters"] == []
     j = say(client, 1501)
-    assert j["speaker"]["speaker"] == "addie" and j["speaker"]["display"] == "Addie"
+    assert j["speaker"]["speaker"] == "junie" and j["speaker"]["display"] == "Junie"
 
 
 def test_confirm_into_existing_person_merges(client):
@@ -126,24 +126,24 @@ def test_ask_once_then_claim_unconfirmed(client):
     again = say(client, 1501)
     assert "ask" not in again["speaker"]                 # cooldown: asked once
     cid = first["cluster"]
-    answer = say(client, 1499)                            # "I'm Addie." from the same voice
+    answer = say(client, 1499)                            # "I'm Junie." from the same voice
     assert answer["speaker"]["cluster"] == cid
-    r = client.post(f"/api/voice/clusters/{cid}/claim", json={"text": "I'm Addie.", "voice_token": answer["voice_token"]})
-    assert r.json()["ok"] is True and r.json()["reply"] == "Nice to meet you, Addie."
+    r = client.post(f"/api/voice/clusters/{cid}/claim", json={"text": "I'm Junie.", "voice_token": answer["voice_token"]})
+    assert r.json()["ok"] is True and r.json()["reply"] == "Nice to meet you, Junie."
     # The token was used up: replaying it can't claim again.
     assert client.post(f"/api/voice/clusters/{cid}/claim",
                        json={"text": "I'm Bob", "voice_token": answer["voice_token"]}).status_code == 403
-    # From now on that voice is "Addie (unconfirmed)", and Speaking is told so.
+    # From now on that voice is "Junie (unconfirmed)", and Speaking is told so.
     nxt = say(client, 1500)
-    assert nxt["speaker"]["speaker"] == "unconfirmed:addie"
-    assert speaker.chat_speaker(True, nxt["voice_token"]) == "unconfirmed:addie"
-    note = main.speaker_note("unconfirmed:addie")
-    assert "says they're Addie" in note and "Unconfirmed" in note
+    assert nxt["speaker"]["speaker"] == "unconfirmed:junie"
+    assert speaker.chat_speaker(True, nxt["voice_token"]) == "unconfirmed:junie"
+    note = main.speaker_note("unconfirmed:junie")
+    assert "says they're Junie" in note and "Unconfirmed" in note
     # Config shows it as unconfirmed; confirming makes her a known speaker.
     row = client.get("/api/voice/clusters").json()["clusters"][0]
-    assert row["label"]["status"] == "unconfirmed" and row["label"]["display"] == "Addie"
-    client.post(f"/api/voice/clusters/{cid}/confirm", json={"display": "Addie"})
-    assert say(client, 1500)["speaker"]["speaker"] == "addie"
+    assert row["label"]["status"] == "unconfirmed" and row["label"]["display"] == "Junie"
+    client.post(f"/api/voice/clusters/{cid}/confirm", json={"display": "Junie"})
+    assert say(client, 1500)["speaker"]["speaker"] == "junie"
 
 
 def test_claiming_an_enrolled_name_is_refused(client):
@@ -160,9 +160,9 @@ def test_claim_needs_a_token_from_that_voice(client):
     cid = say(client, 1500)["speaker"]["cluster"]
     other = say(client, 3000 - 600)                 # a different voice
     assert other["speaker"]["cluster"] != cid
-    r = client.post(f"/api/voice/clusters/{cid}/claim", json={"text": "I'm Addie", "voice_token": other["voice_token"]})
+    r = client.post(f"/api/voice/clusters/{cid}/claim", json={"text": "I'm Junie", "voice_token": other["voice_token"]})
     assert r.status_code == 403
-    r = client.post(f"/api/voice/clusters/{cid}/claim", json={"text": "I'm Addie"})
+    r = client.post(f"/api/voice/clusters/{cid}/claim", json={"text": "I'm Junie"})
     assert r.status_code == 403
 
 
@@ -196,11 +196,11 @@ def test_status_site_accepts_unconfirmed_speaker():
     import types
 
     ss = importlib.import_module("status_site.server")
-    assert ss.chat_speaker("unconfirmed:addie") == "unconfirmed:addie"
+    assert ss.chat_speaker("unconfirmed:junie") == "unconfirmed:junie"
     assert ss.chat_speaker("unconfirmed:<x>") is None
     doc = ss.render_chat_surface(types.SimpleNamespace(public_url="http://s"), text="hi", prior=[],
-                                 voice=True, speaker="unconfirmed:addie")
-    assert "speaker: unconfirmed:addie" in doc and "says they're Addie" in doc
+                                 voice=True, speaker="unconfirmed:junie")
+    assert "speaker: unconfirmed:junie" in doc and "says they're Junie" in doc
 
 
 # ─── calibration: length-dependent bar + "probably" band ────────────────
@@ -252,9 +252,9 @@ def test_relabel_new_person_and_clip_without_stored_embedding(client, env):
     rec = json.loads(rec_path.read_text())
     rec.pop("emb", None)                       # a clip kept before embeddings were stored
     rec_path.write_text(json.dumps(rec))
-    r = client.post(f"/api/voice/clips/{j['clip_id']}/speaker", json={"display": "Addie"}).json()
-    assert r["merged"] is False and speaker.load_store()["speakers"]["addie"]["display"] == "Addie"
-    assert say(client, 1500)["speaker"]["speaker"] == "addie"
+    r = client.post(f"/api/voice/clips/{j['clip_id']}/speaker", json={"display": "Junie"}).json()
+    assert r["merged"] is False and speaker.load_store()["speakers"]["junie"]["display"] == "Junie"
+    assert say(client, 1500)["speaker"]["speaker"] == "junie"
     assert client.post("/api/voice/clips/20261220T000000-deadbeef/speaker", json={"display": "X"}).status_code == 404
     assert client.post(f"/api/voice/clips/{j['clip_id']}/speaker", json={"display": "<b>"}).status_code == 400
 

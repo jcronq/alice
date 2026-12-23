@@ -16,8 +16,8 @@ different people. No live Alice / model / GPU.
   4. "Stranger" mic (phone viewport): push-to-talk → still sent, chip
      "unrecognized voice"; conversation mode → sent at once, tagged
      unrecognized (clips are never held since 2026-12-20).
-  5. "+ Add person" Addie with the stranger mic → next push-to-talk is
-     "Addie (voice)"; Delete Addie → her card is gone (Jason/Katie stay).
+  5. "+ Add person" Junie with the stranger mic → next push-to-talk is
+     "Junie (voice)"; Delete Junie → her card is gone (Jason/Katie stay).
 
     python3 apps/alice-console/scripts/verify_speaker_id.py --out /tmp/speaker-shots
 """
@@ -273,32 +273,32 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
         await conv.click()
         await page.wait_for_timeout(300)
 
-        # Add a new person (Addie) with the stranger's voice, then delete.
+        # Add a new person (Junie) with the stranger's voice, then delete.
         await open_speakers(page)
-        await page.fill(".add-person-name", "Addie")
+        await page.fill(".add-person-name", "Junie")
         await page.click(".add-person-btn")
-        await enroll_via_ui(page, "addie", out, start=False)
+        await enroll_via_ui(page, "junie", out, start=False)
         await page.screenshot(path=str(out / "speakers-both-phone.png"), full_page=True)
         await open_tab(page, 'chat')
         n0 = await chat.locator(".chat-bubble.jason.voice:not(.voice-held)").count()
         await ptt(page, chat, n0)
         await page.wait_for_timeout(800)
         c = await chips(chat)
-        if c[-1:] != ["Addie (voice)"]:
-            fails.append(f"after adding Addie, chip: {c}")
+        if c[-1:] != ["Junie (voice)"]:
+            fails.append(f"after adding Junie, chip: {c}")
         ps = prompts(conv_dir)
-        if "(Speaker: Addie, identified by voice.)" not in ps[-1]:
-            fails.append("Addie's prompt note missing")
-        if json.loads(store.read_text())["speakers"]["addie"]["display"] != "Addie":
-            fails.append("Addie's display name not stored")
+        if "(Speaker: Junie, identified by voice.)" not in ps[-1]:
+            fails.append("Junie's prompt note missing")
+        if json.loads(store.read_text())["speakers"]["junie"]["display"] != "Junie":
+            fails.append("Junie's display name not stored")
         await open_speakers(page)
-        card = page.locator('.speaker-card[data-speaker="addie"]')
+        card = page.locator('.speaker-card[data-speaker="junie"]')
         await card.locator(".speaker-delete").click()
         await card.wait_for(state="detached", timeout=5000)
-        if "addie" in json.loads(store.read_text())["speakers"]:
-            fails.append("delete left Addie in speakers.json")
+        if "junie" in json.loads(store.read_text())["speakers"]:
+            fails.append("delete left Junie in speakers.json")
         if await page.locator(".speaker-card").count() != 2:
-            fails.append("Jason/Katie default cards should remain after deleting Addie")
+            fails.append("Jason/Katie default cards should remain after deleting Junie")
 
         # "Who said this?": tap an unrecognized message's chip, name them.
         await open_tab(page, 'chat')
@@ -306,7 +306,7 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
         await ptt(page, chat, n0)
         await page.wait_for_timeout(800)
         chip = chat.locator(".chat-bubble.jason.voice:not(.voice-held) .voice-tag.who-btn").last
-        if await chip.inner_text() not in ("unrecognized voice", "Addie (unconfirmed voice)"):
+        if await chip.inner_text() not in ("unrecognized voice", "Junie (unconfirmed voice)"):
             fails.append(f"before relabel, chip: {await chip.inner_text()!r}")
         await chip.tap()
         await chat.locator('.sheet-btn[data-action="who-other"]').tap()

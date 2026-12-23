@@ -7,7 +7,7 @@ Loaded from ``alice.config.json`` under ``signal.dispatch.forwards``:
       "dispatch": {
         "forwards": [
           {
-            "senders": ["+14357091396"],
+            "senders": ["+15555550103"],
             "target": "http://10.200.0.2:7878",
             "label": "grandparents-home"
           }
