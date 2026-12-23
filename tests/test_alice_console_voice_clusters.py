@@ -67,7 +67,7 @@ def enroll(client, name, hz):
 
 
 @pytest.mark.parametrize("text,name", [
-    ("I'm Junie.", "Junie"), ("It's Grandma.", "Grandma"), ("My name is carolyn", "Carol"),
+    ("I'm Junie.", "Junie"), ("It's Grandma.", "Grandma"), ("My name is carol", "Carol"),
     ("Junie.", "Junie"), ("Junie here", "Junie"), ("this is Ralph, hi", "Ralph"),
     ("Yes.", None), ("I'm not sure", None), ("Turn off the lights", None), ("", None), ("Hi", None),
 ])

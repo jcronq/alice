@@ -28,10 +28,15 @@
 #include "state_table.h"
 #include "animator.h"
 
+// Wi-Fi credentials (WIFI_SSID, WIFI_PASSWORD) live in an untracked header.
+#if __has_include("wifi_secrets.h")
+#include "wifi_secrets.h"
+#else
+#error "Copy src/wifi_secrets.example.h to src/wifi_secrets.h and fill it in"
+#endif
+
 namespace {
 
-constexpr char WIFI_SSID[] = "your-network";
-constexpr char WIFI_PASSWORD[] = "REDACTED-WIFI-PASSWORD";
 constexpr uint16_t HTTP_PORT = 8080;
 constexpr uint32_t TICK_MS = 50;
 constexpr int SCALE = 10;

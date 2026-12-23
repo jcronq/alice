@@ -405,7 +405,7 @@ class PiEventTranslator:
         # don't check this field the translator reports a successful
         # empty turn, the daemon emits ``missed_reply`` without a visible
         # reason, and the user sees dead silence. Observed on grand-Alice
-        # 2026-11-23: Ralph's three forwarded inbounds ate codex quota
+        # 2026-11-23: three forwarded inbounds ate codex quota
         # (``You have hit your ChatGPT usage limit``) and produced zero
         # signal_sends. Set is_error + error_message on state so
         # :meth:`to_kernel_result` surfaces ``KernelResult.error``; the

@@ -113,7 +113,7 @@ def _make_daemon(cfg, monkeypatch, *, carol_number: str = "+15555550103") -> Spe
     # peer, keeping the Owner/Friend defaults in place. We rebuild rather
     # than mutate because AddressBook has no public add() method.
     existing = list(d.address_book.all_principals())
-    carolyn = PrincipalRecord(
+    carol = PrincipalRecord(
         id="carolyn",
         display_name="Carol (Jason's mom)",
         channels=[
@@ -137,7 +137,7 @@ def _make_daemon(cfg, monkeypatch, *, carol_number: str = "+15555550103") -> Spe
             ),
         ],
     )
-    d.address_book = AddressBook([*existing, carolyn, main_alice])
+    d.address_book = AddressBook([*existing, carol, main_alice])
     return d
 
 

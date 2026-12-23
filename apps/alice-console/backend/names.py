@@ -1,14 +1,14 @@
-"""Household-name correction after STT: Parakeet hears "Junie" as "Annie" /
-"Anne". Only capitalized words (Parakeet capitalizes names) are touched, and
+"""Household-name correction after STT: Parakeet hears "Junie" as "June" /
+"Juny". Only capitalized words (Parakeet capitalizes names) are touched, and
 only on a high-confidence match:
 
-* an explicit alias (``ALICE_CONSOLE_STT_NAME_FIXES``, default
-  ``Annie=Junie,Anne=Junie``) whose target is a household name, or
+* an explicit alias (``ALICE_CONSOLE_STT_NAME_FIXES``, e.g.
+  ``June=Junie,Juny=Junie``) whose target is a household name, or
 * one edit away from exactly one household name of 5+ letters, same first
   and last letter ("Kathie" → "Katie").
 
-Household names: ``ALICE_CONSOLE_HOUSEHOLD_NAMES`` (default Junie, Katie,
-Jason) plus everyone enrolled for voice ID. A word that is itself a
+Household names: ``ALICE_CONSOLE_HOUSEHOLD_NAMES`` (default
+``DEFAULT_NAMES``) plus everyone enrolled for voice ID. A word that is itself a
 household name is never changed. Never logs text.
 """
 from __future__ import annotations

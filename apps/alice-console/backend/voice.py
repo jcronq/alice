@@ -882,7 +882,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> 
             log.warning("voice: per-word speakers failed: %s", e)
         if x is not None and any(t["speaker"] == _diarize.OVERLAPPING for t in who.get("turns") or []):
             text = await _separate_overlaps(who, x, stt, text)
-    try:   # "Annie" → "Junie": household names Parakeet mishears
+    try:   # "June" → "Junie": household names Parakeet mishears
         from . import names as _names
         text = _names.correct(text)
     except Exception as e:  # never costs the transcript

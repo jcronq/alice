@@ -341,7 +341,7 @@ def test_to_kernel_result_with_timeout_marks_error() -> None:
 #
 # Pi surfaces upstream provider failures via
 # ``stopReason == "error"`` + ``errorMessage`` on the assistant's
-# ``message_end`` event rather than a top-level ``error`` event. Ralph's
+# ``message_end`` event rather than a top-level ``error`` event. A relayed sender's
 # three forwarded inbounds all hit codex's ChatGPT usage limit:
 #
 #   {"role": "assistant", "content": [], "usage": {"totalTokens": 0},
@@ -398,7 +398,7 @@ def test_message_end_stop_reason_error_sets_is_error_and_error_message() -> None
     """A stopReason=error / errorMessage pair on message_end must flip
     the translator to is_error state so KernelResult.error propagates
     to the turn runner. Without this the missed_reply path fires
-    silently (grand-Alice 2026-11-23: Ralph's three forwarded inbounds
+    silently (grand-Alice 2026-11-23: a relayed sender's three forwarded inbounds
     all codex-quota-blocked, zero signal_sends)."""
     t, _ = _drive(_codex_quota_message_end())
     result = t.to_kernel_result()

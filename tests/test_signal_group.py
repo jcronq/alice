@@ -34,7 +34,7 @@ OTHER_GID = "zzzzOtherGroupzzzz="
 ACCOUNT = "+15555550110"
 JASON = "+15555550100"
 MIKE = "+15555550102"
-CODY = "+15550001234"  # unknown to the address book
+CASEY = "+15550001234"  # unknown to the address book
 
 _REAL_IN_GROUP_QUIET_HOURS = sg.in_group_quiet_hours
 _DAYTIME_ET = dt.datetime(2026, 12, 21, 12, 0, tzinfo=dt.timezone(dt.timedelta(hours=-5)))
@@ -110,7 +110,7 @@ def _group_line(
 def test_parse_group_envelope_fields() -> None:
     env = _parse_envelope(
         _group_line(
-            CODY,
+            CASEY,
             "￼ what's up",
             source_name="Casey",
             mentions=[{"number": ACCOUNT, "uuid": "u-alice", "start": 0, "length": 1}],
@@ -119,7 +119,7 @@ def test_parse_group_envelope_fields() -> None:
     )
     assert env is not None
     assert env.group_id == GID
-    assert env.source == CODY
+    assert env.source == CASEY
     assert env.source_name == "Casey"
     assert ACCOUNT in env.mentions and "u-alice" in env.mentions
     assert env.quote_author == ACCOUNT
@@ -251,7 +251,7 @@ def _decide(**over):
     base = dict(
         group_id=GID,
         allowed_groups=[GID],
-        source=CODY,
+        source=CASEY,
         account=ACCOUNT,
         is_owner=False,
         blocked=False,
@@ -300,7 +300,7 @@ def test_owner_identity_is_by_number_only() -> None:
     book = _book()
     assert sg.is_owner_source(book, "Jason", JASON)
     assert not sg.is_owner_source(book, "Jason", MIKE)
-    assert not sg.is_owner_source(book, "Jason", CODY)
+    assert not sg.is_owner_source(book, "Jason", CASEY)
     # No personae → nobody is actionable (fail closed).
     assert not sg.is_owner_source(book, None, JASON)
 
@@ -313,9 +313,9 @@ def test_acl_conversation_only_allows_only_send_message() -> None:
     assert acl.tool_allowed("mcp__alice__send_message")
     for tool in ("Bash", "Agent", "Task", "Read", "WebSearch", "mcp__alice__append_note"):
         assert not acl.tool_allowed(tool)
-    assert acl.recipient_allowed(is_self=True, transport="signal", address=CODY)
+    assert acl.recipient_allowed(is_self=True, transport="signal", address=CASEY)
     assert acl.recipient_allowed(is_self=False, transport="signal", address=f"group:{GID}")
-    assert not acl.recipient_allowed(is_self=False, transport="signal", address=CODY)
+    assert not acl.recipient_allowed(is_self=False, transport="signal", address=CASEY)
     assert not acl.recipient_allowed(is_self=False, transport="signal", address=f"group:{OTHER_GID}")
 
 
@@ -436,7 +436,7 @@ def test_route_member_during_quiet_hours_is_history_owner_still_acts(monkeypatch
     monkeypatch.setattr(sg, "in_group_quiet_hours", lambda now=None: True)
     t = SignalTransport(signal_client=_FakeRPC())
     ctx = _ctx(_book())
-    assert t._route_group_envelope(ctx, _env(CODY, "Alice joke pls", 1)) is None
+    assert t._route_group_envelope(ctx, _env(CASEY, "Alice joke pls", 1)) is None
     assert ctx._events_list[-1][1]["reason"] == "quiet_hours"
     ev = t._route_group_envelope(ctx, _env(JASON, "Alice, lights off", 2))
     assert ev is not None and ev.actionable
@@ -455,16 +455,16 @@ def test_route_group_envelope_acl_matrix() -> None:
     # display name from the envelope, logged as a group-only principal.
     t.group_rate_limiter = sg.GroupRateLimiter(min_gap_s=0.0)
     ev = t._route_group_envelope(
-        ctx, _env(CODY, "hi Alice, I'm Casey", 3, source_name="Casey")
+        ctx, _env(CASEY, "hi Alice, I'm Casey", 3, source_name="Casey")
     )
     assert ev is not None and not ev.actionable and ev.sender_name == "Casey"
     principal_events = [kw for n, kw in ctx._events_list if n == "signal_group_principal"]
-    assert principal_events and principal_events[0]["source"] == CODY
+    assert principal_events and principal_events[0]["source"] == CASEY
     assert principal_events[0]["scope"] == "group-only"
     # Unknown member in a NON-allowlisted group → dropped.
-    assert t._route_group_envelope(ctx, _env(CODY, "Alice?", 4, gid=OTHER_GID)) is None
+    assert t._route_group_envelope(ctx, _env(CASEY, "Alice?", 4, gid=OTHER_GID)) is None
     # Non-addressed chatter → no turn, but kept as history.
-    assert t._route_group_envelope(ctx, _env(CODY, "brb grabbing food", 5)) is None
+    assert t._route_group_envelope(ctx, _env(CASEY, "brb grabbing food", 5)) is None
     bodies = [e.body for e in t.group_history.recent(GID, now=10.0)]
     assert "brb grabbing food" in bodies
     # Duplicate timestamp → dropped.
@@ -475,8 +475,8 @@ def test_route_group_rate_limits_members_not_owner() -> None:
     t = SignalTransport(signal_client=_FakeRPC())
     t.group_rate_limiter = sg.GroupRateLimiter(max_turns=1, window_s=1e9, min_gap_s=0)
     ctx = _ctx(_book())
-    assert t._route_group_envelope(ctx, _env(CODY, "Alice joke pls", 10)) is not None
-    assert t._route_group_envelope(ctx, _env(CODY, "Alice another", 11)) is None
+    assert t._route_group_envelope(ctx, _env(CASEY, "Alice joke pls", 10)) is not None
+    assert t._route_group_envelope(ctx, _env(CASEY, "Alice another", 11)) is None
     assert t._route_group_envelope(ctx, _env(JASON, "Alice status?", 12)) is not None
 
 
@@ -484,7 +484,7 @@ def test_drain_batch_never_mixes_group_and_dm_or_members() -> None:
     t = SignalTransport(signal_client=_FakeRPC())
     head = SignalEvent(envelope=_env(JASON, "Alice a", 1), sender_name="Jason", actionable=True)
     same = SignalEvent(envelope=_env(JASON, "Alice b", 2), sender_name="Jason", actionable=True)
-    other = SignalEvent(envelope=_env(CODY, "Alice c", 3), sender_name="Casey")
+    other = SignalEvent(envelope=_env(CASEY, "Alice c", 3), sender_name="Casey")
     dm = SignalEvent(envelope=SignalEnvelope(timestamp=4, source=JASON, body="dm"), sender_name="Jason")
     for ev in (other, same, dm):
         t._inbox.put_nowait(ev)
@@ -499,7 +499,7 @@ def test_group_prompt_frames_acl_and_history() -> None:
     now_ms = int(time.time() * 1000)
     t = SignalTransport(signal_client=_FakeRPC())
     t.group_history.add(GID, "Casey", "who's up for games friday", at=now_ms / 1000 - 60)
-    ev = SignalEvent(envelope=_env(CODY, "Alice are you a bot?", now_ms), sender_name="Casey")
+    ev = SignalEvent(envelope=_env(CASEY, "Alice are you a bot?", now_ms), sender_name="Casey")
     prompt = t.build_group_prompt(sender_name="Casey", stamp="now", batch=[ev], owner_name="Jason")
     assert "CONVERSATION-ONLY" in prompt
     assert "who's up for games friday" in prompt
@@ -590,12 +590,12 @@ def test_group_member_turn_replies_only_to_group(cfg, monkeypatch) -> None:
         # Trying to reach a member's DM is refused procedurally.
         with pytest.raises(PermissionError):
             await d._send_message(
-                ChannelRef(transport="signal", address=CODY, durable=True), "psst"
+                ChannelRef(transport="signal", address=CASEY, durable=True), "psst"
             )
         await d._send_message(SELF_RECIPIENT, "hi Casey!")
 
     d._run_turn = fake_run_turn  # type: ignore[method-assign]
-    ev = SignalEvent(envelope=_env(CODY, "Alice hi", 50, source_name="Casey"), sender_name="Casey")
+    ev = SignalEvent(envelope=_env(CASEY, "Alice hi", 50, source_name="Casey"), sender_name="Casey")
     ctx = _dispatch_module.DaemonContext(d)
     asyncio.run(_dispatch_module.handle_signal(ctx, [ev]))
     assert seen["acl"] is not None and seen["acl"].actionable is False
@@ -629,7 +629,7 @@ def test_group_no_reply_sends_no_fallback(cfg, monkeypatch) -> None:
         return None
 
     d._run_turn = fake_run_turn  # type: ignore[method-assign]
-    ev = SignalEvent(envelope=_env(CODY, "Alice?", 70), sender_name="Casey")
+    ev = SignalEvent(envelope=_env(CASEY, "Alice?", 70), sender_name="Casey")
     asyncio.run(_dispatch_module.handle_signal(_dispatch_module.DaemonContext(d), [ev]))
     # No apology into the group, nothing into Casey's DM.
     assert d.signal.sent == []
@@ -656,7 +656,7 @@ def test_config_parses_signal_groups(tmp_path, monkeypatch) -> None:
 # ------------------------------------------------------------------ polish: mentions, names, quotes, attachments
 
 
-CODY_UUID = "00000000-0000-4000-8000-000000000001"
+CASEY_UUID = "00000000-0000-4000-8000-000000000001"
 
 
 def test_resolve_mentions_utf16_offsets_and_leftovers() -> None:
@@ -677,7 +677,7 @@ def test_resolve_mentions_utf16_offsets_and_leftovers() -> None:
 def test_parse_mention_spans_quote_text_and_group_name() -> None:
     env = _parse_envelope(
         _group_line(
-            CODY,
+            CASEY,
             "hi ￼",
             mentions=[{"number": ACCOUNT, "uuid": "u-alice", "start": 3, "length": 1, "name": ACCOUNT}],
             quote={"id": 5, "authorNumber": ACCOUNT, "text": "earlier thing"},
@@ -687,7 +687,7 @@ def test_parse_mention_spans_quote_text_and_group_name() -> None:
         {"start": 3, "length": 1, "number": ACCOUNT, "uuid": "u-alice", "name": ACCOUNT}
     ]
     assert env.quote_text == "earlier thing"
-    raw = json.loads(_group_line(CODY, "yo"))
+    raw = json.loads(_group_line(CASEY, "yo"))
     raw["envelope"]["dataMessage"]["groupInfo"]["groupName"] = "The Example Group"
     assert _parse_envelope(json.dumps(raw)).group_name == "The Example Group"
 
@@ -700,7 +700,7 @@ def test_route_resolves_mentions_and_counts_self_mention_as_addressed() -> None:
     ev = t._route_group_envelope(
         ctx,
         _env(
-            CODY_UUID,
+            CASEY_UUID,
             "hi ￼",
             1,
             source_name="Casey Example",
@@ -721,7 +721,7 @@ def test_route_resolves_mentions_and_counts_self_mention_as_addressed() -> None:
             2,
             mentions=[
                 {"number": JASON, "uuid": "u-j", "start": 0, "length": 1},
-                {"number": "", "uuid": CODY_UUID, "start": 2, "length": 1},
+                {"number": "", "uuid": CASEY_UUID, "start": 2, "length": 1},
             ],
         ),
     )
@@ -734,7 +734,7 @@ def test_route_self_mention_by_uuid_only() -> None:
     ctx = _ctx(_book())
     ev = t._route_group_envelope(
         ctx,
-        _env(CODY, "￼ yo", 1, mentions=[{"uuid": "u-alice", "start": 0, "length": 1}]),
+        _env(CASEY, "￼ yo", 1, mentions=[{"uuid": "u-alice", "start": 0, "length": 1}]),
     )
     assert ev is not None and ev.envelope.body == "@Alice yo"
 
@@ -752,9 +752,9 @@ def test_group_name_lookup_cached_and_used_in_prompt() -> None:
 
     t = SignalTransport(signal_client=RPC())
     ctx = _ctx(_book())
-    env = _env(CODY, "Alice hi", 1)
+    env = _env(CASEY, "Alice hi", 1)
     asyncio.run(t._ensure_group_meta(ctx, env))
-    asyncio.run(t._ensure_group_meta(ctx, _env(CODY, "Alice again", 2)))
+    asyncio.run(t._ensure_group_meta(ctx, _env(CASEY, "Alice again", 2)))
     assert calls == [1]
     assert t._self_uuid == "u-alice"
     assert t.group_label(GID) == "The Example Group"
@@ -765,7 +765,7 @@ def test_group_name_lookup_cached_and_used_in_prompt() -> None:
     # Non-allowlisted groups never trigger an RPC lookup.
     t2 = SignalTransport(signal_client=RPC())
     calls.clear()
-    asyncio.run(t2._ensure_group_meta(ctx, _env(CODY, "x", 3, gid=OTHER_GID)))
+    asyncio.run(t2._ensure_group_meta(ctx, _env(CASEY, "x", 3, gid=OTHER_GID)))
     assert calls == []
 
 
@@ -779,15 +779,15 @@ def test_group_name_lookup_failure_falls_back_and_throttles() -> None:
 
     t = SignalTransport(signal_client=RPC())
     ctx = _ctx(_book())
-    asyncio.run(t._ensure_group_meta(ctx, _env(CODY, "a", 1)))
-    asyncio.run(t._ensure_group_meta(ctx, _env(CODY, "b", 2)))
+    asyncio.run(t._ensure_group_meta(ctx, _env(CASEY, "a", 1)))
+    asyncio.run(t._ensure_group_meta(ctx, _env(CASEY, "b", 2)))
     assert calls == [1]
     assert t.group_label(GID) == f"group {GID[:8]}"
 
 
 def test_group_prompt_shows_quote_context() -> None:
     t = SignalTransport(signal_client=_FakeRPC())
-    env = _env(CODY, "what did you mean?", 5, quote={"id": 1, "authorNumber": ACCOUNT, "text": "I'm a teapot"})
+    env = _env(CASEY, "what did you mean?", 5, quote={"id": 1, "authorNumber": ACCOUNT, "text": "I'm a teapot"})
     prompt = t.build_group_prompt(
         sender_name="Casey", stamp="now", batch=[SignalEvent(envelope=env, sender_name="Casey")], owner_name="Jason"
     )
@@ -843,7 +843,7 @@ def test_not_addressed_event_logs_inputs_but_never_body() -> None:
     t._route_group_envelope(
         ctx,
         _env(
-            CODY,
+            CASEY,
             "secret plans \ufffc",
             1,
             mentions=[{"uuid": "u-bob", "start": 13, "length": 1}],
@@ -862,7 +862,7 @@ def test_quote_of_alice_by_uuid_is_addressed() -> None:
     t._self_uuid = "u-alice"
     ctx = _ctx(_book())
     ev = t._route_group_envelope(
-        ctx, _env(CODY, "lol right", 1, quote={"id": 1, "authorUuid": "u-alice", "text": "hi"})
+        ctx, _env(CASEY, "lol right", 1, quote={"id": 1, "authorUuid": "u-alice", "text": "hi"})
     )
     assert ev is not None and ev.addressed_by == "quote"
 
@@ -874,7 +874,7 @@ def test_group_store_persists_seeds_history_and_unseen_across_restart(tmp_path) 
     import time
 
     now_ms = int(time.time() * 1000)
-    assert t._route_group_envelope(ctx, _env(CODY, "brb grabbing food", now_ms, source_name="Casey")) is None
+    assert t._route_group_envelope(ctx, _env(CASEY, "brb grabbing food", now_ms, source_name="Casey")) is None
     assert t._route_group_envelope(ctx, _env(JASON, "Alice hi", now_ms + 1)) is not None
     from alice_speaking.transports.base import OutboundMessage
 
@@ -898,7 +898,7 @@ def test_group_store_persists_seeds_history_and_unseen_across_restart(tmp_path) 
 def test_unseen_context_skips_current_group_but_marks_seen() -> None:
     t = SignalTransport(signal_client=_FakeRPC())
     ctx = _ctx(_book())
-    t._route_group_envelope(ctx, _env(CODY, "chatter", 1))
+    t._route_group_envelope(ctx, _env(CASEY, "chatter", 1))
     assert t.take_unseen_group_context(exclude_group=GID) == ""
     assert t._unseen_group == []
 
@@ -907,7 +907,7 @@ def test_daemon_run_turn_prepends_unseen_group_context(cfg, monkeypatch) -> None
     d = _daemon(cfg, monkeypatch)
     t = d.signal_transport
     t._group_names[GID] = "The Example Group"
-    t._route_group_envelope(d, _env(CODY, "anyone seen the new trailer", 1, source_name="Casey"))
+    t._route_group_envelope(d, _env(CASEY, "anyone seen the new trailer", 1, source_name="Casey"))
     out = daemon_module._with_unseen_group_context(d, "[CLI from Jason] hi")
     assert out.endswith("[CLI from Jason] hi")
     assert 'Group "The Example Group"' in out and "anyone seen the new trailer" in out

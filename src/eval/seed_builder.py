@@ -169,7 +169,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument(
         "--out",
-        default="configs/speaking_correctness_seed.jsonl",
+        # Real messages: keep them out of the (public) repo. The committed
+        # configs/ seed is synthetic.
+        default="~/alice-mind/inner/state/speaking-correctness-seed.jsonl",
     )
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args(argv)

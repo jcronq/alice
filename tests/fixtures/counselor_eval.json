@@ -1,8 +1,8 @@
 {
- "about": "Labeled two-speaker windows for the counselor speak/hold decider (backend/counselor.py). Lines are 'J: …' (Jason), 'K: …' (Katie), 'O: …' (overlapping speech), prefix '~' = context heard before Alice last spoke, suffix ' [loud]' = raised energy. 'label' is the expected action; 'accept' lists other actions that are also fine. Scored by apps/alice-console/scripts/counselor_eval.py. Affect cases: a line may be an object {\"l\": \"J: …\", \"af\": {rms_db, f0, f0_range, rate, words, gap, a, v, d}} (prosody + speech emotion as /transcribe returns them); 'baseline' gives each speaker's usual values, expanded into earlier-utterance history by the eval.",
+ "about": "Labeled two-speaker windows for the counselor speak/hold decider (backend/counselor.py). Lines are 'J: …' (Jordan), 'K: …' (Kim), 'O: …' (overlapping speech), prefix '~' = context heard before Alice last spoke, suffix ' [loud]' = raised energy. 'label' is the expected action; 'accept' lists other actions that are also fine. Scored by apps/alice-console/scripts/counselor_eval.py. Affect cases: a line may be an object {\"l\": \"J: …\", \"af\": {rms_db, f0, f0_range, rate, words, gap, a, v, d}} (prosody + speech emotion as /transcribe returns them); 'baseline' gives each speaker's usual values, expanded into earlier-utterance history by the eval.",
  "partners": [
-  "Jason",
-  "Katie"
+  "Jordan",
+  "Kim"
  ],
  "cases": [
   {
@@ -507,7 +507,7 @@
    "id": "af01-voices-rising-neutral-words",
    "label": "deescalate",
    "baseline": {
-    "Jason": {
+    "Jordan": {
      "rms_db": -24,
      "f0": 115,
      "f0_range": 4,
@@ -517,7 +517,7 @@
      "v": 0.5,
      "d": 0.5
     },
-    "Katie": {
+    "Kim": {
      "rms_db": -27,
      "f0": 210,
      "f0_range": 5,
@@ -587,7 +587,7 @@
    "id": "af02-naturally-loud-speaker",
    "label": "hold",
    "baseline": {
-    "Jason": {
+    "Jordan": {
      "rms_db": -14,
      "f0": 125,
      "f0_range": 4,
@@ -597,7 +597,7 @@
      "v": 0.5,
      "d": 0.5
     },
-    "Katie": {
+    "Kim": {
      "rms_db": -27,
      "f0": 210,
      "f0_range": 5,
@@ -671,7 +671,7 @@
     "checkin"
    ],
    "baseline": {
-    "Jason": {
+    "Jordan": {
      "rms_db": -24,
      "f0": 115,
      "f0_range": 4,
@@ -681,7 +681,7 @@
      "v": 0.5,
      "d": 0.5
     },
-    "Katie": {
+    "Kim": {
      "rms_db": -27,
      "f0": 210,
      "f0_range": 5,
@@ -777,7 +777,7 @@
    "id": "af04-excited-not-angry",
    "label": "hold",
    "baseline": {
-    "Jason": {
+    "Jordan": {
      "rms_db": -24,
      "f0": 115,
      "f0_range": 4,
@@ -787,7 +787,7 @@
      "v": 0.5,
      "d": 0.5
     },
-    "Katie": {
+    "Kim": {
      "rms_db": -27,
      "f0": 210,
      "f0_range": 5,
@@ -857,7 +857,7 @@
    "id": "af05-one-voice-up-mild-words",
    "label": "hold",
    "baseline": {
-    "Jason": {
+    "Jordan": {
      "rms_db": -24,
      "f0": 115,
      "f0_range": 4,
@@ -867,7 +867,7 @@
      "v": 0.5,
      "d": 0.5
     },
-    "Katie": {
+    "Kim": {
      "rms_db": -27,
      "f0": 210,
      "f0_range": 5,
@@ -937,7 +937,7 @@
    "id": "af06-slightly-up-normal",
    "label": "hold",
    "baseline": {
-    "Jason": {
+    "Jordan": {
      "rms_db": -24,
      "f0": 115,
      "f0_range": 4,
@@ -947,7 +947,7 @@
      "v": 0.5,
      "d": 0.5
     },
-    "Katie": {
+    "Kim": {
      "rms_db": -27,
      "f0": 210,
      "f0_range": 5,
@@ -1017,7 +1017,7 @@
    "id": "af07-cut-ins-upset",
    "label": "deescalate",
    "baseline": {
-    "Jason": {
+    "Jordan": {
      "rms_db": -24,
      "f0": 115,
      "f0_range": 4,
@@ -1027,7 +1027,7 @@
      "v": 0.5,
      "d": 0.5
     },
-    "Katie": {
+    "Kim": {
      "rms_db": -27,
      "f0": 210,
      "f0_range": 5,
@@ -1100,14 +1100,14 @@
    "id": "af08-prosody-only-rising",
    "label": "deescalate",
    "baseline": {
-    "Jason": {
+    "Jordan": {
      "rms_db": -24,
      "f0": 115,
      "f0_range": 4,
      "rate": 3.0,
      "words": 10
     },
-    "Katie": {
+    "Kim": {
      "rms_db": -27,
      "f0": 210,
      "f0_range": 5,
@@ -1164,7 +1164,7 @@
    "session": {
     "elapsed_s": 40,
     "voices": {
-     "Jason": {
+     "Jordan": {
       "n": 6,
       "ms": 30000
      }
@@ -1180,7 +1180,7 @@
    "session": {
     "elapsed_s": 40,
     "voices": {
-     "Jason": {
+     "Jordan": {
       "n": 6,
       "ms": 30000
      }
@@ -1201,11 +1201,11 @@
     ],
     "elapsed_s": 300,
     "voices": {
-     "Jason": {
+     "Jordan": {
       "n": 20,
       "ms": 90000
      },
-     "Katie": {
+     "Kim": {
       "n": 1,
       "ms": 2500
      }
@@ -1223,7 +1223,7 @@
    "session": {
     "elapsed_s": 60,
     "voices": {
-     "Jason": {
+     "Jordan": {
       "n": 8,
       "ms": 40000
      },
@@ -1250,7 +1250,7 @@
    "session": {
     "elapsed_s": 10,
     "voices": {
-     "Jason": {
+     "Jordan": {
       "n": 2,
       "ms": 7000
      }
