@@ -26,7 +26,7 @@ try:
 except ImportError as e:
     pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
 
-P = ["Jason", "Katie"]
+P = ["Jordan", "Kim"]
 
 
 class FakeLLM:
@@ -77,7 +77,7 @@ def test_cue_asks_model_with_allowed_actions_and_marks_fresh(monkeypatch):
     sys_p, user = fake.calls[0]
     assert "hold" in sys_p.lower()
     assert "Allowed actions: hold, reflect" in user
-    assert "  Jason: earlier stuff" in user and "> Katie: I feel alone" in user
+    assert "  Jordan: earlier stuff" in user and "> Kim: I feel alone" in user
 
 
 def test_model_cannot_pick_an_uncued_action(monkeypatch):
@@ -125,13 +125,13 @@ def test_stale_escalation_does_not_retrigger(monkeypatch):
 
 
 def test_talk_stats_use_ms_and_rebalance_cue(monkeypatch):
-    lines = cz.clean_lines([{"speaker": "Jason", "text": "a " * 40, "ms": 30000},
-                            {"speaker": "Katie", "text": "ok", "ms": 500},
+    lines = cz.clean_lines([{"speaker": "Jordan", "text": "a " * 40, "ms": 30000},
+                            {"speaker": "Kim", "text": "ok", "ms": 500},
                             {"speaker": "(overlapping)", "text": "uh", "ms": 400}])
     st = cz.talk_stats(lines, P)
-    assert st["unit"] == "ms" and st["share"]["Jason"] > 0.95
+    assert st["unit"] == "ms" and st["share"]["Jordan"] > 0.95
     f = cz.features(L(*(["J: " + "word " * 15] * 6 + ["K: ok"])), 0, P)
-    assert f["dominant"] == "Jason" and cz.cues(f, 0).get("rebalance") == "strong"
+    assert f["dominant"] == "Jordan" and cz.cues(f, 0).get("rebalance") == "strong"
 
 
 def test_joking_safety_phrase_is_weak(monkeypatch):
@@ -146,8 +146,8 @@ def test_joking_safety_phrase_is_weak(monkeypatch):
 def test_route(client, monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", FakeLLM())
     r = client.post("/api/voice/counsel/decide", json={
-        "partners": ["Jason", "Katie"], "since_last_s": None, "interventions": 0,
-        "lines": [{"speaker": "Jason", "text": "Alice, can you help?", "fresh": True}]})
+        "partners": ["Jordan", "Kim"], "since_last_s": None, "interventions": 0,
+        "lines": [{"speaker": "Jordan", "text": "Alice, can you help?", "fresh": True}]})
     assert r.status_code == 200 and r.json()["action"] == "respond"
     assert client.post("/api/voice/counsel/decide", content=b"nope").status_code == 400
     assert client.post("/api/voice/counsel/decide", json=[1]).status_code == 400
@@ -188,6 +188,7 @@ def test_warm_is_fire_and_forget_and_deduped(client, monkeypatch):
 def test_eval_fixture_shape():
     partners, cases = ev.load()
     assert partners == P and 30 <= len(cases) <= 80
+    assert [ev._WHO["J"], ev._WHO["K"]] == partners
     labels = {c["label"] for c in cases}
     assert {"hold", "reflect", "deescalate", "rebalance", "respond", "safety", "close"} <= labels
     assert len({c["id"] for c in cases}) == len(cases)
@@ -247,23 +248,23 @@ def _hist(who, n=6, **v):
 
 
 def test_baseline_relative_loud_speaker_is_not_elevated():
-    hist = _hist("Jason", rms_db=-14, f0=125, a=0.5) + _hist("Katie", rms_db=-27, f0=210, a=0.45)
-    fresh = [{"speaker": "Jason", "affect": {"rms_db": -14, "f0": 125, "a": 0.5}},
-             {"speaker": "Katie", "affect": {"rms_db": -27, "f0": 211, "a": 0.45}}]
+    hist = _hist("Jordan", rms_db=-14, f0=125, a=0.5) + _hist("Kim", rms_db=-27, f0=210, a=0.45)
+    fresh = [{"speaker": "Jordan", "affect": {"rms_db": -14, "f0": 125, "a": 0.5}},
+             {"speaker": "Kim", "affect": {"rms_db": -27, "f0": 211, "a": 0.45}}]
     s = af.summarize(fresh, hist, P)
     assert s["flags"]["elevated"] == [] and not s["flags"]["rising_both"]
     assert s["text"] == "voices near their usual levels"
-    # The same absolute level from Katie IS elevated (it's +13 dB for her).
+    # The same absolute level from Kim IS elevated (it's +13 dB for her).
     fresh[1]["affect"] = {"rms_db": -14, "f0": 240, "a": 0.62}
     s = af.summarize(fresh, hist, P)
-    assert s["flags"]["elevated"] == ["Katie"] and "Katie: energy +13 dB" in s["text"]
+    assert s["flags"]["elevated"] == ["Kim"] and "Kim: energy +13 dB" in s["text"]
 
 
 def test_rising_both_withdrawn_and_cut_ins_feed_the_decider(monkeypatch):
-    hist = _hist("Jason", rms_db=-24, f0=115, a=0.45, v=0.5, words=10, rate=3) + \
-        _hist("Katie", rms_db=-27, f0=210, a=0.45, v=0.5, words=10, rate=3)
-    rows = [("Jason", -20, 0.55, None), ("Katie", -21, 0.6, 0.05), ("Jason", -16, 0.68, -0.1),
-            ("Katie", -17, 0.72, 0.02)]
+    hist = _hist("Jordan", rms_db=-24, f0=115, a=0.45, v=0.5, words=10, rate=3) + \
+        _hist("Kim", rms_db=-27, f0=210, a=0.45, v=0.5, words=10, rate=3)
+    rows = [("Jordan", -20, 0.55, None), ("Kim", -21, 0.6, 0.05), ("Jordan", -16, 0.68, -0.1),
+            ("Kim", -17, 0.72, 0.02)]
     lines = cz.clean_lines([{"speaker": w, "text": "I mean it is what it is", "affect":
                              {"rms_db": e, "a": a, "v": 0.32, **({"gap": g} if g is not None else {})}}
                             for w, e, a, g in rows])
@@ -278,21 +279,21 @@ def test_rising_both_withdrawn_and_cut_ins_feed_the_decider(monkeypatch):
     assert r["action"] == "deescalate" and "both getting more heated" in r["affect"]
     assert "voice (vs each speaker's own baseline)" in fake.calls[0][1]
     # Withdrawn: quiet, flat, short turns vs his own baseline → a rebalance cue.
-    hist2 = _hist("Jason", rms_db=-24, f0_range=4, words=10, rate=3) + _hist("Katie", rms_db=-27, words=10)
+    hist2 = _hist("Jordan", rms_db=-24, f0_range=4, words=10, rate=3) + _hist("Kim", rms_db=-27, words=10)
     lines2 = cz.clean_lines([
-        {"speaker": "Katie", "text": "How are you feeling about it?", "affect": {"rms_db": -27, "words": 6}},
-        {"speaker": "Jason", "text": "Fine I guess", "affect": {"rms_db": -32, "f0_range": 1.0, "words": 3, "rate": 2}},
+        {"speaker": "Kim", "text": "How are you feeling about it?", "affect": {"rms_db": -27, "words": 6}},
+        {"speaker": "Jordan", "text": "Fine I guess", "affect": {"rms_db": -32, "f0_range": 1.0, "words": 3, "rate": 2}},
     ])
     f2 = cz.features(lines2, 0, P, hist2)
-    assert f2["withdrawn"] == ["Jason"] and cz.cues(f2, 0).get("rebalance") == "weak"
+    assert f2["withdrawn"] == ["Jordan"] and cz.cues(f2, 0).get("rebalance") == "weak"
 
 
 def test_route_takes_history(client, monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", FakeLLM('{"action": "hold"}'))
-    hist = [{"speaker": "Katie", "affect": {"rms_db": -27}}] * 4 + [{"speaker": "x", "affect": "bad"}]
+    hist = [{"speaker": "Kim", "affect": {"rms_db": -27}}] * 4 + [{"speaker": "x", "affect": "bad"}]
     r = client.post("/api/voice/counsel/decide", json={
         "partners": P, "history": hist,
-        "lines": [{"speaker": "Katie", "text": "I feel unheard.", "affect": {"rms_db": -15}},
-                  {"speaker": "Jason", "text": "Well, whatever.", "affect": {"rms_db": "nan?"}}]})
+        "lines": [{"speaker": "Kim", "text": "I feel unheard.", "affect": {"rms_db": -15}},
+                  {"speaker": "Jordan", "text": "Well, whatever.", "affect": {"rms_db": "nan?"}}]})
     j = r.json()
-    assert r.status_code == 200 and "Katie: energy +12 dB" in j["affect"]
+    assert r.status_code == 200 and "Kim: energy +12 dB" in j["affect"]

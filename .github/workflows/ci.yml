@@ -53,6 +53,22 @@ jobs:
       - name: pytest
         run: uv run --python ${{ matrix.python-version }} pytest
 
+      # The console's deps aren't in uv.lock, so the run above skips these
+      # tests. Overlay the non-voice deps (no model downloads); the import
+      # check makes a missing dep fail here instead of skipping again.
+      - name: console counselor tests
+        env:
+          ALICE_CONSOLE_VOICE: "off"
+        run: |
+          node --version
+          console() {
+            uv run --frozen --python ${{ matrix.python-version }} \
+              --with-requirements apps/alice-console/requirements-web.txt "$@"
+          }
+          PYTHONPATH=apps/alice-console console python -c "import backend.main"
+          console pytest -rs tests/test_alice_console_counselor*.py \
+            web_components/alice_chat/tests/test_counselor_helpers.py
+
       - name: ruff check
         run: uv run ruff check src/ tests/
 
