@@ -34,6 +34,7 @@ from . import stage_run_client as stage_run_client_module
 from . import worker_markers as worker_markers_module
 from . import worker_report as worker_report_module
 from .domain.turn_log import new_turn
+from .internal import activity as activity_module
 from .pipeline.quiet_hours import is_quiet_hours
 from .transports import ChannelRef, DaemonContext, OutboundMessage
 
@@ -1541,6 +1542,13 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     is_chat_turn = _is_chat_surface(body) and _chat_surface_thread(body) is None
     turn_ok = False
     ctx._current_turn_kind = "surface"
+    prev_origin = getattr(ctx, "_activity_origin", None)
+    ctx._activity_origin = activity_module.surface_origin(
+        body,
+        is_chat=_is_chat_surface(body),
+        thread=_chat_surface_thread(body),
+        owner=activity_module.owner_name(ctx).lower(),
+    )
     try:
         ctx._current_turn_is_status_chat = is_chat_turn
         if is_chat_turn:
@@ -1572,6 +1580,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         error = f"{type(exc).__name__}: {exc}"
     finally:
         ctx._current_turn_kind = prev_kind
+        ctx._activity_origin = prev_origin
         ctx._current_turn_is_status_chat = prev_is_chat
         if is_chat_turn:
             # Owner trace (status_chat_trace): flush + close the sidecar
@@ -1914,6 +1923,12 @@ async def handle_background_task_complete(
         ctx._current_reply_channel = event.channel
         ctx._current_turn_kind = event.channel.transport
     ctx._current_principal_display_name = event.principal_name
+    prev_origin = getattr(ctx, "_activity_origin", None)
+    activity = getattr(ctx, "_activity", None)
+    if activity is not None:
+        ctx._activity_origin = (
+            activity.origin_of_finished_job(event.handle) or activity_module.OTHER
+        )
     try:
         await ctx._run_turn(
             prompt,
@@ -1927,6 +1942,7 @@ async def handle_background_task_complete(
         )
         error = f"{type(exc).__name__}: {exc}"
     finally:
+        ctx._activity_origin = prev_origin
         ctx._current_turn_kind = prev_kind
         # Only when this turn took over a channel; otherwise the current
         # channel (if any) belongs to someone else.

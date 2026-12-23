@@ -572,6 +572,45 @@ export function fmtElapsed(seconds) {
   return Math.floor(m / 60) + "h " + (m % 60) + "m";
 }
 
+// The "what Alice is doing" line (alice.activity events).
+// Backends re-send it every 10 s, so silence means we no longer know.
+export const ACTIVITY_STALE_MS = 25000;
+export const ACTIVITY_DROP_MS = 3000;      // stream error: allow a quick reconnect
+export const ACTIVITY_CHECKING_MS = 10000;
+
+// Is the last event too old to show as current?
+export function activityLost({now, at = 0, errAt = 0}) {
+  return !at || now - at > ACTIVITY_STALE_MS || (errAt > 0 && now - errAt > ACTIVITY_DROP_MS);
+}
+
+// What the line shows, or null for no line. ``at``: when ``ev`` arrived;
+// ``lostFor``: ms since it stopped being current (null = current); ``expected``:
+// the host wants the line even before the first event. Times count from the
+// server's own clock (``ev.now``), so a wrong device clock doesn't matter.
+export function activityView(ev, {now, at = 0, lostFor = null, expected = false} = {}) {
+  if (!ev && !expected) return null;
+  if (!ev || lostFor != null) {
+    const text = (lostFor || 0) < ACTIVITY_CHECKING_MS
+      ? "Checking what Alice is doing…" : "Can't tell what Alice is doing right now";
+    return {state: "unknown", text, time: "", jobs: []};
+  }
+  if (!ev.text) return null;
+  const serverNow = Number(ev.now) + (now - at) / 1000;
+  const time = (since) => {
+    const s = Number(since);
+    return since && Number.isFinite(s) && Number.isFinite(serverNow)
+      ? fmtElapsed(Math.max(0, serverNow - s)) : "";
+  };
+  const state = ["working", "idle", "offline"].includes(ev.state) ? ev.state : "unknown";
+  const jobs = (Array.isArray(ev.jobs) ? ev.jobs : [])
+    .filter(j => j && j.text).map(j => ({text: String(j.text), time: time(j.since)}));
+  const ago = time(ev.since);
+  return {
+    state, text: String(ev.text), jobs,
+    time: ago && state === "offline" ? "last seen " + ago + " ago" : ago,
+  };
+}
+
 // Label for the working bar. Metadata only: an activity word
 // ("thinking"/"writing"), a tool *name*, or a tool's short progress
 // line (``detail``, e.g. "waiting on ComfyUI · position 7") — never

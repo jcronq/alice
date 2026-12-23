@@ -188,6 +188,7 @@ SPEAKING_ALIVE = Path(
 ) / "speaking-alive"
 SPEAKING_ALIVE_STALE_S = 45.0
 LINK_EVERY_S = 10.0       # one ~60-byte console.link frame per open chat stream
+ACTIVITY_POLL_S = 1.0     # live status line: how often a stream looks for a change
 LINK_UPSTREAM_STALE_S = 60.0   # status-site pings every 15 s
 CHAT_STATUS_TRACE_POLL_S = 0.3
 CHAT_STATUS_TRACE_STALE_S = 3600  # unfinished turn older than this → interrupted
@@ -5776,12 +5777,36 @@ def _alice_alive() -> bool | None:
         return None
 
 
-async def _with_link(upstream: Any) -> Any:
+def _activity_feed(s: dict[str, Any]) -> Any:
+    """This session's live status line (``alice.activity`` events for the
+    chat). Only the primary owner, the person Alice's daemon calls "you",
+    gets the detailed one; everybody else sees Working / Idle."""
+    try:
+        from web_components.alice_chat import activity_view
+
+        return activity_view.Feed(
+            ALICE_MIND / "inner/state" / activity_view.FILE_NAME,
+            detailed=_session_principal(s).primary,
+        )
+    except ImportError:
+        log.warning("activity_view missing; no live status line")
+        return None
+
+
+def _is_activity_frame(frame: bytes) -> bool:
+    return frame.startswith(b"data:") and b'"alice.activity"' in frame[:64]
+
+
+async def _with_link(upstream: Any, activity: Any = None) -> Any:
     """Add ``console.link`` frames to a chat stream for the header mark
     (frontend/connection.js): the first as soon as the chat backend has
     answered, then every ``LINK_EVERY_S``. When the backend drops, a last
     ``chat: false`` tells the browser the console itself is fine, then the
-    stream ends and the client reconnects as before."""
+    stream ends and the client reconnects as before.
+
+    ``activity`` (:func:`_activity_feed`) adds the live status line, looked at
+    once a second. Upstream's own activity frames are dropped: this console
+    knows who is looking, the status site doesn't."""
     q: asyncio.Queue = asyncio.Queue(maxsize=256)
     done = object()
 
@@ -5800,17 +5825,28 @@ async def _with_link(upstream: Any) -> Any:
     task = asyncio.create_task(pump())
     seen = 0.0     # last upstream frame; 0 = nothing yet
     beat = loop.time() + LINK_EVERY_S
+    look = 0.0     # next look at the activity file
     try:
         while True:
+            if activity is not None and loop.time() >= look:
+                look = loop.time() + ACTIVITY_POLL_S
+                ev = activity.poll()
+                if ev is not None:
+                    yield _sse_frame(ev)
+            due = beat if activity is None else min(beat, look)
             try:
-                item = await asyncio.wait_for(q.get(), timeout=max(0.0, beat - loop.time()))
+                item = await asyncio.wait_for(q.get(), timeout=max(0.0, due - loop.time()))
             except asyncio.TimeoutError:
+                if loop.time() < beat:
+                    continue
                 beat = loop.time() + LINK_EVERY_S
                 yield link(bool(seen) and loop.time() - seen < LINK_UPSTREAM_STALE_S)
                 continue
             if item is done:
                 yield link(False)
                 return
+            if _is_activity_frame(item):
+                continue
             yield item
             if not seen:
                 beat = loop.time() + LINK_EVERY_S
@@ -5860,7 +5896,7 @@ async def chat_stream(
                             yield _thread_frame_for_client(frame + b"\n\n", thread)
 
         return StreamingResponse(
-            _with_link(thread_gen()),
+            _with_link(thread_gen(), _activity_feed(_s)),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
         )
@@ -5886,7 +5922,7 @@ async def chat_stream(
                 _CHAT_HUB.unsubscribe(q)
 
         return StreamingResponse(
-            _with_link(live()),
+            _with_link(live(), _activity_feed(_s)),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache, no-transform",
@@ -5915,7 +5951,7 @@ async def chat_stream(
                             yield out
 
     return StreamingResponse(
-        _with_link(_with_status_trace(gen()) if CHAT_TRACE else gen()),
+        _with_link(_with_status_trace(gen()) if CHAT_TRACE else gen(), _activity_feed(_s)),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
