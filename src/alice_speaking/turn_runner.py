@@ -1473,7 +1473,9 @@ class PiSendMessageHandler(NullHandler):
     _SEND_TIMEOUT_S = 45.0
 
     async def on_tool_use(self, name: str, input: Any, id: str) -> None:
-        if name not in ("send_message", "mcp__alice__send_message"):
+        # ``mcp__alice__send_message`` is the real tool, served by the tool
+        # bridge; carrying it out here too would send everything twice.
+        if name != "send_message":
             return
         if not isinstance(input, dict):
             input = {}
