@@ -2677,7 +2677,8 @@ class SpeakingDaemon:
                 )
                 result_text = (result.text or "").strip()
                 is_error = bool(result.is_error or result.error)
-                problem = classify_plan_error(result.error) if is_error else None
+                on_pi = getattr(self.turn_runner._backend, "harness", "") == "pi-mono"
+                problem = classify_plan_error(result.error) if is_error and on_pi else None
                 if problem is not None:
                     result_text = f"{result_text}\n\n{problem.message()}".strip()
             except asyncio.CancelledError:

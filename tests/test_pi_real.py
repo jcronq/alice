@@ -77,3 +77,19 @@ def test_pinned_version_matches_the_image() -> None:
     out = subprocess.run([real_pi(), "--version"], capture_output=True, text=True)
     version = (out.stdout + out.stderr).strip()
     assert f"@earendil-works/pi-coding-agent@{version}" in dockerfile.read_text()
+
+
+@needs_pi
+@pytest.mark.asyncio
+async def test_real_pi_reads_the_manual_and_skills(tmp_path, monkeypatch) -> None:
+    """Newer pi asks whether to trust a project; nobody is there to answer,
+    and an unread CLAUDE.md would be an Alice without her instructions."""
+    (tmp_path / "CLAUDE.md").write_text("MANUAL-MARKER")
+    skill = tmp_path / ".claude" / "skills" / "log-meal"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: log-meal\ndescription: SKILL-MARKER\n---\nbody\n")
+    with FakeOpenAI([{"text": "ok"}]) as api:
+        install(monkeypatch, tmp_path, api.url)
+        await _run(tmp_path, allowed_tools=["Read"])
+        sent = str(api.requests[0]["messages"])
+    assert "MANUAL-MARKER" in sent and "SKILL-MARKER" in sent
