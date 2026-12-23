@@ -14,8 +14,8 @@ can talk. Promote yourself (where it makes sense)."):
   address book doesn't know (they become *group-only principals*: display
   name from the envelope, never allowed to DM, never actionable).
 * Only the owner's messages are actionable. A non-owner group turn is
-  conversation-only: the sole permitted tool is ``send_message`` and only
-  back to the originating group. Enforced in code (PreToolUse hook +
+  conversation-only: the permitted tools are ``send_message``, only back to
+  the originating group, and ``react``, only on the message being answered. Enforced in code (PreToolUse hook +
   ``_send_message``), not just prompt text.
 * Alice replies only when addressed (name / @mention / quote of her
   message / a question while she's in an active exchange). Non-addressed
@@ -65,8 +65,10 @@ HISTORY_MAX_AGE_S = 6 * 3600.0
 HISTORY_PROMPT_ENTRIES = 15
 _HISTORY_BODY_CHARS = 300
 
-# The only tool a conversation-only group turn may call.
+# The tools a conversation-only group turn may call. ``react`` takes no
+# recipient: the daemon always aims it at the message that drove the turn.
 SEND_MESSAGE_TOOL_SUFFIX = "send_message"
+REACT_TOOLS = frozenset({"react", "mcp__alice__react"})
 
 
 def group_address(group_id: str) -> str:
@@ -407,6 +409,8 @@ class GroupTurnACL:
             "__" + SEND_MESSAGE_TOOL_SUFFIX
         ):
             return True
+        if name in REACT_TOOLS:
+            return True
         if name == "Read" and self.readable_paths and isinstance(tool_input, dict):
             path = tool_input.get("file_path")
             return isinstance(path, str) and os.path.normpath(path) in {
@@ -428,7 +432,7 @@ class GroupTurnACL:
             f"Blocked: this is a group-chat turn driven by {self.sender_name or 'a group member'}, "
             f"who is not {who}. In the group you only take actions for {who}; everyone else "
             f"gets conversation only. Tool {tool_name!r} is not available (only send_message, "
-            f"and Read of files posted in this turn) — reply in the group "
+            f"react, and Read of files posted in this turn) — reply in the group "
             f"with send_message(recipient='self', ...) or stay quiet."
         )
 

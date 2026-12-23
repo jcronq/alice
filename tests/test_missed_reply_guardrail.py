@@ -37,7 +37,7 @@ from alice_speaking.domain.principals import (
 )
 from alice_speaking.infra.signal_rpc import SignalEnvelope
 from alice_speaking.transports.signal import SignalEvent
-from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
 
 
 # --------------------------------------------------------------------- fakes
@@ -90,9 +90,22 @@ def _result(session: str) -> ResultMessage:
 
 
 def _no_send_msgs() -> list[Any]:
-    """SDK produces assistant prose but never calls send_message —
-    the exact live-site failure mode on grand-alice/codex."""
-    return [_text("thinking out loud, forgot to reply"), _result("s-missed")]
+    """Alice calls send_message but nothing goes out. (A clean turn that
+    never tried to send is a choice, not a fault: test_silent_ack.py.)"""
+    return [
+        AssistantMessage(
+            content=[
+                ToolUseBlock(
+                    id="t-send",
+                    name="mcp__alice__send_message",
+                    input={"recipient": "self", "message": "hi"},
+                )
+            ],
+            model="claude-opus-4-7",
+        ),
+        _text("the send was interrupted"),
+        _result("s-missed"),
+    ]
 
 
 def _patch_query(monkeypatch: pytest.MonkeyPatch, messages_fn) -> None:

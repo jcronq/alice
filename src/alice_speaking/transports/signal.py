@@ -36,10 +36,11 @@ import contextlib
 import datetime
 import pathlib
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Optional
 
-from .. import signal_group
+from .. import signal_group, silent_ack
 from ..infra.signal_rpc import SignalEnvelope
 from ..internal.inbound_journal import JournaledQueue
 from ..signal_dispatch import forward_to_a2a, forward_token
@@ -162,6 +163,9 @@ class SignalEvent:
     # (``signal_group.is_addressed``), or None — an owner message that
     # may be aimed at others (she can stay silent).
     addressed_by: Optional[str] = None
+    # Group turns only: not addressed, but plainly a response to Alice's
+    # last post (``silent_ack.is_follow_up``).
+    follow_up: bool = False
 
     @property
     def group_id(self) -> Optional[str]:
@@ -255,6 +259,10 @@ class SignalTransport:
         self.group_store = signal_group.GroupStore(group_store_dir)
         self._group_cursor: dict[str, float] = {}
         self._unseen_group: list[tuple[str, signal_group.HistoryEntry]] = []
+        # (group_id, member) -> when we last put a reaction on one of their
+        # messages, so an exchange collects at most one thumbs up.
+        self._group_reacted_at: dict[tuple[str, str], float] = {}
+        self._ack_tasks: set[asyncio.Task] = set()
         self._seed_group_state()
 
     # ------------------------------------------------------------------
@@ -452,6 +460,7 @@ class SignalTransport:
         gid = head.group_id or ""
         actionable = all(ev.actionable for ev in batch)
         addressed = any(getattr(ev, "addressed_by", None) for ev in batch)
+        follow_up = any(getattr(ev, "follow_up", False) for ev in batch)
         history = signal_group.render_history(
             self.group_history.recent(gid, before=head.envelope.timestamp / 1000.0)
         )
@@ -492,6 +501,7 @@ class SignalTransport:
             stamp=stamp,
             actionable=actionable,
             addressed=addressed,
+            silent_thumbs_up=addressed or follow_up,
             owner_name=owner_name or "the operator",
             history=history,
             messages=messages,
@@ -817,6 +827,7 @@ class SignalTransport:
         if decision.action == "drop":
             log.info("dropping group message from %s: %s", env.source, decision.reason)
             return None
+        follow_up = decision.addressed_by is None and self._is_follow_up(env, sender_name)
         # Every non-dropped message becomes context for later group turns.
         body = env.body or ""
         if env.attachments:
@@ -829,13 +840,89 @@ class SignalTransport:
             # Not a turn — but Alice must still learn it was said: queue
             # it as context for her next turn (any channel).
             self._unseen_group.append((gid, entry))
+            if follow_up and not signal_group.in_group_quiet_hours():
+                self._spawn_follow_up_ack(ctx, env)
             return None
         return SignalEvent(
             envelope=env,
             sender_name=sender_name,
             actionable=decision.actionable,
             addressed_by=decision.addressed_by,
+            follow_up=follow_up,
         )
+
+    # -- thumbs up when there's nothing to say (see silent_ack) ----------
+
+    def _is_follow_up(self, env: SignalEnvelope, sender_name: str) -> bool:
+        """Call before ``env`` itself is added to the history."""
+        if env.attachments:
+            return False
+        now = time.time()
+        return silent_ack.is_follow_up(
+            body=env.body,
+            source=env.source,
+            sender_name=sender_name,
+            at=env.timestamp / 1000.0,
+            now=now,
+            history=self.group_history.recent(env.group_id or "", now=now),
+            member_names=self._member_names,
+            mentions=env.mentions,
+            quote_author=env.quote_author,
+        )
+
+    def _spawn_follow_up_ack(self, ctx: DaemonContext, env: SignalEnvelope) -> None:
+        """React to a group message no turn will run for. Fire-and-forget."""
+        if self.reacted_in_exchange(env.group_id or "", env.source):
+            return
+        with contextlib.suppress(RuntimeError):
+            task = asyncio.get_running_loop().create_task(
+                self.acknowledge(
+                    ctx,
+                    ChannelRef(
+                        transport="signal",
+                        address=signal_group.group_address(env.group_id or ""),
+                        durable=True,
+                    ),
+                    env.source,
+                    env.timestamp,
+                    reason="group_follow_up",
+                ),
+                name="sig-group-ack",
+            )
+            self._ack_tasks.add(task)
+            task.add_done_callback(self._ack_tasks.discard)
+
+    def reacted_in_exchange(self, group_id: str, source: str) -> bool:
+        """True when we already reacted to this member in the current
+        exchange: within ``EXCHANGE_S``, and Alice hasn't posted since."""
+        at = self._group_reacted_at.get((group_id, source))
+        if at is None or time.time() - at > silent_ack.EXCHANGE_S:
+            return False
+        return at >= (self.group_history.alice_spoke_at(group_id) or 0.0)
+
+    async def acknowledge(
+        self,
+        ctx: DaemonContext,
+        channel: ChannelRef,
+        author: str,
+        target_timestamp: int,
+        *,
+        reason: str,
+        **fields: Any,
+    ) -> None:
+        """Put the "nothing to add" thumbs up on ``author``'s message."""
+        ok = await self.react(
+            channel, target_timestamp, silent_ack.THUMBS_UP, target_author=author
+        )
+        with contextlib.suppress(Exception):
+            ctx.events.emit(
+                "signal_silent_ack",
+                channel=channel.address,
+                source=author,
+                reason=reason,
+                ok=ok,
+                **fields,
+            )
 
     async def _consume(self, ctx: DaemonContext) -> None:
         """Drain the inbox in same-sender bursts and run one turn per burst."""
@@ -1035,7 +1122,9 @@ class SignalTransport:
         channel: ChannelRef,
         target_timestamp: int,
         emoji: str,
-    ) -> None:
+        *,
+        target_author: Optional[str] = None,
+    ) -> bool:
         """React to a prior inbound message with an explicit emoji.
 
         Companion to :meth:`set_message_state` — same wire protocol, but
@@ -1045,16 +1134,25 @@ class SignalTransport:
         the sender needs an immediate cue that the message was caught
         (the eventual reply can be a minute or more out).
 
+        ``target_author`` is who wrote the message; required for a group,
+        where the channel address isn't a person. Defaults to the 1:1 peer.
+
         Empty emoji is a no-op so callers can pass the config value
         through without an extra branch. RPC failures are logged, never
         raised — reactions are cosmetic and must never trip a turn.
+        Returns whether the reaction went out.
         """
-        if not emoji:
-            return
+        author = target_author or channel.address
+        group_id = signal_group.parse_group_address(channel.address)
+        if not emoji or (group_id is not None and not target_author):
+            return False
+        if group_id is not None:
+            # Recorded up front so a second message can't slip in a second one.
+            self._group_reacted_at[(group_id, author)] = time.time()
         try:
             await self._signal.send_reaction(
                 recipient=channel.address,
-                target_author=channel.address,
+                target_author=author,
                 target_timestamp=target_timestamp,
                 emoji=emoji,
             )
@@ -1065,3 +1163,5 @@ class SignalTransport:
                 emoji,
                 exc,
             )
+            return False
+        return True

@@ -13,7 +13,7 @@ from typing import Any, Callable, Optional
 
 import pytest
 
-from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
 
 from alice_speaking import daemon as daemon_module
 from alice_speaking.daemon import SpeakingDaemon
@@ -697,9 +697,22 @@ def test_signal_handle_sends_fallback_on_missed_reply(cfg, monkeypatch) -> None:
     d = _make_daemon(cfg, monkeypatch)
 
     def msgs() -> list[Any]:
-        # Assistant text but no send_message tool call → _turn_did_send
+        # send_message was called but never delivered → _turn_did_send
         # stays False, missed_reply event fires, fallback should land.
-        return [_assistant("internal monologue, no reply"), _result("s-missed")]
+        # (Not trying to send at all is a choice: test_silent_ack.py.)
+        return [
+            AssistantMessage(
+                content=[
+                    ToolUseBlock(
+                        id="t-send",
+                        name="mcp__alice__send_message",
+                        input={"recipient": "self", "message": "here"},
+                    )
+                ],
+                model="claude-opus-4-7",
+            ),
+            _result("s-missed"),
+        ]
 
     _patch_query(monkeypatch, msgs)
 

@@ -71,6 +71,7 @@ from .pipeline.drafts import TRACE_TRANSPORTS, DraftStreamer, draft_channel_for
 from .retrieval import CueContext, build_cue_context
 from status_site.chat_status import ChatStatusWriter
 from status_site.chat_trace import ChatTraceWriter
+from .silent_ack import reply_was_attempted
 from .transports import ChannelRef
 
 #: Pseudo-transport of the status-chat trace sidecar streamer.
@@ -312,6 +313,7 @@ class TurnRunner:
         cli_transport: Any = None,
         # Borrowed callables — see module docstring.
         turn_did_send_getter: Callable[[], bool],
+        may_stay_silent_getter: Callable[[], bool] = lambda: False,
         current_reply_channel_getter: Callable[[], Optional[ChannelRef]],
         # Resolve a transport name (e.g. "cli", "viewer-chat") to its
         # live transport instance. Used by the lifecycle handler so it
@@ -350,6 +352,11 @@ class TurnRunner:
         self._compaction = compaction
         self._cli_transport = cli_transport
         self._turn_did_send_getter = turn_did_send_getter
+        self._may_stay_silent_getter = may_stay_silent_getter
+        # True when the last turn sent nothing on purpose: it ran to a clean
+        # end, never tried to send, and its channel allows silence (Signal,
+        # where ``_dispatch.handle_signal`` answers with a 👍).
+        self.last_silence_deliberate: bool = False
         self._current_reply_channel_getter = current_reply_channel_getter
         self._transport_for = transport_for
         # Live reply drafts (CLI/WS turns only). Set per turn by
@@ -1083,6 +1090,7 @@ class TurnRunner:
         self._bridge_interrupt.clear()
         if not silent:
             self.last_interrupted = None
+            self.last_silence_deliberate = False
         # Pi-mono: resume the persisted pi session when its transcript
         # is on disk, else rebuild the bootstrap preamble (see
         # :meth:`_prepare_pi_session`). Runs BEFORE the cue runner so
@@ -1203,6 +1211,7 @@ class TurnRunner:
         # (_dispatch's turn-log writer, the correctness-eval harness)
         # can read them off the runner, mirroring ``last_vault_*``.
         self.last_tool_calls = list(self._tool_capture)
+        clean_end = not (result.is_error or result.error or self._bridge_interrupt)
 
         if result.is_error or result.error:
             # Kernel returned an error result (timeout, etc.). Callers
@@ -1256,11 +1265,19 @@ class TurnRunner:
         # was supposed to be able to reach a user and Alice skipped
         # it.
         if not silent and not self._turn_did_send_getter():
+            self.last_silence_deliberate = (
+                clean_end
+                and self._may_stay_silent_getter()
+                and not reply_was_attempted(
+                    self.last_tool_calls, outbound_recipient or ""
+                )
+            )
             self._events.emit(
-                "missed_reply",
+                "silent_turn" if self.last_silence_deliberate else "missed_reply",
                 turn_id=turn_id,
                 outbound_recipient=outbound_recipient,
                 session_id=result.session_id,
+                unsent_text_chars=len(result.text or ""),
             )
 
         return result.text
