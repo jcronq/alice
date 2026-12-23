@@ -16,6 +16,12 @@
 //   mutate-url   POST URL for rewind / edit / delete   default "" (off)
 //   fit-viewport boolean: app-like page layout          default off
 //   voice-url    voice API base (push-to-talk + hands-free conversation mode) default "" (off)
+//   pending-from-history boolean: keep the working bar up for the newest
+//                unanswered question in the history   default off
+//
+// The element can be taken off the page and put back (CozyHem moves one
+// element between tabs): stream, poll and timers stop while it's off and
+// resume, caught up, when it returns.
 //
 // ``fit-viewport``: while the element is rendered (not display:none) the
 // page itself stops scrolling — <html> gets class ``ac-fit-viewport`` and
@@ -400,6 +406,7 @@ const HTML = `
     </div>
     <div class="attachments" part="attachments" hidden></div>
     <button type="button" class="signin-banner" part="signin-banner" role="alert" hidden>Signed out — tap to sign in</button>
+    <button type="button" class="conn-banner" part="conn-banner" role="alert" hidden></button>
     <div class="unsent-clip" part="unsent-clip" hidden>
       <span class="unsent-clip-label">Unsent voice clip</span>
       <button type="button" class="unsent-clip-send">Send it</button>
@@ -757,8 +764,9 @@ const STYLE = `
 .composer-error[hidden] { display: none; }
 /* Signed out (Cloudflare Access / console session lapsed): sends can't reach
    the server, so say so instead of failing quietly. */
-.signin-banner {
+.signin-banner, .conn-banner {
   margin: 0;
+  min-height: 44px;
   padding: 10px 12px;
   border: 1px solid #e0a040;
   border-radius: 10px;
@@ -769,7 +777,7 @@ const STYLE = `
   text-align: left;
   cursor: pointer;
 }
-.signin-banner[hidden] { display: none; }
+.signin-banner[hidden], .conn-banner[hidden] { display: none; }
 .unsent-clip {
   display: flex;
   align-items: center;
@@ -1685,6 +1693,15 @@ function fixLinks(root) {
 
 // Normalize a message row to the component's internal shape.
 //   {from: "jason"|"alice", at, text, id, attachments, variant, steps, turn_id}
+// Connection upkeep. A history request older than this is given up on: a
+// socket killed while the phone was suspended may never settle, and history
+// loading is single-flight, so one hung request would stop every later poll.
+const HISTORY_TIMEOUT_MS = 15000;
+const CONN_LOST_MS = 5000;           // history failing this long: say so + Retry
+const STREAM_RETRY_MS = 10000;       // reopen a stream the browser gave up on
+const POLL_GAP_MS = 10000;           // poll timer this late: we were suspended
+const PENDING_MAX_S = 3600;          // pending-from-history: older questions don't spin
+
 function normalizeRow(row) {
   const out = {...row};
   const from = String(out.from || out.role || "").toLowerCase();
@@ -1759,6 +1776,10 @@ export class AliceChatElement extends HTMLElement {
     this._step = "";               // running tool name
     this._detail = "";             // running tool's progress line (metadata)
     this._lost = false;            // live stream dropped while working
+    this._connFailAt = 0;          // epoch ms history first failed (0 = fine)
+    this._connLost = false;        // failing long enough to announce
+    this._streamAt = 0;            // epoch ms the current stream was opened
+    this._logTop = 0;              // last scroll position (lost on detach)
     this._workTimer = null;
     this._turnLive = false;        // backend reported a running turn
     this._sending = 0;             // POSTs in flight
@@ -1821,7 +1842,7 @@ export class AliceChatElement extends HTMLElement {
   // ── lifecycle ──
   connectedCallback() {
     _fitRegister(this);
-    if (this._ready) return;
+    if (this._ready) { this._reattached(); return; }
     this._ready = true;
     const r = this._shadow;
     this._log = r.querySelector(".chat-log");
@@ -1840,6 +1861,8 @@ export class AliceChatElement extends HTMLElement {
     this._composerErr = r.querySelector(".composer-error");
     this._signinEl = r.querySelector(".signin-banner");
     this._signinEl.addEventListener("click", () => this._goSignIn());
+    this._connEl = r.querySelector(".conn-banner");
+    this._connEl.addEventListener("click", () => this._retryNow());
     this._unsentClipEl = r.querySelector(".unsent-clip");
     this._unsentClipEl.querySelector(".unsent-clip-send").addEventListener("click", () => this._sendStashedClip());
     this._unsentClipEl.querySelector(".unsent-clip-x").addEventListener("click", () => this._dropStashedClip());
@@ -1878,6 +1901,8 @@ export class AliceChatElement extends HTMLElement {
     this._fileInput.addEventListener("change", this._onFiles.bind(this));
     this._clearBtn.addEventListener("click", () => this.clear());
     this._log.addEventListener("scroll", () => {
+      if (!this.isConnected) return;
+      this._logTop = this._log.scrollTop;
       const near = isNearBottom(this._log, STICK_THRESHOLD_PX);
       // While a jump's smooth scroll is travelling, intermediate scroll
       // events are not the user scrolling up — keep sticking.
@@ -1922,10 +1947,49 @@ export class AliceChatElement extends HTMLElement {
 
     // Host page (alice-console presence) saw the sign-in lapse first.
     this._onAuthLapsed = () => { this._authCheck({force: true}); };
-    window.addEventListener("alice-auth-lapsed", this._onAuthLapsed);
+    // Back from the background / sleep / a network change.
+    this._onWake = (ev) => {
+      if (ev.type === "visibilitychange" && document.hidden) return;
+      if (ev.type === "pageshow" && !ev.persisted) return;
+      this._wake();
+    };
+    this._onOffline = () => this._connFailed();
+    this._listenPage(true);
 
     // Boot
     this._loadHistory().then(() => { this._startStream(); this._restoreUnsent(); });
+  }
+
+  // Listeners outside the element: on while it's on the page, off otherwise.
+  _listenPage(on) {
+    const f = on ? "addEventListener" : "removeEventListener";
+    window[f]("alice-auth-lapsed", this._onAuthLapsed);
+    window[f]("pageshow", this._onWake);
+    window[f]("online", this._onWake);
+    window[f]("offline", this._onOffline);
+    document[f]("visibilitychange", this._onWake);
+    if (this._onVis) document[f]("visibilitychange", this._onVis);
+  }
+
+  // Put back on the page. CozyHem keeps one element and moves it in and out
+  // per tab; everything disconnectedCallback stopped starts again here.
+  _reattached() {
+    this._listenPage(true);
+    // Detaching zeroes the log's scroll position.
+    const stick = this._stickToBottom, top = this._logTop;
+    const place = () => {
+      if (!this.isConnected) return;
+      this._log.scrollTop = stick ? this._log.scrollHeight : top;
+      this._stickToBottom = stick;
+    };
+    place();
+    requestAnimationFrame(place);
+    if (this._working) this.setWorking(true);  // timer: still from _workingSince
+    this._scheduleDraftPaint();
+    for (const tid of Array.from(this._traceDirty)) this._markTrace(tid);
+    this._syncTraceTick();
+    this._startStream();
+    this._wake();
   }
 
   // Send-button tooltip: only described (aria-describedby) where it can
@@ -1959,14 +2023,15 @@ export class AliceChatElement extends HTMLElement {
     clearInterval(this._txTimer);
     this._micAbort();
     this._stopSpeaking();
-    if (this._onVis) { document.removeEventListener("visibilitychange", this._onVis); this._onVis = null; }
-    if (this._onAuthLapsed) { window.removeEventListener("alice-auth-lapsed", this._onAuthLapsed); this._onAuthLapsed = null; }
+    this._listenPage(false);
     if (this._es) { try { this._es.close(); } catch {} this._es = null; }
     if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = null; }
     if (this._draftRaf) { cancelAnimationFrame(this._draftRaf); this._draftRaf = 0; }
     if (this._workTimer) { clearInterval(this._workTimer); this._workTimer = null; }
     if (this._traceRaf) { cancelAnimationFrame(this._traceRaf); this._traceRaf = 0; }
     if (this._traceTick) { clearInterval(this._traceTick); this._traceTick = 0; }
+    clearTimeout(this._connTimer);
+    this._connFailAt = 0;  // time off the page isn't an outage
   }
 
   attributeChangedCallback(name) {
@@ -2036,6 +2101,9 @@ export class AliceChatElement extends HTMLElement {
   }
 
   async _fetchHistory() {
+    const ctl = this._historyCtl = new AbortController();
+    this._historyAt = Date.now();
+    const timer = setTimeout(() => ctl.abort(), HISTORY_TIMEOUT_MS);
     try {
       // Conditional GET by hand: backends ETag the history, and nearly
       // every poll is "unchanged" → a bodiless 304. (Done explicitly
@@ -2049,6 +2117,7 @@ export class AliceChatElement extends HTMLElement {
         credentials: "same-origin",
         cache: "no-store",
         headers: cond ? {"If-None-Match": this._historyEtag} : {},
+        signal: ctl.signal,
       });
       if (r.status !== 304) {
         if (!r.ok) throw new Error("HTTP " + r.status);
@@ -2056,9 +2125,11 @@ export class AliceChatElement extends HTMLElement {
         this._historyEtag = r.headers.get("ETag") || null;
         // Same body as last time (a backend without ETags): skip work.
         if (text !== this._historyText || this._historyUrlSeen !== url) {
+          const data = JSON.parse(text);
+          // A relay (CozyHem) answers 200 + ``error`` when it can't reach Alice.
+          if (data.error && !(data.messages || data.rows || []).length) throw new Error(data.error);
           this._historyText = text;
           this._historyUrlSeen = url;
-          const data = JSON.parse(text);
           (data.messages || data.rows || []).forEach(m => this._renderRow(m));
           this._placeLiveTraces();
         }
@@ -2066,11 +2137,94 @@ export class AliceChatElement extends HTMLElement {
       this._backend.textContent = "live";
       this._backend.classList.remove("err");
       if (this._authLost) this._setSignedOut(false);
+      this._connOk();
+      this._syncPending();
     } catch (e) {
+      if (ctl.woken) return;  // dropped by _wake(); a new request follows
+      this._connFailed();
       this._backend.textContent = "offline (" + (e.message || e) + ")";
       this._backend.classList.add("err");
       this._emit("alice-chat-error", {phase: "history", error: String(e)});
       this._authCheck();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // ── connection upkeep ──
+  // Catch up now: refetch history (dropping a request that may have died
+  // with the phone's sockets) and replace the stream.
+  _wake() {
+    if (!this._ready || !this.isConnected) return undefined;
+    this._pollAt = Date.now();
+    if (this._historyInFlight && this._historyCtl && Date.now() - this._historyAt > 1000) {
+      this._historyCtl.woken = true;
+      this._historyCtl.abort();
+    }
+    this.reconnectStream();
+    return this._loadHistory();
+  }
+
+  _retryNow() {
+    this._connEl.textContent = "Reconnecting to Alice…";
+    Promise.resolve(this._wake()).finally(() => this._paintConn());
+  }
+
+  _connFailed() {
+    if (!this.isConnected) return;
+    if (!this._connFailAt) this._connFailAt = Date.now();
+    clearTimeout(this._connTimer);
+    const left = CONN_LOST_MS - (Date.now() - this._connFailAt);
+    if (left > 0) {
+      this._connTimer = setTimeout(() => { if (this._connFailAt) this._connFailed(); }, left);
+      return;
+    }
+    if (this._connLost) return;
+    this._connLost = true;
+    this._paintConn();
+  }
+
+  _connOk() {
+    clearTimeout(this._connTimer);
+    this._connFailAt = 0;
+    if (!this._connLost) return;
+    this._connLost = false;
+    this._paintConn();
+    this.reconnectStream();  // whatever killed the requests killed it too
+  }
+
+  _paintConn() {
+    // Signed out has its own banner (and its own way back).
+    const on = this._connLost && !this._authLost;
+    this._connEl.textContent = on ? "Connection to Alice lost. Still trying. Tap to retry now." : "";
+    this._connEl.hidden = !on;
+    this._paintWorking();
+  }
+
+  // ``pending-from-history``: hosts whose backend doesn't report running
+  // turns (CozyHem). The newest question without an answer keeps the working
+  // bar up, timed from when it was sent, also after a page reload.
+  _syncPending() {
+    if (!this.hasAttribute("pending-from-history") || this._turnLive) return;
+    let ask = null;
+    const answers = [];
+    for (const el of this._rendered.values()) {
+      const row = el._row;
+      if (!row || row._local) continue;
+      if (row.from === "alice") {
+        // A reply names its question; without that, anything later counts.
+        answers.push(parseAt(row.in_reply_to || row.at));
+      } else if (!el.classList.contains("failed")) {
+        if (row._pending) return;  // just sent, not stored yet: _doSend's bar stands
+        if (!ask || parseAt(row.at) >= parseAt(ask.at)) ask = row;
+      }
+    }
+    const at = ask ? parseAt(ask.at) : 0;
+    const open = at && Date.now() / 1000 - at < PENDING_MAX_S && !answers.some((t) => t >= at);
+    if (open) {
+      if (!this._working) this.setWorking(true, {since: at});
+    } else if (this._working && !this._sending) {
+      this.setWorking(false);
     }
   }
 
@@ -2087,7 +2241,11 @@ export class AliceChatElement extends HTMLElement {
     this._authProbe = (async () => {
       let state;
       try {
-        const r = await fetch(this._historyUrl, {credentials: "same-origin", redirect: "manual", cache: "no-store"});
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), HISTORY_TIMEOUT_MS);
+        const r = await fetch(this._historyUrl, {
+          credentials: "same-origin", redirect: "manual", cache: "no-store", signal: ctl.signal,
+        }).finally(() => clearTimeout(timer));
         state = authStateOf(r);
       } catch { state = "offline"; }
       if (state === "signed-out") this._setSignedOut(true);
@@ -2107,6 +2265,7 @@ export class AliceChatElement extends HTMLElement {
       this._backend.classList.add("err");
       this._status.textContent = "Signed out. Tap to sign in.";
     }
+    this._paintConn();
     this._emit("alice-chat-auth", {signedIn: !on});
   }
 
@@ -2197,7 +2356,8 @@ export class AliceChatElement extends HTMLElement {
 
   // ── streaming + fallback poll ──
   _startStream() {
-    if (this._es) return;
+    if (this._es || !this.isConnected) return;
+    this._streamAt = Date.now();
     try {
       const es = new EventSource(this._streamUrl, {withCredentials: true});
       this._es = es;
@@ -2230,8 +2390,18 @@ export class AliceChatElement extends HTMLElement {
     // deep-dict change, so an identical-looking row between SSE drops
     // could otherwise go un-rendered.
     if (!this._pollTimer) {
+      this._pollAt = Date.now();
       this._pollTimer = setInterval(() => {
         if (document.hidden) return;
+        // Timers that stood still mean we were suspended, sometimes without
+        // any page event.
+        const late = Date.now() - this._pollAt > this._pollMs + POLL_GAP_MS;
+        this._pollAt = Date.now();
+        if (late) { this._wake(); return; }
+        // EventSource never retries after an HTTP error.
+        if (this._es && this._es.readyState === 2 && Date.now() - this._streamAt > STREAM_RETRY_MS) {
+          this.reconnectStream();
+        }
         this._loadHistory().catch(() => {});
       }, this._pollMs);
     }
@@ -2242,6 +2412,8 @@ export class AliceChatElement extends HTMLElement {
   // stream's snapshot reconciles drafts and history.
   reconnectStream() {
     if (!this._ready || !this._es) return;
+    // The host page and _wake() both react to the same return: one new stream.
+    if (this._es.readyState === 0 && Date.now() - this._streamAt < 1000) return;
     try { this._es.close(); } catch {}
     this._es = null;
     this._startStream();
@@ -3431,9 +3603,9 @@ export class AliceChatElement extends HTMLElement {
     const elapsed = this._working && this._workingSince
       ? (Date.now() - this._workingSince) / 1000 : null;
     this._working_label.textContent = workingLabel({
-      activity: this._activity, step: this._step, detail: this._detail, elapsed, lost: this._lost,
+      activity: this._activity, step: this._step, detail: this._detail, elapsed, lost: this._lost || this._connLost,
     });
-    this._working_el.classList.toggle("lost", !!this._lost);
+    this._working_el.classList.toggle("lost", !!(this._lost || this._connLost));
   }
 
   // ── jump-to-latest ──

@@ -35,6 +35,7 @@ upload + enter-send + autoscroll on its own.
 | `instance-id`   | *(empty)*            | Short label for the header      |
 | `max-files`     | `5`                  | Attachment cap                  |
 | `poll-ms`       | `3000`               | Belt-and-braces poll interval   |
+| `pending-from-history` | off          | Working bar for the newest unanswered question, for backends that don't report running turns (CozyHem) |
 | `mutate-url`    | *(empty — off)*      | POST URL for rewind/edit/delete |
 | `fit-viewport`  | off                  | App-like page: lock page scroll while shown; host CSS sizes to `--ac-vvh` (see header comment in `alice-chat.js`) |
 
