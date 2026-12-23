@@ -58,6 +58,7 @@ from .domain import session_state
 from .domain.turn_log import TurnLog, describe_interruption
 from .infra.config import Config
 from .infra.events import EventLogger
+from .internal.activity import ActivityTracker
 from .pipeline import compaction as compaction_module
 from .pipeline.handlers import (
     CLITraceHandler,
@@ -327,8 +328,11 @@ class TurnRunner:
         chat_status_dir: Optional[pathlib.Path] = None,
         pi_steer_factory: Optional[Callable[[str], Any]] = None,
         turn_aborted_notifier: Optional[Callable[[str], Awaitable[Any]]] = None,
+        activity: Optional[ActivityTracker] = None,
     ) -> None:
         self._cfg = cfg
+        # Live status line: every turn's tool calls move its text.
+        self._activity = activity
         # Sends a short notice on the current turn's reply channel when
         # the pi watchdog / hard ceiling stopped the turn. Daemon
         # supplied (``_send_message(SELF_RECIPIENT, text)``).
@@ -880,6 +884,8 @@ class TurnRunner:
                     get_channel=self._current_reply_channel_getter,
                 )
             )
+        if getattr(self, "_activity", None) is not None:
+            handlers.append(ActivityHandler(self._activity))
         if self.chat_status is not None and not silent:
             handlers.append(ChatStatusHandler(self.chat_status))
         # Must precede PiSendMessageHandler: that one *executes* the
@@ -1290,6 +1296,7 @@ def _fmt_minutes(seconds: int) -> str:
 
 
 __all__ = [
+    "ActivityHandler",
     "BUILTIN_TOOLS",
     "SUMMARY_TAIL_TURNS",
     "BridgeInterruptHandler",
@@ -1428,6 +1435,22 @@ class ChatStatusHandler(NullHandler):
         self, tool_use_id: str, content: Any, is_error: bool
     ) -> None:
         self._writer.tool_end(tool_use_id, is_error)
+
+
+class ActivityHandler(NullHandler):
+    """Feed every turn's tool calls to the live status line. The tracker
+    decides what may show and never raises."""
+
+    def __init__(self, tracker: ActivityTracker) -> None:
+        self._tracker = tracker
+
+    async def on_tool_use(self, name: str, input: Any, id: str) -> None:
+        self._tracker.tool_start(id, name, input)
+
+    async def on_tool_result(
+        self, tool_use_id: str, content: Any, is_error: bool
+    ) -> None:
+        self._tracker.tool_end(tool_use_id)
 
 
 class PiSendMessageHandler(NullHandler):
