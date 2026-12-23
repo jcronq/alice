@@ -10,6 +10,7 @@ Never talks to a real Alice. Serves the shared bundle plus:
   POST /api/small             multipart endpoint with a 1 MB cap → 413
   GET  /api/chat/stream       SSE; rows pushed via /test/push arrive here
   POST /test/push             {text} → append an Alice row + SSE it
+  POST /test/event            any SSE event, as is
   POST /test/draft            {turn_id, text} → SSE a chat.draft
   GET  /files/<name>          stored uploads (FileResponse → Range/206)
   GET  /?theme=light|dark     host page, chat fills the viewport
@@ -166,6 +167,11 @@ def make_app(store: Path, seed: int = 40, upload_delay_s: float = 0.0):
         body = await request.json()
         broadcast({"type": "chat.draft", "turn_id": body.get("turn_id", "t1"),
                    "reply_index": 0, "text": body.get("text", "")})
+        return {"ok": True}
+
+    @app.post("/test/event")
+    async def event(request: Request):
+        broadcast(await request.json())
         return {"ok": True}
 
     @app.post("/test/config")

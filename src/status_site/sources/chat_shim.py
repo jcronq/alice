@@ -32,6 +32,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover
+    from collections.abc import Callable
     from pathlib import Path
 
     from status_site.server import Config
@@ -101,6 +102,7 @@ def stream_chat(
     poll_interval: float = 1.0,
     max_seconds: float | None = None,
     log_path: "Path | None" = None,
+    activity: "Callable[[], dict | None] | None" = None,
 ) -> None:
     """Tail ``cfg.chat_log`` and emit new rows as SSE chat.message events.
 
@@ -119,6 +121,9 @@ def stream_chat(
 
     ``log_path`` (default ``cfg.chat_log``) tails another thread's log,
     e.g. ``cfg.chat_log_for("katie")``.
+
+    ``activity`` is polled every tick; an event it returns (the live
+    status line) goes out as its own frame.
     """
     if log_path is None:
         log_path = cfg.chat_log
@@ -167,6 +172,18 @@ def stream_chat(
                         last_beat = time.monotonic()
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
+        event = None
+        if activity is not None:
+            try:
+                event = activity()
+            except Exception:  # noqa: BLE001 — cosmetic, never end the chat stream
+                event = None
+        if event is not None:
+            try:
+                wfile.write(b"data: " + json.dumps(event).encode("utf-8") + b"\n\n")
+                wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
         now = time.monotonic()
         if now - last_beat > heartbeat:
             try:

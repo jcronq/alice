@@ -119,6 +119,7 @@ from .internal.inbound_journal import (
     recover as recover_inbound,
     write_cut_off_surface,
 )
+from .internal import activity as activity_module
 from .internal import bg_inbox as bg_inbox_module
 from .internal import bg_command as bg_command_module
 from .internal import worker_state as worker_state_module
@@ -412,6 +413,16 @@ class SpeakingDaemon:
             cfg.mind_dir / "inner" / "state" / "workers.json"
         )
         self._worker_state.mark_running_cancelled()
+        # ``inner/state/activity.json``: the "what is Alice doing" line.
+        # ``_activity_origin`` is set by handlers that know more about a
+        # turn than its kind (surfaces, finished jobs); see ``_run_turn``.
+        self._activity = activity_module.ActivityTracker(
+            cfg.mind_dir / "inner" / "state" / activity_module.FILE_NAME,
+            owner=self._personae.user.name,
+            names=activity_module.people_names(cfg.mind_dir, self.address_book),
+        )
+        self._activity.start()
+        self._activity_origin: Optional[activity_module.Origin] = None
         # Internal source for the synthetic completion event the
         # subagent waiter pushes onto self._queue. Constructed once
         # so the registry can route by event_type; no producer.
@@ -836,6 +847,7 @@ class SpeakingDaemon:
             # Pi watchdog / hard ceiling stopped a turn → short notice
             # on that turn's reply channel (see TurnRunner).
             turn_aborted_notifier=self._notify_turn_aborted,
+            activity=self._activity,
             hooks={
                 "PreToolUse": [
                     # Matcher None == every tool: the hook gates ALL
@@ -977,6 +989,16 @@ class SpeakingDaemon:
                 )
             except Exception:  # noqa: BLE001 — bookkeeping must never break a turn
                 log.exception("context checkpoint (begin) failed")
+        activity = getattr(self, "_activity", None)
+        if activity is not None:
+            origin = getattr(self, "_activity_origin", None)
+            activity.begin_turn(
+                turn_id,
+                origin
+                or activity_module.origin_for(
+                    self, silent=silent, voice_mode=voice_mode, prompt=prompt
+                ),
+            )
         try:
             return await self.turn_runner.run_turn(
                 prompt,
@@ -986,6 +1008,8 @@ class SpeakingDaemon:
                 **({"voice_mode": voice_mode} if voice_mode else {}),
             )
         finally:
+            if activity is not None:
+                activity.end_turn(turn_id)
             if not silent:
                 self._live_turns = max(0, getattr(self, "_live_turns", 1) - 1)
             if editor is not None and not silent:
@@ -1411,6 +1435,7 @@ class SpeakingDaemon:
                 await _stop_with_timeout(
                     "viewer_chat_transport", self.viewer_chat_transport.stop
                 )
+            self._activity.stop()
             self.events.emit("shutdown")
             log.info("shutdown complete")
 
@@ -2515,6 +2540,9 @@ class SpeakingDaemon:
         worker_state = getattr(self, "_worker_state", None)
         if worker_state is not None:
             worker_state.start(handle, description, started_at=started_wall)
+        activity = getattr(self, "_activity", None)
+        if activity is not None:
+            activity.job_start(handle, description, started_at=started_wall)
         try:
             dispatch_row_module._append_dispatch_row(
                 {
@@ -2657,6 +2685,8 @@ class SpeakingDaemon:
                 self._subagent_tasks.pop(handle, None)
                 if heartbeat_task is not None:
                     heartbeat_task.cancel()
+                if activity is not None:
+                    activity.job_end(handle)
                 undelivered = self._close_bg_steering(handle) if steerable else []
                 if worker_state is not None:
                     worker_state.finish(

@@ -59,6 +59,8 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
                                           the GET below to decide whether to suppress a Signal
                                           ping on a status-chat reply. See
                                           docs/designs/slice-presence-aware-notifs.md.
+    GET  /api/activity                    what Alice is doing right now (shared-key auth; generic
+                                          unless ``view=full``)
     GET  /api/presence/status             {focused, focused_within_s, last_presence_at, window_s}
                                           — no auth (LAN-only). ``focused`` is True when the
                                           most recent heartbeat is within PRESENCE_WINDOW_S.
@@ -137,6 +139,7 @@ from status_site.sources import (
     resources as _resources_page,
     review as _review_page,
 )
+from status_site.sources import activity as _activity
 from status_site.sources import chat_shim as _chat_shim
 from status_site import multipart_stream as _multipart
 from status_site import chat_status as _chat_status
@@ -6117,6 +6120,21 @@ class Handler(BaseHTTPRequestHandler):
         except ReplyError as e:
             return self._json(e.code, {"error": e.msg})
 
+    def _activity_json(self, head: bool) -> None:
+        """``GET /api/activity?k=<key>``: what Alice is doing right now.
+
+        Generic ("Working" / "Idle") unless ``view=full``, which is for
+        servers that have checked it's the owner looking (CozyHem's
+        proxy): the key alone doesn't say who that is."""
+        q = parse_qs(urlsplit(self.path).query)
+        if not _sse_check_key(self.cfg.key, (q.get("k") or [""])[0]):
+            return self._json(403, {"error": "bad key"}, head=head)
+        view = _activity.view_module(_ALICE_CHAT_BUNDLE_DIR)
+        if view is None:
+            return self._json(503, {"error": "activity unavailable"}, head=head)
+        detailed = (q.get("view") or [""])[0] == "full"
+        return self._json(200, view.read(_activity.file_path(), detailed=detailed), head=head)
+
     def _chat_stream_sse(self, head: bool) -> None:
         """Serve ``GET /api/chat/stream`` — SSE for the shared component.
 
@@ -6150,6 +6168,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
+        # Before the opener: a row landing between it and the tail's start
+        # would be missed.
+        view = _activity.view_module(_ALICE_CHAT_BUNDLE_DIR)
+        activity = view.Feed(_activity.file_path()).poll if view else None
         try:
             self.wfile.write(b": alice-chat-stream v1\n\n")
             self.wfile.flush()
@@ -6161,6 +6183,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.cfg,
                 heartbeat=float(self.cfg.heartbeat_seconds),
                 log_path=self.cfg.chat_log_for(thread),
+                activity=activity,
             )
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
@@ -6372,6 +6395,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._sse(head=head)
         if path == "/api/chat/stream":
             return self._chat_stream_sse(head=head)
+        if path == "/api/activity":
+            return self._activity_json(head=head)
         if path == "/api/pipeline-history":
             # Item-history drawer + full-history page backend (issue #832).
             # Read-only JOIN over ``transitions`` for one item; shape

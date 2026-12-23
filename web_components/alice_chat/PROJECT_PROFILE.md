@@ -46,6 +46,12 @@ pytest -q web_components/alice_chat/tests/
 - `test_reattach_reconnect_playwright.py` — the element taken off the page and
   put back (CozyHem's tabs), background + freeze + network drop, a request that
   never settles, outage banner with retry, pending question after a reload.
+- `test_activity_line.py` — the "what Alice is doing" line (`alice.activity`
+  events): text, ticking time on the server's clock, jobs on tap, long text,
+  and never an old activity once the stream goes quiet or drops. Who may see
+  what is decided server-side in `activity_view.py` (`tests/test_activity_view.py`;
+  the daemon's half: `tests/test_speaking_activity.py`). Full pages, both
+  people: `apps/alice-console/scripts/verify_activity_line.py --out <dir>`.
 - `test_send_now_playwright.py` — queued bubble's visible "⚡ Send now" / "✎ Edit"
   buttons (≥40px), POST to `send-now-url` (default: `cancel-url` →
   `/send-now`), "Sending now…" state, 409/error handling, the menu item; and

@@ -183,6 +183,9 @@ class SurfaceWatcher:
             # doesn't skip the heartbeat. NOT wrapped in try/except: if
             # /state/worker isn't writable, the probe SHOULD fire.
             _touch_liveness(SPEAKING_LIVENESS_PATH)
+            activity = getattr(ctx, "_activity", None)
+            if activity is not None:
+                activity.beat()
             # Chat-tab "Send now" requests (see internal/chat_inject.py).
             try:
                 from . import chat_inject
