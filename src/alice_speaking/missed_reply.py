@@ -28,6 +28,11 @@ have nothing to say back, CLI clients may already have
 disconnected). Signal is the only channel where silence is a
 guaranteed UX failure (a stale "typing…" indicator).
 
+Neither does a Signal turn that ran to a clean end without trying to
+send: that is Alice having nothing to say, and the sender gets a 👍
+instead (Jason, 2026-12-23; see :mod:`.silent_ack`). What's left for the
+guardrail is a turn that was cut off, timed out, or whose send failed.
+
 Design: codex backend on grand-alice occasionally skips the
 ``send_message`` MCP tool entirely and closes the SDK stream with
 only reasoning text. The real fix is in the backend; this module

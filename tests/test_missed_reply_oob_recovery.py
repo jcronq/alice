@@ -425,8 +425,20 @@ def _oob_curl_msgs() -> list[Any]:
 
 
 def _no_reply_msgs() -> list[Any]:
-    """Model emits prose but no tool calls — the pre-fix failure mode."""
-    return [_text("thinking out loud, forgot to reply"), _result("s-missed")]
+    """send_message was called but nothing went out."""
+    return [
+        AssistantMessage(
+            content=[
+                ToolUseBlock(
+                    id="t-send",
+                    name="mcp__alice__send_message",
+                    input={"recipient": "self", "message": "hi"},
+                )
+            ],
+            model="claude-opus-4-7",
+        ),
+        _result("s-missed"),
+    ]
 
 
 def test_scenario_a_normal_send_short_circuits_before_guardrail(
@@ -577,8 +589,8 @@ def test_scenario_b_oob_curl_suppresses_fallback(cfg, monkeypatch) -> None:
 
 
 def test_scenario_c_real_miss_fires_fallback(cfg, monkeypatch) -> None:
-    """Regression check: when there's genuinely no reply (no MCP tool,
-    no curl, no log receipt), the existing guardrail still fires and
+    """Regression check: when there's genuinely no reply (the send
+    failed, no curl, no log receipt), the existing guardrail still fires and
     drops a ``fault-detected`` surface — the pre-fix behaviour is
     preserved for the non-recovery case."""
     monkeypatch.delenv("ALICE_INSTANCE_NAME", raising=False)

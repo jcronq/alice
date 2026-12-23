@@ -623,6 +623,16 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 channel, ev.envelope.timestamp, "received"
             )
     terminal_state = "abandoned"
+    # The message a reaction goes on: the sender's last one. In a group,
+    # the last one that was meant for Alice, if any.
+    for_alice = [
+        ev
+        for ev in batch
+        if getattr(ev, "addressed_by", None) or getattr(ev, "follow_up", False)
+    ]
+    target_ts = (for_alice if is_group and for_alice else batch)[-1].envelope.timestamp
+    prev_react_target = getattr(ctx, "_react_target", None)
+    ctx._react_target = (channel, source, target_ts)
     try:
         now = datetime.datetime.now().astimezone()
         stamp = now.strftime("%A, %B %-d, %Y at %-I:%M %p %Z")
@@ -644,6 +654,12 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         )
         if ctx._turn_did_send:
             terminal_state = "replied"
+        elif getattr(
+            getattr(ctx, "turn_runner", None), "last_silence_deliberate", False
+        ):
+            # Nothing to say, on purpose: not a missed reply. The sender
+            # gets a 👍 below unless she picked her own reaction.
+            terminal_state = "silent"
         elif is_group:
             # Group guardrail: silence is a legitimate choice in a group
             # chat, and an apology/fallback posted to the whole room is
@@ -659,10 +675,11 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                     actionable=group_acl.actionable if group_acl else False,
                 )
         else:
-            # Missed-reply guardrail: turn finished cleanly but Alice
-            # never called send_message. Send a principal-aware fallback
-            # so the user doesn't see dead air, drop a fault-detected
-            # surface so Speaking can investigate the backend, and —
+            # Missed-reply guardrail: nothing was sent, and not by choice
+            # (cut off, timed out, or a send that failed). Send a
+            # principal-aware fallback so the user doesn't see dead air,
+            # drop a fault-detected surface so Speaking can investigate
+            # the backend, and —
             # when this is grand-alice — A2A-notify main-alice so Jason
             # sees the fault at the other end of the mesh too.
             #
@@ -708,7 +725,37 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         ctx._current_group_acl = prev_group_acl
+        react_target, ctx._react_target = ctx._react_target, prev_react_target
+        reacted_ts = getattr(ctx, "_turn_reacted_ts", None)
+        if (
+            terminal_state == "silent"
+            and reacted_ts is None
+            and (
+                not is_group
+                or (
+                    for_alice
+                    and not ctx.signal_transport.reacted_in_exchange(group_id, source)
+                )
+            )
+        ):
+            # Replaces the 👀: Signal keeps one reaction per person per
+            # message. No quiet-hours check, same as for a reply: a group
+            # turn only runs at night for the owner.
+            with contextlib.suppress(Exception):
+                await ctx.signal_transport.acknowledge(
+                    ctx,
+                    channel,
+                    source,
+                    react_target[2],
+                    reason="silent_turn",
+                    turn_id=turn_id,
+                )
         for ev in batch:
+            if terminal_state == "silent" or (
+                terminal_state == "replied" and ev.envelope.timestamp == reacted_ts
+            ):
+                # No ✅ over a 👍 or over the emoji she chose herself.
+                continue
             with contextlib.suppress(Exception):
                 await ctx.signal_transport.set_message_state(
                     channel, ev.envelope.timestamp, terminal_state
