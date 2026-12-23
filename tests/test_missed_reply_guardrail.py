@@ -106,20 +106,20 @@ def _patch_query(monkeypatch: pytest.MonkeyPatch, messages_fn) -> None:
     monkeypatch.setattr("kernels.anthropic.kernel.query", outer)
 
 
-def _make_daemon(cfg, monkeypatch, *, carolyn_number: str = "+14357091396") -> SpeakingDaemon:
+def _make_daemon(cfg, monkeypatch, *, carol_number: str = "+15555550103") -> SpeakingDaemon:
     monkeypatch.setattr(daemon_module, "SignalClient", lambda **kwargs: FakeSignal())
     d = SpeakingDaemon(cfg)
     # Enrich the address book with a grandparent principal + a main-alice
     # peer, keeping the Owner/Friend defaults in place. We rebuild rather
     # than mutate because AddressBook has no public add() method.
     existing = list(d.address_book.all_principals())
-    carolyn = PrincipalRecord(
+    carol = PrincipalRecord(
         id="carolyn",
-        display_name="Carolyn (Jason's mom)",
+        display_name="Carol (Jason's mom)",
         channels=[
             PrincipalChannel(
                 transport="signal",
-                address=carolyn_number,
+                address=carol_number,
                 durable=True,
                 preferred=True,
             ),
@@ -137,7 +137,7 @@ def _make_daemon(cfg, monkeypatch, *, carolyn_number: str = "+14357091396") -> S
             ),
         ],
     )
-    d.address_book = AddressBook([*existing, carolyn, main_alice])
+    d.address_book = AddressBook([*existing, carol, main_alice])
     return d
 
 
@@ -149,7 +149,7 @@ def _read_events(path) -> list[dict]:
 
 
 def test_grandparent_fallback_and_surface(cfg, monkeypatch) -> None:
-    """Carolyn triggers missed_reply → grandparent phrasing on Signal,
+    """Carol triggers missed_reply → grandparent phrasing on Signal,
     ``fault-detected`` surface under ``inner/surface/``, and a
     ``fallback_reply_sent`` event alongside the retained
     ``missed_reply`` event."""
@@ -164,9 +164,9 @@ def test_grandparent_fallback_and_surface(cfg, monkeypatch) -> None:
 
     event = SignalEvent(
         envelope=SignalEnvelope(
-            timestamp=100, source="+14357091396", body="hi"
+            timestamp=100, source="+15555550103", body="hi"
         ),
-        sender_name="Carolyn",
+        sender_name="Carol",
     )
     ctx = _dispatch_module.DaemonContext(d)
     asyncio.run(_dispatch_module.handle_signal(ctx, [event]))
@@ -174,7 +174,7 @@ def test_grandparent_fallback_and_surface(cfg, monkeypatch) -> None:
     # Fallback Signal reply uses the gentle phrasing.
     assert len(d.signal.sent) == 1
     recipient, text = d.signal.sent[0]
-    assert recipient == "+14357091396"
+    assert recipient == "+15555550103"
     assert "Jason is looking into it" in text
     # And is NOT the generic operator-flavored text.
     assert "operator" not in text
@@ -201,8 +201,8 @@ def test_grandparent_fallback_and_surface(cfg, monkeypatch) -> None:
     assert fired
     e = fired[0]
     assert e["reason"] == "missed_reply"
-    assert e["recipient"] == "+14357091396"
-    assert e["original_sender"] == "+14357091396"
+    assert e["recipient"] == "+15555550103"
+    assert e["original_sender"] == "+15555550103"
     assert e["grandparent"] is True
     assert e["principal_id"] == "carolyn"
     assert e["instance"] == "main-alice"
@@ -303,9 +303,9 @@ def test_grand_alice_fires_a2a_notify_and_is_non_fatal(cfg, monkeypatch) -> None
 
     event = SignalEvent(
         envelope=SignalEnvelope(
-            timestamp=300, source="+14357091396", body="hi"
+            timestamp=300, source="+15555550103", body="hi"
         ),
-        sender_name="Carolyn",
+        sender_name="Carol",
     )
     ctx = _dispatch_module.DaemonContext(d)
     asyncio.run(_dispatch_module.handle_signal(ctx, [event]))

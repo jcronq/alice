@@ -207,13 +207,13 @@ def test_route_returns_session(client, monkeypatch):
 # ── household-name STT correction ────────────────────────────────────────
 
 def test_name_correction_high_confidence_only(monkeypatch):
-    monkeypatch.delenv("ALICE_CONSOLE_STT_NAME_FIXES", raising=False)
-    H = ["Addie", "Katie", "Jason"]
-    assert names.correct("Annie wants juice and Anne is tired", H) == "Addie wants juice and Addie is tired"
+    monkeypatch.setenv("ALICE_CONSOLE_STT_NAME_FIXES", "Annie=Junie,Anne=Junie")
+    H = ["Junie", "Katie", "Jason"]
+    assert names.correct("Annie wants juice and Anne is tired", H) == "Junie wants juice and Junie is tired"
     assert names.correct("Kathie said Jasen was late", H) == "Katie said Jason was late"
     # Untouched: lower-case words, unrelated names, the names themselves.
     assert names.correct("annie get your gun; Mason and Katie", H) == "annie get your gun; Mason and Katie"
-    # No household Addie → the alias doesn't fire.
+    # No household Junie → the alias doesn't fire.
     assert names.correct("Annie is here", ["Katie", "Jason"]) == "Annie is here"
     monkeypatch.setenv("ALICE_CONSOLE_STT_NAME_FIXES", "")
     assert names.correct("Annie is here", H) == "Annie is here"

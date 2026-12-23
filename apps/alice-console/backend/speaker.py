@@ -1,4 +1,4 @@
-"""Speaker identification for console voice messages (Jason, Katie, Addie, … any number).
+"""Speaker identification for console voice messages (Jason, Katie, Junie, … any number).
 
 Every clip that goes through ``/api/voice/transcribe`` is also embedded
 with a CPU speaker-embedding model and scored (cosine) against the

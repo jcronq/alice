@@ -5,7 +5,7 @@
 #   event-log <type> <subject> <key>=<value> [<key>=<value> ...] [--source <src>]
 #
 # Example:
-#   event-log weight user lbs=215.1 scale=hume --source apple_health
+#   event-log weight user lbs=180.0 scale=hume --source apple_health
 #   event-log workout user split=upper completed=true
 #   event-log meal user meal=breakfast kcal=470 protein_g=44
 #

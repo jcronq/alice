@@ -546,7 +546,7 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   keyed by the sentence's hash; GPU samples ship as m4a in `assets/voice-previews/` and are
   served only through the gated preview route. Browser pass:
   `python3 apps/alice-console/scripts/verify_voice_picker.py --out /tmp/picker-shots`.
-- **Speaker ID** (`backend/speaker.py`; Jason and Katie, same trust, plus any number of other household members, e.g. Addie): every `/transcribe` clip is
+- **Speaker ID** (`backend/speaker.py`; Jason and Katie, same trust, plus any number of other household members, e.g. Junie): every `/transcribe` clip is
   also embedded with **3D-Speaker ERes2Net** (VoxCeleb, Apache-2.0, sherpa-onnx, 2 CPU threads,
   p50 34 ms / p95 65 ms per clip) and cosine-scored against the enrolled voiceprints, alongside
   STT. The verdict stays server-side behind a single-use `voice_token` (10 min TTL);
@@ -595,11 +595,11 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     centroid) or starts one, enrolled or not (`voice-clusters.json`, mode 600). Config → Voice →
     *Who is this?* lists them: ▶ sample (the clearest clip, served only through the gated route),
     a name box (**This is…** enrolls / merges), **Not a person** (TV, radio: those clips are then
-    dropped in conversation mode). `POST /api/voice/clusters/<cid>/claim` (a spoken "I'm Addie"
+    dropped in conversation mode). `POST /api/voice/clusters/<cid>/claim` (a spoken "I'm Junie"
     with that clip's token) labels a cluster **unconfirmed**; a name that matches an enrolled
     person is refused. Conversation mode no longer asks "Who's this?" out loud (since 2026-12-20
     an unknown voice is sent, not held, and Speaking hears it's unrecognized). Unconfirmed voices'
-    messages go through, tagged "Addie (unconfirmed voice)", and Speaking is told to treat them as
+    messages go through, tagged "Junie (unconfirmed voice)", and Speaking is told to treat them as
     an unknown person until Jason / Katie confirm them in Config → Voice.
   - **Per-word speakers** (`backend/diarize.py`): with ID on, clips over **2 s** of audio (or a
     `probably:` verdict) also go through **sherpa-onnx diarization**: pyannote segmentation-3.0 (MIT,
@@ -773,9 +773,9 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   track state, and logs it to the console. Browser pass (an init script makes getUserMedia act like iOS):
   `python3 apps/alice-console/scripts/verify_audio_session.py --out /tmp/session-shots [--webkit]`.
 - **Household names** (`backend/names.py`): after STT, capitalized words that are an explicit
-  alias (`ALICE_CONSOLE_STT_NAME_FIXES`, default `Annie=Addie,Anne=Addie`) or one edit from exactly
+  alias (`ALICE_CONSOLE_STT_NAME_FIXES`, e.g. `June=Junie`; default `DEFAULT_FIXES`) or one edit from exactly
   one 5+-letter household name with the same first/last letter are replaced. Names:
-  `ALICE_CONSOLE_HOUSEHOLD_NAMES` (default Addie, Katie, Jason) + enrolled voices. Clips keep the
+  `ALICE_CONSOLE_HOUSEHOLD_NAMES` (default `DEFAULT_NAMES`) + enrolled voices. Clips keep the
   raw text. Set the fixes knob empty to turn aliases off.
 - **Engines** (`backend/voice.py`) run in-process on the **CPU only**, because the GPUs are the
   live LLM resource. STT is NVIDIA Parakeet TDT 0.6B **v2, English-only** (int8 ONNX via

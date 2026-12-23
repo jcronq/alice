@@ -450,7 +450,7 @@ def test_remote_link_needs_fresh_home_session_and_matching_access_email(home, so
     assert url.startswith("https://console.jcronq.com/setup#")
     token = url.split("#", 1)[1]
     # Through the tunnel: Access must say it's Katie.
-    for hdr in ({}, {"cf-access-authenticated-user-email": "jcronq@gmail.com"}):
+    for hdr in ({}, {"cf-access-authenticated-user-email": "jason@example.com"}):
         t = _client(PUBLIC_IP, base=TUNNEL)
         assert t.post("/setup/passkey/options", json={"token": token}, headers=hdr).status_code == 403
     # Forged Access email on the home listener: no Cloudflare there, refused.

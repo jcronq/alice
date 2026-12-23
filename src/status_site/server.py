@@ -352,7 +352,7 @@ CHAT_VOICE_NOTE = (
 # alice-console speaker ID (apps/alice-console/backend/speaker.py) adds
 # ``speaker``: an enrolled name (Jason, Katie: same trust), ``unknown``
 # (didn't match anyone enrolled) or ``short`` (too short to identify).
-# ``unconfirmed:<name>``: a voice that introduced itself to Alice ("I'm Addie")
+# ``unconfirmed:<name>``: a voice that introduced itself to Alice ("I'm Junie")
 # but hasn't been confirmed in Config → Voice — untrusted. ``multiple``: the
 # console split a clip into per-speaker "Name: …" lines (backend/diarize.py).
 _SPEAKER_RE = re.compile(r"^(?:unconfirmed:|probably:)?[a-z][a-z0-9_-]{0,31}$")

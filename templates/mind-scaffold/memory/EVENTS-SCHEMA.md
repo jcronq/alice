@@ -95,7 +95,7 @@ Never edit events.jsonl in place. Append via the `event-log` CLI:
 
 ```bash
 event-log meal user meal=breakfast items="yogurt,granola" kcal=350 protein_g=26
-event-log weight user lbs=178.2 scale=hume --source apple_health
+event-log weight user lbs=180.0 scale=hume --source apple_health
 event-log note system topic=deploy summary="rolled out v0.4"
 ```
 

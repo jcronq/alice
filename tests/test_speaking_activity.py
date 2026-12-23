@@ -224,11 +224,11 @@ def test_safe_descriptions(raw, shown):
         # commands, paths, files, ids, hosts
         "Run git status in the repo", "Read /home/alice/notes", "Check notes.md for typos",
         "Look at `docker ps`", "Check bg-04747d2bbd68 progress", "Run tests --verbose",
-        "Check commit 4fc7c59ab status", "Call 14357091512 back", "Ping 10.20.30.177 again",
+        "Check commit 4fc7c59ab status", "Call 15555550100 back", "Ping 10.20.30.177 again",
         "Check the send_message tool", "Set FOO=bar for tests",
         # people, whoever they are
         "Check Katie's calendar", "Reply to katie", "Ask Mike about Plex", "Check Mike-related todos",
-        "Look up what Jase is carrying", "Carolyn laptop setup", "Find Dr Smith's number",
+        "Look up what Jase is carrying", "Carol laptop setup", "Find Dr Smith's number",
         # sensitive topics and message text
         "Summarize the counseling session", "Check the bank balance", "Read the API token",
         "Find the last message", "Check what she said", "Plan the birthday dinner",
@@ -260,7 +260,7 @@ def test_tool_phrases_never_name_the_tool_or_its_input():
 def daemon(cfg, monkeypatch):
     (cfg.mind_dir / "personae.yml").write_text("agent: {name: Alice}\nuser: {name: Jason}\n")
     (cfg.mind_dir / "cortex-memory" / "people").mkdir(parents=True)
-    (cfg.mind_dir / "cortex-memory" / "people" / "addie.md").write_text("")
+    (cfg.mind_dir / "cortex-memory" / "people" / "junie.md").write_text("")
     cfg.speaking["cue_runner"] = {"enabled": False}
     monkeypatch.setattr(daemon_module, "SignalClient", lambda **kw: FakeSignal())
     d = SpeakingDaemon(cfg)
@@ -479,4 +479,4 @@ def test_somebody_elses_job_stays_private(daemon, monkeypatch, origin):
 
 def test_people_notes_and_the_address_book_supply_names(daemon):
     names = activity.people_names(daemon.cfg.mind_dir, daemon.address_book)
-    assert {"addie", "Katie"} <= set(names)
+    assert {"junie", "Katie"} <= set(names)

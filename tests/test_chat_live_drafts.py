@@ -640,8 +640,8 @@ def test_signal_turn_emits_no_drafts_and_keeps_guardrail(cfg, monkeypatch) -> No
 
     monkeypatch.setattr(d.turn_runner, "_begin_drafts", spy)
     event = SignalEvent(
-        envelope=SignalEnvelope(timestamp=100, source="+14357091396", body="hi"),
-        sender_name="Carolyn",
+        envelope=SignalEnvelope(timestamp=100, source="+15555550103", body="hi"),
+        sender_name="Carol",
     )
     asyncio.run(_dispatch_module.handle_signal(_dispatch_module.DaemonContext(d), [event]))
     assert seen_streamers and all(s is None for s in seen_streamers)

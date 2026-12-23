@@ -25,6 +25,9 @@ htmlcov/
 # uv / hatch build artifacts
 /uv.lock.tmp
 
+# Firmware Wi-Fi credentials (see wifi_secrets.example.h)
+firmware/**/wifi_secrets.h
+
 # Editor / OS
 .idea/
 .vscode/

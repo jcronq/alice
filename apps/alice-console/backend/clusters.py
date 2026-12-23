@@ -9,10 +9,10 @@ starts a new one. A cluster becomes a person three ways:
     becomes that person's voiceprint (or refines an existing one).
   * **Asked out loud** in conversation mode: Alice says "Hi, I don't think
     we've met. Who's this?" once per cluster (cooldown ASK_COOLDOWN_S), and
-    the spoken answer ("I'm Addie") labels the cluster *unconfirmed*. A
+    the spoken answer ("I'm Junie") labels the cluster *unconfirmed*. A
     self-claimed name never matches an enrolled person (someone saying "I'm
     Jason" doesn't become Jason) and grants no trust; messages from it reach
-    Speaking tagged "Addie (unconfirmed voice)".
+    Speaking tagged "Junie (unconfirmed voice)".
   * Confirming an unconfirmed label in Config → Voice.
 
 Storage: ``voice-clusters.json`` next to ``speakers.json`` (mode 600; never
@@ -81,9 +81,9 @@ def _save(d: dict[str, Any]) -> None:
 
 
 def parse_name(text: str) -> str | None:
-    """A first name from a spoken introduction ("I'm Addie", "It's Grandma
-    Carolyn" → Grandma? no: first word after the phrase), or a one/two-word
-    answer ("Addie.", "Addie here"). None when there isn't one."""
+    """A first name from a spoken introduction ("I'm Junie", "It's Grandma
+    Carol" → Grandma? no: first word after the phrase), or a one/two-word
+    answer ("Junie.", "Junie here"). None when there isn't one."""
     t = " ".join((text or "").replace("’", "'").split())
     m = _INTRO.search(t)
     cand = m.group(1) if m else None

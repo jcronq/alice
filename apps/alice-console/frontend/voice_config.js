@@ -216,7 +216,7 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
     return { blob: wavBlob(resample(x, rate)), secs: n / rate, peak, diag };
   }
 
-  // Jason + Katie always listed; anyone else (Addie, …) is added by name.
+  // Jason + Katie always listed; anyone else (Junie, …) is added by name.
   const added = new Map();   // slug → display, not yet saved
   function speakerNames() {
     const names = new Set(spk.defaults);
@@ -228,7 +228,7 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
 
   function addPersonRow() {
     const input = el("input", { class: "form-input add-person-name", type: "text",
-      placeholder: "Name (e.g. Addie)", maxlength: "40", "aria-label": "New person's name" });
+      placeholder: "Name (e.g. Junie)", maxlength: "40", "aria-label": "New person's name" });
     const go = () => {
       const display = input.value.trim().replace(/\s+/g, " ");
       const slug = slugOf(display);
@@ -431,7 +431,7 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
     for (const c of j.clusters) {
       const lab = c.label;
       const input = el("input", { class: "form-input cluster-name", type: "text", maxlength: "40",
-        placeholder: "Who is it? (e.g. Addie)", "aria-label": "Name for this voice" });
+        placeholder: "Who is it? (e.g. Junie)", "aria-label": "Name for this voice" });
       if (lab) input.value = lab.display;
       const card = el("div", { class: "voice-card cluster-card", "data-cluster": c.cid }, [
         el("div", { class: "voice-card-head" }, [

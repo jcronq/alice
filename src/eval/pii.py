@@ -28,8 +28,8 @@ import re
 __all__ = ["PHONE_PATTERN", "EMAIL_PATTERN", "HOME_PATH_PATTERN", "redact"]
 
 
-# Allows ``+14357091512``, ``435-709-1512``, ``(435) 709-1512``,
-# ``435.709.1512`` and ``4357091512``. The leading ``\+?1?`` is optional
+# Allows ``+15555550100``, ``555-555-0100``, ``(555) 555-0100``,
+# ``555.555.0100`` and ``5555550100``. The leading ``\+?1?`` is optional
 # country code; the ``\(?\)?`` lets parenthesised area codes through.
 PHONE_PATTERN = re.compile(
     r"\+?1?[-.\s]?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}"

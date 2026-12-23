@@ -19,7 +19,7 @@ const out = {};
 out.spk = [
   ux.lineSpeaker(null), ux.lineSpeaker({speaker: "jason", display: "Jason"}),
   ux.lineSpeaker({speaker: "probably:katie"}), ux.lineSpeaker({speaker: "unknown"}),
-  ux.lineSpeaker({speaker: "unconfirmed:addie", display: "Addie"}), ux.lineSpeaker({speaker: "short"}),
+  ux.lineSpeaker({speaker: "unconfirmed:junie", display: "Junie"}), ux.lineSpeaker({speaker: "short"}),
 ];
 out.single = ux.clipLines("can I\n cast shield", {speaker: "jason", display: "Jason"});
 out.multi = ux.clipLines("Jason: can I cast shield\nKatie?: no\n(overlapping): uh huh\nstray", {speaker: "multiple"});
@@ -64,7 +64,7 @@ def _run() -> dict:
 
 def test_voice_modes_helpers():
     o = _run()
-    assert o["spk"] == ["Speaker", "Jason", "Katie?", "Unrecognized voice", "Addie (unconfirmed)", "Speaker"]
+    assert o["spk"] == ["Speaker", "Jason", "Katie?", "Unrecognized voice", "Junie (unconfirmed)", "Speaker"]
     assert o["single"] == [{"speaker": "Jason", "text": "can I cast shield"}]
     assert o["multi"] == [{"speaker": "Jason", "text": "can I cast shield"}, {"speaker": "Katie?", "text": "no"},
                           {"speaker": "(overlapping)", "text": "uh huh"}, {"speaker": "Speaker", "text": "stray"}]

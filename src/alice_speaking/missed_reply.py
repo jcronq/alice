@@ -59,7 +59,7 @@ log = logging.getLogger(__name__)
 # Fallback message text — module constants so they can be tuned without
 # chasing inline strings through _dispatch.py.
 
-#: Shown to Jason's parents (Carolyn, Douglas) when a Signal turn ends
+#: Shown to Jason's parents when a Signal turn ends
 #: silent. Deliberately gentle, no mention of "backend" or "operator" —
 #: they shouldn't need to understand the internal terminology.
 FALLBACK_REPLY_GRANDPARENT = (

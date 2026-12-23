@@ -19,7 +19,7 @@ role: resident                            # resident | visitor | unknown
 time_patterns:                            # links to destinations/
   - "[[destinations/Kitchen-at-07:00]]"
   - "[[destinations/Bedroom-at-23:00]]"
-known_phones: ["+14357091512"]            # E.164; cross-references with Signal presence in Phase 4
+known_phones: ["+15555550100"]            # E.164; cross-references with Signal presence in Phase 4
 ---
 ```
 
