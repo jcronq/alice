@@ -38,6 +38,24 @@ def _isolate_status_dir(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_cue_event_log(tmp_path_factory, monkeypatch):
+    """Send vault-lookup events to a tmp file for every test.
+
+    Any test that runs a lookup used to append to the real
+    ``~/alice-mind/inner/state/cue-runner-events.jsonl``; most rows in the
+    live log were test fixtures.
+    """
+    from alice_speaking.retrieval import cue_runner
+
+    monkeypatch.setattr(
+        cue_runner,
+        "_CUE_EVENT_PATH",
+        tmp_path_factory.mktemp("cue-events") / "cue-runner-events.jsonl",
+    )
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_gh_rate_limit_backoff(tmp_path_factory, monkeypatch):
     """Redirect the shared gh rate-limit backoff file to a per-test tmp path.
 

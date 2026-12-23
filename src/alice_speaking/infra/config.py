@@ -110,6 +110,12 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         # when enabled=True + observability=False. Enforced structural
         # check is a follow-up.
         "observability": True,
+        # Principal ids (principals.yaml) whose direct messages may bring
+        # private notes into the prompt. An agent acting for one of them
+        # counts too. The status site's own Chat tab needs no entry; group
+        # chats and everyone else never get a lookup. See
+        # retrieval.cue_query.
+        "private_principals": [],
         # Empty string defaults to ~/alice-mind/inner/state/cortex-index.db
         # at call time. Override here if the indexer DB lives elsewhere.
         "db_path": "",
@@ -118,11 +124,15 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         # raised precision from 0.30 to 0.39 and F1 from 0.363 to 0.376
         # vs top-5, with 40% fewer noise tokens injected per turn.
         "top_n": 3,
-        "per_note_line_cap": 5,
+        # Leave out notes that match more weakly than this (BM25; tuned on a
+        # vault of ~7,500 notes, a small vault needs a lower value).
+        "min_score": 14.0,
+        # Consecutive lines of the best passage shown per note.
+        "per_note_line_cap": 3,
         "packet_token_ceiling": 1000,
         "timeout_ms": 500,
-        # Phase 2: optional LLM reranker. Default off — Phase 1 is FTS +
-        # type-aware boost only. The model name is intentionally a
+        # Optional LLM reranker. Default off — ranking is full-text search
+        # only. The model name is intentionally a
         # config field so the swap to qwen3-4b via LiteLLM is a config
         # change. v1 honours this via the Anthropic SDK; see
         # alice_speaking.retrieval.cue_runner._call_reranker for the
@@ -136,33 +146,6 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
             # dev/test where the proxy isn't running.
             "litellm_endpoint": os.environ.get("LITELLM_BASE_URL", ""),
             "timeout_ms": 1500,
-        },
-        # Hebbian edge-weight boost (#219, #254). Notes wikilinked
-        # from the user's STM context (most-recently-accessed slugs)
-        # get an additive boost proportional to their edge-weight
-        # sum. Structural edges (intentional wikilinks to tracked
-        # folders) weigh more than casual edges (incidental
-        # mentions). Same additive-floor shape as the fitness-domain
-        # recency boost — boost can only lift structurally-central
-        # notes, never displace higher-scoring topical hits. Backed
-        # by synthetic eval at +13.7% P@3, 0 regressions
-        # (cortex-memory/research/2026-05-18-hebbian-eval-harness-results.md).
-        # Opt-in (default off); flip ``enabled`` to True in
-        # alice.config.json once measurement is in place. See
-        # alice_speaking.retrieval.cue_runner.HEBBIAN_DEFAULTS for
-        # the in-module fallback constants.
-        "hebbian": {
-            "enabled": True,
-            "edge_boost": 0.5,
-            "structural_weight": 1.0,
-            "casual_weight": 0.5,
-            "min_edge_weight_sum": 2,
-        },
-        "typed_edge": {
-            "enabled": True,
-            "cites_weight": 2.0,
-            "connects_to_weight": 0.1,
-            "min_edge_weight_sum": 1,
         },
     },
     # Self-merge policy (issue #784). Gate the auto-merge path on a
@@ -434,8 +417,8 @@ def load() -> Config:
             # Deep-merge so a user's partial sub-dict (e.g.
             # ``{"cue_runner": {"enabled": true}}``) doesn't wipe the
             # rest of the defaults' cue_runner keys. Recurses through
-            # nested sub-dicts too (cue_runner.reranker, .hebbian,
-            # .typed_edge; quiet_hours; rate_limit_policy).
+            # nested sub-dicts too (cue_runner.reranker,
+            # quiet_hours, rate_limit_policy).
             speaking = _deep_merge(speaking, parsed.get("speaking") or {})
         except json.JSONDecodeError as exc:
             raise ValueError(f"{config_json} is not valid JSON: {exc}") from exc

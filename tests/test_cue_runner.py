@@ -1,114 +1,26 @@
-"""Tests for the speaking-side cue runner.
-
-Coverage:
-- Tokenizer + FTS-MATCH builder
-- Type-aware boost classifier (``classify_note``)
-- Matched-line extractor
-- FTS query path against a temp sqlite DB seeded with a tiny vault
-- Trigger-keyword extra boost (frontmatter parsing)
-- Packet formatter
-- Dedup against ``context_slugs``
-- Top-level fail-soft: missing DB returns ``""``
-- ``enabled=False`` short-circuit
-- access_count bump (sync helper, no event loop)
-"""
+"""Tests for the speaking-side cue runner (vault lookup)."""
 
 from __future__ import annotations
 
+import datetime
 import json
 import pathlib
 import sqlite3
+import time
 from typing import Any
 
 import pytest
 
-import datetime
-
 from alice_speaking.retrieval import cue_runner
 from alice_speaking.retrieval.cue_runner import (
-    ACCESS_COUNT_ALPHA,
-    ACCESS_COUNT_CAP,
-    BEHAVIOR_BOOST,
-    BUCKET1_BOOST,
-    BUCKET2_BOOST,
-    FITNESS_DOMAIN_TAGS,
-    FITNESS_RECENCY_CAP,
-    FITNESS_RECENCY_COEFFICIENT,
-    FITNESS_RECENCY_WINDOW_DAYS,
-    HEBBIAN_DEFAULTS,
-    STATE_BOOST,
-    TITLE_BOOST_FACTOR,
-    TYPED_EDGE_DEFAULTS,
     _bump_access,
     _build_fts_match,
     _Candidate,
-    _fitness_recency_score,
     _format_packet,
-    _query_edge_weights,
-    _query_typed_edge_weights,
-    _read_access_counts,
-    _read_last_accessed,
-    _read_stm_context_slugs,
-    _read_trigger_keywords,
-    _title_match_ratio,
     _tokenize_query,
+    build_cue_context,
     build_cue_packet,
-    classify_note,
-    extract_matched_lines,
 )
-
-
-# ---------------------------------------------------------------------------
-# classify_note
-
-
-def test_classify_state_types_get_state_boost():
-    assert classify_note("daily", []) == STATE_BOOST
-    assert classify_note("state-snapshot", []) == STATE_BOOST
-    assert classify_note("skill", []) == STATE_BOOST
-
-
-def test_classify_behavior_gets_behavior_boost():
-    assert classify_note("behavior", []) == BEHAVIOR_BOOST
-
-
-def test_classify_finding_or_bucket2_tag_gets_bucket2_boost():
-    assert classify_note("finding", []) == BUCKET2_BOOST
-    assert classify_note("research", ["cozyhem"]) == BUCKET2_BOOST
-    assert classify_note("research", ["alice-architecture"]) == BUCKET2_BOOST
-
-
-def test_classify_default_is_bucket1():
-    assert classify_note("research", ["random-tag"]) == BUCKET1_BOOST
-    assert classify_note("", []) == BUCKET1_BOOST
-
-
-# ---------------------------------------------------------------------------
-# canonical-reference scaffolding (task-0613)
-#
-# Scaffolding-at-1.0 lands the tag → boost wiring while BUCKET2_BOOST stays at
-# 1.0 (identity), so no live retrieval behavior changes yet. These tests lock
-# the tag-set membership and the tag→boost path so a future BUCKET2_BOOST bump
-# (gated on the 72-query retrieval eval) doesn't silently skip canonical-
-# reference notes.
-
-
-def test_canonical_reference_tag_is_in_bucket2_tags():
-    assert "canonical-reference" in cue_runner._BUCKET2_TAGS
-
-
-def test_classify_canonical_reference_tagged_note_gets_bucket2_boost():
-    assert classify_note("research", ["canonical-reference"]) == BUCKET2_BOOST
-    assert classify_note("reference", ["canonical-reference"]) == BUCKET2_BOOST
-    # Mixed with an unrelated tag — the canonical-reference match is enough.
-    assert classify_note("research", ["random-tag", "canonical-reference"]) == BUCKET2_BOOST
-
-
-def test_classify_untagged_note_does_not_get_bucket2_boost():
-    # Regression guard for the tag-set lookup logic: notes without any
-    # BUCKET2 tag fall through to BUCKET1_BOOST, not BUCKET2_BOOST.
-    assert classify_note("research", ["random-tag"]) == BUCKET1_BOOST
-    assert classify_note("reference", ["some-other-tag"]) == BUCKET1_BOOST
 
 
 # ---------------------------------------------------------------------------
@@ -129,52 +41,6 @@ def test_tokenize_empty_when_only_stopwords():
 
 
 # ---------------------------------------------------------------------------
-# _title_match_ratio (validates the title-match boost input; the multiplier
-# is applied in build_cue_context — see the +12pp top-3 evaluation at
-# cortex-memory/research/2026-06-16-fts-title-boost-evaluation.md).
-
-
-def test_title_match_ratio_all_tokens_present_returns_1():
-    tokens = _tokenize_query("cozyhem light sync")
-    # Title contains every query token; ratio = 1.0 => final multiplier 2.0×.
-    assert _title_match_ratio(tokens, "CozyHem light sync design") == 1.0
-
-
-def test_title_match_ratio_no_tokens_present_returns_0():
-    tokens = _tokenize_query("cozyhem light sync")
-    # Title shares no tokens => ratio 0.0 => multiplier unchanged (1.0×).
-    assert _title_match_ratio(tokens, "unrelated fitness notes") == 0.0
-
-
-def test_title_match_ratio_half_tokens_present_returns_half():
-    tokens = _tokenize_query("cozyhem light sync fitness")
-    assert len(tokens) == 4
-    # Title matches exactly two of the four query tokens => ratio 0.5.
-    assert _title_match_ratio(tokens, "cozyhem light diagnostic") == 0.5
-
-
-def test_title_match_ratio_empty_query_returns_0():
-    # Empty tokens must short-circuit to 0.0 (no divide-by-zero, no boost).
-    assert _title_match_ratio([], "anything at all") == 0.0
-
-
-def test_title_match_ratio_case_insensitive():
-    # Query is uppercased at intake but _tokenize_query lowercases; the
-    # ratio computation must fold title case the same way.
-    tokens = _tokenize_query("ALICE")
-    assert tokens == ["alice"]
-    assert _title_match_ratio(tokens, "The Alice Vault") == 1.0
-    assert _title_match_ratio(tokens, "The alice vault") == 1.0
-
-
-def test_title_boost_factor_matches_validated_value():
-    # Guard against silent tuning; the June 2026 eval saturates at 1.0
-    # and the Phase 4b design pins the factor there. Any change to this
-    # constant should be preceded by a re-run of the eval.
-    assert TITLE_BOOST_FACTOR == 1.0
-
-
-# ---------------------------------------------------------------------------
 # _build_fts_match
 
 
@@ -187,62 +53,6 @@ def test_build_fts_match_strips_inner_quotes():
 
 
 # ---------------------------------------------------------------------------
-# extract_matched_lines
-
-
-def test_extract_matched_lines_returns_line_numbers_and_text():
-    body = "intro line\ncozyhem reference here\nunrelated\nmore cozyhem stuff"
-    out = extract_matched_lines(body, ["cozyhem"], max_n=5)
-    assert out == [
-        {"n": 2, "text": "cozyhem reference here"},
-        {"n": 4, "text": "more cozyhem stuff"},
-    ]
-
-
-def test_extract_matched_lines_caps_at_max_n():
-    body = "\n".join(f"cozyhem line {i}" for i in range(10))
-    out = extract_matched_lines(body, ["cozyhem"], max_n=3)
-    assert len(out) == 3
-
-
-def test_extract_matched_lines_skips_short_lines():
-    body = "ok\ncozyhem ok long\nx"
-    out = extract_matched_lines(body, ["cozyhem"])
-    assert out == [{"n": 2, "text": "cozyhem ok long"}]
-
-
-def test_extract_matched_lines_no_terms_returns_empty():
-    assert extract_matched_lines("anything", []) == []
-
-
-# ---------------------------------------------------------------------------
-# Trigger-keywords frontmatter
-
-
-def test_read_trigger_keywords_parses_inline_list(tmp_path: pathlib.Path):
-    note = tmp_path / "research" / "foo.md"
-    note.parent.mkdir(parents=True)
-    note.write_text("---\ntitle: Foo\ntrigger_keywords: [cozyhem, lights]\n---\nbody\n")
-    assert _read_trigger_keywords(tmp_path, "research/foo.md") == ["cozyhem", "lights"]
-
-
-def test_read_trigger_keywords_missing_field_returns_empty(tmp_path: pathlib.Path):
-    note = tmp_path / "a.md"
-    note.write_text("---\ntitle: A\n---\nbody\n")
-    assert _read_trigger_keywords(tmp_path, "a.md") == []
-
-
-def test_read_trigger_keywords_no_frontmatter_returns_empty(tmp_path: pathlib.Path):
-    note = tmp_path / "a.md"
-    note.write_text("just a body\n")
-    assert _read_trigger_keywords(tmp_path, "a.md") == []
-
-
-def test_read_trigger_keywords_missing_file_returns_empty(tmp_path: pathlib.Path):
-    assert _read_trigger_keywords(tmp_path, "nope.md") == []
-
-
-# ---------------------------------------------------------------------------
 # Packet formatter
 
 
@@ -252,13 +62,8 @@ def _candidate(
     return _Candidate(
         slug=slug,
         title=title or slug,
-        note_type="",
-        tags=[],
-        body="",
         path=f"{slug}.md",
-        fts_rank=-1.0,
-        boost=1.0,
-        final_score=1.0,
+        score=1.0,
         matched_lines=lines or [{"n": 1, "text": "matched line"}],
         why_relevant=why,
     )
@@ -384,69 +189,131 @@ def _seed_vault(vault_root: pathlib.Path, notes: list[dict[str, Any]]) -> None:
         fm_lines.append(f"title: {n['title']}")
         if n.get("note_type"):
             fm_lines.append(f"note_type: {n['note_type']}")
-        if n.get("trigger_keywords"):
-            kws = ", ".join(n["trigger_keywords"])
-            fm_lines.append(f"trigger_keywords: [{kws}]")
-        if n.get("last_accessed"):
-            fm_lines.append(f"last_accessed: {n['last_accessed']}")
         fm_lines.append("---")
         f.write_text("\n".join(fm_lines) + "\n" + n["body"] + "\n")
 
 
-@pytest.mark.asyncio
-async def test_build_cue_packet_fts_path_returns_packet(tmp_path: pathlib.Path):
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    notes = [
-        {
-            "slug": "cozyhem-arch",
-            "title": "CozyHem Architecture",
-            "note_type": "research",
-            "tags": ["cozyhem"],
-            "body": (
-                "intro line\n"
-                "CozyHem runs on the HA server\n"
-                "another line\n"
-                "more cozyhem details\n"
-            ),
-        },
-        {
-            "slug": "fitness-current-weights",
-            "title": "Current Lift Weights",
-            "note_type": "daily",
-            "tags": ["fitness"],
-            "body": "bench press 100\nsquat 200\nrows 80\n",
-        },
-        {
-            "slug": "unrelated-note",
-            "title": "Unrelated",
-            "note_type": "research",
-            "tags": [],
-            "body": "this is about something else entirely\n",
-        },
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
 
-    cfg = {
-        "enabled": True,
-        "top_n": 3,
-        "per_note_line_cap": 5,
-        "packet_token_ceiling": 1000,
-        "timeout_ms": 2000,
-    }
+
+@pytest.fixture
+def search(tmp_path: pathlib.Path):
+    """``search(notes, query, **cfg)`` -> slugs found, best first."""
+
+    async def _run(notes, query, *, kw=None, **cfg):
+        db, vault = tmp_path / "cortex-index.db", tmp_path / "vault"
+        if not db.exists():
+            _seed_db(db, notes)
+            _seed_vault(vault, notes)
+        cue = await build_cue_context(
+            query,
+            # BM25 scores are tiny in a three-note vault.
+            {"enabled": True, "timeout_ms": 5000, "min_score": 0, **cfg},
+            db_path=db,
+            vault_root=vault,
+            **(kw or {}),
+        )
+        return [c["slug"] for c in cue.candidates]
+
+    return _run
+
+
+NOTES = [
+    {"slug": "heat-pump", "title": "Barn heat pump", "body": "The barn heat pump."},
+    {"slug": "lights", "title": "Kitchen lights", "body": "The kitchen lights dim."},
+    {"slug": "garden", "title": "Garden plan", "body": "Tomatoes in the garden."},
+]
+
+
+@pytest.mark.asyncio
+async def test_packet_has_the_matching_note_and_its_passage(tmp_path):
+    db = tmp_path / "cortex-index.db"
+    _seed_db(db, NOTES)
     packet = await build_cue_packet(
-        "what's in the cozyhem architecture?",
-        cfg,
+        "is the heat pump on?",
+        {"enabled": True, "min_score": 0},
         db_path=db,
-        vault_root=vault,
+        vault_root=tmp_path,
     )
     assert "[VAULT CONTEXT" in packet
-    assert "cozyhem-arch" in packet
-    assert "CozyHem runs on the HA server" in packet
-    # The unrelated note must not appear.
-    assert "unrelated-note" not in packet
+    assert "`heat-pump`" in packet and "> L1: The barn heat pump." in packet
+    assert "`garden`" not in packet
+
+
+@pytest.mark.asyncio
+async def test_context_slugs_are_left_out(search):
+    kw = {"context_slugs": ["heat-pump"]}
+    assert await search(NOTES, "heat pump in the kitchen", kw=kw) == ["lights"]
+
+
+@pytest.mark.asyncio
+async def test_too_few_words_returns_nothing(search):
+    assert await search(NOTES, "the of to") == []
+    assert await search(NOTES, "Thanks garden", top_n=1) == ["garden"]
+    assert await search(NOTES, "garden") == []
+    assert await search(NOTES, "garden", kw={"min_words": 1}) == ["garden"]
+
+
+@pytest.mark.asyncio
+async def test_weak_matches_are_left_out(search):
+    query = "heat pump in the kitchen"
+    assert await search(NOTES, query) == ["heat-pump", "lights"]
+    assert await search(NOTES, query, min_score=50) == []
+
+
+@pytest.mark.asyncio
+async def test_short_question_is_answered_when_a_note_has_every_word(search):
+    # Two words can't reach a high score, however good the match.
+    assert await search(NOTES, "kitchen light?", min_score=50) == ["lights"]
+
+
+@pytest.mark.asyncio
+async def test_previous_reply_only_reorders_what_the_message_matches(search):
+    notes = [
+        {"slug": "a", "title": "Timer", "body": "restart the timer"},
+        {"slug": "b", "title": "Pump", "body": "restart the pump"},
+    ]
+    query = "please restart that"
+    for topic, first in (("timer", "a"), ("pump", "b")):
+        kw = {"context": f"The {topic} stopped again."}
+        assert (await search(notes, query, kw=kw))[0] == first
+        assert await search(notes, "haha lovely", kw=kw) == []
+
+
+@pytest.mark.asyncio
+async def test_archived_copy_ranks_below_the_current_note(search):
+    body = "heat pump settings"
+    notes = [
+        {"slug": "old", "path": "archive/old.md", "title": "Settings", "body": body},
+        {"slug": "new", "path": "reference/new.md", "title": "Settings", "body": body},
+        *NOTES,
+    ]
+    found = await search(notes, "heat pump settings")
+    assert found.index("new") < found.index("old")
+
+
+@pytest.mark.asyncio
+async def test_popularity_does_not_change_the_order(search, tmp_path):
+    before = await search(NOTES, "kitchen heat pump lights")
+    conn = sqlite3.connect(tmp_path / "cortex-index.db")
+    conn.execute("CREATE TABLE note_metrics (slug TEXT PRIMARY KEY, access_count INT)")
+    conn.execute("INSERT INTO note_metrics VALUES (?, 5000)", (before[-1],))
+    conn.commit()
+    conn.close()
+    assert await search(NOTES, "kitchen heat pump lights") == before
+
+
+@pytest.mark.asyncio
+async def test_slow_search_gives_up_with_an_empty_packet(search, monkeypatch):
+    monkeypatch.setattr(cue_runner, "_search", lambda *a, **k: time.sleep(0.3))
+    assert await search(NOTES, "heat pump", timeout_ms=20) == []
+
+
+@pytest.mark.asyncio
+async def test_broken_index_gives_an_empty_packet(tmp_path):
+    db = tmp_path / "cortex-index.db"
+    db.write_text("not a database")
+    cue = await build_cue_context("heat pump", {"enabled": True}, db_path=db)
+    assert cue.text == "" and cue.candidates == []
 
 
 @pytest.mark.asyncio
@@ -465,184 +332,34 @@ async def test_build_cue_packet_missing_db_returns_empty(tmp_path: pathlib.Path)
     assert packet == ""
 
 
-@pytest.mark.asyncio
-async def test_build_cue_packet_dedupes_context_slugs(tmp_path: pathlib.Path):
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    notes = [
-        {
-            "slug": "cozyhem-arch",
-            "title": "CozyHem Architecture",
-            "body": "cozyhem details here\n",
-        },
-        {
-            "slug": "cozyhem-deploy",
-            "title": "CozyHem Deploy",
-            "body": "deploy cozyhem like this\n",
-        },
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    cfg = {"enabled": True, "top_n": 5}
-    packet = await build_cue_packet(
-        "cozyhem", cfg, db_path=db, vault_root=vault, context_slugs=["cozyhem-arch"]
-    )
-    assert "cozyhem-deploy" in packet
-    assert "cozyhem-arch" not in packet
 
 
-@pytest.mark.asyncio
-async def test_build_cue_packet_state_note_outranks_research(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-):
-    """When STATE_BOOST is non-1.0, a daily (state-tier) outranks a plain
-    research note. Verifies the boost MECHANISM (not the calibrated
-    coefficient — calibrated to 1.0 on 2026-05-06 per
-    cortex-memory/research/2026-05-06-cue-runner-eval.md). Test patches
-    STATE_BOOST so the mechanism is measurable independent of the default."""
-    monkeypatch.setattr("alice_speaking.retrieval.cue_runner.STATE_BOOST", 2.0)
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    notes = [
-        {
-            "slug": "today-daily",
-            "title": "Today",
-            "note_type": "daily",
-            "body": "bench progression keyword keyword keyword\n",
-        },
-        {
-            "slug": "old-research",
-            "title": "Old Research",
-            "note_type": "research",
-            "body": "bench press analysis keyword keyword keyword\n",
-        },
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    cfg = {"enabled": True, "top_n": 2}
-    packet = await build_cue_packet(
-        "bench progression keyword", cfg, db_path=db, vault_root=vault
-    )
-    # Daily note must appear first (under "1.").
-    assert packet.index("today-daily") < packet.index("old-research")
 
 
-@pytest.mark.asyncio
-async def test_build_cue_packet_trigger_keyword_boost_promotes_match(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-):
-    """When BEHAVIOR_BOOST and TRIGGER_KEYWORD_EXTRA are non-1.0, a behavior
-    note with trigger_keywords matching the query outranks a plain bucket1
-    note. Verifies the secondary-boost MECHANISM (not the calibrated
-    coefficient — calibrated to 1.0 on 2026-05-06 per
-    cortex-memory/research/2026-05-06-cue-runner-eval.md). Test patches the
-    constants so the mechanism is measurable independent of the default."""
-    monkeypatch.setattr("alice_speaking.retrieval.cue_runner.BEHAVIOR_BOOST", 1.5)
-    monkeypatch.setattr(
-        "alice_speaking.retrieval.cue_runner.TRIGGER_KEYWORD_EXTRA", 1.5
-    )
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    notes = [
-        {
-            "slug": "auto-fix-protocol",
-            "title": "Auto Fix Protocol",
-            "note_type": "behavior",
-            "trigger_keywords": ["github", "issue"],
-            "body": "auto fix github issue protocol triggers here\n",
-        },
-        {
-            "slug": "github-history",
-            "title": "Github History",
-            "note_type": "research",
-            "body": "github issue tracker history overview\n",
-        },
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    cfg = {"enabled": True, "top_n": 2}
-    packet = await build_cue_packet(
-        "new github issue arrived", cfg, db_path=db, vault_root=vault
-    )
-    assert packet.index("auto-fix-protocol") < packet.index("github-history")
 
 
-@pytest.mark.asyncio
-async def test_build_cue_packet_no_query_tokens_returns_empty(
-    tmp_path: pathlib.Path,
-):
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "anything"}])
-    cfg = {"enabled": True}
-    # Query is all stopwords -> no tokens -> empty packet.
-    packet = await build_cue_packet("the of to", cfg, db_path=db, vault_root=tmp_path)
-    assert packet == ""
 
 
 # ---------------------------------------------------------------------------
 # Phase 2 reranker integration (mocked — no API calls)
 
 
-@pytest.mark.asyncio
-async def test_build_cue_packet_reranker_disabled_by_default(
-    tmp_path: pathlib.Path, monkeypatch
-):
-    """With reranker.enabled=False, _call_reranker must NOT be invoked."""
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "cozyhem here\n"}])
-    _seed_vault(vault, [{"slug": "a", "title": "A", "body": "cozyhem here"}])
 
-    called = {"n": 0}
 
-    async def _spy(query, candidates, cfg):
-        called["n"] += 1
-        return candidates
-
-    monkeypatch.setattr(cue_runner, "_call_reranker", _spy)
-    await build_cue_packet("cozyhem", {"enabled": True}, db_path=db, vault_root=vault)
-    assert called["n"] == 0
 
 
 @pytest.mark.asyncio
-async def test_build_cue_packet_reranker_enabled_invokes_call(
-    tmp_path: pathlib.Path, monkeypatch
-):
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    notes = [
-        {"slug": "a", "title": "A", "body": "cozyhem here long enough\n"},
-        {"slug": "b", "title": "B", "body": "cozyhem there long enough\n"},
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-
-    captured: dict[str, Any] = {}
-
-    async def _spy(query, candidates, cfg):
-        captured["query"] = query
-        captured["count"] = len(candidates)
-        # Reverse order so we can detect that rerank actually applied.
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_reranker_only_runs_when_enabled(search, monkeypatch, enabled):
+    async def reverse(query, candidates, cfg):
         return list(reversed(candidates))
 
-    monkeypatch.setattr(cue_runner, "_call_reranker", _spy)
-    cfg = {
-        "enabled": True,
-        "top_n": 2,
-        "reranker": {"enabled": True, "model": "test-model"},
-    }
-    packet = await build_cue_packet("cozyhem", cfg, db_path=db, vault_root=vault)
-    assert captured["query"] == "cozyhem"
-    assert captured["count"] >= 2
-    # Reverse means whichever was second now appears first.
-    assert packet.index("`b`") < packet.index("`a`") or packet.index(
-        "`a`"
-    ) < packet.index("`b`")
+    plain = await search(NOTES, "kitchen heat pump lights")
+    monkeypatch.setattr(cue_runner, "_call_reranker", reverse)
+    found = await search(
+        NOTES, "kitchen heat pump lights", reranker={"enabled": enabled, "model": "m"}
+    )
+    assert found == (plain[::-1] if enabled else plain)
 
 
 def test_apply_rerank_drops_hallucinated_slugs():
@@ -719,7 +436,7 @@ async def test_bump_access_missing_file_is_noop(tmp_path: pathlib.Path):
 #
 # The cue runner's bump must update BOTH the markdown frontmatter and
 # the note_metrics row keyed by slug. Without the DB write the SQL
-# retrieval boost based on access_count cannot fire — see
+# access_count goes stale — see
 # cortex-memory/research/2026-05-11-retrieval-data-pipeline-critical.md.
 
 
@@ -1013,994 +730,6 @@ async def test_bump_access_writes_last_queried_to_db_on_insert(
 
 
 # ---------------------------------------------------------------------------
-# Access-count recency boost (Phase 0 closure)
-#
-# The bump writer was already wired (#90/#99/#196), but build_cue_packet
-# never read access_count back into the final score. These tests cover the
-# read path: _read_access_counts gracefully tolerates a missing table, and
-# build_cue_packet uses note_metrics.access_count to break ties on FTS
-# rank — promoting the hot note above its untouched neighbour.
-
-
-def test_read_access_counts_missing_table_returns_empty(tmp_path: pathlib.Path):
-    db = tmp_path / "no-metrics.db"
-    sqlite3.connect(str(db)).close()  # touch an empty DB
-    assert _read_access_counts(db, ["a", "b"]) == {}
-
-
-def test_read_access_counts_returns_only_requested_slugs(tmp_path: pathlib.Path):
-    db = tmp_path / "cortex-index.db"
-    _make_metrics_db(db, ["alpha", "beta", "gamma"])
-    conn = sqlite3.connect(str(db))
-    try:
-        conn.execute(
-            "UPDATE note_metrics SET access_count = ? WHERE slug = ?", (7, "alpha")
-        )
-        conn.execute(
-            "UPDATE note_metrics SET access_count = ? WHERE slug = ?", (3, "beta")
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    out = _read_access_counts(db, ["alpha", "beta", "missing"])
-    assert out == {"alpha": 7, "beta": 3}
-
-
-def test_read_access_counts_empty_input_short_circuits(tmp_path: pathlib.Path):
-    # No DB needed — the helper must return {} without touching the path.
-    assert _read_access_counts(tmp_path / "never-opened.db", []) == {}
-
-
-@pytest.mark.asyncio
-async def test_build_cue_packet_access_count_promotes_hot_note(
-    tmp_path: pathlib.Path,
-):
-    """A note with non-zero access_count must outrank a tied-FTS-rank
-    neighbour with zero accesses. Uses two notes with identical bodies
-    so FTS gives them the same rank; the recency boost is the only
-    differentiator."""
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    body = "cozyhem cozyhem cozyhem details about deployment\n"
-    notes = [
-        {"slug": "cold-note", "title": "Cold", "body": body},
-        {"slug": "hot-note", "title": "Hot", "body": body},
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    # Seed metrics: hot-note has been accessed many times, cold-note never.
-    _make_metrics_db_inplace(db, [("cold-note", 0), ("hot-note", 50)])
-
-    cfg = {"enabled": True, "top_n": 2}
-    packet = await build_cue_packet("cozyhem", cfg, db_path=db, vault_root=vault)
-    # Recency boost must promote hot-note above cold-note.
-    assert packet.index("hot-note") < packet.index("cold-note")
-
-
-@pytest.mark.asyncio
-async def test_build_cue_packet_missing_note_metrics_table_is_noop(
-    tmp_path: pathlib.Path,
-):
-    """If note_metrics doesn't exist (legacy DB, fresh seed), the recency
-    boost collapses to 1.0 and the packet still builds successfully."""
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    notes = [{"slug": "a", "title": "A", "body": "cozyhem details\n"}]
-    _seed_db(db, notes)  # No note_metrics table created.
-    _seed_vault(vault, notes)
-
-    cfg = {"enabled": True, "top_n": 1}
-    packet = await build_cue_packet("cozyhem", cfg, db_path=db, vault_root=vault)
-    assert "cozyhem details" in packet
-
-
-def test_access_count_constants_match_locked_design():
-    """Guardrail: the locked formula is alpha=0.15, cap=100 — drift
-    requires re-evaluation per the design doc."""
-    assert ACCESS_COUNT_ALPHA == 0.15
-    assert ACCESS_COUNT_CAP == 100
-
-
-def _make_metrics_db_inplace(
-    path: pathlib.Path, rows: list[tuple[str, int]]
-) -> None:
-    """Add a ``note_metrics`` table to an existing DB and seed it with
-    ``(slug, access_count)`` rows. Used by recency-boost integration
-    tests that already called ``_seed_db`` to lay down the notes table."""
-    conn = sqlite3.connect(str(path))
-    try:
-        conn.execute(
-            """
-            CREATE TABLE note_metrics (
-                slug TEXT PRIMARY KEY,
-                access_count INTEGER NOT NULL DEFAULT 0,
-                last_queried TEXT,
-                speaking_accessed_at TEXT
-            )
-            """
-        )
-        for slug, ac in rows:
-            conn.execute(
-                "INSERT INTO note_metrics(slug, access_count) VALUES(?, ?)",
-                (slug, ac),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-# ---------------------------------------------------------------------------
-# Fitness-domain recency boost (#246)
-#
-# The static type-aware constants are calibrated to 1.0× across the board
-# — for the fitness domain that no-op buries operational notes under
-# meta-research mentions. The recency boost reads `last_accessed` from
-# fitness-tagged candidates and adds a log-scaled bonus when they've been
-# touched in the last week. Tests cover the read path, the windowing,
-# the tag gate, and the additive-floor invariant.
-
-
-def test_read_last_accessed_parses_iso_date(tmp_path: pathlib.Path):
-    note = tmp_path / "a.md"
-    note.write_text("---\ntitle: A\nlast_accessed: 2026-05-10\n---\nbody\n")
-    assert _read_last_accessed(tmp_path, "a.md") == datetime.date(2026, 5, 10)
-
-
-def test_read_last_accessed_tolerates_trailing_time(tmp_path: pathlib.Path):
-    note = tmp_path / "a.md"
-    note.write_text(
-        "---\ntitle: A\nlast_accessed: 2026-05-10 12:38 EDT\n---\nbody\n"
-    )
-    assert _read_last_accessed(tmp_path, "a.md") == datetime.date(2026, 5, 10)
-
-
-def test_read_last_accessed_missing_field_returns_none(tmp_path: pathlib.Path):
-    note = tmp_path / "a.md"
-    note.write_text("---\ntitle: A\n---\nbody\n")
-    assert _read_last_accessed(tmp_path, "a.md") is None
-
-
-def test_read_last_accessed_no_frontmatter_returns_none(tmp_path: pathlib.Path):
-    note = tmp_path / "a.md"
-    note.write_text("just a body\n")
-    assert _read_last_accessed(tmp_path, "a.md") is None
-
-
-def test_read_last_accessed_unparseable_returns_none(tmp_path: pathlib.Path):
-    note = tmp_path / "a.md"
-    note.write_text("---\ntitle: A\nlast_accessed: yesterday\n---\nbody\n")
-    assert _read_last_accessed(tmp_path, "a.md") is None
-
-
-def test_read_last_accessed_missing_file_returns_none(tmp_path: pathlib.Path):
-    assert _read_last_accessed(tmp_path, "nope.md") is None
-
-
-def test_fitness_recency_score_zero_without_fitness_tag():
-    today = datetime.date(2026, 5, 19)
-    assert (
-        _fitness_recency_score(
-            ["research", "alice-architecture"],
-            access_count=50,
-            last_accessed=today,
-            today=today,
-        )
-        == 0.0
-    )
-
-
-def test_fitness_recency_score_zero_when_outside_window():
-    today = datetime.date(2026, 5, 19)
-    stale = today - datetime.timedelta(days=FITNESS_RECENCY_WINDOW_DAYS + 1)
-    assert (
-        _fitness_recency_score(
-            ["fitness"],
-            access_count=10,
-            last_accessed=stale,
-            today=today,
-        )
-        == 0.0
-    )
-
-
-def test_fitness_recency_score_zero_when_last_accessed_missing():
-    today = datetime.date(2026, 5, 19)
-    assert (
-        _fitness_recency_score(
-            ["fitness"],
-            access_count=10,
-            last_accessed=None,
-            today=today,
-        )
-        == 0.0
-    )
-
-
-def test_fitness_recency_score_log_scales_within_window():
-    today = datetime.date(2026, 5, 19)
-    yesterday = today - datetime.timedelta(days=1)
-    import math as _math
-
-    assert _fitness_recency_score(
-        ["fitness"],
-        access_count=10,
-        last_accessed=yesterday,
-        today=today,
-    ) == pytest.approx(_math.log1p(10))
-
-
-def test_fitness_recency_score_caps_at_fitness_recency_cap():
-    today = datetime.date(2026, 5, 19)
-    import math as _math
-
-    huge = _fitness_recency_score(
-        ["fitness"],
-        access_count=10_000,
-        last_accessed=today,
-        today=today,
-    )
-    assert huge == pytest.approx(_math.log1p(FITNESS_RECENCY_CAP))
-
-
-def test_fitness_recency_score_picks_up_ripped_by_40_tag():
-    today = datetime.date(2026, 5, 19)
-    assert (
-        _fitness_recency_score(
-            ["ripped-by-40"],
-            access_count=5,
-            last_accessed=today,
-            today=today,
-        )
-        > 0.0
-    )
-
-
-def test_fitness_domain_tags_includes_known_tags():
-    # Guardrail: drift here changes which notes get the boost.
-    assert "fitness" in FITNESS_DOMAIN_TAGS
-    assert "ripped-by-40" in FITNESS_DOMAIN_TAGS
-
-
-@pytest.mark.asyncio
-async def test_build_cue_packet_fitness_recency_promotes_recently_accessed(
-    tmp_path: pathlib.Path,
-):
-    """A fitness-tagged note with a recent ``last_accessed`` outranks an
-    identically-scored non-fitness note. Bodies are identical so FTS
-    rank ties; the additive fitness bonus is the only differentiator."""
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    today = datetime.date.today().isoformat()
-    body = "bench press progression details about workouts\n"
-    notes = [
-        {
-            "slug": "fitness-current-weights",
-            "title": "Current Lift Weights",
-            "note_type": "research",
-            "tags": ["fitness"],
-            "last_accessed": today,
-            "body": body,
-        },
-        {
-            "slug": "old-research-note",
-            "title": "Old Research",
-            "note_type": "research",
-            "tags": [],
-            "body": body,
-        },
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    _make_metrics_db_inplace(
-        db, [("fitness-current-weights", 8), ("old-research-note", 8)]
-    )
-
-    cfg = {"enabled": True, "top_n": 2}
-    packet = await build_cue_packet(
-        "bench press progression", cfg, db_path=db, vault_root=vault
-    )
-    assert packet.index("fitness-current-weights") < packet.index(
-        "old-research-note"
-    )
-
-
-@pytest.mark.asyncio
-async def test_build_cue_packet_fitness_recency_skips_stale_notes(
-    tmp_path: pathlib.Path,
-):
-    """A fitness-tagged note whose ``last_accessed`` is older than the
-    7-day window must NOT receive the additive bonus — keeping the
-    boost honest about being recency-derived. With identical FTS bodies
-    and access_counts, the order falls back to FTS rank (stable
-    insertion order in the seeded DB)."""
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    stale = (
-        datetime.date.today()
-        - datetime.timedelta(days=FITNESS_RECENCY_WINDOW_DAYS + 5)
-    ).isoformat()
-    body = "bench press progression details about workouts\n"
-    notes = [
-        {
-            "slug": "fitness-stale",
-            "title": "Stale Fitness",
-            "note_type": "research",
-            "tags": ["fitness"],
-            "last_accessed": stale,
-            "body": body,
-        },
-        {
-            "slug": "other-note",
-            "title": "Other",
-            "note_type": "research",
-            "tags": [],
-            "body": body,
-        },
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    # Equal access counts so the multiplicative recency_boost ties too.
-    _make_metrics_db_inplace(db, [("fitness-stale", 5), ("other-note", 5)])
-
-    cfg = {"enabled": True, "top_n": 2}
-    packet = await build_cue_packet(
-        "bench press progression", cfg, db_path=db, vault_root=vault
-    )
-    # The fitness note got no bonus, so it shouldn't have leapfrogged
-    # the other on the strength of its tag alone. Order is determined by
-    # FTS rank (both notes appear) — the assertion is that the bonus did
-    # NOT fire, which we check by confirming no stale-induced reorder.
-    # If the bonus had fired, fitness-stale would be guaranteed first;
-    # without it, both can appear in any order, so we just confirm both
-    # are present.
-    assert "fitness-stale" in packet
-    assert "other-note" in packet
-
-
-def test_fitness_recency_score_is_non_negative():
-    """Additive-floor invariant (#246): the fitness bonus is non-
-    negative under every input combination — a recently-accessed
-    fitness note cannot have its final_score reduced by this code
-    path, only lifted. Inputs sampled across the relevant axes."""
-    today = datetime.date(2026, 5, 19)
-    samples = [
-        # (tags, access_count, last_accessed, today)
-        ([], 100, today, today),
-        (["fitness"], 0, today, today),
-        (["fitness"], 1_000_000, today, today),
-        (["fitness"], 5, None, today),
-        (["fitness"], 5, today - datetime.timedelta(days=365), today),
-        (["fitness"], -10, today, today),  # defensive against bad input
-        (["ripped-by-40"], 50, today - datetime.timedelta(days=3), today),
-        (["research", "fitness"], 12, today, today),
-    ]
-    for tags, ac, la, t in samples:
-        assert _fitness_recency_score(tags, ac, la, t) >= 0.0
-
-
-@pytest.mark.asyncio
-async def test_build_cue_packet_fitness_recency_does_not_demote_non_fitness(
-    tmp_path: pathlib.Path,
-):
-    """Additive-floor invariant (#246): introducing the fitness bonus
-    must not reorder two non-fitness notes relative to each other.
-    Their final_scores depend only on FTS rank × type_boost × recency_boost,
-    which is unchanged by the new code path. Verifies the boost is purely
-    additive on fitness-tagged candidates and a no-op elsewhere."""
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    today = datetime.date.today().isoformat()
-    notes = [
-        # Two non-fitness notes with different body strengths. The
-        # stronger BM25 hit must keep its lead even when a fitness
-        # note is in the candidate set getting boosted.
-        {
-            "slug": "non-fitness-strong",
-            "title": "Non-Fitness Strong",
-            "note_type": "research",
-            "tags": ["research"],
-            "body": (
-                "cozyhem cozyhem cozyhem cozyhem cozyhem cozyhem "
-                "cozyhem cozyhem cozyhem cozyhem\n"
-            ),
-        },
-        {
-            "slug": "non-fitness-weak",
-            "title": "Non-Fitness Weak",
-            "note_type": "research",
-            "tags": ["research"],
-            "body": "cozyhem mention here\n",
-        },
-        {
-            "slug": "fitness-recent",
-            "title": "Fitness Recent",
-            "note_type": "research",
-            "tags": ["fitness"],
-            "last_accessed": today,
-            "body": "cozyhem note about workouts\n",
-        },
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    _make_metrics_db_inplace(
-        db,
-        [
-            ("non-fitness-strong", 5),
-            ("non-fitness-weak", 5),
-            ("fitness-recent", 50),
-        ],
-    )
-
-    cfg = {"enabled": True, "top_n": 3}
-    packet = await build_cue_packet(
-        "cozyhem", cfg, db_path=db, vault_root=vault
-    )
-    # Among the two non-fitness notes, BM25 ordering must be preserved
-    # regardless of what the fitness note's bonus does.
-    assert packet.index("non-fitness-strong") < packet.index("non-fitness-weak")
-
-
-@pytest.mark.asyncio
-async def test_build_cue_packet_fitness_recency_no_bonus_for_non_fitness(
-    tmp_path: pathlib.Path,
-):
-    """The recency bonus is fitness-gated. With identical access_counts
-    and bodies, only the fitness-tagged note should get the additive
-    bonus — the non-fitness note (even if recently accessed) must not.
-    The fitness note therefore wins; if the bonus were tag-agnostic,
-    they'd tie."""
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    today = datetime.date.today().isoformat()
-    body = "bench press progression details about workouts\n"
-    notes = [
-        {
-            "slug": "non-fitness-recent",
-            "title": "Non-Fitness Recent",
-            "note_type": "research",
-            "tags": ["research"],  # NOT a fitness-domain tag.
-            "last_accessed": today,
-            "body": body,
-        },
-        {
-            "slug": "fitness-recent",
-            "title": "Fitness Recent",
-            "note_type": "research",
-            "tags": ["fitness"],
-            "last_accessed": today,
-            "body": body,
-        },
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    # Identical access_counts so the multiplicative recency_boost cancels —
-    # any ordering difference must come from the additive fitness bonus.
-    _make_metrics_db_inplace(
-        db, [("non-fitness-recent", 10), ("fitness-recent", 10)]
-    )
-
-    cfg = {"enabled": True, "top_n": 2}
-    packet = await build_cue_packet(
-        "bench press progression", cfg, db_path=db, vault_root=vault
-    )
-    assert packet.index("fitness-recent") < packet.index("non-fitness-recent")
-
-
-def test_fitness_recency_constants_match_locked_design():
-    """Guardrail: drift in window/cap/coefficient changes which notes
-    get boosted and by how much — flag it loudly in CI."""
-    assert FITNESS_RECENCY_WINDOW_DAYS == 7
-    assert FITNESS_RECENCY_CAP == 100
-    assert FITNESS_RECENCY_COEFFICIENT == 0.4
-
-
-# ---------------------------------------------------------------------------
-# Hebbian edge-weight boost (#219, #254)
-#
-# Notes wikilinked from the user's STM context get an additive boost
-# proportional to their edge-weight sum, with structural edges weighted
-# heavier than casual ones. Tests cover: (a) the SQL helper computes
-# weighted sums correctly, (b) graceful degradation on missing/empty
-# context, (c) STM context retrieval prefers speaking_accessed_at,
-# (d) the build_cue_packet integration is gated, additive-only, and
-# uses the structural floor.
-
-
-def _make_links_db_inplace(
-    path: pathlib.Path,
-    rows: list[tuple[str, str, int]],
-) -> None:
-    """Add a ``links`` table to an existing DB and seed it with
-    ``(source_slug, target_slug, is_structural)`` rows, all resolved=1.
-
-    Shape mirrors :mod:`indexer.build_index` — source_slug,
-    target_slug, is_structural (0/1), resolved (0/1).
-    """
-    conn = sqlite3.connect(str(path))
-    try:
-        conn.executescript(
-            """
-            CREATE TABLE links (
-                source_slug TEXT NOT NULL,
-                target_slug TEXT NOT NULL,
-                target_raw TEXT,
-                is_structural INTEGER NOT NULL DEFAULT 0,
-                resolved INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE INDEX idx_links_source ON links(source_slug);
-            CREATE INDEX idx_links_target ON links(target_slug);
-            """
-        )
-        for source, target, is_structural in rows:
-            conn.execute(
-                "INSERT INTO links(source_slug, target_slug, target_raw, "
-                "is_structural, resolved) VALUES(?, ?, ?, ?, 1)",
-                (source, target, target, is_structural),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def test_hebbian_defaults_match_decision_memo():
-    """Guardrail: the in-module fallback config must match the
-    calibration design's recommended values. Drift requires re-eval.
-    Updated 2026-05-24 to the calibrated values
-    (cortex-memory/research/2026-05-21-hebbian-calibration-design.md)."""
-    assert HEBBIAN_DEFAULTS["enabled"] is True
-    assert HEBBIAN_DEFAULTS["edge_boost"] == 0.5
-    assert HEBBIAN_DEFAULTS["structural_weight"] == 1.0
-    assert HEBBIAN_DEFAULTS["casual_weight"] == 0.5
-    assert HEBBIAN_DEFAULTS["min_edge_weight_sum"] == 2
-
-
-def test_query_edge_weights_sums_structural_and_casual(tmp_path: pathlib.Path):
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    _make_links_db_inplace(
-        db,
-        [
-            ("hub", "target-a", 1),  # structural
-            ("hub", "target-a", 0),  # casual
-            ("hub", "target-b", 1),  # structural
-            ("other", "target-a", 1),  # different source
-        ],
-    )
-    # context = [hub] → target-a = 1.0 + 0.25 = 1.25, target-b = 1.0
-    weights = _query_edge_weights(
-        db,
-        ["hub"],
-        structural_weight=1.0,
-        casual_weight=0.25,
-    )
-    assert weights == {"target-a": 1.25, "target-b": 1.0}
-
-
-def test_query_edge_weights_empty_context_returns_empty(tmp_path: pathlib.Path):
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    _make_links_db_inplace(db, [("hub", "target-a", 1)])
-    assert _query_edge_weights(db, []) == {}
-    assert _query_edge_weights(db, [""]) == {}
-
-
-def test_query_edge_weights_missing_table_returns_empty(tmp_path: pathlib.Path):
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    # No links table created — graceful degradation.
-    assert _query_edge_weights(db, ["hub"]) == {}
-
-
-def test_query_edge_weights_skips_unresolved_links(tmp_path: pathlib.Path):
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    conn = sqlite3.connect(str(db))
-    try:
-        conn.executescript(
-            """
-            CREATE TABLE links (
-                source_slug TEXT NOT NULL,
-                target_slug TEXT NOT NULL,
-                target_raw TEXT,
-                is_structural INTEGER NOT NULL DEFAULT 0,
-                resolved INTEGER NOT NULL DEFAULT 0
-            );
-            """
-        )
-        # One resolved, one unresolved.
-        conn.execute(
-            "INSERT INTO links(source_slug, target_slug, target_raw, "
-            "is_structural, resolved) VALUES('hub', 'target-a', 'x', 1, 1)"
-        )
-        conn.execute(
-            "INSERT INTO links(source_slug, target_slug, target_raw, "
-            "is_structural, resolved) VALUES('hub', 'target-b', 'x', 1, 0)"
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    weights = _query_edge_weights(db, ["hub"])
-    assert weights == {"target-a": 1.0}
-
-
-# ---------------------------------------------------------------------------
-# Typed edge weights (GBrain predicate extraction Phase 2.1).
-
-
-def _make_typed_edges_db_inplace(
-    path: pathlib.Path,
-    rows: list[tuple[str, str, str]],
-) -> None:
-    """Add a ``typed_edges`` table to an existing DB and seed it with
-    ``(from_slug, to_slug, link_type)`` rows.
-
-    Shape mirrors the GBrain predicate-extraction indexer output.
-    """
-    conn = sqlite3.connect(str(path))
-    try:
-        conn.executescript(
-            """
-            CREATE TABLE typed_edges (
-                from_slug TEXT NOT NULL,
-                to_slug TEXT NOT NULL,
-                link_type TEXT NOT NULL
-            );
-            CREATE INDEX idx_typed_edges_from ON typed_edges(from_slug);
-            CREATE INDEX idx_typed_edges_to ON typed_edges(to_slug);
-            """
-        )
-        for from_slug, to_slug, link_type in rows:
-            conn.execute(
-                "INSERT INTO typed_edges(from_slug, to_slug, link_type) "
-                "VALUES(?, ?, ?)",
-                (from_slug, to_slug, link_type),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def test_typed_edge_defaults_match_calibration_harness():
-    """Guardrail: the in-module fallback config must match the
-    calibration harness's recommended values
-    (cortex-memory/research/2026-07-07-typed-edge-calibration-harness.md
-    — N=15, 5×5 grid, P@3 +6.7%, MRR +42%, zero regressions)."""
-    assert TYPED_EDGE_DEFAULTS["enabled"] is True
-    assert TYPED_EDGE_DEFAULTS["cites_weight"] == 2.0
-    assert TYPED_EDGE_DEFAULTS["connects_to_weight"] == 0.1
-    assert TYPED_EDGE_DEFAULTS["min_edge_weight_sum"] == 1
-
-
-def test_query_typed_edge_weights_empty_context_returns_empty(
-    tmp_path: pathlib.Path,
-):
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    _make_typed_edges_db_inplace(db, [("hub", "target-a", "cites")])
-    assert _query_typed_edge_weights(db, []) == {}
-    assert _query_typed_edge_weights(db, [""]) == {}
-
-
-def test_query_typed_edge_weights_no_matching_rows_returns_empty(
-    tmp_path: pathlib.Path,
-):
-    """Context slug points nowhere → empty dict, not an error."""
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    _make_typed_edges_db_inplace(db, [("hub", "target-a", "cites")])
-    assert _query_typed_edge_weights(db, ["stranger"]) == {}
-
-
-def test_query_typed_edge_weights_aggregates_cites_and_connects_to(
-    tmp_path: pathlib.Path,
-):
-    """Two cites edges + one connects_to → weighted sum matches
-    2 × cites_weight + connects_to_weight."""
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    _make_typed_edges_db_inplace(
-        db,
-        [
-            ("hub", "target-a", "cites"),
-            ("hub", "target-a", "cites"),
-            ("hub", "target-a", "connects_to"),
-        ],
-    )
-    weights = _query_typed_edge_weights(
-        db,
-        ["hub"],
-        cites_weight=2.0,
-        connects_to_weight=0.1,
-        min_edge_weight_sum=1,
-    )
-    # 2 * 2.0 + 1 * 0.1 = 4.1
-    assert weights == {"target-a": pytest.approx(4.1)}
-
-
-def test_query_typed_edge_weights_respects_min_edge_weight_sum(
-    tmp_path: pathlib.Path,
-):
-    """A single ``connects_to`` edge (weight 0.1) falls below the
-    default threshold of 1 and is filtered out; a single ``cites``
-    edge (weight 2.0) clears it and is retained."""
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    _make_typed_edges_db_inplace(
-        db,
-        [
-            ("hub", "weak-target", "connects_to"),  # 0.1 — below threshold
-            ("hub", "strong-target", "cites"),      # 2.0 — above threshold
-        ],
-    )
-    weights = _query_typed_edge_weights(
-        db,
-        ["hub"],
-        cites_weight=2.0,
-        connects_to_weight=0.1,
-        min_edge_weight_sum=1,
-    )
-    assert weights == {"strong-target": pytest.approx(2.0)}
-
-
-def test_query_typed_edge_weights_missing_table_returns_empty(
-    tmp_path: pathlib.Path,
-):
-    """Legacy DB with no ``typed_edges`` table → graceful degradation."""
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    # No typed_edges table created.
-    assert _query_typed_edge_weights(db, ["hub"]) == {}
-
-
-@pytest.mark.asyncio
-async def test_build_cue_packet_typed_edge_fires_bonus_in_log(
-    tmp_path: pathlib.Path,
-    caplog,
-):
-    """Integration: when the STM context has a typed edge to a
-    candidate, the scoring path emits a non-zero ``typed_bonus`` in
-    the debug log."""
-    import logging
-
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    notes = [{"slug": "linked", "title": "Linked", "body": "cozyhem details\n"}]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    _make_typed_edges_db_inplace(db, [("hub", "linked", "cites")])
-
-    cfg = {
-        "enabled": True,
-        "top_n": 1,
-        "hebbian": {"enabled": True, "edge_boost": 0.5},
-        "typed_edge": {
-            "enabled": True,
-            "cites_weight": 2.0,
-            "connects_to_weight": 0.1,
-            "min_edge_weight_sum": 1,
-        },
-    }
-    with caplog.at_level(logging.DEBUG, logger="alice_speaking.retrieval.cue_runner"):
-        await build_cue_packet(
-            "cozyhem",
-            cfg,
-            db_path=db,
-            vault_root=vault,
-            context_slugs=("hub",),
-        )
-    # Look for a slug=linked line with a positive typed_bonus.
-    matching = [r.getMessage() for r in caplog.records if "slug=linked" in r.getMessage()]
-    assert matching, "expected a cue_runner debug line for slug=linked"
-    # 0.5 (edge_boost) * 2.0 (cites_weight) = 1.0
-    assert any("typed_bonus=1.0000" in m for m in matching), matching
-
-
-@pytest.mark.asyncio
-async def test_build_cue_packet_typed_edge_disabled_yields_zero_bonus(
-    tmp_path: pathlib.Path,
-    caplog,
-):
-    """Zero-effect fallback: with ``typed_edge.enabled=False`` the
-    scoring path emits ``typed_bonus=0.0000`` even when typed edges
-    exist."""
-    import logging
-
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    notes = [{"slug": "linked", "title": "Linked", "body": "cozyhem details\n"}]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    _make_typed_edges_db_inplace(db, [("hub", "linked", "cites")])
-
-    cfg = {
-        "enabled": True,
-        "top_n": 1,
-        "hebbian": {"enabled": True, "edge_boost": 0.5},
-        "typed_edge": {"enabled": False},
-    }
-    with caplog.at_level(logging.DEBUG, logger="alice_speaking.retrieval.cue_runner"):
-        await build_cue_packet(
-            "cozyhem",
-            cfg,
-            db_path=db,
-            vault_root=vault,
-            context_slugs=("hub",),
-        )
-    matching = [r.getMessage() for r in caplog.records if "slug=linked" in r.getMessage()]
-    assert matching, "expected a cue_runner debug line for slug=linked"
-    assert all("typed_bonus=0.0000" in m for m in matching), matching
-
-
-def test_read_stm_context_slugs_prefers_speaking_accessed_at(
-    tmp_path: pathlib.Path,
-):
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    _make_metrics_db_inplace(db, [("cold", 10), ("hot", 1)])
-    # Set speaking_accessed_at so 'cold' is older than 'hot'.
-    conn = sqlite3.connect(str(db))
-    try:
-        conn.execute(
-            "UPDATE note_metrics SET speaking_accessed_at = ? WHERE slug = ?",
-            ("2026-05-01 10:00:00", "cold"),
-        )
-        conn.execute(
-            "UPDATE note_metrics SET speaking_accessed_at = ? WHERE slug = ?",
-            ("2026-05-19 10:00:00", "hot"),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    slugs = _read_stm_context_slugs(db, limit=10)
-    # 'hot' should come first (most recent speaking_accessed_at).
-    assert slugs[0] == "hot"
-
-
-def test_read_stm_context_slugs_falls_back_to_access_count(
-    tmp_path: pathlib.Path,
-):
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    # Create a note_metrics table WITHOUT speaking_accessed_at.
-    conn = sqlite3.connect(str(db))
-    try:
-        conn.execute(
-            "CREATE TABLE note_metrics (slug TEXT PRIMARY KEY, "
-            "access_count INTEGER NOT NULL DEFAULT 0)"
-        )
-        conn.execute("INSERT INTO note_metrics VALUES('cold', 1)")
-        conn.execute("INSERT INTO note_metrics VALUES('hot', 100)")
-        conn.commit()
-    finally:
-        conn.close()
-    slugs = _read_stm_context_slugs(db, limit=10)
-    assert slugs[0] == "hot"
-
-
-def test_read_stm_context_slugs_missing_table_returns_empty(
-    tmp_path: pathlib.Path,
-):
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    assert _read_stm_context_slugs(db) == []
-
-
-def test_read_stm_context_slugs_falls_back_when_column_all_null(
-    tmp_path: pathlib.Path,
-):
-    """Column exists but no writer has populated it — the live-DB state
-    between PR #532's merge and the container restart. Ordering by an
-    all-NULL column would return arbitrary rows; the function must fall
-    back to access_count instead so Hebbian STM context reflects real
-    usage."""
-    db = tmp_path / "cortex-index.db"
-    _seed_db(db, [{"slug": "a", "title": "A", "body": "x"}])
-    _make_metrics_db_inplace(db, [("cold", 1), ("hot", 100)])
-    # Column exists (created by _make_metrics_db_inplace) but every row
-    # has speaking_accessed_at = NULL — the pre-writer-deploy state.
-    slugs = _read_stm_context_slugs(db, limit=10)
-    assert slugs[0] == "hot"
-
-
-@pytest.mark.asyncio
-async def test_build_cue_packet_hebbian_disabled_is_noop(
-    tmp_path: pathlib.Path,
-):
-    """With hebbian.enabled=False, the ranking must match the
-    pre-Hebbian behaviour exactly even if the links table is present."""
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    body = "cozyhem details about deployment\n"
-    notes = [
-        {"slug": "boring", "title": "Boring", "body": body},
-        {"slug": "linked", "title": "Linked", "body": body},
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    _make_links_db_inplace(db, [("hub", "linked", 1)] * 20)
-
-    cfg_no_hebb = {"enabled": True, "top_n": 2}
-    cfg_hebb_off = {
-        "enabled": True,
-        "top_n": 2,
-        "hebbian": {"enabled": False, "edge_boost": 0.4},
-    }
-    p1 = await build_cue_packet("cozyhem", cfg_no_hebb, db_path=db, vault_root=vault)
-    p2 = await build_cue_packet(
-        "cozyhem", cfg_hebb_off, db_path=db, vault_root=vault
-    )
-    assert p1 == p2
-
-
-@pytest.mark.asyncio
-async def test_build_cue_packet_hebbian_promotes_linked_note(
-    tmp_path: pathlib.Path,
-):
-    """A note that's the target of many structural links from the
-    STM context must outrank an otherwise-identical unlinked sibling."""
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    body = "cozyhem details about deployment\n"
-    notes = [
-        {"slug": "unlinked", "title": "Unlinked", "body": body},
-        {"slug": "linked", "title": "Linked", "body": body},
-    ]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-    # Seed metrics so STM context = [hub] (not in the candidate set
-    # itself, just the source of the wikilinks).
-    _make_metrics_db_inplace(db, [("hub", 100)])
-    # Hub points at 'linked' with 20 structural edges → boost dominates.
-    _make_links_db_inplace(db, [("hub", "linked", 1)] * 20)
-
-    cfg = {
-        "enabled": True,
-        "top_n": 2,
-        "hebbian": {
-            "enabled": True,
-            "edge_boost": 0.4,
-            "structural_weight": 1.0,
-            "casual_weight": 0.25,
-            "min_edge_weight_sum": 8,
-        },
-    }
-    packet = await build_cue_packet("cozyhem", cfg, db_path=db, vault_root=vault)
-    assert packet.index("linked") < packet.index("unlinked")
-
-
-@pytest.mark.asyncio
-async def test_build_cue_packet_hebbian_missing_links_table_is_noop(
-    tmp_path: pathlib.Path,
-):
-    """If the links table is missing (legacy DB), the Hebbian path
-    degrades to zero boost and the packet still builds."""
-    db = tmp_path / "cortex-index.db"
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    notes = [{"slug": "a", "title": "A", "body": "cozyhem details\n"}]
-    _seed_db(db, notes)
-    _seed_vault(vault, notes)
-
-    cfg = {
-        "enabled": True,
-        "top_n": 1,
-        "hebbian": {"enabled": True, "edge_boost": 0.4},
-    }
-    packet = await build_cue_packet("cozyhem", cfg, db_path=db, vault_root=vault)
-    assert "cozyhem details" in packet
-
-
-# ---------------------------------------------------------------------------
 # Per-turn observability log (_log_cue_event)
 
 
@@ -2023,8 +752,6 @@ async def test_log_cue_event_appends_valid_jsonl(
         "ts": 1_721_580_000.0,
         "event": "cue_runner_match",
         "query_tokens": 5,
-        "fts_over_fetch": 15,
-        "fts_candidates": 12,
         "top_n": 3,
         "packet_tokens_est": 450,
         "latency_ms": 23,
@@ -2032,13 +759,8 @@ async def test_log_cue_event_appends_valid_jsonl(
             {
                 "slug": "note-a",
                 "score": 1.23,
-                "boost": 1.0,
-                "hebbian_bonus": 0.0,
-                "typed_bonus": 0.0,
-                "fitness_bonus": 0.0,
             }
         ],
-        "bumps_ok": True,
     }
     await cue_runner._log_cue_event(event)
 
@@ -2053,7 +775,7 @@ async def test_log_cue_event_appends_valid_jsonl(
         "schema_version": 1,
         "ts": 1_721_580_001.0,
         "event": "cue_runner_empty",
-        "reason": "no_tokens",
+        "reason": "too_few_words",
         "query_tokens": 0,
     }
     await cue_runner._log_cue_event(empty_event)

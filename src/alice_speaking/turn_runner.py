@@ -67,7 +67,7 @@ from .pipeline.handlers import (
     TurnLifecycleHandler,
 )
 from .pipeline.drafts import TRACE_TRANSPORTS, DraftStreamer, draft_channel_for
-from .retrieval import CueContext, build_cue_context
+from .retrieval import CueContext, CueQuery, build_cue_context
 from status_site.chat_status import ChatStatusWriter
 from status_site.chat_trace import ChatTraceWriter
 from .transports import ChannelRef
@@ -456,6 +456,11 @@ class TurnRunner:
         # keeps writing to the same flag container.
         self._bridge_interrupt: list[str] = []
 
+    @property
+    def chat_status_dir(self) -> Optional[pathlib.Path]:
+        """Where the status site keeps its chat logs and sidecars."""
+        return self._chat_status_dir
+
     # ------------------------------------------------------------------
     # Chat-tab working-status (#656)
 
@@ -672,7 +677,7 @@ class TurnRunner:
     # ------------------------------------------------------------------
     # Cue runner (pre-turn vault retrieval)
 
-    async def _build_cue_packet(self, query: str) -> CueContext:
+    async def _build_cue_packet(self, query: CueQuery) -> CueContext:
         """Query ``cortex-index.db`` and return a vault-context bundle.
 
         Always returns a :class:`CueContext` (possibly empty). Failure
@@ -685,8 +690,9 @@ class TurnRunner:
         if not cue_cfg.get("enabled", False):
             return CueContext(text="", candidates=[])
         return await build_cue_context(
-            query,
+            query.text,
             cue_cfg,
+            context=query.last_reply,
             vault_root=(
                 self._mind_dir / "cortex-memory" if self._mind_dir is not None else None
             ),
@@ -1041,8 +1047,14 @@ class TurnRunner:
         outbound_recipient: Optional[str],
         silent: bool = False,
         voice_mode: Optional[str] = None,
+        cue_query: Optional[CueQuery] = None,
     ) -> str:
         """Execute one SDK turn through the agent kernel.
+
+        ``cue_query`` is what to look up in the vault before the turn:
+        the person's own words, passed by whoever built the turn (see
+        :mod:`alice_speaking.retrieval.cue_query`). ``None`` = no lookup.
+        It is never derived from ``prompt``.
 
         ``voice_mode`` (alice-console open-mic mode, or None) picks the
         turn's thinking level via :func:`thinking_for_voice_mode`.
@@ -1064,10 +1076,8 @@ class TurnRunner:
         # subprocess failures swallowed. See :meth:`_log_pre_turn_hygiene`.
         self._log_pre_turn_hygiene()
         # Cue runner: prepend a vault-context packet to the pending
-        # preamble before ``compose_prompt`` consumes it. Silent turns
-        # (bootstrap / compaction) skip the cue runner — there's no
-        # user query to retrieve against, and the DB lookup would be
-        # noise on the hot internal-turn path.
+        # preamble before ``compose_prompt`` consumes it. Turns without a
+        # ``cue_query`` (silent, internal, or read by other people) skip it.
         self.last_vault_context = None
         self.last_vault_candidates = None
         # Fresh tool-call accumulator for this turn. ``.clear()`` keeps
@@ -1091,8 +1101,8 @@ class TurnRunner:
             self._prepare_pi_session(silent=silent)
         notice = "" if silent else self._take_interruption_notice()
         self._append_to_preamble(notice)
-        if not silent:
-            cue_ctx = await self._build_cue_packet(prompt)
+        if cue_query and not silent:
+            cue_ctx = await self._build_cue_packet(cue_query)
             if cue_ctx.text:
                 self.last_vault_context = cue_ctx.text
                 self.last_vault_candidates = cue_ctx.candidates or None

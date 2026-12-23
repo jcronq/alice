@@ -56,6 +56,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Iterable, Iterator, Optional, Sequence
 
+from alice_speaking.retrieval import CueQuery
 from core.events import CapturingEmitter
 
 from eval.assertions import (
@@ -290,12 +291,14 @@ async def run_case(
                     inbound,
                     turn_id=turn_id,
                     outbound_recipient=case.get("sender_name"),
+                    cue_query=CueQuery(inbound),
                 )
         else:
             outbound_text = await runner.run_turn(
                 inbound,
                 turn_id=turn_id,
                 outbound_recipient=case.get("sender_name"),
+                cue_query=CueQuery(inbound),
             )
     except Exception as exc:  # noqa: BLE001 - record, don't crash the run
         error = f"{type(exc).__name__}: {exc}"
