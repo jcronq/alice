@@ -127,6 +127,14 @@ class KernelSpec:
     # (PiKernel). Thinking wakes want it; user-facing speaking turns
     # don't (its prompt writes wake/thread state files).
     closeout_on_timeout: bool = True
+    # End the run at the result that answers this prompt, instead of
+    # when the backend's stream closes. The Claude CLI keeps its stream
+    # open while a background command it started is still running, which
+    # would hold a user-facing turn (and every queued message) for as
+    # long as the command takes. Off for workers and thinking wakes:
+    # they may rely on resuming when their own background command ends.
+    # AnthropicKernel only; the other kernels end with their process.
+    end_on_result: bool = False
     # Extra environment for the agent's process (and so every tool call
     # it makes), merged over ``os.environ``. Speaking sets
     # ``ALICE_SPEAKING_TURN=1`` here so ``status-chat`` can tell its own

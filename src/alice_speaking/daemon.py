@@ -120,6 +120,7 @@ from .internal.inbound_journal import (
     write_cut_off_surface,
 )
 from .internal import bg_inbox as bg_inbox_module
+from .internal import bg_command as bg_command_module
 from .internal import worker_state as worker_state_module
 from .internal import chat_inject as chat_inject_module
 from .internal import steerable_dispatch as dispatch_row_module
@@ -2104,7 +2105,8 @@ class SpeakingDaemon:
         tool_use_id: Optional[str],
         context: Any,
     ) -> dict[str, Any]:
-        """PreToolUse hook callback — intercepts Task/Agent.
+        """PreToolUse hook callback — intercepts Task/Agent and
+        background Bash.
 
         Hook input shape (per :class:`PreToolUseHookInput` in the SDK):
         ``{"hook_event_name": "PreToolUse", "tool_name": str,
@@ -2139,6 +2141,12 @@ class SpeakingDaemon:
                     "permissionDecisionReason": acl.deny_reason(tool_name),
                 }
             }
+        if tool_name == "Bash" and not input_data.get("agent_id"):
+            bash_input = input_data.get("tool_input") or {}
+            if bash_input.get("run_in_background") and bash_input.get("command"):
+                return await self._take_over_background_bash(
+                    bash_input, input_data.get("cwd")
+                )
         # Pass through anything that isn't Task. Empty dict = no
         # decision = SDK proceeds normally.
         if tool_name not in ("Task", "Agent"):
@@ -2190,6 +2198,98 @@ class SpeakingDaemon:
                     f"message=...) — don't kill and redispatch. Wrap up "
                     f"briefly and end this turn — don't wait."
                 ),
+            }
+        }
+
+    async def _take_over_background_bash(
+        self, tool_input: dict[str, Any], cwd: Optional[str]
+    ) -> dict[str, Any]:
+        """Run a ``Bash(run_in_background=true)`` command in the daemon so
+        it outlives this turn; its end arrives as a turn of its own. See
+        :mod:`.internal.bg_command`. Returns the hook output whose reason
+        is what the model sees as the tool result."""
+        handle = f"bg-{uuid.uuid4().hex[:12]}"
+        description = (tool_input.get("description") or "").strip() or (
+            "background command"
+        )
+        channel = self._current_reply_channel
+        principal = self._current_principal_display_name or "?"
+        try:
+            running = await bg_command_module.BackgroundCommand.start(
+                tool_input["command"],
+                log_path=self.cfg.state_dir / "bg-commands" / f"{handle}.log",
+                cwd=cwd,
+                timeout=bg_command_module.timeout_seconds(tool_input.get("timeout")),
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.exception("background command failed to start")
+            reason = (
+                f"The daemon could not start this background command: "
+                f"{type(exc).__name__}: {exc}. This is an error, not a "
+                f"decision by a person."
+            )
+        else:
+            started = time.monotonic()
+            self._subagent_meta[handle] = {
+                "handle": handle,
+                "description": description,
+                "principal": principal,
+                "started_at": time.time(),
+                "steerable": False,
+            }
+            self.events.emit(
+                "background_command_start",
+                handle=handle,
+                pid=running.pid,
+                timeout_s=running.timeout,
+            )
+
+            async def _wait() -> None:
+                is_error, summary = True, "Stopped because the daemon shut down."
+                try:
+                    is_error, summary = await running.wait()
+                finally:
+                    self._subagent_tasks.pop(handle, None)
+                    self._subagent_meta.pop(handle, None)
+                    self.events.emit(
+                        "background_command_complete",
+                        handle=handle,
+                        is_error=is_error,
+                        duration_ms=int((time.monotonic() - started) * 1000),
+                    )
+                    self._queue.put_nowait(
+                        BackgroundTaskCompleteEvent(
+                            handle=handle,
+                            description=description,
+                            result_text=(
+                                f"{summary} Full output: {running.log_path}\n\n"
+                                f"{running.output_tail()}"
+                            ),
+                            is_error=is_error,
+                            channel=channel,
+                            principal_name=principal,
+                            kind="command",
+                        )
+                    )
+
+            self._subagent_tasks[handle] = asyncio.create_task(
+                _wait(), name=f"bg-command-{handle}"
+            )
+            reason = (
+                f"The command WAS started, as {handle}; the daemon runs it "
+                f"in the background instead of the Bash tool, so this is not "
+                f"a failure and nobody declined it. Do not run it again. You "
+                f"get a fresh turn with its exit code and output when it "
+                f"ends, or when it is stopped after "
+                f"{running.timeout / 60:g} minutes. Output so far: "
+                f"{running.log_path}. To stop it early: "
+                f"kill -- -{running.pid}. End this turn normally; don't wait."
+            )
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
             }
         }
 

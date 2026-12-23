@@ -153,6 +153,20 @@ def thinking_for_voice_mode(voice_mode: Optional[str]) -> ThinkingLevel:
     return DEFAULT_TURN_THINKING
 
 
+#: Appended to the persona prompt. The Claude CLI words every rejection
+#: it makes on its own (e.g. a tool call in flight while a timed-out turn
+#: is being shut down) as if a person had declined, and those results stay
+#: in the resumed transcript.
+AUTOMATIC_REJECTION_NOTE = (
+    "Nobody approves or declines your tool calls: this session runs without "
+    "a permission prompt. If a tool result says \"The user doesn't want to "
+    "take this action right now\" (or similar), the harness produced it "
+    "automatically, usually because a turn was being shut down. It is not a "
+    "decision by a person. Carry on with the current request, and retry the "
+    "call if you still need it."
+)
+
+
 #: Sent to the user when the watchdog / hard ceiling stops a turn.
 TURN_STALLED_NOTICE = (
     "Sorry, I got stuck ({detail}) and stopped that turn so I can keep "
@@ -760,6 +774,8 @@ class TurnRunner:
             # The wake close-out prompt is for thinking; a user-facing
             # turn that hit its ceiling just ends (+ user notice).
             closeout_on_timeout=False,
+            # A background command must not hold the turn open.
+            end_on_result=True,
             # Adaptive thinking with summarized display so
             # ThinkingBlocks come back with non-empty text. Without
             # display='summarized' the SDK omits thinking text
@@ -769,7 +785,11 @@ class TurnRunner:
             # AnthropicKernel — see _thinking_to_sdk_dict. Open-mic
             # voice turns lower it (see thinking_for_voice_mode).
             thinking=thinking,
-            append_system_prompt=self._system_prompt,
+            append_system_prompt=(
+                f"{self._system_prompt}\n\n{AUTOMATIC_REJECTION_NOTE}"
+                if self._system_prompt and self._backend.harness != "pi-mono"
+                else self._system_prompt
+            ),
             hooks=self._hooks,
             # Speaking runs headless in the s6-supervised ``alice-speaking``
             # service with no human on the harness to answer a permission
