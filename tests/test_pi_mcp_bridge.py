@@ -294,12 +294,12 @@ async def test_drive_passes_config_env_when_bridged(tmp_path, monkeypatch, stub_
 
     argv_plain = [a for a in argv if a != _mcp_bridge_extension_path()]
     await kernel._drive(argv_plain, spec, None, [], prompt="hi")  # type: ignore[arg-type]
-    assert seen["env"] is None
+    assert seen["env"]["PI_OFFLINE"] == "1"
 
 
 _PI_AI_VALIDATION = (
-    "/usr/lib/node_modules/@mariozechner/pi-coding-agent/node_modules/"
-    "@mariozechner/pi-ai/dist/utils/validation.js"
+    "/usr/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/"
+    "@earendil-works/pi-ai/dist/utils/validation.js"
 )
 
 _JS_SMOKE = r"""

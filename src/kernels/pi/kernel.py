@@ -610,6 +610,8 @@ class PiKernel:
             env = {**(env or os.environ), STEER_DIR_ENV: str(steer.directory)}
         if spec.env:
             env = {**(env or os.environ), **spec.env}
+        # No version checks or catalog downloads in the middle of a turn.
+        env = {**(env or os.environ), "PI_OFFLINE": "1"}
         events = stream_pi_events(
             argv, cwd=cwd, env=env, stdin_data=prompt.encode("utf-8")
         )
@@ -666,6 +668,10 @@ class PiKernel:
             "json",
             "-p",  # print mode; the prompt itself arrives on stdin
             "--no-skills",  # disable directory-based discovery
+            # Only the extensions named below: nothing from ~/.pi, the
+            # project, or pi's built-ins (codemode would let the model
+            # reach tools this turn doesn't list).
+            "--no-extensions",
         ]
         # Session persistence + resume. Pi natively stores one JSONL
         # per session under ``--session-dir``; ``--session <id>`` loads

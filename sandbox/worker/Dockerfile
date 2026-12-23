@@ -26,10 +26,10 @@ RUN npm install -g @anthropic-ai/claude-code@latest
 
 # pi-coding-agent — drives the PiKernel (Codex / OpenAI subscription
 # routing) when model.yml routes a hemisphere through `backend: pi`.
-# Pinned: spike report (docs/refactor/09-spike-pi-coding-agent.md)
-# verified the JSONL event vocabulary against 0.71.0; later versions
-# need a re-check before bumping.
-RUN npm install -g @mariozechner/pi-coding-agent@0.71.0
+# Pinned: PiKernel depends on its JSON events and extension API. To move
+# the pin, run tests/test_tool_bridge.py with PI_TEST_BIN pointing at the
+# new version; those tests drive the real program.
+RUN npm install -g @earendil-works/pi-coding-agent@1.11.0
 
 # Dedicated venv for alice (agent kernel + speaking daemon + thinking wake).
 # The monorepo src/ tree is bind-mounted at /home/alice/alice/src and added
