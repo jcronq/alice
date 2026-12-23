@@ -507,6 +507,24 @@ def test_roomba_bin_full_ignores_malformed_events_and_missing_recipient() -> Non
     assert ctx.dispatched == []
 
 
+def test_wood_stove_messages_jason_even_in_quiet_hours() -> None:
+    recipient = ChannelRef(transport="signal", address="+15551234567", durable=True)
+    event = CozyHemEvent(
+        kind="wood_stove:needs_wood", entity_id="",
+        payload={"at": 1798000000, "temp_f": 73.9, "peak_at": 1797997000}, received_at=123.0,
+    )
+    ctx = _HandlerCtx(recipient=recipient)
+    asyncio.run(handle_cozyhem_event(ctx, event))
+    assert [(s["channel"], s["text"], s["bypass_quiet"]) for s in ctx.dispatched] == [
+        (recipient, "The fire's dying down, time for another log.", True)
+    ]
+    assert "cozyhem_wood_stove_voiced" in [k for k, _ in ctx.events.emitted]
+
+    nobody = _HandlerCtx()
+    asyncio.run(handle_cozyhem_event(nobody, event))
+    assert nobody.dispatched == []
+
+
 def test_handler_drops_unknown_kinds() -> None:
     recipient = ChannelRef(
         transport="signal", address="+15551234567", durable=True

@@ -1981,6 +1981,9 @@ async def handle_cozyhem_event(ctx: DaemonContext, event: "CozyHemEvent") -> Non
     if event.kind == "security_alert":
         await _handle_security_alert(ctx, event)
         return
+    if event.kind == "wood_stove:needs_wood":
+        await _handle_wood_stove(ctx, event)
+        return
 
     log.info(
         "cozyhem: dropping unknown event kind=%r (entity_id=%s)",
@@ -2075,6 +2078,26 @@ async def _handle_security_alert(ctx: DaemonContext, event: "CozyHemEvent") -> N
         ctx.events.emit("cozyhem_security_alert_send_error", kind=kind, error=f"{type(exc).__name__}: {exc}")
         return
     ctx.events.emit("cozyhem_security_alert_voiced", kind=kind)
+
+
+async def _handle_wood_stove(ctx: DaemonContext, event: "CozyHemEvent") -> None:
+    """Tell Jason the fire wants a log; CozyHem sends one event per burn-down.
+
+    Bypasses quiet hours: Jason asked for this one overnight too, and a held
+    message would arrive in the morning, long after the fire went out.
+    """
+    recipient = ctx.address_book.preferred_channel("jason", transport="signal")
+    if recipient is None:
+        log.warning("cozyhem wood stove: no Signal channel for Jason")
+        return
+    text = "The fire's dying down, time for another log."
+    try:
+        await ctx._dispatch_outbound(recipient, text, None, bypass_quiet=True)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("cozyhem wood stove: send failed")
+        ctx.events.emit("cozyhem_wood_stove_send_error", error=f"{type(exc).__name__}: {exc}")
+        return
+    ctx.events.emit("cozyhem_wood_stove_voiced")
 
 
 async def _handle_roomba_bin_full(ctx: DaemonContext, event: "CozyHemEvent") -> None:
