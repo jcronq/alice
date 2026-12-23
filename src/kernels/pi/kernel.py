@@ -127,6 +127,7 @@ from ..tool_bridge import HARNESS_SERVER, ToolBridge
 from . import mcp_bridge as _mcp_bridge
 from . import transport as _transport_mod
 from .models_staging import ensure_pi_models_json
+from .plan_errors import classify as _classify_plan_error
 from .steer import STEER_DIR_ENV, PiSteerInbox
 from .transport import stream_pi_events
 from .translator import PiEventTranslator
@@ -545,6 +546,13 @@ class PiKernel:
             if spec.closeout_on_timeout:
                 await self._run_closeout(spec)
             return translator.to_kernel_result(error="timeout", is_error=True)
+        except RuntimeError as exc:
+            # Not signed in: pi exits before it starts, so there is no
+            # errored message to translate. Same outcome as one, though.
+            if _classify_plan_error(str(exc)) is None:
+                raise
+            self._emit("pi_backend_error", stop_reason="exit", message=str(exc))
+            return translator.to_kernel_result(error=str(exc), is_error=True)
 
         return translator.to_kernel_result()
 

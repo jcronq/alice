@@ -125,6 +125,7 @@ from .internal import bg_command as bg_command_module
 from .internal import worker_state as worker_state_module
 from .internal import chat_inject as chat_inject_module
 from .internal import steerable_dispatch as dispatch_row_module
+from kernels.pi.plan_errors import classify as classify_plan_error
 from kernels.pi.steer import PiSteerInbox
 from .transports.a2a import A2AEvent
 from .transports.cli import CLIEvent
@@ -1663,10 +1664,14 @@ class SpeakingDaemon:
         self._ack_mid_turn_queued(original_event)
         return True
 
-    async def _notify_turn_aborted(self, text: str) -> None:
+    async def _notify_turn_aborted(self, text: str, *, owner_only: bool = False) -> None:
         """TurnRunner's ``turn_aborted_notifier``: reply on the running
         turn's own channel through the normal send path (quiet hours,
-        did-send and turn-log bookkeeping stay consistent)."""
+        did-send and turn-log bookkeeping stay consistent).
+
+        ``owner_only``: about the owner's account, so not for a group."""
+        if owner_only and getattr(self, "_current_group_acl", None) is not None:
+            return
         await self._send_message(SELF_RECIPIENT, text)
 
     def _ack_mid_turn_queued(self, event: Any) -> None:
@@ -2420,7 +2425,10 @@ class SpeakingDaemon:
         except Exception:  # noqa: BLE001
             return speaking_model
         if backend not in CLAUDE_BACKENDS:
-            return speaking_model
+            # Elsewhere a worker model needs its provider spelled out
+            # (``openai/gpt-6-luna``); a Claude name left over from
+            # another setup would only fail there.
+            return wanted if "/" in wanted else speaking_model
         return resolve_model(wanted, backend, where="worker")
 
     async def _dispatch_subagent(
@@ -2669,6 +2677,9 @@ class SpeakingDaemon:
                 )
                 result_text = (result.text or "").strip()
                 is_error = bool(result.is_error or result.error)
+                problem = classify_plan_error(result.error) if is_error else None
+                if problem is not None:
+                    result_text = f"{result_text}\n\n{problem.message()}".strip()
             except asyncio.CancelledError:
                 # Drain or shutdown cancelled us — propagate.
                 cancelled = True
