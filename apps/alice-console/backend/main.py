@@ -5805,7 +5805,8 @@ async def _with_link(upstream: Any, activity: Any = None) -> Any:
     stream ends and the client reconnects as before.
 
     ``activity`` (:func:`_activity_feed`) adds the live status line, looked at
-    once a second. Upstream's own activity frames are dropped: this console
+    once a second after the backend's first frame (its snapshot stays first).
+    Upstream's own activity frames are dropped: this console
     knows who is looking, the status site doesn't."""
     q: asyncio.Queue = asyncio.Queue(maxsize=256)
     done = object()
@@ -5828,12 +5829,13 @@ async def _with_link(upstream: Any, activity: Any = None) -> Any:
     look = 0.0     # next look at the activity file
     try:
         while True:
-            if activity is not None and loop.time() >= look:
+            showing = activity is not None and seen
+            if showing and loop.time() >= look:
                 look = loop.time() + ACTIVITY_POLL_S
                 ev = activity.poll()
                 if ev is not None:
                     yield _sse_frame(ev)
-            due = beat if activity is None else min(beat, look)
+            due = min(beat, look) if showing else beat
             try:
                 item = await asyncio.wait_for(q.get(), timeout=max(0.0, due - loop.time()))
             except asyncio.TimeoutError:
