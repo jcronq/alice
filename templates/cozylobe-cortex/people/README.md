@@ -45,12 +45,11 @@ is well-established.
 
 ## Special people
 
-The onboarding CLI always creates four notes:
+The onboarding CLI creates a note for each of these:
 
-* `Jason.md` — primary resident
-* `Katie.md` — primary resident (different time patterns)
-* `Visitor.md` — visitor (restricted-access principal; see
-  `cortex-memory/people/visitor.md`)
+* each primary resident (e.g. `Jason.md`; time patterns differ per person)
+* each regular visitor (restricted-access principals; see
+  `cortex-memory/people/`)
 * `unknown.md` — placeholder when classify can't identify the person
 
 You can add more visitor or regular-guest notes during onboarding's
