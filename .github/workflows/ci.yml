@@ -50,6 +50,16 @@ jobs:
       - name: Install ffmpeg
         run: command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
 
+      # The tests that drive the real pi (group-chat limits among them) and
+      # read PDFs skip without these. Same version as the image.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install pi and poppler
+        run: |
+          npm install -g "$(grep -o '@earendil-works/pi-coding-agent@[0-9.]*' sandbox/Dockerfile)"
+          sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
+
       - name: pytest
         run: uv run --python ${{ matrix.python-version }} pytest
 
