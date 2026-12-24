@@ -40,6 +40,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Optional
 
+from core.mentions import own_mentions
+
 from .. import signal_group, signal_reactions, silent_ack
 from ..infra.signal_rpc import SignalEnvelope
 from ..internal.inbound_journal import JournaledQueue
@@ -254,6 +256,13 @@ _STATE_EMOJI: dict[str, str] = {
 }
 
 
+def _as_own(ev: SignalEvent) -> str:
+    """The body of a message the owner sent, for the prompt. A reaction's
+    body quotes the message reacted to, which isn't the owner's words."""
+    body = ev.envelope.body or ""
+    return own_mentions(body) if ev.reaction is None else body
+
+
 class SignalTransport:
     """Transport adapter for Signal. Wraps an existing :class:`SignalClient`."""
 
@@ -370,8 +379,10 @@ class SignalTransport:
         sender_name: str,
         stamp: str,
         batch: list[SignalEvent],
+        own: bool = False,
     ) -> str:
         """Compose the per-turn prompt for one or more Signal envelopes.
+        ``own``: the owner wrote them, so their file references work.
 
         Body lives in
         ``prompts/templates/speaking/turn.signal.md.j2``
@@ -387,7 +398,8 @@ class SignalTransport:
             env = ev.envelope
             messages.append(
                 {
-                    "body": env.body or "(no text — see attachments below)",
+                    "body": (_as_own(ev) if own else env.body)
+                    or "(no text — see attachments below)",
                     "attachments": [
                         {
                             "path": att.path,
@@ -561,7 +573,8 @@ class SignalTransport:
                 quote = f'{who}: "{q}"'
             messages.append(
                 {
-                    "body": env.body or "(no text — attachment only)",
+                    "body": (_as_own(ev) if ev.actionable else env.body)
+                    or "(no text — attachment only)",
                     "quote": quote,
                     "attachments": [
                         {

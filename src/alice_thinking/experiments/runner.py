@@ -50,6 +50,7 @@ import time
 from typing import Any, Callable, Optional
 
 from core.events import EventEmitter
+from core.mentions import plain_mentions
 
 from .card import (
     DEFAULT_VAULT_EXPERIMENTS_DIR,
@@ -946,6 +947,7 @@ class ExperimentRunner:
         if self.api_base_url:
             env["ANTHROPIC_BASE_URL"] = self.api_base_url
 
+        prompt = plain_mentions(prompt, os.getcwd())
         log.info("dispatching subagent: %s", " ".join(args))
         if self._subprocess_runner is not None:
             process = await self._subprocess_runner(args, env=env, prompt=prompt)

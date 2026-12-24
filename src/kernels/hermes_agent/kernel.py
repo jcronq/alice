@@ -15,6 +15,7 @@ import os
 from typing import Optional
 
 from core.events import EventEmitter
+from core.mentions import settle_mentions
 from core.kernel import BlockHandler, KernelResult, KernelSpec, SystemEvent, TurnSummary, UsageInfo
 
 
@@ -41,6 +42,7 @@ class HermesAgentKernel:
         # Speaking lose the only way to reply on Signal.
         if "mcp__alice__send_message" in spec.allowed_tools:
             raise ValueError("hermes-agent speaking is not supported: send_message has no Hermes tool bridge")
+        prompt = settle_mentions(prompt, spec.cwd)
         handlers = list(handlers or [])
         for field in ("mcp_servers", "hooks", "add_dirs", "permission_mode"):
             if getattr(spec, field, None):
