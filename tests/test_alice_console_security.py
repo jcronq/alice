@@ -82,6 +82,7 @@ PUBLIC = {
     "/manifest.webmanifest", "/apple-touch-icon.png", "/icons/icon-192.png",
     "/icons/icon-512.png", "/icons/icon-maskable-512.png",
     "/sw.js", "/push.js", "/api/push/vapid-public-key",
+    "/swipe/",  # the page itself: sign-in and nothing else, checked below
 }
 
 
@@ -116,7 +117,7 @@ def test_every_route_needs_a_session_except_allowlist(auth):
         for method in methods - {"HEAD", "OPTIONS"}:
             # PUBLIC_PREFIXES (the shared chat bundle) — e.g. the
             # alice-chat.js route that versions its module imports.
-            if concrete.startswith("/review/"):   # the page itself: sign-in, nothing else
+            if concrete.startswith("/review/") or concrete == "/swipe/":   # the page itself: sign-in, nothing else
                 r = c.request(method, concrete, follow_redirects=False)
                 assert (r.status_code, r.headers["location"]) == (302, f"/login?next={concrete}"), f"{method} {path}"
                 assert not r.content

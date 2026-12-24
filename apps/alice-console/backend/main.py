@@ -6610,4 +6610,9 @@ app.include_router(_review.build_router(
     require_session, _chat_client, _status_key, _status_file,
     answered=lambda: _NAV_ROUTER.snapshot_cache.update(snap=None),  # the next Tasks read shows it
 ))
+
+# The swipe-keyboard page (/swipe/), built from its own repository.
+from . import swipe_page as _swipe_page  # noqa: E402
+
+app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE))
 app.on_event("startup")(_voice.start_warmup)

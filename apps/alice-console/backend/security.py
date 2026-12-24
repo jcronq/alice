@@ -233,6 +233,7 @@ def guard_principal(name: str) -> str:
 PUBLIC_PATHS = frozenset(
     {
         "/",  # redirects to /login itself when there's no session
+        "/swipe/",  # the same; every file under it needs a session
         "/login",
         "/login.js",
         "/passkey.js",
