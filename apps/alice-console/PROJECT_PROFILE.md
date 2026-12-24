@@ -145,6 +145,18 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   reviews) and Done/Snooze on those only; the Tasks tab shows once they have any. The owner
   sees everything. Browser pass (local, real `handle_chat`, desktop + iPhone 13, both people):
   `python3 apps/alice-console/scripts/verify_todo_chat.py --out /tmp/todo-chat-shots`.
+- **Review pages** = `/review/<slug>` (`frontend/review.js`, `backend/review.py`): what
+  `status-review` put in front of the owner, with its files and his answer. The status site
+  keeps the data and takes the answer; the console only proxies, with the shared key kept
+  server-side. Owner only. Signed out → `/login?next=/review/<slug>` → back to the page.
+  Files stream with byte ranges (iPhones play nothing without) and are never cached publicly.
+  `bug-<n>`, `todo-<id>` and plan notes work too; `task-…` / `ask-…` open the Tasks tab.
+- **Links:** `consoleLink()` in `review.js` turns a link to a home-network status site
+  (`http://<private address>/?p=…`) into the console's own page, in the chat, Tasks, Activity
+  and published pages. A home-only address with no page here is marked "(home network only)".
+  Which address Alice's links carry in the first place: `inner/status-server/console-url` in
+  the mind (`src/status_site/public_links.py`).
+  Test: `python3 apps/alice-console/scripts/verify_review_pages.py --out /tmp/review-shots`.
 - **Pages** = status-site `pages.json` (hidden + `index` filtered; >4 → More) rendered from
   `/<slug>.md` (markdown, active HTML stripped client-side). **Live:** the list and the open
   page re-poll every 5 s while the tab is visible (none while hidden; at once on visible);

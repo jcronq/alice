@@ -33,7 +33,7 @@
   };
   const api = async (url, opts = {}) => {
     const r = await fetch(url, { credentials: "same-origin", ...opts });
-    if (r.status === 401) { location.href = "/login"; throw new Error("401"); }
+    if (r.status === 401) { location.href = `/login?next=${encodeURIComponent(location.pathname + location.hash)}`; throw new Error("401"); }
     if (!r.ok) {
       let msg = r.statusText;
       try { msg = (await r.json()).detail || msg; } catch {}
@@ -46,13 +46,14 @@
   // ─── tabs ───
   const tabs = $$(".tab");
   const panels = $$(".tab-panel");
-  function activateTab(name) {
+  // ``url``: the view's own address (a review page); default ``/#<name>``.
+  function activateTab(name, url) {
     if (meRole && meRole !== "owner" && !LIMITED_TABS.includes(name)) name = "chat";
     tabs.forEach(t => t.classList.toggle("active", t.dataset.tab === name));
     panels.forEach(p => p.classList.toggle("active", p.dataset.panel === name));
     const hook = TAB_HOOKS[name];
     if (hook) hook();
-    history.replaceState(null, "", `#${name}`);
+    history.replaceState(null, "", url || (location.pathname === "/" ? `#${name}` : `/#${name}`));
     document.dispatchEvent(new CustomEvent("console-tab", { detail: { name } }));
   }
   window.consoleActivateTab = activateTab;
@@ -1920,5 +1921,7 @@
   // ─── bootstrap ───
   loadMe();
   const initial = (location.hash || "#chat").slice(1);
-  activateTab(["chat","tasks","activity","about","config","services","inference","models","credentials","account","model-notes"].includes(initial) ? initial : "chat");
+  const reviewSlug = window.consoleReviewPath();
+  if (reviewSlug) window.consoleOpenReview(reviewSlug, false);
+  else activateTab(["chat","tasks","activity","about","config","services","inference","models","credentials","account","model-notes"].includes(initial) ? initial : "chat");
 })();

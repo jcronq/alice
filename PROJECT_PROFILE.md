@@ -139,6 +139,16 @@ GitHub address anywhere but `--technical`. Many files with captions: `--from
 item.json` (`status-review --help`). His answer comes back as a
 `status-review-approve` / `status-review-modify` surface.
 
+**A link sent to the owner must work away from home**, in chat, on Signal or on
+a review page. The command prints the page's address: send that one, as printed.
+On this host it is on the console, which opens from anywhere behind its sign-in;
+the status site itself is on the home network only. Never send an address like
+`10.…`, `192.168.…` or `something.local`: give the public one, or attach the
+thing itself (`status-chat --attach`). `status-chat`, `status-review` and
+`waiting-ask` warn about such an address. The console's address is one line in
+`inner/status-server/console-url` in the mind (`src/status_site/public_links.py`),
+read on every use.
+
 The site (`alice-status` container) mounts `src/status_site` from the live
 checkout: `static/` is live after a pull, Python needs
 `docker restart alice-status`, which touches nothing else.

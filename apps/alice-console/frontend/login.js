@@ -2,6 +2,21 @@
 // script-src 'self'.
 (() => {
   "use strict";
+  // Where to go afterwards (/login?next=/review/…, or the #view the app was
+  // opened on). Only ever a path of this site.
+  const next = (() => {
+    const raw = new URLSearchParams(location.search).get("next") || (location.hash ? "/" + location.hash : "");
+    try {
+      const u = new URL(raw, location.origin);
+      if (raw.startsWith("/") && u.origin === location.origin && !u.pathname.startsWith("/login")) return u.pathname + u.search + u.hash;
+    } catch { /* not an address */ }
+    return "";
+  })();
+  // The session cookie is SameSite=Strict: following a link from another site
+  // lands here although he is signed in.
+  if (next) {
+    fetch("/api/me", { credentials: "same-origin" }).then(r => { if (r.ok) location.replace(next); }).catch(() => {});
+  }
   const form = document.getElementById("loginForm");
   const err = document.getElementById("loginError");
   document.getElementById("loginHost").textContent = location.host;
@@ -20,7 +35,7 @@
       const r = await fetch("/login", { method: "POST", body: data, credentials: "same-origin" });
       if (r.ok) {
         const j = await r.json();
-        location.href = j.redirect || "/";
+        location.href = next || j.redirect || "/";
       } else {
         show(r.status === 401 ? "Invalid credentials." : await failMessage(r));
       }
@@ -46,7 +61,7 @@
       err.hidden = true;
       try {
         const r = await window.alicePasskey.login();
-        location.href = r.redirect || "/";
+        location.href = next || r.redirect || "/";
       } catch (ex) {
         show(ex.message || "Passkey sign-in failed.");
       }

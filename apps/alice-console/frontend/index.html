@@ -425,6 +425,20 @@
     </div>
   </section>
 
+  <!-- REVIEW — one thing to look at (/review/<slug>, review.js) -->
+  <section class="tab-panel" data-panel="review">
+    <article class="nav-panel review-page" id="reviewPage">
+      <p><a class="review-back" href="/#tasks">← Tasks</a></p>
+      <div id="review-head"></div>
+      <div class="review-box" id="review-ask"></div>
+      <div id="review-link"></div>
+      <div id="review-files"></div>
+      <div id="review-body"></div>
+      <section class="review-answer" id="review-answer"></section>
+      <p class="review-technical" id="review-technical"></p>
+    </article>
+  </section>
+
   <!-- ACTIVITY — what ALICE is doing. Same data as the status site's
        "In flight" / "Blocked" / "Done today" tiers. -->
   <section class="tab-panel" data-panel="activity">
@@ -549,6 +563,7 @@
 
 <script src="/shared/alice-chat/marked.min.js"></script>
 <script src="/connection.js"></script>
+<script src="/review.js"></script>
 <script src="/nav.js"></script>
 <script src="/model_notes.js"></script>
 <script src="/pi_models_form.js"></script>

@@ -1709,8 +1709,10 @@ function renderBody(text, markedRef) {
 // wrapper where long-press is taken, so "open in new tab" isn't available),
 // and a bare scheme-less address ("console.cloud.google.com/apis") becomes
 // an https link. Runs on the rendered DOM: raw-HTML escaping is untouched,
-// and only text nodes outside links / code are linkified.
-function fixLinks(root) {
+// and only text nodes outside links / code are linkified. ``linkFixer`` (a
+// property the host may set on the element) gets every link last: the console
+// points links to the home-only status site at its own pages.
+function fixLinks(root, linkFixer) {
   if (!root || !root.querySelectorAll) return;
   const doc = root.ownerDocument || document;
   const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
@@ -1737,6 +1739,7 @@ function fixLinks(root) {
   for (const a of root.querySelectorAll("a[href]")) {
     a.target = "_blank";
     a.rel = "noopener noreferrer";
+    if (linkFixer) linkFixer(a);
   }
 }
 
@@ -2724,7 +2727,7 @@ export class AliceChatElement extends HTMLElement {
         if (!d.dirty) continue;
         d.dirty = false;
         d.body.innerHTML = renderBody(d.text, this._marked);
-        fixLinks(d.body);
+        fixLinks(d.body, this.linkFixer);
       }
       if (stick) this._log.scrollTop = this._log.scrollHeight;
       this._updateJump();
@@ -2976,7 +2979,7 @@ export class AliceChatElement extends HTMLElement {
       body.replaceChildren(this._tableMsgEl(cm, `Counselor · ${cm.label}`));
     } else {
       body.innerHTML = renderBody(row.text, this._marked);
-      fixLinks(body);
+      fixLinks(body, this.linkFixer);
     }
     const ts = document.createElement("span");
     ts.className = "ts";

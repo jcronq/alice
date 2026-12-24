@@ -77,7 +77,7 @@ PUBLIC = {
     "/", "/login", "/login.js", "/passkey.js", "/login/passkey/options",
     "/login/passkey/verify", "/logout", "/healthz", "/favicon.ico",
     "/setup", "/setup.js", "/setup/passkey/options", "/setup/passkey/verify",
-    "/style.css", "/app.js", "/nav.js", "/connection.js", "/account.js", "/voice_config.js", "/pi_models_form.js",
+    "/style.css", "/app.js", "/nav.js", "/review.js", "/model_notes.js", "/connection.js", "/account.js", "/voice_config.js", "/pi_models_form.js",
     "/inference_cache.js", "/inference_cache.css",
     "/manifest.webmanifest", "/apple-touch-icon.png", "/icons/icon-192.png",
     "/icons/icon-512.png", "/icons/icon-maskable-512.png",

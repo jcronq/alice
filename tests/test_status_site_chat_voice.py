@@ -36,7 +36,7 @@ def test_handle_chat_stores_marker_and_warns_speaking(cfg):
 
 def test_render_chat_surface_voice_note(tmp_path, monkeypatch):
     class C:
-        public_url = "http://x"
+        page_url = staticmethod(lambda page="": f"http://x/?p={page}")
     doc = server.render_chat_surface(C(), text="yes", prior=[], voice=True)
     assert "input: voice" in doc
     assert server.CHAT_VOICE_NOTE + "\nyes" in doc

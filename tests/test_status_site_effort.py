@@ -49,7 +49,7 @@ def _mk_cfg(tmp_path: Path) -> S.Config:
         surface_dir = surface
         reply_log = d / ".replies.jsonl"
         key = "k"
-        public_url = "http://localhost:8095"
+        page_url = staticmethod(lambda page="": f"http://localhost:8095/?p={page}")
         max_body = 10_000
         max_upload = 1_000_000  # ingest_attachments reads this up front.
     cfg = _C()
