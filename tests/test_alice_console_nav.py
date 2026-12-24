@@ -21,8 +21,8 @@ SNAP = {"type": "snapshot", "ts": "2026-12-20T21:00:00-05:00", "sections": {
         ],
         "your_todo_md": "- [ ] **Pull dead drive**: sdb\n- **Review changes: nursery**: vault write\n  more detail\n",
         "external_todos_md": "- **Renew passport**: by March",
-        "prs": [{"repo": "jcronq/alice", "number": 783, "title": "fix sandbox", "link": "https://x/783", "ci": "success"}],
-        "design_review": [],
+        "reviews": [{"slug": "new-map", "title": "Look at the new map", "link": "http://site/?p=review-new-map"}],
+        "design_review": [{"slug": "new-map", "title": "Look at the new map", "link": "http://site/?p=review-new-map"}],
     },
     "in_flight": {
         "running": [{"task_id": "task-1201", "title": "ship nav", "state": "active", "agent_count": 2, "elapsed": "5m"}],
@@ -47,7 +47,7 @@ def test_tasks_view_dedupes_cards_against_markdown():
     assert v["waiting"][0]["actionable"] and v["waiting"][1]["actionable"]
     assert [n["title"] for n in v["notes"]] == ["Review changes: nursery", "Renew passport"]
     assert v["notes"][0]["detail"] == "vault write more detail"
-    assert v["reviews"][0]["number"] == 783
+    assert [r["link"] for r in v["reviews"]] == ["http://site/?p=review-new-map"]
     assert v["count"] == 5
 
 

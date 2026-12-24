@@ -10,9 +10,8 @@ Alice-authored write paths; the memory-worker tree never imports
 
 Rows are ordered oldest-first by ``created`` so Jason's attention
 goes to the stalest unapproved change. A click on the headline opens
-the ``target`` directly in a new tab; a server-side click handler
-(``/api/review-todo-click``) logs the slug into
-``.woy-dismissed.jsonl`` so the next tick drops it.
+its review page (``server.read_review``); the answer given there logs the
+slug into ``.woy-dismissed.jsonl`` so the next tick drops it.
 """
 
 from __future__ import annotations
@@ -114,14 +113,15 @@ def read_rows(
     return rows
 
 
-def render_markdown(rows: list[dict]) -> str:
+def render_markdown(rows: list[dict], public_url: str = "") -> str:
     """Emit a bullet list for the WoY tier's hand-zone splice.
 
     Format mirrors the hand-zone convention: one top-level bullet
     whose first bold span is the headline, followed by a plain-text
-    tail. The dismissal filter already slug-matches on the bold-title
-    so a click on the ``[open]`` link + a ``/api/review-todo-click``
-    POST removes the entire bullet on the next render.
+    tail. The headline opens the line's page (``review-todo-<id>``), which
+    has the target and the answer buttons; an answer dismisses the slug and
+    drops the bullet on the next render. The target itself is never the link:
+    it may be a pull request.
 
     Empty input → ``""`` (caller decides whether to splice an empty
     section or hide it entirely).
@@ -139,14 +139,9 @@ def render_markdown(rows: list[dict]) -> str:
         summary = (r.get("alice_summary") or "").strip()
         if not summary:
             summary = _default_summary_for_kind(r.get("kind") or "")
-        target = (r.get("target") or "").strip()
-        tail_bits: list[str] = []
-        if summary:
-            tail_bits.append(summary)
-        if target:
-            tail_bits.append(f"[open]({target})")
-        tail = " — " + " · ".join(tail_bits) if tail_bits else ""
-        lines.append(f"- **{headline}**{tail}")
+        if r.get("id"):
+            headline = f"[{headline}]({public_url.rstrip('/')}/?p=review-todo-{r['id']})"
+        lines.append(f"- **{headline}**" + (f" — {summary}" if summary else ""))
     return "\n".join(lines)
 
 

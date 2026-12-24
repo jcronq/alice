@@ -335,7 +335,7 @@ def test_in_progress_bucket_renders_pr_url_link(tmp_path):
     # dedicated Waiting on review section so Jason can spot review-ready
     # work without scanning the still-cooking workers.
     wor_section = out.split("## Waiting on review", 1)[1].split("## In progress", 1)[0]
-    assert "[draft PR](https://github.com/jcronq/modern-mud/pull/42)" in wor_section
+    assert "[review it](?p=review-bug-2)" in wor_section and "github.com" not in wor_section
     assert "worker working" in wor_section
     # And the item does NOT also appear under In progress.
     ip_section = out.split("## In progress", 1)[1].split("## Fixed", 1)[0]

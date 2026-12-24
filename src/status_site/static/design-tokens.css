@@ -556,16 +556,6 @@ li.fx-now {
 .a2ui-text {
   line-height: 1.55;
 }
-.a2ui-text.review-meta {
-  color: var(--color-fg-muted);
-  font-size: var(--dash-font-size-caption);
-}
-.a2ui-text.review-plan {
-  padding: var(--dash-pad-sm) var(--dash-pad-lg);
-  border: 1px solid var(--color-border-line);
-  border-radius: var(--dash-radius);
-  background: var(--color-panel);
-}
 .a2ui-textarea {
   width: 100%;
   min-height: 3.4rem;
@@ -887,16 +877,6 @@ li.fx-now {
   margin: .6rem 0 .4rem;
   padding-bottom: .2rem;
   border-bottom: 1px solid var(--color-border-line);
-}
-.a2ui-list.a2ui-review-actions {
-  display: grid;
-  gap: var(--dash-gap-md);
-}
-.a2ui-list.a2ui-review-act {
-  padding: var(--dash-pad-sm);
-  border: 1px solid var(--color-border-line);
-  border-radius: var(--dash-radius);
-  background: var(--color-panel);
 }
 .a2ui-unknown {
   color: var(--color-bad);

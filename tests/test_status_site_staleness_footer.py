@@ -14,7 +14,6 @@ from datetime import datetime
 from status_site.sources import (
     done_today,
     known_issues,
-    review_queue,
     running_now,
     waiting_on_you,
 )
@@ -49,10 +48,6 @@ def test_running_now_footer_nonempty():
         )
     ]
     assert _FOOTER_RE.match(_last_line(running_now.render(rows)))
-
-
-def test_review_queue_footer():
-    assert _FOOTER_RE.match(_last_line(review_queue.render([], [])))
 
 
 def test_waiting_on_you_footer(tmp_path):

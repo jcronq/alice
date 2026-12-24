@@ -1,4 +1,4 @@
-"""status-reply / status-chat / waiting-ask — status-site CLIs.
+"""status-reply / status-chat / status-review / waiting-ask — status-site CLIs.
 
 ``status-reply THREAD_ID "text"`` appends to a per-item thread at
 ``$STATUS_DIR/threads/<id>.jsonl`` (default ``~/alice-mind/inner/status``) and
@@ -9,6 +9,9 @@ slug (the lowercased bold title), the same id the status-reply surface names.
 ``$STATUS_DIR/.chat.jsonl`` and renders on the status site's Chat tab, which
 has no item or thread context. Attached files are copied under
 ``status-uploads/alice/<date>/`` and render inline / with a download button.
+
+``status-review add|update|close|list|show`` puts something in front of Jason on
+a review page of its own, with the files to look at. See :data:`REVIEW_USAGE`.
 
 ``waiting-ask "text"`` / ``waiting-ask --resolve ID`` / ``waiting-ask --list``
 manages structured asks on the Waiting-on-you section, writing to
@@ -27,6 +30,7 @@ import sys
 import uuid
 from pathlib import Path
 
+from status_site import review_items as _review_items
 from status_site.server import Config, archive_done, now_iso, thread_id
 from status_site.sources.common import (
     DEFAULT_LINK_LABEL,
@@ -274,6 +278,124 @@ def main_chat(argv: list[str] | None = None) -> int:
         f.write(json.dumps(record) + "\n")
     n = len(record.get("attachments") or [])
     print(("posted to chat" + (f" ({thread}'s thread)" if thread else "")) + (f" (+{n} attachment{'s' if n != 1 else ''})" if n else ""))
+    return 0
+
+
+# ─── status-review ───────────────────────────────────────────────────
+
+REVIEW_USAGE = """Put something in front of Jason: it gets a page on the status site with a
+plain summary, the thing itself, and buttons to approve it or ask for changes.
+Only what really needs him. A pull request does not: say what it changes and
+show that.
+
+  status-review add NAME --title T --summary S --ask Q --approve-does A
+                         [--changes-does C] [--link [LABEL=]ADDRESS]
+                         [--file PATH]... [--technical [LABEL=]ADDRESS]...
+  status-review add NAME --from item.json
+  status-review update NAME ...    change what you give, keep the rest; puts it
+                                   back on his list (new --file replace the old)
+  status-review close NAME [--note WHY]    take it off his list
+  status-review list [--all]
+  status-review show NAME
+
+NAME is short, a-z 0-9 and dashes, and is in the page's address.
+
+Every item needs a title, a plain summary, what he is asked, what approving
+does, and something to look at: a file (audio, picture, video, PDF, text) or a
+--link to the live page or game. GitHub goes in --technical only, which is
+small print at the bottom.
+
+--file PATH may carry a caption: --file "The new map=/tmp/map.png". For more,
+use --from with a JSON file (options on the command line win over it):
+
+  {"title": "...", "summary": "...", "ask": "...", "approve_does": "...",
+   "changes_does": "...", "link": "Play it=https://...",
+   "technical": ["https://github.com/..."],
+   "files": [{"path": "clips/1.mp3", "group": "Mika", "caption": "Impatient",
+              "text": "The words of the line."}]}
+
+Paths in the JSON file are relative to it. Use mp3 for sound: it plays on every
+phone. His answer arrives as a status-review-approve or status-review-modify
+surface."""
+
+
+def _file_arg(raw: str) -> dict:
+    """``PATH`` or ``CAPTION=PATH`` (a path that exists wins)."""
+    if "=" in raw and not Path(raw).expanduser().is_file():
+        caption, path = raw.split("=", 1)
+        return {"path": path.strip(), "caption": caption.strip()}
+    return {"path": raw}
+
+
+def _review_url(slug: str) -> str:
+    base = os.environ.get("PUBLIC_URL") or Config.public_url
+    return f"{base.rstrip('/')}/?p=review-{slug}"
+
+
+def _review_spec(args: argparse.Namespace) -> dict:
+    spec: dict = {}
+    if args.from_file:
+        src = Path(args.from_file).expanduser()
+        try:
+            spec = json.loads(src.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise _review_items.ItemError(f"{args.from_file}: {exc}") from None
+        if not isinstance(spec, dict):
+            raise _review_items.ItemError(f"{args.from_file}: not a JSON object")
+        for f in spec.get("files") or []:
+            if isinstance(f, dict) and f.get("path"):
+                f["path"] = str(src.parent / Path(str(f["path"])).expanduser())
+    for k in ("title", "summary", "ask", "approve_does", "changes_does", "link", "technical"):
+        if getattr(args, k) is not None:
+            spec[k] = getattr(args, k)
+    if args.file is not None:
+        spec["files"] = [_file_arg(f) for f in args.file]
+    return spec
+
+
+def main_review(argv: list[str] | None = None) -> int:
+    """status-review add|update|close|list|show — Jason's review list."""
+    parser = argparse.ArgumentParser(
+        prog="status-review", usage="status-review add|update|close|list|show ...",
+        description=REVIEW_USAGE, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True, metavar="")
+    for cmd in ("add", "update"):
+        sp = sub.add_parser(cmd)
+        sp.add_argument("name")
+        sp.add_argument("--from", dest="from_file", metavar="FILE.json")
+        for opt in ("title", "summary", "ask", "approve-does", "changes-does", "link"):
+            sp.add_argument(f"--{opt}")
+        sp.add_argument("--technical", action="append")
+        sp.add_argument("--file", action="append")
+    sp = sub.add_parser("close")
+    sp.add_argument("name")
+    sp.add_argument("--note", default="")
+    sub.add_parser("list").add_argument("--all", action="store_true")
+    sub.add_parser("show").add_argument("name")
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    d = status_dir()
+    try:
+        if args.cmd in ("add", "update"):
+            item = _review_items.save(d, args.name, _review_spec(args), new=args.cmd == "add")
+            print(f"on his review list: {_review_url(item['slug'])}")
+        elif args.cmd == "close":
+            _review_items.close(d, args.name, args.note)
+            print(f"closed {args.name}")
+        elif args.cmd == "show":
+            item = _review_items.load(d, args.name)
+            if item is None:
+                raise _review_items.ItemError(f"no review item called {args.name}")
+            print(json.dumps(item, ensure_ascii=False, indent=1))
+        else:
+            items = _review_items.all_items(d) if args.all else _review_items.open_items(d)
+            for i in items:
+                print(f"{i['slug']}: {i['title']} ({i['status']}, {len(i['files'])} files)")
+            if not items:
+                print("(nothing on his review list)")
+    except (_review_items.ItemError, OSError) as exc:
+        print(f"status-review: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 

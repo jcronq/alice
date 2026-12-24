@@ -21,6 +21,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from status_site import gh_links
 from status_site.a2ui import (
     component,
     create_surface,
@@ -104,22 +105,16 @@ def format_pricing_segment(estimate_usd: str, actual_usd: str) -> str:
 
 STALE_REVIEW_DAYS = 3
 
-# Inline action controls rendered on each ``waiting-on-review`` tile.
+# Action controls on each ``waiting-on-review`` tile: open its review page (the
+# answer is given there, after reading what the fix does) or talk about it.
 # Each entry is ``(key, label, action, variant)`` where:
 #   * ``key`` is a stable slug used in React keys and the aria-label.
 #   * ``label`` is the user-visible button text.
 #   * ``action`` is the ``dispatchA2uiAction`` kind the client switches
-#     on to wire the click (``bug.approve`` / ``bug.deny`` / ``bug.chat``).
-#   * ``variant`` picks the button style — matches the existing
-#     ``.a2ui-btn-approve`` / ``.a2ui-btn-reject`` CSS so these tiles
-#     feel identical to the per-item Review page buttons.
-#
-# "Deny" is the user-visible label; the backend verb is ``reject`` so
-# the surface type (``status-bug-reject``) stays aligned with the SM
-# vocabulary the rest of the codebase already uses.
+#     on to wire the click (``bug.review`` / ``bug.chat``).
+#   * ``variant`` picks the button style.
 WAITING_REVIEW_ACTIONS: tuple[tuple[str, str, str, str], ...] = (
-    ("approve", "Approve", "bug.approve", "approve"),
-    ("deny", "Deny", "bug.deny", "reject"),
+    ("review", "Review →", "bug.review", "approve"),
     ("chat", "Chat", "bug.chat", "chat"),
 )
 
@@ -136,7 +131,7 @@ IN_PROGRESS_ACTIONS: tuple[tuple[str, str, str, str], ...] = (
 def _row_actions(bucket_key: str, report_id: int) -> list[dict]:
     """Inline action-button descriptors for one row.
 
-    * ``waiting-on-review`` → Approve / Deny / Chat (full triple).
+    * ``waiting-on-review`` → Review (opens the page) / Chat.
     * ``in-progress`` → Chat only (steering, no approve/deny).
     * every other bucket → ``[]`` so no strip renders.
 
@@ -215,7 +210,12 @@ def _bug_row(bucket_key: str, prefix: str, bug: dict) -> dict:
     if bug.get("summary"):
         summary_bits.append(bug["summary"])
     pr_url = bug.get("pr_url") or ""
-    if bucket_key in ("in-progress", "waiting-on-review") and pr_url:
+    page = ""
+    if bucket_key == "waiting-on-review":
+        # Addressed to him: the tile opens its page here, not the pull request.
+        page, pr_url = f"review-bug-{bug['report_id']}", ""
+        summary_bits = [gh_links.split(b)[0] for b in summary_bits]
+    elif bucket_key == "in-progress" and pr_url:
         summary_bits.append(f"[draft PR]({pr_url})")
     pricing_segment = format_pricing_segment(
         bug.get("estimate_usd", ""), bug.get("actual_usd", "")
@@ -229,6 +229,7 @@ def _bug_row(bucket_key: str, prefix: str, bug: dict) -> dict:
         "title": f"{prefix}bug-{bug['report_id']} — {bug['title']}",
         "summary_bits": summary_bits,
         "pr_url": pr_url,
+        "page": page,
         "pricing": pricing_segment,
         "depends_on": bug.get("depends_on") or [],
         "actions": _row_actions(bucket_key, bug["report_id"]),

@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
+from status_site import gh_links
 from status_site.sources.common import (
     _LIST_LINE_RE,
     ask_details_markdown,
@@ -185,10 +186,16 @@ def build_card_rows(
         link = ask_link(rec)
         if link:
             links.append(link)
-        details = ask_details_markdown(text)
+        title, technical = gh_links.split(title or head)
+        details, more = gh_links.split(ask_details_markdown(text))
+        for ln in [ln for ln in links if gh_links.is_github(ln["url"])] + more:
+            if all(ln["url"] != t["url"] for t in technical):
+                technical.append(ln)
+        links = [ln for ln in links if not gh_links.is_github(ln["url"])]
         card: dict = {
             "id": str(rec.get("id") or ""),
-            "title": title or head,
+            "title": title,
+            "page": f"review-ask-{rec.get('id') or ''}",
             "status": "waiting_on_you",
             "kind": "ask",
             "when": _time_ago(str(rec.get("created") or ""), now),
@@ -201,6 +208,8 @@ def build_card_rows(
             card["detailsExcerpt"] = details
         if links:
             card["links"] = links
+        if technical:  # small print at the bottom of the card's page
+            card["technical"] = technical
         owner = str(rec.get("for") or "").strip().lower()
         if owner:
             card["for"] = owner   # alice-console principal this ask is for
@@ -239,6 +248,7 @@ def render_cards(
         if not head:
             continue
         title, links = ask_title_display(head)
+        title, gist = gh_links.split(title)[0], gh_links.split(gist)[0]
         link = ask_link(rec)
         if link:
             links.append(link)
@@ -251,6 +261,8 @@ def render_cards(
             "</button>",
         ]
         for ln in links:
+            if gh_links.is_github(ln["url"]):
+                continue
             pieces.append(
                 f'<a class="pill-btn todo-link" href="{html.escape(ln["url"], quote=True)}"'
                 f' target="_blank" rel="noopener">{html.escape(ln["label"])}</a>'

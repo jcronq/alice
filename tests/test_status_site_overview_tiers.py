@@ -154,17 +154,13 @@ def test_your_todo_payload_collects_everything_blocking_jason(tmp_path, monkeypa
     _seed(cfg)
     data = section_renderers(cfg)["your_todo"]()
 
-    assert [r["number"] for r in data["prs"]] == [71, 70]  # oldest first
-    # sm:design_review issue appears once even though both sources list it.
-    assert [r["number"] for r in data["design_review"]] == [50]
+    # Open pull requests and designs in the pipeline are not his to do.
+    assert "prs" not in data and data["reviews"] == data["design_review"] == []
+    assert "https://x/" not in json.dumps(data)
     assert data["your_todo_md"] == "Call Randy about the thing"
     assert data["external_todos_md"] == "- Bambu LAN code"
     assert data["attention_reacts"] == []
-    assert data["failed"] == {"prs": ["other/repo"], "design_review": []}
-    assert data["counts"]["prs"] == 2 and data["counts"]["design_review"] == 1
-    assert "markdown" in data
-    # Building work is Alice's, so it must not leak into Jason's block.
-    assert all(r["state"] != "building" for r in data["design_review"])
+    assert data["counts"]["reviews"] == 0 and data["counts"]["asks"] == 1
 
 
 def test_in_flight_payload_is_alice_owned_only(tmp_path, monkeypatch):
@@ -193,6 +189,10 @@ def test_in_flight_payload_is_alice_owned_only(tmp_path, monkeypatch):
     assert [r["number"] for r in data["pipeline"]] == [60]
     assert [s["slug"] for s in data["surfaces"]] == ["one"]
     assert data["running"] == [] and data["tasks"] == []
+    assert [r["number"] for r in data["prs"]] == [71, 70]  # oldest first
+    # sm:design_review issue appears once even though both sources list it.
+    assert [r["number"] for r in data["designs"]] == [50]
+    assert data["review_failed"] == ["other/repo"]
 
 
 def test_system_health_and_thinking_queue_payloads(tmp_path, monkeypatch):
@@ -327,11 +327,13 @@ def test_overview_tiers_render_in_browser(served, scheme, width):
         )
         assert tops == sorted(tops) and len(set(tops)) == 5
 
-        # TOP: PRs, design review, asks and external TODOs all present and open.
+        # TOP: asks and external TODOs present and open, none of the agents' PRs.
         top_text = pg.inner_text('[data-tier="top"]')
-        for needle in ("new PR", "old PR", "needs design look", "pick a color",
-                       "Call Randy", "Bambu LAN code"):
+        for needle in ("pick a color", "Call Randy", "Bambu LAN code"):
             assert needle in top_text
+        for needle in ("new PR", "old PR", "needs design look"):
+            assert needle not in top_text
+            assert needle in pg.inner_text('[data-tier="middle"]')
         assert pg.locator('[data-tier="top"] details:not([open])').count() == 0
 
         # MIDDLE is info-only: nothing Jason can press.

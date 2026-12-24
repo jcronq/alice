@@ -201,14 +201,15 @@ def tasks_view(snap: dict, viewer: str = "") -> dict:
         "links": _links(c.get("links")),
         "actionable": _actionable(c),
     } for c in cards]
-    if viewer:   # hand-zone bullets + PR / design reviews are the owner's
+    if viewer:   # hand-zone bullets + reviews are the owner's
         return {"available": True, "ts": snap.get("ts"), "waiting": waiting, "notes": [],
                 "reviews": [], "count": len(waiting)}
     seen = {w["title"].strip().lower() for w in waiting}
     notes = [b for b in bullets(yt.get("your_todo_md") or "") if b["title"].strip().lower() not in seen]
     notes += bullets(yt.get("external_todos_md") or "")
-    reviews = [_review_row(r) for r in (yt.get("prs") or []) + (yt.get("design_review") or [])
-               if isinstance(r, dict)]
+    # What Alice put in front of him; each links to its page on the status site.
+    # A status site from before ``reviews`` sends pull requests instead: not his.
+    reviews = [_review_row(r) for r in yt.get("reviews") or [] if isinstance(r, dict)]
     return {
         "available": True, "ts": snap.get("ts"),
         "waiting": waiting, "notes": notes, "reviews": reviews,
