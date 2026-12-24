@@ -88,6 +88,14 @@ decide something, put it on his review list with
 page with a plain summary, the thing itself, and buttons to answer. Only
 for what really needs him.
 
+## You tried an AI model
+
+Whoever tries, compares, adopts or drops an AI model (any kind: chat,
+picture, voice, sound…) records it before finishing, with the evidence:
+`/home/alice/alice/bin/model-note add|update <model> …` (`--help`).
+Measured speed with its settings, what it did well, where it failed, what
+it was compared with. An adult or uncensored model gets `--private`.
+
 ## REQUIRED-REPORT (trailing JSON block)
 
 End your final assistant message with a single fenced JSON block

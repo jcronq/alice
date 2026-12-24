@@ -143,6 +143,25 @@ The site (`alice-status` container) mounts `src/status_site` from the live
 checkout: `static/` is live after a pull, Python needs
 `docker restart alice-status`, which touches nothing else.
 
+## Notes on AI models
+
+`inner/models/` in the mind holds one YAML file per model we have tried;
+`picks.yaml` there says which one we use for which job. Try, compare, adopt or
+drop a model → record it, with the evidence:
+
+```
+bin/model-note add some-tts-1 --name "Some TTS 1" --job speech --size "1B, 2 GB"
+bin/model-note update some-tts-1 --status "in use" --tested tested \
+  --good "Reads dialogue naturally" --speed "4x faster than speech on CPU" \
+  --compared "Other TTS" "won 7 of 10 lines" --source "PR 12" --date 2026-01-02
+bin/model-note pick speech some-tts-1 --reason "…" --source "…"
+bin/model-note check
+```
+
+Findings need a source. `--maker` marks what only the maker says; `--private`
+keeps an adult or uncensored model off the console page. Never put model notes
+in this repo: it is public.
+
 ## Off-limits
 
 - **Never force-push** to `master` or any branch tracked by an open

@@ -1920,5 +1920,5 @@
   // ─── bootstrap ───
   loadMe();
   const initial = (location.hash || "#chat").slice(1);
-  activateTab(["chat","tasks","activity","about","config","services","inference","models","credentials","account"].includes(initial) ? initial : "chat");
+  activateTab(["chat","tasks","activity","about","config","services","inference","models","credentials","account","model-notes"].includes(initial) ? initial : "chat");
 })();
