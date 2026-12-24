@@ -27,6 +27,9 @@ take her out of group chats. Alice on Claude was not affected.
   a restart, answers requests that a restart cut off, and you can refine a job
   while she is still working on it. On Signal she no longer leaves a question
   hanging, and gives a thumbs up when there is nothing to add.
+- **No more false "can't reach your assistant".** If your Signal messages reach
+  her through another household's Alice, a slow answer is no longer reported as
+  a lost message. Both sides need this version for the full benefit.
 - **More ways to reach her.** Signal group chats, Note to Self if she shares
   your own number, Gmail, and a network connection for apps you write yourself.
 - **Signal shortcuts** such as `/status` and `/recall`. For now they only work

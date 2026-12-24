@@ -586,6 +586,7 @@ class SpeakingDaemon:
                     api_key=os.environ.get("LITELLM_MASTER_KEY", ""),
                 ),
                 events=self.events,
+                forward_ledger_path=cfg.state_dir / "a2a-forwards-accepted",
                 outbound_tokens=_a2a_outbound_tokens(
                     cfg.a2a_peers.outbound_token_map(), self.address_book
                 ),

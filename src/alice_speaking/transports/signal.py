@@ -43,7 +43,15 @@ from typing import Any, AsyncIterator, Optional
 from .. import signal_group, silent_ack
 from ..infra.signal_rpc import SignalEnvelope
 from ..internal.inbound_journal import JournaledQueue
-from ..signal_dispatch import forward_to_a2a, forward_token
+from ..signal_dispatch import (
+    Delivery,
+    DeliveryResult,
+    ForwardRule,
+    build_forward_payload,
+    deliver_forward,
+    forward_token,
+    pause,
+)
 from .base import (
     SIGNAL_CAPS,
     Capabilities,
@@ -66,80 +74,126 @@ def _format_envelope_time(timestamp_ms: int) -> str:
     return dt.strftime("%-I:%M:%S %p %Z")
 
 
-def _write_forward_failure_surface(
+# What a relayed sender is told. Plain words for people who don't know
+# there is a relay; each claims only what the outcome supports.
+_NOTICE_NOT_DELIVERED = (
+    "Sorry, I couldn't get your message through to your assistant just now. "
+    "Please try sending it again in a few minutes."
+)
+_NOTICE_UNKNOWN = (
+    "I'm not sure whether your message got through to your assistant. An "
+    "answer may still be on its way. If you don't hear back in the next few "
+    "minutes, please send it again."
+)
+# With an unknown outcome, the sender hears nothing before this long after
+# their message: a slow answer usually arrives first.
+_UNKNOWN_NOTICE_AFTER_S = 60.0
+# On shutdown, how long forwards get to finish, then to report.
+_FORWARD_DRAIN_S = 20.0
+_FORWARD_REPORT_S = 8.0
+_NOTICE_TIMEOUT_S = 30.0
+
+
+def _write_forward_surface(
     *,
     ctx: Any,
     sender: str,
-    target: str,
-    label: str,
-    exc: BaseException,
+    rule: ForwardRule,
+    result: DeliveryResult,
+    told_sender: bool,
     timestamp_ms: int,
 ) -> None:
-    """Drop a metadata-only surface into ``mind/inner/surface/`` so
-    aimax Alice can investigate a broken forward pipe at her next
-    wake. Body content from the originating envelope is intentionally
+    """Drop a metadata-only surface into ``mind/inner/surface/`` so the
+    local Alice can investigate the relay at her next wake. It states
+    what is known and nothing more. The message text is intentionally
     excluded — the local Alice must never see a forwarded sender's
-    message body, even on failure (tenant isolation, per Jason's
-    2026-11-20 amendment).
+    message, even on failure (tenant isolation).
 
     Best-effort: swallows all exceptions so a filesystem hiccup can't
     stop the Signal pipeline. Operator still has the ``log.warning``
     trail from the caller.
     """
+    unknown = result.outcome is Delivery.UNKNOWN
+    kind = "signal-forward-unconfirmed" if unknown else "signal-forward-failure"
     try:
         mind_dir = getattr(getattr(ctx, "cfg", None), "mind_dir", None)
         if mind_dir is None:
-            log.warning(
-                "signal forward-failure surface skipped: ctx.cfg.mind_dir is None"
-            )
+            log.warning("signal forward surface skipped: ctx.cfg.mind_dir is None")
             return
         surface_dir = pathlib.Path(mind_dir) / "inner" / "surface"
         surface_dir.mkdir(parents=True, exist_ok=True)
         now = datetime.datetime.now(datetime.timezone.utc)
         stamp = now.strftime("%Y-%m-%dT%H-%M-%S")
-        safe_label = "".join(c if c.isalnum() or c in "-_" else "-" for c in label)
-        fname = f"{stamp}-signal-forward-failure-{safe_label}.md"
-        path = surface_dir / fname
-        body = (
+        safe_label = "".join(
+            c if c.isalnum() or c in "-_" else "-" for c in rule.label
+        )
+        path = surface_dir / f"{stamp}-{kind}-{safe_label}-{timestamp_ms}.md"
+        if unknown:
+            title = "Signal forward unconfirmed"
+            known = (
+                f"The message was sent to `{rule.label}` ({rule.target}) but no "
+                f"confirmation came back (`{result.detail}`). It is NOT known "
+                f"whether it arrived. The assistant there may have it and may "
+                f"already have answered; do not treat it as lost."
+            )
+            if result.sends > 1:
+                known += (
+                    f" It was sent {result.sends} times; the other side "
+                    f"recognises repeats and answers once."
+                )
+            elif not result.peer_dedups:
+                known += (
+                    " It was not sent again: the other side does not say it "
+                    "recognises repeats, so a second copy could have been "
+                    "answered twice."
+                )
+            told = "that it is not certain their message got through"
+            check = "Its log shows `a2a_inbound_accepted` if the message arrived."
+        else:
+            title = "Signal forward failure"
+            known = (
+                f"The message did not reach the assistant at `{rule.label}` "
+                f"({rule.target}): `{result.detail}`. It was not handled "
+                f"anywhere else."
+            )
+            told = "that their message did not get through and to try again"
+            check = (
+                "Check the WG tunnel handshake (`sudo wg show`), peer container "
+                "state, A2A port exposure on the target, and "
+                "`signal.dispatch.forwards` in `alice.config.json`."
+            )
+        notice = (
+            f"The sender was told over Signal {told}."
+            if told_sender
+            else "A Signal notice to the sender was tried but not confirmed, "
+            "so they may not know."
+        )
+        path.write_text(
             f"---\n"
-            f"type: signal-forward-failure\n"
+            f"type: {kind}\n"
             f"source: signal_dispatch\n"
             f"created: {now.date().isoformat()}\n"
             f"reply_expected: false\n"
             f"sender: \"{sender}\"\n"
-            f"target: {target}\n"
-            f"label: {label}\n"
-            f"error_class: {type(exc).__name__}\n"
+            f"target: {rule.target}\n"
+            f"label: {rule.label}\n"
+            f"delivery: {result.outcome.value}\n"
+            f"error: \"{result.detail}\"\n"
             f"signal_timestamp: {timestamp_ms}\n"
             f"---\n"
             f"\n"
-            f"# Signal forward failure\n"
+            f"# {title}\n"
             f"\n"
-            f"Forward to `{label}` ({target}) failed with "
-            f"`{type(exc).__name__}: {exc}`.\n"
+            f"{known}\n"
             f"\n"
-            f"The original sender (`{sender}`) was notified over "
-            f"Signal that their assistant is unreachable; their "
-            f"message was dropped. The body content is NOT included "
-            f"in this surface — tenant isolation means the local "
-            f"instance never sees a forwarded sender's message "
-            f"body, even on failure.\n"
+            f"{notice} The message text is not included here: the local "
+            f"instance never sees a forwarded sender's messages.\n"
             f"\n"
-            f"Investigate the pipe: WG tunnel handshake (`sudo wg "
-            f"show`), peer container state, A2A port exposure on the "
-            f"target, and `signal.dispatch.forwards` in "
-            f"`alice.config.json`.\n"
+            f"{check}\n"
         )
-        path.write_text(body)
-        log.info(
-            "signal forward-failure surface: %s",
-            path,
-        )
+        log.info("signal forward surface: %s", path)
     except Exception as write_exc:  # noqa: BLE001
-        log.warning(
-            "signal forward-failure surface write failed: %s",
-            write_exc,
-        )
+        log.warning("signal forward surface write failed: %s", write_exc)
 
 
 @dataclass
@@ -263,6 +317,11 @@ class SignalTransport:
         # messages, so an exchange collects at most one thumbs up.
         self._group_reacted_at: dict[tuple[str, str], float] = {}
         self._ack_tasks: set[asyncio.Task] = set()
+        # Relayed messages on their way to a peer Alice. Each sender's
+        # latest one leaves an event that the next one waits for.
+        self._forward_tasks: set[asyncio.Task] = set()
+        self._forward_last: dict[str, asyncio.Event] = {}
+        self._forward_closing = asyncio.Event()
         self._seed_group_state()
 
     # ------------------------------------------------------------------
@@ -580,7 +639,124 @@ class SignalTransport:
             self._produce_task.cancel()
             with contextlib.suppress(BaseException):
                 await self._produce_task
+        await self._settle_forwards()
         await self._inbox.join()
+
+    async def _settle_forwards(self) -> None:
+        """Shutdown: stop retrying, give requests in flight a moment, then
+        cut them off. Each one still reports what it knows."""
+        self._forward_closing.set()
+        if not self._forward_tasks:
+            return
+        _, pending = await asyncio.wait(
+            set(self._forward_tasks), timeout=_FORWARD_DRAIN_S
+        )
+        if pending:
+            for task in pending:
+                task.cancel()
+            await asyncio.wait(pending, timeout=_FORWARD_REPORT_S)
+
+    def _start_forward(
+        self, ctx: DaemonContext, rule: ForwardRule, env: SignalEnvelope, sender_name: str
+    ) -> None:
+        """Relay one message in the background, after the same sender's
+        previous one is settled."""
+        previous = self._forward_last.get(env.source)
+        settled = asyncio.Event()
+        self._forward_last[env.source] = settled
+        task = asyncio.create_task(
+            self._forward(ctx, rule, env, sender_name, previous, settled),
+            name="sig-forward",
+        )
+        self._forward_tasks.add(task)
+        task.add_done_callback(self._forward_tasks.discard)
+
+    async def _forward(
+        self,
+        ctx: DaemonContext,
+        rule: ForwardRule,
+        env: SignalEnvelope,
+        sender_name: str,
+        previous: Optional[asyncio.Event],
+        settled: asyncio.Event,
+    ) -> None:
+        received_at = asyncio.get_running_loop().time()
+        result = DeliveryResult(Delivery.NOT_DELIVERED, "interrupted by a shutdown")
+        try:
+            if previous is not None:
+                await previous.wait()
+            result = await deliver_forward(
+                rule=rule,
+                payload=build_forward_payload(
+                    body=env.body or "",
+                    sender=env.source,
+                    sender_name=sender_name,
+                    timestamp_ms=env.timestamp,
+                    label=rule.label,
+                    attachments=env.attachments,
+                ),
+                token=forward_token(getattr(ctx, "cfg", None)),
+                received_at=received_at,
+                closing=self._forward_closing,
+            )
+        except asyncio.CancelledError:
+            pass  # cut off before anything was sent; still tell the sender
+        except Exception as exc:  # noqa: BLE001 — building the request failed
+            result = DeliveryResult(Delivery.NOT_DELIVERED, type(exc).__name__)
+        finally:
+            settled.set()
+            if self._forward_last.get(env.source) is settled:
+                del self._forward_last[env.source]
+
+        if result.outcome is Delivery.DELIVERED:
+            log.info(
+                "signal forward: ts=%d from=%s -> %s (%s); local inbox skipped%s",
+                env.timestamp,
+                env.source,
+                rule.target,
+                rule.label,
+                f" (sent {result.sends} times)" if result.sends > 1 else "",
+            )
+            return
+        unknown = result.outcome is Delivery.UNKNOWN
+        log.warning(
+            "signal forward %s (ts=%d sender=%s target=%s label=%s sends=%d): %s",
+            "unconfirmed" if unknown else "failed",
+            env.timestamp,
+            env.source,
+            rule.target,
+            rule.label,
+            result.sends,
+            result.detail,
+        )
+        if unknown:
+            waited = asyncio.get_running_loop().time() - received_at
+            with contextlib.suppress(asyncio.CancelledError):
+                await pause(_UNKNOWN_NOTICE_AFTER_S - waited, self._forward_closing)
+        told = False
+        try:
+            await asyncio.wait_for(
+                self._signal.send(
+                    env.source, _NOTICE_UNKNOWN if unknown else _NOTICE_NOT_DELIVERED
+                ),
+                _NOTICE_TIMEOUT_S,
+            )
+            told = True
+        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
+            # Cancelled = shutting down: still leave the surface below.
+            log.warning(
+                "signal forward notice not confirmed (sender=%s): %s",
+                env.source,
+                type(exc).__name__,
+            )
+        _write_forward_surface(
+            ctx=ctx,
+            sender=env.source,
+            rule=rule,
+            result=result,
+            told_sender=told,
+            timestamp_ms=env.timestamp,
+        )
 
     async def _produce(self, ctx: DaemonContext) -> None:
         """Push raw Signal envelopes onto the per-transport inbox.
@@ -615,79 +791,16 @@ class SignalTransport:
             # stitching their follow-up into her local turn would be
             # wrong.
             #
-            # On POST failure we send the sender a short "unreachable"
-            # notice over Signal and drop the message. We do NOT fall
+            # The POST runs in the background: a slow peer must not hold up
+            # everyone else's messages. Whatever its outcome we do NOT fall
             # through to the local inbox: cross-tenant leakage (one
             # user's message handled by a different household's Alice)
             # breaks the isolation the forward is designed to enforce.
-            # Silent drops would be worse; a visible unreachable
-            # message gives the sender a retry path.
             # See :mod:`alice_speaking.signal_dispatch`.
             dispatch_cfg = getattr(getattr(ctx, "cfg", None), "signal_dispatch", None)
             rule = dispatch_cfg.lookup(env.source) if dispatch_cfg else None
             if rule is not None:
-                try:
-                    await forward_to_a2a(
-                        rule=rule,
-                        body=env.body or "",
-                        sender=env.source,
-                        sender_name=sender_name,
-                        timestamp_ms=env.timestamp,
-                        attachments=env.attachments,
-                        token=forward_token(getattr(ctx, "cfg", None)),
-                    )
-                    log.info(
-                        "signal forward: ts=%d from=%s -> %s (%s); "
-                        "local inbox skipped",
-                        env.timestamp,
-                        env.source,
-                        rule.target,
-                        rule.label,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    log.warning(
-                        "signal forward failed "
-                        "(sender=%s target=%s label=%s): %s; "
-                        "sending unreachable notice + surface drop + dropping",
-                        env.source,
-                        rule.target,
-                        rule.label,
-                        exc,
-                    )
-                    # Drop a metadata-only surface into aimax's
-                    # inner/surface/ so Alice can investigate the
-                    # broken pipe at her next wake. CRITICAL: body
-                    # content is intentionally NOT included —
-                    # tenant isolation requires that aimax Alice
-                    # never see the sender's message, even in a
-                    # failure trail. Only metadata needed to debug
-                    # the pipe (sender number, target URL, label,
-                    # error class).
-                    _write_forward_failure_surface(
-                        ctx=ctx,
-                        sender=env.source,
-                        target=rule.target,
-                        label=rule.label,
-                        exc=exc,
-                        timestamp_ms=env.timestamp,
-                    )
-                    # Best-effort apology back to the sender. Swallow
-                    # any secondary Signal failure — if the outbox is
-                    # also down, there's nothing useful to do but
-                    # leave the log entry above as the trail.
-                    try:
-                        await self._signal.send(
-                            env.source,
-                            "Can't reach your assistant right now. "
-                            "Try again in a few minutes.",
-                        )
-                    except Exception as notify_exc:  # noqa: BLE001
-                        log.warning(
-                            "signal forward-failure notice also failed "
-                            "(sender=%s): %s",
-                            env.source,
-                            notify_exc,
-                        )
+                self._start_forward(ctx, rule, env, sender_name)
                 continue
             event = SignalEvent(envelope=env, sender_name=sender_name)
             # Mid-turn context injection: if Alice is currently in a
