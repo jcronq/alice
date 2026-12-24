@@ -24,7 +24,7 @@ from alice_speaking import turn_runner as tr_mod
 from alice_speaking.internal import chat_inject
 from alice_speaking.internal.background_task import BackgroundTaskCompleteEvent
 from alice_speaking.internal.surfaces import SurfaceEvent
-from alice_speaking.retrieval import cue_query, cue_runner, note_search
+from alice_speaking.retrieval import cue_runner, note_search
 from alice_speaking.retrieval.cue_query import CueQuery
 from alice_speaking.tools import build as build_tools
 from alice_speaking.tools.search_notes import REFUSAL, render
