@@ -514,6 +514,9 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     # by number); the gate is enforced in the PreToolUse hook and in
     # ``_send_message`` via ``ctx._current_group_acl``. Conversation-only
     # unless EVERY message in the batch is from the owner.
+    posted = signal_group.posted_paths(
+        att for ev in batch for att in (getattr(ev.envelope, "attachments", None) or ())
+    )
     group_acl = (
         signal_group.GroupTurnACL(
             group_id=group_id,
@@ -523,12 +526,8 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 getattr(getattr(ctx, "_personae", None), "user", None), "name", ""
             )
             or "",
-            readable_paths=frozenset(
-                att.path
-                for ev in batch
-                for att in (getattr(ev.envelope, "attachments", None) or ())
-                if getattr(att, "path", None)
-            ),
+            readable_paths=posted,
+            posted=signal_group.fingerprint_posted(posted),
         )
         if is_group
         else None

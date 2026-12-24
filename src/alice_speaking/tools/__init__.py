@@ -105,6 +105,7 @@ def build(
     worker_steer: Optional[workers.SteerCallable] = None,
     worker_lister: Optional[workers.ListCallable] = None,
     note_principal: Optional[Callable[[], Optional[str]]] = None,
+    current_acl: Optional[messaging.CurrentACL] = None,
 ) -> tuple[
     dict[str, McpSdkServerConfig],
     list[str],
@@ -149,6 +150,7 @@ def build(
                 sender=sender,
                 personae=personae,
                 reactor=reactor,
+                current_acl=current_acl,
             )
         )
     if worker_steer is not None and worker_lister is not None:
