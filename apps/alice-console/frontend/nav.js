@@ -14,7 +14,7 @@
   const esc = (t) => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const MAX_TOP_PAGES = 4;
   const TITLES = { chat: "Chat", tasks: "Tasks", activity: "Activity", about: "About you",
-                   config: "Config", services: "Services", inference: "Inference",
+                   review: "Review", config: "Config", services: "Services", inference: "Inference",
                    models: "Models", credentials: "Credentials", account: "Profile" };
   let pages = [];
   let currentPage = null;
@@ -54,13 +54,19 @@
         const v = a.value.trim().toLowerCase();
         if (a.name.startsWith("on") || (["href", "src", "xlink:href", "action"].includes(a.name) && /^(javascript|data|vbscript):/.test(v))) n.removeAttribute(a.name);
       }
-      if (n.tagName === "A" && n.getAttribute("href")) { n.target = "_blank"; n.rel = "noopener noreferrer"; }
+      if (n.tagName === "A" && n.getAttribute("href") && !window.consoleFixAnchor(n).inApp) { n.target = "_blank"; n.rel = "noopener noreferrer"; }
     });
     return tpl.innerHTML;
   };
   const agoS = (s) => (s == null ? "" : ago(new Date(Date.now() - s * 1000).toISOString()));
-  const link = (href, text) => href && /^https?:\/\//.test(href)
-    ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text);
+  // A link to the home-only status site opens the same page here (review.js).
+  const anchor = (href, text, cls = "") => {
+    const l = window.consoleLink(href);
+    if (!l.inApp && !/^https?:\/\//i.test(l.url)) return esc(text);
+    const c = [cls, l.homeOnly ? "home-only" : ""].filter(Boolean).join(" ");
+    return `<a${c ? ` class="${c}"` : ""} href="${esc(l.url)}"${l.inApp ? "" : ` target="_blank" rel="noopener noreferrer"`}>${esc(text)}</a>`;
+  };
+  const link = (href, text) => anchor(href, text);
   const setCount = (id, n) => { const el = $(id); if (el) el.textContent = n; };
 
   // ─── menus (profile + pages overflow + phone sheet) ───
@@ -152,6 +158,7 @@
     big.src = img.currentSrc || img.src; big.alt = img.alt;
     box.hidden = false;
   }
+  window.consoleOpenLightbox = openLightbox;
   let pageMarkdown = null;  // markdown last rendered into #pageBody (live refresh diff)
   async function openPage(slug) {
     window.consoleActivateTab("page");
@@ -172,6 +179,7 @@
       if (currentPage === slug) body.innerHTML = `<p class="err">Couldn't load ${esc(title)}: ${esc(e.message)}</p>`;
     }
   }
+  window.consoleOpenPage = openPage;
   // Silent re-fetch of the open page: swap the body only when the markdown
   // changed, so there's no "Loading…" flash; the scroller keeps its offset.
   async function refreshOpenPage() {
@@ -237,7 +245,7 @@
     // Asks are markdown: inline title, a body that can hold a numbered
     // list, and link pills (from ``waiting-ask --link`` / title links).
     const links = (t.links || []).filter(l => /^https?:\/\//i.test(l.url || ""))
-      .map(l => `<a class="task-link" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label || "Open →")}</a>`).join("");
+      .map(l => anchor(l.url, l.label || "Open →", "task-link")).join("");
     // The whole card is tappable (→ Chat with an "About:" chip); buttons and
     // links inside it keep doing their own thing (see the #woyList handler).
     return `<li class="task-card woy${t.id ? " askable" : ""}" data-kind="${kind}" data-id="${esc(t.id)}"${t.id ? ` title="Tap to ask Alice about this"` : ""}>
@@ -248,11 +256,11 @@
       ${actions}</li>`;
   }
   function reviewCard(r) {
-    const ref = r.repo && r.number ? `${r.repo}#${r.number}` : "";
-    return `<li class="task-card"><div class="task-main">
-      <div class="task-title">${link(r.link, r.title)}</div>
-      <div class="task-meta">${r.ci ? `<span class="status st-${esc(r.ci)}">CI ${esc(r.ci)}</span>` : ""}<span class="dim">${esc(ref)}${r.age_seconds != null ? ` · ${agoS(r.age_seconds)}` : ""}</span></div>
-    </div></li>`;
+    return `<li><a class="task-card review-card" href="/review/${encodeURIComponent(r.slug)}"><span class="task-main">
+      <strong class="task-title">${esc(r.title)}</strong>
+      <span class="task-ctx">${esc(r.summary)}</span>
+      <span class="task-meta dim">${esc(r.asked_at ? `asked ${ago(r.asked_at)}` : "")}</span></span>
+      <span class="review-open">Open</span></a></li>`;
   }
   const noteCard = (n) => `<li class="task-card"><div class="task-main"><div class="task-title">${mdInline(n.title)}</div>${n.detail ? `<div class="task-ctx">${mdInline(n.detail)}</div>` : ""}</div></li>`;
   function setTasksBadge(n) {
@@ -306,6 +314,7 @@
     card.classList.add("flash");
     setTimeout(() => card.classList.remove("flash"), 1600);
   }
+  window.consoleOpenTodo = openTodo;
   async function taskAction(btn) {
     const card = btn.closest(".task-card");
     card.querySelectorAll("button").forEach(b => { b.disabled = true; });
@@ -502,6 +511,8 @@
     document.body.dataset.avatar = version ? "image" : "letter";
   }
   window.consoleSetAvatar = setAvatar;
+
+  { const chat = $("#aliceChat"); if (chat) chat.linkFixer = window.consoleFixAnchor; }
 
   document.addEventListener("DOMContentLoaded", async () => {
     wireMenu($("#profileBtn"), $("#profileMenu"));
