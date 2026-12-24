@@ -294,8 +294,10 @@ def served(tmp_path, monkeypatch):
     cfg.key = KEY
     _seed(cfg)
     _mark_issue_60_live(monkeypatch)
-    # Without a queue file the Thinking section reports a problem and so opens
-    # itself (#769).
+    # A section that reports a problem opens itself (#769): no queue file, or a
+    # host where the deployed commit can't be read (it looks at the live checkout).
+    monkeypatch.setattr("status_site.server.deploy_status", lambda: {
+        "host": "test", "sha": "abc1234", "subject": "x", "committed": ""})
     (cfg.status_dir / ".thinking-queue.json").write_text(
         json.dumps({"synced_at": time.time(), "items": []})
     )

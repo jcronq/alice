@@ -148,7 +148,7 @@ jobs:
           uv run --frozen --python 3.12 \
             --with-requirements apps/alice-console/requirements-web.txt \
             --with playwright==1.66.1 \
-            pytest -n 4 -rs --durations=10 "${files[@]}" web_components | tee "$RUNNER_TEMP/console.log"
+            pytest -n 4 --dist worksteal -rs --durations=10 "${files[@]}" web_components | tee "$RUNNER_TEMP/console.log"
 
       # Skipping is how these tests went unrun for weeks: a skip for something
       # missing is a failure. "Desktop only" and the like are fine.

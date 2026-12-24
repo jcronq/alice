@@ -172,12 +172,16 @@ MEASURE = """(headerSel) => {
   const r = document.querySelector('alice-chat').shadowRoot;
   const log = r.querySelector('.chat-log');
   const ta = r.querySelector('textarea');
+  const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  // Console phones have a tab bar at the bottom (0802e14), gone while typing.
+  const bar = document.querySelector('.bottom-bar');
   return {
+    floor: bar && bar.offsetHeight ? rect(bar).top : vh,
     fit: document.documentElement.classList.contains('ac-fit-viewport'),
     kb: document.documentElement.classList.contains('ac-keyboard-open'),
     docTop: se.scrollTop, winY: window.scrollY,
     docOverflow: se.scrollHeight - se.clientHeight,
-    vh: window.visualViewport ? window.visualViewport.height : window.innerHeight,
+    vh,
     vw: window.innerWidth,
     header: rect(document.querySelector(headerSel)),
     chatHeader: rect(r.querySelector('.chat-header')),
@@ -212,9 +216,9 @@ def _assert_layout(m, label=""):
     assert m["log"]["top"] >= above_log - 1, tag
     assert m["composer"]["top"] >= m["log"]["bottom"] - 1, tag
     # Composer fully on screen and hugging the bottom (≤ safe-area pad + gutter).
-    assert m["composer"]["bottom"] <= m["vh"] + 1, "composer below viewport " + tag
-    assert m["vh"] - m["composer"]["bottom"] <= 48, "dead band under composer " + tag
-    assert m["send"]["bottom"] <= m["vh"] + 1, tag
+    assert m["composer"]["bottom"] <= m["floor"] + 1, "composer below viewport " + tag
+    assert m["floor"] - m["composer"]["bottom"] <= 48, "dead band under composer " + tag
+    assert m["send"]["bottom"] <= m["floor"] + 1, tag
     assert m["log"]["height"] >= 80, "log squeezed " + tag
     assert m["logMax"] > 0, "log not scrollable (needs overflow) " + tag
 
@@ -302,7 +306,8 @@ def test_keyboard_resize_keeps_composer_above_keys(request, pw, host, profile):
         _assert_layout(m, "keyboard open")
         assert abs(m["header"]["top"] - before["header"]["top"]) <= 1
         assert m["kb"], f"keyboard state not detected: {m}"
-        assert m["composer"]["bottom"] <= before["composer"]["bottom"] - KEYBOARD_PX + 48
+        bar = before["vh"] - before["floor"]
+        assert m["composer"]["bottom"] <= before["composer"]["bottom"] + bar - KEYBOARD_PX + 48
         assert m["logDist"] <= 4, f"lost bottom pin when log shrank: {m}"
         _shot(pg, f"{host}-{profile[0]}-keyboard-dark")
         pg.set_viewport_size(vp)
@@ -343,7 +348,7 @@ def test_console_other_tabs_scroll_normally(request, pw, profile):
             ov: getComputedStyle(document.documentElement).overflowY,
             vvh: document.documentElement.style.getPropertyValue('--ac-vvh')})""")
         assert st == {"fit": False, "pos": "static", "ov": "visible", "vvh": ""}, st
-        pg.click('.tab[data-tab="chat"]')
+        pg.click('.tab[data-tab="chat"]:visible')  # top nav, or the phone's tab bar
         pg.wait_for_timeout(300)
         _assert_layout(_m(pg, hsel), "back on chat")
     finally:
