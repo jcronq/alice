@@ -34,8 +34,14 @@ interface: if it stops working the game goes on with its written lines, and an A
 | `MUD_TELLER_PER_DAY` | calls in a day, all players together; 0 turns it off | 600 |
 | `MUD_TELLER_TIMEOUT_S` | then the call is given up | 4 |
 
-**The line.** `SYSTEM` is the prompt. For each blow the code picks what it is built around (`ANGLES`), how the force of it shows (`HARD`) and which words
-are used up (`used_up`), and sends only the facts that this needs. For that it keeps the angles and measures of the last 500 fights in memory.
+**The line.** `SYSTEM` is the prompt. For each blow the code picks **one** thing to show, an angle (`ANGLES`) or how it goes (`HOW`), and for a blow at the player three places it
+may land (`WHERE`: low, middle, high; the model takes the one the creature can reach), and sends only the facts that this needs. None comes again in a fight
+before all had their turn, so it keeps those of the last 500 fights in memory.
+
+**Keep it short.** Asked in turn for the same eight blows on 2026-12-24, a longer prompt with a list of used-up words took 2.0 s in the middle and 3.3 s at the
+longest, the short one before it 1.4 and 1.5 s. Why is not known. A second, equal call after 1.4 s of silence came back before the first in one case of
+five and still too late, so there is none. And don't name a word that must not come: it invites it. Replace it in code (`fit`), or let the game's checks see to it.
+
 A game older than this service is understood: it sends no `last` (is the fight over with this blow?) and no `sound`.
 
 **Going back.** `scripts/deploy.sh` keeps the version it replaces as `main.py.before`. Nobody should be in a fight: `today.calls` in `/status` stands still. Don't go back

@@ -206,53 +206,77 @@ def test_a_game_that_does_not_say_whether_it_is_the_last_blow_is_understood(tell
     assert told(teller, last=None, struck=[struck("heavy", True)])[1] != "end", "others may still stand"
 
 
+def row(text, name):
+    return next((line.removeprefix(name + ": ") for line in text.splitlines() if line.startswith(name + ": ")), None)
+
+
 def test_no_angle_comes_twice_before_all_were_used_and_each_is_something_there(teller):
-    used, seen_ = {}, []
+    used, seen_, every = {}, [], {*teller.module.STRUCK, "force"}
     for i in range(16):
         text, about = told(teller, used, seed=i, before=["Your fire bolt scorches its flank."])
         seen_.append(about)
-        assert ("THE CREATURE:" in text) == ("creature" in teller.module.ANGLES[about][1]), "only the facts that it needs"
-    assert set(seen_[:8]) == set(teller.module.ANGLES) and all(a != b for a, b in zip(seen_, seen_[1:]))
+        if about != "force":
+            assert (row(text, "THE CREATURE") is not None) == ("creature" in teller.module.ANGLES[about][1]), "only the facts that it needs"
+    assert set(seen_[:len(every)]) == every and all(a != b for a, b in zip(seen_, seen_[1:]))
     bare = {told(teller, seed=i, using="a stick", creature="A crab.", place_text="Sand.", before=[])[1] for i in range(60)}
-    assert bare == {"habit", "part", "sound", "ground", "distance"}, "no smell, no light and no trace where there is none"
-    assert {told(teller, seed=i, using="a stick", creature="", place_text="", place="a place too dark to see", before=[])[1] for i in range(9)} == {"distance"}
+    assert bare == {"habit", "part", "sound", "ground", "force"}, "no smell and no light where there is none"
+    dark = {"creature": "", "place_text": "", "place": "a place too dark to see", "using": "a stick", "before": []}
+    assert {told(teller, seed=i, **dark)[1] for i in range(9)} == {"force"}
+    assert not any("PLACE names" in told(teller, seed=i, actor="a hound", struck=[struck("heavy", name="you")], **dark)[0] for i in range(20))
 
 
-def test_what_was_heard_in_this_fight_is_used_up(teller):
-    before = ["The hound's jaws clamp hard onto your forearm.", "One.", "Two.", "Three."]
-    text, _ = told(teller, before=before)
-    [row] = [line for line in text.splitlines() if line.startswith("USED UP")]
-    assert {"jaws", "clamp", "forearm"} <= set(row.split(": ")[1].split(", ")) and "hound" not in row, "who fights may be named"
-    assert row.endswith("rolls, dies, dark"), "the game refuses these when nobody falls"
-    [row] = [line for line in text.splitlines() if line.startswith("BEFORE")]
-    assert "jaws" not in row and "Three." in row
+def test_the_prompt_stays_short(teller):
+    """On 2026-12-24 a longer one, with a list of used-up words, took 0.6 s more in the middle than the one before it, asked in turn."""
+    assert len(teller.module.SYSTEM) < 1450
+    text, _ = told(teller, last=True, struck=[struck("hit", True)], creature="A dog. " * 59, place_text="A long room with vats. " * 50, before=["It misses you by a hand."] * 12)
+    assert len(text) < 1400 and "USED UP" not in text and row(text, "BEFORE").count("misses") == 2
+
+
+def test_the_model_is_not_told_the_words_the_game_refuses(teller):
+    import re
+    texts = [teller.module.SYSTEM, *teller.module.HAPPENS.values(), *teller.module.THE_END.values(), *teller.module.HARD_FALLS,
+             *(row for both in teller.module.HOW.values() for rows in both for row in rows), *(a[0] for a in teller.module.ANGLES.values())]
+    assert not [t for t in texts if re.search(r"\b(?:dead|dies?|kill|rolls?|dice|damage|dark)\b", t, re.I)]
 
 
 def test_the_measures_differ_and_do_not_repeat(teller):
-    def hard(used, result, name="a grey hound", seed=1):
-        text, _ = told(teller, used, seed, struck=[struck(result, name=name)])
-        return next((line for line in text.splitlines() if line.startswith("FORCE")), None)
+    def show(used, result, name="a grey hound", seed=1):
+        return row(told(teller, used, seed, struck=[struck(result, name=name)])[0], "SHOW")
 
     for name in ("a grey hound", "you"):
-        rows = [hard({}, r, name) for r in ("scratch", "hit", "heavy", "critical")]
-        assert len(set(rows)) == 4 and all(rows)
         used = {}
-        assert len({hard(used, "heavy", name, i) for i in range(3)}) == 3
-    assert hard({}, "miss") is None
+        assert len({show(used, "heavy", name, i) for i in range(3)}) == 3
+    assert len({show({}, r, "you") for r in ("scratch", "hit", "heavy", "critical")}) == 4
+
+
+def test_where_a_blow_lands_is_offered_and_not_where_the_last_ones_did(teller):
+    """Three bites in a row in the forearm: the place is now the code's to vary, and the model takes the one the creature can reach."""
+    bite = {"actor": "a grey hound", "using": "its teeth", "struck": [struck("hit", name="you")]}
+    used = {}
+    for i in range(30):
+        text, _ = told(teller, used, i, before=["Its jaws clamp your forearm.", "Your blade nicks its shin."], **bite)
+        places = row(text, "WHERE")
+        assert places.count("your ") == 3 and not {"arm", "forearm", "shin", "calf"} & set(places.replace(",", "").replace(":", "").split()), places
+    assert row(told(teller, struck=[struck("hit")])[0], "WHERE") is None, "on a creature its description says what there is"
+    assert row(told(teller, actor="a grey hound", struck=[struck("miss", name="you")])[0], "WHERE") is None
 
 
 def test_the_last_blow_is_an_end(teller):
     won, about = told(teller, last=True, struck=[struck("hit", True)])
     lost, _ = told(teller, last=True, actor="a grey hound", struck=[struck("hit", True, "you")])
-    assert about == "end" and "you have won" in won and "you have lost" in lost and "not dead" in lost
+    assert about == "end" and "you have won" in won and "you have lost" in lost and "brings you down" in lost
     assert teller.module.LENGTH_LAST in won and teller.module.LENGTH_LAST in lost
 
 
 def test_one_blow_at_several_is_told_of_all(teller):
     three = [struck("hit", True), struck("hit", True, "a second one"), struck("scratch", False, "a third one")]
     text, about = told(teller, struck=three)
-    assert "speaks of all 3" in text and "2 of them down for good, 1 still standing" in text and about in teller.module.SEVERAL
-    assert "they all go down" in told(teller, struck=[struck("hit", True), struck("hit", True, "b"), struck("hit", True, "c")], last=True)[0]
+    assert "One blow at all 3 of them. 2 of them go down for good, 1 still stands. Say both." in text and about in teller.module.SEVERAL
+    two = told(teller, struck=[struck("hit", True), struck("scratch", False, "a second one")])[0]
+    assert "One of them goes down for good, the other still stands. Say both." in two
+    assert "It misses 1. It hurts the others" in told(teller, struck=[struck("miss"), struck("hit", False, "b"), struck("hit", False, "c")])[0]
+    assert "misses both of them" in told(teller, struck=[struck("miss"), struck("miss", False, "b")])[0]
+    assert "It brings down all 3 of them" in told(teller, struck=[struck("hit", True), struck("hit", True, "b"), struck("hit", True, "c")], last=True)[0]
 
 
 @pytest.mark.asyncio
