@@ -368,6 +368,7 @@ def test_other_groups_talk_waits_for_another_turn(home) -> None:
         ("@a@/x", "@ a@/x"),
         ("﻿@~/x", "﻿@ ~/x"),
         ("(@.env)", "(@ .env)"),
+        ("看@/x", "看@ /x"),
         ("@server:thing", "@ server:thing"),
         ("", None),
     ],

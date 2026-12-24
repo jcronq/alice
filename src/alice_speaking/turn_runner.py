@@ -560,13 +560,13 @@ class TurnRunner:
         self._pending_preamble = None
         return composed
 
-    # ------------------------------------------------------------------
-    # Cut-off requests
-
     def _literal(self, prompt: str) -> str:
         """In a conversation-only group turn, a prompt no harness will load
         files from (see :func:`signal_group.plain_mentions`)."""
         return plain_mentions(prompt) if self._conversation_only() else prompt
+
+    # ------------------------------------------------------------------
+    # Cut-off requests
 
     def note_interrupted(self, records: list[dict[str, Any]]) -> None:
         """Queue cut-off requests for the next real turn's prompt.

@@ -397,7 +397,7 @@ def plain_mentions(text: str) -> str:
     def fix(m: re.Match) -> str:
         return "@" if _PLAIN_NAME.fullmatch(m[1]) else "@ "
 
-    return re.sub(r"(?<![\w.+-])@(?=(\S+))", fix, text or "")
+    return re.sub(r"(?<![A-Za-z0-9_.+-])@(?=(\S+))", fix, text or "")
 
 
 # ---------------------------------------------------------------------------
