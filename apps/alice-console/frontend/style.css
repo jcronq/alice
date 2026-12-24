@@ -1806,8 +1806,8 @@ body.role-limited #notifySection { display: none !important; }
 .mn-model { border-bottom: 1px solid var(--border-soft); scroll-margin-top: 4.5rem; }
 .mn-model > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.7rem; padding: 0.6rem 0.2rem; cursor: pointer; list-style: none; }
 .mn-model > summary::-webkit-details-marker { display: none; }
-.mn-name { font-weight: 600; flex: 1 1 12rem; overflow-wrap: anywhere; }
-.mn-name::before { content: "›"; display: inline-block; width: 1em; color: var(--text-muted); transition: transform 0.12s ease; }
+.mn-name { font-weight: 600; flex: 1 1 8.5rem; overflow-wrap: anywhere; padding-left: 1em; text-indent: -1em; }
+.mn-name::before { content: "›"; display: inline-block; width: 1em; text-indent: 0; color: var(--text-muted); transition: transform 0.12s ease; }
 .mn-model[open] .mn-name::before { transform: rotate(90deg) translateX(0.1em); }
 .mn-line { flex-basis: 100%; padding-left: 1em; color: var(--text-muted); font-size: 0.85rem; overflow-wrap: anywhere; }
 .mn-tags { display: flex; gap: 0.35rem; }

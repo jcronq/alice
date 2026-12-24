@@ -51,7 +51,7 @@ def test_check_names_every_mistake():
 @pytest.mark.parametrize("private", [True, "yes", "false", None, 1])
 def test_private_models_leave_no_trace(root, private):
     write(root, "secretone", name="Secret One", aliases=["hushmodel"], private=private)
-    write(root, "openone", also=["coding"], status_note="replaced Secret One last week",
+    write(root, "openone", also=["coding"], status_note="replaced secret_one last week",
           sources=["log of hushmodel", "plain log"],
           compared=[{"against": "HushModel", "text": "lost", "source": "x", "date": "2026-01-01"},
                     {"against": "Other", "text": "won", "source": "x", "date": "2026-01-01"}])
@@ -97,6 +97,8 @@ def test_command_adds_updates_picks_and_refuses(tmp_path):
     assert mn.page_view(path.parent)["picks"][0]["pick"] == {"id": "voice-1", "name": "Voice 1"}
     assert run(tmp_path, "add", "adult-1", "--name", "Adult 1", "--job", "chat", "--private").returncode == 0
     assert run(tmp_path, "pick", "chat", "adult-1", "--reason", "r", "--source", "s").returncode == 2
+    assert run(tmp_path, "pick", "music", "none", "--reason", "nothing tried", "--source", "s").returncode == 0
+    assert mn.page_view(path.parent)["picks"][-1]["pick"] is None
     assert run(tmp_path, "check").returncode == 0
     (path.parent / "bad.yaml").write_text("name: x")
     assert run(tmp_path, "check").returncode == 1

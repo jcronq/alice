@@ -135,6 +135,11 @@ def load(root: Path) -> tuple[list[dict], dict[str, list[str]]]:
     return notes, bad
 
 
+def _squash(text: Any) -> str:
+    """Letters and digits only: "Some-Model 7B" and "some model_7b" are one name."""
+    return re.sub(r"[\W_]+", "", str(text).lower())
+
+
 def _private_names(root: Path) -> list[str]:
     """Every name a private model goes by, from the raw files: a private note
     with a mistake in it still counts."""
@@ -149,7 +154,7 @@ def _private_names(root: Path) -> list[str]:
             aliases = note.get("aliases")
             names.update([p.stem, str(note.get("name") or ""), str(note.get("id") or ""),
                           *(map(str, aliases) if isinstance(aliases, list) else [])])
-    return [n.lower() for n in names if len(n.strip()) > 2]
+    return sorted({s for s in map(_squash, names) if len(s) > 2})
 
 
 def page_view(root: Path) -> dict:
@@ -158,7 +163,7 @@ def page_view(root: Path) -> dict:
     hidden = _private_names(root)
 
     def clean(v: Any) -> bool:
-        text = str(v).lower()
+        text = _squash(v)
         return not any(n in text for n in hidden)
 
     models = []
@@ -247,7 +252,7 @@ def _parser() -> argparse.ArgumentParser:
         g.add_argument("--maker", action="store_true", help="only the maker says so; we haven't tested it")
     s = sub.add_parser("pick", help="set our pick for a job")
     s.add_argument("job", choices=list(JOBS))
-    s.add_argument("pick")
+    s.add_argument("pick", help="the model's id, or none: no pick yet, and --reason says why")
     s.add_argument("--runner-up")
     s.add_argument("--reason", required=True)
     s.add_argument("--runner-up-reason", default="")
@@ -311,6 +316,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2 if err else 0
     if a.cmd == "pick":
         known = {n["id"]: n for n in notes}
+        a.pick = None if a.pick == "none" else a.pick
         for m in filter(None, (a.pick, a.runner_up)):
             if m not in known or is_private(known[m]):
                 print(f"[model-note] {m}: no note that the page can show", file=sys.stderr)
@@ -322,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
         picks[a.job] = {"pick": a.pick, "runner_up": a.runner_up, "reason": a.reason,
                         "runner_up_reason": a.runner_up_reason, "source": a.source, "date": a.date}
         _write(root / PICKS, picks)
-        print(f"{a.job}: {a.pick}")
+        print(f"{a.job}: {a.pick or 'no pick yet'}")
         return 0
     if a.cmd == "show":
         path = root / f"{a.id}.yaml"

@@ -15,6 +15,9 @@
                     ["compared", "Compared with"], ["lessons", "Settings that matter"]];
   const FACTS = [["version", "Version"], ["size", "Size"], ["quantisation", "Quantisation"], ["memory", "Memory"],
                  ["runs_on", "Runs on"], ["licence", "Licence"], ["tried", "First tried"]];
+  // "PR 12 · 2026-01-02", without repeating a date the source already carries.
+  const cite = (c) => [c.source, c.source.includes(c.date) ? "" : c.date].filter(Boolean).join(" · ");
+  const sentence = (t) => t.charAt(0).toUpperCase() + t.slice(1);
   let data = null;
   let filter = "all";
 
@@ -24,7 +27,7 @@
 
   function claim(c) {
     const src = el("span", "mn-src", c.basis === "maker" ? el("b", "", "The maker's claim, not tested by us. ") : null,
-      [c.source, c.date].filter(Boolean).join(" · "));
+      cite(c));
     return el("li", c.basis === "maker" ? "mn-maker" : "", c.against ? el("b", "", `${c.against}: `) : null, c.text, src);
   }
   function modelRow(m) {
@@ -36,7 +39,7 @@
       el("span", `mn-tag mn-t-${m.tested}`, TESTED[m.tested])),
       line ? el("span", "mn-line", line) : null));
     const body = el("div", "mn-body");
-    if (m.status_note) body.append(el("p", "", m.status_note));
+    if (m.status_note) body.append(el("p", "", sentence(m.status_note)));
     for (const [key, title] of SECTIONS) {
       if (m[key].length) body.append(el("h4", "", title), el("ul", "", ...m[key].map(claim)));
     }
@@ -66,8 +69,7 @@
     if (p.reason) card.append(el("p", "", p.reason));
     if (p.runner_up) card.append(el("p", "mn-second", "Runner-up: ", jump(p.runner_up),
       p.runner_up_reason ? ` ${p.runner_up_reason}` : ""));
-    const src = [p.source, p.date].filter(Boolean).join(" · ");
-    if (src) card.append(el("span", "mn-src", src));
+    if (p.source) card.append(el("span", "mn-src", cite(p)));
     return card;
   }
   function render() {

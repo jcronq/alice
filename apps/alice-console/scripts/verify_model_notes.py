@@ -103,6 +103,7 @@ async def check(base: str, notes: Path, out: Path) -> list[str]:
             bad(wide <= 0, f"page is {wide}px too wide")
             text = (await page.locator('[data-panel="model-notes"]').inner_html()
                     + await page.evaluate("fetch('/api/nav/model-notes').then(r => r.text())")).lower()
+            text = mn._squash(text)
             bad(not any(n in text for n in hidden), "a private model shows")
             some = next(iter(models.values()))
             await page.fill("#mnSearch", some["name"])
