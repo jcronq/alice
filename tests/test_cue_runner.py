@@ -261,6 +261,18 @@ async def test_weak_matches_are_left_out(search):
 
 
 @pytest.mark.asyncio
+async def test_long_message_needs_a_stronger_match(search):
+    short = "garden " + " ".join(f"chatter{i}" for i in range(7))
+    long = short + " " + " ".join(f"chatter{i}" for i in range(7, 40))
+    # Words no note has add nothing, so both messages score the same.
+    floor = {"min_score": 0.5}
+    assert await search(NOTES, short, **floor) == ["garden"]
+    assert await search(NOTES, long, **floor) == []
+    # 0 means no minimum, at any length (/recall relies on it).
+    assert await search(NOTES, long, min_score=0) == ["garden"]
+
+
+@pytest.mark.asyncio
 async def test_short_question_is_answered_when_a_note_has_every_word(search):
     # Two words can't reach a high score, however good the match.
     assert await search(NOTES, "kitchen light?", min_score=50) == ["lights"]
