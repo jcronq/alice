@@ -15,7 +15,7 @@
   const MAX_TOP_PAGES = 4;
   const TITLES = { chat: "Chat", tasks: "Tasks", activity: "Activity", about: "About you",
                    review: "Review", config: "Config", services: "Services", inference: "Inference",
-                   models: "Models", credentials: "Credentials", account: "Profile" };
+                   models: "Models", "model-notes": "Model notes", credentials: "Credentials", account: "Profile" };
   let pages = [];
   let currentPage = null;
   let owner = true;   // set from /api/me; Activity polling is owner-only
@@ -484,7 +484,7 @@
     if (name !== "page") { currentPage = null; markActivePage(); }
     if (TITLES[name]) $("#mobileTitle").textContent = TITLES[name];
     document.body.dataset.tab = name;
-    const sys = ["config", "services", "inference", "models", "credentials", "account", "about"].includes(name);
+    const sys = ["config", "services", "inference", "models", "credentials", "account", "about", "model-notes"].includes(name);
     $("#profileBtn")?.classList.toggle("active", sys);
     if (name === "tasks") loadTasks();
     if (owner) syncActivityPolling();

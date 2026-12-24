@@ -51,6 +51,7 @@ from typing import Any, Optional
 import httpx
 
 from core.events import EventEmitter
+from core.mentions import settle_mentions
 from core.kernel import (
     BlockHandler,
     KernelResult,
@@ -190,6 +191,7 @@ class HermesKernel:
         spec: KernelSpec,
         handlers: Optional[list[BlockHandler]] = None,
     ) -> KernelResult:
+        prompt = settle_mentions(prompt, spec.cwd)
         # Warn loudly about KernelSpec fields HermesKernel cannot
         # honor. Fires BEFORE the request so an operator whose config
         # is subtly wrong sees the drop event even if the request

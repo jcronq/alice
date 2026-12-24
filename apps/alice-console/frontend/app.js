@@ -1924,5 +1924,5 @@
   const initial = (location.hash || "#chat").slice(1);
   const reviewSlug = window.consoleReviewPath();
   if (reviewSlug) window.consoleOpenReview(reviewSlug, false);
-  else activateTab(["chat","tasks","activity","about","config","services","inference","models","credentials","account"].includes(initial) ? initial : "chat");
+  else activateTab(["chat","tasks","activity","about","config","services","inference","models","credentials","account","model-notes"].includes(initial) ? initial : "chat");
 })();

@@ -36,6 +36,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+from core.mentions import plain_mentions
+
 log = logging.getLogger(__name__)
 
 # Pinned paths — mirror the PreToolUse hook (`~/.claude/hooks/pretooluse-agent-task.py`)
@@ -335,7 +337,7 @@ def _spawn_detached(
     try:
         if proc.stdin is not None:
             try:
-                proc.stdin.write(prompt.encode("utf-8"))
+                proc.stdin.write(plain_mentions(prompt, scratch_dir).encode("utf-8"))
             finally:
                 proc.stdin.close()
     except (OSError, BrokenPipeError) as exc:

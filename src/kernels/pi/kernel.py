@@ -114,6 +114,7 @@ from importlib import resources
 from typing import Any, AsyncIterator, Callable, Optional
 
 from core.events import EventEmitter
+from core.mentions import settle_mentions
 from core.private_prompt import private_prompt_dir as _private_prompt_dir
 from core.kernel import (
     BlockHandler,
@@ -495,6 +496,7 @@ class PiKernel:
         spec: KernelSpec,
         handlers: Optional[list[BlockHandler]] = None,
     ) -> KernelResult:
+        prompt = settle_mentions(prompt, spec.cwd)
         # Warn loudly about KernelSpec fields PiKernel cannot honor.
         # Must fire BEFORE argv translation (and before the model
         # registry stage) so an operator who passed e.g. an MCP tool

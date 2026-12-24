@@ -54,6 +54,7 @@ At the end of each tick the ``<!-- bug-review -->`` block under
 
 from __future__ import annotations
 
+from core.mentions import plain_mentions
 from core.forge_repos import bug_fix_repo as _bug_fix_repo, bug_fix_trusted_reporters as _bug_fix_trusted_reporters
 import argparse
 import contextlib
@@ -665,7 +666,7 @@ def _spawn_claude_detached(
         # Unlinked temp file as the detached child's stdin: holds the
         # whole prompt (no pipe-buffer limit, no writer to keep alive).
         prompt_f = tempfile.TemporaryFile()
-        prompt_f.write(prompt.encode("utf-8"))
+        prompt_f.write(plain_mentions(prompt, scratch_dir).encode("utf-8"))
         prompt_f.seek(0)
     except OSError:
         return None
