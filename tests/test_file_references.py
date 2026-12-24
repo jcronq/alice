@@ -25,6 +25,7 @@ from alice_speaking.transports.cli import CLIEvent, CLITransport
 from alice_speaking.transports.discord import DiscordEvent, DiscordTransport
 from alice_speaking.transports.gmail import GmailEvent, GmailTransport
 from alice_speaking.transports.modern_mud import ModernMudEvent, ModernMudTransport
+from alice_speaking.transports.signal import SignalEvent
 from alice_speaking.transports.viewer_chat import ViewerChatEvent, ViewerChatTransport
 from alice_speaking.transports.ws import WSEvent, WSTransport
 from core import mentions
@@ -193,6 +194,31 @@ def test_owners_signal_references_still_work(claude) -> None:
 
     claude.run(ask)
     assert claude.loaded
+
+
+@pytest.mark.parametrize("group", [True, False])
+def test_owners_reaction_quotes_somebody_else(cfg, monkeypatch, tmp_path, group) -> None:
+    home = House(cfg, monkeypatch, tmp_path, {"harness": "claude-code", "backend": "api"})
+    envelope = types.SimpleNamespace(
+        body='Robin put 👍 on your message: "see @/theirs"', attachments=[], timestamp=1000,
+        source=OWNER, group_id=GROUP if group else None, quote_text="", quote_author=None,
+    )
+    reacted, wrote = (
+        SignalEvent(envelope, "Robin", actionable=group, reaction=reaction)
+        for reaction in (object(), None)
+    )
+    transport = home.daemon.signal_transport
+
+    def prompt(event):
+        common = {"sender_name": "Robin", "stamp": "now", "batch": [event]}
+        built = (
+            transport.build_group_prompt(owner_name="Robin", **common) if group
+            else transport.build_prompt(own=True, **common)
+        )
+        return settle_mentions(built, tmp_path)
+
+    assert "see @ /theirs" in prompt(reacted)
+    assert "see @/theirs" in prompt(wrote)
 
 
 def test_direct_signal_message_from_someone_else(claude) -> None:

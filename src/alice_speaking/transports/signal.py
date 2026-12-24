@@ -42,7 +42,7 @@ from typing import Any, AsyncIterator, Optional
 
 from core.mentions import own_mentions
 
-from .. import signal_group, silent_ack
+from .. import signal_group, signal_reactions, silent_ack
 from ..infra.signal_rpc import SignalEnvelope
 from ..internal.inbound_journal import JournaledQueue
 from ..signal_dispatch import (
@@ -222,6 +222,9 @@ class SignalEvent:
     # Group turns only: not addressed, but plainly a response to Alice's
     # last post (``silent_ack.is_follow_up``).
     follow_up: bool = False
+    # Set when this isn't a message but a reaction to one of Alice's that
+    # deserves a turn; ``envelope.body`` then describes it.
+    reaction: Optional[signal_reactions.Reaction] = None
 
     @property
     def group_id(self) -> Optional[str]:
@@ -253,6 +256,13 @@ _STATE_EMOJI: dict[str, str] = {
 }
 
 
+def _as_own(ev: SignalEvent) -> str:
+    """The body of a message the owner sent, for the prompt. A reaction's
+    body quotes the message reacted to, which isn't the owner's words."""
+    body = ev.envelope.body or ""
+    return own_mentions(body) if ev.reaction is None else body
+
+
 class SignalTransport:
     """Transport adapter for Signal. Wraps an existing :class:`SignalClient`."""
 
@@ -267,6 +277,7 @@ class SignalTransport:
         inbox_size: int = 64,
         inbound_journal=None,
         group_store_dir: Optional[pathlib.Path] = None,
+        reaction_log_path: Optional[pathlib.Path] = None,
     ) -> None:
         # Delayed import-style annotation: SignalClient lives in a sibling
         # module and importing it eagerly would create a cycle through
@@ -315,6 +326,12 @@ class SignalTransport:
         self.group_store = signal_group.GroupStore(group_store_dir)
         self._group_cursor: dict[str, float] = {}
         self._unseen_group: list[tuple[str, signal_group.HistoryEntry]] = []
+        # Reactions people put on messages, and Alice's recent messages.
+        self.reactions = signal_reactions.ReactionLog(
+            reaction_log_path, turns_recovered=inbound_journal is not None
+        )
+        self._settle_tasks: set[asyncio.Task] = set()
+        self._settle_now = asyncio.Event()
         # (group_id, member) -> when we last put a reaction on one of their
         # messages, so an exchange collects at most one thumbs up.
         self._group_reacted_at: dict[tuple[str, str], float] = {}
@@ -381,7 +398,7 @@ class SignalTransport:
             env = ev.envelope
             messages.append(
                 {
-                    "body": (own_mentions(env.body) if own else env.body)
+                    "body": (_as_own(ev) if own else env.body)
                     or "(no text — see attachments below)",
                     "attachments": [
                         {
@@ -400,6 +417,7 @@ class SignalTransport:
             stamp=stamp,
             messages=messages,
             capability=capability_prompt_fragment("signal", SIGNAL_CAPS),
+            reaction_only=all(ev.reaction for ev in batch),
         )
 
     def _seed_group_state(self) -> None:
@@ -421,6 +439,7 @@ class SignalTransport:
                 at=entry.at,
                 from_alice=entry.from_alice,
                 source=entry.source,
+                reaction=entry.reaction,
             )
             if entry.source and entry.sender_name and not entry.from_alice:
                 self._member_names.setdefault(entry.source, entry.sender_name)
@@ -554,7 +573,7 @@ class SignalTransport:
                 quote = f'{who}: "{q}"'
             messages.append(
                 {
-                    "body": (own_mentions(env.body) if ev.actionable else env.body)
+                    "body": (_as_own(ev) if ev.actionable else env.body)
                     or "(no text — attachment only)",
                     "quote": quote,
                     "attachments": [
@@ -580,6 +599,7 @@ class SignalTransport:
             history=history,
             messages=messages,
             capability=capability_prompt_fragment("signal", SIGNAL_CAPS),
+            reaction_only=all(ev.reaction for ev in batch),
         )
 
     # ------------------------------------------------------------------
@@ -645,6 +665,9 @@ class SignalTransport:
             self._produce_task.cancel()
             with contextlib.suppress(BaseException):
                 await self._produce_task
+        self._settle_now.set()
+        if self._settle_tasks:
+            await asyncio.wait(set(self._settle_tasks))
         await self._settle_forwards()
         await self._inbox.join()
 
@@ -775,6 +798,17 @@ class SignalTransport:
         from .base import ChannelRef
 
         async for env in self._signal.receive():
+            if getattr(env, "reaction", None) is not None:
+                try:
+                    event = await self._route_reaction(ctx, env)
+                except Exception:  # noqa: BLE001 — never stop listening over an emoji
+                    log.exception("signal reaction handling failed")
+                    event = None
+                if event is not None:
+                    task = asyncio.create_task(self._settle(event), name="sig-reaction")
+                    self._settle_tasks.add(task)
+                    task.add_done_callback(self._settle_tasks.discard)
+                continue
             if getattr(env, "group_id", None) is not None:
                 await self._ensure_group_meta(ctx, env)
                 event = self._route_group_envelope(ctx, env)
@@ -808,6 +842,7 @@ class SignalTransport:
             if rule is not None:
                 self._start_forward(ctx, rule, env, sender_name)
                 continue
+            self.reactions.answered(env.source, env.timestamp)
             event = SignalEvent(envelope=env, sender_name=sender_name)
             # Mid-turn context injection: if Alice is currently in a
             # turn for THIS same Signal channel, divert the message
@@ -964,6 +999,8 @@ class SignalTransport:
                 att.filename = signal_group.plain_mentions(att.filename or "") or None
         if not signal_group.is_owner_source(book, owner_name, env.quote_author or ""):
             env.quote_text = signal_group.plain_mentions(env.quote_text)
+        if is_owner:
+            self.reactions.answered(signal_group.group_address(gid), env.timestamp)
         # Every non-dropped message becomes context for later group turns.
         body = env.body or ""
         if env.attachments:
@@ -987,6 +1024,164 @@ class SignalTransport:
             follow_up=follow_up,
         )
 
+    # -- reactions people put on messages (see signal_reactions) ---------
+
+    async def _route_reaction(
+        self, ctx: DaemonContext, env: SignalEnvelope
+    ) -> Optional["SignalEvent"]:
+        """Record one inbound reaction. Returns an event only when it
+        deserves a turn (see :mod:`.signal_reactions`)."""
+        raw = env.reaction
+        assert raw is not None
+        gid = env.group_id
+        book = ctx.address_book
+        cfg = getattr(ctx, "cfg", None)
+        personae = getattr(ctx, "_personae", None)
+        owner_name = getattr(getattr(personae, "user", None), "name", None)
+        is_owner = signal_group.is_owner_source(book, owner_name, env.source)
+        record = book.lookup_by_native("signal", env.source)
+        if gid is not None:
+            decision = signal_group.decide(
+                group_id=gid,
+                allowed_groups=getattr(cfg, "signal_groups", ()) or (),
+                source=env.source,
+                account=getattr(self._signal, "account", "") or "",
+                is_owner=is_owner,
+                blocked=record is not None and not record.allowed,
+                addressed_by=None,
+                quiet=False,
+                rate_ok=lambda: False,
+            )
+            if decision.action == "drop":
+                log.info("ignoring group reaction: %s", decision.reason)
+                return None
+            await self._ensure_group_meta(ctx, env)
+            chat = signal_group.group_address(gid)
+            sender_name = record.display_name if record else env.source_name or env.source
+            self._member_names.setdefault(env.source, sender_name)
+        else:
+            if not book.is_allowed("signal", env.source):
+                log.info("ignoring reaction from %s", env.source)
+                return None
+            dispatch_cfg = getattr(cfg, "signal_dispatch", None)
+            if dispatch_cfg and dispatch_cfg.lookup(env.source) is not None:
+                # Another household's conversation: nothing of it stays here.
+                log.info("ignoring reaction from a relayed sender")
+                return None
+            chat = env.source
+            sender_name = book.display_name_for("signal", env.source)
+        if ctx.dedup.seen(env.timestamp):
+            return None
+        ctx.dedup.mark(env.timestamp)
+
+        ts = raw.target_timestamp
+        mine = self.reactions.find_sent(chat, ts)
+        said = self._find_group_message(gid, ts) if gid is not None and mine is None else None
+        if mine is not None:
+            target = f'your message: "{signal_reactions.excerpt(mine.text)}"'
+        elif said is not None:
+            whose = "their own" if said.source == env.source else f"{said.sender_name}'s"
+            target = f'{whose} message: "{signal_reactions.excerpt(said.body)}"'
+        elif not env.from_self_sync and set(raw.target_authors) & set(self._self_ids()):
+            target = "an earlier message of yours"
+        else:
+            target = "an earlier message"
+        reaction = signal_reactions.Reaction(
+            chat=chat,
+            source=env.source,
+            sender_name=sender_name,
+            emoji=signal_reactions.clean_emoji(raw.emoji),
+            target_ts=ts,
+            ts=env.timestamp,
+            target=target,
+            removed=raw.removed,
+        )
+        turn_for = set()
+        if is_owner:
+            turn_for = {signal_reactions.NO, signal_reactions.UNCLEAR}
+        # In a group only the owner's 👍 can be an answer, and not to a
+        # question put to somebody else.
+        if gid is None or (
+            is_owner
+            and mine is not None
+            and not silent_ack.meant_for_someone_else(
+                mine.text, sender_name, self._member_names.values()
+            )
+        ):
+            turn_for.add(signal_reactions.YES)
+        outcome = self.reactions.add(reaction, turn_for=turn_for)
+        with contextlib.suppress(Exception):
+            ctx.events.emit(
+                "signal_reaction_inbound",
+                group_id=gid,
+                source=env.source,
+                emoji=reaction.emoji,
+                removed=raw.removed,
+                target_found=mine is not None or said is not None,
+                outcome=outcome,
+            )
+        if outcome != "turn" or mine is None:
+            return None
+        env.body = signal_reactions.turn_text(reaction, mine.text)
+        return SignalEvent(
+            envelope=env,
+            sender_name=signal_group.plain_mentions(sender_name),
+            actionable=gid is not None and is_owner,
+            reaction=reaction,
+        )
+
+    async def _settle(self, event: "SignalEvent") -> None:
+        """Queue the turn for a reaction once it has stood for a moment."""
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._settle_now.wait(), signal_reactions.SETTLE_S)
+        assert event.reaction is not None
+        if self.reactions.ready(event.reaction):
+            await self._inbox.put(event)
+
+    def _find_group_message(self, gid: str, ts: int) -> Optional[signal_group.HistoryEntry]:
+        """A member's message by its Signal timestamp: recent, else on disk."""
+        found = self.group_history.find(gid, ts)
+        if found is None:
+            for g, e, _ in self.group_store.load(since=ts / 1000.0 - 1):
+                if g == gid and round(e.at * 1000) == ts and not (e.from_alice or e.reaction):
+                    return e
+        return found
+
+    def _file_in_history(self, shown: list[signal_reactions.Reaction]) -> None:
+        """Reactions Alice has now seen join their group's recent history."""
+        for r in shown:
+            gid = signal_group.parse_group_address(r.chat)
+            if gid is None:
+                continue
+            entry = self.group_history.add(
+                gid,
+                signal_group.plain_mentions(r.sender_name),
+                r.what(),
+                at=r.ts / 1000.0,
+                source=r.source,
+                reaction=True,
+            )
+            self.group_store.append(gid, entry, action="reaction")
+
+    def take_reaction_context(self, chat: str) -> str:
+        """Reactions in ``chat`` that Alice hasn't seen, as a prompt block.
+        Each is shown once; call after the prompt's history is rendered."""
+        shown = self.reactions.take(chat)
+        self._file_in_history(shown)
+        return signal_reactions.render_context(shown)
+
+    def _claim_reactions(self, batch: list[SignalEvent]) -> list[SignalEvent]:
+        """``batch`` without reactions that were taken back or changed while
+        they waited for their turn."""
+        live = []
+        for ev in batch:
+            if ev.reaction is not None:
+                if not self.reactions.claim(ev.reaction):
+                    continue
+                self._file_in_history([ev.reaction])
+            live.append(ev)
+        return live
+
     # -- thumbs up when there's nothing to say (see silent_ack) ----------
 
     def _is_follow_up(self, env: SignalEnvelope, sender_name: str) -> bool:
@@ -1000,7 +1195,11 @@ class SignalTransport:
             sender_name=sender_name,
             at=env.timestamp / 1000.0,
             now=now,
-            history=self.group_history.recent(env.group_id or "", now=now),
+            history=[
+                e
+                for e in self.group_history.recent(env.group_id or "", now=now)
+                if not e.reaction
+            ],
             member_names=self._member_names,
             mentions=env.mentions,
             quote_author=env.quote_author,
@@ -1070,6 +1269,10 @@ class SignalTransport:
             try:
                 batch = self._drain_batch(head)
                 async with ctx._turn_lock:
+                    live = self._claim_reactions(batch)
+                    if not live:
+                        self._inbox.finish(batch)
+                        continue
                     # Plan 01 Phase 6b routes the compaction policy
                     # through CompactionTrigger.should_run; pass the
                     # batch head so the deep-thread deferral hook (TODO
@@ -1078,8 +1281,8 @@ class SignalTransport:
                     ctx.face.set_state("thinking")
                     try:
                         self._inbox.begin(batch)
-                        await ctx._pre_turn(head)
-                        await handle_signal(ctx, batch)
+                        await ctx._pre_turn(live[0])
+                        await handle_signal(ctx, live)
                     finally:
                         # Send-now chat corrections the turn never drained
                         # fall back to their own queued turn.
@@ -1184,11 +1387,13 @@ class SignalTransport:
             # signal-cli's _CHUNK_LIMIT is 4000 chars and our chunks are
             # ≤2000 bytes (≤2000 chars in the worst case), so SignalClient
             # treats each call as one message and won't add its own (i/N).
-            await self._signal.send(
+            sent = await self._signal.send(
                 recipient,
                 payload,
                 attachments=attachments if i == 1 else None,
             )
+            for ts in sent if isinstance(sent, list) else ():
+                self.reactions.sent(recipient, ts, chunk)
         return total
 
     def sent_message_timestamps(self, address: str, since_ms: int) -> set[int]:

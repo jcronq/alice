@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Review pages in the console (/review/<slug>), desktop + phone, whole page.
+
+All loopback: this tree's console in front of the REAL status site on a
+temporary STATUS_DIR, so an answer writes its surface there and nowhere else.
+Checks, per viewport:
+  signed out  /review/<slug> asks for sign-in, then lands on that page; the
+              API and every file refuse.
+  page        summary, question, clips, picture, PDF, technical link; a clip
+              plays and seeks (byte ranges); a second clip stops the first; no
+              sideways scroll; what he types survives a poll.
+  answer      "Ask for changes" without text is refused, with text it makes
+              exactly one surface; the page then says so.
+  links       a home-network link in the chat and the row on Tasks open the
+              page here, Back returns; a home-only address elsewhere is marked.
+
+  python3 apps/alice-console/scripts/verify_review_pages.py --out /tmp/review-shots
+  … --item <copy of a review-items/<slug> directory>   show that one as well
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import threading
+import wave
+from pathlib import Path
+
+import httpx
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[2] / "src"))
+from _nav import open_tab  # noqa: E402
+from verify_local_backends import PASSWORD, fake_llama, free_port, serve, start_console  # noqa: E402
+
+KEY = "fake-key"
+HOME = "http://192.168.1.20:8095"
+VIEWPORTS = (("desktop", 1440, 900, False), ("phone", 390, 844, True))
+fails: list[str] = []
+
+
+def check(ok: object, what: str) -> None:
+    print(("ok    " if ok else "FAIL  ") + what, flush=True)
+    if not ok:
+        fails.append(what)
+
+
+def seed(tmp: Path, item: Path | None):
+    from PIL import Image
+    from status_site import review_items
+    from status_site.server import Config, SectionBroadcaster, make_server, section_renderers
+
+    # Never this machine's own tasks and to-dos, not even to read.
+    os.environ["ALICE_MIND"] = str(tmp / "nomind")
+    for name in ("ALICE_REVIEW_TODOS_PATH", "ALICE_STATE_DB_PATH"):
+        os.environ[name] = str(tmp / "nomind" / name)
+    cfg = Config(status_dir=tmp / "status", surface_dir=tmp / "surface", upload_dir=tmp / "uploads",
+                 key=KEY, port=0, host="127.0.0.1", public_url=HOME)
+    cfg.status_dir.mkdir()
+    (cfg.status_dir / "pages.json").write_text('[{"slug":"index","title":"Overview"}]')
+    files = []
+    for n in range(3):
+        p = tmp / f"line{n}.wav"
+        with wave.open(str(p), "wb") as w:
+            w.setparams((1, 2, 16000, 0, "NONE", ""))
+            w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(i / (6 + n)))) for i in range(16000 * 12)))
+        files.append({"path": str(p), "group": "The shopkeeper", "caption": f"Line {n + 1}", "text": f"\"Come in, come in.\" ({n + 1})"})
+    Image.new("RGB", (1600, 700), "#335577").save(tmp / "shop.png")
+    (tmp / "notes.txt").write_text("Plain notes.\n")
+    files += [{"path": str(tmp / "shop.png"), "group": "The shop", "caption": "How it looks now"},
+              {"path": str(tmp / "notes.txt"), "group": "The shop"}]
+    for tag, *_ in VIEWPORTS:
+        review_items.save(cfg.status_dir, f"voice-{tag}", {
+            "title": "Hear the shopkeeper", "summary": "The shopkeeper has a new voice. These are three of her lines, as the game plays them.",
+            "ask": "Is this her?", "approve_does": "She sounds like this for everybody.",
+            "link": f"The game at home={HOME}/game", "technical": ["https://github.com/acme/widgets/pull/12"], "files": files,
+        }, new=True)
+    if item:
+        shutil.copytree(item, cfg.status_dir / "review-items" / item.name)
+    (cfg.status_dir / ".chat.jsonl").write_text("".join(json.dumps(
+        {"id": f"m{i}", "from": "alice", "at": f"2026-01-0{i + 1}T10:00:00+00:00", "text": f"Ready ({tag}): {HOME}/?p=review-voice-{tag}"}) + "\n"
+        for i, (tag, *_) in enumerate(VIEWPORTS)))
+    srv = make_server(cfg)
+    cfg.broadcaster = SectionBroadcaster(section_renderers(cfg), tick_seconds=0.3)
+    cfg.broadcaster.start()
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return cfg, srv.server_address[1]
+
+
+async def sign_in(page) -> None:
+    await page.fill("#username", "jason")
+    await page.fill("#password", PASSWORD)
+    await page.click('.login-form button[type="submit"]')
+
+
+PLAY = """async (a) => { a.muted = true; await a.play();
+  await new Promise(r => setTimeout(r, 900)); const t0 = a.currentTime;
+  const to = a.duration * 0.7; a.currentTime = to; await new Promise(r => a.addEventListener("seeked", r, {once: true}));
+  await new Promise(r => setTimeout(r, 700));
+  return {t0, to, t1: a.currentTime, dur: a.duration, paused: a.paused}; }"""
+
+
+async def whole_page(page, path: Path) -> None:
+    await page.evaluate("document.querySelectorAll('#reviewPage img').forEach(i => { i.loading = 'eager'; })")
+    await page.wait_for_timeout(800)
+    await page.screenshot(path=str(path), full_page=True)
+
+
+async def run(base: str, cfg, out: Path, item: str) -> None:
+    from playwright.async_api import async_playwright
+
+    surfaces = lambda: list(cfg.surface_dir.glob("*.md")) if cfg.surface_dir.is_dir() else []  # noqa: E731
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(args=["--no-sandbox"])
+        for tag, w, h, phone in VIEWPORTS:
+            slug, before = f"voice-{tag}", len(surfaces())
+            ctx = await browser.new_context(viewport={"width": w, "height": h}, is_mobile=phone, has_touch=phone,
+                                            device_scale_factor=2 if phone else 1)
+            page = await ctx.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda e, errors=errors: errors.append(str(e)))
+            ranges: list[int] = []
+            page.on("response", lambda r, ranges=ranges: ranges.append(r.status) if "/file/" in r.url and r.url.endswith(".wav") else None)
+
+            await page.goto(f"{base}/review/{slug}")
+            await page.wait_for_selector("#loginForm")
+            check("shopkeeper" not in (await page.content()).lower(), f"{tag}: signed out, the page shows only the sign-in")
+            await page.screenshot(path=str(out / f"{tag}-signed-out.png"), full_page=True)
+            await sign_in(page)
+            await page.wait_for_selector(".review-file audio")
+            check(page.url == f"{base}/review/{slug}", f"{tag}: after sign-in he is on the page he wanted ({page.url})")
+
+            text = await page.inner_text("#reviewPage")
+            for want in ("Hear the shopkeeper", "three of her lines", "What I need from you", "Is this her?", "Line 3", "Approve", "Ask for changes", "Technical details"):
+                check(want in text, f"{tag}: the page shows “{want}”")
+            check(await page.locator(".review-file img").evaluate("async i => { i.loading='eager'; await i.decode(); return i.naturalWidth }") == 1600, f"{tag}: the picture loads")
+            check("home network only" in await page.locator('[data-testid="review-link"]').evaluate("a => getComputedStyle(a, '::after').content"), f"{tag}: a home-only link is marked")
+            check(await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{tag}: no sideways scroll")
+            await whole_page(page, out / f"{tag}-review.png")
+
+            clips = page.locator(".review-file audio")
+            got = await clips.nth(0).evaluate(PLAY)
+            check(got["t0"] > 0.2 and got["t1"] > got["to"] and not got["paused"], f"{tag}: a clip plays and seeks {got}")
+            check(206 in ranges, f"{tag}: the clips came in byte ranges")
+            await clips.nth(1).evaluate("async a => { a.muted = true; await a.play(); }")
+            check(await clips.nth(0).evaluate("a => a.paused"), f"{tag}: starting another clip stops the first")
+
+            await page.fill("#reviewNotes", "half a thought")
+            await page.wait_for_timeout(5600)   # one poll
+            check(await page.input_value("#reviewNotes") == "half a thought" and not await clips.nth(1).evaluate("a => a.paused"),
+                  f"{tag}: a poll leaves his text and the clip alone")
+            await page.fill("#reviewNotes", "")
+            await page.click('[data-testid="review-changes"]')
+            check("Write what should change" in await page.inner_text("#review-answer") and len(surfaces()) == before, f"{tag}: changes need words")
+
+            # The link in the chat and the row on Tasks.
+            await page.click(".review-back")
+            await page.wait_for_selector(f'#reviewList a[href="/review/{slug}"]')
+            check(page.url.endswith("/#tasks") and await clips.nth(1).evaluate("a => a.paused"), f"{tag}: back to Tasks, sound off")
+            await page.screenshot(path=str(out / f"{tag}-tasks.png"), full_page=True)
+            await page.click(f'#reviewList a[href="/review/{slug}"]')
+            await page.wait_for_selector(".review-file audio")
+            check(page.url == f"{base}/review/{slug}", f"{tag}: the row on Tasks opens the page")
+            await page.go_back()
+            await page.wait_for_selector('[data-panel="tasks"].active')
+            check(page.url.endswith("/#tasks"), f"{tag}: Back returns to Tasks")
+            await open_tab(page, "chat")
+            link = page.locator("alice-chat").locator(f'a[href="/review/{slug}"]')
+            await link.wait_for()
+            check(await link.inner_text() == f"{base}/review/{slug}", f"{tag}: the chat shows the console's address, not the home one")
+            await page.screenshot(path=str(out / f"{tag}-chat.png"))
+            await link.click()
+            await page.wait_for_selector(".review-file audio")
+            check(page.url == f"{base}/review/{slug}" and len(ctx.pages) == 1, f"{tag}: the link in the chat opens the page")
+
+            await page.fill("#reviewNotes", "slower, please")
+            await page.dblclick('[data-testid="review-changes"]')
+            await page.wait_for_selector('[data-testid="review-settled"]')
+            await page.wait_for_timeout(5600)
+            new = surfaces()
+            check(len(new) == before + 1 and any("status-review-modify" in s.read_text() and "slower, please" in s.read_text() for s in new),
+                  f"{tag}: one answer, one surface")
+            check("You asked for changes" in await page.inner_text("#review-ask") and not await page.locator("#reviewNotes").count(), f"{tag}: the page says what he answered")
+            await whole_page(page, out / f"{tag}-answered.png")
+            await page.reload()
+            await page.wait_for_selector('[data-testid="review-settled"]')
+            check("slower, please" in await page.inner_text("#review-ask"), f"{tag}: and still does after a reload")
+
+            await page.goto(f"{base}/review/not-there")
+            await page.wait_for_selector("text=There is nothing to review here any more.")
+            if item:
+                await page.goto(f"{base}/review/{item}")
+                await page.wait_for_selector(".review-file")
+                n = await page.locator(".review-file").count()
+                got = await page.locator(".review-file audio").nth(n - 1).evaluate(PLAY)
+                check(got["t0"] > 0.2 and got["t1"] > got["to"], f"{tag}: {item}: {n} files, the last one plays and seeks {got}")
+                await page.evaluate("scrollTo(0, 0)")
+                await whole_page(page, out / f"{tag}-{item}.png")
+            check(not errors, f"{tag}: no script errors {errors}")
+            await ctx.close()
+        await browser.close()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--item", type=Path)
+    args = ap.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="review-pages-") as t:
+        tmp = Path(t)
+        cfg, status_port = seed(tmp, args.item)
+        llama = free_port()
+        serve(fake_llama(), llama)
+        proc, base = start_console(tmp, "statussite", {"status": status_port, "llama": llama}, tmp, {"ALICE_CONSOLE_VOICE": "off"})
+        try:
+            fid = json.loads((cfg.status_dir / "review-items/voice-phone/item.json").read_text())["files"][0]["id"]
+            for path in ("/api/review/voice-phone", f"/api/review/voice-phone/file/{fid}"):
+                check(httpx.get(base + path).status_code == 401, f"signed out: {path} refused")
+            # Media requests are dropped all the time (seeking); none may stay
+            # open towards the status site, which the chat shares.
+            with httpx.Client(base_url=base) as c:
+                c.post("/login", data={"username": "jason", "password": PASSWORD})
+                for _ in range(150):
+                    with c.stream("GET", f"/api/review/voice-phone/file/{fid}") as r:
+                        next(r.iter_raw(1))
+                check(c.get("/api/review/voice-phone", timeout=20).status_code == 200, "150 dropped downloads later it still answers")
+            asyncio.run(run(base, cfg, args.out, args.item.name if args.item else ""))
+        finally:
+            proc.terminate()
+            proc.wait(20)
+    print(f"{len(fails)} failed" if fails else "all good")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

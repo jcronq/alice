@@ -219,7 +219,7 @@ def test_source_render_markdown_shapes_bold_headline():
     assert md.startswith("- **Review changes: foo**")
     assert "why to look" in md
     # With an id the headline opens the line's page; the target is on it.
-    md = src.render_markdown([{**rows[0], "id": "ab12"}], "http://site")
+    md = src.render_markdown([{**rows[0], "id": "ab12"}], lambda page: f"http://site/?p={page}")
     assert md == "- **[Review changes: foo](http://site/?p=review-todo-ab12)** — why to look"
 
 

@@ -198,6 +198,19 @@ def _with_outbound_awareness(
     return f"{block}\n\n{prompt}"
 
 
+def _with_reactions(ctx: DaemonContext, prompt: str, chat: str) -> str:
+    """Prepend the reactions people left in this chat since her last turn."""
+    take = getattr(ctx.signal_transport, "take_reaction_context", None)
+    if take is None:
+        return prompt
+    try:
+        block = take(chat)
+    except Exception:  # noqa: BLE001 — context is best-effort
+        log.exception("signal reaction context failed")
+        return prompt
+    return block + prompt if block else prompt
+
+
 async def _fire_missed_reply_guardrail(
     ctx: DaemonContext,
     *,
@@ -715,7 +728,9 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     # "received" fires immediately (per envelope) so the sender sees
     # acknowledgement before the turn starts. Default state is
     # "abandoned" — only flipped to "replied" when we actually send.
-    for ev in batch:
+    # Reactions among them get no emoji of their own.
+    written = [ev for ev in batch if getattr(ev, "reaction", None) is None]
+    for ev in written:
         with contextlib.suppress(Exception):
             await ctx.signal_transport.set_message_state(
                 channel, ev.envelope.timestamp, "received"
@@ -728,14 +743,16 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         for ev in batch
         if getattr(ev, "addressed_by", None) or getattr(ev, "follow_up", False)
     ]
-    target_ts = (for_alice if is_group and for_alice else batch)[-1].envelope.timestamp
+    # 0 when a reaction alone started the turn: nothing to react to.
+    candidates = for_alice if is_group and for_alice else written
+    target_ts = candidates[-1].envelope.timestamp if candidates else 0
     prev_react_target = getattr(ctx, "_react_target", None)
     ctx._react_target = (channel, source, target_ts)
     # In a group only what was addressed to her counts: she can leave the
     # room's other questions alone.
     ctx._turn_unanswered_ask = any(
         silent_ack.asks(ev.envelope.body)
-        for ev in batch
+        for ev in written
         if not is_group or getattr(ev, "addressed_by", None)
     )
     try:
@@ -757,6 +774,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 own=_from_owner(ctx, "signal", source),
             )
             prompt = _with_outbound_awareness(ctx, prompt, source, turn_id)
+        prompt = _with_reactions(ctx, prompt, channel.address)
         # Group replies are read by other people: no lookup, so private
         # notes never reach the prompt.
         query = (
@@ -766,7 +784,10 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 ctx,
                 transport="signal",
                 native_id=source,
-                text="\n".join(ev.envelope.body or "" for ev in batch),
+                text="\n".join(
+                    ev.reaction.target if ev.reaction else ev.envelope.body or ""
+                    for ev in batch
+                ),
             )
         )
         await ctx._run_turn(
@@ -854,6 +875,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         if (
             terminal_state == "silent"
             and reacted_ts is None
+            and react_target[2]
             and (
                 not is_group
                 or (
@@ -874,7 +896,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                     reason="silent_turn",
                     turn_id=turn_id,
                 )
-        for ev in batch:
+        for ev in written:
             if terminal_state == "silent" or (
                 terminal_state == "replied" and ev.envelope.timestamp == reacted_ts
             ):

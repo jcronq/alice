@@ -76,7 +76,6 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from starlette.background import BackgroundTask
 from starlette.requests import HTTPConnection
 
 from . import security as _security
@@ -3231,6 +3230,21 @@ async def index(
     return HTMLResponse(versioned_html("index.html"), headers={"Cache-Control": _NO_CACHE})
 
 
+@app.get("/review/{slug}", include_in_schema=False)
+async def review_page(
+    slug: str,
+    session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> Response:
+    """The app, opened on one review page (frontend/review.js). Signed out:
+    the login page, which comes back here."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", slug):
+        raise HTTPException(status_code=404, detail="not found")
+    if not _session_ok(session):
+        return RedirectResponse(url=f"/login?next=/review/{slug}", status_code=302,
+                                headers={"Cache-Control": "no-store"})
+    return HTMLResponse(versioned_html("index.html"), headers={"Cache-Control": _NO_CACHE})
+
+
 @app.get("/login", include_in_schema=False)
 async def login_form() -> Response:
     html = versioned_html("login.html")
@@ -3250,6 +3264,11 @@ async def app_js() -> Response:
 @app.get("/nav.js", include_in_schema=False)
 async def nav_js() -> Response:
     return FileResponse(FRONTEND_DIR / "nav.js", media_type="application/javascript")
+
+
+@app.get("/review.js", include_in_schema=False)
+async def review_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "review.js", media_type="application/javascript")
 
 
 @app.get("/connection.js", include_in_schema=False)
@@ -5214,6 +5233,11 @@ async def chat_attachment_proxy(
     # (or re-parsed) there: a double-encoded ``%2e%2e`` is a traversal.
     if not m or m.group("fname").startswith(".") or re.search(r"[%?#\\\x00-\x1f]", path):
         raise HTTPException(status_code=404, detail="not found")
+    return await _status_file(request, f"/chat-upload/{path}", m.group("fname"), want_dl)
+
+
+async def _status_file(request: Request, path: str, fname: str, want_dl: bool = False) -> Response:
+    """Stream a key-protected status-site file to a signed-in caller."""
     key = _status_key()
     if not key:
         raise HTTPException(status_code=503, detail="status-site key missing")
@@ -5222,10 +5246,10 @@ async def chat_attachment_proxy(
     # and iOS Safari's <video> only plays sources that answer 206.
     fwd = {"Range": request.headers["range"]} if request.headers.get("range") else {}
     try:
-        req = c.build_request("GET", f"/chat-upload/{path}", params={"k": key}, headers=fwd)
+        req = c.build_request("GET", path, params={"k": key}, headers=fwd)
         r = await c.send(req, stream=True)
     except httpx.HTTPError as e:
-        raise HTTPException(status_code=502, detail=f"status-site: {e}")
+        raise HTTPException(status_code=502, detail="status-site unreachable") from e
     if r.status_code not in (200, 206):
         code = r.status_code
         await r.aclose()
@@ -5239,15 +5263,19 @@ async def chat_attachment_proxy(
     }
     headers["cache-control"] = "private, max-age=3600"
     ctype = _served_ctype(r.headers.get("content-type"))
-    headers["content-disposition"] = _content_disposition(want_dl, ctype, m.group("fname"))
+    headers["content-disposition"] = _content_disposition(want_dl, ctype, fname)
     headers["x-content-type-options"] = "nosniff"
-    return StreamingResponse(
-        r.aiter_raw(),
-        status_code=r.status_code,
-        media_type=ctype,
-        headers=headers,
-        background=BackgroundTask(r.aclose),
-    )
+
+    async def body():
+        # Browsers drop media requests all the time (seeking, preload); a
+        # background task doesn't run then, and the connection would leak.
+        try:
+            async for chunk in r.aiter_raw():
+                yield chunk
+        finally:
+            await r.aclose()
+
+    return StreamingResponse(body(), status_code=r.status_code, media_type=ctype, headers=headers)
 
 
 # Chat POSTs currently being handled. /healthz exposes it so the deploy
@@ -6533,4 +6561,12 @@ app.include_router(_transcripts.router, dependencies=[Depends(require_session)])
 from . import nav as _nav  # noqa: E402
 _NAV_ROUTER = _nav.build_router(require_session, ALICE_MIND, STATUS_SITE_URL, _status_key)
 app.include_router(_NAV_ROUTER)
+
+# Review pages (/review/<slug>): the status site's items and answer endpoint.
+from . import review as _review  # noqa: E402
+
+app.include_router(_review.build_router(
+    require_session, _chat_client, _status_key, _status_file,
+    answered=lambda: _NAV_ROUTER.snapshot_cache.update(snap=None),  # the next Tasks read shows it
+))
 app.on_event("startup")(_voice.start_warmup)

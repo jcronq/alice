@@ -27,6 +27,12 @@ take her out of group chats. Alice on Claude was not affected.
   a restart, answers requests that a restart cut off, and you can refine a job
   while she is still working on it. On Signal she no longer leaves a question
   hanging, and gives a thumbs up when there is nothing to add.
+- **She sees emoji reactions on Signal**, in groups and direct chats: who
+  reacted, with what, and to which message. Most reactions don't set off a
+  reply. Yours do in three cases: 👍 on a question she asked is a yes (for
+  anything risky or hard to undo she still wants it in words), 👎 means stop or
+  that's wrong, and 🤔 asks her to explain better. Other people's reactions in a
+  group never start anything.
 - **No more false "can't reach your assistant".** If your Signal messages reach
   her through another household's Alice, a slow answer is no longer reported as
   a lost message. Both sides need this version for the full benefit.
@@ -36,7 +42,8 @@ take her out of group chats. Alice on Claude was not affected.
   in the author's own setup.
 - **A web console with chat and voice, and a status page.** Both are in the
   code, but the installer does not set them up yet, and they take some skill
-  with Linux to run. See `docs/user/optional-features.md`.
+  with Linux to run. See `docs/user/optional-features.md`. If your console is
+  reachable from anywhere, one setting makes the links she sends you open there.
 - **A memory worker** that files and tidies her notes separately from her
   thinking, plus better recall when she answers you.
 - **More choice of model.** ChatGPT/Codex subscriptions, models on your own
