@@ -8,7 +8,7 @@
 //   endpoint     POST URL for sending a message       default "/api/chat"
 //   history      GET  URL for fetching history         default = endpoint
 //   stream       EventSource URL (SSE)                 default "/api/chat/stream"
-//   react-url    POST URL for reaction add/remove      default "/api/chat/react"
+//   react-url    POST URL for emoji reactions          default "" (off)
 //   instance-id  short label shown in the header       default ""
 //   channel      channel / room name                   default "default"
 //   max-files    override MAX_FILES                    default 5
@@ -158,6 +158,9 @@ import {
   LONG_PRESS_MS,
   longPressMoved,
   rowIsActionable,
+  QUICK_REACTS,
+  summarizeReactions,
+  reactionsSignature,
   copyTextOf,
   copyToClipboard,
   replyPreview,
@@ -332,6 +335,9 @@ const STOP_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="t
 const SILENT_WAV = "data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 // Checklist glyph for the "About: <todo>" chips (static markup; no emoji font needed).
+const REACT_SVG = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" '
+  + 'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 10.5a9 9 0 1 1-7-7.4"/>'
+  + '<path d="M8 14.5s1.4 2 4 2 4-2 4-2M9 9.5h.01M15 9.5h.01M19 2v6M16 5h6"/></svg>';
 const TODO_ICON_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" '
   + 'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
   + '<path d="M2.5 4.5l1.5 1.5 2.5-2.5M2.5 11l1.5 1.5 2.5-2.5M9 5h4.5M9 11.5h4.5"/></svg>';
@@ -1429,6 +1435,32 @@ const STYLE = `
     user-select: none;
   }
 }
+/* Reactions: a small button on the time line, the chips under the message. */
+.chat-bubble .react-add {
+  display: none; align-items: center; justify-content: center; vertical-align: middle;
+  min-width: 44px; height: 36px; margin: -10px 0 -10px 2px; padding: 0;
+  border: 0; background: transparent; color: var(--ac-muted); cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.chat-log.react-on .chat-bubble .react-add { display: inline-flex; }
+.chat-bubble .react-add:hover { color: var(--ac-fg); }
+.chat-bubble .reactions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.reaction {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  box-sizing: border-box; min-width: 40px; height: 32px; padding: 0 9px;
+  border: 1px solid var(--ac-border); border-radius: 999px; background: rgba(127,127,127,0.14);
+  color: var(--ac-fg); font: inherit; font-size: 1rem; line-height: 1;
+}
+button.reaction { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button.reaction[aria-pressed="true"] { border-color: var(--ac-primary); }
+.reaction-n { font-size: 0.75rem; }
+.react-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.react-btn {
+  min-height: 48px; padding: 0; border: 1px solid transparent; border-radius: 10px;
+  background: rgba(127,127,127,0.12); color: var(--ac-fg); font: inherit; font-size: 1.5rem; line-height: 1; cursor: pointer;
+}
+.react-btn:hover { background: rgba(127,127,127,0.28); }
+.react-btn[aria-pressed="true"] { border-color: var(--ac-primary); background: rgba(127,127,127,0.28); }
 .chat-bubble.pressing { filter: brightness(1.25); transition: filter 0.2s; }
 .chat-bubble.selected { outline: 2px solid var(--ac-primary); }
 .chat-bubble.draft .ts::after {
@@ -2120,6 +2152,9 @@ export class AliceChatElement extends HTMLElement {
     if ((name === "mutate-url" || name === "voice-url") && this._log) {
       this._log.classList.toggle("actions-on", this._menuOn);
     }
+    if (name === "react-url" && this._log) {
+      this._log.classList.toggle("react-on", !!this._reactUrl);
+    }
     if (name === "instance-id" && this._instance) {
       this._instance.textContent = this.getAttribute("instance-id") || "";
     }
@@ -2129,7 +2164,7 @@ export class AliceChatElement extends HTMLElement {
   get _endpoint() { return this.getAttribute("endpoint") || "/api/chat"; }
   get _historyUrl() { return this.getAttribute("history") || this._endpoint; }
   get _streamUrl() { return this.getAttribute("stream") || "/api/chat/stream"; }
-  get _reactUrl() { return this.getAttribute("react-url") || "/api/chat/react"; }
+  get _reactUrl() { return this.getAttribute("react-url") || ""; }
   get _mutateUrl() { return this.getAttribute("mutate-url") || ""; }
   get _sendNowUrl() {
     const a = this.getAttribute("send-now-url");
@@ -2197,7 +2232,7 @@ export class AliceChatElement extends HTMLElement {
           if (data.error && !(data.messages || data.rows || []).length) throw new Error(data.error);
           this._historyText = text;
           this._historyUrlSeen = url;
-          (data.messages || data.rows || []).forEach(m => this._renderRow(m));
+          (data.messages || data.rows || []).forEach(m => this._renderRow(m, {history: true}));
           this._placeLiveTraces();
         }
       }
@@ -2576,7 +2611,7 @@ export class AliceChatElement extends HTMLElement {
   }
 
   // ── rendering ──
-  _renderRow(raw, {prepend = false} = {}) {
+  _renderRow(raw, {prepend = false, history = false} = {}) {
     if (raw && raw.from === "jason") {
       // A continuation of a message he carried on from (conversation mode):
       // one bubble with the whole stitched text; the earlier one is hidden.
@@ -2643,6 +2678,8 @@ export class AliceChatElement extends HTMLElement {
       this._convDecorateRow(el, row);
         this._rendered.set(key, el);
         old.replaceWith(el);
+      } else if (old && old._row && history) {
+        this._syncReactions(old, row.reactions);
       }
       return;
     }
@@ -3035,6 +3072,19 @@ export class AliceChatElement extends HTMLElement {
     if (rq) el.appendChild(rq);
     el.appendChild(body);
     el.appendChild(ts);
+    if (row.from === "alice" && rowIsActionable(row)) {
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "react-add";
+      add.setAttribute("part", "react-add");
+      add.setAttribute("aria-label", "React to this message");
+      add.title = "React";
+      add.innerHTML = REACT_SVG;
+      add.addEventListener("pointerdown", (e) => e.stopPropagation());
+      add.addEventListener("click", () => this._openMenu(el, {reactOnly: true}));
+      ts.appendChild(add);
+    }
+    this._paintReactions(el, row);
     if (row.queued && row.from === "jason") {
       const qa = this._queuedActionsEl(row, el);
       if (qa) el.appendChild(qa);
@@ -4088,6 +4138,9 @@ export class AliceChatElement extends HTMLElement {
       this._wireSwipeReply();
     }
     log.classList.toggle("actions-on", this._menuOn);
+    log.classList.toggle("react-on", !!this._reactUrl);
+    // Holding a finger on the player (play, seek) is the player's.
+    const onPlayer = (t) => !!(t && t.closest && t.closest("audio"));
     const bubbleOf = (t) => {
       const el = t && t.closest ? t.closest(".chat-bubble.actionable") : null;
       return el && el._row && (this._canMutate(el._row) || this._canRead(el._row) || this._canReply(el._row)
@@ -4100,7 +4153,7 @@ export class AliceChatElement extends HTMLElement {
       this._press = null;
     };
     log.addEventListener("pointerdown", (e) => {
-      if (!this._menuOn || e.pointerType === "mouse" || e.button > 0) return;
+      if (!this._menuOn || e.pointerType === "mouse" || e.button > 0 || onPlayer(e.target)) return;
       const el = bubbleOf(e.target);
       if (!el) return;
       cancelPress();
@@ -4136,7 +4189,7 @@ export class AliceChatElement extends HTMLElement {
     // Right-click on desktop; Android also fires contextmenu on long-press
     // (we may already have opened the menu from the timer — don't double up).
     log.addEventListener("contextmenu", (e) => {
-      if (!this._menuOn) return;
+      if (!this._menuOn || onPlayer(e.target)) return;
       const el = bubbleOf(e.target);
       if (!el) return;
       e.preventDefault();
@@ -4176,7 +4229,7 @@ export class AliceChatElement extends HTMLElement {
     });
   }
 
-  _openMenu(el) {
+  _openMenu(el, {reactOnly = false} = {}) {
     if (!this._menuOn || !el || !el._row) return;
     if (this._sheetEl) this._sheetEl.classList.remove("selected");
     this._sheetEl = el;
@@ -4186,9 +4239,10 @@ export class AliceChatElement extends HTMLElement {
     const who = row.from === "jason" ? "You" : "Alice";
     const ex = this._shadow.querySelector(".sheet-excerpt");
     ex.textContent = who + " · " + fmtWhen(row.at) + "\n" + String(row.text || "").slice(0, 400);
-    this._sheetActions();
+    if (reactOnly) this._sheetBody(this._reactRow(row), this._btn("Cancel", "", () => this._closeMenu(), "cancel"));
+    else this._sheetActions();
     this._sheetBackdrop.hidden = false;
-    const first = this._sheetBackdrop.querySelector(".sheet-btn");
+    const first = this._sheetBackdrop.querySelector(reactOnly ? ".react-btn" : ".sheet-btn");
     if (first) first.focus({preventScroll: true});
   }
 
@@ -4308,6 +4362,7 @@ export class AliceChatElement extends HTMLElement {
     const row = this._sheetRow;
     const mine = row.from === "jason";
     const items = [];
+    if (this._canReact(row)) items.push(this._reactRow(row));
     if (this._canCopy(row)) {
       const el = this._sheetEl;
       const body = el && el.querySelector(":scope > .body");
@@ -4358,6 +4413,121 @@ export class AliceChatElement extends HTMLElement {
     }
     items.push(this._btn("Cancel", "", () => this._closeMenu(), "cancel"));
     this._sheetBody(...items);
+  }
+
+  // ── Reactions ──
+  // Alice's messages: an emoji row at the top of the message menu, or the
+  // small button on the time line. His shows under the message at once, and
+  // tapping it takes it off. The backend stores them (``row.reactions``:
+  // {emoji: [{from, at}]}); history refetches bring everybody else's.
+  _canReact(row) {
+    return !!this._reactUrl && !!row && row.from === "alice" && rowIsActionable(row);
+  }
+
+  _reactRow(row) {
+    const box = document.createElement("div");
+    box.className = "react-row";
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", "React");
+    const mine = new Set(summarizeReactions(row.reactions).filter(r => r.mine).map(r => r.emoji));
+    for (const emoji of QUICK_REACTS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "react-btn";
+      b.dataset.emoji = emoji;
+      b.textContent = emoji;
+      b.setAttribute("aria-pressed", String(mine.has(emoji)));
+      b.addEventListener("click", () => {
+        const el = this._sheetEl;
+        this._closeMenu();
+        if (el) this._toggleReaction(el, emoji);
+      });
+      box.appendChild(b);
+    }
+    return box;
+  }
+
+  _paintReactions(el, row) {
+    let box = el.querySelector(":scope > .reactions");
+    const list = summarizeReactions(row.reactions);
+    if (!list.length) { if (box) box.remove(); return; }
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "reactions";
+      box.setAttribute("part", "reactions");
+      el.querySelector(":scope > .ts").after(box);
+    }
+    box.replaceChildren(...list.map(({emoji, count, mine}) => {
+      const tap = this._canReact(row);
+      const chip = document.createElement(tap ? "button" : "span");
+      chip.className = "reaction";
+      chip.dataset.emoji = emoji;
+      chip.textContent = emoji;
+      if (count > 1) {
+        const n = document.createElement("span");
+        n.className = "reaction-n";
+        n.textContent = String(count);
+        chip.appendChild(n);
+      }
+      const label = `${mine ? "You" : "Alice"} reacted ${emoji}`;
+      if (tap) {
+        chip.type = "button";
+        chip.setAttribute("aria-pressed", String(mine));
+        chip.setAttribute("aria-label", mine ? label + ", tap to remove" : label);
+        chip.addEventListener("click", () => this._toggleReaction(el, emoji));
+      } else {
+        chip.setAttribute("role", "img");
+        chip.setAttribute("aria-label", label);
+      }
+      return chip;
+    }));
+  }
+
+  _setReactions(el, reactions) {
+    if (reactionsSignature(el._row.reactions) === reactionsSignature(reactions)) return;
+    el._row.reactions = reactions || {};
+    this._paintReactions(el, el._row);
+    this._repin();
+  }
+
+  // From a history fetch: one that left before our last tap was stored
+  // would undo it on screen.
+  _syncReactions(el, reactions) {
+    if (el._reactBusy || this._historyAt <= (el._reactAt || 0)) return;
+    this._setReactions(el, reactions);
+  }
+
+  _toggleReaction(el, emoji) {
+    const row = el._row;
+    if (!this._canReact(row)) return;
+    const now = row.reactions || {};
+    const on = !summarizeReactions(now).some(r => r.emoji === emoji && r.mine);
+    // One reaction per person: another emoji replaces it.
+    const next = Object.fromEntries(Object.entries(now).map(([e, us]) => [e, us.filter(u => u.from !== "jason")]));
+    if (on) next[emoji] = [...(next[emoji] || []), {from: "jason"}];
+    if (!el._reactBusy) el._reactSaved = now;
+    el._reactBusy = (el._reactBusy || 0) + 1;
+    this._setReactions(el, next);
+    // One request at a time, in the order he tapped.
+    el._reactQueue = (el._reactQueue || Promise.resolve()).then(async () => {
+      try {
+        const r = await fetch(this._reactUrl, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({at: row.at, emoji, action: on ? "add" : "remove"}),
+        });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        el._reactSaved = (await r.json()).reactions;
+      } catch (e) {
+        this._flashCopyToast("Couldn't save the reaction");
+        this._emit("alice-chat-error", {phase: "react", error: String(e)});
+        this._authCheck();
+      }
+      el._reactBusy -= 1;
+      el._reactAt = Date.now();
+      if (!el._reactBusy) this._setReactions(el, el._reactSaved);
+    });
   }
 
   // ── Read aloud (any message, via the message menu) ──

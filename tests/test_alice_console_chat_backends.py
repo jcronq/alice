@@ -680,6 +680,37 @@ def test_statussite_cancel_queued_forwards_with_key(monkeypatch, code, body, wan
         assert r.json()["row"] == {"id": "j1"}
 
 
+# ── Reactions: /api/chat/react ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize("code,body", [
+    (200, {"ok": True, "reactions": {"👍": [{"from": "jason", "at": "t"}]}}),
+    (404, {"error": "no such message"}),
+])
+def test_statussite_react_forwards_with_key(monkeypatch, code, body):
+    client = MagicMock()
+    client.post = AsyncMock(return_value=MagicMock(status_code=code, json=lambda: body))
+    monkeypatch.setattr(main, "CHAT_MODE", "statussite")
+    monkeypatch.setattr(main, "_chat_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(main, "_status_key", lambda: "k")
+    main.app.dependency_overrides[main.require_session] = lambda: {"u": "t", "exp": 9999}
+    try:
+        with TestClient(main.app) as c:
+            r = c.post("/api/chat/react", json={"at": "2026", "emoji": "👍", "action": "add", "key": "x", "thread": "y"})
+            assert c.post("/api/chat/react", json=[]).status_code == 400
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
+    client.post.assert_awaited_once_with(
+        "/api/chat/react", json={"key": "k", "at": "2026", "emoji": "👍", "action": "add"})
+    assert r.status_code == code
+    if code == 200:
+        assert r.json() == body
+
+
+def test_podman_has_no_reactions(podman):
+    assert podman.post("/api/chat/react", json={"at": "2026", "emoji": "👍"}).status_code == 501
+
+
 # ── Send now on a queued message: /api/chat/send-now ───────────────────
 
 

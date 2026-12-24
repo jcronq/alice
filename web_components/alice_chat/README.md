@@ -30,7 +30,7 @@ upload + enter-send + autoscroll on its own.
 | `endpoint`      | `/api/chat`          | POST URL for sends              |
 | `history`       | *same as `endpoint`* | GET URL for history             |
 | `stream`        | `/api/chat/stream`   | EventSource URL (SSE)           |
-| `react-url`     | `/api/chat/react`    | POST URL for reactions          |
+| `react-url`     | *(empty — off)*      | POST URL for emoji reactions: `{at, emoji, action: add\|remove}` → `{reactions}` |
 | `channel`       | `default`            | Backend channel name            |
 | `instance-id`   | *(empty)*            | Short label for the header      |
 | `max-files`     | `5`                  | Attachment cap                  |
@@ -72,6 +72,14 @@ daemon's `/api/viewer-chat/context` (`src/alice_speaking/context_rewind.py`
 — forks the SDK / pi session at a turn boundary; one-deep undo via
 `action: "restore"`). The SSE event `{"type": "chat.reset"}` makes every
 open tab reload after a mutation.
+
+## Reactions
+
+With `react-url` set, Alice's messages can be reacted to: the row of emoji
+at the top of the action sheet (long-press / right-click), or the small
+smiley next to the time. It shows under the message and tapping it removes
+it; another emoji replaces it. Reactions come with the history as
+`row.reactions = {emoji: [{from, at}]}` (Alice's own, on your messages, too).
 
 ## Serve
 

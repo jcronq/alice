@@ -340,6 +340,17 @@ highlights the original. Speaking's input starts with `(Replying to Alice, 9:48 
 needs neither `mutate-url` nor `voice-url`). Browser pass:
 `python3 apps/alice-console/scripts/verify_reply.py --out /tmp/reply-shots`.
 
+## Reactions
+
+Hold one of Alice's messages, or tap the small smiley next to its time → 👍 👎 ❤️ 😂 🤔. It shows
+under the message; tap it to take it off, or pick another one instead. `POST /api/chat/react {at, emoji, action}` → the status
+site's `/api/chat/react`, so both chats show the same ones (`.chat-reactions.jsonl`), within a few
+seconds and without a reload. 👎 (stop, or wrong), 🤔 (unclear, explain it better) and a 👍 on a question
+of hers he hasn't answered (a yes, but not for anything destructive, public, costly or hard to undo) start
+a turn after 5 s, unless he takes it back or changes it; also later, while that turn still waits. The others don't:
+Alice reads "Jason reacted 👍 to your message …" in the recent chat of his next message. She reacts with `status-chat --react 👍 [--at <message_at>]`.
+Jason's own thread on a host with a status site only (`/api/me` `chat_react`).
+
 ## Queued messages (sent while Alice's turn is running)
 
 Jason's own bubble shows the state; there is no separate "↪ Delivered — queued" Alice

@@ -7,11 +7,14 @@ import json
 import shutil
 import subprocess
 import threading
+import time
 
 import pytest
 
-from status_site import chat_reactions
+from alice_speaking._dispatch import _claim_chat_surface
+from status_site import chat_reactions, server
 from status_site._sse import SectionBroadcaster
+from status_site.cli import main_chat
 from status_site.server import (
     STATIC_DIR,
     Config,
@@ -20,6 +23,7 @@ from status_site.server import (
     scan_surfaces,
     section_renderers,
 )
+from status_site.sources import chat_shim
 from status_site.sources.chat import chat_preview
 
 KEY = "react-key-xyz"
@@ -207,8 +211,7 @@ def test_react_add_is_idempotent_and_remove_clears_it(site):
     react(port)
     react(port)
     assert len(cfg.chat_reactions_log.read_text().splitlines()) == 1
-    react(port, emoji="❤️")
-    status, body = react(port, action="remove")
+    status, body = react(port, emoji="❤️")  # one per person: replaces the 👍
     assert status == 200 and list(body["reactions"]) == ["❤️"]
     assert list(get_msgs(port)[0]["reactions"]) == ["❤️"]
     react(port, action="remove")  # already gone: no-op
@@ -381,7 +384,7 @@ def test_js_reaction_helpers(js):
         {"emoji": "🎉", "count": 1, "mine": False},
     ]
     assert js["sigSame"] is True
-    assert js["quick"] == ["👍", "❤️", "😂", "🎉", "👀"]
+    assert js["quick"] == ["👍", "👎", "❤️", "😂", "🤔"]
 
 
 def test_shell_mounts_shared_alice_chat_on_chat_route(site):
@@ -418,47 +421,194 @@ def test_shell_mounts_shared_alice_chat_on_chat_route(site):
     assert "parseMessageHash(" in html
 
 
-# ------------------------------------------- attention-react surface (#683)
+# ------------------------------------------------ reactions that start a turn
 
 
-def _react_surfaces(cfg):
-    return sorted(cfg.surface_dir.glob("*-chat-reaction*.md")) if cfg.surface_dir.is_dir() else []
+def say(cfg, who, at, text):
+    with open(cfg.chat_log, "a") as f:
+        f.write(json.dumps({"from": who, "at": at, "text": text}) + "\n")
 
 
-def test_attention_react_on_alice_message_drops_one_surface(site):
+def surfaces(cfg):
+    return [p.read_text() for p in sorted(cfg.surface_dir.glob("*.md"))] if cfg.surface_dir.is_dir() else []
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(server, "REACTION_TURN_DELAY_S", 0.15)
+
+
+Q1, Q2 = "2026-11-06T11:48:00-0500", "2026-11-06T11:49:00-0500"
+
+
+@pytest.mark.parametrize("emoji,told", [("👎", "stop"), ("🤔", "Explain it better")])
+def test_thumbs_down_and_thinking_start_one_turn_with_the_message(site, quick, emoji, told):
     cfg, port = site
     seed_chat(cfg)
-    assert react(port, at=T2, emoji="👀")[0] == 200
-    [p] = _react_surfaces(cfg)
-    doc = p.read_text()
-    assert "type: chat-reaction" in doc and "priority: wander" in doc
-    assert "reply_expected: false" in doc
-    assert "hi back" in doc and "👀" in doc and f"?p=chat#msg-{T2}" in doc
-    # duplicate add is a no-op, and cooldown blocks add/remove/add spam
-    react(port, at=T2, emoji="👀")
-    react(port, at=T2, emoji="👀", action="remove")
-    react(port, at=T2, emoji="👀")
-    assert len(_react_surfaces(cfg)) == 1
+    react(port, at=T2, emoji=emoji)
+    assert surfaces(cfg) == []  # not at once
+    time.sleep(0.6)
+    [doc] = surfaces(cfg)
+    assert "type: status-chat\n" in doc and "reply_expected: true" in doc
+    assert f"Jason reacted {emoji}" in doc and told in doc and "  alice: hi back" in doc
+    react(port, at=T2, emoji=emoji)  # the same again changes nothing
+    server.resume_reaction_turns(cfg)
+    time.sleep(0.6)
+    assert len(surfaces(cfg)) == 1
+    # Alice has dealt with it: his next message doesn't bring it up again.
+    assert chat_reactions.context_lines(
+        server.read_chat(cfg), "jason", 5, chat_reactions.turns_started(cfg.chat_reactions_log)) == []
 
 
-@pytest.mark.parametrize(
-    "over",
-    [
-        {"at": T2, "emoji": "👍"},  # ack-only
-        {"at": T1, "emoji": "👀"},  # jason's own message
-    ],
-)
-def test_non_attention_react_drops_nothing(site, over):
+@pytest.mark.parametrize("then", [{"action": "remove"}, {"emoji": "❤️"}])
+def test_a_mis_tap_starts_nothing(site, quick, then):
     cfg, port = site
     seed_chat(cfg)
-    assert react(port, **over)[0] == 200
-    assert _react_surfaces(cfg) == []
+    react(port, at=T2, emoji="👎")
+    react(port, **{"at": T2, "emoji": "👎", **then})
+    time.sleep(0.6)
+    assert surfaces(cfg) == []
 
 
-def test_remove_react_drops_nothing(site):
+def test_taken_back_while_the_turn_waits_withdraws_it(site, quick):
     cfg, port = site
     seed_chat(cfg)
-    react(port, at=T2, emoji="❓")
-    n = len(_react_surfaces(cfg))
-    react(port, at=T2, emoji="❓", action="remove")
-    assert len(_react_surfaces(cfg)) == n
+    react(port, at=T2, emoji="👎")
+    time.sleep(0.6)
+    [doc] = surfaces(cfg)
+    react(port, at=T2, emoji="👎", action="remove")
+    assert surfaces(cfg) == []
+    assert not _claim_chat_surface(cfg.surface_dir / "x.md", doc)  # and Speaking can't still run it
+
+
+@pytest.mark.parametrize("emoji", ["❤️", "😂", "👀"])
+def test_other_reactions_start_nothing(site, quick, emoji):
+    cfg, port = site
+    seed_chat(cfg)
+    say(cfg, "alice", Q1, "Shall I restart it?")
+    react(port, at=Q1, emoji=emoji)
+    time.sleep(0.5)
+    assert surfaces(cfg) == []
+
+
+@pytest.mark.parametrize("text,later,starts", [
+    ("Shall I restart it?", None, True),
+    ("Shall I restart it? It takes a minute.", ("alice", "It's still off."), True),
+    ("Shall I restart it?", ("jason", "yes"), False),  # answered
+    ("Restarted. See https://example.com/?q=1 and `a ? b : c`.", None, False),  # nothing asked
+])
+def test_thumbs_up_is_a_yes_only_to_an_open_question(site, quick, text, later, starts):
+    cfg, port = site
+    seed_chat(cfg)
+    say(cfg, "alice", Q1, text)
+    if later:
+        say(cfg, later[0], Q2, later[1])
+    react(port, at=Q1)
+    time.sleep(0.5)
+    docs = surfaces(cfg)
+    assert len(docs) == starts
+    if starts:
+        assert "counts as a yes" in docs[0] and "a yes in words" in docs[0]
+
+
+def test_his_own_message_and_a_message_written_meanwhile(site, quick):
+    cfg, port = site
+    seed_chat(cfg)
+    react(port, at=T1, emoji="👎")  # on his own message
+    react(port, at=T2, emoji="👎")
+    say(cfg, "jason", "2099-01-01T00:00:00-0500", "wrong room")  # carries the 👎 itself
+    time.sleep(0.5)
+    assert surfaces(cfg) == []
+
+
+def test_a_restart_during_the_wait_keeps_the_turn(site, monkeypatch):
+    cfg, port = site
+    seed_chat(cfg)
+    monkeypatch.setattr(server, "REACTION_TURN_DELAY_S", 60)
+    react(port, at=T2, emoji="👎")
+    monkeypatch.setattr(server, "REACTION_TURN_DELAY_S", 0.1)
+    server.resume_reaction_turns(cfg)
+    time.sleep(0.5)
+    assert len(surfaces(cfg)) == 1
+
+
+# ------------------------------------------------ reactions in his next message
+
+
+def test_next_message_carries_his_reactions(site):
+    cfg, port = site
+    seed_chat(cfg)
+    react(port, at=T2)
+    say(cfg, "alice", Q1, "")
+    react(port, at=Q1, emoji="😂")
+    assert req(port, "POST", "/api/chat", {"key": KEY, "text": "next"})[0] == 200
+    [doc] = surfaces(cfg)
+    assert '  Jason reacted 👍 to your message "hi back"\n' in doc
+    assert "  Jason reacted 😂 to your message with an attachment\n" in doc
+    assert "status-chat --react" in doc
+
+
+def test_an_older_message_is_mentioned_once(site):
+    cfg, _ = site
+    msgs = [{"from": "alice", "at": T1, "text": "old one", "reactions": {"❤️": [{"from": "jason", "at": Q1}]}},
+            {"from": "jason", "at": T2, "text": "a"},
+            *({"from": "alice", "at": T2, "text": str(i)} for i in range(6))]
+    assert chat_reactions.context_lines(msgs, "jason", 5) == ['  Jason reacted ❤️ to your message "old one"']
+    msgs.append({"from": "jason", "at": Q2, "text": "b"})
+    assert chat_reactions.context_lines(msgs, "jason", 5) == []
+
+
+# ------------------------------------------------ status-chat --react
+
+
+def cli(cfg, monkeypatch, *args):
+    monkeypatch.setenv("STATUS_DIR", str(cfg.status_dir))
+    return main_chat(list(args))
+
+
+def test_alice_reacts_from_the_command_line(site, monkeypatch, capsys):
+    cfg, port = site
+    seed_chat(cfg)
+    say(cfg, "jason", Q1, "thanks")
+    rows = cfg.chat_log.read_text()
+    assert cli(cfg, monkeypatch, "--react", "👍") == 0
+    assert cli(cfg, monkeypatch, "--react", "❤️", "--at", T1) == 0
+    msgs = get_msgs(port)
+    assert msgs[2]["reactions"]["👍"][0]["from"] == "alice"
+    assert list(msgs[0]["reactions"]) == ["❤️"]
+    assert cfg.chat_log.read_text() == rows and surfaces(cfg) == []
+    assert cli(cfg, monkeypatch, "--react", "👍", "--at", T2) == 1  # her own message
+    for bad in ("sounds good", "ok", ""):
+        assert cli(cfg, monkeypatch, "--react", bad) == 2
+    capsys.readouterr()
+
+
+def test_alice_reacts_to_what_she_has_read(site, monkeypatch):
+    cfg, port = site
+    seed_chat(cfg)
+    now = server.now_iso()
+    with open(cfg.chat_log, "a") as f:
+        f.write(json.dumps({"from": "jason", "at": now, "text": "still waiting", "queued": True}) + "\n")
+    assert cli(cfg, monkeypatch, "--react", "👍") == 0
+    msgs = get_msgs(port)
+    assert "reactions" in msgs[0] and "reactions" not in msgs[2]
+
+
+def test_stream_announces_a_reaction(site):
+    cfg, port = site
+    seed_chat(cfg)
+
+    class Out(list):
+        write = list.append
+
+        def flush(self):
+            pass
+
+    out = Out()
+    t = threading.Thread(target=chat_shim.stream_chat, args=(out, cfg),
+                         kwargs={"poll_interval": 0.05, "max_seconds": 0.8})
+    t.start()
+    time.sleep(0.3)
+    react(port, at=T2)
+    t.join()
+    assert out == [b'data: {"type": "section.update", "name": "chat"}\n\n']
