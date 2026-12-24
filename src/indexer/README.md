@@ -34,9 +34,38 @@ python3 build_index.py --check && python3 build_index.py
 python3 build_index.py --vault /path/to/vault --db /path/to/index.db
 ```
 
-Stdlib-only: `sqlite3` + a hand-rolled minimal YAML frontmatter parser
+Stdlib-only (apart from the optional `vectors.py` below): `sqlite3` + a hand-rolled minimal YAML frontmatter parser
 (`yaml_lite.py`). No `pyyaml` or `python-frontmatter` dependency, so the
 indexer runs in any Python 3.10+ environment without venv ceremony.
+
+## Searching by meaning (optional)
+
+`vectors.py` keeps a second index beside this one, so that the lookup before
+each reply can find a note that says the same thing in other words. It is off
+by default. To turn it on:
+
+```bash
+# Once, in the container. Downloads about 80 MB, then reads every note:
+# roughly 20 minutes for 7,500 notes on an idle machine. Safe to interrupt.
+cd ~/alice/src && python3 -m indexer.vectors --setup
+```
+
+Then set `speaking.cue_runner.semantic` to `true` in `alice.config.json` (the
+lookup itself, `cue_runner.enabled`, must be on too) and reload the daemon.
+
+- **Private.** The model runs on this machine's processor. Setup downloads
+  Python packages and the model; no note or message is sent anywhere.
+- **Up to date.** Each rebuild of the word index also processes the notes that
+  changed. Moving a note costs nothing. The vault is only read.
+- **Optional.** If the packages, model or vectors are missing, more than a day
+  behind, or take longer than 250 ms, the lookup uses word search alone.
+  `cue-runner-events.jsonl` says which, in `meaning`.
+- **Small vaults** gain little: below about 25 notes nothing can stand out
+  enough to be shown.
+
+Everything is in `semantic/` next to the index, about 240 MB. Delete it to undo
+the setup. After an image update that changes the Python version, run
+`--setup` again.
 
 ## Schema
 

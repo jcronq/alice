@@ -38,6 +38,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vectors  # noqa: E402
 from yaml_lite import extract_wikilinks, split_frontmatter  # noqa: E402
 
 
@@ -680,6 +681,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if needs_rebuild(vault, db) else 1
 
     stats = build(vault, db)
+    if not args.cozylobe:
+        vectors.sync_after_rebuild(vault, db)
     if not args.quiet:
         print(json.dumps(stats, indent=2))
     return 0
