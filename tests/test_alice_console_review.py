@@ -84,6 +84,8 @@ def file_url(cfg, i=0):
 def test_signed_out_gets_the_login_page_and_nothing_else(cfg, client):
     r = client.get("/review/voice", follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == "/login?next=/review/voice"
+    assert client.get("/?m=r7", follow_redirects=False).headers["location"] == "/login?next=/%3Fm%3Dr7%23chat"
+    assert client.get("/", follow_redirects=False).headers["location"] == "/login"
     # Known or not, the answer is the same.
     assert client.get("/review/nothing-here", follow_redirects=False).status_code == 302
     for path in ("/api/review/voice", file_url(cfg)):

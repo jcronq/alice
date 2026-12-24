@@ -41,11 +41,22 @@ self.addEventListener("notificationclick", (event) => {
       const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const c of wins) {
         if (new URL(c.url).origin !== self.location.origin) continue;
-        // An open console: bring it forward and let push.js jump to the row.
+        // An open console: bring it forward and let push.js go there. The
+        // sign-in page runs no push.js: open the target, which asks for
+        // sign-in and comes back to it.
+        if (new URL(c.url).pathname === "/login") {
+          try {
+            await c.navigate(target.href);
+            await c.focus();
+            return;
+          } catch {
+            break;
+          }
+        }
         try {
           await c.focus();
         } catch {}
-        c.postMessage({ type: "alice-push-open", msg_id: data.msg_id || "" });
+        c.postMessage({ type: "alice-push-open", msg_id: data.msg_id || "", url: target.pathname });
         return;
       }
       await self.clients.openWindow(target.href);

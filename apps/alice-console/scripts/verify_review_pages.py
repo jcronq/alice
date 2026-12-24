@@ -193,14 +193,35 @@ async def run(base: str, cfg, out: Path, item: str) -> None:
             await page.wait_for_selector('[data-testid="review-settled"]')
             check("slower, please" in await page.inner_text("#review-ask"), f"{tag}: and still does after a reload")
 
+            # A tapped alert, with the console open: the service worker's message.
+            await page.goto(f"{base}/#chat")
+            await page.wait_for_selector("#profileBtn")
+            await page.wait_for_timeout(500)
+            await page.evaluate("""u => navigator.serviceWorker.dispatchEvent(
+                new MessageEvent('message', {data: {type: 'alice-push-open', msg_id: 'm1', url: u}}))""", f"/review/{slug}")
+            await page.wait_for_selector('[data-testid="review-settled"]')
+            check(page.url == f"{base}/review/{slug}", f"{tag}: a tapped alert opens the page")
+            alert = await browser.new_context(viewport={"width": w, "height": h})
+            signed_out = await alert.new_page()
+            await signed_out.goto(f"{base}/?m=m1")
+            await signed_out.wait_for_selector("#loginForm")
+            await sign_in(signed_out)
+            await signed_out.wait_for_selector("#profileBtn")
+            check(signed_out.url.startswith(f"{base}/#chat"), f"{tag}: signed out, an alert comes back to the chat ({signed_out.url})")
+            await alert.close()
+
             await page.goto(f"{base}/review/not-there")
             await page.wait_for_selector("text=There is nothing to review here any more.")
             if item:
                 await page.goto(f"{base}/review/{item}")
                 await page.wait_for_selector(".review-file")
                 n = await page.locator(".review-file").count()
-                got = await page.locator(".review-file audio").nth(n - 1).evaluate(PLAY)
-                check(got["t0"] > 0.2 and got["t1"] > got["to"], f"{tag}: {item}: {n} files, the last one plays and seeks {got}")
+                if await page.locator(".review-file audio").count():
+                    got = await page.locator(".review-file audio").last.evaluate(PLAY)
+                    check(got["t0"] > 0.2 and got["t1"] > got["to"], f"{tag}: {item}: the last clip plays and seeks {got}")
+                sizes = await page.locator(".review-file img").evaluate_all(
+                    "l => Promise.all(l.map(async i => { i.loading = 'eager'; await i.decode(); return i.naturalWidth; }))")
+                check(all(sizes), f"{tag}: {item}: {n} files, pictures load {sizes}")
                 await page.evaluate("scrollTo(0, 0)")
                 await whole_page(page, out / f"{tag}-{item}.png")
             check(not errors, f"{tag}: no script errors {errors}")

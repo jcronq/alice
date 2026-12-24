@@ -318,6 +318,19 @@ def preview(row: dict[str, Any], limit: int = PREVIEW_CHARS) -> str:
     return text
 
 
+# A review page, on the console or on the status site.
+_REVIEW_LINK_RE = re.compile(r"https?://[^\s/]+/(?:review/|\?p=review-)([a-z0-9][a-z0-9-]*)", re.I)
+
+
+def target_for(row: dict[str, Any], msg_id: str) -> str:
+    """Where a tap goes: the review page the message is about, when it links to
+    exactly one, else the message in the chat."""
+    slugs = {s.lower() for s in _REVIEW_LINK_RE.findall(str(row.get("text") or ""))}
+    if len(slugs) == 1:
+        return f"/review/{slugs.pop()}"
+    return f"/?m={msg_id}#chat" if msg_id else "/#chat"
+
+
 def payload_for(row: dict[str, Any]) -> dict[str, Any]:
     msg_id = str(row.get("id") or "")
     return {
@@ -325,7 +338,7 @@ def payload_for(row: dict[str, Any]) -> dict[str, Any]:
         "body": preview(row),
         "tag": TAG,
         "msg_id": msg_id,
-        "url": "/?m=" + msg_id + "#chat" if msg_id else "/#chat",
+        "url": target_for(row, msg_id),
     }
 
 

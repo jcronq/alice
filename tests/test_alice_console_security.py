@@ -116,6 +116,11 @@ def test_every_route_needs_a_session_except_allowlist(auth):
         for method in methods - {"HEAD", "OPTIONS"}:
             # PUBLIC_PREFIXES (the shared chat bundle) — e.g. the
             # alice-chat.js route that versions its module imports.
+            if concrete.startswith("/review/"):   # the page itself: sign-in, nothing else
+                r = c.request(method, concrete, follow_redirects=False)
+                assert (r.status_code, r.headers["location"]) == (302, f"/login?next={concrete}"), f"{method} {path}"
+                assert not r.content
+                continue
             if concrete in PUBLIC or concrete.startswith(sec.PUBLIC_PREFIXES):
                 continue
             seen += 1

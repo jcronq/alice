@@ -3221,12 +3221,15 @@ app.router.routes.insert(0, app.router.routes.pop())
 
 @app.get("/", include_in_schema=False)
 async def index(
+    m: str = "",
     session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
 ) -> Response:
     # If no session cookie, redirect to /login so Jason lands on the
     # form; the SPA otherwise 401s every /api call and shows nothing.
     if not _session_ok(session):
-        return RedirectResponse(url="/login", status_code=302)
+        # ``?m=<row>``: a tapped alert; the sign-in comes back to that message.
+        back = f"?next=/%3Fm%3D{m}%23chat" if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", m) else ""
+        return RedirectResponse(url=f"/login{back}", status_code=302)
     return HTMLResponse(versioned_html("index.html"), headers={"Cache-Control": _NO_CACHE})
 
 
