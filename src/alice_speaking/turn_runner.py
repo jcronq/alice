@@ -69,6 +69,7 @@ from .pipeline.handlers import (
 )
 from .pipeline.drafts import TRACE_TRANSPORTS, DraftStreamer, draft_channel_for
 from .retrieval import CueContext, CueQuery, build_cue_context
+from .retrieval.note_search import index_path
 from status_site.chat_status import ChatStatusWriter
 from status_site.chat_trace import ChatTraceWriter
 from .silent_ack import reply_was_attempted
@@ -269,6 +270,7 @@ def _write_watchdog_sentinel(reason: str) -> None:
 # tools (Alice's send_message, resolve_surface, etc.) get appended
 # at spec-build time.
 BUILTIN_TOOLS = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch"]
+SEARCH_NOTES_TOOL = "mcp__alice__search_notes"
 
 
 # Pre-turn hygiene visibility (Option A per thinking's 2026-07-22
@@ -685,6 +687,26 @@ class TurnRunner:
 
     # ------------------------------------------------------------------
     # Cue runner (pre-turn vault retrieval)
+
+    def _with_search_note(self, prompt: str, *, voice: bool) -> str:
+        """Add when to use ``search_notes``, in turns where it works.
+
+        It goes in the prompt because Claude Code holds MCP tools back until
+        the model asks for them, so the tool's own description isn't read.
+        """
+        if SEARCH_NOTES_TOOL not in self._custom_tool_names:
+            return prompt
+        cue_cfg = self._cfg.speaking.get("cue_runner") or {}
+        if not index_path(cue_cfg, self._cfg.mind_dir).exists():
+            return prompt  # a new Alice, with no notes to search yet
+        from prompts import load as load_prompt
+
+        note = load_prompt(
+            "speaking.search_notes",
+            voice=voice,
+            load_first=self._backend.harness != "pi-mono",
+        )
+        return f"{prompt}\n\n{note.strip()}"
 
     async def _build_cue_packet(self, query: CueQuery) -> CueContext:
         """Query ``cortex-index.db`` and return a vault-context bundle.
@@ -1119,6 +1141,8 @@ class TurnRunner:
                 self._pending_preamble = (
                     cue_ctx.text + "\n\n" + (self._pending_preamble or "")
                 )
+        if cue_query and not cue_query.stranger and not silent:
+            prompt = self._with_search_note(prompt, voice=voice_mode is not None)
         final_prompt = self.compose_prompt(prompt)
         self._begin_drafts(turn_id, silent=silent)
         thinking = thinking_for_voice_mode(voice_mode)

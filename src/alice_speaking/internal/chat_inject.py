@@ -75,6 +75,21 @@ class ChatInject:
     text: str
 
 
+_OTHERS_RE = re.compile(
+    r"^(voice_mode:\s*(table|counselor)|speaker:\s*(multiple|unknown|unconfirmed:.*))\s*$",
+    re.M,
+)
+
+
+def others_may_hear(inj: ChatInject) -> bool:
+    """True when the message was spoken with other people in the room, or by a
+    voice nobody enrolled. An unreadable surface counts too."""
+    try:
+        return bool(_OTHERS_RE.search(inj.surface.read_text().split("\n---", 1)[0]))
+    except OSError:
+        return True
+
+
 def request_path(surface_dir: pathlib.Path, message_at: str) -> pathlib.Path:
     return _claim_module().inject_request_path(surface_dir, message_at)
 

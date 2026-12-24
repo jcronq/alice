@@ -31,6 +31,7 @@ from . import (
     inner,
     memory,
     messaging,
+    search_notes,
     workers,
 )
 
@@ -106,6 +107,7 @@ def build(
     worker_lister: Optional[workers.ListCallable] = None,
     note_principal: Optional[Callable[[], Optional[str]]] = None,
     current_acl: Optional[messaging.CurrentACL] = None,
+    may_see_notes: Optional[search_notes.MaySeeNotes] = None,
 ) -> tuple[
     dict[str, McpSdkServerConfig],
     list[str],
@@ -158,6 +160,11 @@ def build(
             workers.build(
                 steer=worker_steer, lister=worker_lister, personae=personae
             )
+        )
+    if may_see_notes is not None:
+        # Without someone to ask who is reading, there is no tool.
+        tool_list.extend(
+            search_notes.build(cfg, may_see_notes=may_see_notes, personae=personae)
         )
     server = create_sdk_mcp_server(name=SERVER_NAME, version="0.1.0", tools=tool_list)
     # Agent SDK scopes MCP tools as `mcp__<server>__<tool>` in allowed_tools.

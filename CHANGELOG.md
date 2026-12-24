@@ -38,6 +38,12 @@ take her out of group chats. Alice on Claude was not affected.
 - **No more false "can't reach your assistant".** If your Signal messages reach
   her through another household's Alice, a slow answer is no longer reported as
   a lost message. Both sides need this version for the full benefit.
+- **She can look things up in her own notes.** When a message leans on something
+  from before, or she is about to state a fact about you or your house, she
+  searches what she has written down first. It only works where everyone reading
+  the reply may see those notes: never in a group, for other people, or for a
+  voice she doesn't know. For direct messages, list who may in
+  `speaking.cue_runner.private_principals`.
 - **More ways to reach her.** Signal group chats, Note to Self if she shares
   your own number, Gmail, and a network connection for apps you write yourself.
 - **Signal shortcuts** such as `/status` and `/recall`. For now they only work
