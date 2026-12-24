@@ -138,5 +138,9 @@ def install(monkeypatch, tmp_path: pathlib.Path, url: str) -> None:
     monkeypatch.setenv("DISABLE_AUTOUPDATER", "1")
     # Newer CLIs hold MCP tools back until the model searches for them.
     monkeypatch.setenv("ENABLE_TOOL_SEARCH", "false")
-    for name in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE"):
+    # Other tests leave a provider choice behind in the environment.
+    for name in (
+        "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE",
+        "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "AWS_REGION", "AWS_PROFILE",
+    ):
         monkeypatch.delenv(name, raising=False)
