@@ -7,8 +7,10 @@ in the prompt:
 1. Full-text search for the message, plus Alice's previous reply at a lower
    weight. Chat messages lean on what was just said ("is it back up?").
 2. Notes from folders that are mostly history rank a little lower.
-3. (Optional, off) an LLM reranks the candidates.
-4. The top notes go into a reference packet, each with its best passage
+3. (Optional, off) notes close in meaning to the message (:mod:`.semantic`)
+   are merged in.
+4. (Optional, off) an LLM reranks the candidates.
+5. The top notes go into a reference packet, each with its best passage
    (:mod:`.excerpt`), and their ``access_count`` is bumped in the
    background.
 
@@ -39,6 +41,9 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from indexer.vectors import passages
+
+from . import semantic
 from .excerpt import best_passage, contains_all
 
 
@@ -63,6 +68,18 @@ MIN_QUERY_WORDS = 2
 #: the vault fits gets no packet. Tuned on a vault of about 7,500 notes; BM25 scores
 #: are lower in a small vault, so set ``cue_runner.min_score`` there.
 MIN_SCORE = 14.0
+#: Merging word search with meaning search, by rank: 1 / (_RANK_OFFSET + rank),
+#: with meaning counting MEANING_WEIGHT as much. A note that does not pass the
+#: word rule above is still kept if its meaning stands out from the vault by
+#: MIN_STRENGTH standard deviations. Chosen on the tuning messages.
+MEANING_WEIGHT = 0.5
+MIN_STRENGTH = 4.4
+#: With meaning search on, word matches must also score this much per word of
+#: the message, because long ones reach MIN_SCORE on common words alone. This
+#: helps word search on its own too, and gives most of the gain in staying
+#: quiet; it is applied only here so that the default doesn't change.
+MIN_SCORE_PER_WORD = 1.75
+_RANK_OFFSET = 60
 #: Search with at most this many distinct words, so a pasted wall of text
 #: stays inside the time budget.
 _MAX_QUERY_WORDS = 64
@@ -420,13 +437,15 @@ def _search(
     line_cap: int,
     min_score: float,
     excluded: frozenset[str] = frozenset(),
+    meaning: list[semantic.Hit] | None = None,
 ) -> list[_Candidate]:
     """Rank notes for a message. Synchronous; run it in a thread.
 
     A note's score is its BM25 score for the message plus
     ``CONTEXT_WEIGHT`` times its score for the previous reply, times its
     folder's weight. A note is kept if it scores ``min_score`` or contains
-    every word of the message.
+    every word of the message. ``meaning`` adds notes found by meaning; see
+    ``MEANING_WEIGHT``.
     """
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
@@ -440,6 +459,17 @@ def _search(
             )
             return {rowid: -rank for rowid, rank in rows}  # ranks are negative
 
+        def notes(column: str, values: list[Any]) -> list[tuple[int, str, str]]:
+            marks = ",".join("?" * len(values))
+            return [
+                row
+                for row in conn.execute(
+                    f"SELECT rowid, slug, path FROM notes WHERE {column} IN ({marks})",
+                    values,
+                )
+                if row[1] not in excluded
+            ]
+
         # The previous reply only reorders notes the message itself matches,
         # so small talk after a long reply doesn't look that reply up again.
         context = bm25(context_words)
@@ -447,31 +477,51 @@ def _search(
             rowid: score + CONTEXT_WEIGHT * context.get(rowid, 0.0)
             for rowid, score in bm25(query_words).items()
         }
-        if not scores:
-            return []
-        marks = ",".join("?" * len(scores))
-        ranked = sorted(
-            (
-                (scores[rowid] * FOLDER_WEIGHTS.get(path.split("/")[0], 1.0), rowid)
-                for rowid, slug, path in conn.execute(
-                    f"SELECT rowid, slug, path FROM notes WHERE rowid IN ({marks})",
-                    list(scores),
-                )
-                if slug not in excluded
-            ),
-            reverse=True,
-        )[:limit]
+        scores = {
+            rowid: scores[rowid] * FOLDER_WEIGHTS.get(path.split("/")[0], 1.0)
+            for rowid, _, path in notes("rowid", list(scores))
+        }
+        ranked = sorted(scores, key=lambda rowid: (scores[rowid], rowid), reverse=True)
+
+        hits: dict[int, semantic.Hit] = {}
+        if meaning is not None:
+            min_score = max(min_score, MIN_SCORE_PER_WORD * len(query_words))
+            # The vectors can lag the index a little: notes that are gone
+            # drop out here.
+            rowids = {path: rowid for rowid, _, path in notes("path", [h.path for h in meaning])}
+            hits = {rowids[h.path]: h for h in meaning if h.path in rowids}
+            merged: dict[int, float] = {}
+            for order, weight in ((ranked[: semantic.LIMIT], 1.0), (hits, MEANING_WEIGHT)):
+                for rank, rowid in enumerate(order, start=1):
+                    merged[rowid] = merged.get(rowid, 0.0) + weight / (_RANK_OFFSET + rank)
+            ranked = sorted(merged, key=lambda rowid: (merged[rowid], rowid), reverse=True)
+
         out: list[_Candidate] = []
-        for score, rowid in ranked:
+        for rowid in ranked[:limit]:
             slug, title, path, body = conn.execute(
                 "SELECT slug, title, path, body FROM notes WHERE rowid = ?", (rowid,)
             ).fetchone()
-            if score < min_score and not contains_all(
-                f"{title} {body}", query_words
-            ):
+            title, body = title or slug, body or ""
+            score = scores.get(rowid, 0.0)
+            by_words = score >= min_score or (
+                rowid in scores and contains_all(f"{title} {body}", query_words)
+            )
+            hit = hits.get(rowid)
+            if not by_words and (hit is None or hit.strength < MIN_STRENGTH):
                 continue
-            lines = best_passage(body or "", query_words + context_words, line_cap)
-            out.append(_Candidate(slug, title or slug, path or "", score, lines))
+            first = 1
+            text = body
+            if not by_words and hit is not None:
+                # Show the part that matched; it may share no word with the
+                # message. The note may have been shortened since.
+                parts = passages(title, body)
+                if hit.passage < len(parts) and parts[hit.passage][0]:
+                    first, last, _ = parts[hit.passage]
+                    text = "\n".join(body.split("\n")[first - 1 : last])
+            lines = best_passage(text, query_words + context_words, line_cap)
+            for line in lines:
+                line["n"] += first - 1
+            out.append(_Candidate(slug, title, path or "", score, lines))
         return out
     finally:
         conn.close()
@@ -719,6 +769,9 @@ async def build_cue_context(
 
         top_n = int(cfg.get("top_n", _DEFAULT_TOP_N))
         rerank = bool((cfg.get("reranker") or {}).get("enabled", False))
+        hits, meaning = None, "off"
+        if cfg.get("semantic", False) is True:
+            hits, meaning = await semantic.search(resolved_db, query)
         try:
             candidates = await asyncio.wait_for(
                 asyncio.to_thread(
@@ -730,6 +783,7 @@ async def build_cue_context(
                     line_cap=int(cfg.get("per_note_line_cap", _DEFAULT_LINE_CAP)),
                     min_score=float(cfg.get("min_score", MIN_SCORE)),
                     excluded=frozenset(context_slugs),
+                    meaning=hits,
                 ),
                 timeout=cfg.get("timeout_ms", _DEFAULT_TIMEOUT_MS) / 1000.0,
             )
@@ -737,7 +791,7 @@ async def build_cue_context(
             await log_event("cue_runner_empty", reason="timeout")
             return _EMPTY_CUE_CONTEXT
         if not candidates:
-            await log_event("cue_runner_empty", reason="no_match")
+            await log_event("cue_runner_empty", reason="no_match", meaning=meaning)
             return _EMPTY_CUE_CONTEXT
         if rerank:
             candidates = await _call_reranker(query, candidates, cfg)
@@ -755,6 +809,7 @@ async def build_cue_context(
             "cue_runner_match",
             top_n=top_n,
             packet_tokens_est=len(packet) // 4,
+            meaning=meaning,
             candidates=[{"slug": c.slug, "score": c.score} for c in final],
         )
         return CueContext(

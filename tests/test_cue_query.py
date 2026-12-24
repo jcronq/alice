@@ -26,7 +26,7 @@ from alice_speaking.domain.principals import (
 from alice_speaking.domain.turn_log import Turn
 from alice_speaking.internal.background_task import BackgroundTaskCompleteEvent
 from alice_speaking.internal.surfaces import SurfaceEvent
-from alice_speaking.retrieval import cue_query, cue_runner
+from alice_speaking.retrieval import cue_query, cue_runner, semantic
 from alice_speaking.retrieval.cue_query import CueQuery
 from alice_speaking.retrieval.cue_runner import CueContext
 from alice_speaking.transports.base import ChannelRef, InboundMessage, Principal
@@ -332,6 +332,56 @@ def test_several_voices_in_one_clip_get_no_lookup(turn, tmp_path):
     (tmp_path / ".chat.jsonl").write_text(json.dumps(row) + "\n")
     kw = dict(status_dir=tmp_path, message_at=SENT, thread=None)
     assert cue_query.for_chat_surface(turn.ctx, **kw) is None
+
+
+@pytest.fixture
+def meanings(turn, monkeypatch, tmp_path):
+    """The real lookup with meaning search on; records what it is asked."""
+    asked = []
+
+    async def search(db_path, text):
+        asked.append(text)
+        return None, "off"
+
+    db = tmp_path / "cortex-index.db"
+    db.touch()
+    monkeypatch.setattr(tr_mod, "build_cue_context", cue_runner.build_cue_context)
+    monkeypatch.setattr(semantic, "search", search)
+    turn.daemon.cfg.speaking["cue_runner"].update(semantic=True, db_path=str(db))
+    return asked
+
+
+def test_meaning_search_gets_only_the_message(turn, meanings):
+    asyncio.run(_dispatch.handle_signal(turn.ctx, [_signal(OWNER, MESSAGE)]))
+    assert meanings == [MESSAGE]
+
+
+@pytest.mark.parametrize(
+    "readers",
+    ["group", "group-of-friend", "friend", "partner", "table", "counselor", "job"],
+)
+def test_meaning_search_never_runs_when_others_read_the_reply(
+    turn, meanings, tmp_path, readers
+):
+    if readers in ("table", "counselor"):
+        event = _chat_surface(tmp_path, turn, voice=True, voice_mode=readers)
+        asyncio.run(_dispatch.handle_surface(turn.ctx, event))
+    elif readers == "job":
+        event = BackgroundTaskCompleteEvent(
+            handle="bg-1",
+            description=MESSAGE,
+            result_text="done",
+            is_error=False,
+            channel=None,
+            principal_name="Fran",
+        )
+        asyncio.run(_dispatch.handle_background_task_complete(turn.ctx, event))
+    else:
+        source = {"group": OWNER, "partner": PARTNER}.get(readers, FRIEND)
+        env = {"group_id": GROUP} if readers.startswith("group") else {}
+        event = _signal(source, "Alice " + MESSAGE, **env)
+        asyncio.run(_dispatch.handle_signal(turn.ctx, [event]))
+    assert turn.prompts and meanings == []
 
 
 def test_turn_without_a_query_never_searches_the_prompt(turn):

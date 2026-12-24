@@ -127,6 +127,10 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         # Leave out notes that match more weakly than this (BM25; tuned on a
         # vault of ~7,500 notes, a small vault needs a lower value).
         "min_score": 14.0,
+        # Also search by meaning, with a small model on this machine's CPU.
+        # Run ``python3 -m indexer.vectors --setup`` once first; without it,
+        # or whenever it can't answer in time, word search is used alone.
+        "semantic": False,
         # Consecutive lines of the best passage shown per note.
         "per_note_line_cap": 3,
         "packet_token_ceiling": 1000,
