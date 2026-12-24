@@ -52,7 +52,16 @@ is appended to ``--tools``. Discovery lives in
 :mod:`kernels.pi.mcp_bridge`; events ``pi_mcp_bridge`` /
 ``pi_mcp_server_unreachable``. No config file → no change. This is
 independent of ``KernelSpec.mcp_servers`` (in-process SDK servers),
-which is still dropped with ``pi_spec_field_dropped``.
+which goes through the tool bridge below.
+
+Alice's own tools and permission gate (2026-12-23): when the spec carries
+in-process ``mcp_servers`` or a ``PreToolUse`` hook, the run gets a
+:class:`kernels.tool_bridge.ToolBridge` and ``extensions/alice-bridge.js``.
+The model sees the same ``mcp__alice__*`` tools as on Claude Code, and
+every tool call — pi's built-ins too — is put to the same hook first, so
+group-chat limits, worker dispatch and background commands behave the
+same. If the gate has not reported in by the time the agent starts, the
+run is killed before the model can call anything.
 
 Mid-turn steering (2026-12-16): Claude Code turns get same-channel
 follow-ups via the speaking daemon's PostToolUse hook; ``hooks`` is
@@ -102,7 +111,7 @@ import pathlib
 import time
 from dataclasses import replace as _dc_replace
 from importlib import resources
-from typing import Any, Callable, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 from core.events import EventEmitter
 from core.private_prompt import private_prompt_dir as _private_prompt_dir
@@ -113,15 +122,23 @@ from core.kernel import (
     ThinkingLevel,
 )
 
+from ..harness_tools import harness_server
+from ..tool_bridge import HARNESS_SERVER, ToolBridge
 from . import mcp_bridge as _mcp_bridge
 from . import transport as _transport_mod
 from .models_staging import ensure_pi_models_json
+from .plan_errors import classify as _classify_plan_error
 from .steer import STEER_DIR_ENV, PiSteerInbox
 from .transport import stream_pi_events
 from .translator import PiEventTranslator
 
 
-__all__ = ["PiKernel", "PiTurnStalled", "pi_session_exists"]
+__all__ = ["PiGateMissing", "PiKernel", "PiTurnStalled", "pi_session_exists"]
+
+
+class PiGateMissing(RuntimeError):
+    """The permission gate extension did not load into pi, or pi doesn't ask
+    it. The run is stopped."""
 
 
 class PiTurnStalled(Exception):
@@ -184,6 +201,11 @@ class _StallWatch:
         if window <= 0:
             return None
         return max(0.0, self.last + window - self._clock())
+
+
+# Events pi may send before the agent runs. Anything later without the
+# permission gate loaded stops the run.
+_PRE_AGENT_EVENTS = frozenset({"session", "entry_appended", "session_info_changed"})
 
 
 # Close-out budget — when the main wake trips its max_seconds, fire ONE
@@ -314,8 +336,8 @@ def _normalize_pi_model(model: str) -> str:
 
 
 # Map Alice's Claude-Code-style tool names to pi-coding-agent's
-# lowercase tool names. WebFetch / WebSearch have no pi equivalent
-# and get dropped silently (pi extensions can add them later).
+# lowercase tool names. WebFetch / WebSearch have no pi equivalent; the
+# tool bridge serves them (see :mod:`kernels.harness_tools`).
 _PI_TOOL_NAME_MAP: dict[str, Optional[str]] = {
     "Bash": "bash",
     "Read": "read",
@@ -327,11 +349,13 @@ _PI_TOOL_NAME_MAP: dict[str, Optional[str]] = {
     "Ls": "ls",
     "WebFetch": None,  # not available in pi
     "WebSearch": None,  # not available in pi
-    # Alice's speaking outbox is MCP-backed in Claude Code. Pi has no
-    # MCP client, so PiKernel loads a tiny native extension with the same
-    # tool name and TurnRunner handles the emitted tool call.
+    # Only when no in-process server provides it: a tiny native extension
+    # with the same tool name, whose calls TurnRunner carries out.
     "mcp__alice__send_message": "send_message",
 }
+
+# signal-cli can hang; the model should hear about it rather than wait.
+_BRIDGE_TOOL_TIMEOUTS = {"mcp__alice__send_message": 45.0}
 
 
 # KernelSpec fields PiKernel cannot honor (Anthropic-SDK-only) and
@@ -341,11 +365,12 @@ _PI_TOOL_NAME_MAP: dict[str, Optional[str]] = {
 # pi backend is exactly the trap that hid the ``run_experiment``
 # MCP-tool wiring bug from us for days. New Anthropic-only fields
 # added to :class:`KernelSpec` should be appended here.
-_PI_UNSUPPORTED_SPEC_FIELDS: tuple[str, ...] = (
-    "mcp_servers",
-    "hooks",
-    "permission_mode",
-)
+_PI_UNSUPPORTED_SPEC_FIELDS: tuple[str, ...] = ("permission_mode",)
+
+# Hook events the tool bridge runs. Any other event in ``spec.hooks`` is
+# reported as dropped. (PostToolUse only feeds mid-turn messages in, which
+# on pi is the steer inbox's job.)
+_PI_SUPPORTED_HOOKS = frozenset({"PreToolUse"})
 
 
 def _summarize_dropped_value(value: Any) -> str:
@@ -440,9 +465,8 @@ class PiKernel:
         """Emit ``pi_spec_field_dropped`` once per Anthropic-only field
         the caller populated.
 
-        PiKernel silently ignores fields like ``mcp_servers`` and
-        ``hooks`` because pi has no equivalent — but "silently" is
-        the trap. The ``run_experiment`` MCP tool was wired into
+        Dropping a field pi has no equivalent for is fine; dropping it
+        silently is the trap. The ``run_experiment`` MCP tool was wired into
         ``mcp_servers``, PiKernel ignored it, no signal surfaced, and
         thinking failed to call the tool for days. One event per
         populated drop-field gives the next victim something to grep
@@ -457,6 +481,13 @@ class PiKernel:
                 field=field_name,
                 value_summary=_summarize_dropped_value(value),
             )
+        for event in spec.hooks or {}:
+            if event not in _PI_SUPPORTED_HOOKS:
+                self._emit(
+                    "pi_spec_field_dropped",
+                    field=f"hooks.{event}",
+                    value_summary=_summarize_dropped_value(spec.hooks[event]),
+                )
 
     async def run(
         self,
@@ -515,6 +546,13 @@ class PiKernel:
             if spec.closeout_on_timeout:
                 await self._run_closeout(spec)
             return translator.to_kernel_result(error="timeout", is_error=True)
+        except RuntimeError as exc:
+            # Not signed in: pi exits before it starts, so there is no
+            # errored message to translate. Same outcome as one, though.
+            if _classify_plan_error(str(exc)) is None:
+                raise
+            self._emit("pi_backend_error", stop_reason="exit", message=str(exc))
+            return translator.to_kernel_result(error=str(exc), is_error=True)
 
         return translator.to_kernel_result()
 
@@ -569,6 +607,47 @@ class PiKernel:
         private per-turn dir that is removed on pi's first event and,
         unconditionally, when this returns / raises / is cancelled.
         """
+        async with self._open_bridge(spec) as bridge:
+            await self._launch_bridged(
+                prompt, spec, translator, handlers, bridge, steer=steer
+            )
+
+    @contextlib.asynccontextmanager
+    async def _open_bridge(self, spec: KernelSpec) -> AsyncIterator[Optional[ToolBridge]]:
+        """The run's tool bridge, or None when the spec needs neither
+        Alice's tools, nor a gate, nor a stand-in for a Claude built-in."""
+        servers = dict(spec.mcp_servers or {})
+        gated = bool((spec.hooks or {}).get("PreToolUse"))
+        extras = harness_server(
+            spec.allowed_tools or [],
+            hooks=spec.hooks,
+            cwd=str(spec.cwd) if spec.cwd is not None else None,
+        )
+        if extras is not None:
+            servers[HARNESS_SERVER] = extras.config
+        if not servers and not gated:
+            yield None
+            return
+        async with ToolBridge(
+            servers,
+            hooks=spec.hooks,
+            allowed_tools=[*(spec.allowed_tools or []), *(extras.names if extras else [])],
+            cwd=str(spec.cwd) if spec.cwd is not None else None,
+            emit=self._emit,
+            tool_timeouts=_BRIDGE_TOOL_TIMEOUTS,
+        ) as bridge:
+            yield bridge
+
+    async def _launch_bridged(
+        self,
+        prompt: str,
+        spec: KernelSpec,
+        translator: PiEventTranslator,
+        handlers: list[BlockHandler],
+        bridge: Optional[ToolBridge],
+        *,
+        steer: bool,
+    ) -> None:
         with _private_prompt_dir() as private:
             append_path: Optional[str] = None
             if spec.append_system_prompt:
@@ -576,7 +655,10 @@ class PiKernel:
                     "append-system-prompt.md", spec.append_system_prompt
                 )
             argv = self._build_argv(
-                spec, steer=steer, append_system_prompt_path=append_path
+                spec,
+                steer=steer,
+                append_system_prompt_path=append_path,
+                bridge=bridge,
             )
             await self._drive(
                 argv,
@@ -585,6 +667,7 @@ class PiKernel:
                 handlers,
                 prompt=prompt,
                 on_first_event=private.cleanup,
+                bridge=bridge,
             )
 
     async def _drive(
@@ -596,6 +679,7 @@ class PiKernel:
         *,
         prompt: str,
         on_first_event: Optional[Callable[[], None]] = None,
+        bridge: Optional[ToolBridge] = None,
     ) -> None:
         cwd = str(spec.cwd) if spec.cwd is not None else None
         env: Optional[dict[str, str]] = None
@@ -610,9 +694,14 @@ class PiKernel:
             env = {**(env or os.environ), STEER_DIR_ENV: str(steer.directory)}
         if spec.env:
             env = {**(env or os.environ), **spec.env}
+        if bridge is not None:
+            env = {**(env or os.environ), **bridge.env}
+        # No version checks or catalog downloads in the middle of a turn.
+        env = {**(env or os.environ), "PI_OFFLINE": "1"}
         events = stream_pi_events(
             argv, cwd=cwd, env=env, stdin_data=prompt.encode("utf-8")
         )
+        gate_reported = False
         watch = _StallWatch(
             spec.stall_seconds, spec.tool_stall_seconds, time.monotonic
         )
@@ -635,6 +724,29 @@ class PiKernel:
                         tool=watch.open_tool,
                     ) from None
                 watch.observe(event)
+                if (
+                    bridge is not None
+                    and not bridge.gate_ready
+                    and not gate_reported
+                    and event.get("type") not in _PRE_AGENT_EVENTS
+                ):
+                    gate_reported = True
+                    self._emit("pi_bridge_missing", gated=bridge.gated)
+                    if bridge.gated:
+                        raise PiGateMissing(
+                            "pi started without its permission gate; turn stopped"
+                        )
+                if (
+                    bridge is not None
+                    and bridge.gated
+                    and event.get("type") == "tool_execution_end"
+                    and not event.get("isError")
+                    and not bridge.was_checked(event.get("toolCallId"))
+                ):
+                    self._emit("pi_gate_bypassed", tool=event.get("toolName"))
+                    raise PiGateMissing(
+                        "pi ran a tool without asking the permission gate; turn stopped"
+                    )
                 if on_first_event is not None:
                     # Pi has finished startup (system prompt files read,
                     # stdin consumed) before it emits anything.
@@ -650,6 +762,7 @@ class PiKernel:
         *,
         steer: bool = True,
         append_system_prompt_path: Optional[str] = None,
+        bridge: Optional[ToolBridge] = None,
     ) -> list[str]:
         """Flags, ids and paths only — NEVER prompt or user content.
 
@@ -666,6 +779,10 @@ class PiKernel:
             "json",
             "-p",  # print mode; the prompt itself arrives on stdin
             "--no-skills",  # disable directory-based discovery
+            # Only the extensions named below: nothing from ~/.pi, the
+            # project, or pi's built-ins (codemode would let the model
+            # reach tools this turn doesn't list).
+            "--no-extensions",
         ]
         # Session persistence + resume. Pi natively stores one JSONL
         # per session under ``--session-dir``; ``--session <id>`` loads
@@ -718,22 +835,35 @@ class PiKernel:
         # against it. No config → None → zero behavior change.
         bridge_names = self._discover_mcp_tools()
 
+        own_names = bridge.tool_names if bridge is not None else []
+        served = {*bridge_names, *own_names}
+        if f"mcp__{HARNESS_SERVER}__WebFetch" in served:
+            served.add("WebFetch")
+        if f"mcp__{HARNESS_SERVER}__WebSearch" in served:
+            served.add("WebSearch")
+
         def _on_tool_drop(name: str) -> None:
-            if name in bridge_names:
+            if name in served:
                 return  # served by the MCP bridge, not lost
             self._emit("pi_tool_dropped", tool=name)
 
         translated = _translate_tools(
-            spec.allowed_tools or [], on_drop=_on_tool_drop
+            [n for n in spec.allowed_tools or [] if n not in own_names],
+            on_drop=_on_tool_drop,
         )
         if "send_message" in translated:
             argv.extend(["--extension", _send_message_extension_path()])
         if steer and self._steer is not None and self._steer.active:
             argv.extend(["--extension", _steer_extension_path()])
+        if bridge is not None:
+            # Before the external bridge: its gate must see every call.
+            argv.extend(["--extension", _alice_bridge_extension_path()])
         if bridge_names:
             argv.extend(["--extension", _mcp_bridge_extension_path()])
-            if translated:
-                translated.extend(n for n in bridge_names if n not in translated)
+        if translated:
+            translated.extend(
+                n for n in [*own_names, *bridge_names] if n not in translated
+            )
         if translated:
             argv.extend(["--tools", ",".join(translated)])
 
@@ -750,12 +880,9 @@ class PiKernel:
         # default to whole-filesystem read access from the user
         # account, so skill bodies referencing absolute paths
         # (e.g. ~/alice-mind/...) still resolve via Read/Bash.
-        # mcp_servers + hooks (Anthropic-only): also dropped, but
-        # NOT silently — PiKernel.run emits one
-        # ``pi_spec_field_dropped`` event per populated field so the
-        # operator notices the trap (see
-        # :meth:`_warn_unsupported_fields` and
-        # :data:`_PI_UNSUPPORTED_SPEC_FIELDS`).
+        # mcp_servers and the PreToolUse hook go through the tool
+        # bridge; anything still unsupported is reported by
+        # :meth:`_warn_unsupported_fields`.
         return argv
 
     def _discover_mcp_tools(self) -> list[str]:
@@ -815,6 +942,10 @@ def _send_message_extension_path() -> str:
 
 def _mcp_bridge_extension_path() -> str:
     return str(resources.files("kernels.pi").joinpath("extensions", "mcp-bridge.js"))
+
+
+def _alice_bridge_extension_path() -> str:
+    return str(resources.files("kernels.pi").joinpath("extensions", "alice-bridge.js"))
 
 
 def _steer_extension_path() -> str:

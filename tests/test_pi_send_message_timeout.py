@@ -43,7 +43,7 @@ async def test_normal_send_returns_result_and_emits_event() -> None:
     events = _CapturingEvents()
     handler = PiSendMessageHandler(sender, events)
     await handler.on_tool_use(
-        "mcp__alice__send_message", {"recipient": "self", "message": "hi"}, "call-1"
+        "send_message", {"recipient": "self", "message": "hi"}, "call-1"
     )
     assert len(events.emitted) == 1
     ev = events.emitted[0]
@@ -90,7 +90,7 @@ async def test_send_message_exception_captured_as_error_result() -> None:
     events = _CapturingEvents()
     handler = PiSendMessageHandler(boom, events)
     await handler.on_tool_use(
-        "mcp__alice__send_message", {"recipient": "self", "message": "x"}, "call-3"
+        "send_message", {"recipient": "self", "message": "x"}, "call-3"
     )
     assert len(events.emitted) == 1
     ev = events.emitted[0]
@@ -113,3 +113,19 @@ async def test_handler_ignores_non_send_message_tools() -> None:
     await handler.on_tool_use("unrelated_tool", {}, "call-4")
     assert sent == []
     assert events.emitted == []
+
+
+@pytest.mark.asyncio
+async def test_bridged_send_is_not_sent_twice() -> None:
+    """The tool bridge already ran ``mcp__alice__send_message``."""
+    calls: list[dict] = []
+
+    async def sender(args: dict) -> dict:
+        calls.append(args)
+        return {"content": []}
+
+    handler = PiSendMessageHandler(sender, _CapturingEvents())
+    await handler.on_tool_use(
+        "mcp__alice__send_message", {"recipient": "self", "message": "hi"}, "c"
+    )
+    assert calls == []

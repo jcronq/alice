@@ -31,6 +31,9 @@ Outbox (v3):
 - The daemon no longer auto-sends the final assistant text. Alice must
   call the ``send_message`` tool explicitly. A turn that closes without
   any send_message call logs a ``missed_reply`` event for auditing.
+  Exception: a Signal turn that ran to a clean end, never tried to send
+  and leaves no question or request unanswered logs ``silent_turn``, and
+  the sender gets a 👍 (see ``silent_ack``).
 """
 
 from __future__ import annotations
@@ -60,6 +63,7 @@ from . import auto_fix as auto_fix_module
 from . import cron_hook as cron_hook_module
 from . import factory as factory_module
 from . import signal_group as signal_group_module
+from . import silent_ack as silent_ack_module
 from . import stage_run_client as stage_run_client_module
 from . import tools as tools_module
 from . import worker_markers as worker_markers_module
@@ -125,6 +129,7 @@ from .internal import bg_command as bg_command_module
 from .internal import worker_state as worker_state_module
 from .internal import chat_inject as chat_inject_module
 from .internal import steerable_dispatch as dispatch_row_module
+from kernels.pi.plan_errors import classify as classify_plan_error
 from kernels.pi.steer import PiSteerInbox
 from .transports.a2a import A2AEvent
 from .transports.cli import CLIEvent
@@ -319,6 +324,7 @@ class SpeakingDaemon:
                 cfg,
                 address_book=self.address_book,
                 sender=self._send_message,
+                reactor=self._react,
                 personae=self._personae,
                 worker_steer=self._steer_worker,
                 worker_lister=self._list_workers,
@@ -346,6 +352,13 @@ class SpeakingDaemon:
         # _send_message records the most recent outbound text here so the
         # turn_log entry can attach it (Layer 2 bootstrap relies on this).
         self._turn_last_outbound: Optional[str] = None
+        # Signal turns: the message a reaction goes on, as (chat, author,
+        # timestamp), and the timestamp of the one Alice reacted to herself.
+        self._react_target: Optional[tuple[ChannelRef, str, int]] = None
+        self._turn_reacted_ts: Optional[int] = None
+        # Signal turns: the person asked something and hasn't got a reaction
+        # since. Ending the turn without a reply is then a missed reply.
+        self._turn_unanswered_ask: bool = False
         # Current turn kind — set by _handle_signal/_handle_surface/
         # _handle_emergency/_handle_cli at entry, reset in finally.
         # _send_message uses this to decide whether to honor quiet hours:
@@ -794,6 +807,9 @@ class SpeakingDaemon:
             compaction=self.compaction,
             cli_transport=self.cli_transport,
             turn_did_send_getter=lambda: self._turn_did_send,
+            may_stay_silent_getter=lambda: (
+                self._current_turn_kind == "signal" and not self._turn_unanswered_ask
+            ),
             current_reply_channel_getter=lambda: self._current_reply_channel,
             # Resolve transport name → instance for the lifecycle handler.
             # Same registry shape as the OutboxRouter above, evaluated
@@ -985,6 +1001,7 @@ class SpeakingDaemon:
         self._turn_may_look_up = bool(cue_query)
         if not silent:
             prompt = _with_unseen_group_context(self, prompt)
+        self._turn_reacted_ts = None
         # A live (non-silent) kernel run is what a Send-now chat correction
         # may be injected into — any turn kind, incl. a background-task
         # completion with no channel; never compaction / idle flush.
@@ -1673,10 +1690,14 @@ class SpeakingDaemon:
         self._ack_mid_turn_queued(original_event)
         return True
 
-    async def _notify_turn_aborted(self, text: str) -> None:
+    async def _notify_turn_aborted(self, text: str, *, owner_only: bool = False) -> None:
         """TurnRunner's ``turn_aborted_notifier``: reply on the running
         turn's own channel through the normal send path (quiet hours,
-        did-send and turn-log bookkeeping stay consistent)."""
+        did-send and turn-log bookkeeping stay consistent).
+
+        ``owner_only``: about the owner's account, so not for a group."""
+        if owner_only and getattr(self, "_current_group_acl", None) is not None:
+            return
         await self._send_message(SELF_RECIPIENT, text)
 
     def _ack_mid_turn_queued(self, event: Any) -> None:
@@ -1883,6 +1904,12 @@ class SpeakingDaemon:
                 continue
             env = event.envelope
             channel = ChannelRef(transport="signal", address=env.source, durable=True)
+            target = getattr(self, "_react_target", None)
+            if target is not None and target[0] == channel:
+                # She has read a newer message: reactions go on that one.
+                self._react_target = (channel, env.source, env.timestamp)
+                if silent_ack_module.asks(env.body):
+                    self._turn_unanswered_ask = True
             with contextlib.suppress(RuntimeError):
                 asyncio.get_running_loop().create_task(
                     sig.set_message_state(channel, env.timestamp, "received"),
@@ -2432,7 +2459,10 @@ class SpeakingDaemon:
         except Exception:  # noqa: BLE001
             return speaking_model
         if backend not in CLAUDE_BACKENDS:
-            return speaking_model
+            # Elsewhere a worker model needs its provider spelled out
+            # (``openai/gpt-6-luna``); a Claude name left over from
+            # another setup would only fail there.
+            return wanted if "/" in wanted else speaking_model
         return resolve_model(wanted, backend, where="worker")
 
     async def _dispatch_subagent(
@@ -2682,6 +2712,10 @@ class SpeakingDaemon:
                 )
                 result_text = (result.text or "").strip()
                 is_error = bool(result.is_error or result.error)
+                on_pi = getattr(self.turn_runner._backend, "harness", "") == "pi-mono"
+                problem = classify_plan_error(result.error) if is_error and on_pi else None
+                if problem is not None:
+                    result_text = f"{result_text}\n\n{problem.message()}".strip()
             except asyncio.CancelledError:
                 # Drain or shutdown cancelled us — propagate.
                 cancelled = True
@@ -3155,6 +3189,24 @@ class SpeakingDaemon:
             and text.lstrip().startswith("STATUS ")
         ):
             self._deliver_status_to_peer_inbox(peer_inbox, text)
+
+    async def _react(self, emoji: str) -> None:
+        """The ``react`` tool: react to the Signal message this turn is
+        answering. There is no recipient to choose, so a group member's
+        turn can't reach outside its group."""
+        target = self._react_target
+        if target is None or self.signal_transport is None:
+            raise RuntimeError("react only works while answering a Signal message")
+        channel, author, timestamp = target
+        # Set even if the send fails: she chose this emoji over a 👍.
+        self._turn_reacted_ts = timestamp
+        ok = await self.signal_transport.react(
+            channel, timestamp, emoji, target_author=author
+        )
+        self.events.emit("signal_react", channel=channel.address, emoji=emoji, ok=ok)
+        if not ok:
+            raise RuntimeError("Signal didn't accept the reaction")
+        self._turn_unanswered_ask = False
 
     def _deliver_status_to_peer_inbox(self, inbox: ChannelRef, text: str) -> None:
         """Also deliver a STATUS reply to a scoped peer's A2A inbox.

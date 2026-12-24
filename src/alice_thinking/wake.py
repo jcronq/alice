@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import os
 import pathlib
@@ -59,7 +60,7 @@ from .phase import (
     detect_conflict_notes,
     record_conflict_deferral,
 )
-from .runtime import PhaseRunner, load_phase_config
+from .runtime import PI_TOOL_ALLOWLIST, PhaseRunner, load_phase_config
 from .selector import select_mode
 from .vault_state import snapshot as snapshot_vault
 
@@ -654,6 +655,13 @@ def _run_wake_body(args: argparse.Namespace) -> int:
                 model=thinking_spec.model,
             )
 
+    if (
+        thinking_spec.harness == "pi-mono"
+        and not args.quick
+        and phase_cfg.allowed_tools is None
+        and not ctx.tools
+    ):
+        phase_cfg = dataclasses.replace(phase_cfg, allowed_tools=PI_TOOL_ALLOWLIST)
     runner = PhaseRunner(config=phase_cfg)
 
     # Build the thinking-side MCP server (today: run_experiment only).

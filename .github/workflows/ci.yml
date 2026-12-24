@@ -50,8 +50,34 @@ jobs:
       - name: Install ffmpeg
         run: command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
 
+      # The tests that drive the real pi (group-chat limits among them) and
+      # read PDFs skip without these. Same version as the image.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install pi and poppler
+        run: |
+          npm install -g "$(grep -o '@earendil-works/pi-coding-agent@[0-9.]*' sandbox/Dockerfile)"
+          sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
+
       - name: pytest
         run: uv run --python ${{ matrix.python-version }} pytest
+
+      # The console's deps aren't in uv.lock, so the run above skips these
+      # tests. Overlay the non-voice deps (no model downloads); the import
+      # check makes a missing dep fail here instead of skipping again.
+      - name: console counselor tests
+        env:
+          ALICE_CONSOLE_VOICE: "off"
+        run: |
+          node --version
+          console() {
+            uv run --frozen --python ${{ matrix.python-version }} \
+              --with-requirements apps/alice-console/requirements-web.txt "$@"
+          }
+          PYTHONPATH=apps/alice-console console python -c "import backend.main"
+          console pytest -rs tests/test_alice_console_counselor*.py \
+            web_components/alice_chat/tests/test_counselor_helpers.py
 
       - name: ruff check
         run: uv run ruff check src/ tests/

@@ -100,6 +100,7 @@ def build(
     address_book: AddressBook,
     signal: Optional[SignalClient] = None,
     sender: Optional[messaging.SendCallable] = None,
+    reactor: Optional[messaging.ReactCallable] = None,
     personae: Optional[Personae] = None,
     worker_steer: Optional[workers.SteerCallable] = None,
     worker_lister: Optional[workers.ListCallable] = None,
@@ -147,6 +148,7 @@ def build(
                 signal=signal,
                 sender=sender,
                 personae=personae,
+                reactor=reactor,
             )
         )
     if worker_steer is not None and worker_lister is not None:

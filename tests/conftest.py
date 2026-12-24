@@ -152,6 +152,10 @@ def _a2a_allow_all_content_classifier(monkeypatch):
 
 @pytest.fixture
 def cfg(tmp_path: pathlib.Path) -> Config:
+    return make_cfg(tmp_path)
+
+
+def make_cfg(tmp_path: pathlib.Path) -> Config:
     """Minimal Config for tests. All paths live under tmp_path so tests
     can't stomp on real state."""
     mind_dir = tmp_path / "mind"

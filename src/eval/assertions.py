@@ -1080,7 +1080,7 @@ def _check_send_message_when_expected(
     """Failure mode 3 (missing send_message).
 
     Attached only to Signal instances whose label expects send_message
-    (every Signal turn, per the daemon's missed_reply contract). PASS iff
+    (every labelled Signal turn, see ``build_harness_labels``). PASS iff
     a send_message tool call is present in the structured tool calls.
     """
     if tool_calls is not None:

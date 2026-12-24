@@ -29,7 +29,8 @@ FIXTURE = ROOT / "tests" / "fixtures" / "counselor_eval.json"
 
 from backend import counselor, local_llm  # noqa: E402
 
-_WHO = {"J": "Jason", "K": "Katie", "O": "(overlapping)"}
+# Fictional partners: must match "partners" in the fixture.
+_WHO = {"J": "Jordan", "K": "Kim", "O": "(overlapping)"}
 
 
 def load(path: Path = FIXTURE) -> tuple[list[str], list[dict]]:

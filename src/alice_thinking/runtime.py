@@ -103,6 +103,12 @@ _FULL_TOOL_ALLOWLIST: tuple[str, ...] = (
     "mcp__alice__run_experiment",
 )
 
+# Default on pi: what thinking has always had there. pi used to drop the web
+# tools and run_experiment (which starts `claude` subagents); now that it can
+# serve them, turning them on is the owner's choice, by listing them in
+# ``thinking.allowed_tools``.
+PI_TOOL_ALLOWLIST: tuple[str, ...] = ("Bash", "Read", "Write", "Edit", "Grep", "Glob")
+
 
 # Quick keeps its 30s smoke-test sanity bound. Real phases run
 # unbounded unless the user pins ``thinking.max_wake_seconds``.

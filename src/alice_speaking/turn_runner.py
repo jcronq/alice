@@ -23,7 +23,7 @@ What it borrows (callables, not mutated):
 - ``turn_did_send_getter`` — read whether the in-flight turn has
   called ``send_message`` yet (the daemon's ``_send_message``
   flips that flag from False to True). Used to emit
-  ``missed_reply`` events.
+  ``missed_reply`` / ``silent_turn`` events.
 - ``current_reply_channel_getter`` — the per-turn reply channel
   the handlers set on entry. Threaded into
   :class:`CLITraceHandler` so the CLI trace events fire on the
@@ -53,6 +53,7 @@ from core.sdk_compat import (
     looks_like_missing_session as _looks_like_missing_session,
 )
 from kernels.pi.kernel import pi_session_exists
+from kernels.pi.plan_errors import classify as classify_plan_error
 
 from .domain import session_state
 from .domain.turn_log import TurnLog, describe_interruption
@@ -70,6 +71,7 @@ from .pipeline.drafts import TRACE_TRANSPORTS, DraftStreamer, draft_channel_for
 from .retrieval import CueContext, CueQuery, build_cue_context
 from status_site.chat_status import ChatStatusWriter
 from status_site.chat_trace import ChatTraceWriter
+from .silent_ack import reply_was_attempted
 from .transports import ChannelRef
 
 #: Pseudo-transport of the status-chat trace sidecar streamer.
@@ -311,6 +313,7 @@ class TurnRunner:
         cli_transport: Any = None,
         # Borrowed callables — see module docstring.
         turn_did_send_getter: Callable[[], bool],
+        may_stay_silent_getter: Callable[[], bool] = lambda: False,
         current_reply_channel_getter: Callable[[], Optional[ChannelRef]],
         # Resolve a transport name (e.g. "cli", "viewer-chat") to its
         # live transport instance. Used by the lifecycle handler so it
@@ -349,6 +352,12 @@ class TurnRunner:
         self._compaction = compaction
         self._cli_transport = cli_transport
         self._turn_did_send_getter = turn_did_send_getter
+        self._may_stay_silent_getter = may_stay_silent_getter
+        # True when the last turn sent nothing on purpose: it ran to a clean
+        # end, never tried to send, and may stay silent (a Signal turn that
+        # leaves no question unanswered; ``_dispatch.handle_signal`` then
+        # answers with a 👍).
+        self.last_silence_deliberate: bool = False
         self._current_reply_channel_getter = current_reply_channel_getter
         self._transport_for = transport_for
         # Live reply drafts (CLI/WS turns only). Set per turn by
@@ -1092,6 +1101,7 @@ class TurnRunner:
         self._bridge_interrupt.clear()
         if not silent:
             self.last_interrupted = None
+            self.last_silence_deliberate = False
         # Pi-mono: resume the persisted pi session when its transcript
         # is on disk, else rebuild the bootstrap preamble (see
         # :meth:`_prepare_pi_session`). Runs BEFORE the cue runner so
@@ -1212,6 +1222,7 @@ class TurnRunner:
         # (_dispatch's turn-log writer, the correctness-eval harness)
         # can read them off the runner, mirroring ``last_vault_*``.
         self.last_tool_calls = list(self._tool_capture)
+        clean_end = not (result.is_error or result.error or self._bridge_interrupt)
 
         if result.is_error or result.error:
             # Kernel returned an error result (timeout, etc.). Callers
@@ -1223,6 +1234,8 @@ class TurnRunner:
             if result.error in ("stalled", "timeout") and not silent:
                 self.last_interrupted = str(result.error)
                 await self._notify_turn_aborted(turn_id, str(result.error), spec)
+            elif not silent and self._backend.harness == "pi-mono":
+                await self._notify_plan_problem(turn_id, str(result.error or ""))
             # MCP bridge watchdog: a bridge-down marker on the error
             # result is the post-hoc form of the same bridge death we
             # catch in the except branch above.
@@ -1263,14 +1276,39 @@ class TurnRunner:
         # was supposed to be able to reach a user and Alice skipped
         # it.
         if not silent and not self._turn_did_send_getter():
+            self.last_silence_deliberate = (
+                clean_end
+                and self._may_stay_silent_getter()
+                and not reply_was_attempted(
+                    self.last_tool_calls, outbound_recipient or ""
+                )
+            )
             self._events.emit(
-                "missed_reply",
+                "silent_turn" if self.last_silence_deliberate else "missed_reply",
                 turn_id=turn_id,
                 outbound_recipient=outbound_recipient,
                 session_id=result.session_id,
+                unsent_text_chars=len(result.text or ""),
             )
 
         return result.text
+
+    async def _notify_plan_problem(self, turn_id: str, error: str) -> None:
+        """The ChatGPT sign-in or allowance ran out: say so plainly
+        instead of leaving the owner with silence. Never raises."""
+        problem = classify_plan_error(error)
+        if problem is None or self._turn_aborted_notifier is None:
+            return
+        self._events.emit(
+            "plan_problem",
+            turn_id=turn_id,
+            kind=problem.kind,
+            reset_minutes=problem.reset_minutes,
+        )
+        try:
+            await self._turn_aborted_notifier(problem.message(), owner_only=True)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("plan-problem notice failed: %s", type(exc).__name__)
 
     async def _notify_turn_aborted(
         self, turn_id: str, reason: str, spec: KernelSpec
@@ -1483,7 +1521,9 @@ class PiSendMessageHandler(NullHandler):
     _SEND_TIMEOUT_S = 45.0
 
     async def on_tool_use(self, name: str, input: Any, id: str) -> None:
-        if name not in ("send_message", "mcp__alice__send_message"):
+        # ``mcp__alice__send_message`` is the real tool, served by the tool
+        # bridge; carrying it out here too would send everything twice.
+        if name != "send_message":
             return
         if not isinstance(input, dict):
             input = {}

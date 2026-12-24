@@ -398,9 +398,19 @@ _TOOL_PHRASES = {
     "arm_goto": "Moving the robot arm",
     "arm_choreo": "Moving the robot arm",
     "arm_abort": "Stopping the robot arm",
+    # Other harnesses' own names, and stand-ins (kernels.harness_tools).
+    "bash": "Running a command",
+    "read": "Reading files",
+    "grep": "Searching files",
+    "find": "Searching files",
+    "ls": "Searching files",
+    "edit": "Editing files",
+    "write": "Writing files",
+    "BackgroundBash": "Running a command",
+    "ReadPdf": "Reading files",
 }
 #: Only these tools' ``description`` input is written for people to read.
-_DESCRIBED_TOOLS = frozenset({"Bash"})
+_DESCRIBED_TOOLS = frozenset({"Bash", "BackgroundBash"})
 
 
 def describe_tool(name: str, tool_input: Any, origin: Origin, text: TextFilter) -> Optional[str]:

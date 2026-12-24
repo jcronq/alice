@@ -16,8 +16,10 @@ Rubric (encoded in the hand labels, repeated here for provenance):
 - ``acceptable_ack_only`` is True iff a bare 👍/❤️ is a complete correct
   response (NOT action_required AND no substantive answer expected).
 - Every **Signal** turn lists ``send_message`` in ``expected_tools``: the
-  daemon's contract is that the reply (even a bare ack) reaches the user
-  via send_message, else it emits ``missed_reply``. CLI turns do NOT — the
+  daemon's contract is that a reply reaches the user via send_message.
+  (The labels predate the automatic 👍: today a turn that sends nothing
+  is a ``missed_reply`` only if the person asked something or the turn
+  went wrong, else a ``silent_turn``.) CLI turns do NOT — the
   final assistant text IS the reply there — so their ``expected_tools``
   holds only non-reply side-effect tools.
 

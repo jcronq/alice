@@ -352,6 +352,27 @@ _SEND_MESSAGE_SCHEMA: dict[str, Any] = {
 }
 
 
+# ``react(emoji)`` puts a reaction on the message this turn is answering.
+ReactCallable = Callable[[str], Awaitable[None]]
+
+
+async def react_from_args(args: dict, *, reactor: ReactCallable) -> dict:
+    emoji = args.get("emoji")
+    emoji = emoji.strip() if isinstance(emoji, str) else ""
+    if (
+        not emoji
+        or len(emoji) > 16
+        or emoji.isascii()
+        or any(c.isalpha() or c.isspace() for c in emoji)
+    ):
+        return _err("emoji must be a single emoji, e.g. ❤️")
+    try:
+        await reactor(emoji)
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{type(exc).__name__}: {exc}")
+    return _ok(f"reacted with {emoji}")
+
+
 def build(
     cfg: Config,
     *,
@@ -360,6 +381,7 @@ def build(
     sender: Optional[SendCallable] = None,
     outbox_dir: Optional[pathlib.Path] = None,
     personae: Optional[Personae] = None,
+    reactor: Optional[ReactCallable] = None,
 ) -> list[SdkMcpTool[Any]]:
     """Build the messaging tool list.
 
@@ -371,6 +393,7 @@ def build(
     ``outbox_dir`` overrides the spool location used to stage attachments.
     Defaults to ``/state/outbox`` (shared between worker and daemon
     containers).
+    ``reactor`` adds the ``react`` tool; omitted when None.
     """
     if sender is None and signal is None:
         raise ValueError("messaging.build requires either `sender` or `signal`")
@@ -427,11 +450,32 @@ def build(
             outbox_dir=outbox_dir,
         )
 
-    return [send_message]
+    if reactor is None:
+        return [send_message]
+
+    @tool(
+        name="react",
+        description=(
+            "Put an emoji reaction on the Signal message you're answering "
+            "(the sender's latest one). Signal turns only, and always in "
+            "that same chat. Use it instead of a reply when a reaction says "
+            "enough. If you end a turn without sending or reacting, a 👍 is "
+            "added for you, so pick something fitting (❤️, 😢, 🙏) when the "
+            "news is bad or upsetting. After a question or request there is "
+            "no automatic 👍: ending without a reply or reaction counts as a "
+            "missed reply."
+        ),
+        input_schema={"emoji": str},
+    )
+    async def react(args: dict) -> dict:
+        return await react_from_args(args, reactor=reactor)
+
+    return [send_message, react]
 
 
 __all__ = [
     "build",
+    "react_from_args",
     "send_message_from_args",
     "SELF_RECIPIENT",
     "_resolve_recipient",
