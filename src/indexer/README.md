@@ -46,7 +46,7 @@ by default. To turn it on:
 
 ```bash
 # Once, in the container. Downloads about 80 MB, then reads every note:
-# roughly 20 minutes for 7,500 notes on an idle machine. Safe to interrupt.
+# about 15 minutes for 7,500 notes. Safe to interrupt.
 cd ~/alice/src && python3 -m indexer.vectors --setup
 ```
 
