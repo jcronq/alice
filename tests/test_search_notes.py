@@ -314,7 +314,7 @@ def test_console_chat(alice, tmp_path):
 def test_console_voice_says_something_before_searching(alice, tmp_path):
     console(alice, tmp_path, {"speaker": "olive"}, voice=True, voice_mode="conversation")
     assert SECRET in alice.answers[0]
-    assert "say something short first" in alice.prompts[0]
+    assert "send a few words first" in alice.prompts[0]
 
 
 @pytest.mark.parametrize("mode", ["table", "counselor"])
