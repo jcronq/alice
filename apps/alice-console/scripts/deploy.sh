@@ -178,6 +178,7 @@ echo "  ✓ $(wc -l <"$WORK/new") files on disk match $SHA"
 declare -A SERVED=(
   [/app.js]=apps/alice-console/frontend/app.js
   [/nav.js]=apps/alice-console/frontend/nav.js
+  [/review.js]=apps/alice-console/frontend/review.js
   [/connection.js]=apps/alice-console/frontend/connection.js
   [/style.css]=apps/alice-console/frontend/style.css
   [/pi_models_form.js]=apps/alice-console/frontend/pi_models_form.js

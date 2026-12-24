@@ -36,7 +36,8 @@ take her out of group chats. Alice on Claude was not affected.
   in the author's own setup.
 - **A web console with chat and voice, and a status page.** Both are in the
   code, but the installer does not set them up yet, and they take some skill
-  with Linux to run. See `docs/user/optional-features.md`.
+  with Linux to run. See `docs/user/optional-features.md`. If your console is
+  reachable from anywhere, one setting makes the links she sends you open there.
 - **A memory worker** that files and tidies her notes separately from her
   thinking, plus better recall when she answers you.
 - **More choice of model.** ChatGPT/Codex subscriptions, models on your own

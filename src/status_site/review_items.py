@@ -28,7 +28,7 @@ import re
 import shutil
 import time
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import Callable, Iterator, Sequence
 
 from status_site import gh_links
 
@@ -299,7 +299,7 @@ def file_path(status_dir: Path, slug: str, file_id: str) -> tuple[Path, dict] | 
     return (path, meta) if path.parent == folder and path.is_file() else None
 
 
-def row(item: dict, public_url: str) -> dict:
+def row(item: dict, page_url: Callable[[str], str]) -> dict:
     """One line of his review list. No age in seconds: it would change the
     payload on every tick."""
     return {
@@ -307,7 +307,7 @@ def row(item: dict, public_url: str) -> dict:
         "title": item.get("title") or item["slug"],
         "summary": item.get("summary") or "",
         "asked_at": item.get("asked_at") or "",
-        "link": f"{public_url.rstrip('/')}/?p=review-{item['slug']}",
+        "link": page_url(f"review-{item['slug']}"),
     }
 
 

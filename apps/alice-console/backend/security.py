@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import time
 from collections import OrderedDict, deque
@@ -249,6 +250,7 @@ PUBLIC_PATHS = frozenset(
         "/style.css",
         "/app.js",
         "/nav.js",
+        "/review.js",
         "/connection.js",
         "/account.js",
         "/voice_config.js",
@@ -271,7 +273,9 @@ PUBLIC_PATHS = frozenset(
         "/api/push/vapid-public-key",
     }
 )
-PUBLIC_PREFIXES = ("/shared/alice-chat/",)
+# /review/<slug>: like "/", the route itself sends a signed-out visitor to
+# /login. It only ever serves the app; the item is behind /api/review/.
+PUBLIC_PREFIXES = ("/shared/alice-chat/", "/review/")
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
@@ -311,7 +315,11 @@ def path_is_public(path: str) -> bool:
 # get a CSP of their own: even if one is opened directly (or a type check
 # slips), it can't run script or be pulled in as a same-origin script.
 ATTACHMENT_PREFIX = "/api/chat/attachments/"
+REVIEW_FILE_RE = re.compile(r"/api/review/[^/]+/file/.+")
 ATTACHMENT_CSP = "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox"
+# Chrome shows a blank page for a PDF in a sandbox. Its viewer runs outside our
+# origin, and nosniff keeps other bytes from passing as a PDF.
+PDF_CSP = ATTACHMENT_CSP.removesuffix("; sandbox")
 
 # Body caps. Public routes (login form, passkey JSON) take a few hundred
 # bytes; without a cap an unauthenticated client could make Starlette
@@ -431,7 +439,7 @@ class SecurityMiddleware:
         request = Request(scope)
         path = scope.get("path") or "/"
         https = is_https(request)
-        attachment = path.startswith(ATTACHMENT_PREFIX)
+        attachment = path.startswith(ATTACHMENT_PREFIX) or REVIEW_FILE_RE.fullmatch(path) is not None
         started = False
 
         async def send_wrapped(message: dict) -> None:
@@ -442,9 +450,10 @@ class SecurityMiddleware:
                     for k, v in message.get("headers", [])
                     if k.decode("latin-1").lower() not in STATIC_HEADERS
                 ]
+                pdf = any(k.lower() == b"content-type" and v.startswith(b"application/pdf") for k, v in headers)
                 for k, v in STATIC_HEADERS.items():
                     if attachment and k == "content-security-policy":
-                        v = ATTACHMENT_CSP
+                        v = PDF_CSP if pdf else ATTACHMENT_CSP
                     headers.append((k.encode(), v.encode()))
                 if https:
                     headers.append((b"strict-transport-security", b"max-age=31536000"))

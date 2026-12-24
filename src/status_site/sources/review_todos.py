@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 import os
 import pathlib
-from typing import Optional
+from typing import Callable, Optional
 
 from core.review_todos import (
     DEFAULT_EXPIRY_DAYS,
@@ -113,7 +113,9 @@ def read_rows(
     return rows
 
 
-def render_markdown(rows: list[dict], public_url: str = "") -> str:
+def render_markdown(
+    rows: list[dict], page_url: Callable[[str], str] = lambda page: f"/?p={page}"
+) -> str:
     """Emit a bullet list for the WoY tier's hand-zone splice.
 
     Format mirrors the hand-zone convention: one top-level bullet
@@ -140,7 +142,7 @@ def render_markdown(rows: list[dict], public_url: str = "") -> str:
         if not summary:
             summary = _default_summary_for_kind(r.get("kind") or "")
         if r.get("id"):
-            headline = f"[{headline}]({public_url.rstrip('/')}/?p=review-todo-{r['id']})"
+            headline = f"[{headline}]({page_url('review-todo-' + str(r['id']))})"
         lines.append(f"- **{headline}**" + (f" — {summary}" if summary else ""))
     return "\n".join(lines)
 

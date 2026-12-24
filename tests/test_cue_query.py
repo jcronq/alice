@@ -204,7 +204,7 @@ def _chat_surface(tmp_path, turn, *, text=MESSAGE, thread=None, **kw):
     row = {"from": thread or "jason", "at": SENT, "text": text}
     name = f".chat-{thread}.jsonl" if thread else ".chat.jsonl"
     (status / name).write_text("".join(json.dumps(r) + "\n" for r in [*prior, row]))
-    cfg = SimpleNamespace(public_url="http://status.local")
+    cfg = SimpleNamespace(page_url=lambda page="": f"http://status.local/?p={page}")
     if thread:
         kw["thread"] = thread
     render = (

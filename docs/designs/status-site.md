@@ -36,6 +36,7 @@ src/status_site/
                               overview-splice site + background TTL pollers
   cli.py                      status-reply / status-chat / status-review / waiting-ask CLIs
                               (bin/* wrappers point here)
+  public_links.py             the address a link to the owner carries (console or this site)
   review_items.py             the owner's review list: store + rules
   gh_links.py                 takes GitHub links out of what is addressed to him
   sources/                    per-section renderers (pure functions, cached
@@ -130,6 +131,19 @@ Nothing addressed to him links to GitHub, except the small "technical details"
 at the bottom of its page. That holds for the lines under *Waiting on you*
 (their page is `?p=review-task-…` / `review-ask-…` / `review-todo-…`) and for bug
 fixes waiting on review (`review-bug-<n>`) too.
+
+### Links that work away from home
+
+This site is on the home network only. When `status-server/console-url` (next to
+`key`) holds the address of a console that opens from anywhere, every link the
+site and the commands hand out goes there: `review-<slug>` → `/review/<slug>`,
+the chat → `/#chat`, other pages → `/#page/<slug>`. Without the file they carry
+`PUBLIC_URL`, as before. The file is read on every use (`public_links.py`).
+
+The console shows the same review pages through `GET /api/review`,
+`GET /review-file/…` and `POST /api/review-action`: one store, one answer.
+`status-chat`, `status-review` and `waiting-ask` warn on stderr when a text or
+link has an address that only opens at home. The message is still posted.
 
 ### `asks.jsonl`
 

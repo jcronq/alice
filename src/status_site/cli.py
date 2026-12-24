@@ -30,6 +30,7 @@ import sys
 import uuid
 from pathlib import Path
 
+from status_site import public_links as _public_links
 from status_site import review_items as _review_items
 from status_site.server import Config, archive_done, now_iso, thread_id
 from status_site.sources.common import (
@@ -84,6 +85,9 @@ CHAT_USAGE = """status-chat "text" [--attach PATH]... — post a reply into the 
                             ``--thread katie``) instead of Jason's. Use the
                             name the chat surface's footer gives you.
                             ``--thread jason`` = the default thread.
+
+A link must open away from home. A message with a private network address
+(10.x, 192.168.x, a .local name, …) is posted, with a warning.
 """
 
 # Speaking's turn runner sets this in its own kernel env (never a
@@ -278,6 +282,7 @@ def main_chat(argv: list[str] | None = None) -> int:
         f.write(json.dumps(record) + "\n")
     n = len(record.get("attachments") or [])
     print(("posted to chat" + (f" ({thread}'s thread)" if thread else "")) + (f" (+{n} attachment{'s' if n != 1 else ''})" if n else ""))
+    _warn_home_only("status-chat", text)
     return 0
 
 
@@ -315,7 +320,9 @@ use --from with a JSON file (options on the command line win over it):
               "text": "The words of the line."}]}
 
 Paths in the JSON file are relative to it. Use mp3 for sound: it plays on every
-phone. His answer arrives as a status-review-approve or status-review-modify
+phone. The page's address is printed; it opens away from home when this host
+has a public console (status-server/console-url), and so must --link. His
+answer arrives as a status-review-approve or status-review-modify
 surface."""
 
 
@@ -328,8 +335,15 @@ def _file_arg(raw: str) -> dict:
 
 
 def _review_url(slug: str) -> str:
-    base = os.environ.get("PUBLIC_URL") or Config.public_url
-    return f"{base.rstrip('/')}/?p=review-{slug}"
+    site = os.environ.get("PUBLIC_URL") or os.environ.get("ALICE_STATUS_PUBLIC_URL") or Config.public_url
+    console = _public_links.console_url(_public_links.config_dir(status_dir()))
+    return _public_links.page_url(console, site, f"review-{slug}")
+
+
+def _warn_home_only(cmd: str, text: str) -> None:
+    warning = _public_links.home_only_warning(text)
+    if warning:
+        print(f"{cmd}: {warning}", file=sys.stderr)
 
 
 def _review_spec(args: argparse.Namespace) -> dict:
@@ -379,6 +393,8 @@ def main_review(argv: list[str] | None = None) -> int:
         if args.cmd in ("add", "update"):
             item = _review_items.save(d, args.name, _review_spec(args), new=args.cmd == "add")
             print(f"on his review list: {_review_url(item['slug'])}")
+            _warn_home_only("status-review", " ".join(
+                [item["title"], item["summary"], item["ask"], (item["link"] or {}).get("url", "")]))
         elif args.cmd == "close":
             _review_items.close(d, args.name, args.note)
             print(f"closed {args.name}")
@@ -564,6 +580,7 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+    _warn_home_only("waiting-ask", f"{text} {link['url'] if link else ''}")
     record = {
         "id": new_ask_id(),
         "text": text,
