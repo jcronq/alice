@@ -129,7 +129,12 @@ async def run(base: str, site: str, cfg: Config, out: Path) -> list[str]:
 
         async def centre(loc):
             await loc.scroll_into_view_if_needed()
-            b = await loc.bounding_box()
+            b = None
+            for _ in range(50):   # until it stops moving, else the press lands on a neighbour
+                was, b = b, await loc.bounding_box()
+                if b and b == was:
+                    break
+                await page.wait_for_timeout(100)
             return b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
 
         async def hold(loc, ms=750):
