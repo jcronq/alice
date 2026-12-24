@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import atexit
 import base64
 import hashlib
 import json
+import logging
 import os
 import secrets
 import site
@@ -67,7 +69,15 @@ def serve(app: FastAPI, port: int, host: str = "127.0.0.1") -> bool:
     except OSError:
         return False
     srv = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
-    threading.Thread(target=srv.run, daemon=True).start()
+    th = threading.Thread(target=srv.run, daemon=True)
+    th.start()
+
+    def stop() -> None:
+        logging.getLogger("uvicorn.error").disabled = True   # cut-off streams are expected here
+        srv.should_exit = srv.force_exit = True
+        th.join(5)
+    # A server still running while Python shuts down can crash it (exit -11).
+    atexit.register(stop)
     for _ in range(50):
         if srv.started:
             return True
@@ -278,8 +288,14 @@ async def check_instance(base: str, mode: str, out: Path, backend_sends) -> list
         await page.fill("#password", PASSWORD)
         await page.click('.login-form button[type="submit"]')
         await page.wait_for_selector("#profileBtn", timeout=10000)
-        chip = await page.locator("#instanceOption").text_content()
         want_inst = "experimental" if mode == "podman-exec" else "production"
+        # Filled in once /api/me answers; the button above is there before that.
+        label = page.locator("#instanceOption")
+        try:
+            await label.filter(has_text=want_inst).wait_for(state="attached", timeout=10000)
+        except Exception:
+            pass
+        chip = await label.text_content()
         if chip != want_inst:
             fails.append(f"{mode}: instance label {chip!r} != {want_inst!r}")
 
@@ -315,7 +331,7 @@ async def check_instance(base: str, mode: str, out: Path, backend_sends) -> list
                 try:
                     await page.wait_for_selector(".inf-card .inf-card-pills", timeout=10000)
                     await page.wait_for_function(
-                        "document.querySelector('.inf-card') && document.querySelector('.inf-card').innerText.includes('Fake GPU')",
+                        "() => document.querySelector('.inf-card') && document.querySelector('.inf-card').innerText.includes('Fake GPU')",
                         timeout=10000,
                     )
                     txt = await page.locator(".inf-card").first.inner_text()

@@ -207,6 +207,10 @@ async def run(base: str, cfg, out: Path, item: str) -> None:
             await signed_out.wait_for_selector("#loginForm")
             await sign_in(signed_out)
             await signed_out.wait_for_selector("#profileBtn")
+            try:   # the page tidies ?m= away as it starts
+                await signed_out.wait_for_url(f"{base}/#chat", timeout=10000)
+            except Exception:
+                pass
             check(signed_out.url.startswith(f"{base}/#chat"), f"{tag}: signed out, an alert comes back to the chat ({signed_out.url})")
             await alert.close()
 

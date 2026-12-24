@@ -240,6 +240,7 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
     tag = name + ("-iphone" if iphone else "")
     fails: list[str] = []
     STATE.update(think=case.get("think", 30.0), reply=case.get("reply", "Okay."), gen=STATE["gen"] + 1)
+    rows.clear()    # else an earlier case's bubbles, rendered late, are counted as this one's
     browser = await p.chromium.launch(headless=True, args=[
         "--no-sandbox", "--disable-dev-shm-usage", "--autoplay-policy=no-user-gesture-required",
         "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",

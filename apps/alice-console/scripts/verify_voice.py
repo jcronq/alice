@@ -228,15 +228,15 @@ async def run(base: str, out: Path, sends: list[dict]) -> list[str]:
         if n3 != 2:
             fails.append(f"speaker off but reply spoken (blob plays={n3})")
 
-        # 4. Speaker on, typed message → reply silent (typing ends voice mode).
+        # 4. Speaker on, typed message → reply spoken too (#1042).
         await spk.click()
         await chat.locator("textarea").fill("typed one")
         await chat.locator('form.chat-composer button[type="submit"]').click()
         await chat.locator(".chat-bubble", has_text="Reply 4").first.wait_for(timeout=15000)
         await page.wait_for_timeout(1500)
         n4 = sum(1 for u in await page.evaluate("window.__played") if u.startswith("blob:"))
-        if n4 != 2:
-            fails.append(f"typed message reply was spoken (blob plays={n4})")
+        if n4 != 3:
+            fails.append(f"typed message reply was not spoken (blob plays={n4})")
 
         # 5. Warm mic (no reply was spoken since step 3): the press starts
         #    with pre-roll from before it, so the clip is longer than the hold.

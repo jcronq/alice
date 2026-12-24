@@ -1882,6 +1882,7 @@ export class AliceChatElement extends HTMLElement {
     this._actTimer = null;
     this._ready = false;
     this._marked = null;
+    this._drawnRaw = [];  // redraws waiting for marked; null once it's settled
     this._press = null;         // in-flight long-press {timer, x, y, el}
     this._suppressClickUntil = 0;
     this._lpFired = false;
@@ -2043,7 +2044,14 @@ export class AliceChatElement extends HTMLElement {
     this._wireMessageActions();
     this._wireVoice(r);
 
-    _loadMarked(import.meta.url).then((m) => { this._marked = m; });
+    _loadMarked(import.meta.url).then((m) => {
+      this._marked = m;
+      // Messages drawn before it arrived are raw text until now.
+      const stick = this._stickToBottom;
+      for (const draw of this._drawnRaw) draw();
+      this._drawnRaw = null;
+      if (stick) this._log.scrollTop = this._log.scrollHeight;
+    });
 
     // Host page (alice-console presence) saw the sign-in lapse first.
     this._onAuthLapsed = () => { this._authCheck({force: true}); };
@@ -3015,8 +3023,12 @@ export class AliceChatElement extends HTMLElement {
       el.classList.add("table", "counsel");
       body.replaceChildren(this._tableMsgEl(cm, `Counselor · ${cm.label}`));
     } else {
-      body.innerHTML = renderBody(row.text, this._marked);
-      fixLinks(body, this.linkFixer);
+      const draw = () => {
+        body.innerHTML = renderBody(row.text, this._marked);
+        fixLinks(body, this.linkFixer);
+      };
+      draw();
+      if (this._drawnRaw) this._drawnRaw.push(draw);
     }
     const ts = document.createElement("span");
     ts.className = "ts";

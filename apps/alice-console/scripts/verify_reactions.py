@@ -82,6 +82,8 @@ async def login(page, base):
     await page.click('.login-form button[type="submit"]')
     await page.wait_for_selector("#profileBtn", timeout=10000)
     await page.locator(".chat-log.react-on").wait_for(timeout=10000)
+    # Messages are redrawn, and move, once the markdown library is there.
+    await page.wait_for_function("() => document.querySelector('alice-chat')?._marked", timeout=10000)
 
 
 async def run(base: str, site: str, cfg: Config, out: Path) -> list[str]:
@@ -100,7 +102,8 @@ async def run(base: str, site: str, cfg: Config, out: Path) -> list[str]:
     async def chips(page, at, want, ms=4000):
         loc = bubble(page, at).locator(".reaction")
         for _ in range(ms // 50):
-            got = [await loc.nth(i).get_attribute("data-emoji") for i in range(await loc.count())]
+            # One read: a chip that goes away between count() and nth() is waited for, 30 s.
+            got = await loc.evaluate_all("els => els.map(e => e.dataset.emoji)")
             if got == want:
                 return True
             await page.wait_for_timeout(50)

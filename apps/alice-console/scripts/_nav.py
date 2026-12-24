@@ -19,6 +19,8 @@ async def open_tab(page, name: str) -> None:
     # user dismisses the keyboard before tapping it.
     await page.evaluate("document.activeElement && document.activeElement.blur && document.activeElement.blur()")
     await page.wait_for_timeout(150)
+    # The buttons are in the HTML before nav.js wires them up; an earlier click is lost.
+    await page.wait_for_load_state("load")
     if name in MENU_TABS:
         if not await page.locator("#profileMenu").is_visible():
             await page.click("#profileBtn")

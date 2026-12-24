@@ -212,7 +212,7 @@ async def run_viewport(browser, base: str, name: str, vp: dict, fixture: Path, h
     await page.click("#avatarCropSave")
     try:
         await page.locator("#avatarMsg", has_text="updated").wait_for(timeout=10000)
-        await page.wait_for_function("document.querySelector('#avatarImg').complete && document.querySelector('#avatarImg').naturalWidth > 0", timeout=5000)
+        await page.wait_for_function("() => document.querySelector('#avatarImg').complete && document.querySelector('#avatarImg').naturalWidth > 0", timeout=5000)
     except Exception:
         fails.append(f"{name}: save failed: {await page.locator('#avatarCropMsg').text_content()} / {await page.locator('#avatarMsg').text_content()}")
     if not await page.locator("#avatarCropModal").is_hidden():
@@ -242,7 +242,7 @@ async def run_viewport(browser, base: str, name: str, vp: dict, fixture: Path, h
     await page.reload()
     await page.wait_for_selector("#profileBtn", timeout=10000)
     try:
-        await page.wait_for_function("document.querySelector('#avatarImg').complete && document.querySelector('#avatarImg').naturalWidth > 0", timeout=5000)
+        await page.wait_for_function("() => document.querySelector('#avatarImg').complete && document.querySelector('#avatarImg').naturalWidth > 0", timeout=5000)
     except Exception:
         pass
     if not await img_shown(page, "#avatarImg"):

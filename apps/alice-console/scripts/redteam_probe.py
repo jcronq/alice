@@ -327,7 +327,7 @@ def authed(p: Polite, rep: Report, base: str, password: str, org: str, https: bo
 HOUSEHOLD_DENY = [
     ("GET", "/api/config"), ("GET", "/api/config/model.yml"), ("POST", "/api/config/model.yml/diff"),
     ("GET", "/api/credentials"), ("GET", "/api/services"), ("GET", "/api/inference/state"),
-    ("GET", "/api/models"), ("GET", "/api/nav/tasks"), ("GET", "/api/nav/activity"),
+    ("GET", "/api/models"), ("GET", "/api/nav/activity"),
     ("GET", "/api/nav/about"), ("GET", "/api/voice/speakers"), ("GET", "/api/voice/clips"),
     ("POST", "/api/chat/mutate"), ("POST", "/api/alice/restart"), ("GET", "/api/push/subscriptions"),
 ]
@@ -345,6 +345,15 @@ def household(p: Polite, rep: Report, tok: str, org: str) -> None:
         r = p.req(method, path, headers={"Origin": org, "Content-Type": "application/json"},
                   content=b"{}" if method == "POST" else None)
         rep.check(r.status_code == 403, f"household {method} {path} -> {r.status_code}")
+    # Their own to-dos only (#1059): never the owner's notes or reviews, and
+    # Done / Snooze on an item that isn't theirs is refused.
+    r = p.req("GET", "/api/nav/tasks")
+    d = r.json() if r.status_code == 200 else {}
+    rep.check(r.status_code == 200 and not d.get("notes") and not d.get("reviews"),
+              f"household own tasks, no owner notes or reviews -> {r.status_code}")
+    r = p.req("POST", "/api/nav/task-action", headers={"Origin": org},
+              json={"task_id": "task-0000", "action": "done", "kind": "woy"})
+    rep.check(r.status_code == 404, f"household task-action on an item not theirs -> {r.status_code}")
     r = p.req("GET", "/api/account/passkeys")
     rep.check(r.status_code == 200, f"household own account -> {r.status_code}")
     p.req("POST", "/logout", headers={"Origin": org})
