@@ -103,7 +103,7 @@ def _flat_routes(routes):
 
 def test_public_allowlist_is_explicit():
     assert sec.PUBLIC_PATHS == PUBLIC
-    assert sec.PUBLIC_PREFIXES == ("/shared/alice-chat/",)
+    assert sec.PUBLIC_PREFIXES == ("/shared/alice-chat/", "/review/")
 
 
 def test_every_route_needs_a_session_except_allowlist(auth):
