@@ -228,7 +228,7 @@ def test_handle_surface_forwards_voice_mode(tmp_path, front, kw):
 
 def test_status_site_surface_frontmatter():
     ss = importlib.import_module("status_site.server")
-    cfg = SimpleNamespace(public_url="http://status.local")
+    cfg = SimpleNamespace(page_url=lambda page="": f"http://status.local/?p={page}")
     doc = ss.render_chat_surface(
         cfg, text="hi", prior=[], voice=True, voice_mode="conversation"
     )

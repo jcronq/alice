@@ -74,6 +74,6 @@ def home_only_warning(text: str) -> str:
     if not urls:
         return ""
     return (
-        f"warning: only opens on the home network: {', '.join(urls)}. A link sent to the owner "
+        f"warning: only opens on the home network: {', '.join(urls)}. A link you send "
         "must work away from home: give the public address, or attach the thing itself."
     )
