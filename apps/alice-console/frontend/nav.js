@@ -161,10 +161,10 @@
   window.consoleOpenLightbox = openLightbox;
   let pageMarkdown = null;  // markdown last rendered into #pageBody (live refresh diff)
   async function openPage(slug) {
-    window.consoleActivateTab("page");
+    // The full address in one step: a refresh that caught a bare #page opened Chat.
+    window.consoleActivateTab("page", `/#page/${slug}`);
     currentPage = slug;
     pageMarkdown = null;
-    history.replaceState(null, "", `#page/${slug}`);
     const title = (pages.find(p => p.slug === slug) || {}).title || slug;
     $("#mobileTitle").textContent = title;
     markActivePage();
