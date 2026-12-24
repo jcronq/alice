@@ -30,7 +30,7 @@ are idempotent against ``updatedAt`` — same stamp → no rewrite.
 
 from __future__ import annotations
 
-from core.forge_repos import primary_repo as _primary_repo
+from core.forge_repos import primary_repo as _primary_repo, unless_unset as _unless_unset
 import logging
 import os
 import subprocess
@@ -47,7 +47,7 @@ log = logging.getLogger("status_site.pipeline")
 
 SOURCE_NAME = "gh-sm-pipeline"
 
-DEFAULT_REPOS_SM = [_primary_repo()]
+DEFAULT_REPOS_SM = [r for r in [_unless_unset(_primary_repo, "")] if r]
 
 #: Pipeline order (also the display group order).
 PIPELINE_STATES: tuple[str, ...] = (

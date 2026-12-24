@@ -20,6 +20,12 @@ LOCK=/state/worker/gh-reconciler.lock
 CONFIG_JSON=/home/alice/alice-mind/config/alice.config.json
 DEFAULT_INTERVAL=300
 
+# Nothing to do on an install without GitHub repositories. Restart Alice
+# after setting ALICE_FORGE_REPOS.
+if /home/alice/alice/bin/_alice-github-configured; then :
+elif [ $? = 3 ]; then exec sleep infinity
+fi
+
 mkdir -p "$(dirname "$LOCK")"
 touch "$LOCK"
 chown alice:alice "$LOCK" || true

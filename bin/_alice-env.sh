@@ -64,8 +64,17 @@ export ALICE_TOOLS="${ALICE_TOOLS:-$ALICE_ROOT/data/alice-tools}"
 export ALICE_CONTAINER="${ALICE_CONTAINER:-alice}"
 # Host dir holding the binaries compose bind-mounts over the image's
 # broken copies (signal-cli, the SDK's bundled claude). Populated by
-# bin/alice-hotswap-sync; see the "hot-swap" mounts in docker-compose.yml.
+# bin/alice-hotswap-sync; see sandbox/docker-compose.hotswap.yml.
 export ALICE_HOTSWAP_DIR="${ALICE_HOTSWAP_DIR:-$HOME/.local/state/alice/hotswap}"
+# Hot-swaps are in use only where both files were staged on purpose. A new
+# install uses the binaries in its own freshly built image. A `disabled`
+# marker (written by alice-update after it builds a new image) turns them off.
+if [ -f "$ALICE_HOTSWAP_DIR/signal-cli" ] && [ -f "$ALICE_HOTSWAP_DIR/claude" ] \
+   && [ ! -e "$ALICE_HOTSWAP_DIR/disabled" ]; then
+    export ALICE_HOTSWAP_ACTIVE=1
+else
+    export ALICE_HOTSWAP_ACTIVE=0
+fi
 
 # Source alice.env so any secrets the user keeps there (CLAUDE_*,
 # ANTHROPIC_*, GH_TOKEN, etc.) are visible to compose's variable
@@ -98,6 +107,9 @@ if [ -z "${COMPOSE_FILE:-}" ]; then
     _compose_files="$ALICE_ROOT/sandbox/docker-compose.yml"
     if [ -f "$ALICE_ROOT/sandbox/docker-compose.override.yml" ]; then
         _compose_files="$_compose_files:$ALICE_ROOT/sandbox/docker-compose.override.yml"
+    fi
+    if [ "$ALICE_HOTSWAP_ACTIVE" = 1 ]; then
+        _compose_files="$_compose_files:$ALICE_ROOT/sandbox/docker-compose.hotswap.yml"
     fi
     if command -v docker >/dev/null 2>&1 \
        && docker info --format '{{json .Runtimes}}' 2>/dev/null \

@@ -265,23 +265,24 @@ COPY sandbox/s6/user/contents.d/signal-outbound-proxy           /etc/s6-overlay/
 # `INSTALL_PLUGINS=false` skips this block, producing a plugin-free
 # image (useful for CI smoke tests and for plugin authors iterating on
 # a base image before publishing their wheel). Default true so the
-# canonical `docker compose build alice` keeps producing an image with
-# cozylobe (and any future declared plugins) wired up.
+# canonical `docker compose build alice` installs whatever the owner lists.
 ARG INSTALL_PLUGINS=true
 
-# Copy the manifest + install script into the image. The script reads
-# the manifest at /tmp/plugins.yaml; both files are throwaway after the
-# RUN step (no runtime path depends on them).
-COPY config/plugins.yaml          /tmp/plugins.yaml
+# Copy the manifests + install script into the image. The glob also picks up
+# the owner's optional, git-ignored config/plugins.local.yaml. Throwaway after
+# the RUN step (no runtime path depends on them).
+COPY config/plugins*.yaml         /tmp/plugins/
 COPY sandbox/scripts/install-plugins.sh /usr/local/bin/install-plugins.sh
 
 RUN chmod +x /usr/local/bin/install-plugins.sh \
     && if [ "${INSTALL_PLUGINS}" = "true" ]; then \
-           /usr/local/bin/install-plugins.sh /tmp/plugins.yaml; \
+           for manifest in /tmp/plugins/*.yaml; do \
+               /usr/local/bin/install-plugins.sh "$manifest" || exit 1; \
+           done; \
        else \
            echo "INSTALL_PLUGINS=${INSTALL_PLUGINS} — skipping plugin install."; \
        fi \
-    && rm -f /tmp/plugins.yaml
+    && rm -rf /tmp/plugins
 
 # Run/up/finish chmod sweep — covers both native s6 services (copied
 # above) and plugin services (installed by install-plugins.sh). The cp

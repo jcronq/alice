@@ -1,4 +1,7 @@
 import json
+import pathlib
+import subprocess
+import sys
 
 import pytest
 
@@ -142,3 +145,22 @@ def test_inline_hash_inside_quotes_preserved(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("ALICE_CONFIG", str(env))
     assert fr.trusted_authors(tmp_path) == frozenset({"alice", "bob"})
+
+
+@pytest.mark.parametrize("module", [
+    "alice_speaking.daemon", "alice_thinking.wake", "viewer.main",
+    "status_site.server", "alice_forge.task_cli",
+])
+def test_chat_only_install_imports_without_github_settings(module, tmp_path):
+    """Someone who only chats has no repositories to name. Speaking used to
+    crash at import for them."""
+    src = pathlib.Path(__file__).resolve().parents[1] / "src"
+    done = subprocess.run(
+        [sys.executable, "-c",
+         f"import {module}\n"
+         "from alice_forge.dispatcher.constants import DEFAULT_REPO, TRUSTED_AUTHORS\n"
+         "assert DEFAULT_REPO == '' and not TRUSTED_AUTHORS"],
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "PYTHONPATH": str(src)},
+        capture_output=True, text=True,
+    )
+    assert done.returncode == 0, done.stderr

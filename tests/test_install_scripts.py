@@ -1,0 +1,88 @@
+"""The shell scripts a new owner meets first, on a machine with nothing on it."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parents[1]
+FAKE_DOCKER = REPO / "tests" / "fixtures" / "alice_update"
+
+
+@pytest.fixture
+def box(tmp_path: Path):
+    root = tmp_path / "alice"
+    for name in ("bin", "config", "sandbox"):
+        shutil.copytree(REPO / name, root / name, ignore=shutil.ignore_patterns(
+            "__pycache__", "*.local.yaml", "docker-compose.override.yml"))
+    (tmp_path / "docker").mkdir()
+    env = {"HOME": str(tmp_path), "PATH": f"{FAKE_DOCKER}:{os.environ['PATH']}",
+           "FAKE_DOCKER": str(tmp_path / "docker"), "ALICE_UP_TIMEOUT": "5"}
+
+    def run(script: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", "-c", script], cwd=root, env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    run.root, run.home, run.docker = root, tmp_path, tmp_path / "docker"
+    return run
+
+
+def test_alice_up_works_on_a_new_machine(box) -> None:
+    """No container yet, and no Claude Code to take a hot-swap binary from."""
+    done = box("bin/alice-up")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads((box.docker / "state.json").read_text())["container"]["status"] == "running"
+    assert (box.home / ".ssh").stat().st_mode & 0o777 == 0o700
+
+
+def test_no_plugin_is_installed_by_default() -> None:
+    # Whatever is listed here has to be reachable by everyone who builds.
+    assert yaml.safe_load((REPO / "config/plugins.yaml").read_text()) == {"plugins": []}
+
+
+def test_hot_swaps_apply_only_where_they_were_staged(box) -> None:
+    show = 'ALICE_ROOT=$PWD; . bin/_alice-env.sh; echo "$COMPOSE_FILE"'
+    assert "hotswap" not in box(show).stdout
+    staged = box.home / ".local/state/alice/hotswap"
+    staged.mkdir(parents=True)
+    (staged / "signal-cli").touch()
+    assert "hotswap" not in box(show).stdout  # half staged would break start-up
+    (staged / "claude").touch()
+    assert "hotswap" in box(show).stdout
+    (staged / "disabled").touch()
+    assert "hotswap" not in box(show).stdout
+
+
+def test_deploy_will_not_silently_drop_a_plugin(box) -> None:
+    assert box("bin/alice-up").returncode == 0
+    (box.docker / "has-cozylobe").touch()
+    build = "bin/alice-deploy --build-only --image alice:next"
+    done = box(build)
+    assert done.returncode == 1 and "plugins.local.yaml" in done.stderr
+    shutil.copy(box.root / "config/plugins.local.yaml.example",
+                box.root / "config/plugins.local.yaml")
+    assert box(build).returncode == 0
+
+
+@pytest.mark.parametrize("backend", ["subscription", "api", "pi"])
+def test_model_file_is_written_once_and_never_replaced(box, backend: str) -> None:
+    mind = box.home / "mind"
+    assert box(f"bin/_alice-model-yml.sh {backend} {mind}").returncode == 0
+    model = mind / "config/model.yml"
+    assert yaml.safe_load(model.read_text())["speaking"]["backend"] == backend
+    model.write_text("mine: true\n")
+    assert box(f"bin/_alice-model-yml.sh api {mind}").returncode == 0
+    assert model.read_text() == "mine: true\n"
+
+
+def test_status_page_container_can_import_what_it_needs() -> None:
+    """It mounted only src/status_site, which imports core and others."""
+    compose = yaml.safe_load((REPO / "sandbox/docker-compose.yml").read_text())
+    mounts = compose["services"]["status-site"]["volumes"]
+    assert any(m.endswith("/src:/app:ro") for m in mounts)

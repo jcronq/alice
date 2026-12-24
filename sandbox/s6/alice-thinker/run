@@ -28,6 +28,9 @@ DEFAULT_ACTIVE_CADENCE_MIN=5
 MIN_WAKE_SPACING_S=30
 
 mkdir -p "$(dirname "$LOCK")" "$NOTES_DIR"
+# We are root here. On a new mind this creates the notes folder, and Alice
+# could then not write to it. Also repairs minds where that already happened.
+chown alice:alice "$NOTES_DIR" || true
 touch "$LOCK"
 chown alice:alice "$LOCK" || true
 

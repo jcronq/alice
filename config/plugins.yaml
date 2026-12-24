@@ -1,4 +1,7 @@
-# Plugin manifest for alice's generic plugin loader. Read at image build
+# Plugin manifest for alice's generic plugin loader. Ships empty: a plugin
+# is something an owner adds. Put yours in config/plugins.local.yaml (same
+# format, ignored by git, kept across updates); see
+# config/plugins.local.yaml.example. Read at image build
 # time by `sandbox/scripts/install-plugins.sh` (RUN step in
 # `sandbox/Dockerfile`'s `main` stage). Each entry declares a separately
 # versioned Python package that ships an s6 service tree as wheel data.
@@ -23,9 +26,4 @@
 # INSTALL_PLUGINS=false` to `docker build`, which skips the install step
 # entirely and produces an alice image with no plugins installed.
 
-plugins:
-  - name: cozylobe
-    source: "git+https://github.com/jcronq/alice-cozylobe@main"
-    services:
-      - alice-cozylobe
-      - alice-cozylobe-reload-watcher
+plugins: []
