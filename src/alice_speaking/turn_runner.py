@@ -53,6 +53,7 @@ from core.sdk_compat import (
     looks_like_missing_session as _looks_like_missing_session,
 )
 from kernels.pi.kernel import pi_session_exists
+from kernels.pi.plan_errors import classify as classify_plan_error
 
 from .domain import session_state
 from .domain.turn_log import TurnLog, describe_interruption
@@ -1223,6 +1224,8 @@ class TurnRunner:
             if result.error in ("stalled", "timeout") and not silent:
                 self.last_interrupted = str(result.error)
                 await self._notify_turn_aborted(turn_id, str(result.error), spec)
+            elif not silent and self._backend.harness == "pi-mono":
+                await self._notify_plan_problem(turn_id, str(result.error or ""))
             # MCP bridge watchdog: a bridge-down marker on the error
             # result is the post-hoc form of the same bridge death we
             # catch in the except branch above.
@@ -1279,6 +1282,23 @@ class TurnRunner:
             )
 
         return result.text
+
+    async def _notify_plan_problem(self, turn_id: str, error: str) -> None:
+        """The ChatGPT sign-in or allowance ran out: say so plainly
+        instead of leaving the owner with silence. Never raises."""
+        problem = classify_plan_error(error)
+        if problem is None or self._turn_aborted_notifier is None:
+            return
+        self._events.emit(
+            "plan_problem",
+            turn_id=turn_id,
+            kind=problem.kind,
+            reset_minutes=problem.reset_minutes,
+        )
+        try:
+            await self._turn_aborted_notifier(problem.message(), owner_only=True)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("plan-problem notice failed: %s", type(exc).__name__)
 
     async def _notify_turn_aborted(
         self, turn_id: str, reason: str, spec: KernelSpec
@@ -1491,7 +1511,9 @@ class PiSendMessageHandler(NullHandler):
     _SEND_TIMEOUT_S = 45.0
 
     async def on_tool_use(self, name: str, input: Any, id: str) -> None:
-        if name not in ("send_message", "mcp__alice__send_message"):
+        # ``mcp__alice__send_message`` is the real tool, served by the tool
+        # bridge; carrying it out here too would send everything twice.
+        if name != "send_message":
             return
         if not isinstance(input, dict):
             input = {}

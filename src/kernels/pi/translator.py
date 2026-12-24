@@ -17,7 +17,7 @@ Event vocabulary mapping (see ``docs/refactor/09-spike-pi-coding-agent.md``):
 |                                | optional ``on_tool_progress(...)``           |
 | ``message_end`` (assistant)    | capture usage + cost from ``message.usage``  |
 | ``turn_end``                   | last seen turn → fed to KernelResult         |
-| ``agent_end``                  | terminal; build KernelResult                 |
+| ``agent_end`` / ``agent_settled`` | terminal; build KernelResult             |
 | ``compaction_*``               | emit ``compaction`` event                    |
 | ``auto_retry_*``               | emit ``auto_retry`` event                    |
 | ``error``                      | raise RuntimeError(message)                  |
@@ -98,6 +98,17 @@ def _short(value: Any, cap: int = _DEFAULT_CAP) -> Any:
     if len(text) <= cap:
         return text
     return text[: cap - 1] + "…"
+
+
+# Session bookkeeping with no counterpart in Alice (pi 1.x).
+_QUIET_EVENTS = frozenset(
+    {
+        "queue_update",
+        "entry_appended",
+        "session_info_changed",
+        "thinking_level_changed",
+    }
+)
 
 
 @dataclass
@@ -236,19 +247,41 @@ class PiEventTranslator:
             self._state.num_turns += 1
             return
 
-        if kind == "agent_end":
+        if kind in ("agent_end", "agent_settled"):
+            # agent_end closes one low-level run; retries and compaction
+            # may still follow it. agent_settled (1.x) is the real end.
             self._state.finished = True
+            return
+
+        if kind in _QUIET_EVENTS:
             return
 
         if kind in ("compaction_start", "compaction_end"):
             self._emit(
                 "compaction",
                 phase=kind,
-                **{k: v for k, v in event.items() if k not in ("type",)},
+                # Numbers only: ``result`` holds a summary of the whole
+                # conversation, which has no place in the event log.
+                **{
+                    k: event[k]
+                    for k in ("reason", "aborted", "willRetry", "errorMessage")
+                    if k in event
+                },
+                **{
+                    k: (event.get("result") or {})[k]
+                    for k in ("tokensBefore", "estimatedTokensAfter")
+                    if k in (event.get("result") or {})
+                },
             )
             return
 
-        if kind in ("auto_retry_start", "auto_retry_end"):
+        if kind in (
+            "auto_retry_start",
+            "auto_retry_end",
+            "summarization_retry_scheduled",
+            "summarization_retry_attempt_start",
+            "summarization_retry_finished",
+        ):
             self._emit(
                 "auto_retry",
                 phase=kind,
@@ -344,7 +377,8 @@ class PiEventTranslator:
             key = f"p{self._state.msg_seq}:{idx}"
             delta: Optional[StreamDelta] = None
             if kind == "toolcall_start":
-                name = None
+                # 1.x names the tool here; 0.71 carried it in ``partial``.
+                name = ame.get("toolName")
                 partial = ame.get("partial") or {}
                 content = partial.get("content") if isinstance(partial, dict) else None
                 if isinstance(content, list) and isinstance(idx, int) and 0 <= idx < len(content):
@@ -414,6 +448,10 @@ class PiEventTranslator:
         stop_reason = msg.get("stopReason")
         error_message = msg.get("errorMessage")
         is_error = bool(stop_reason == "error" and error_message)
+        if not is_error:
+            # pi retried a failed request and this answer got through.
+            self._state.is_error = False
+            self._state.error_message = None
         if is_error:
             self._state.is_error = True
             self._state.error_message = str(error_message)

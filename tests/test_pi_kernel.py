@@ -281,94 +281,63 @@ def test_pi_kernel_argv_maps_send_message_mcp_tool_to_extension() -> None:
     assert ext.endswith("kernels/pi/extensions/send-message.js")
 
 
-@pytest.mark.asyncio
-async def test_pi_kernel_emits_drop_event_for_mcp_servers(fake_pi_env) -> None:
-    """KernelSpec.mcp_servers is Anthropic-only — pi has no MCP
-    client. PiKernel must surface a ``pi_spec_field_dropped`` event
-    when a caller actually populates it, so the next operator who
-    wires an MCP tool into pi notices the drop instead of hunting a
-    silent failure for days."""
-    fake_pi_env(
-        [
-            '{"type":"session","version":3,"id":"s","cwd":"/tmp"}',
-            '{"type":"agent_end","messages":[]}',
-        ]
-    )
-    cap = CapturingEmitter()
-    kernel = PiKernel(cap, correlation_id="t-drop")
-
-    await kernel.run(
-        "hi",
-        KernelSpec(
-            model="gpt-5.3-codex",
-            mcp_servers={"alice": {"command": "node", "args": ["server.js"]}},
-        ),
-    )
-
-    drops = [e for e in cap.events if e["event"] == "pi_spec_field_dropped"]
-    assert len(drops) == 1
-    assert drops[0]["field"] == "mcp_servers"
-    # Summary identifies the value shape without dumping the whole
-    # config — collection types report length.
-    assert drops[0]["value_summary"] == "dict(len=1)"
-    # Correlation id threads through like every other PiKernel event.
-    assert drops[0]["turn_id"] == "t-drop"
+_BARE_RUN = [
+    '{"type":"session","version":3,"id":"s","cwd":"/tmp"}',
+    '{"type":"agent_end","messages":[]}',
+]
 
 
 @pytest.mark.asyncio
-async def test_pi_kernel_emits_drop_event_for_hooks(fake_pi_env) -> None:
-    fake_pi_env(
-        [
-            '{"type":"session","version":3,"id":"s","cwd":"/tmp"}',
-            '{"type":"agent_end","messages":[]}',
-        ]
-    )
+async def test_external_mcp_server_in_spec_is_reported(fake_pi_env) -> None:
+    """Only in-process servers can be bridged; anything else in the spec
+    must leave a trace rather than vanish."""
+    fake_pi_env(_BARE_RUN)
     cap = CapturingEmitter()
-    kernel = PiKernel(cap)
-
-    await kernel.run(
+    await PiKernel(cap, correlation_id="t-drop").run(
         "hi",
         KernelSpec(
             model="gpt-5.3-codex",
-            hooks={"PreToolUse": [object(), object()]},
+            mcp_servers={"other": {"command": "node", "args": ["server.js"]}},
         ),
     )
-
-    drops = [e for e in cap.events if e["event"] == "pi_spec_field_dropped"]
-    assert len(drops) == 1
-    assert drops[0]["field"] == "hooks"
-    assert drops[0]["value_summary"] == "dict(len=1)"
+    [skipped] = [e for e in cap.events if e["event"] == "tool_bridge_server_skipped"]
+    assert skipped["server"] == "other"
+    assert skipped["turn_id"] == "t-drop"
 
 
 @pytest.mark.asyncio
-async def test_pi_kernel_emits_one_drop_event_per_populated_field(
-    fake_pi_env,
-) -> None:
-    """Both Anthropic-only fields populated → one event per field,
-    not a merged event. Lets ``grep pi_spec_field_dropped`` give the
-    operator a per-field hit count."""
-    fake_pi_env(
-        [
-            '{"type":"session","version":3,"id":"s","cwd":"/tmp"}',
-            '{"type":"agent_end","messages":[]}',
-        ]
-    )
+async def test_unsupported_fields_and_hook_events_are_reported(fake_pi_env) -> None:
+    fake_pi_env(_BARE_RUN)
     cap = CapturingEmitter()
-    kernel = PiKernel(cap)
-
-    await kernel.run(
+    await PiKernel(cap).run(
         "hi",
         KernelSpec(
             model="gpt-5.3-codex",
-            mcp_servers={"alice": {}},
-            hooks={"PreToolUse": []},
+            hooks={"PostToolUse": [object(), object()]},
+            permission_mode="bypassPermissions",
         ),
     )
+    drops = {
+        e["field"]: e["value_summary"]
+        for e in cap.events
+        if e["event"] == "pi_spec_field_dropped"
+    }
+    assert drops == {"permission_mode": "str", "hooks.PostToolUse": "list(len=2)"}
 
-    dropped_fields = sorted(
-        e["field"] for e in cap.events if e["event"] == "pi_spec_field_dropped"
-    )
-    assert dropped_fields == ["hooks", "mcp_servers"]
+
+@pytest.mark.asyncio
+async def test_gated_run_is_stopped_when_the_gate_never_loads(fake_pi_env) -> None:
+    """A pi that comes up without the gate extension must not run a turn
+    whose spec asked for one."""
+    from kernels.pi.kernel import PiGateMissing
+
+    fake_pi_env(_BARE_RUN)
+    cap = CapturingEmitter()
+    with pytest.raises(PiGateMissing):
+        await PiKernel(cap).run(
+            "hi", KernelSpec(model="gpt-5.3-codex", hooks={"PreToolUse": [object()]})
+        )
+    assert [e["gated"] for e in cap.events if e["event"] == "pi_bridge_missing"] == [True]
 
 
 @pytest.mark.asyncio
@@ -414,7 +383,7 @@ async def test_pi_kernel_silent_suppresses_drop_event(fake_pi_env) -> None:
 
     await kernel.run(
         "hi",
-        KernelSpec(model="gpt-5.3-codex", mcp_servers={"alice": {}}),
+        KernelSpec(model="gpt-5.3-codex", permission_mode="bypassPermissions"),
     )
     assert cap.events == []
 
@@ -438,7 +407,7 @@ async def test_pi_kernel_timeout_fires_closeout_turn(
     import asyncio as _asyncio
 
     async def fake_drive(
-        self, argv, spec, translator, handlers, *, prompt, on_first_event=None
+        self, argv, spec, translator, handlers, *, prompt, on_first_event=None, bridge=None
     ):
         calls.append(
             {"argv": argv, "prompt": prompt, "max_seconds": spec.max_seconds}

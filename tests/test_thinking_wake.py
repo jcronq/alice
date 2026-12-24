@@ -246,6 +246,11 @@ def _async_zero(*, capture, **run_kwargs):
     return _zero()
 
 
+def _tools(captured) -> list[str]:
+    run = captured["runs"][-1]
+    return run["mode"].kernel_spec(run["ctx"]).allowed_tools
+
+
 def _write_model_yml(tmp_path: pathlib.Path, body: str) -> None:
     cfg_dir = tmp_path / "config"
     cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -308,6 +313,7 @@ def test_stage_override_applies_when_configured(monkeypatch, tmp_path) -> None:
     assert overrides[0]["phase"] == "active"
     assert overrides[0]["backend"] == "subscription"
     assert overrides[0]["model"] == "claude-sonnet-5"
+    assert "WebSearch" in _tools(captured)  # Claude Code keeps the full set
 
 
 def test_stage_override_absent_leaves_thinking_spec_unchanged(
@@ -347,9 +353,17 @@ def test_stage_override_absent_leaves_thinking_spec_unchanged(
     assert backend.backend == "pi"
     assert backend.harness == "pi-mono"
     assert backend.model == "openai-local/Qwen3.6-35B"
+    # Web and experiments stay off on pi unless the owner lists them.
+    assert _tools(captured) == ["Bash", "Read", "Write", "Edit", "Grep", "Glob"]
 
     events = captured["events_in"]
     assert not [ev for ev, _ in events if ev == "stage_backend_override"]
+
+    (tmp_path / "config" / "alice.config.json").write_text(
+        '{"thinking": {"allowed_tools": ["Read", "WebSearch"]}}'
+    )
+    assert wake_module.main() == 0
+    assert _tools(captured) == ["Read", "WebSearch"]
 
 
 def test_cli_backend_flag_wins_over_stage_override(monkeypatch, tmp_path) -> None:
