@@ -50,6 +50,10 @@ Override knobs (rare):
   for deployments that bind-mount a different shared volume.
 - An attachment path that already lives under the spool dir is passed
   through without copying (caller already staged it).
+
+In a conversation-only group turn none of that applies: only files posted in
+the messages being answered are staged, always as fresh copies
+(:meth:`alice_speaking.signal_group.GroupTurnACL.stage_posted`).
 """
 
 from __future__ import annotations
@@ -69,6 +73,7 @@ from core.config.personae import Personae
 from ..domain.principals import AddressBook
 from ..infra.config import Config
 from ..infra.signal_rpc import SignalRPC as SignalClient
+from ..signal_group import GroupTurnACL, requested_attachments
 from ..transports.base import ChannelRef
 
 
@@ -226,6 +231,9 @@ def _cleanup(paths: list[str]) -> None:
 # empty list and we treat that the same as None.
 SendCallable = Callable[[ResolvedRecipient, str, Optional[list[str]]], Awaitable[None]]
 
+# The tool gate of the group turn in flight, ``None`` outside one.
+CurrentACL = Callable[[], Optional[GroupTurnACL]]
+
 
 async def send_message_from_args(
     args: dict,
@@ -233,6 +241,7 @@ async def send_message_from_args(
     address_book: AddressBook,
     sender: SendCallable,
     outbox_dir: Optional[pathlib.Path] = None,
+    current_acl: Optional[CurrentACL] = None,
 ) -> dict:
     """Execute a ``send_message`` call from a backend-native tool payload.
 
@@ -269,16 +278,19 @@ async def send_message_from_args(
     _recent_sends[dedup_key] = now
 
     spool_dir = outbox_dir if outbox_dir is not None else DEFAULT_OUTBOX_DIR
-    raw_attachments = args.get("attachments")
+    requested = requested_attachments(args)
     attachment_paths: Optional[list[str]] = None
-    if raw_attachments is not None and raw_attachments != []:
-        if not isinstance(raw_attachments, list) or not all(
-            isinstance(p, str) for p in raw_attachments
-        ):
-            _recent_sends.pop(dedup_key, None)
-            return _err("attachments must be a list of filesystem path strings")
+    if requested is None:
+        _recent_sends.pop(dedup_key, None)
+        return _err("attachments must be a list of filesystem path strings")
+    if requested:
+        acl = current_acl() if current_acl is not None else None
         try:
-            staged, cleanups = _stage_attachments(list(raw_attachments), spool_dir)
+            if acl is not None and not acl.actionable:
+                staged = acl.stage_posted(requested, spool_dir)
+                cleanups = list(staged)
+            else:
+                staged, cleanups = _stage_attachments(requested, spool_dir)
         except (FileNotFoundError, IsADirectoryError, PermissionError) as exc:
             _recent_sends.pop(dedup_key, None)
             return _err(f"{type(exc).__name__}: {exc}")
@@ -382,6 +394,7 @@ def build(
     outbox_dir: Optional[pathlib.Path] = None,
     personae: Optional[Personae] = None,
     reactor: Optional[ReactCallable] = None,
+    current_acl: Optional[CurrentACL] = None,
 ) -> list[SdkMcpTool[Any]]:
     """Build the messaging tool list.
 
@@ -394,6 +407,7 @@ def build(
     Defaults to ``/state/outbox`` (shared between worker and daemon
     containers).
     ``reactor`` adds the ``react`` tool; omitted when None.
+    ``current_acl`` returns the group turn's gate, which limits attachments.
     """
     if sender is None and signal is None:
         raise ValueError("messaging.build requires either `sender` or `signal`")
@@ -448,6 +462,7 @@ def build(
             address_book=address_book,
             sender=actual_sender,
             outbox_dir=outbox_dir,
+            current_acl=current_acl,
         )
 
     if reactor is None:

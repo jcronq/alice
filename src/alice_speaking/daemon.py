@@ -196,6 +196,12 @@ def _a2a_outbound_tokens(
     return out
 
 
+def _conversation_only(daemon: Any) -> bool:
+    """True during a group turn driven by someone who isn't the owner."""
+    acl = getattr(daemon, "_current_group_acl", None)
+    return acl is not None and not acl.actionable
+
+
 def _with_unseen_group_context(daemon: Any, prompt: str) -> str:
     """Prepend Signal group chatter Alice hasn't seen (non-addressed
     member messages) so she knows what was said — on ANY channel's
@@ -209,6 +215,8 @@ def _with_unseen_group_context(daemon: Any, prompt: str) -> str:
     try:
         preamble = take(
             exclude_group=acl.group_id if acl is not None else None,
+            # One group's talk stays out of another group's guest turns.
+            hold_others=_conversation_only(daemon),
             owner_name=getattr(getattr(personae, "user", None), "name", "") or "",
         )
     except Exception:  # noqa: BLE001 — context is best-effort
@@ -332,6 +340,7 @@ class SpeakingDaemon:
                     if self._current_turn_kind == ModernMudTransport.name
                     else None
                 ),
+                current_acl=lambda: self._current_group_acl,
             )
         )
 
@@ -838,7 +847,9 @@ class SpeakingDaemon:
                 args,
                 address_book=self.address_book,
                 sender=self._send_message,
+                current_acl=lambda: self._current_group_acl,
             ),
+            conversation_only_getter=lambda: _conversation_only(self),
             # Plan-pi Phase C: kernel cwd swaps to the per-hemisphere
             # rendered skills dir; the agent retains read access to
             # the mind via add_dirs so skill bodies referencing
@@ -1926,6 +1937,10 @@ class SpeakingDaemon:
             reason = "no-turn"
         elif kind in chat_inject_module.NO_INJECT_TURN_KINDS:
             reason = f"turn-kind:{kind}"
+        elif _conversation_only(self):
+            # Someone else's group turn: what the owner typed in private
+            # must not land in it.
+            reason = "group-turn"
         elif self._current_turn_replied:
             # Same window rule as ``divert_to_mid_turn``.
             steer = getattr(self, "_pi_steer", None)
@@ -3067,6 +3082,8 @@ class SpeakingDaemon:
                 "group-chat turn from a conversation-only member: send_message may "
                 "only reply to this group (recipient='self')"
             )
+        if acl is not None and not acl.send_allowed(attachments):
+            raise PermissionError(signal_group_module.ATTACHMENT_REFUSAL)
 
         # CLI deliverability is now decided at write time inside
         # CLITransport.send: if the address book's CLI channel (uid)

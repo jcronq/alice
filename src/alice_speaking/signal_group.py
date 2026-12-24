@@ -16,7 +16,8 @@ can talk. Promote yourself (where it makes sense)."):
 * Only the owner's messages are actionable. A non-owner group turn is
   conversation-only: the permitted tools are ``send_message``, only back to
   the originating group, and ``react``, only on the message being answered. Enforced in code (PreToolUse hook +
-  ``_send_message``), not just prompt text.
+  ``_send_message``), not just prompt text. The only files such a turn may
+  attach are the ones that came with the messages driving it.
 * Alice replies only when addressed (name / @mention / quote of her
   message / a question while she's in an active exchange). Non-addressed
   messages land in a per-group history buffer for later context.
@@ -27,6 +28,7 @@ can talk. Promote yourself (where it makes sense)."):
 from __future__ import annotations
 
 import collections
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -34,7 +36,10 @@ import logging
 import os
 import pathlib
 import re
+import shutil
+import stat
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 from zoneinfo import ZoneInfo
@@ -67,7 +72,7 @@ _HISTORY_BODY_CHARS = 300
 
 # The tools a conversation-only group turn may call. ``react`` takes no
 # recipient: the daemon always aims it at the message that drove the turn.
-SEND_MESSAGE_TOOL_SUFFIX = "send_message"
+SEND_MESSAGE_TOOLS = frozenset({"send_message", "mcp__alice__send_message"})
 REACT_TOOLS = frozenset({"react", "mcp__alice__react"})
 
 
@@ -136,7 +141,7 @@ def resolve_mentions(
         if start < 0 or end > n_units or (last_start is not None and end > last_start):
             continue  # out of range or overlapping
         name = (name_for(sp) or "").strip() or "someone"
-        repl = ("@" + name.lstrip("@")).encode("utf-16-le")
+        repl = plain_mentions("@" + name.lstrip("@")).encode("utf-16-le")
         units = units[: start * 2] + repl + units[end * 2 :]
         last_start = start
     out = units.decode("utf-16-le", errors="replace")
@@ -380,7 +385,77 @@ def decide(
 
 
 # ---------------------------------------------------------------------------
+# Text from other people is only text
+
+_PLAIN_NAME = re.compile(r"\w+[^\w\s/\\]*")
+
+
+def plain_mentions(text: str) -> str:
+    """``text`` with a space after each ``@`` that Claude Code would treat as
+    a file mention. ``@Name`` and e-mail addresses stay as they are."""
+
+    def fix(m: re.Match) -> str:
+        return "@" if _PLAIN_NAME.fullmatch(m[1]) else "@ "
+
+    return re.sub(r"(?<![\w.+-])@(?=(\S+))", fix, text or "")
+
+
+# ---------------------------------------------------------------------------
 # Procedural tool gate for the active group turn
+
+
+def requested_attachments(args: object) -> Optional[list[str]]:
+    """The files a ``send_message`` call would attach; ``None`` when the
+    argument is malformed. The permission check and the send both read the
+    call through here, so they can't disagree about it."""
+    raw = args.get("attachments") if isinstance(args, dict) else None
+    if raw is None or raw == []:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(p, str) for p in raw):
+        return None
+    return list(raw)
+
+
+def _fingerprint(st: os.stat_result) -> tuple[int, int, int, int]:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _has_plain_id(att: object) -> bool:
+    att_id = getattr(att, "id", None)
+    return (
+        isinstance(att_id, str)
+        and att_id not in ("", ".", "..")
+        and os.path.basename(att_id) == att_id
+    )
+
+
+def posted_paths(attachments: Iterable[object]) -> frozenset[str]:
+    """Paths of the files the inbound message records say came with them."""
+    return frozenset(
+        str(att.path)  # type: ignore[attr-defined]
+        for att in attachments
+        if getattr(att, "path", None) and _has_plain_id(att)
+    )
+
+
+def fingerprint_posted(paths: Iterable[str]) -> dict[str, tuple[int, int, int, int]]:
+    """Real path → identity of each posted file as it is now. Anything but a
+    regular file (a link, say) is left out, so it can't be attached."""
+    out = {}
+    for path in paths:
+        real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+        with contextlib.suppress(OSError):
+            st = os.lstat(real)
+            if stat.S_ISREG(st.st_mode):
+                out[real] = _fingerprint(st)
+    return out
+
+
+ATTACHMENT_REFUSAL = (
+    "Blocked: in a conversation-only group turn the only files you may attach are "
+    "the ones posted in the message(s) you are answering. Nothing was sent. Reply "
+    "without the attachment."
+)
 
 
 @dataclass
@@ -400,15 +475,72 @@ class GroupTurnACL:
     # conversation-only turn may ``Read`` exactly these paths (so Alice
     # can see a photo she's asked about) and nothing else.
     readable_paths: frozenset[str] = frozenset()
+    # Those same files by real path, with the identity each had when the
+    # turn began. A conversation-only turn may attach these and nothing else.
+    posted: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
+    # Spool copies made by :meth:`stage_posted`.
+    staged: set[str] = field(default_factory=set)
+
+    def _posted_path(self, raw: str) -> Optional[str]:
+        """The posted file ``raw`` really names, or ``None``."""
+        try:
+            real = os.path.realpath(os.path.expanduser(raw))
+        except (OSError, ValueError):
+            return None
+        return real if real in self.posted else None
+
+    def attachments_allowed(self, tool_input: object) -> bool:
+        if self.actionable:
+            return True
+        paths = requested_attachments(tool_input)
+        return paths is not None and all(self._posted_path(p) for p in paths)
+
+    def stage_posted(self, paths: list[str], outbox_dir: pathlib.Path) -> list[str]:
+        """Copy posted files into the spool and return the copies.
+
+        This is where a conversation-only turn's files are really read, so
+        it decides again: it opens the posted file itself, and refuses if
+        that is no longer the file that came with the message. All or
+        nothing.
+        """
+        outbox_dir.mkdir(parents=True, exist_ok=True)
+        done: list[str] = []
+        try:
+            for raw in paths:
+                real = self._posted_path(raw)
+                if real is None:
+                    raise PermissionError(ATTACHMENT_REFUSAL)
+                dest = outbox_dir / f"{uuid.uuid4().hex}-{os.path.basename(real)}"
+                try:
+                    fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                except OSError:
+                    raise PermissionError(ATTACHMENT_REFUSAL) from None
+                with open(fd, "rb") as src:
+                    if _fingerprint(os.fstat(fd)) != self.posted[real]:
+                        raise PermissionError(ATTACHMENT_REFUSAL)
+                    with open(dest, "xb") as out:
+                        done.append(str(dest))
+                        shutil.copyfileobj(src, out)
+                    if _fingerprint(os.fstat(fd)) != self.posted[real]:
+                        raise PermissionError(ATTACHMENT_REFUSAL)
+        except BaseException:
+            for path in done:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+            raise
+        self.staged.update(done)
+        return done
+
+    def send_allowed(self, attachments: Optional[Iterable[str]]) -> bool:
+        """Last check before a send: only copies :meth:`stage_posted` made."""
+        return self.actionable or all(p in self.staged for p in attachments or ())
 
     def tool_allowed(self, tool_name: str, tool_input: Optional[dict] = None) -> bool:
         if self.actionable:
             return True
         name = tool_name or ""
-        if name == SEND_MESSAGE_TOOL_SUFFIX or name.endswith(
-            "__" + SEND_MESSAGE_TOOL_SUFFIX
-        ):
-            return True
+        if name in SEND_MESSAGE_TOOLS:
+            return self.attachments_allowed(tool_input)
         if name in REACT_TOOLS:
             return True
         if name == "Read" and self.readable_paths and isinstance(tool_input, dict):
@@ -427,6 +559,8 @@ class GroupTurnACL:
         return transport == "signal" and parse_group_address(address) == self.group_id
 
     def deny_reason(self, tool_name: str) -> str:
+        if tool_name in SEND_MESSAGE_TOOLS:
+            return ATTACHMENT_REFUSAL
         who = self.principal_name or "your principal"
         return (
             f"Blocked: this is a group-chat turn driven by {self.sender_name or 'a group member'}, "

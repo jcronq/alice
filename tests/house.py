@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pathlib
+import time
 import types
 
 from alice_speaking import _dispatch
 from alice_speaking import daemon as daemon_module
+from alice_speaking import signal_group
 from alice_speaking.domain.principals import AddressBook, PrincipalChannel, PrincipalRecord
+from alice_speaking.infra import signal_rpc
 from alice_speaking.infra.signal_rpc import _parse_envelope
 from alice_speaking.internal import BackgroundTaskCompleteEvent
+from alice_speaking.tools import messaging
 from alice_speaking.transports.signal import SignalEvent
 from core.config.model import from_mapping
 
@@ -21,11 +26,17 @@ GROUP = "Z3JvdXA="
 
 
 class FakeSignal:
+    account = "+15555550100"
+
     def __init__(self) -> None:
         self.sent: list[tuple[str, str]] = []
+        # What was in each file at the moment it went out.
+        self.files: list[tuple[str, str]] = []
 
     async def send(self, recipient, text, attachments=None):
         self.sent.append((recipient, text))
+        for path in attachments or []:
+            self.files.append((recipient, pathlib.Path(path).read_text()))
 
     def sent_message_timestamps(self, *_a, **_k):
         return []
@@ -43,7 +54,7 @@ class House:
     def __init__(self, cfg, monkeypatch, tmp_path, speaking: dict) -> None:
         self.cfg = cfg
         self.signal = FakeSignal()
-        self._ts = 1000
+        self._ts = int(time.time() * 1000)
         monkeypatch.setattr(daemon_module, "SignalClient", lambda **_k: self.signal)
         monkeypatch.setattr(daemon_module, "SUBAGENT_STOP_LOG", str(tmp_path / "stop.jsonl"))
         monkeypatch.setattr(
@@ -54,7 +65,13 @@ class House:
             "build_model_config",
             lambda _cfg: from_mapping({"speaking": speaking}),
         )
+        monkeypatch.setattr(signal_group, "in_group_quiet_hours", lambda *_a: False)
         cfg.signal_groups = (GROUP,)
+        self.outbox = tmp_path / "outbox"
+        monkeypatch.setattr(messaging, "DEFAULT_OUTBOX_DIR", self.outbox)
+        self.inbox = tmp_path / "signal-attachments"
+        self.inbox.mkdir()
+        monkeypatch.setattr(signal_rpc, "DEFAULT_ATTACHMENTS_DIR", self.inbox)
         self.start()
 
     def start(self) -> None:
@@ -74,11 +91,24 @@ class House:
         self.daemon = d
         self.ctx = _dispatch.DaemonContext(d)
 
-    async def message(self, text: str, *, sender=OWNER, name="Robin", group=False) -> None:
+    async def message(
+        self, text: str, *, sender=OWNER, name="Robin", group=False, files=(),
+        filename="", quote="", routed=False,
+    ) -> None:
+        """``files``: names of files in ``self.inbox`` that came with it, all
+        called ``filename`` by the sender. ``quote``: what the guest wrote
+        that this replies to. ``routed``: go through the group policy, which
+        may decide there is no turn."""
         self._ts += 1000
         data: dict = {"message": text, "timestamp": self._ts}
         if group:
             data["groupInfo"] = {"groupId": GROUP, "type": "DELIVER"}
+        if files:
+            data["attachments"] = [
+                {"id": f, "contentType": "text/plain", "filename": filename} for f in files
+            ]
+        if quote:
+            data["quote"] = {"id": 1, "authorNumber": GUEST, "text": quote}
         envelope = _parse_envelope(
             json.dumps(
                 {
@@ -92,6 +122,10 @@ class House:
         event = SignalEvent(
             envelope=envelope, sender_name=name, actionable=not group or sender == OWNER
         )
+        if routed:
+            event = self.daemon.signal_transport._route_group_envelope(self.ctx, envelope)
+            if event is None:
+                return
         await self.daemon._pre_turn(event)
         await _dispatch.handle_signal(self.ctx, [event])
 

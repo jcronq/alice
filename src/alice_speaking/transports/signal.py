@@ -364,17 +364,25 @@ class SignalTransport:
                 self._unseen_group.append((gid, entry))
 
     def take_unseen_group_context(
-        self, *, exclude_group: Optional[str] = None, owner_name: str = ""
+        self,
+        *,
+        exclude_group: Optional[str] = None,
+        owner_name: str = "",
+        hold_others: bool = False,
     ) -> str:
         """Pop group chatter Alice hasn't seen into a prompt preamble.
 
         ``exclude_group``: the group a group turn is running for — its
         chatter is already in that turn's history block, so it's marked
         seen without being repeated. Advances + persists the cursor.
+        ``hold_others``: keep other groups' chatter queued for a later turn.
         """
         if not self._unseen_group:
             return ""
         pending, self._unseen_group = self._unseen_group, []
+        if hold_others:
+            self._unseen_group = [(g, e) for g, e in pending if g != exclude_group]
+            pending = [(g, e) for g, e in pending if g == exclude_group]
         for gid, entry in pending:
             if entry.at > self._group_cursor.get(gid, 0.0):
                 self._group_cursor[gid] = entry.at
@@ -385,7 +393,8 @@ class SignalTransport:
     def group_label(self, group_id: str) -> str:
         """Human label for a group: its name, else a short id."""
         name = self._group_names.get(group_id or "")
-        return name or f"group {(group_id or '')[:8]}"
+        # Members can rename the group.
+        return signal_group.plain_mentions(name or f"group {(group_id or '')[:8]}")
 
     async def _ensure_group_meta(self, ctx: DaemonContext, env: SignalEnvelope) -> None:
         """Best-effort: cache the group's name and our own uuid before
@@ -733,7 +742,7 @@ class SignalTransport:
         if record is not None:
             sender_name = record.display_name
         else:
-            sender_name = env.source_name or env.source
+            sender_name = signal_group.plain_mentions(env.source_name or env.source)
         account = getattr(self._signal, "account", "") or ""
         if env.source_name:
             self._member_names[env.source] = env.source_name
@@ -828,6 +837,14 @@ class SignalTransport:
             log.info("dropping group message from %s: %s", env.source, decision.reason)
             return None
         follow_up = decision.addressed_by is None and self._is_follow_up(env, sender_name)
+        # What others write is only text, in this turn and wherever it is
+        # repeated later (history, turn log, the owner's next turn).
+        if not is_owner:
+            env.body = signal_group.plain_mentions(env.body or "")
+            for att in env.attachments:
+                att.filename = signal_group.plain_mentions(att.filename or "") or None
+        if not signal_group.is_owner_source(book, owner_name, env.quote_author or ""):
+            env.quote_text = signal_group.plain_mentions(env.quote_text)
         # Every non-dropped message becomes context for later group turns.
         body = env.body or ""
         if env.attachments:

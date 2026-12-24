@@ -71,6 +71,7 @@ from .pipeline.drafts import TRACE_TRANSPORTS, DraftStreamer, draft_channel_for
 from .retrieval import CueContext, build_cue_context
 from status_site.chat_status import ChatStatusWriter
 from status_site.chat_trace import ChatTraceWriter
+from .signal_group import plain_mentions
 from .silent_ack import reply_was_attempted
 from .transports import ChannelRef
 
@@ -314,6 +315,7 @@ class TurnRunner:
         # Borrowed callables — see module docstring.
         turn_did_send_getter: Callable[[], bool],
         may_stay_silent_getter: Callable[[], bool] = lambda: False,
+        conversation_only_getter: Callable[[], bool] = lambda: False,
         current_reply_channel_getter: Callable[[], Optional[ChannelRef]],
         # Resolve a transport name (e.g. "cli", "viewer-chat") to its
         # live transport instance. Used by the lifecycle handler so it
@@ -353,6 +355,8 @@ class TurnRunner:
         self._cli_transport = cli_transport
         self._turn_did_send_getter = turn_did_send_getter
         self._may_stay_silent_getter = may_stay_silent_getter
+        # True during a group turn driven by someone who isn't the owner.
+        self._conversation_only = conversation_only_getter
         # True when the last turn sent nothing on purpose: it ran to a clean
         # end, never tried to send, and may stay silent (a Signal turn that
         # leaves no question unanswered; ``_dispatch.handle_signal`` then
@@ -559,6 +563,11 @@ class TurnRunner:
     # ------------------------------------------------------------------
     # Cut-off requests
 
+    def _literal(self, prompt: str) -> str:
+        """In a conversation-only group turn, a prompt no harness will load
+        files from (see :func:`signal_group.plain_mentions`)."""
+        return plain_mentions(prompt) if self._conversation_only() else prompt
+
     def note_interrupted(self, records: list[dict[str, Any]]) -> None:
         """Queue cut-off requests for the next real turn's prompt.
 
@@ -690,6 +699,9 @@ class TurnRunner:
         gating cheap for the common ``cue_runner.enabled = False``
         path.
         """
+        if self._conversation_only():
+            # A guest's question must not pull private notes into the prompt.
+            return CueContext(text="", candidates=[])
         cue_cfg = self._cfg.speaking.get("cue_runner", {})
         if not cue_cfg.get("enabled", False):
             return CueContext(text="", candidates=[])
@@ -1109,7 +1121,7 @@ class TurnRunner:
                 self._pending_preamble = (
                     cue_ctx.text + "\n\n" + (self._pending_preamble or "")
                 )
-        final_prompt = self.compose_prompt(prompt)
+        final_prompt = self._literal(self.compose_prompt(prompt))
         self._begin_drafts(turn_id, silent=silent)
         thinking = thinking_for_voice_mode(voice_mode)
         if voice_mode is not None:
@@ -1176,7 +1188,7 @@ class TurnRunner:
                     self.prime_bootstrap_preamble()
                     # The rejected attempt consumed the notice.
                     self._append_to_preamble(notice)
-                    retry_prompt = self.compose_prompt(prompt)
+                    retry_prompt = self._literal(self.compose_prompt(prompt))
                     retry_spec = self._build_spec(thinking)
                     # Drop any tool calls captured before the resume failure;
                     # the retry is the turn that actually runs.
