@@ -100,7 +100,8 @@ async def run(base: str, site: str, cfg: Config, out: Path) -> list[str]:
     async def chips(page, at, want, ms=4000):
         loc = bubble(page, at).locator(".reaction")
         for _ in range(ms // 50):
-            got = [await loc.nth(i).get_attribute("data-emoji") for i in range(await loc.count())]
+            # One read: a chip that goes away between count() and nth() is waited for, 30 s.
+            got = await loc.evaluate_all("els => els.map(e => e.dataset.emoji)")
             if got == want:
                 return True
             await page.wait_for_timeout(50)
