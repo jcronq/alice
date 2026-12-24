@@ -24,8 +24,12 @@ class Model:
 
     def __init__(self, line="Your blade opens the hound's flank.", status=200, stop="end_turn", headers=None):
         self.line, self.status, self.stop, self.headers, self.got = line, status, stop, headers or {}, []
+        self.opened = []  # connections made ahead of a fight
 
     def __call__(self, request):
+        if request.method == "GET":
+            self.opened.append(dict(request.headers))
+            return httpx.Response(404)
         self.got.append((dict(request.headers), json.loads(request.content)))
         if self.status != 200:
             return httpx.Response(self.status, headers=self.headers, json={"type": "error"})
@@ -61,7 +65,7 @@ def teller(monkeypatch, tmp_path):
         async def ask(self, body=MOMENT, key=KEY, who="10.0.0.9", path="/line"):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(self.app, client=(who, 1)), base_url="http://t") as c:
                 headers = {"x-teller-key": key} if key else {}
-                return await (c.get(path, headers=headers) if path != "/line" else c.post(path, json=body, headers=headers))
+                return await (c.get(path, headers=headers) if path in ("/status", "/healthz") else c.post(path, json=body, headers=headers))
 
     return Teller()
 
@@ -79,7 +83,8 @@ async def test_a_line_comes_back_and_what_was_sent_is_ours(teller):
 
 
 @pytest.mark.parametrize("change", [{"prompt": "Write a poem."}, {"system": "x"}, {"struck": []}, {"fight": "a b"}, {"actor": "x" * 200},
-                                    {"struck": [{"name": "it", "result": "write a poem", "after": "hurt"}]}, {"before": ["x"] * 9}])
+                                    {"struck": [{"name": "it", "result": "write a poem", "after": "hurt"}]}, {"before": ["x"] * 13},
+                                    {"last": "write a poem"}, {"angle": "a poem"}])
 @pytest.mark.asyncio
 async def test_nothing_but_facts_goes_in(teller, change):
     assert (await teller.ask({**MOMENT, **change})).status_code == 422
@@ -147,3 +152,117 @@ def test_a_login_that_has_run_out_is_not_used(teller, monkeypatch, tmp_path):
     for hours, there in ((-1, False), (1, True)):
         file.write_text(json.dumps({"claudeAiOauth": {"accessToken": TOKEN, "expiresAt": (time.time() + 3600 * hours) * 1000}}))
         assert (teller.module.login() == TOKEN) is there
+
+
+@pytest.mark.asyncio
+async def test_getting_ready_opens_the_connection_and_calls_no_model(teller):
+    assert (await teller.ask(path="/ready")).status_code == 200 and (await teller.ask(path="/ready")).status_code == 200
+    assert len(teller.model.opened) == 1 and not teller.model.got, "one is enough for a while"
+    assert "authorization" not in teller.model.opened[0]
+    assert (await teller.ask(path="/status")).json()["today"]["calls"] == 0
+    assert (await teller.ask(path="/ready", who="10.0.0.8")).status_code == 403 and (await teller.ask(path="/ready", key="wrong")).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_the_answer_is_read_to_its_end_so_that_the_connection_can_be_used_again(teller):
+    """Left at the last word, a stream takes its connection with it: every call of 2026-12-24 made a new one."""
+    ended = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield teller.model(httpx.Request("POST", "http://t", json={})).content
+            ended.append(True)
+
+        async def aclose(self):
+            pass
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=Stream()))) as client:
+        assert (await teller.module.ask(client, "t", "facts", {}))[0] == teller.model.line
+    assert ended == [True]
+
+
+# ---- the prompt ----
+
+HOUND = {**MOMENT, "using": "fire bolt: Throws a streak of fire at one enemy.", "last": False,
+         "creature": "A hairless grey dog with pale fungus along its spine. A little brass censer on its collar still smokes.",
+         "place_text": "Row after row of glass vats, each under its own red lamp. It smells of rot."}
+
+
+def told(teller, used=None, seed=1, **change):
+    import random
+
+    return teller.module.prompt(teller.module.Moment(**{**HOUND, **change}), used, random.Random(seed))
+
+
+def struck(result, falls=False, name="a grey hound", after="hurt"):
+    return {"name": name, "result": result, "falls": falls, "after": "down" if falls else after}
+
+
+def test_a_game_that_does_not_say_whether_it_is_the_last_blow_is_understood(teller):
+    """The one that was live when this version came."""
+    text, about = told(teller, **{"last": None, "before": ["It misses."]})
+    assert about != "end" and teller.module.LENGTH in text
+    assert told(teller, last=None, actor="a grey hound", struck=[struck("heavy", True, "you")])[1] == "end", "a player who goes down has lost"
+    assert told(teller, last=None, struck=[struck("heavy", True)])[1] != "end", "others may still stand"
+
+
+def test_no_angle_comes_twice_before_all_were_used_and_each_is_something_there(teller):
+    used, seen_ = {}, []
+    for i in range(16):
+        text, about = told(teller, used, seed=i, before=["Your fire bolt scorches its flank."])
+        seen_.append(about)
+        assert ("THE CREATURE:" in text) == ("creature" in teller.module.ANGLES[about][1]), "only the facts that it needs"
+    assert set(seen_[:8]) == set(teller.module.ANGLES) and all(a != b for a, b in zip(seen_, seen_[1:]))
+    bare = {told(teller, seed=i, using="a stick", creature="A crab.", place_text="Sand.", before=[])[1] for i in range(60)}
+    assert bare == {"habit", "part", "sound", "ground", "distance"}, "no smell, no light and no trace where there is none"
+    assert {told(teller, seed=i, using="a stick", creature="", place_text="", place="a place too dark to see", before=[])[1] for i in range(9)} == {"distance"}
+
+
+def test_what_was_heard_in_this_fight_is_used_up(teller):
+    before = ["The hound's jaws clamp hard onto your forearm.", "One.", "Two.", "Three."]
+    text, _ = told(teller, before=before)
+    [row] = [line for line in text.splitlines() if line.startswith("USED UP")]
+    assert {"jaws", "clamp", "forearm"} <= set(row.split(": ")[1].split(", ")) and "hound" not in row, "who fights may be named"
+    assert row.endswith("rolls, dies, dark"), "the game refuses these when nobody falls"
+    [row] = [line for line in text.splitlines() if line.startswith("BEFORE")]
+    assert "jaws" not in row and "Three." in row
+
+
+def test_the_measures_differ_and_do_not_repeat(teller):
+    def hard(used, result, name="a grey hound", seed=1):
+        text, _ = told(teller, used, seed, struck=[struck(result, name=name)])
+        return next((line for line in text.splitlines() if line.startswith("FORCE")), None)
+
+    for name in ("a grey hound", "you"):
+        rows = [hard({}, r, name) for r in ("scratch", "hit", "heavy", "critical")]
+        assert len(set(rows)) == 4 and all(rows)
+        used = {}
+        assert len({hard(used, "heavy", name, i) for i in range(3)}) == 3
+    assert hard({}, "miss") is None
+
+
+def test_the_last_blow_is_an_end(teller):
+    won, about = told(teller, last=True, struck=[struck("hit", True)])
+    lost, _ = told(teller, last=True, actor="a grey hound", struck=[struck("hit", True, "you")])
+    assert about == "end" and "you have won" in won and "you have lost" in lost and "not dead" in lost
+    assert teller.module.LENGTH_LAST in won and teller.module.LENGTH_LAST in lost
+
+
+def test_one_blow_at_several_is_told_of_all(teller):
+    three = [struck("hit", True), struck("hit", True, "a second one"), struck("scratch", False, "a third one")]
+    text, about = told(teller, struck=three)
+    assert "speaks of all 3" in text and "2 of them down for good, 1 still standing" in text and about in teller.module.SEVERAL
+    assert "they all go down" in told(teller, struck=[struck("hit", True), struck("hit", True, "b"), struck("hit", True, "c")], last=True)[0]
+
+
+@pytest.mark.asyncio
+async def test_a_fight_remembers_its_angles_and_another_begins_afresh(teller):
+    got = [(await teller.ask({**HOUND, "before": ["It misses."]})).json()["angle"] for _ in range(3)]
+    assert len(set(got)) == 3
+
+
+@pytest.mark.asyncio
+async def test_fire_sweeps_and_does_not_roll(teller):
+    teller.use(Model("Fire rolls over all three machines, and they drop."))
+    assert (await teller.ask()).json()["line"] == "Fire sweeps over all three machines, and they drop."
+    assert teller.module.fit("The crab rolls over in the sand.") == "The crab rolls over in the sand."

@@ -12,8 +12,9 @@ this service can do one thing only.
 | State | `~/.local/state/mud-teller/today.json`: today's counters |
 
 **Endpoints.** `POST /line` takes the facts of a blow (`Moment` in `main.py`; anything else is refused with 422) and answers
-`{"line", "ms", "tokens_in", "tokens_out"}`. `GET /status`: limits, today's counters, whether there is a login, and how much of the
-allowance is used (as Anthropic said with the last answer). Both want the
+`{"line", "ms", "tokens_in", "tokens_out", "angle"}`. `POST /ready` (a fight may be near) opens the connection to the API if it has not been used
+for a minute: a plain look at its address, without the login, no call to the model and nothing counted. `GET /status`: limits, today's counters, whether there is a login, and how much of the
+allowance is used (as Anthropic said with the last answer). All three want the
 header `X-Teller-Key` and an address in `MUD_TELLER_ALLOW`. `GET /healthz` is open and says nothing.
 
 **The login** is read from its file for each call: `CLAUDE_CODE_OAUTH_TOKEN` in `~/.config/alice/alice.env`, then
@@ -32,6 +33,13 @@ interface: if it stops working the game goes on with its written lines, and an A
 | `MUD_TELLER_PER_FIGHT` | calls for one fight | 40 |
 | `MUD_TELLER_PER_DAY` | calls in a day, all players together; 0 turns it off | 600 |
 | `MUD_TELLER_TIMEOUT_S` | then the call is given up | 4 |
+
+**The line.** `SYSTEM` is the prompt. For each blow the code picks what it is built around (`ANGLES`), how the force of it shows (`HARD`) and which words
+are used up (`used_up`), and sends only the facts that this needs. For that it keeps the angles and measures of the last 500 fights in memory.
+A game older than this service is understood: it sends no `last` (is the fight over with this blow?) and no `sound`.
+
+**Going back.** `scripts/deploy.sh` keeps the version it replaces as `main.py.before`. Nobody should be in a fight: `today.calls` in `/status` stands still. Don't go back
+alone while the game sends the newer facts.
 
 No facts and no lines are kept here. The game has a private log of them. Tests: `pytest -q tests/test_mud_teller.py` (a stand-in for
 the model, no call leaves the machine).
