@@ -284,7 +284,7 @@ def test_status_site_surface_and_record():
     import types
 
     ss = importlib.import_module("status_site.server")
-    cfg = types.SimpleNamespace(public_url="http://status.local")
+    cfg = types.SimpleNamespace(page_url=lambda page="": f"http://status.local/?p={page}")
     doc = ss.render_chat_surface(cfg, text="lights off", prior=[], voice=True, speaker="katie")
     assert "speaker: katie" in doc and "(Speaker: Katie, identified by voice.)" in doc
     doc = ss.render_chat_surface(cfg, text="lights off", prior=[], voice=True, speaker="unknown")

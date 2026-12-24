@@ -198,7 +198,7 @@ def test_status_site_accepts_unconfirmed_speaker():
     ss = importlib.import_module("status_site.server")
     assert ss.chat_speaker("unconfirmed:junie") == "unconfirmed:junie"
     assert ss.chat_speaker("unconfirmed:<x>") is None
-    doc = ss.render_chat_surface(types.SimpleNamespace(public_url="http://s"), text="hi", prior=[],
+    doc = ss.render_chat_surface(types.SimpleNamespace(page_url=lambda page="": f"http://s/?p={page}"), text="hi", prior=[],
                                  voice=True, speaker="unconfirmed:junie")
     assert "speaker: unconfirmed:junie" in doc and "says they're Junie" in doc
 

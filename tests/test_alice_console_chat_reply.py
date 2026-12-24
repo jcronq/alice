@@ -68,7 +68,7 @@ def test_statussite_payload_carries_quote(client, monkeypatch):
 
 def test_status_site_surface_and_shim():
     ss = importlib.import_module("status_site.server")
-    doc = ss.render_chat_surface(types.SimpleNamespace(public_url="http://s"), text="Yes, restart it.", prior=[],
+    doc = ss.render_chat_surface(types.SimpleNamespace(page_url=lambda page="": f"http://s/?p={page}"), text="Yes, restart it.", prior=[],
                                  reply={"reply_quote": QUOTE, "reply_label": "Alice, 9:48 PM"})
     assert f'(Replying to Alice, 9:48 PM: "{QUOTE}")\nYes, restart it.' in doc
     shim = importlib.import_module("status_site.sources.chat_shim")
