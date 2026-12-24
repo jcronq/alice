@@ -215,8 +215,12 @@ alice -p "ping"                   # one-shot
 alice                             # interactive CLI
 ```
 
-**You'll need:** Docker, `git`, the Claude Code CLI
-(`npm install -g @anthropic-ai/claude-code`). `gh` is optional. Signal is
+Later, `alice-update` moves her to a newer release: it backs up first and goes
+back by itself if something fails. See [`docs/user/updating.md`](docs/user/updating.md)
+and [`CHANGELOG.md`](CHANGELOG.md).
+
+**You'll need:** Docker with Compose, `git`, `curl`, `python3`. Claude Code is
+only needed to create a subscription token. `gh` is optional. Signal is
 optional — the CLI transport works without it; you can wire Signal and
 Discord later by editing `~/.config/alice/alice.env`.
 

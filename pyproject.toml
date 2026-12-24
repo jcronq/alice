@@ -1,6 +1,6 @@
 [project]
 name = "alice"
-version = "0.3.0"
+dynamic = ["version"]  # from the VERSION file, the one source of truth
 description = "Alice — the machine that runs her: agentic kernel, speaking daemon, thinking wake, observability viewer."
 authors = [
     { name = "jcronq", email = "jcronq@gmail.com" }
@@ -110,6 +110,10 @@ status-reply = "status_site.cli:main"
 status-archive = "status_site.cli:main_archive"
 # cozylobe-cortex-onboard and cozylobe-cortex-lint entry points moved
 # to the standalone alice-cozylobe repo (see dependencies above).
+
+[tool.hatch.version]
+path = "VERSION"
+pattern = "(?P<version>.+)"
 
 [build-system]
 requires = ["hatchling"]

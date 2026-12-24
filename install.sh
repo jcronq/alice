@@ -64,14 +64,38 @@ if ! docker info >/dev/null 2>&1; then
 fi
 ok "Docker daemon reachable"
 
-if ! command -v claude >/dev/null 2>&1; then
-    info "Claude Code CLI not on PATH. Alice's worker doesn't need it, but"
-    info "the subscription auth path uses it to mint a long-lived token."
-    info "Skip if you'll use API-key auth instead. To install:"
-    info "    npm install -g @anthropic-ai/claude-code"
-    confirm "Continue without it?" "n" || fail "Install claude and re-run."
+if ! docker compose version >/dev/null 2>&1; then
+    fail "The Docker Compose plugin is missing. Install it (https://docs.docker.com/compose/install/) and re-run."
 fi
-[ -n "$(command -v claude || true)" ] && ok "claude CLI on PATH"
+ok "Docker Compose available"
+if command -v claude >/dev/null 2>&1; then
+    ok "claude CLI on PATH"
+else
+    info "Claude Code isn't installed here. That's fine: you only need it to create"
+    info "a token if you pay with a Claude subscription, and any computer will do."
+fi
+
+# ---- 1b. follow releases ---------------------------------------------------
+
+# A fresh clone sits on master, which changes at any time. Offer the newest
+# release instead; alice-update moves between releases from there.
+if [ -z "${ALICE_INSTALL_CHOSE_VERSION:-}" ] && git -C "$ALICE_ROOT" symbolic-ref -q HEAD >/dev/null; then
+    release="$(git -C "$ALICE_ROOT" tag --list 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+    if [ -n "$release" ] && git -C "$ALICE_ROOT" cat-file -e "$release:bin/alice-update" 2>/dev/null \
+       && [ "$(git -C "$ALICE_ROOT" rev-parse "$release^{commit}")" != "$(git -C "$ALICE_ROOT" rev-parse HEAD)" ] \
+       && [ -z "$(git -C "$ALICE_ROOT" status --porcelain --untracked-files=no)" ]; then
+        info "You have the development version, which can change at any time."
+        if confirm "Use the newest release ($release) instead? Recommended." "y"; then
+            git -C "$ALICE_ROOT" checkout --quiet --detach "$release"
+            ok "Using $release"
+            export ALICE_INSTALL_CHOSE_VERSION=1
+            exec "$ALICE_ROOT/install.sh" "$@"
+        fi
+    elif [ -n "$release" ] && [ "$(git -C "$ALICE_ROOT" rev-parse "$release^{commit}")" = "$(git -C "$ALICE_ROOT" rev-parse HEAD)" ]; then
+        git -C "$ALICE_ROOT" checkout --quiet --detach "$release"
+        ok "Following releases, starting at $release"
+    fi
+fi
 
 # ---- 2. mind scaffold ------------------------------------------------------
 
@@ -81,8 +105,10 @@ if [ -f "$ENV_FILE" ]; then
     ok "$ENV_FILE already exists; skipping alice-init"
 else
     info "Running alice-init (Signal off; CLI-only by default)..."
-    "$ALICE_ROOT/bin/alice-init" --yes
+    ALICE_INSTALLER=1 "$ALICE_ROOT/bin/alice-init" --yes
 fi
+
+ALICE_MIND_DIR="$(. "$ALICE_ROOT/bin/_alice-env.sh" >/dev/null 2>&1; printf '%s' "$ALICE_MIND")"
 
 # Source whatever's in alice.env so we can branch on it. Don't fail if a
 # blank line / comment confuses set -a; just read what we need.
@@ -219,6 +245,76 @@ PY
     printf '%s' "$tok"
 }
 
+# One function per answer to "how do you pay for the model?". Each gets the
+# credentials in place; config/model.yml is written afterwards if still missing.
+
+auth_subscription() {
+    local token
+    token=""
+    if ! command -v claude >/dev/null 2>&1; then
+        info "On any computer with Claude Code installed, run:  claude setup-token"
+        info "Sign in, then copy the token it prints (it starts with sk-ant-oat01-)."
+        token=$(ask "Token, or empty to stop")
+        [ -z "$token" ] && fail "No token entered. Re-run ./install.sh when you have one."
+    elif info "A browser will open. Sign in; we'll capture the token automatically." \
+            && token=$(mint_token); then
+        ok "Token captured: ${#token} chars, ends …${token: -8}"
+        info "Compare to the token printed above — the last 8 chars should match."
+    else
+        info "Auto-capture didn't produce a token. Paste it manually:"
+        token=$(ask "Token (sk-ant-oat01-…) or empty to abort")
+        [ -z "$token" ] && fail "No token entered."
+    fi
+    write_var_to_env "CLAUDE_CODE_OAUTH_TOKEN" "$token"
+    ok "Token written to $ENV_FILE"
+    unset token
+}
+
+auth_api() {
+    local api_base api_key api_auth
+    info "API mode. ANTHROPIC_BASE_URL is optional — leave blank to talk to"
+    info "api.anthropic.com directly; set it to your LiteLLM (or other"
+    info "Anthropic-compatible) proxy URL to route through there."
+    echo
+    api_base="$(ask "ANTHROPIC_BASE_URL (blank = direct anthropic)" "")"
+    api_key=""
+    while [ -z "$api_key" ]; do
+        api_key="$(ask "ANTHROPIC_API_KEY (required)")"
+        [ -z "$api_key" ] && warn "Required."
+    done
+    api_auth="$(ask "ANTHROPIC_AUTH_TOKEN (optional bearer for proxy)" "")"
+
+    write_var_to_env "ANTHROPIC_BASE_URL" "$api_base"
+    write_var_to_env "ANTHROPIC_API_KEY" "$api_key"
+    write_var_to_env "ANTHROPIC_AUTH_TOKEN" "$api_auth"
+    ok "API auth written to $ENV_FILE"
+    [ -n "$api_base" ] && info "Endpoint: $api_base" || info "Endpoint: (default Anthropic API)"
+    unset api_base api_key api_auth
+}
+
+auth_pi() {
+    # pi-mono: pi-coding-agent routes LLM calls to codex using the
+    # user's ChatGPT subscription. Codex owns the auth (minted via
+    # `codex login --device-auth` on this host); nothing goes into
+    # alice.env. We just confirm the codex creds are in place and
+    # point the user at config/model.yml for the harness selection.
+    if [ -f "$HOME/.codex/auth.json" ]; then
+        ok "Codex auth found at ~/.codex/auth.json"
+    else
+        warn "~/.codex/auth.json not found."
+        info "Run 'codex login --device-auth' before starting Alice, or"
+        info "the pi harness will fail on first turn. See:"
+        info "    https://github.com/openai/codex#authentication"
+    fi
+    info "No Anthropic auth written — pi-mono uses your ChatGPT subscription."
+    info "The models are listed in your mind's config/model.yml."
+    # Marker so re-runs short-circuit instead of re-prompting the
+    # auth menu every time. Nothing in the runtime reads
+    # ALICE_AUTH_MODE today; it is an installer cookie.
+    write_var_to_env "ALICE_AUTH_MODE" "pi"
+    ok "Marked ALICE_AUTH_MODE=pi so reruns stay idempotent."
+}
+
 if [ -n "$oauth_in_env" ]; then
     ok "Subscription auth already configured (CLAUDE_CODE_OAUTH_TOKEN in alice.env)"
 elif [ -n "$api_base_in_env" ] || [ -n "$api_key_in_env" ]; then
@@ -261,63 +357,7 @@ EOF
         esac
     done
 
-    if [ "$auth_mode" = "subscription" ]; then
-        info "A browser will open. Sign in; we'll capture the token automatically."
-        echo
-        token=""
-        if token=$(mint_token); then
-            ok "Token captured: ${#token} chars, ends …${token: -8}"
-            info "Compare to the token printed above — the last 8 chars should match."
-        else
-            info "Auto-capture didn't produce a token. Paste it manually:"
-            token=$(ask "Token (sk-ant-oat01-…) or empty to abort")
-            [ -z "$token" ] && fail "No token entered."
-        fi
-        write_var_to_env "CLAUDE_CODE_OAUTH_TOKEN" "$token"
-        ok "Token written to $ENV_FILE"
-        unset token
-    elif [ "$auth_mode" = "api" ]; then
-        info "API mode. ANTHROPIC_BASE_URL is optional — leave blank to talk to"
-        info "api.anthropic.com directly; set it to your LiteLLM (or other"
-        info "Anthropic-compatible) proxy URL to route through there."
-        echo
-        api_base="$(ask "ANTHROPIC_BASE_URL (blank = direct anthropic)" "")"
-        api_key=""
-        while [ -z "$api_key" ]; do
-            api_key="$(ask "ANTHROPIC_API_KEY (required)")"
-            [ -z "$api_key" ] && warn "Required."
-        done
-        api_auth="$(ask "ANTHROPIC_AUTH_TOKEN (optional bearer for proxy)" "")"
-
-        write_var_to_env "ANTHROPIC_BASE_URL" "$api_base"
-        write_var_to_env "ANTHROPIC_API_KEY" "$api_key"
-        write_var_to_env "ANTHROPIC_AUTH_TOKEN" "$api_auth"
-        ok "API auth written to $ENV_FILE"
-        [ -n "$api_base" ] && info "Endpoint: $api_base" || info "Endpoint: (default Anthropic API)"
-        unset api_base api_key api_auth
-    elif [ "$auth_mode" = "pi" ]; then
-        # pi-mono: pi-coding-agent routes LLM calls to codex using the
-        # user's ChatGPT subscription. Codex owns the auth (minted via
-        # `codex login --device-auth` on this host); nothing goes into
-        # alice.env. We just confirm the codex creds are in place and
-        # point the user at config/model.yml for the harness selection.
-        if [ -f "$HOME/.codex/auth.json" ]; then
-            ok "Codex auth found at ~/.codex/auth.json"
-        else
-            warn "~/.codex/auth.json not found."
-            info "Run 'codex login --device-auth' before starting Alice, or"
-            info "the pi harness will fail on first turn. See:"
-            info "    https://github.com/openai/codex#authentication"
-        fi
-        info "No Anthropic auth written — pi-mono uses your ChatGPT subscription."
-        info "Edit your mind's config/model.yml to set harness: pi-mono on the"
-        info "hemispheres you want running through pi (see model.yml.example)."
-        # Marker so re-runs short-circuit instead of re-prompting the
-        # auth menu every time. Nothing in the runtime reads
-        # ALICE_AUTH_MODE today; it is an installer cookie.
-        write_var_to_env "ALICE_AUTH_MODE" "pi"
-        ok "Marked ALICE_AUTH_MODE=pi so reruns stay idempotent."
-    fi
+    "auth_$auth_mode"
 
     # Only credential-writing branches need to bounce the worker. Pi
     # mode wrote no secrets, so skipping the restart avoids tearing
@@ -333,9 +373,9 @@ EOF
     # pi mode wrote no secrets, so skipping the restart avoids bouncing
     # a healthy container for nothing.
     if [ "$did_write_credentials" = "1" ] && \
-       docker ps --format '{{.Names}}' 2>/dev/null | grep -qx alice-worker-blue; then
-        info "Restarting alice-worker-blue so it picks up the new auth…"
-        docker restart alice-worker-blue >/dev/null
+       docker ps --format '{{.Names}}' 2>/dev/null | grep -qx alice; then
+        info "Restarting Alice so she picks up the new auth…"
+        docker restart alice >/dev/null
     fi
     # Re-source so the rest of the script sees the new vars.
     set -a
@@ -343,6 +383,15 @@ EOF
     source "$ENV_FILE"
     set +a
 fi
+
+if [ "${ALICE_AUTH_MODE:-}" = "pi" ]; then
+    model_mode=pi
+elif [ -n "${ANTHROPIC_BASE_URL:-}${ANTHROPIC_API_KEY:-}" ]; then
+    model_mode=api
+else
+    model_mode=subscription
+fi
+"$ALICE_ROOT/bin/_alice-model-yml.sh" "$model_mode" "$ALICE_MIND_DIR"
 
 # ---- 4. optional Signal ----------------------------------------------------
 
@@ -372,7 +421,8 @@ for line in text.splitlines():
 p.write_text("\n".join(out).rstrip("\n") + "\n")
 PY
         ok "Signal config written. Register the account after alice-up:"
-        info "    docker exec -it alice-daemon signal-cli -a '$signal_account' link -n 'Alice'"
+        info "    docker exec -it -u alice alice signal-cli link -n 'Alice'"
+        info "then restart her:  docker restart alice"
     fi
 fi
 
@@ -385,8 +435,7 @@ if [ "${ALICE_A2A_ENABLED:-}" = "true" ] || [ "${ALICE_A2A_ENABLED:-}" = "1" ]; 
 else
     info "Lets external Google A2A-compliant agents submit tasks to Alice"
     info "over JSON-RPC + SSE. Skip if Alice is humans-only via Signal/Discord/CLI."
-    info "Default port 7878 is internal-only — to expose to the host, add a"
-    info "docker-compose.override.yml entry per the alice.env.example notes."
+    info "This opens port 7878 on your network. Say no if you're not sure."
     if confirm "Enable A2A?" "n"; then
         a2a_port="$(ask "ALICE_A2A_PORT" "7878")"
         a2a_principal="$(ask "ALICE_A2A_PRINCIPAL (display name for A2A callers)" "a2a")"
@@ -406,17 +455,18 @@ fi
 
 step "Bringing up Alice's sandbox"
 
-info "First run builds three Docker images (~3-8 min depending on cache)."
+info "The first run builds Alice's image. Expect 10-20 minutes on a PC, and much"
+info "longer on a Raspberry Pi."
 "$ALICE_ROOT/bin/alice-up"
-ok "Containers up"
+ok "Alice is up"
 
 # ---- 6. smoke test ---------------------------------------------------------
 
 step "Smoke test"
 
-info "Asking Alice for a one-line hello (90s cap)…"
+info "Asking Alice for a one-line hello (3 minutes at most)…"
 set +e
-reply="$("$ALICE_ROOT/bin/alice" -p "Reply with exactly: hello from alice" --timeout 90 2>&1)"
+reply="$("$ALICE_ROOT/bin/alice" -p "Reply with exactly: hello from alice" --timeout 180 2>&1)"
 rc=$?
 set -e
 
@@ -428,7 +478,7 @@ if [ $rc -ne 0 ]; then
     if printf '%s' "$reply" | grep -qiE "auth"; then
         info "Looks like an authentication error. The token in alice.env may be"
         info "invalid or the worker hasn't picked it up yet. Try:"
-        info "    docker restart alice-worker-blue"
+        info "    docker restart alice"
         info "    alice -p 'ping'"
     fi
     # Two diagnostic surfaces, in priority order:
@@ -439,7 +489,7 @@ if [ $rc -ne 0 ]; then
     # - speaking.log is the structured app log; useful once the daemon
     #   has actually started but is misbehaving.
     info "First places to look:"
-    info "    docker logs --tail 80 alice-worker-blue"
+    info "    docker logs --tail 80 alice"
     info "    tail -F ~/.local/state/alice/worker/speaking.log"
     fail "Smoke test failed."
 elif printf '%s' "$reply" | grep -qiE "error|authentication_failed"; then
@@ -448,7 +498,7 @@ elif printf '%s' "$reply" | grep -qiE "error|authentication_failed"; then
     info ""
     info "Most likely: token in alice.env is invalid or expired."
     info "Logs:"
-    info "    docker logs --tail 80 alice-worker-blue"
+    info "    docker logs --tail 80 alice"
     info "    tail -F ~/.local/state/alice/worker/speaking.log"
     fail "Smoke test failed."
 else
@@ -476,6 +526,9 @@ cat <<EOF
 
     Viewer (read-only introspection UI):
         http://localhost:7777
+
+    Update to a newer release:
+        $ALICE_ROOT/bin/alice-update
 
     Tear down:
         $ALICE_ROOT/bin/alice-down              # stop, keep state

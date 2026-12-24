@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# alice-hotswap-sync — stage the two binaries that docker-compose.yml
+# alice-hotswap-sync — stage the two binaries that docker-compose.hotswap.yml
 # bind-mounts over the image's copies, so a container recreate can never
 # regress them again.
 #
 #   alice-hotswap-sync            ensure both binaries are staged + current
 #   alice-hotswap-sync --check    report only; exit 1 if anything is stale
 #
-# Why this exists (see sandbox/docker-compose.yml, "hot-swap" mounts):
+# Running it opts this host in: once both files are staged, alice-up and
+# alice-deploy mount them. New installs do not need it.
+#
+# Why this exists (see sandbox/docker-compose.hotswap.yml):
 # `alice:latest` is still the 2026-06-27 build and the image rebuild has
 # been blocked for months. Two things in that image are broken for
 # today's world and have been patched by hand inside the running
@@ -75,6 +78,8 @@ staged_version() {
 }
 
 mkdir -p "$ALICE_HOTSWAP_DIR"
+# Asking for a sync turns hot-swaps back on (alice-update turns them off).
+[ "$CHECK_ONLY" = 1 ] || rm -f "$ALICE_HOTSWAP_DIR/disabled"
 stale=0
 
 # ---- signal-cli --------------------------------------------------------

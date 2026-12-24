@@ -5,6 +5,16 @@
 #   alice-deploy --rollback     restore alice:premigration, replace, verify.
 #   alice-deploy --dry-run      print what would happen, do nothing.
 #
+# alice-update drives the same code in two halves, so Alice keeps running
+# while the next image builds and a failed build changes nothing:
+#   alice-deploy --build-only --image TAG   build into TAG; touch nothing else.
+#   alice-deploy --image TAG                skip the build; put TAG live.
+#
+# Environment (used by alice-update):
+#   ALICE_DEPLOY_ROOT      operate on this checkout instead of our own.
+#   ALICE_ROLLBACK_IMAGE   anchor tag to save to / restore from
+#                          (default alice:premigration).
+#
 # Single-container shape (EKS Phase 2, #160). The compose service is
 # `alice`; the image tag is `alice:latest`. Before every fresh build we
 # re-tag the live image as `alice:premigration` so --rollback has a
@@ -21,14 +31,17 @@
 
 set -euo pipefail
 
-ALICE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ALICE_ROOT="${ALICE_DEPLOY_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 SANDBOX_DIR="$ALICE_ROOT/sandbox"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-90}"
 SERVICE_PROBE_TIMEOUT="${SERVICE_PROBE_TIMEOUT:-60}"
+# A crash-looping service reports "up" between restarts, so each service must
+# also keep the same pid for this long.
+STABLE_SECONDS="${STABLE_SECONDS:-15}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:7777/}"
 CONTAINER="alice"
 IMAGE="alice:latest"
-PREMIG_IMAGE="alice:premigration"
+PREMIG_IMAGE="${ALICE_ROLLBACK_IMAGE:-alice:premigration}"
 S6_SERVICES=(signal-daemon alice-speaking alice-thinker alice-viewer)
 
 # shellcheck source=./_alice-env.sh
@@ -36,6 +49,8 @@ S6_SERVICES=(signal-daemon alice-speaking alice-thinker alice-viewer)
 
 DRY_RUN=0
 MODE=deploy
+BUILD_ONLY=0
+NEXT_IMAGE=""
 
 die() { echo "alice-deploy: $*" >&2; exit 1; }
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
@@ -48,6 +63,8 @@ Usage:
     alice-deploy                Build, graceful stop, replace, verify.
     alice-deploy --rollback     Restore alice:premigration and replace.
     alice-deploy --dry-run      Print what would happen, do nothing.
+    alice-deploy --build-only --image TAG   Build into TAG, change nothing else.
+    alice-deploy --image TAG    Put an already-built TAG live.
     alice-deploy -h | --help    This help.
 USAGE
 }
@@ -56,11 +73,17 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --rollback) MODE=rollback ;;
         --dry-run)  DRY_RUN=1 ;;
+        --build-only) BUILD_ONLY=1 ;;
+        --image)    [ $# -ge 2 ] || { usage; exit 2; }; NEXT_IMAGE="$2"; shift ;;
         -h|--help)  usage; exit 0 ;;
         *)          usage; exit 2 ;;
     esac
     shift
 done
+
+if [ "$BUILD_ONLY" = 1 ] && { [ -z "$NEXT_IMAGE" ] || [ "$MODE" = rollback ]; }; then
+    die "--build-only needs --image TAG (and cannot be combined with --rollback)"
+fi
 
 # Pre-flight. Mirrors alice-up so a misconfigured host fails before the
 # tagging/build dance starts. Skipped in dry-run so the dry-run can be
@@ -142,6 +165,27 @@ verify_s6_services() {
     return 0
 }
 
+service_pids() {
+    local svc
+    for svc in "${S6_SERVICES[@]}"; do
+        docker exec "$CONTAINER" /command/s6-svstat -o pid "/run/service/$svc" 2>/dev/null || echo down
+    done
+}
+
+verify_stable() {
+    # Retry: a service may legitimately restart once while it warms up.
+    local before after i
+    for ((i=0; i<4; i++)); do
+        before="$(service_pids)"
+        sleep "$STABLE_SECONDS"
+        after="$(service_pids)"
+        case "$after" in *down*|*-1*) continue ;; esac
+        [ "$before" = "$after" ] && return 0
+    done
+    log "services keep restarting: pids went from [${before//$'\n'/ }] to [${after//$'\n'/ }]"
+    return 1
+}
+
 graceful_stop() {
     if ! container_running; then
         log "$CONTAINER not running; nothing to stop."
@@ -166,14 +210,20 @@ verify_hotswaps() {
     want_sc="$(sed -n 's/^ARG SIGNAL_CLI_VERSION=\([0-9][0-9.]*\).*/\1/p' "$SANDBOX_DIR/Dockerfile" | head -n1)"
     want_cl="$("$ALICE_HOTSWAP_DIR/claude" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
     have_sc=""
-    for ((i=0; i<SERVICE_PROBE_TIMEOUT*2; i++)); do
-        have_sc="$(curl -s --max-time 3 -X POST http://127.0.0.1:8080/api/v1/rpc \
-            -H 'Content-Type: application/json' \
-            -d '{"jsonrpc":"2.0","method":"version","id":"deploy"}' 2>/dev/null \
-            | grep -oE '"version":"[0-9.]+"' | grep -oE '[0-9.]+' || true)"
-        [ -n "$have_sc" ] && break
-        sleep 0.5
-    done
+    # Installs without Signal never start the RPC, so wait for it only when
+    # this one uses it.
+    if [ -n "${SIGNAL_ACCOUNT:-}" ] && [ "${SIGNAL_OUTBOUND_ONLY:-0}" != 1 ]; then
+        for ((i=0; i<SERVICE_PROBE_TIMEOUT*2; i++)); do
+            have_sc="$(curl -s --max-time 3 -X POST http://127.0.0.1:8080/api/v1/rpc \
+                -H 'Content-Type: application/json' \
+                -d '{"jsonrpc":"2.0","method":"version","id":"deploy"}' 2>/dev/null \
+                | grep -oE '"version":"[0-9.]+"' | grep -oE '[0-9.]+' || true)"
+            [ -n "$have_sc" ] && break
+            sleep 0.5
+        done
+    else
+        have_sc="$(docker exec "$CONTAINER" signal-cli --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
+    fi
     if [ "$have_sc" != "$want_sc" ]; then
         log "signal-cli in container reports '${have_sc:-<no answer>}', Dockerfile wants $want_sc"
         return 1
@@ -202,6 +252,12 @@ post_up_verify() {
         docker logs --tail 80 "$CONTAINER" 2>&1 || true
         die "$label aborted: one or more s6 services not up"
     fi
+    log "Checking the services stay up for ${STABLE_SECONDS}s ..."
+    if [ "$DRY_RUN" != 1 ] && ! verify_stable; then
+        docker logs --tail 80 "$CONTAINER" 2>&1 || true
+        die "$label aborted: a service is crash-looping"
+    fi
+    [ "${ALICE_HOTSWAP_ACTIVE:-0}" = 1 ] || return 0
     log "Verifying hot-swap binaries (signal-cli, bundled claude) ..."
     if [ "$DRY_RUN" != 1 ] && ! verify_hotswaps; then
         die "$label aborted: container is running the image's stale binaries; run bin/alice-hotswap-sync and redeploy"
@@ -212,12 +268,39 @@ stage_hotswaps() {
     # Must run before any `compose up` that may create a container: the
     # bind sources have to exist (docker would otherwise create directories
     # in their place). Idempotent and cheap once staged.
+    [ "${ALICE_HOTSWAP_ACTIVE:-0}" = 1 ] || return 0
     log "Staging hot-swap binaries ..."
     run "$ALICE_ROOT/bin/alice-hotswap-sync"
 }
 
+check_plugins() {
+    # Plugins come from the owner's config/plugins.local.yaml. Refuse to
+    # replace an image that has the cozylobe plugin with one that would
+    # silently lose it.
+    container_running || return 0
+    docker exec "$CONTAINER" test -d /etc/s6-overlay/s6-rc.d/alice-cozylobe 2>/dev/null || return 0
+    cat "$ALICE_ROOT"/config/plugins*.yaml 2>/dev/null \
+        | grep -qE '^[^#]*name:[[:space:]]*cozylobe' && return 0
+    [ "${ALICE_DROP_PLUGINS:-0}" = 1 ] && return 0
+    die "the running Alice has the cozylobe plugin, but no plugin manifest here lists it, so a new image would lose it. Copy config/plugins.local.yaml.example to config/plugins.local.yaml, or set ALICE_DROP_PLUGINS=1 to go without."
+}
+
+build_only() {
+    check_plugins
+    log "Building $NEXT_IMAGE ..."
+    ALICE_IMAGE="$NEXT_IMAGE" compose build alice
+    # Fetch new helper images now, while Alice is still up, not at start-up.
+    compose pull --quiet --policy missing litellm litellm-db \
+        || log "Could not fetch the helper images yet; they will be fetched at start-up."
+}
+
 deploy() {
     log "mode=deploy"
+    if [ -n "$NEXT_IMAGE" ]; then
+        [ "$DRY_RUN" = 1 ] || image_exists "$NEXT_IMAGE" || die "no such image: $NEXT_IMAGE"
+    else
+        check_plugins
+    fi
     # Snapshot the live image as the rollback anchor BEFORE building.
     # `docker compose build` would otherwise overwrite alice:latest and
     # the prior image would only be reachable by SHA. Skipped on first
@@ -229,12 +312,18 @@ deploy() {
         log "$IMAGE not present; skipping premigration tag (first deploy)."
     fi
 
-    log "Building $IMAGE ..."
-    compose build alice
+    if [ -z "$NEXT_IMAGE" ]; then
+        log "Building $IMAGE ..."
+        compose build alice
+    fi
 
     stage_hotswaps
     graceful_stop
 
+    if [ -n "$NEXT_IMAGE" ]; then
+        log "Putting $NEXT_IMAGE live as $IMAGE ..."
+        run docker tag "$NEXT_IMAGE" "$IMAGE"
+    fi
     log "Bringing up $CONTAINER ..."
     compose up -d --no-build alice
 
@@ -264,7 +353,8 @@ rollback() {
     log "Rollback complete. $IMAGE now points at the prior image."
 }
 
-case "$MODE" in
-    deploy)   deploy ;;
-    rollback) rollback ;;
-esac
+if [ "$BUILD_ONLY" = 1 ]; then
+    build_only
+else
+    "$MODE"
+fi

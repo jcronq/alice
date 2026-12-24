@@ -1,0 +1,64 @@
+# Optional features
+
+`install.sh` gives you Alice in the terminal, her web viewer, and Signal if you
+want it. Everything below is extra, and you set it up by hand.
+
+After changing `alice.env`, restart her: `alice-down --rm && alice-up`.
+
+| Feature | What it takes |
+|---|---|
+| **Email (Gmail)** | An app password. Set `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD` in `alice.env`, then add your address in the mind's `config/principals.yaml` |
+| **Discord** | A bot of your own. Set `DISCORD_BOT_TOKEN`; the steps are in the comments of `alice.env` |
+| **GitHub issues to draft pull requests** | Log in with `gh auth login` on the host or set `GH_TOKEN`; set `ALICE_FORGE_REPOS` and `ALICE_TRUSTED_AUTHORS`. Read [alice_forge](../components/alice_forge.md) first: she will write code in those repositories |
+| **ChatGPT subscription instead of Claude** | Choose option 3 in `install.sh`, after `codex login --device-auth` on the host |
+| **Models on your own hardware** | List them in `sandbox/litellm/config.yaml`; the ones in there now are examples from the author's network. Then point `config/model.yml` at them |
+| **Your own app talking to her** | Set a long random `ALICE_WS_GATEWAY_TOKEN`; she then listens on port 8765 |
+| **Another Alice or agent talking to her** | `ALICE_A2A_ENABLED=true` and `config/a2a-peers.yaml` |
+| **Status page** | See below |
+| **Web console with chat and voice** | See below |
+
+## Status page
+
+A page with her tasks, a chat, and what is waiting for you.
+
+```bash
+cd ~/alice
+mkdir -p data/alice-mind/inner/{status,surface,status-uploads,status-server,state,tasks}
+python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > data/alice-mind/inner/status-server/key
+chmod 600 data/alice-mind/inner/status-server/key
+ALICE_ROOT=$PWD bash -c '. bin/_alice-env.sh; cd sandbox; docker compose up -d --no-deps status-site'
+```
+
+Open `http://<this computer>:8095/?k=<the key>`. Without the key you can read
+but not write; anyone on your network can read it. Set
+`ALICE_STATUS_PUBLIC_URL` in `alice.env` to the address you use.
+
+`alice-update` does not restart this page. After an update, run the last
+command again with `--force-recreate` added.
+
+## Web console, chat and voice
+
+The console in `apps/alice-console` has the newest chat, voice messages, spoken
+replies and hands-free conversation. **It is not ready for general use.** It
+runs outside the container as a systemd service, its defaults are the author's
+own paths and computers, and nothing installs or updates it for you. If you
+know Linux well and want to try, start with its
+[README](../../apps/alice-console/README.md) and `config/console.env.example`.
+You need:
+
+- a Python environment with `requirements.txt` installed, and a password made
+  with `scripts/init_auth.py`;
+- your own paths in `~/.config/alice-console/console.env`;
+- the status page above, because the console's chat goes through it;
+- HTTPS on your network, because phones only allow the microphone on secure
+  pages (`tls/` has the author's setup);
+- for voice, several hundred megabytes of speech models, which it downloads on
+  first use, and a reasonably fast processor.
+
+After `alice-update`, install its requirements again and restart its service.
+
+## Tied to the author's home
+
+These are in the code but do nothing useful elsewhere: smart-home control
+(CozyHem and cozylobe), the robot arm, the status display,
+book delivery, and the Modern MUD game link.

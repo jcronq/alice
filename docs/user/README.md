@@ -1,3 +1,6 @@
-# User / operator docs
+# For people who run Alice
 
-**TBD** — operator-facing material lives here: CLI invocation, configuration files, deployment topology, runbooks, common failure modes. Until this is fleshed out, `docs/QUICKSTART.md` and the repo-root `README.md` are the operator-facing entry points.
+- [Quickstart](../QUICKSTART.md): install her and say hello
+- [Updating](updating.md): newer releases, and going back
+- [Optional features](optional-features.md): email, GitHub, web chat, voice
+- [What's new](../../CHANGELOG.md)

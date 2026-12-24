@@ -21,8 +21,9 @@ set -e
 sleep 60 &
 wait $! 2>/dev/null || true
 
+export PYTHONPATH=/home/alice/alice/src
 export ALICE_STATE_DB="${ALICE_STATE_DB:-/home/alice/alice-mind/inner/state/alice-state.db}"
 export ALICE_CLAUDE_PROJECTS_DIR="${ALICE_CLAUDE_PROJECTS_DIR:-/host-claude/projects}"
 export ALICE_RESOURCE_LOG="${ALICE_RESOURCE_LOG:-INFO}"
 
-exec s6-setuidgid alice python3 -m alice_resources.sampler
+exec s6-setuidgid alice /opt/alice-venv/bin/python -m alice_resources.sampler

@@ -41,10 +41,27 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional, TypeVar
 
 class ForgeNotConfigured(RuntimeError):
     """Raised when a forge repo setting has no env var or config value."""
+
+
+_T = TypeVar("_T")
+
+
+def unless_unset(resolve: Callable[[], _T], empty: _T) -> _T:
+    """``resolve()``, or ``empty`` when the owner has not configured GitHub.
+
+    For module-level defaults in code that also runs on installs without
+    GitHub: chatting must not crash at import because no repositories are
+    named. Empty still means "no repository" and "trust nobody", never
+    someone else's.
+    """
+    try:
+        return resolve()
+    except ForgeNotConfigured:
+        return empty
 
 
 _SLUG_RE = re.compile(r"^[\w.-]+/[\w.-]+$")

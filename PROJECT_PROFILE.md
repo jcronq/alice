@@ -64,9 +64,17 @@ rebuild is required:
 # On aimax1 (NOT inside the container)
 cd /home/cronqj/dev/alice/runtime
 git pull
-docker buildx bake -f sandbox/docker-compose.yml alice
-docker compose -f sandbox/docker-compose.yml up -d alice
+bin/alice-deploy
 ```
+
+Use `alice-deploy`, not `docker compose -f sandbox/docker-compose.yml` by hand:
+naming only the base file drops the override and hot-swap files, and the
+container comes up with the image's own signal-cli and Claude Code.
+
+This host follows `master`. Other people's installs follow releases through
+`bin/alice-update`; see `docs/RELEASING.md`. A change to what an owner's mind
+or `alice.env` must contain needs a script in `migrations/`, and one they can
+notice needs a line in `CHANGELOG.md`.
 
 Then confirm liveness: `docker logs --tail 50 alice` and
 `curl http://127.0.0.1:8080/api/v1/rpc` (should 400-with-RPC-error, not

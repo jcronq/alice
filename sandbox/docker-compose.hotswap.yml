@@ -1,0 +1,14 @@
+# Hot-swap mounts: host files bind-mounted OVER two binaries baked into an
+# old image, staged by bin/alice-hotswap-sync. Only for hosts still running
+# an image built before signal-cli 0.14.5; an image built from the current
+# Dockerfile already contains good copies.
+#
+# bin/_alice-env.sh stacks this file automatically when both binaries are
+# staged in $ALICE_HOTSWAP_DIR, and leaves it out otherwise, so a new install
+# never needs Claude Code on the host. The source files MUST exist: docker
+# creates a directory for a missing bind source and the container then fails.
+services:
+  alice:
+    volumes:
+      - ${ALICE_HOTSWAP_DIR:-${HOME}/.local/state/alice/hotswap}/signal-cli:/usr/local/bin/signal-cli:ro
+      - ${ALICE_HOTSWAP_DIR:-${HOME}/.local/state/alice/hotswap}/claude:/opt/alice-venv/lib/python3.13/site-packages/claude_agent_sdk/_bundled/claude:ro

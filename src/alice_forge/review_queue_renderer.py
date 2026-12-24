@@ -23,7 +23,7 @@ Issue:  #622.
 
 from __future__ import annotations
 
-from core.forge_repos import forge_repos as _forge_repos, primary_repo as _primary_repo
+from core.forge_repos import forge_repos as _forge_repos, primary_repo as _primary_repo, unless_unset as _unless_unset
 import argparse
 import json
 import logging
@@ -42,8 +42,8 @@ ALICE_MIND = os.environ.get("ALICE_MIND", os.path.expanduser("~/alice-mind"))
 CONFIG_PATH = Path(ALICE_MIND) / "config" / "alice.config.json"
 DEFAULT_STATUS_INDEX = Path(ALICE_MIND) / "inner" / "status" / "index.md"
 
-DEFAULT_REPOS_PR = list(_forge_repos())
-DEFAULT_REPOS_DESIGN_REVIEW = [_primary_repo()]
+DEFAULT_REPOS_PR = list(_unless_unset(_forge_repos, ()))
+DEFAULT_REPOS_DESIGN_REVIEW = [r for r in [_unless_unset(_primary_repo, "")] if r]
 DEFAULT_POLL_INTERVAL = 300
 POLL_INTERVAL_FLOOR = 60
 
