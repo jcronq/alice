@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from alice_speaking import _dispatch, signal_group
+from alice_speaking import _dispatch
 from alice_speaking import daemon as daemon_module
 from alice_speaking import turn_runner as tr_mod
 from alice_speaking.domain.principals import (
