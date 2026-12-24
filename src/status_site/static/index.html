@@ -11,11 +11,14 @@
   section payloads are typed dicts (``{markdown, rows, ...}``) rendered
   by the slice-2 widgets.
 
-  Dynamic pages (Chat, Bugs, per-item Review) come through the same SSE
+  Review pages (``#review-<slug>``) are fetched from /api/review: a stream
+  shared by every open tab can't say which item this one is showing.
+
+  Dynamic pages (Chat, Bugs) come through the same SSE
   stream as A2UI (``page:<slug>``) sections: each payload is
   ``{"a2ui": [createSurface, updateComponents, updateDataModel, ...]}``
   and renders through the generic ``A2uiSurface`` component. Hash routes
-  (``#chat``, ``#bugs``, ``#review-<slug>``) pick which surface the
+  (``#chat``, ``#bugs``) pick which surface the
   shell mounts.
 -->
 <link rel="stylesheet" href="design-tokens.css">
@@ -1124,6 +1127,63 @@ ul.todo-list {
 }
 .link-button:disabled { opacity: .55; cursor: not-allowed; }
 
+/* The review list and the review pages. */
+.review-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.review-row {
+  display: flex; gap: 12px; align-items: center; min-height: 44px; padding: 12px 14px;
+  border: 1px solid var(--accent); border-radius: var(--radius-lg);
+  background: var(--surface); color: var(--text); text-decoration: none;
+}
+.review-row:hover { background: var(--accent-tint); }
+.review-row-text { flex: 1; min-width: 0; }
+.review-row-text strong { display: block; }
+.review-row-summary {
+  color: var(--text-muted); overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+.review-row-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.review-row-side .todo-meta { order: 0; margin: 0; }
+.review-row-open { color: var(--accent); font-weight: 600; }
+.todo-pill-btn { font-family: inherit; min-height: 32px; position: relative; z-index: 1; }
+a.todo-header { text-decoration: none; }
+.todo-page-title { margin: 0; font-size: 1.25rem; overflow-wrap: anywhere; }
+.review-page { max-width: 44rem; margin: 0 auto; font-size: 1rem; overflow-wrap: anywhere; }
+.review-page h2 { font-size: 1.5rem; line-height: 1.25; margin: .6rem 0 .2rem; }
+.review-page h3 { font-size: 1.1rem; margin: 0 0 .5rem; }
+.review-back { color: var(--accent); display: inline-flex; align-items: center; min-height: 44px; }
+.review-prose { white-space: pre-line; margin: .8rem 0; }
+.review-box {
+  border: 1px solid var(--accent); background: var(--accent-tint);
+  border-radius: var(--radius-lg); padding: 14px; margin: 1rem 0;
+}
+.review-box p { margin: .3rem 0; white-space: pre-line; }
+.review-group { margin: 1.6rem 0; }
+.review-clip { margin: 0 0 1.1rem; }
+.review-clip figcaption { margin-bottom: .4rem; }
+.review-clip blockquote {
+  margin: .2rem 0 .4rem; padding-left: .7rem; border-left: 3px solid var(--border-strong);
+  white-space: pre-line;
+}
+.review-clip audio { display: block; width: 100%; height: 44px; }
+.review-clip img, .review-clip video { display: block; max-width: 100%; height: auto; border-radius: var(--radius); }
+.review-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 44px; padding: 8px 18px; font: inherit; font-weight: 600; cursor: pointer;
+  border: 1px solid var(--accent); border-radius: var(--radius); text-decoration: none;
+  background: var(--accent); color: var(--accent-text);
+}
+.review-btn.second { background: transparent; color: var(--accent); }
+.review-btn:disabled { opacity: .5; cursor: default; }
+.review-answer textarea {
+  width: 100%; min-height: 6rem; padding: 10px; font: inherit; color: var(--text);
+  background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius);
+}
+.review-answer label { display: block; margin: .8rem 0 .3rem; }
+.review-answer-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: .6rem; }
+.review-answer-row .review-btn { flex: 1 1 9rem; }
+.technical { margin: 1.6rem 0 0; font-size: .8rem; color: var(--text-muted); }
+.technical a { color: inherit; }
+
 .form-error { margin: 8px 0 0; color: var(--color-bad); font-size: .85rem; }
 /* iOS Safari zooms the page when a focused field's font-size is < 16px.
    Touch devices only, so the desktop look is unchanged. Pinch zoom stays on. */
@@ -1683,38 +1743,16 @@ function applyDataModel(data, pointer, value) {
 }
 
 // Post helper for button actions. ``kind`` is the semantic action
-// string from the button's props (review.approve / bug.deny / …);
-// the switch maps each to the existing POST endpoint + payload shape
-// so ``handle_review_action`` / ``handle_bug_action`` on the server
-// stay untouched — A2UI only describes the UI around them.
+// string from the button's props (bug.review / bug.chat).
 //
 // Phase 4 note: ``chat.send`` was removed here along with the inline
 // chat composer. The shared ``<alice-chat>`` component posts directly
 // to ``/api/chat/send`` (see the shim in ``sources/chat_shim.py``).
-async function dispatchA2uiAction(kind, {text, slug, files, reportId}) {
+async function dispatchA2uiAction(kind, {reportId}) {
   if (!KEY) return {ok: false, error: "no key"};
-  if (kind === "review.approve" || kind === "review.modify" || kind === "review.reject") {
-    const action = kind.slice("review.".length);
-    const r = await fetch("/api/review-action", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({key: KEY, slug, action, notes: text || ""}),
-    });
-    const j = await r.json().catch(() => ({}));
-    return {ok: r.ok, status: r.status, error: j.error};
-  }
-  if (kind === "bug.approve" || kind === "bug.deny") {
-    // "Deny" in the UI maps to the backend verb ``reject`` so the
-    // dropped surface type (``status-bug-reject``) matches the SM
-    // vocabulary the rest of the codebase uses.
-    const action = kind === "bug.approve" ? "approve" : "reject";
-    const r = await fetch("/api/bug-action", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({key: KEY, report_id: reportId, action, notes: text || ""}),
-    });
-    const j = await r.json().catch(() => ({}));
-    return {ok: r.ok, status: r.status, error: j.error};
+  if (kind === "bug.review") {
+    location.hash = "#review-bug-" + reportId;
+    return {ok: true};
   }
   if (kind === "bug.chat") {
     // Navigate to the Chat tab. Phase 4 moved chat to the shared
@@ -1918,7 +1956,7 @@ function renderA2uiComponent(id, surface, local, setLocal) {
 // / chatTime and the chat-only IMAGE_RE are gone. The shared
 // <alice-chat> component owns scroll-anchor, bubbles, working-group
 // collapsing, markdown and timestamp formatting. Attachment uploads
-// still pass through the A2UI composer for the Review page;
+// still pass through the A2UI composer;
 // addA2uiFiles below carries that path.
 
 // Read files into the composer's pending-attachment list for textarea ``id``.
@@ -1947,35 +1985,21 @@ async function addA2uiFiles(id, files, local, setLocal) {
 }
 
 // Shared by the Send button's click and the textarea's Enter key —
-// Review and (legacy) Bug composers. The Phase-4 Chat migration
+// any A2UI composer. The Phase-4 Chat migration
 // removed this function's chat.send branch along with
 // chatPendingStore / serverRowMatchesPending; the shared
 // <alice-chat> component carries optimistic echo + reconciliation
-// internally. ``runA2uiAction`` now only dispatches review.* and
-// bug.* flows.
+// internally.
 async function runA2uiAction(id, props, surface, local, setLocal) {
   const action = props.action || "";
   const taId = props.textareaId || "";
-  const text = taId ? (local.textareas[taId] ?? "") : "";
-  const files = taId ? ((local.attachments && local.attachments[taId]) || []) : [];
   if (local.pending[id] || !KEY) return;
-  if (action === "review.modify" && !text.trim()) {
-    setLocal(s => ({...s, statuses: {...s.statuses, [id]: "Say what to change first."}}));
-    return;
-  }
-  if (action === "review.reject" && !confirm("Reject this plan?")) {
-    return;
-  }
   setLocal(s => ({
     ...s,
     pending: {...s.pending, [id]: true},
     statuses: {...s.statuses, [id]: ""},
   }));
-  const res = await dispatchA2uiAction(action, {
-    text,
-    files,
-    slug: surface.data && surface.data.slug,
-  });
+  const res = await dispatchA2uiAction(action, {});
   setLocal(s => {
     const next = {
       ...s,
@@ -1991,42 +2015,27 @@ async function runA2uiAction(id, props, surface, local, setLocal) {
   });
 }
 
-// Inline action strip (Approve / Deny / Chat) rendered on each
+// Inline action strip (Review / Chat) rendered on each
 // ``waiting-on-review`` bug tile (#TBD). Lives inside ``renderBoundList``
 // for the ``bugs-sections`` variant so the tile itself carries the
-// buttons — Jason can act without leaving the Bugs page.
+// buttons. Review opens the fix's page, where the answer is given.
 //
 // Each descriptor is ``{key, label, action, variant, report_id}``
 // shaped on the server (``sources.bugs._row_actions``). Click calls
 // ``dispatchA2uiAction`` directly with the per-row ``reportId``, so
 // we don't need to thread anything through the surface-level
-// ``local``/``runA2uiAction`` state machine that powers Chat +
-// per-item Review.
+// ``local``/``runA2uiAction`` state machine.
 function BugTileActions({actions}) {
   const [busy, setBusy] = useState({});
   const [status, setStatus] = useState({});
   const onClick = async (a) => {
     if (busy[a.key]) return;
-    let notes = "";
-    // Deny needs a reason so Speaking has something concrete to
-    // bounce back to the dispatcher; cancel aborts the whole thing.
-    if (a.action === "bug.deny") {
-      notes = window.prompt("Deny bug-" + a.report_id + " — why? (notes get posted on the PR)") || "";
-      if (!notes.trim()) return;
-    } else if (a.action === "bug.approve") {
-      // Approve is one click; a confirm() would make Jason do 2 taps
-      // on mobile, and the action is reversible by closing the merged
-      // PR via Deny on the next tile state. Keep the UX tight.
-    }
     setBusy(s => ({...s, [a.key]: true}));
     setStatus(s => ({...s, [a.key]: ""}));
-    const res = await dispatchA2uiAction(a.action, {
-      text: notes,
-      reportId: a.report_id,
-    });
+    const res = await dispatchA2uiAction(a.action, {reportId: a.report_id});
     setBusy(s => ({...s, [a.key]: false}));
     setStatus(s => ({...s, [a.key]: res.ok
-      ? (a.action === "bug.chat" ? "" : "sent")
+      ? ""
       : ("Error: " + (res.error || res.status || "unknown"))}));
   };
   return h("div", {className: "a2ui-btn-row bug-tile-actions"},
@@ -2071,7 +2080,7 @@ function renderBoundList(id, props, rows) {
       h("h2", null, sec.heading),
       sec.rows.length
         ? h("ul", null, sec.rows.map(r => h("li", {key: r.id, style: r.stale ? {borderLeft: "3px solid #d9a441", paddingLeft: ".4rem"} : null},
-            h("strong", null, r.title),
+            h("strong", null, r.page ? h("a", {href: "#" + r.page}, r.title) : r.title),
             r.summary_bits && r.summary_bits.length
               ? h("em", null, ": ", ...renderInlineLinks(r.summary_bits.join(" — ")))
               : null,
@@ -2082,7 +2091,7 @@ function renderBoundList(id, props, rows) {
                   r.meta,
                   r.pr_url ? [r.meta ? " · " : "", h("a", {key: "pr", href: r.pr_url, target: "_blank", rel: "noopener"}, "PR")] : null)
               : null,
-            // Inline Approve / Deny / Chat strip for waiting-on-review
+            // Inline Review / Chat strip for waiting-on-review
             // rows. The server flags each row with a non-empty
             // ``actions`` list; other buckets omit it so no strip
             // renders on Open / Fixed / Won't-fix / etc.
@@ -2648,7 +2657,7 @@ function ExpandedCard({title, slug, externalLink, isPr, onClose, onDismissed}) {
     // reject — anything that could have written a new stage-run).
     h(TimelineDots, {slug, refreshKey: refresh}),
     hasDetail ? h("a", {className: "woy-detail-link", href: "#" + slug}, "Open detail page →") : null,
-    externalLink ? h("a", {className: "woy-external-link", href: externalLink, target: "_blank", rel: "noopener noreferrer"}, "View on GitHub →") : null,
+    externalLink ? h("a", {className: "woy-external-link", href: externalLink, target: "_blank", rel: "noopener noreferrer"}, "technical details") : null,
     data.loading ? h("p", {style: MUTED}, "Loading…")
       : data.error ? h("p", {style: {color: "var(--color-bad)"}}, "Could not load: " + data.error)
         : rows.length
@@ -2744,6 +2753,7 @@ function WaitingTable({rows, handZoneMd, cardsHtml, cards, nowMs, needsApprovalS
     if (!a) return;
     const strong = a.closest && a.closest("strong");
     if (!strong) return;
+    if (isPageHere(a.getAttribute("href"))) return;  // its page here: follow it
     e.preventDefault();
   };
   const openSlug = (li, title, slug, externalLink) => {
@@ -2838,6 +2848,7 @@ function WaitingTable({rows, handZoneMd, cardsHtml, cards, nowMs, needsApprovalS
     if (!slug) return;
     const innerAnchor = node.querySelector && node.querySelector("a[href]");
     const externalLink = innerAnchor ? innerAnchor.getAttribute("href") : null;
+    if (isPageHere(externalLink)) return;
     e.preventDefault();
     if (active && active.slug === slug) {
       closeExpand();
@@ -3189,6 +3200,7 @@ function ReviewLinkTable({rows, limit}) {
         h(ReviewLinkTable, {rows: all.slice(limit)})));
   }
   const sameRepo = all.length > 0 && all.every(r => r.repo === all[0].repo);
+  // Only for work in progress; what is addressed to him is ReviewItemList.
   // Issue #719: when a row carries ``review_slug`` the title links to
   // the local Review tab (``?p=review-<slug>``) and the GitHub URL
   // becomes a small secondary ``(gh)`` link. Rows without a slug keep
@@ -3230,36 +3242,42 @@ function ReviewLinkTable({rows, limit}) {
     rows: (rows || []).map(r => ({...r, __key: (r.repo || "") + "#" + r.number})),
   });
 }
+// Links that stay on this site.
+const isPageHere = href => /^(#[a-z0-9]|[^#?]*\/\?p=review-)/i.test(href || "");
+const NO_ANSWER_NEEDED = "Work in progress. Nothing here needs you.";
+
+// His review list. One tap target per item, the whole row: it opens the
+// item's page here.
+function ReviewItemList({rows, nowMs}) {
+  return h("ul", {className: "review-list", "data-testid": "review-list"}, rows.map(r =>
+    h("li", {key: r.slug},
+      h("a", {className: "review-row", href: "#review-" + r.slug, "data-testid": "review-row-" + r.slug},
+        h("span", {className: "review-row-text"},
+          h("strong", null, r.title),
+          h("span", {className: "review-row-summary"}, r.summary)),
+        h("span", {className: "review-row-side"},
+          r.asked_at ? h("span", {className: "todo-meta"}, ageString(r.asked_at, nowMs)) : null,
+          h("span", {className: "review-row-open"}, "Open"))))));
+}
+
+// Lines in the Asks group, each counted once: cards (asks and his tasks),
+// changes to look at, and hand-written bullets.
+function askCount(d) {
+  return (d.rows || []).length + (d.woy_tasks || []).length +
+    (d.review_todos || []).length + ((d.counts || {}).hand_items || 0);
+}
 function YourTodoBoard({data, nowMs}) {
   const d = data || {};
-  const prs = d.prs || [], design = d.design_review || [], attn = d.attention_reacts || [];
-  const failed = d.failed || {};
-  const warn = list => (list && list.length)
-    ? h("p", {style: {...MUTED, color: "var(--color-warn)"}}, "could not query: " + list.join(", "))
-    : null;
+  const reviews = d.reviews || [], attn = d.attention_reacts || [];
   // Phase 3a: ``your_todo_cards`` (structured) counts toward hasAsks
   // too — a WoY-only Overview (no hand-zone, no asks.jsonl rows) still
   // needs the Asks group to mount so the TodoCard list renders.
   const hasAsks = (d.rows || []).length > 0 || !!d.your_todo_md
     || (d.your_todo_cards || []).length > 0;
   const groups = [];
-  if (prs.length) {
-    groups.push(h(PipelineGroup, {key: "prs", title: "PRs ready for review", count: prs.length},
-      h(ReviewLinkTable, {rows: prs}), warn(failed.prs)));
-  }
-  if (design.length) {
-    // Issue #718: split auditor-filed ``[status-site:*]`` findings from
-    // other design reviews; auditor sub-group starts collapsed when
-    // other items present.
-    const isAud = r => /^\s*\[status-site:/i.test(r.title || "");
-    const aud = design.filter(isAud), other = design.filter(r => !isAud(r));
-    groups.push(h(PipelineGroup, {key: "design", title: "Design review", count: design.length},
-      h(React.Fragment, null,
-        other.length ? h(PipelineGroup, {key: "design-other", title: "Design / feature", count: other.length},
-          h(ReviewLinkTable, {rows: other, limit: 5})) : null,
-        aud.length ? h(PipelineGroup, {key: "design-aud", title: "Status-site auditor findings", count: aud.length, open: !other.length},
-          h(ReviewLinkTable, {rows: aud})) : null),
-      warn(failed.design_review)));
+  if (reviews.length) {
+    groups.push(h(PipelineGroup, {key: "reviews", title: "For your review", count: reviews.length},
+      h(ReviewItemList, {rows: reviews, nowMs})));
   }
   if (attn.length) {
     groups.push(h(PipelineGroup, {key: "attn", title: "Attention reacts", count: attn.length},
@@ -3276,10 +3294,7 @@ function YourTodoBoard({data, nowMs}) {
       })));
   }
   if (hasAsks) {
-    groups.push(h(PipelineGroup, {key: "asks", title: "Asks",
-        // Phase 3a: structured cards contribute to the count too — a
-        // WoY-only Asks bucket should show (N), not (0).
-        count: (d.rows || []).length + (d.your_todo_cards || []).length},
+    groups.push(h(PipelineGroup, {key: "asks", title: "Asks", count: askCount(d)},
       h(WaitingTable, {
         rows: d.rows,
         handZoneMd: d.your_todo_md,
@@ -3294,12 +3309,10 @@ function YourTodoBoard({data, nowMs}) {
     groups.push(h(PipelineGroup, {key: "ext", title: "External TODOs", count: 1},
       h(MarkdownZone, {markdown: d.external_todos_md})));
   }
-  const failedAll = [].concat(failed.prs || [], failed.design_review || []);
   return h("div", {className: "your-todo", "data-board": "your-todo"},
     groups.length
       ? groups
       : h("p", {style: MUTED, "data-testid": "nothing-waiting"}, "(nothing waiting on you — 👋)"),
-    groups.length ? null : warn(failedAll),
   );
 }
 function InFlightBoard({data, nowMs}) {
@@ -3315,7 +3328,19 @@ function InFlightBoard({data, nowMs}) {
       surfaces: d.surfaces,
       tasks: d.tasks,
     }),
+    h(OpenReviews, {title: "Open pull requests", rows: d.prs}),
+    h(OpenReviews, {title: "Designs in review", rows: d.designs}),
+    (d.review_failed || []).length
+      ? h("p", {style: {...MUTED, color: "var(--color-warn)"}}, "could not query: " + d.review_failed.join(", "))
+      : null,
   );
+}
+// The agents' own reviews: here to be seen, not for him to do.
+function OpenReviews({title, rows}) {
+  if (!(rows || []).length) return null;
+  return h(PipelineGroup, {title, count: rows.length},
+    h("p", {style: MUTED}, NO_ANSWER_NEEDED),
+    h(ReviewLinkTable, {rows, limit: 5}));
 }
 // Blocked tier (issue #868): pipeline-shaped rows sitting on
 // ``sm:blocked`` — stalled, needs a manual unblock. Keeps the shape
@@ -3806,7 +3831,7 @@ function SectionTile({name, data, ts, nowMs}) {
   );
 }
 
-// Issue #715: "Waiting on you (N)" counts PRs + designs + attention reacts + asks.
+// "Waiting on you (N)": every line the tier shows.
 function todoCountSuffix(d) {
   const n = waitingOnYouCount(d);
   return n ? " (" + n + ")" : "";
@@ -3818,17 +3843,14 @@ function todoCountSuffix(d) {
 // todoCountSuffix so the two cannot drift. Returns 0 for empty /
 // missing payloads so the caller can test ``n > 0`` cleanly.
 //
-// Buckets included: PRs ready for review, design-review items,
-// attention-reacts, Jason-authored asks (``rows``), kind=woy SM
-// tasks (PR #900 — these render as Accept/Reject chips) and
-// Alice-authored review-TODOs. Keep the buckets aligned with the
+// Buckets included: review items (``status-review``), attention-reacts
+// and the lines of the Asks group. Pull requests and designs in the
+// pipeline are not his and are not counted. Keep the buckets aligned with the
 // tiles ``YourTodoBoard`` actually renders — bug fix 2026-11-18
 // after the header showed "(1)" while 7 kind=woy chips were visible.
 function waitingOnYouCount(d) {
   d = d || {};
-  return (d.prs || []).length + (d.design_review || []).length +
-    (d.attention_reacts || []).length + (d.rows || []).length +
-    (d.woy_tasks || []).length + (d.review_todos || []).length;
+  return (d.reviews || []).length + (d.attention_reacts || []).length + askCount(d);
 }
 
 // Pure helper: compose the browser ``document.title`` from the base
@@ -3884,7 +3906,7 @@ function Tier({tier, summary, ts, nowMs, children}) {
 
 // ── 9b. hash routing (#651) ──────────────────────────────────────
 // ``#chat`` / ``#bugs`` / ``#resources`` / ``#review-<slug>`` pick
-// which A2UI surface the shell mounts. Anything else falls through
+// which page the shell mounts. Anything else falls through
 // to the Overview board (``#``, ``#overview``, no hash at all).
 // ``useHashRoute`` returns ``{route, slug}`` where route is
 // "overview" | "chat" | "bugs" | "resources" | "review" and slug is
@@ -3917,23 +3939,182 @@ function useHashRoute() {
   return r;
 }
 
-// When the hash route lands on ``review-<slug>`` we tell the server
-// which slug the A2UI ``page:review`` renderer should describe
-// (sources/review.py:set_active_slug). ``/api/review`` already
-// exists as the design-note body fetch; we piggy-back on it to set
-// the active slug as a side effect.
-function usePingReviewSlug(slug) {
+// Small print: the only place an item addressed to him links to GitHub.
+function TechnicalLinks({links}) {
+  if (!(links || []).length) return null;
+  return h("p", {className: "technical", "data-testid": "technical"}, "Technical details: ",
+    links.map((l, i) => h(React.Fragment, {key: l.url}, i ? ", " : null,
+      h("a", {href: l.url, target: "_blank", rel: "noopener noreferrer"}, l.label))));
+}
+
+// Markdown from a plan note or a player's bug report: only plain formatting
+// and web links get through. The template is inert, so nothing in it runs.
+const PLAIN_TAGS = new Set(("P BR HR H1 H2 H3 H4 H5 H6 UL OL LI A STRONG EM DEL CODE PRE " +
+  "BLOCKQUOTE TABLE THEAD TBODY TR TH TD").split(" "));
+function renderUntrusted(md) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = renderMarkdown(String(md || ""));
+  for (const el of [...tpl.content.querySelectorAll("*")]) {
+    if (!PLAIN_TAGS.has(el.tagName)) { el.replaceWith(el.textContent || ""); continue; }
+    for (const a of [...el.attributes]) {
+      if (!(a.name === "href" && /^(https?:\/\/|#)/i.test(a.value))) el.removeAttribute(a.name);
+    }
+    if (el.hasAttribute("href")) { el.target = "_blank"; el.rel = "noopener noreferrer"; }
+  }
+  return tpl.innerHTML;
+}
+
+const reviewFileUrl = (slug, id) =>
+  "/review-file/" + encodeURIComponent(slug) + "/" + encodeURIComponent(id) + "?k=" + encodeURIComponent(KEY);
+
+// One thing to look at or listen to. Starting one clip stops the others.
+function ReviewFile({slug, file}) {
+  const [bad, setBad] = useState(false);
+  const src = reviewFileUrl(slug, file.id);
+  const onError = () => setBad(true);
+  const name = file.caption || file.text || file.name;
+  const onPlay = e => document.querySelectorAll(".review-page audio, .review-page video").forEach(m => {
+    if (m !== e.target) m.pause();
+  });
+  return h("figure", {className: "review-clip", "data-testid": "review-file"},
+    file.caption || file.text ? h("figcaption", null,
+      file.caption ? h("strong", null, file.caption) : null,
+      file.text ? h("blockquote", null, file.text) : null) : null,
+    file.kind === "audio" ? h("audio", {controls: true, preload: "metadata", src, onPlay, onError, "aria-label": name})
+      : file.kind === "video" ? h("video", {controls: true, playsInline: true, preload: "metadata", src, onPlay, onError, "aria-label": name})
+      : file.kind === "image" ? h("a", {href: src, target: "_blank", rel: "noopener"}, h("img", {src, alt: name, onError}))
+      : h("a", {className: "review-btn second", href: src, target: "_blank", rel: "noopener"}, "Open " + file.name),
+    bad ? h("p", {className: "form-error", role: "alert"}, "This one didn't load. Reload the page to try again.") : null);
+}
+
+function ReviewAnswer({review, onAnswered}) {
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const send = async action => {
+    if (busy) return;
+    if (action === "modify" && !notes.trim()) { setError("Write what should change first."); return; }
+    setBusy(action); setError("");
+    try {
+      const r = await fetch("/api/review-action", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({key: KEY, slug: review.slug, rev: review.rev, action, notes}),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) onAnswered({action, notes: notes.trim()});
+      else setError("That didn't go through: " + (j.error || "error " + r.status) + ".");
+    } catch (e) {
+      setError("That didn't go through. Check the connection and try again.");
+    }
+    setBusy("");
+  };
+  return h("section", {className: "review-answer", id: "review-answer"},
+    h("h3", null, "Your answer"),
+    review.approve_does ? h("p", null, h("strong", null, "Approve: "), review.approve_does) : null,
+    h("p", null, h("strong", null, "Ask for changes: "),
+      review.changes_does || "Alice changes it the way you say, and it comes back here."),
+    h("label", {htmlFor: "review-notes"}, "What should change? (With Approve, a note if you like.)"),
+    h("textarea", {id: "review-notes", value: notes, maxLength: 8000, onChange: e => setNotes(e.target.value)}),
+    h("div", {className: "review-answer-row"},
+      h("button", {type: "button", className: "review-btn", "data-testid": "review-approve", disabled: !!busy || !KEY,
+        onClick: () => send("approve")}, busy === "approve" ? "Sending…" : "Approve"),
+      h("button", {type: "button", className: "review-btn second", "data-testid": "review-changes", disabled: !!busy || !KEY,
+        onClick: () => send("modify")}, busy === "modify" ? "Sending…" : "Ask for changes")),
+    error ? h("p", {className: "form-error", role: "alert"}, error) : null);
+}
+
+function reviewSettledText(review, answered) {
+  const a = answered || review.answer;
+  if (answered || review.status === "approved" || review.status === "changes") {
+    const yes = a ? a.action === "approve" : review.status === "approved";
+    return (yes ? "You approved this." : "You asked for changes. It comes back to your list when there is something new to look at.") +
+      (a && a.notes ? "\nYou wrote: " + a.notes : "");
+  }
+  return review.status === "closed" ? "This was taken off your list. Nothing to do here." : "";
+}
+
+// One review page (``GET /api/review``): what it is, what he is asked, the
+// thing itself, his answer. Fetched, and looked at again every 5 s; the
+// clips keep their keys, so an update never cuts off one that is playing.
+function ReviewPage({slug, nowMs}) {
+  const [doc, setDoc] = useState({review: null, missing: false});
+  const [answered, setAnswered] = useState(null);  // {rev, action, notes}
   useEffect(() => {
-    if (!slug) return;
-    let cancelled = false;
-    (async () => {
+    let cancelled = false, timer = null, last = null;
+    const load = async () => {
       try {
-        await fetch("/api/review?slug=" + encodeURIComponent(slug) + "&" + Date.now());
-      } catch (e) { /* best-effort — the next poll retries */ }
-      if (cancelled) return;
-    })();
-    return () => { cancelled = true; };
+        const r = await fetch("/api/review?slug=" + encodeURIComponent(slug), {cache: "no-store"});
+        if (cancelled || (!r.ok && r.status !== 404)) return;
+        const text = r.ok ? await r.text() : "";
+        if (cancelled || text === last) return;
+        last = text;
+        setDoc({review: text ? JSON.parse(text) : null, missing: !text});
+      } catch (e) { /* the next look tries again */ }
+    };
+    const sync = () => {
+      clearInterval(timer); timer = null;
+      if (document.hidden) return;
+      load();
+      timer = setInterval(load, 5000);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => { cancelled = true; clearInterval(timer); document.removeEventListener("visibilitychange", sync); };
   }, [slug]);
+  const review = doc.review;
+  const html = useMemo(() => review && review.markdown ? renderUntrusted(review.markdown) : "", [review]);
+  const back = h("a", {className: "review-back", href: "#overview"}, "← Waiting on you");
+  // An answered bug or to-do has no page any more: keep saying what he chose.
+  if (!review) {
+    return h("article", {className: "review-page"}, back,
+      h("p", {"data-testid": "review-settled"}, answered ? reviewSettledText({}, answered)
+        : doc.missing ? "There is nothing to review here any more." : "Loading…"));
+  }
+  const mine = answered && answered.rev === review.rev ? answered : null;
+  const settled = reviewSettledText(review, mine);
+  const groups = [];
+  for (const f of review.files || []) {
+    const g = groups.find(x => x.name === (f.group || ""));
+    if (g) g.files.push(f); else groups.push({name: f.group || "", files: [f]});
+  }
+  return h("article", {className: "review-page", "data-testid": "review-page"},
+    back,
+    h("h2", null, review.title),
+    review.asked_at ? h("p", {className: "todo-meta"}, "Asked " + ageString(review.asked_at, nowMs) + " ago") : null,
+    review.summary ? h("p", {className: "review-prose", "data-testid": "review-summary"}, review.summary) : null,
+    h("div", {className: "review-box"},
+      settled ? h("p", {"data-testid": "review-settled"}, settled)
+        : h(React.Fragment, null,
+            h("h3", null, "What I need from you"),
+            h("p", null, review.ask),
+            h("button", {type: "button", className: "link-button", onClick: () => {
+              document.getElementById("review-answer").scrollIntoView({behavior: "smooth"});
+            }}, "Go to your answer ↓"))),
+    review.link ? h("p", null, h("a", {className: "review-btn", href: review.link.url, "data-testid": "review-link",
+      ...(isPageHere(review.link.url) ? {} : {target: "_blank", rel: "noopener"})}, review.link.label)) : null,
+    groups.map((g, i) => h("section", {key: g.name || i, className: "review-group"},
+      g.name ? h("h3", null, g.name) : null,
+      g.files.map(f => h(ReviewFile, {key: f.id, slug: review.slug, file: f})))),
+    html ? h("div", {className: "md-page", dangerouslySetInnerHTML: {__html: html}}) : null,
+    settled ? null : h(ReviewAnswer, {review, onAnswered: a => setAnswered({...a, rev: review.rev})}),
+    h(TechnicalLinks, {links: review.technical}));
+}
+
+// The page of one line in the Asks group (``#review-task-1`` / ``#review-ask-…``):
+// the same card, always open.
+const WAITING_SLUG_RE = /^(task|ask)-/;
+function WaitingItemPage({slug, data}) {
+  const [patch, setPatch] = useState({});
+  const onItemChange = useCallback((id, p) => setPatch(prev => ({...prev, ...p})), []);
+  const back = h("a", {className: "review-back", href: "#overview"}, "← Waiting on you");
+  const card = ((data || {}).your_todo_cards || []).find(c => c.page === "review-" + slug);
+  if (!card || patch.__archived) {
+    return h("article", {className: "review-page"}, back,
+      h("p", {"data-testid": "review-settled"}, data ? "This is off your list. Nothing to do here." : "Loading…"));
+  }
+  return h("article", {className: "review-page", "data-testid": "waiting-page"}, back,
+    h("ul", {className: "todo-list"}, h(TodoCard, {item: {...card, ...patch}, onItemChange, onPage: true})));
 }
 
 // Published markdown page (``#<slug>`` → ``<slug>.md``). Live like the
@@ -3986,7 +4167,7 @@ function MarkdownPage({slug}) {
 // ── 10. header ────────────────────────────────────────────────────
 // Nav tabs: fetch pages.json so chat / bugs / review stay reachable
 // from the reactive shell. All tabs link to ``#<slug>``; parseHash
-// routes chat / bugs / review-<slug> to their A2UI surfaces and
+// routes chat / bugs / review-<slug> to their pages and
 // everything else falls through to the Overview board.
 //
 // ARIA tablist pattern (overview UX, PR ux/overview-tablist-keys):
@@ -4570,8 +4751,10 @@ function TodoBubble({msg}) {
   );
 }
 
-function TodoCard({item, onItemChange}) {
-  const [expanded, setExpanded] = useState(() => _todoExpandedIds.has(item.id));
+// ``onPage``: the card is the whole of the item's own page, always open.
+function TodoCard({item, onItemChange, onPage}) {
+  const [open, setExpanded] = useState(() => _todoExpandedIds.has(item.id));
+  const expanded = onPage || open;
   const [effortBusy, setEffortBusy] = useState(false);
   const [effortError, setEffortError] = useState(null);
   const [draft, setDraft] = useState("");
@@ -4593,9 +4776,9 @@ function TodoCard({item, onItemChange}) {
   const pendingPostRef = useRef(null);
 
   useEffect(() => {
-    if (expanded) _todoExpandedIds.add(item.id);
+    if (open) _todoExpandedIds.add(item.id);
     else _todoExpandedIds.delete(item.id);
-  }, [expanded, item.id]);
+  }, [open, item.id]);
 
   // Undo window: 5 seconds after Resolve/Dismiss. When it elapses, the
   // card archives itself out of the list via onItemChange(..., {__archived: true}).
@@ -4627,7 +4810,7 @@ function TodoCard({item, onItemChange}) {
   }, [draft, expanded]);
 
   function onCardKeyDown(e) {
-    if (e.key === "Escape" && expanded) {
+    if (e.key === "Escape" && open) {
       e.preventDefault();
       setExpanded(false);
       if (headerRef.current) headerRef.current.focus();
@@ -4757,7 +4940,14 @@ function TodoCard({item, onItemChange}) {
     onKeyDown: onCardKeyDown,
   },
     h("div", {className: "todo-row"},
-      h("button", {
+      onPage ? h("h2", {className: "todo-page-title"}, item.title)
+        : item.page ? h("a", {
+            ref: headerRef,
+            className: "todo-header",
+            href: "#" + item.page,
+            "data-testid": "header-" + item.id,
+          }, h("strong", null, item.title))
+        : h("button", {
         ref: headerRef,
         type: "button",
         className: "todo-header",
@@ -4781,8 +4971,17 @@ function TodoCard({item, onItemChange}) {
           onClick: e => e.stopPropagation(),
         }, l.label || "Open →")),
       h("span", {className: "todo-meta"}, item.when || ""),
-      h("span", {className: "todo-pill", "aria-hidden": "true"},
-        expanded ? "Hide" : "Reply"),
+      onPage ? null
+        : item.page ? h("button", {
+            type: "button",
+            className: "todo-pill pill-btn todo-pill-btn",
+            "data-testid": "toggle-" + item.id,
+            "aria-expanded": expanded,
+            "aria-label": (expanded ? "Hide " : "Answer here: ") + item.title,
+            onClick: () => setExpanded(v => !v),
+          }, expanded ? "Hide" : "Reply")
+        : h("span", {className: "todo-pill", "aria-hidden": "true"},
+            expanded ? "Hide" : "Reply"),
     ),
     expanded ? h("div", {className: "todo-body", "data-testid": "body-" + item.id},
       item.detailsExcerpt
@@ -4791,11 +4990,11 @@ function TodoCard({item, onItemChange}) {
             dangerouslySetInnerHTML: {__html: renderMarkdown(item.detailsExcerpt)},
           })
         : null,
-      h(EffortPicker, {
+      onPage ? null : h(EffortPicker, {
         level: effort, onSet: setEffort,
         busy: effortBusy || isWoy, error: effortError,
       }),
-      isWoy ? h("p", {className: "effort-hint todo-woy-deferred"},
+      isWoy && !onPage ? h("p", {className: "effort-hint todo-woy-deferred"},
         "Effort picker for WoY tasks lands in phase 3a.1.") : null,
       h("div", {className: "todo-thread"},
         h("div", {
@@ -4811,7 +5010,7 @@ function TodoCard({item, onItemChange}) {
             }, "Claude is on it…")
           : null,
       ),
-      h("form", {className: "composer", onSubmit: isWoy ? e => e.preventDefault() : send},
+      isWoy && onPage ? null : h("form", {className: "composer", onSubmit: isWoy ? e => e.preventDefault() : send},
         h("textarea", {
           ref: taRef,
           "aria-label": "Reply to " + item.title,
@@ -4847,6 +5046,7 @@ function TodoCard({item, onItemChange}) {
           onClick: () => resolve("dismissed"),
         }, resolveVerbLabels.secondary),
       ),
+      h(TechnicalLinks, {links: item.technical}),
     ) : null,
   );
 }
@@ -4920,7 +5120,6 @@ function App() {
   useEventStream(dispatch);
   const nowMs = useNowTick(10000);
   const {route, slug} = useHashRoute();
-  usePingReviewSlug(route === "review" ? slug : null);
 
   // PR ux/overview-title-badge: mirror the Waiting-on-you count into
   // ``document.title`` so it shows in the browser tab strip the same
@@ -5020,8 +5219,12 @@ function App() {
     });
   } else if (route === "page") {
     content = h(MarkdownPage, {key: "page:" + slug, slug});
+  } else if (route === "review") {
+    content = WAITING_SLUG_RE.test(slug)
+      ? h(WaitingItemPage, {key: "waiting:" + slug, slug, data: state.sections.your_todo})
+      : h(ReviewPage, {key: "review:" + slug, slug, nowMs});
   } else {
-    const key = route === "review" ? "page:review" : ("page:" + route);
+    const key = "page:" + route;
     const payload = state.sections[key];
     const envelopes = payload && payload.a2ui;
     content = h(A2uiSurface, {

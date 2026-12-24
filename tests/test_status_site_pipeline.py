@@ -554,17 +554,17 @@ def test_fetch_issues_carries_body_and_updated_at_through():
     assert rows[0]["updated_at"] == "2026-11-06T10:00:00Z"
 
 
-def test_your_todo_tags_design_rows_with_review_slug_when_note_exists(
+def test_in_flight_tags_design_rows_with_review_slug_when_note_exists(
     tmp_path, monkeypatch
 ):
-    """``_render_your_todo`` must set ``review_slug`` on design rows
+    """``_render_in_flight`` must set ``review_slug`` on design rows
     whose synthesised note already exists on disk (so the frontend
     can link the title to the local Review tab)."""
     from status_site.server import Config, OverviewPollers, section_renderers
 
     status = tmp_path / "status"
     (status / "notes").mkdir(parents=True)
-    # Pre-seed the review note so _render_your_todo can find it.
+    # Pre-seed the review note so the renderer can find it.
     P.ensure_review_notes([_dr_row(704)], status / "notes")
     monkeypatch.setenv("ALICE_MIND", str(tmp_path / "mind"))
     cfg = Config(
@@ -587,13 +587,13 @@ def test_your_todo_tags_design_rows_with_review_slug_when_note_exists(
         {"design": [], "pr": [], "design_failed": [], "pr_failed": []},
     )
 
-    data = section_renderers(cfg)["your_todo"]()
-    design = data["design_review"]
+    data = section_renderers(cfg)["in_flight"]()
+    design = data["designs"]
     assert len(design) == 1
     assert design[0]["review_slug"] == "ghi-jcronq-alice-704"
 
 
-def test_your_todo_omits_review_slug_when_note_missing(tmp_path, monkeypatch):
+def test_in_flight_omits_review_slug_when_note_missing(tmp_path, monkeypatch):
     """Before the pipeline tick has written the note, the slug tag
     must stay off so the frontend links straight to GitHub."""
     from status_site.server import Config, OverviewPollers, section_renderers
@@ -619,8 +619,8 @@ def test_your_todo_omits_review_slug_when_note_missing(tmp_path, monkeypatch):
         "review_queue",
         {"design": [], "pr": [], "design_failed": [], "pr_failed": []},
     )
-    data = section_renderers(cfg)["your_todo"]()
-    assert all("review_slug" not in r for r in data["design_review"])
+    data = section_renderers(cfg)["in_flight"]()
+    assert all("review_slug" not in r for r in data["designs"])
 
 
 # ─── issue #821: group by component ───────────────────────────────────

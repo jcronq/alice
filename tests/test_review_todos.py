@@ -218,7 +218,9 @@ def test_source_render_markdown_shapes_bold_headline():
     md = src.render_markdown(rows)
     assert md.startswith("- **Review changes: foo**")
     assert "why to look" in md
-    assert "/a.md" in md
+    # With an id the headline opens the line's page; the target is on it.
+    md = src.render_markdown([{**rows[0], "id": "ab12"}], "http://site")
+    assert md == "- **[Review changes: foo](http://site/?p=review-todo-ab12)** — why to look"
 
 
 def test_source_render_markdown_default_summary_by_kind():
@@ -235,6 +237,7 @@ def test_source_render_markdown_default_summary_by_kind():
     ]
     md = src.render_markdown(rows)
     assert "Outbound draft ready" in md
+    assert "github.com" not in md
 
 
 def test_source_render_markdown_skips_record_with_no_headline():
@@ -342,7 +345,7 @@ def test_render_waiting_on_you_splices_review_todos(tmp_path, monkeypatch):
     row = payload["review_todos"][0]
     assert row["headline"] == "Review changes: integration-note"
     # Markdown should contain the bold-titled bullet.
-    assert "**Review changes: integration-note**" in payload["markdown"]
+    assert f"**[Review changes: integration-note]({cfg.public_url}/?p=review-todo-{row['id']})**" in payload["markdown"]
     assert "integration-summary" in payload["markdown"]
 
 
@@ -351,6 +354,7 @@ def test_render_your_todo_counts_review_todos(tmp_path, monkeypatch):
 
     store = tmp_path / "review-todos.jsonl"
     monkeypatch.setenv("ALICE_REVIEW_TODOS_PATH", str(store))
+    monkeypatch.setenv("ALICE_MIND", str(tmp_path / "nomind"))
     for i in range(3):
         emit_review_todo(
             "vault-write", f"/a{i}.md", f"note-{i}", path=store,
@@ -359,12 +363,10 @@ def test_render_your_todo_counts_review_todos(tmp_path, monkeypatch):
     renderers = S.section_renderers(cfg)
     payload = renderers["your_todo"]()
     assert payload["counts"]["review_todos"] == 3
-    # The review-TODO markdown splices into your_todo_md so the
-    # ``Asks`` group picks up the bullets. Each review bullet
-    # becomes a top-level hand-zone item but the hand-zone itself
-    # counts as a single ``asks`` entry — so the total is 3 (review)
-    # + 1 (hand-zone non-empty).
-    assert payload["counts"]["asks"] == 1
+    # Every line is counted once: spliced into your_todo_md, they are not
+    # hand-written bullets as well.
+    assert payload["counts"]["asks"] == payload["counts"]["hand_items"] == 0
+    assert payload["markdown"] == "3 items waiting on you"
     # Spliced bullets are discoverable via your_todo_md.
     for i in range(3):
         assert f"Review changes: note-{i}" in payload["your_todo_md"]

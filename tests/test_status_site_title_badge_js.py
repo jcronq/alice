@@ -21,9 +21,10 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not i
 
 def _extract_helpers_source(html: str) -> str:
     """Pull waitingOnYouCount + titleWithBadge out of index.html."""
+    start = html.index("function askCount(")
+    asks = html[start:html.index("\nfunction YourTodoBoard", start)]
     start = html.index("function waitingOnYouCount(")
-    end = html.index("\n// A tier groups", start)
-    return html[start:end]
+    return asks + html[start:html.index("\n// A tier groups", start)]
 
 
 SCRIPT = r"""
@@ -34,13 +35,15 @@ out.emptySection = waitingOnYouCount({});
 out.nullish = waitingOnYouCount(null);
 out.undef = waitingOnYouCount(undefined);
 // Each source counts 1:1.
-out.prsOnly = waitingOnYouCount({prs: [{n: 1}, {n: 2}]});
-out.designOnly = waitingOnYouCount({design_review: [{}, {}, {}]});
+out.reviewsOnly = waitingOnYouCount({reviews: [{}, {}]});
+// ``design_review`` repeats ``reviews`` for old consoles; pull requests are not his.
+out.notHis = waitingOnYouCount({prs: [{n: 1}, {n: 2}], design_review: [{}, {}, {}]});
+out.handItems = waitingOnYouCount({counts: {hand_items: 2}});
 out.attnOnly = waitingOnYouCount({attention_reacts: [{}]});
 out.rowsOnly = waitingOnYouCount({rows: [{}, {}]});
 // Sum across sources.
 out.mixed = waitingOnYouCount({
-  prs: [{n: 1}], design_review: [{}, {}],
+  reviews: [{}, {}, {}],
   attention_reacts: [{}], rows: [{}, {}, {}],
 });
 
@@ -75,8 +78,9 @@ def test_waiting_count_on_empty_or_missing(result):
 
 
 def test_waiting_count_sums_each_source(result):
-    assert result["prsOnly"] == 2
-    assert result["designOnly"] == 3
+    assert result["reviewsOnly"] == 2
+    assert result["notHis"] == 0
+    assert result["handItems"] == 2
     assert result["attnOnly"] == 1
     assert result["rowsOnly"] == 2
     assert result["mixed"] == 1 + 2 + 1 + 3

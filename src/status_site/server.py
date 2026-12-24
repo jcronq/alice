@@ -28,8 +28,11 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
     GET  /api/reviews                     slugs of review-shaped notes (``kind: decide`` or
                                           ``needs: review`` frontmatter) — drives the "Review
                                           plan →" button on *Waiting on you* items
-    GET  /api/review?slug=<s>             one review item: title/repo/issue + plan markdown
+    GET  /api/review?slug=<s>             one review page: a review item (review_items.py), a
+                                          bug fix (``bug-<n>``), a review-todo or a plan note
                                           (body only; the page renders at ``?p=review-<s>``)
+    GET  /review-file/<slug>/<id>?k=      a file attached to a review item (shared-key auth);
+                                          nothing the item doesn't list is served
     POST /api/review-action               Approve / Modify / Reject a review item (shared-key
                                           auth): drops a ``type: status-review-<action>``
                                           surface into SURFACE_DIR. The server never calls
@@ -118,6 +121,7 @@ from status_site.history import (
     safe_slug,
     title_slug as _title_slug,
 )
+from status_site import gh_links as _gh_links, review_items as _review_items
 from status_site.sources import (
     bg_workers as _bg_workers,
     done_today as _done_today,
@@ -137,7 +141,6 @@ from status_site.sources import (
     bugs as _bugs_page,
     chat as _chat_page,
     resources as _resources_page,
-    review as _review_page,
 )
 from status_site.sources import activity as _activity
 from status_site.sources import chat_shim as _chat_shim
@@ -497,6 +500,20 @@ REVIEW_SPEAKING_FOOTERS = {
         "For Speaking: Jason REJECTED this plan (Review page, {url}?p=review-{slug}). "
         "Execute the GitHub side: comment his notes on {ref}, close the issue and label it "
         "`sm:rejected`. Then move the item off *Waiting on you*."
+    ),
+}
+
+REVIEW_ITEM_FOOTERS = {
+    "approve": (
+        "For Speaking: Jason APPROVED this on his review page ({url}?p=review-{slug}, "
+        "key-authenticated). Do what the page said approving does (above). It has left his "
+        "list; nothing needs closing."
+    ),
+    "modify": (
+        "For Speaking: Jason wants CHANGES (review page, {url}?p=review-{slug}). It has left "
+        "his list until you have something new to show: make the changes, then run "
+        "`status-review update {slug}` with what is different, which puts it back in front "
+        "of him."
     ),
 }
 
@@ -2272,7 +2289,9 @@ def render_bugs_md(status_dir: Path) -> tuple[str, float]:
             if b["summary"]:
                 summary_bits.append(b["summary"])
             pr_url = b.get("pr_url", "")
-            if key in ("in-progress", "waiting-on-review") and pr_url:
+            if key == "waiting-on-review" and pr_url:
+                summary_bits.append(f"[review it](?p=review-bug-{b['report_id']})")
+            elif key == "in-progress" and pr_url:
                 summary_bits.append(f"[draft PR]({pr_url})")
             pricing_segment = _format_pricing_segment(
                 b.get("estimate_usd", ""), b.get("actual_usd", "")
@@ -3038,14 +3057,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         return {"markdown": md, "rows": typed_rows}
 
     def _render_ready_for_review() -> dict:
-        cached = (pollers.get("review_queue") if pollers else None) or {}
-        md = _review_queue.render(
-            cached.get("design", []),
-            cached.get("pr", []),
-            design_failed=cached.get("design_failed", []),
-            pr_failed=cached.get("pr_failed", []),
-        )
-        return {"markdown": md}
+        return {"markdown": _review_items.render_markdown(_review_items.open_items(cfg.status_dir))}
 
     def _ask_rows() -> list[dict]:
         asks = _read_asks(_asks_path(cfg.status_dir))
@@ -3060,9 +3072,11 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
                 "urgency": rank,
             }
             link = _ask_link(r)
-            if link:
+            if link and not _gh_links.is_github(link["url"]):
                 row["link"] = link
-            row["md"] = _ask_markdown_block(row["text"], link)
+            else:
+                link = None
+            row["md"] = _ask_markdown_block(_gh_links.split(row["text"])[0], link)
             rows.append(row)
         # Stable NOW-first sort (NOW rises above UNSET rises above
         # TODAY, oldest within a rank); existing markdown render keeps
@@ -3140,7 +3154,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         # bullets with the ``**Review changes: <title>**`` headline
         # the existing dismissal filter already understands.
         review_todo_rows = _review_todos.read_rows(dismissed=dismissed)
-        review_md = _review_todos.render_markdown(review_todo_rows)
+        review_md = _review_todos.render_markdown(review_todo_rows, cfg.public_url)
         parts: list[str] = []
         if hand_zone_md:
             parts.append(hand_zone_md)
@@ -3150,7 +3164,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
             parts.append(structured)
         if not parts:
             parts.append("*(nothing waiting on you)*")
-        body = "\n\n".join(parts)
+        body = _gh_links.demote_lines("\n\n".join(parts))
         md = body + "\n\n" + _waiting_on_you.staleness_footer(
             _waiting_on_you.SOURCE_NAME
         )
@@ -3287,33 +3301,13 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
 
     def _render_your_todo() -> dict:
         now = time.time()
-        review = (pollers.get("review_queue") if pollers else None) or {}
-        pipe = (pollers.get("pipeline") if pollers else None) or {}
-        owner = _pipeline.split_by_owner(
-            _pipeline.issue_rows(pipe.get("issues") or [], now=now)
-        )
-        pr_rows = _pipeline.sort_rows(
-            [_pipeline.review_item_row(i) for i in review.get("pr") or []]
-        )
-        design_rows = _pipeline.merge_design_review(
-            owner["jason"], review.get("design") or []
-        )
-        # Issue #719: tag design-review rows whose GH issue has a
-        # synthesised review note so the frontend can link the title
-        # to ``?p=review-<slug>`` instead of straight to GitHub. The
-        # review note file's stem == the slug (``read_review`` opens
-        # ``notes/<slug>.md`` directly).
-        notes_dir = cfg.status_dir / "notes"
-        if notes_dir.is_dir():
-            existing_slugs = {p.stem for p in notes_dir.glob("*.md")}
-            for row in design_rows:
-                repo = str(row.get("repo") or "")
-                number = row.get("number")
-                if not repo or not number:
-                    continue
-                slug = _pipeline.review_slug_for(repo, number)
-                if slug in existing_slugs:
-                    row["review_slug"] = slug
+        # His review list: only what somebody put there with ``status-review``.
+        # Open pull requests and designs in the pipeline are running work and
+        # live in ``in_flight``.
+        review_rows = [
+            _review_items.row(i, cfg.public_url)
+            for i in _review_items.open_items(cfg.status_dir)
+        ]
         ask_rows = _ask_rows()
         # Slice-2: apply the server-side dismissal overlay to the
         # Overview "Your todo" payload too — otherwise Accept/Reject
@@ -3327,6 +3321,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
             filter_dismissed_hand_zone(your_todo_md_raw, dismissed)
             if dismissed else your_todo_md_raw
         )
+        hand_items = sum(1 for it in _iter_hand_zone_items(your_todo_md) if it[0] == 0)
         # ``kind=woy`` SM tasks now render as structured TodoCards on
         # the Overview via ``your_todo_cards`` (phase 3a). The markdown
         # splice + chip subsection cloning stays as a fallback for
@@ -3361,7 +3356,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         # is only called from Alice-authored code paths (see
         # ``core.review_todos``).
         review_todo_rows = _review_todos.read_rows(dismissed=dismissed)
-        review_md = _review_todos.render_markdown(review_todo_rows)
+        review_md = _review_todos.render_markdown(review_todo_rows, cfg.public_url)
         if review_md:
             # Splice into the hand-zone blob so the ``Asks`` React
             # group renders review items alongside Jason's own
@@ -3390,14 +3385,19 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
             else:
                 if slug not in todo_chip_slugs and slug not in needs_approval:
                     todo_chip_slugs.append(slug)
+        # Titles keep their address (the bold text is the item's id, and a
+        # click opens the item here); every other GitHub link becomes a small
+        # "technical details" at the end of its line.
+        your_todo_md = _gh_links.demote_lines(your_todo_md)
+        external_todos_md = _gh_links.demote_lines(external_todos_md)
         # Attention-reacts (👀 ⚠️ 👎 ❓) wait on #683; the key is the
         # contract so the widget lights up as soon as it is populated.
         attention_reacts: list[dict] = []
         counts = {
-            "prs": len(pr_rows),
-            "design_review": len(design_rows),
+            "reviews": len(review_rows),
             "attention_reacts": len(attention_reacts),
-            "asks": len(ask_rows) + (1 if your_todo_md else 0),
+            "asks": len(ask_rows),
+            "hand_items": hand_items,
             "external": 1 if external_todos_md else 0,
             "review_todos": len(review_todo_rows),
             "woy_tasks": len(woy_task_rows),
@@ -3405,8 +3405,10 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         total = sum(counts.values())
         return {
             "markdown": f"{total} items waiting on you" if total else "*(nothing waiting on you)*",
-            "prs": pr_rows,
-            "design_review": design_rows,
+            "reviews": review_rows,
+            # The same rows under the name an alice-console from before
+            # ``reviews`` reads. Drop it once every console has restarted.
+            "design_review": review_rows,
             "attention_reacts": attention_reacts,
             "rows": ask_rows,
             "your_todo_md": your_todo_md,
@@ -3431,11 +3433,26 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
             "review_todos": review_todo_rows,
             "woy_tasks": _woy_tasks.typed_rows(woy_task_rows),
             "counts": counts,
-            "failed": {
-                "prs": list(review.get("pr_failed") or []),
-                "design_review": list(review.get("design_failed") or []),
-            },
         }
+
+    def _open_reviews(owner: dict[str, list[dict]]) -> tuple[list[dict], list[dict], list[str]]:
+        """``(open pull requests, designs in review, repos that failed)``:
+        work of the agents', shown with what is running."""
+        review = (pollers.get("review_queue") if pollers else None) or {}
+        prs = _pipeline.sort_rows(
+            [_pipeline.review_item_row(i) for i in review.get("pr") or []]
+        )
+        designs = _pipeline.merge_design_review(owner["jason"], review.get("design") or [])
+        # A design whose plan was copied into notes/ has a page here (#719).
+        notes_dir = cfg.status_dir / "notes"
+        slugs = {p.stem for p in notes_dir.glob("*.md")} if notes_dir.is_dir() else set()
+        for r in designs:
+            if r.get("repo") and r.get("number"):
+                slug = _pipeline.review_slug_for(str(r["repo"]), r["number"])
+                if slug in slugs:
+                    r["review_slug"] = slug
+        failed = [*(review.get("pr_failed") or []), *(review.get("design_failed") or [])]
+        return prs, designs, list(dict.fromkeys(failed))
 
     def _render_in_flight() -> dict:
         now = time.time()
@@ -3475,8 +3492,9 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         # Speaking's in-process bg workers (inner/state/workers.json) —
         # not SM tasks, so ``running_now`` never sees them.
         workers = _bg_workers.running(_bg_workers.read())
+        prs, designs, review_failed = _open_reviews(owner)
         n = (len(running["rows"]) + len(inflight_pipeline) + len(surfaces)
-             + len(tasks) + len(workers))
+             + len(tasks) + len(workers) + len(prs) + len(designs))
         # Group the in-flight pipeline rows by src/ component bucket
         # (issue #821). ``pipeline`` stays on the payload for any
         # legacy consumer; the frontend prefers ``pipeline_by_component``
@@ -3490,6 +3508,9 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
             "surfaces": surfaces,
             "tasks": tasks,
             "workers": workers,
+            "prs": prs,
+            "designs": designs,
+            "review_failed": review_failed,
             "pipeline_failed": list(pipe.get("failed") or []),
         }
 
@@ -3554,9 +3575,6 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
     def _render_page_bugs() -> dict:
         return _bugs_page.render(cfg.status_dir)
 
-    def _render_page_review() -> dict:
-        return _review_page.render(cfg)
-
     def _render_page_resources() -> dict:
         return _resources_page.render(cfg)
 
@@ -3582,7 +3600,6 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         "schedules": _render_schedules,
         "page:chat": _render_page_chat,
         "page:bugs": _render_page_bugs,
-        "page:review": _render_page_review,
         "page:resources": _render_page_resources,
     }
 
@@ -3927,11 +3944,79 @@ def _is_review_frontmatter(fm: dict[str, str]) -> bool:
     )
 
 
+def _technical(*links: object) -> list[dict]:
+    """``(label, address)`` pairs and ``{label, url}`` → what the page shows at
+    its bottom: http(s) only, each address once."""
+    out: list[dict] = []
+    for ln in links:
+        d = ln if isinstance(ln, dict) else {"label": ln[0], "url": ln[1]}  # type: ignore[index]
+        if re.match(r"https?://", d["url"] or "", re.I) and all(d["url"] != o["url"] for o in out):
+            out.append(d)
+    return out
+
+
+def _bug_page(cfg: Config, report_id: int) -> dict | None:
+    """A bug fix that waits for his word, as a review page."""
+    bug = read_bug(cfg.status_dir, report_id)
+    if bug is None or not bug["pr_url"]:
+        return None
+    text, links = _gh_links.split(bug["body"])
+    summary, more = _gh_links.split(bug["summary"])
+    title, _ = _gh_links.split(bug["title"])
+    return {
+        "kind": "bug",
+        "slug": f"bug-{report_id}",
+        "title": f"Bug {report_id}: {title}",
+        "summary": summary,
+        "ask": "Should this fix go in?",
+        "approve_does": "The fix goes in and the bug is closed.",
+        "changes_does": "The fix goes back to be reworked, with what you wrote.",
+        "status": "approved" if bug["approved_at"] else "open",
+        "markdown": text,
+        "technical": _technical(("The change", bug["pr_url"]), *more, *links),
+    }
+
+
+def _review_todo_page(cfg: Config, todo_id: str) -> dict | None:
+    """One line of ``review-todos.jsonl`` as a review page."""
+    rows = _review_todos.read_rows(dismissed=read_woy_dismissed(cfg.status_dir))
+    r = next((r for r in rows if r["id"] == todo_id), None)
+    if r is None:
+        return None
+    target = r["target"]
+    web = re.match(r"https?://", target, re.I) is not None
+    github = _gh_links.is_github(target) if web else False
+    summary, links = _gh_links.split(r["alice_summary"])
+    return {
+        "kind": "todo",
+        "slug": f"todo-{todo_id}",
+        "title": _gh_links.split(r["title"])[0] or "Changes to look at",
+        "summary": summary or "Something was written for you to look at.",
+        "ask": "Is this all right as it is?",
+        "approve_does": "It stays as it is and leaves your list.",
+        "changes_does": "It is changed the way you say.",
+        "status": "open",
+        "link": {"label": "Open it", "url": target} if web and not github else None,
+        "markdown": "" if web or not target else f"The file: `{target}`",
+        "technical": _technical(*([("Technical details", target)] if github else []), *links),
+        "dismiss": r["slug"],
+    }
+
+
 def read_review(cfg: Config, slug: str) -> dict | None:
-    """One review item, or ``None`` if the note is missing / not review-shaped."""
+    """One review page, or ``None``. By slug: a review item, ``bug-<n>``,
+    ``todo-<id>``, else a review-shaped note. GitHub links are only ever in
+    ``technical``."""
     slug = _review_slug(slug)
     if not slug:
         return None
+    item = _review_items.load(cfg.status_dir, slug)
+    if item is not None:
+        return _review_items.page(item)
+    if m := re.fullmatch(r"bug-(\d{1,9})", slug):
+        return _bug_page(cfg, int(m[1]))
+    if slug.startswith("todo-"):
+        return _review_todo_page(cfg, slug[len("todo-"):])
     p = cfg.status_dir / "notes" / f"{slug}.md"
     try:
         text = p.read_text(errors="replace")[:200_000]
@@ -3941,13 +4026,23 @@ def read_review(cfg: Config, slug: str) -> dict | None:
     fm, body = parse_frontmatter(text)
     if not _is_review_frontmatter(fm):
         return None
+    markdown, links = _gh_links.split(body.strip())
+    url = fm.get("url", "")
+    main = url if url and not _gh_links.is_github(url) else ""
     return {
+        "kind": "note",
         "slug": slug,
-        "title": fm.get("title", "") or slug,
+        "title": _gh_links.split(fm.get("title", ""))[0] or slug,
         "repo": fm.get("repo", ""),
         "issue": fm.get("issue", ""),
-        "url": fm.get("url", ""),
-        "markdown": body.strip(),
+        "url": url,
+        "link": {"label": "Open it", "url": main} if re.match(r"https?://", main, re.I) else None,
+        "ask": "Should this plan go ahead?",
+        "approve_does": "The plan goes ahead.",
+        "changes_does": "The plan is changed the way you say, and nothing is built until then.",
+        "status": "open",
+        "markdown": markdown,
+        "technical": _technical(*([(_gh_links.label_for(url), url)] if url and not main else []), *links),
         "updated": mtime,
     }
 
@@ -4002,6 +4097,43 @@ action: {action}
 Item: {review["title"]}
 Reference: {ref}
 Plan link: {review.get("url") or "(none)"}
+
+His notes:
+{notes or "(no notes)"}
+
+---
+{footer}
+"""
+
+
+def render_item_surface(cfg: Config, *, action: str, item: dict, notes: str) -> str:
+    """The ``type: status-review-<action>`` surface for a review item."""
+    slug = item["slug"]
+    if item.get("kind") == "todo":
+        footer = "For Speaking: act on his answer. The line has left his list."
+    else:
+        footer = REVIEW_ITEM_FOOTERS[action].format(url=cfg.public_url, slug=slug)
+    chose = "APPROVED" if action == "approve" else "ASKED FOR CHANGES TO"
+    technical = "\n".join(f"- {t['label']}: {t['url']}" for t in item.get("technical") or []) or "(none)"
+    return f"""---
+priority: action
+type: status-review-{action}
+reply_expected: false
+created: {time.strftime("%Y-%m-%d")}
+detail: status-review-{slug}
+source: status-site
+page: review-{slug}
+review: {slug}
+action: {action}
+---
+
+# Jason {chose} something on his review page
+
+Item: {item["title"]}
+He was asked: {item.get("ask") or ""}
+Approving does: {item.get("approve_does") or ""}
+Technical details:
+{technical}
 
 His notes:
 {notes or "(no notes)"}
@@ -5212,6 +5344,8 @@ def read_bug(status_dir: Path, report_id: int) -> dict | None:
         "pr_url": (fm.get("pr_url") or "").strip(),
         "repo": (fm.get("repo") or "").strip(),
         "summary": (fm.get("summary") or "").strip(),
+        "approved_at": (fm.get("approved_at") or "").strip(),
+        "body": body.strip(),
     }
 
 
@@ -5323,12 +5457,28 @@ def handle_bug_action(cfg: Config, d: dict) -> dict:
     return {"ok": True, "action": action, "report_id": report_id}
 
 
+def _drop_review_surface(cfg: Config, action: str, slug: str, doc: str) -> None:
+    """Hand one answer to Speaking. The caller holds ``cfg.lock``."""
+    cfg.surface_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-review-{action}-{slug}.md"
+    tmp = cfg.surface_dir / f".tmp-review-{os.getpid()}-{time.time_ns()}"
+    tmp.write_text(doc)
+    dest = cfg.surface_dir / fname
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = cfg.surface_dir / fname.replace(".md", f"-{n}.md")
+    os.rename(tmp, dest)
+
+
 def handle_review_action(cfg: Config, d: dict) -> dict:
     """Validate one Approve / Modify / Reject click and drop its surface.
 
     Mirrors ``handle_reply``: key-authed, writes into ``SURFACE_DIR`` for
-    Speaking. The review note itself is left alone — the item stays on
-    *Waiting on you* until Speaking acts and updates the status index.
+    Speaking. A review item (``status-review``) records the answer and leaves
+    his list; ``rev`` in the body is the version he was looking at, so he can't
+    approve one he hasn't seen. A bug fix goes through :func:`handle_bug_action`.
+    A plan note is left alone.
 
     Issue #719: for GH-issue-backed reviews the decision is also
     posted directly to the originating issue as an SM verb comment.
@@ -5349,21 +5499,36 @@ def handle_review_action(cfg: Config, d: dict) -> dict:
     if action == "modify" and not notes:
         raise ReplyError(400, "say what to change")
 
-    doc = render_review_surface(cfg, action=action, review=review, notes=notes)
-    with cfg.lock:
-        cfg.surface_dir.mkdir(parents=True, exist_ok=True)
-        fname = (
-            f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-review-{action}-"
-            f"{review['slug']}.md"
+    if review["kind"] == "bug":
+        if review["status"] != "open":
+            raise ReplyError(409, "this one is already settled")
+        verb = "approve" if action == "approve" else "reject"
+        handle_bug_action(
+            cfg, {**d, "action": verb, "report_id": review["slug"][len("bug-"):], "notes": notes}
         )
-        tmp = cfg.surface_dir / f".tmp-review-{os.getpid()}-{time.time_ns()}"
-        tmp.write_text(doc)
-        dest = cfg.surface_dir / fname
-        n = 1
-        while dest.exists():
-            n += 1
-            dest = cfg.surface_dir / fname.replace(".md", f"-{n}.md")
-        os.rename(tmp, dest)
+        return {"ok": True, "action": action, "slug": review["slug"]}
+    if review["kind"] in ("item", "todo") and action == "reject":
+        raise ReplyError(400, "bad action")
+    if review["kind"] == "item":
+        def deliver(item: dict) -> None:
+            _drop_review_surface(cfg, action, item["slug"], render_item_surface(cfg, action=action, item=item, notes=notes))
+
+        try:
+            with cfg.lock:
+                item = _review_items.answer(cfg.status_dir, review["slug"], action, notes, d.get("rev"), deliver)
+        except _review_items.ItemError as e:
+            raise ReplyError(409, str(e)) from None
+        return {"ok": True, "action": action, "slug": item["slug"], "status": item["status"]}
+
+    with cfg.lock:
+        if review["kind"] == "todo":
+            doc = render_item_surface(cfg, action=action, item=review, notes=notes)
+            _append_woy_dismissed(cfg.status_dir, slug=review["dismiss"], action=f"review-{action}")
+        else:
+            doc = render_review_surface(cfg, action=action, review=review, notes=notes)
+        _drop_review_surface(cfg, action, review["slug"], doc)
+    if review["kind"] == "todo":
+        return {"ok": True, "action": action, "slug": review["slug"]}
 
     gh_result = _post_review_to_gh(
         review, action, notes, runner=getattr(cfg, "_gh_comment_runner", None)
@@ -6241,13 +6406,6 @@ class Handler(BaseHTTPRequestHandler):
             review = read_review(self.cfg, slug)
             if review is None:
                 return self._json(404, {"error": "no review"}, head=head)
-            # Side-effect for the A2UI ``page:review`` renderer
-            # (issue #651): record the active slug so the next SSE
-            # tick emits a surface for this item. The renderer is
-            # generic — one entry in SectionBroadcaster — so the slug
-            # lives in module state rather than as a per-slug renderer
-            # key. See ``sources/review.py`` for the trade-off.
-            _review_page.set_active_slug(review["slug"])
             return self._json(200, review, head=head)
         if path == "/api/pages":
             return self._json(200, list_pages(self.cfg), head=head)
@@ -6361,6 +6519,20 @@ class Handler(BaseHTTPRequestHandler):
             want_dl = (q.get("download") or [""])[0] not in ("", "0")
             kind = "attachment" if want_dl or not inline_safe(ctype) else "inline"
             disp = content_disposition(kind, original_filename(fname))
+            return self._send_file(fpath, ctype, head=head, disposition=disp)
+        if m := re.fullmatch(r"/review-file/([^/]+)/([^/]+)", path):
+            key = (parse_qs(urlsplit(self.path).query).get("k") or [""])[0]
+            if not _sse_check_key(self.cfg.key, key):
+                return self._json(403, {"error": "bad key"}, head=head)
+            hit = _review_items.file_path(self.cfg.status_dir, unquote(m[1]), unquote(m[2]))
+            if hit is None:
+                return self._json(404, {"error": "not found"}, head=head)
+            fpath, meta = hit
+            # From the name, not from item.json: what a browser may run inline is
+            # decided here.
+            ctype = guess_mime(fpath.name) or "application/octet-stream"
+            kind = "inline" if inline_safe(ctype) else "attachment"
+            disp = content_disposition(kind, str(meta.get("name") or fpath.name))
             return self._send_file(fpath, ctype, head=head, disposition=disp)
         if path == "/bugs.md":
             body, mtime = render_bugs_md(self.cfg.status_dir)

@@ -34,14 +34,15 @@ Code (repo, read-only in the container):
 src/status_site/
   server.py                   ThreadingHTTPServer, routes, reply handling,
                               overview-splice site + background TTL pollers
-  cli.py                      status-reply / status-chat / waiting-ask CLIs
+  cli.py                      status-reply / status-chat / status-review / waiting-ask CLIs
                               (bin/* wrappers point here)
+  review_items.py             the owner's review list: store + rules
+  gh_links.py                 takes GitHub links out of what is addressed to him
   sources/                    per-section renderers (pure functions, cached
                               upstream when the source is expensive):
     common.py                 staleness footer + asks.jsonl reader
     running_now.py            git worktree + ps + build-log tail
-    review_queue.py           in-process adapter around
-                              alice_forge.review_queue_renderer
+    review_queue.py           open pull requests + designs in review, for In flight
     waiting_on_you.py         hand-zone + structured asks hybrid
     done_today.py             gh merged-PR search + resolved-asks + day roll
     known_issues.py           hand-zone pass-through
@@ -77,8 +78,9 @@ versions), the server uses the text before the first `:` of `item`, then
 | `GET /api/threads` | none | `{thread_id: [message, …]}` |
 | `GET /api/surfaces` | none | `{"count": N, "surfaces": [{slug, type, source, created, age_seconds, link?}, …]}` — full unresolved-surface list oldest-first, no cap, no bodies, no attachment paths. Backs the "full list" link that the Alice's queue section shows on overflow. |
 | `GET /api/reviews` | none | Slugs of `notes/*.md` whose frontmatter has `kind: decide` or `needs: review`; drives the "Review plan →" button on *Waiting on you* items |
-| `GET /api/review?slug=` | none | One review item `{slug, title, repo, issue, url, markdown}`; rendered at `?p=review-<slug>` |
-| `POST /api/review-action` | key | JSON `{key, slug, action: approve\|modify\|reject, notes?}` → drops a `type: status-review-<action>` surface; Speaking does the GitHub side (the server never calls `gh`). `modify` requires notes |
+| `GET /api/review?slug=` | none | One review page: a review item, `bug-<n>`, `todo-<id>` or a plan note. Rendered at `?p=review-<slug>`. GitHub links are only in `technical` |
+| `GET /review-file/<slug>/<id>?k=` | key | A file attached to a review item. Only ids listed in its `item.json`; byte ranges supported |
+| `POST /api/review-action` | key | JSON `{key, slug, action: approve\|modify, rev?, notes?}` → drops a `type: status-review-<action>` surface (a bug fix: `status-bug-<action>`). `modify` requires notes. 409 when the item is settled or `rev` is not the current version. Plan notes also take `reject` |
 | `POST /api/reply` | key | JSON `{key, item, thread?, text, page, files?: [{name, data(base64)}]}` → `{ok, thread}` |
 
 Everything else returns 404. The server never serves dotfiles, `threads/`,
@@ -99,7 +101,7 @@ the decision log.
 | Section | Markers | Source | Cache |
 |---------|---------|--------|-------|
 | Running now | `<!-- running-now:{start,end} -->` | `git worktree list --porcelain` ∪ `ps aux` grep ∪ `/tmp/alice-build-*/build-*.log` tails ∪ `inner/tasks/*.md` | 15s background poll (`RUNNING_NOW_POLL_SECONDS`) |
-| Ready for Review | `<!-- ready-for-review:{start,end} -->` | `gh issue list --label sm:design_review` + `gh pr list --json ...reviewDecision`. Repos from `alice.config.json.review_queue_renderer.repos_pr` / `repos_design_review` | 5min background poll (`REVIEW_POLL_SECONDS`) |
+| Ready for Review | `<!-- ready-for-review:{start,end} -->` | Open review items (`review-items/`) | Inline |
 | Waiting on you | `<!-- waiting-on-you:{start,end} -->` | Hand-zone: `inner/status/waiting-on-you.md` verbatim. Structured: `inner/status/asks.jsonl` unresolved records rendered oldest-first as `- [ ] <text>` | Inline (cheap file reads) |
 | Alice's queue | `<!-- alice-queue:{start,end} -->` | `inner/surface/*.md` scan (same as pre-#638) | Inline |
 | Done today | `<!-- done-today:{start,end} -->` | `gh pr list --search "is:merged merged:>=<today>"` across watched repos + `asks.jsonl` records with `resolved_at` on today-local | 5min background poll (`DONE_TODAY_POLL_SECONDS`) |
@@ -114,6 +116,20 @@ The frontend (`static/index.html`) scans every page `<em>` for that
 shape and adds a `.stale` class to the preceding `<h2>` when the
 delta exceeds 30 s, red-tinting the heading. Hand zones are not
 polled so they never go stale.
+
+### Review items
+
+What is put in front of the owner with `bin/status-review`, and nothing else:
+open pull requests and designs in the pipeline are the agents' work and show
+under *In flight*. An item is `inner/status/review-items/<slug>/item.json` with
+its files beside it in `files/`; the format and the rules are in
+`review_items.py`. Status: `open` (on the list) → `approved`, `changes` (off the
+list until `status-review update` brings something new) or `closed`.
+
+Nothing addressed to him links to GitHub, except the small "technical details"
+at the bottom of its page. That holds for the lines under *Waiting on you*
+(their page is `?p=review-task-…` / `review-ask-…` / `review-todo-…`) and for bug
+fixes waiting on review (`review-bug-<n>`) too.
 
 ### `asks.jsonl`
 

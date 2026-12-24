@@ -192,10 +192,10 @@ def test_render_pricing_segment_appended_after_pr_url(tmp_path):
     out, _ = render_bugs_md(status)
     # in-progress + pr_url now renders under Waiting on review.
     section = out.split("## Waiting on review", 1)[1].split("## In progress", 1)[0]
-    assert "[draft PR](https://github.com/jcronq/modern-mud/pull/42)" in section
+    assert "[review it](?p=review-bug-5)" in section and "github.com" not in section
     assert "$0.50 est" in section
-    # PR URL comes before the pricing segment in the italic tail.
-    pr_pos = section.index("[draft PR]")
+    # The page link comes before the pricing segment in the italic tail.
+    pr_pos = section.index("[review it]")
     price_pos = section.index("$0.50 est")
     assert pr_pos < price_pos
 

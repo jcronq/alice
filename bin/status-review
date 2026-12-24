@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# status-review add|update|close|list|show: the things Jason is asked to look
+# at, each on its own page of the status site. `status-review --help` has the
+# details; docs/designs/status-site.md has the file format.
+#
+# Items: $STATUS_DIR/review-items, else $ALICE_MIND/inner/status/review-items,
+# else ~/alice-mind/inner/status/review-items. The Python implementation lives
+# in src/status_site/cli.py.
+
+set -u
+
+ALICE_SRC="${ALICE_SRC:-/home/alice/alice/src}"
+if [ ! -d "$ALICE_SRC/status_site" ]; then
+    ALICE_SRC="$(cd "$(dirname "$(readlink -f "$0")")/../src" && pwd)"
+fi
+PY="$(command -v python3)" || { echo "[status-review] no python3 available" >&2; exit 2; }
+
+if [ -n "${PYTHONPATH-}" ]; then
+    export PYTHONPATH="$ALICE_SRC:$PYTHONPATH"
+else
+    export PYTHONPATH="$ALICE_SRC"
+fi
+
+exec "$PY" -c 'import sys; from status_site.cli import main_review; sys.exit(main_review())' "$@"

@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
+from status_site import gh_links
 from status_site.history import title_slug
 from status_site.sources import tasks as _tasks  # noqa: F401 — kept for test parity
 
@@ -419,12 +420,15 @@ def build_card_rows(rows: Iterable[dict], *, now: float) -> list[dict]:
         task_id = str(r.get("task_id") or "").strip()
         if not task_id:
             continue
-        context = str(r.get("context") or r.get("body") or "").strip()
+        title, technical = gh_links.split(title)
+        context, more = gh_links.split(str(r.get("context") or r.get("body") or "").strip())
+        technical += [ln for ln in more if ln not in technical]
         chip_set = str(r.get("chip_set") or DEFAULT_CHIP_SET).lower()
         when = _time_ago_short(float(r.get("created_epoch") or 0.0), now)
         card: dict = {
             "id": task_id,
             "title": title,
+            "page": f"review-{task_id}",
             "status": "waiting_on_you",
             "kind": "woy",
             "chipSet": chip_set,
@@ -437,6 +441,8 @@ def build_card_rows(rows: Iterable[dict], *, now: float) -> list[dict]:
         }
         if context:
             card["detailsExcerpt"] = context
+        if technical:
+            card["technical"] = technical
         if r.get("for"):
             card["for"] = str(r["for"])
         out.append(card)

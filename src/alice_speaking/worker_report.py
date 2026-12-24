@@ -80,6 +80,14 @@ test or a captured log line. Cite that artifact in your report
 (path or log excerpt) before writing the fix. "I ran the code and
 it fixed itself" is not evidence; a red test turning green is.
 
+## Something Jason has to look at
+
+A pull request is never his to review. If he must see, hear, play or
+decide something, put it on his review list with
+`/home/alice/alice/bin/status-review add` (`--help` has the rules): a
+page with a plain summary, the thing itself, and buttons to answer. Only
+for what really needs him.
+
 ## REQUIRED-REPORT (trailing JSON block)
 
 End your final assistant message with a single fenced JSON block

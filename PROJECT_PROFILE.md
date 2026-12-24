@@ -117,6 +117,32 @@ New services on aimax1 must avoid these — see
   vault path for research). See
   `src/alice_speaking/worker_report.py`.
 
+## Asking Jason to look at something
+
+He does not review pull requests. What needs his eyes, ears or word goes on
+his review list, as a page on the status site with a plain summary, the thing
+itself (sound, pictures, video, a link to the live page or game), and Approve /
+Ask for changes:
+
+```
+bin/status-review add new-map --title "Look at the new map" \
+  --summary "The valley map is redrawn, with the river where the story puts it." \
+  --ask "Is this the map you want?" \
+  --approve-does "The new map replaces the old one in the game." \
+  --file "The whole valley=/tmp/map.png" --technical https://github.com/…/pull/12
+bin/status-review update new-map --file …   # after changes: back on his list
+bin/status-review close new-map             # no longer needed
+```
+
+It refuses an item without a plain summary or anything to look at, and a
+GitHub address anywhere but `--technical`. Many files with captions: `--from
+item.json` (`status-review --help`). His answer comes back as a
+`status-review-approve` / `status-review-modify` surface.
+
+The site (`alice-status` container) mounts `src/status_site` from the live
+checkout: `static/` is live after a pull, Python needs
+`docker restart alice-status`, which touches nothing else.
+
 ## Off-limits
 
 - **Never force-push** to `master` or any branch tracked by an open

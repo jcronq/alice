@@ -227,8 +227,8 @@ def test_second_action_appends_second_surface(site):
 
 
 def test_waiting_on_review_rows_carry_action_descriptors(tmp_path):
-    """``sources.bugs._row_actions`` surfaces three action tiles on
-    waiting-on-review rows and nothing on every other bucket.
+    """A waiting-on-review row opens its page here; its pull request is not a
+    link on the tile. Other buckets have no actions.
     """
     from status_site.sources import bugs as bugs_page
 
@@ -249,13 +249,13 @@ def test_waiting_on_review_rows_carry_action_descriptors(tmp_path):
     wor_row = by_key["waiting-on-review"]["rows"][0]
     assert wor_row["report_id"] == 2
     kinds = [a["action"] for a in wor_row["actions"]]
-    assert kinds == ["bug.approve", "bug.deny", "bug.chat"]
+    assert kinds == ["bug.review", "bug.chat"]
+    assert wor_row["page"] == "review-bug-2"
+    assert "github.com" not in json.dumps(wor_row)
     # Each action descriptor carries the report_id so the client can
     # POST without hoisting it onto surface-level state.
     assert all(a["report_id"] == 2 for a in wor_row["actions"])
-    # Labels are the user-visible strings — matching the Review page's
-    # (Approve, Modify, Reject) trio in cadence.
-    assert [a["label"] for a in wor_row["actions"]] == ["Approve", "Deny", "Chat"]
+    assert [a["label"] for a in wor_row["actions"]] == ["Review →", "Chat"]
 
     # Every other bucket's rows (that aren't in-progress) have empty
     # ``actions``. The in-progress bucket now gets a Chat-only strip —
@@ -386,13 +386,11 @@ def test_row_actions_in_progress_is_chat_only():
     assert chat["report_id"] == 42
 
 
-def test_row_actions_waiting_on_review_is_triple():
-    """Existing waiting-on-review behaviour unchanged: approve/deny/chat."""
+def test_row_actions_waiting_on_review_opens_the_page():
     from status_site.sources.bugs import _row_actions
 
     actions = _row_actions("waiting-on-review", 7)
-    assert [a["action"] for a in actions] == ["bug.approve", "bug.deny", "bug.chat"]
-    assert [a["label"] for a in actions] == ["Approve", "Deny", "Chat"]
+    assert [a["action"] for a in actions] == ["bug.review", "bug.chat"]
     assert all(a["report_id"] == 7 for a in actions)
 
 
