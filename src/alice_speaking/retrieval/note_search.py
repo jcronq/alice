@@ -88,13 +88,16 @@ def _stale_since(conn: sqlite3.Connection) -> str:
 def _run(
     words: list[str], cfg: dict[str, Any], limit: int, db: pathlib.Path, vault: pathlib.Path
 ) -> SearchResult:
+    # ``min_score`` is meant for a whole message. Every word adds to a score, so
+    # two or three well chosen ones can't reach it and it has to shrink with them.
+    share = min(1.0, len(words) / cue_runner.FULL_SCORE_WORDS)
     candidates = cue_runner._search(
         db,
         words,
         [],
         limit=limit + _SPARE,
         line_cap=_LINES_PER_NOTE,
-        min_score=float(cfg.get("min_score", cue_runner.MIN_SCORE)),
+        min_score=share * float(cfg.get("min_score", cue_runner.MIN_SCORE)),
     )
     now = _locate(vault, [c.path for c in candidates])
     candidates = [c for c in candidates if c.path in now][:limit]

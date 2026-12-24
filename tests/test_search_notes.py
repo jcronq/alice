@@ -106,6 +106,25 @@ def test_weak_matches_are_left_out(tmp_path):
     assert found("tomatoes") == "found"  # has every word, so it counts
 
 
+def test_short_searches_need_a_lower_score(tmp_path):
+    """The same score is weak for a long search and good for a short one."""
+    write_vault(tmp_path)
+    score = search_scores(tmp_path, ["tomatoes", "zzz"])[0]
+    cfg = {"min_score": 3 * score}  # a quarter of it applies to two words
+    find = lambda q: asyncio.run(  # noqa: E731
+        note_search.search_notes(q, cfg, mind_dir=tmp_path)
+    ).outcome
+    assert find("tomatoes zzz") == "found"
+    assert find("tomatoes zzz aaa bbb ccc ddd eee fff") == "nothing"
+
+
+def search_scores(mind, words):
+    db = note_search.index_path({}, mind)
+    return [
+        c.score for c in cue_runner._search(db, words, [], limit=5, line_cap=1, min_score=0)
+    ]
+
+
 @pytest.mark.parametrize("query", ["", "   ", "what is it", "?!"])
 def test_nothing_to_search_for(tmp_path, query):
     write_vault(tmp_path)
