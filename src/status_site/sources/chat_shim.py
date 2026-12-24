@@ -94,6 +94,13 @@ def translate_send_body(body: Any) -> dict:
     return out
 
 
+def _size(path: "Path") -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 def stream_chat(
     wfile,
     cfg: "Config",
@@ -122,6 +129,9 @@ def stream_chat(
     ``log_path`` (default ``cfg.chat_log``) tails another thread's log,
     e.g. ``cfg.chat_log_for("katie")``.
 
+    A change to the reactions sidecar next to the log tells the client to
+    fetch the history again (``section.update``).
+
     ``activity`` is polled every tick; an event it returns (the live
     status line) goes out as its own frame.
     """
@@ -135,6 +145,8 @@ def stream_chat(
             pos, inode = st.st_size, st.st_ino
     except OSError:
         pos = 0
+    reactions_path = log_path.with_name(log_path.name.replace(".chat", ".chat-reactions", 1))
+    reactions_seen = _size(reactions_path)
     last_beat = time.monotonic()
     started = time.monotonic()
     while True:
@@ -170,6 +182,10 @@ def stream_chat(
                         wfile.write(b"data: " + payload.encode("utf-8") + b"\n\n")
                         wfile.flush()
                         last_beat = time.monotonic()
+            if _size(reactions_path) != reactions_seen:
+                reactions_seen = _size(reactions_path)
+                wfile.write(b'data: {"type": "section.update", "name": "chat"}\n\n')
+                wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
         event = None

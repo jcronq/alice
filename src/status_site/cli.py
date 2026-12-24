@@ -5,6 +5,7 @@
 renders under the matching item on the status site. THREAD_ID is the item's
 slug (the lowercased bold title), the same id the status-reply surface names.
 
+``status-chat --react 👍`` puts a reaction on Jason's latest message instead.
 ``status-chat "text" [--attach PATH]...`` appends to the general chat log at
 ``$STATUS_DIR/.chat.jsonl`` and renders on the status site's Chat tab, which
 has no item or thread context. Attached files are copied under
@@ -85,6 +86,10 @@ CHAT_USAGE = """status-chat "text" [--attach PATH]... — post a reply into the 
                             ``--thread katie``) instead of Jason's. Use the
                             name the chat surface's footer gives you.
                             ``--thread jason`` = the default thread.
+  --react EMOJI [--at TIME] put a reaction on his latest message that you
+                            have read, or on the one sent at TIME (the
+                            surface's ``message_at``), instead of posting.
+                            Enough when a message needs no words back.
 
 A link must open away from home. A message with a private network address
 (10.x, 192.168.x, a .local name, …) is posted, with a warning.
@@ -245,9 +250,42 @@ def _chat_post_kind(d: Path) -> dict:
     return {"kind": "status"}
 
 
+def _react(args: list[str]) -> int:
+    """``--react EMOJI [--at TIME]``: Alice's reaction on one of his messages."""
+    from status_site import chat_reactions
+    from status_site.server import read_chat
+
+    ap = argparse.ArgumentParser(prog="status-chat", usage=CHAT_USAGE, add_help=False)
+    ap.add_argument("--react", required=True)
+    ap.add_argument("--at")
+    opts = ap.parse_args(args)
+    # Real emoji only: `--react "sounds good"` or `--react ok` is a message.
+    if not chat_reactions.valid_emoji(opts.react) or opts.react.isascii() or opts.react.isalnum():
+        print("status-chat: --react takes one emoji", file=sys.stderr)
+        return 2
+    d = status_dir()
+    cfg = Config(status_dir=d, surface_dir=d, upload_dir=d, key="")
+    his = [m for m in read_chat(cfg, limit=0) if m.get("from") == "jason" and m.get("at")]
+    if opts.at:
+        his = [m for m in his if m["at"] == opts.at]
+    else:  # a queued message hasn't reached her yet
+        his = [m for m in his if not m.get("queued")]
+    if not his:
+        print("status-chat: no such message from him" if opts.at else "status-chat: no message to react to",
+              file=sys.stderr)
+        return 1
+    chat_reactions.record(cfg.chat_reactions_log, at=his[-1]["at"], emoji=opts.react,
+                          who="alice", action="add", now=now_iso())
+    print(f"reacted {opts.react} to {chat_reactions.quote(his[-1].get('text')).replace('your', 'his', 1)}")
+    return 0
+
+
 def main_chat(argv: list[str] | None = None) -> int:
     """status-chat "text" [--attach PATH]... — post Alice's reply into the Chat tab."""
-    parsed = _parse_chat_args(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0].split("=", 1)[0] == "--react":
+        return _react(argv)
+    parsed = _parse_chat_args(argv)
     if parsed is None:
         print(CHAT_USAGE, file=sys.stderr)
         return 2

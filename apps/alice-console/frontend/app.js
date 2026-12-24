@@ -82,6 +82,7 @@
       const opt = $("#instanceOption");
       if (opt) opt.textContent = me.instance;
       $("#aliceChat")?.setAttribute("instance-id", `alice-console (${me.instance})`);
+      if (me.chat_react) $("#aliceChat")?.setAttribute("react-url", "/api/chat/react");
     } catch (e) {}
   }
 

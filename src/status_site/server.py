@@ -45,7 +45,9 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
                                           button maps to ``reject`` to match SM vocabulary).
     POST /api/chat/react                  Add / remove an emoji reaction on a chat message (shared-key
                                           auth, body ``{at, emoji, action}``): appends to the
-                                          ``.chat-reactions.jsonl`` sidecar, merged into ``GET /api/chat``
+                                          ``.chat-reactions.jsonl`` sidecar, merged into ``GET /api/chat``.
+                                          👎, 🤔 and a 👍 that answers a question start a turn;
+                                          Alice reads the others with his next message
     POST /api/chat                        Jason's reply on the general Chat tab (shared-key auth):
                                           appends to ``.chat.jsonl`` (attachments stored under
                                           ``UPLOAD_DIR/chat/<date>/``, same rules as /api/reply) and drops a
@@ -162,12 +164,15 @@ from status_site.sources.common import (
 from status_site import urgency as _urgency
 from status_site import stage_runs as _stage_runs
 from status_site.chat_reactions import (
-    fold as reaction_fold,
+    TURN_MEANING as REACTION_TURN_MEANING,
+    context_lines as reaction_context_lines,
+    mark_turn as mark_reaction_turn,
     merge_reactions,
-    read_events as reaction_events,
-    reactions_for,
+    reaction_of,
+    record as record_reaction,
+    starts_turn as reaction_starts_turn,
+    turns_started as reaction_turns_started,
     valid_emoji,
-    ATTENTION_EMOJI,
 )
 # Phase 2 (Agent UI port): richer per-item Todo schema + the Agent UI
 # SSE event vocabulary ride on top of the existing sections stream.
@@ -338,7 +343,10 @@ CHAT_SPEAKING_FOOTER = (
     'not on Signal: run `status-chat "<your answer>"` (alice-tools/bin), which appends to '
     "the chat log and shows up on his screen within seconds. To show him a file (image, "
     'video, PDF, anything) add `--attach /path/to/file` (repeatable, up to 5) — it renders '
-    "inline in your bubble with a download button; don't paste file paths as text. Use "
+    "inline in your bubble with a download button; don't paste file paths as text. When a "
+    'typed message needs no words back, a reaction is enough: `status-chat --react 👍` puts it '
+    "on his latest message (`--at <message_at>` picks another). Of his own reactions "
+    "in the recent chat, 👍 ❤️ 😂 need no answer, 👎 means stop or wrong, 🤔 means unclear. Use "
     "send_message only if it's urgent or needs him away from the page."
 )
 
@@ -1201,8 +1209,11 @@ def render_chat_surface(
     voice_mode: str | None = None,
     about: dict[str, str] | None = None,
     about_text: str = "",
+    reactions: list[str] | None = None,
 ) -> str:
     """Build the ``type: status-chat`` surface document (no thread/item fields).
+
+    ``reactions``: lines about his emoji reactions, added to the recent chat.
 
     ``about`` / ``about_text``: the todo this message is about (alice-console
     "Ask Alice"): ``about:`` frontmatter + the item's full text in the body.
@@ -1226,7 +1237,7 @@ def render_chat_surface(
         voice_line += f"{chat_speaker_note(speaker)}\n"
     if reply and reply.get("reply_quote"):
         voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
-    tail = "\n".join(f"  {m.get('from')}: {m.get('text')}" for m in prior)
+    tail = "\n".join([f"  {m.get('from')}: {m.get('text')}" for m in prior] + (reactions or []))
     attached = attachment_lines(files)
     return f"""---
 priority: action
@@ -1359,7 +1370,8 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
     streamed = ingest_uploads(cfg, uploads, subdir) if uploads else None
     with cfg.lock:
         files = streamed if streamed is not None else ingest_attachments(cfg, raw_files, subdir)
-        prior = read_chat(cfg, thread=thread)[-CHAT_SURFACE_TAIL:]
+        history = read_chat(cfg, limit=0, thread=thread)
+        prior = history[-CHAT_SURFACE_TAIL:]
         at = now_iso()
         record = {
             "id": uuid.uuid4().hex,
@@ -1411,6 +1423,10 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 cfg, text=text, prior=prior, files=files, message_at=at, voice=voice,
                 speaker=speaker, reply=reply, voice_mode=d.get("voice_mode"),
                 about=about, about_text=about_text,
+                reactions=reaction_context_lines(
+                    history, "jason", CHAT_SURFACE_TAIL,
+                    reaction_turns_started(cfg.chat_reactions_log),
+                ),
             )
         else:
             doc = render_thread_chat_surface(
@@ -1418,17 +1434,21 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 voice=voice, speaker=speaker, reply=reply, voice_mode=d.get("voice_mode"),
                 about=about, about_text=about_text,
             )
-        cfg.surface_dir.mkdir(parents=True, exist_ok=True)
-        fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-chat.md"
-        tmp = cfg.surface_dir / f".tmp-chat-{os.getpid()}-{time.time_ns()}"
-        tmp.write_text(doc)
-        dest = cfg.surface_dir / fname
-        n = 1
-        while dest.exists():
-            n += 1
-            dest = cfg.surface_dir / fname.replace(".md", f"-{n}.md")
-        os.rename(tmp, dest)
+        _drop_chat_surface(cfg, doc)
     return {"ok": True}
+
+
+def _drop_chat_surface(cfg: Config, doc: str) -> None:
+    cfg.surface_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-chat.md"
+    tmp = cfg.surface_dir / f".tmp-chat-{os.getpid()}-{time.time_ns()}"
+    tmp.write_text(doc)
+    dest = cfg.surface_dir / fname
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = cfg.surface_dir / fname.replace(".md", f"-{n}.md")
+    os.rename(tmp, dest)
 
 
 def _history_ops():
@@ -1519,6 +1539,24 @@ def _chat_surface_for(cfg: Config, message_at: str) -> Path | None:
     return None
 
 
+def _archive_taken_back(cfg: Config, surface: Path, why: str) -> None:
+    """Archive a waiting surface this side has claimed as cancelled."""
+    dest_dir = cfg.surface_dir / ".handled" / date.today().isoformat()
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        trailer = (
+            "\n\n---\n"
+            f"resolved: {now_iso()}\n"
+            f"verdict: cancelled — {why}\n"
+            "action_taken: archived by status-site before delivery\n"
+        )
+        (dest_dir / surface.name).write_text(surface.read_text(errors="replace") + trailer)
+        surface.unlink()
+    except OSError:
+        # The claim already guarantees Speaking skips it.
+        pass
+
+
 def handle_chat_cancel_queued(cfg: Config, d: dict) -> dict:
     """Take back one of Jason's queued Chat-tab messages (console "Edit").
 
@@ -1570,23 +1608,7 @@ def handle_chat_cancel_queued(cfg: Config, d: dict) -> dict:
         if not _chat_claim.claim(cfg.surface_dir, at, _chat_claim.CANCELLED):
             raise ReplyError(409, "already delivered")
         if surface is not None:
-            dest_dir = cfg.surface_dir / ".handled" / date.today().isoformat()
-            try:
-                dest_dir.mkdir(parents=True, exist_ok=True)
-                body = surface.read_text(errors="replace")
-                trailer = (
-                    "\n\n---\n"
-                    f"resolved: {now_iso()}\n"
-                    "verdict: cancelled — Jason took the queued message back to edit it\n"
-                    "action_taken: archived by status-site before delivery\n"
-                )
-                (dest_dir / surface.name).write_text(body + trailer)
-                surface.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                # The claim already guarantees Speaking skips it.
-                pass
+            _archive_taken_back(cfg, surface, "Jason took the queued message back to edit it")
         del lines[idx]
         tmp = p.with_name(p.name + f".tmp-{os.getpid()}")
         tmp.write_text("".join(ln + "\n" for ln in lines))
@@ -1658,61 +1680,87 @@ def handle_chat_send_now(cfg: Config, d: dict) -> dict:
     return {"ok": True, "requested": True}
 
 
-_REACT_SURFACE_SEEN: dict[tuple[str, str], float] = {}
-REACT_SURFACE_COOLDOWN_S = 60.0
+# A mis-tap taken back or changed within this time never reaches Alice.
+REACTION_TURN_DELAY_S = 5.0
+# After a restart, reactions this recent still get the turn they were due.
+REACTION_TURN_RESUME_S = 600.0
 
 
-def _drop_reaction_surface(cfg: Config, msg: dict, emoji: str, reacted_at: str) -> None:
-    """Write a ``chat-reaction`` surface for an attention emoji on Alice's message."""
-    key = (str(msg.get("at")), emoji)
-    mono = time.monotonic()
-    last = _REACT_SURFACE_SEEN.get(key)
-    if last is not None and mono - last < REACT_SURFACE_COOLDOWN_S:
-        return
-    _REACT_SURFACE_SEEN[key] = mono
-    at = str(msg.get("at"))
-    link = cfg.page_url("chat")
-    if "?p=" in link:  # the status site scrolls to the message
-        link += f"#msg-{at}"
-    doc = f"""---
-priority: wander
-type: chat-reaction
-reply_expected: false
+def _reaction_key(at: str, reacted_at: str) -> str:
+    """``message_at`` of a reaction's surface: its own claim, no chat row's."""
+    return f"{at}#reacted-{reacted_at}"
+
+
+def _reaction_turn_later(cfg: Config, at: str) -> None:
+    t = threading.Timer(REACTION_TURN_DELAY_S, start_reaction_turn, (cfg, at))
+    t.daemon = True
+    t.start()
+
+
+def start_reaction_turn(cfg: Config, at: str) -> bool:
+    """Write the chat surface for Jason's reaction on the message ``at``, if
+    it still stands, asks for a turn and hasn't had it."""
+    with cfg.lock:
+        history = read_chat(cfg, limit=0)
+        index = next((i for i, m in enumerate(history)
+                      if m.get("at") == at and m.get("from") == "alice"), None)
+        emoji = reaction_starts_turn(history, index, "jason") if index is not None else None
+        if emoji is None:
+            return False
+        reacted_at = reaction_of(history[index], "jason")[1]
+        age = time.time() - (_chat_ts(reacted_at) or 0)
+        if age < REACTION_TURN_DELAY_S - 1.5:
+            return False  # changed just now: its own timer is running (one-second stamps)
+        done = reaction_turns_started(cfg.chat_reactions_log)
+        if (at, reacted_at) in done:
+            return False
+        tail = "\n".join(
+            [f"  {m.get('from')}: {m.get('text')}" for m in history[-CHAT_SURFACE_TAIL:]]
+        )
+        _drop_chat_surface(cfg, f"""---
+priority: action
+type: status-chat
+reply_expected: true
 created: {time.strftime("%Y-%m-%d")}
 source: status-site
 page: chat
-message_at: {at}
+message_at: {_reaction_key(at, reacted_at)}
 ---
 
-# Jason reacted {emoji} to one of your Chat messages
+# Jason reacted {emoji} to one of your messages on the Chat tab
 
-He flagged this message as needing a look. Decide whether to edit it,
-send a clarifying follow-up, or just acknowledge in chat.
+{REACTION_TURN_MEANING[emoji]}
 
-Your message:
-{msg.get("text") or "(no text)"}
+Your message he reacted to, sent {at}:
+  alice: {history[index].get("text") or "(no text: attachment only)"}
 
-Reaction: {emoji} at {reacted_at}
-Link: {link}
-"""
-    cfg.surface_dir.mkdir(parents=True, exist_ok=True)
-    fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-chat-reaction.md"
-    tmp = cfg.surface_dir / f".tmp-react-{os.getpid()}-{time.time_ns()}"
-    tmp.write_text(doc)
-    dest = cfg.surface_dir / fname
-    n = 1
-    while dest.exists():
-        n += 1
-        dest = cfg.surface_dir / fname.replace(".md", f"-{n}.md")
-    os.rename(tmp, dest)
+Recent chat (for context, the last {CHAT_SURFACE_TAIL} lines):
+{tail}
+
+---
+{CHAT_SPEAKING_FOOTER.format(url=cfg.page_url("chat"))}
+""")
+        mark_reaction_turn(cfg.chat_reactions_log, at=at, emoji=emoji, who="jason",
+                           reacted_at=reacted_at)
+    return True
+
+
+def resume_reaction_turns(cfg: Config) -> None:
+    """At start-up: the turns a restart cut off during the wait."""
+    for m in read_chat(cfg, limit=0):
+        got = reaction_of(m, "jason") if m.get("from") == "alice" else None
+        if got and time.time() - (_chat_ts(got[1]) or 0) < REACTION_TURN_RESUME_S:
+            _reaction_turn_later(cfg, m["at"])
 
 
 def handle_chat_react(cfg: Config, d: dict) -> dict:
-    """Add or remove one emoji reaction on a chat message (issue #668).
+    """Set or take off Jason's emoji reaction on a chat message (issue #668).
 
     Body: ``{key, at, emoji, action: "add"|"remove"}``. Appends an event to
     the ``.chat-reactions.jsonl`` sidecar (``.chat.jsonl`` is untouched);
-    a no-op add/remove appends nothing. Returns the message's resulting
+    a no-op add/remove appends nothing. A reaction that asks for a turn gets
+    it after :data:`REACTION_TURN_DELAY_S`; taken back or changed while that
+    turn still waits, it is withdrawn. Returns the message's resulting
     ``reactions``. The SSE broadcaster re-reads the log every tick, so
     there is no cache to invalidate.
     """
@@ -1730,36 +1778,23 @@ def handle_chat_react(cfg: Config, d: dict) -> dict:
         raise ReplyError(400, "bad emoji")
     if action not in ("add", "remove"):
         raise ReplyError(400, "bad action")
-    who = "jason"
     with cfg.lock:
-        target = next((m for m in read_chat(cfg, limit=0) if m.get("at") == at), None)
-        if target is None:
+        rows = [m for m in read_chat(cfg, limit=0) if m.get("at") == at]
+        if not rows:
             raise ReplyError(404, "no such message")
-        state = reaction_fold(reaction_events(cfg.chat_reactions_log))
-        has = who in (state.get(at) or {}).get(emoji, {})
-        if has != (action == "add"):
-            cfg.status_dir.mkdir(parents=True, exist_ok=True)
-            with open(cfg.chat_reactions_log, "a") as f:
-                f.write(
-                    json.dumps(
-                        {
-                            "at": at,
-                            "emoji": emoji,
-                            "from": who,
-                            "at_reacted": now_iso(),
-                            "action": action,
-                        }
-                    )
-                    + "\n"
-                )
-            state = reaction_fold(reaction_events(cfg.chat_reactions_log))
-            if (
-                action == "add"
-                and emoji in ATTENTION_EMOJI
-                and target.get("from") == "alice"
-            ):
-                _drop_reaction_surface(cfg, target, emoji, now_iso())
-    return {"ok": True, "reactions": reactions_for(state, at)}
+        before = reaction_of(rows[0], "jason")
+        reactions = record_reaction(
+            cfg.chat_reactions_log, at=at, emoji=emoji, who="jason", action=action, now=now_iso()
+        )
+        now = reaction_of({"reactions": reactions}, "jason")
+        if before and (not now or now[0] != before[0]):
+            key = _reaction_key(at, before[1])
+            surface = _chat_surface_for(cfg, key)
+            if surface and _chat_claim.claim(cfg.surface_dir, key, _chat_claim.CANCELLED):
+                _archive_taken_back(cfg, surface, "Jason took the reaction back or changed it")
+    if now and now != before and now[0] in REACTION_TURN_MEANING:
+        _reaction_turn_later(cfg, at)
+    return {"ok": True, "reactions": reactions}
 
 
 def render_surface(
@@ -6767,7 +6802,7 @@ class Handler(BaseHTTPRequestHandler):
             if todo_dispatch is not None:
                 todo_fn, todo_id = todo_dispatch
                 return self._json(200, todo_fn(self.cfg, todo_id, d))
-            if route == "/api/chat/send-now" and isinstance(d, dict) and "key" not in d:
+            if route in ("/api/chat/send-now", "/api/chat/react") and isinstance(d, dict) and "key" not in d:
                 # The shared <alice-chat> component has no place for the
                 # key in the body: the status-site page passes ``?k=``.
                 d["key"] = (parse_qs(urlsplit(self.path).query).get("k") or [""])[0]
@@ -6839,6 +6874,7 @@ def main() -> None:
                 f"status_site: slug-migrate failed: {e!r}",
                 flush=True,
             )
+    resume_reaction_turns(cfg)
     if os.environ.get("ITEM_HISTORY", "1") != "0":
         Tracker(cfg.status_dir, cfg.lock).start(
             float(os.environ.get("ITEM_HISTORY_INTERVAL", "10"))

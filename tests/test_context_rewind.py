@@ -324,6 +324,14 @@ def test_delete_alice_row(h):
     assert cr.REDACTED_ALICE in h.emissions()[0]
 
 
+def test_delete_alice_row_reaches_later_reactions_to_it(h):
+    h.chat("q1", ["the plan"])
+    h.chat('q2\n  Jason reacted 👍 to your message "the plan"', ["a2"])
+    h.editor.apply("delete", h.rows, h.idx("the plan"))
+    assert "the plan" not in h.prompts()[1] and "reacted 👍 to your message" in h.prompts()[1]
+    assert "the plan" not in (h.state_dir / "speaking-turns.jsonl").read_text()
+
+
 def test_edit_jason_row_is_cut_before_plus_resend(h):
     _three_turns(h)
     res = h.editor.apply("edit", h.rows, h.idx("q3"), "q3 v2")
@@ -510,6 +518,7 @@ def test_status_chat_detection():
     assert cr.is_chat_emission("Bash", {"command": 'status-chat "hi"'})
     assert cr.is_chat_emission("bash", {"command": '/home/alice/alice-tools/bin/status-chat "hi"'})
     assert not cr.is_chat_emission("Bash", {"command": "grep status-chat file"})
+    assert not cr.is_chat_emission("Bash", {"command": "status-chat --react 👍"})  # adds no message
     assert cr.is_chat_emission("send_message", {"recipient": "self", "message": "x"})
     assert not cr.is_chat_emission("send_message", {"recipient": "jason", "message": "x"})
 
