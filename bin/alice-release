@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# alice-release: publish a release of Alice. For maintainers.
+#
+#   alice-release --prepare X.Y.Z   set the version and date (commit it in a PR)
+#   alice-release --check           run every check, publish nothing
+#   alice-release                   check, then tag and publish
+#
+# Works from any machine with git, gh and uv; it does not need GitHub Actions.
+# It refuses to publish unless the tests pass, and there is no flag to skip
+# them. The tag is what owners' alice-update looks for, so pushing it IS the
+# release; the GitHub release page is only for reading.
+#
+# See docs/RELEASING.md for what to confirm first.
+set -euo pipefail
+
+ALICE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ALICE_ROOT"
+
+die() { echo "alice-release: $*" >&2; exit 1; }
+step() { echo "==> $*"; }
+
+# The changelog section for one version, without its heading.
+notes_for() {
+    awk -v v="$1" '/^## /{on = ($2 == v); next} on' CHANGELOG.md
+}
+
+prepare() {
+    local version="$1"
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must look like 1.2.3"
+    grep -q "^## $version " CHANGELOG.md \
+        || die "write the '## $version - not released yet' section of CHANGELOG.md first"
+    echo "$version" > VERSION
+    sed -i.tmp "s/^## $version - not released yet\$/## $version - $(date +%F)/" CHANGELOG.md
+    rm -f CHANGELOG.md.tmp
+    bin/alice-migrate --record-shipped
+    uv lock --quiet
+    echo "Prepared $version. Review, commit and merge, then run alice-release on master."
+    git status --short
+}
+
+check() {
+    local version="$1" notes heading
+    step "Checking the version and changelog"
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION is '$version', not like 1.2.3"
+    grep -qE "^## $version - [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md \
+        || die "CHANGELOG.md has no dated section for $version; run alice-release --prepare $version"
+    notes="$(notes_for "$version")"
+    for heading in "What's new" "What changes for you" "What you have to do"; do
+        grep -qF "### $heading" <<<"$notes" || die "the $version changelog has no '$heading' part"
+    done
+
+    if grep -q "release-blocker:" <<<"$notes"; then
+        grep -A2 "release-blocker:" <<<"$notes" >&2
+        die "the $version changelog says this must not be released yet"
+    fi
+
+    step "Checking the code is committed"
+    [ -z "$(git status --porcelain --untracked-files=no)" ] || die "there are uncommitted changes"
+    bin/alice-migrate --record-shipped
+    [ -z "$(git status --porcelain -- migrations)" ] \
+        || die "migrations/shipped-hashes.json was out of date; commit the change and try again"
+    uv lock --check --quiet || die "uv.lock is out of date; run uv lock and commit it"
+
+    step "Scanning for secrets"
+    local last
+    last="$(git describe --tags --match 'v[0-9]*' --abbrev=0 HEAD 2>/dev/null || true)"
+    printf 'refs/heads/release %s refs/heads/release %s\n' "$(git rev-parse HEAD)" \
+        "$([ -n "$last" ] && git rev-parse "$last^{commit}" || printf '0%.0s' {1..40})" \
+        | bash .githooks/pre-push || die "the secret scan failed"
+
+    step "Running lint and the full test suite (about 10 minutes)"
+    uv sync --frozen --quiet
+    uv run --frozen ruff check src/ tests/ bin/alice-update bin/alice-migrate migrations/ \
+        || die "lint failed; not releasing"
+    # A clean environment and empty home, so the result does not depend on
+    # whose machine this is and tests cannot see real credentials.
+    local home; home="$(mktemp -d)"
+    if ! env -i HOME="$home" PATH="$ALICE_ROOT/.venv/bin:$PATH" LANG=C.UTF-8 TERM=dumb \
+            "$ALICE_ROOT/.venv/bin/python" -m pytest -q -p no:cacheprovider; then
+        rm -rf "$home"
+        die "tests failed; not releasing"
+    fi
+    rm -rf "$home"
+}
+
+publish() {
+    local version="$1" tag="v$1" head remote_tag answer notes
+    head="$(git rev-parse HEAD)"
+    step "Checking this is what is on GitHub"
+    git fetch --quiet origin master
+    [ "$head" = "$(git rev-parse FETCH_HEAD)" ] \
+        || die "this is not the current master on GitHub; merge and pull first"
+    # A tag pointing here means an earlier run got part-way; finish it.
+    remote_tag="$(git ls-remote origin "refs/tags/$tag^{}" | cut -f1)"
+    [ -z "$remote_tag" ] || [ "$remote_tag" = "$head" ] \
+        || die "$tag is already released from another commit; choose a new version"
+
+    check "$version"
+
+    echo
+    sed -n '/^## Before a release/,/^## /p' docs/RELEASING.md | grep '^- ' || true
+    echo
+    read -r -p "Is all of that true for $version? Type the version number to publish: " answer
+    [ "$answer" = "$version" ] || die "not published"
+
+    [ "$(git rev-parse HEAD)" = "$head" ] || die "the code changed while tests ran; start again"
+    if [ -z "$remote_tag" ]; then
+        step "Tagging $tag"
+        git tag -f -a "$tag" -m "Alice $version" "$head"
+        git push origin "refs/tags/$tag"
+    fi
+    step "Creating the release page"
+    notes="$(mktemp)"
+    notes_for "$version" > "$notes"
+    if gh release view "$tag" >/dev/null 2>&1; then
+        echo "The release page already exists."
+    else
+        gh release create "$tag" --verify-tag --title "Alice $version" --notes-file "$notes" \
+            || die "$tag is published and owners can update to it, but the release page failed. Run alice-release again to retry the page."
+    fi
+    rm -f "$notes"
+    echo "Released $version."
+}
+
+case "${1:-}" in
+    --prepare) [ $# -eq 2 ] || die "usage: alice-release --prepare X.Y.Z"; prepare "$2" ;;
+    --check)   check "$(cat VERSION)" ; echo "All checks passed. Nothing was published." ;;
+    "")        publish "$(cat VERSION)" ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)         die "unknown option $1 (try --help)" ;;
+esac

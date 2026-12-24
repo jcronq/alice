@@ -1,0 +1,11 @@
+# Your plugins. Copy to config/plugins.local.yaml, then run bin/alice-deploy.
+# Format: see config/plugins.yaml.
+#
+# cozylobe is a smart-home lobe for the CozyHem controller. Its repo is
+# private, so this entry only works for people who have access to it.
+plugins:
+  - name: cozylobe
+    source: "git+https://github.com/jcronq/alice-cozylobe@main"
+    services:
+      - alice-cozylobe
+      - alice-cozylobe-reload-watcher

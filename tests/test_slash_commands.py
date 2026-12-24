@@ -206,23 +206,17 @@ def test_recall_formats_top_three(monkeypatch, cfg):
 
     ctx = _ctx(cfg)
 
-    class _Candidate:
-        def __init__(self, slug: str, title: str = "") -> None:
-            self.slug = slug
-            self.title = title
-
-    class _CueContext:
-        def __init__(self, candidates):
-            self.candidates = candidates
-            self.text = ""
+    from alice_speaking.retrieval.cue_runner import CueContext
 
     async def stub(*args, **kwargs):
-        return _CueContext([
-            _Candidate("note-one", "Note One"),
-            _Candidate("note-two", "Note Two"),
-            _Candidate("note-three", "Note Three"),
-            _Candidate("note-four", "Note Four"),
-        ])
+        # The real shape: plain dicts, as build_cue_context returns them.
+        names = ("one", "two", "three", "four")
+        return CueContext(
+            text="",
+            candidates=[
+                {"slug": f"note-{n}", "title": f"Note {n.title()}"} for n in names
+            ],
+        )
 
     monkeypatch.setattr(
         "alice_speaking.retrieval.cue_runner.build_cue_context", stub

@@ -33,8 +33,11 @@ mkdir -p \
     "$HOME/.config/alice" \
     "$HOME/.config/gh" \
     "$HOME/.alice-claude" \
+    "$HOME/.claude" \
+    "$HOME/.codex" \
     "$HOME/.local/state/alice" \
     "$HOME/.local/share/signal-cli"
+[ -d "$HOME/.ssh" ] || install -d -m 700 "$HOME/.ssh"
 
 # Banner: which optional services are wired up this run. Read once so
 # we don't print a different state mid-run if alice.env is edited under
@@ -52,6 +55,18 @@ _print_banner() {
     fi
 }
 
+# container_field FORMAT DEFAULT. Not `docker inspect ... || echo DEFAULT`:
+# newer Docker also prints an empty line when the container is missing, which
+# would end up in the answer.
+container_field() {
+    local out
+    if out="$(docker inspect -f "$1" "$ALICE_CONTAINER" 2>/dev/null)"; then
+        printf '%s' "$out"
+    else
+        printf '%s' "$2"
+    fi
+}
+
 # Is the container already up? alice-up NEVER recreates a live container.
 # "unhealthy" is a signal for an operator (or a deliberate alice-deploy),
 # not a reason to tear Alice down: the HEALTHCHECK's thinking-alive window
@@ -60,10 +75,10 @@ _print_banner() {
 # outage that also drops every container-local hot-swap. On 2026-11-07
 # that path stopped + destroyed the old container, renamed the new one
 # into place, and exited before starting it, leaving `alice` in Created.
-state="$(docker inspect -f '{{.State.Status}}' "$ALICE_CONTAINER" 2>/dev/null || echo missing)"
+state="$(container_field '{{.State.Status}}' missing)"
 case "$state" in
     running)
-        health="$(docker inspect -f '{{.State.Health.Status}}' "$ALICE_CONTAINER" 2>/dev/null || echo none)"
+        health="$(container_field '{{.State.Health.Status}}' none)"
         case "$health" in
             healthy|starting|none) _print_banner; exit 0 ;;
             *)
@@ -82,7 +97,7 @@ case "$state" in
         # container we already have — no compose reconciliation, which
         # could decide to recreate it. The hot-swap bind sources must be
         # present for the start to succeed (see alice-hotswap-sync).
-        "$ALICE_ROOT/bin/alice-hotswap-sync"
+        [ "$ALICE_HOTSWAP_ACTIVE" = 1 ] && "$ALICE_ROOT/bin/alice-hotswap-sync"
         docker start "$ALICE_CONTAINER" >/dev/null
         ;;
     paused)
@@ -94,11 +109,12 @@ case "$state" in
         # `alice:premigration` so --rollback has an anchor; alice-up touching
         # the build would silently obliterate that anchor.
         if ! docker image inspect alice:latest >/dev/null 2>&1; then
-            docker compose build alice >/dev/null
+            echo "alice-up: building Alice's image for the first time (10-20 minutes on a PC, much longer on a Raspberry Pi) ..."
+            docker compose build alice
         fi
         # Stage the bind-mounted hot-swap binaries BEFORE compose creates
         # the container; a missing source would be created as a directory.
-        "$ALICE_ROOT/bin/alice-hotswap-sync"
+        [ "$ALICE_HOTSWAP_ACTIVE" = 1 ] && "$ALICE_ROOT/bin/alice-hotswap-sync"
         # --no-recreate is belt-and-braces: we only get here when no
         # container exists, so there is nothing compose could replace.
         docker compose up -d --no-recreate alice >/dev/null
@@ -109,13 +125,16 @@ case "$state" in
         ;;
 esac
 
-# Wait for the docker healthcheck to flip to healthy. ~45 s matches the
-# worker-lease wait the legacy alice-up used; the viewer typically
-# reports 200 within ~5–10 s of an `up`.
-for _ in $(seq 1 90); do
-    state="$(docker inspect -f '{{.State.Status}}' "$ALICE_CONTAINER" 2>/dev/null || echo missing)"
+# Wait for the docker healthcheck to flip to healthy. On a first start that
+# needs the thinker's first wake, which begins 60 s after boot, so the old
+# 45 s limit could never pass on a new install.
+ALICE_UP_TIMEOUT="${ALICE_UP_TIMEOUT:-300}"
+echo "alice-up: waiting for Alice to report healthy (up to ${ALICE_UP_TIMEOUT}s; a first start takes a minute or two) ..."
+_deadline=$(( $(date +%s) + ALICE_UP_TIMEOUT ))
+while [ "$(date +%s)" -lt "$_deadline" ]; do
+    state="$(container_field '{{.State.Status}}' missing)"
     if [ "$state" = "running" ]; then
-        health="$(docker inspect -f '{{.State.Health.Status}}' "$ALICE_CONTAINER" 2>/dev/null || echo none)"
+        health="$(container_field '{{.State.Health.Status}}' none)"
         case "$health" in
             healthy) _print_banner; exit 0 ;;
             unhealthy)
@@ -127,5 +146,5 @@ for _ in $(seq 1 90); do
     sleep 0.5
 done
 
-echo "alice-up: $ALICE_CONTAINER did not become healthy within 45s" >&2
+echo "alice-up: $ALICE_CONTAINER did not become healthy within ${ALICE_UP_TIMEOUT}s; see 'docker logs $ALICE_CONTAINER'" >&2
 exit 1

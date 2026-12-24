@@ -159,8 +159,6 @@ def test_load_partial_cue_runner_preserves_default_siblings(env_and_mind) -> Non
     assert cue["packet_token_ceiling"] == default_cue["packet_token_ceiling"]
     # Nested sub-dicts untouched.
     assert cue["reranker"] == default_cue["reranker"]
-    assert cue["hebbian"] == default_cue["hebbian"]
-    assert cue["typed_edge"] == default_cue["typed_edge"]
 
 
 def test_load_full_cue_runner_override_wins_but_siblings_preserved(env_and_mind) -> None:

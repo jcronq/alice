@@ -9,6 +9,7 @@ Living documentation for the `alice` runtime. The goal is simple: anything we sh
 - `user/` — operator-facing material: CLI usage, configuration knobs, deployment, runbooks.
 - `designs/` — long-form design notes (existing). Living history of in-flight architectural decisions.
 - `refactor/` — refactor workplans (existing).
+- `RELEASING.md` — version numbers, the pre-release checklist, how to publish.
 - `ARCHITECTURE.md`, `HAIKU-CUE-RUNNER-SPEC.md`, `QUICKSTART.md` — top-level reference docs (existing). These will be folded into the new structure as we touch them.
 
 ## The Rule: every PR updates relevant docs

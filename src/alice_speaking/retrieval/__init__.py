@@ -1,17 +1,14 @@
 """Vault retrieval helpers for Speaking Alice.
 
-This subpackage owns the cue runner — the retrieval mechanism that
-queries ``cortex-index.db`` before each turn and prepends a small
-reference packet of vault matches to Speaking's prompt.
-
-Public entry point:
-
-- :func:`alice_speaking.retrieval.cue_runner.build_cue_packet` — fire
-  before composing the turn prompt; returns a packet string or ``""``
-  on any failure (cue runner failure must never break a turn).
+- :mod:`.cue_query` decides what a turn looks up, and whether it may.
+- :mod:`.cue_runner` searches ``cortex-index.db`` and builds the small
+  reference packet that goes in front of the prompt. Any failure gives an
+  empty packet; it must never break a turn.
+- :mod:`.excerpt` picks the passage shown for each note.
 """
 
+from .cue_query import CueQuery
 from .cue_runner import CueContext, build_cue_context, build_cue_packet
 
 
-__all__ = ["CueContext", "build_cue_context", "build_cue_packet"]
+__all__ = ["CueContext", "CueQuery", "build_cue_context", "build_cue_packet"]

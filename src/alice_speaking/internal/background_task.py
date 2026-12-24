@@ -79,6 +79,9 @@ class BackgroundTaskCompleteEvent:
     #: ``"agent"`` for a sub-agent, ``"command"`` for a background shell
     #: command (:mod:`.bg_command`), which owes no worker report.
     kind: str = "agent"
+    #: The turn that started this job was allowed to see private vault
+    #: notes, so the turn that delivers its result is too.
+    may_look_up: bool = False
 
 
 class BackgroundTaskCompletionSource:

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""A stand-in for the docker CLI: just enough state for alice-update and
+alice-deploy. State lives in $FAKE_DOCKER/state.json; every call is appended
+to $FAKE_DOCKER/calls. Files in $FAKE_DOCKER switch on failures:
+  fail-build       `compose build` fails
+  bad-image        containers of images built from now on never become healthy
+  has-cozylobe     the running container has the cozylobe plugin
+  hang-build       `compose build` waits until the file disappears
+"""
+import json, os, pathlib, sys, time
+
+base = pathlib.Path(os.environ["FAKE_DOCKER"])
+state_file = base / "state.json"
+state = json.loads(state_file.read_text()) if state_file.exists() else {"images": {}, "container": None, "n": 0}
+args = sys.argv[1:]
+with open(base / "calls", "a") as fh:
+    fh.write(" ".join(args) + "\n")
+
+
+def save():
+    state_file.write_text(json.dumps(state))
+    c = state["container"]
+    healthy = base / "healthy"
+    if c and c["status"] == "running" and not state["images"].get(c["image"], {}).get("bad"):
+        healthy.write_text("ok")
+    else:
+        healthy.unlink(missing_ok=True)
+
+
+def new_id(kind):
+    state["n"] += 1
+    return f"{kind}{state['n']}"
+
+
+def flag(name):
+    return args[args.index(name) + 1]
+
+
+c, by_tag = state["container"], state.setdefault("tags", {})
+if args[0] == "info":
+    if "-f" in args:
+        print(base)
+elif args[0] == "ps":
+    pass
+elif args[0] == "logs":
+    print("fake container logs")
+elif args[:2] == ["image", "inspect"]:
+    if args[-1] not in by_tag:
+        sys.exit(1)
+    print("ok")
+elif args[0] == "images":
+    print("\n".join(sorted(by_tag)))
+elif args[0] == "tag":
+    by_tag[args[2]] = by_tag[args[1]]
+    save()
+elif args[0] == "rmi":
+    if by_tag.pop(args[1], None) is None:
+        sys.exit(1)
+    save()
+elif args[0] == "inspect":
+    if c is None:
+        print()  # Docker 29 prints an empty line and then fails
+        sys.exit(1)
+    print({"{{.State.Status}}": c["status"], "{{.Id}}": c["id"],
+           "{{.State.Health.Status}}": "healthy"}[flag("-f")])
+elif args[0] == "stop":
+    c["status"] = "exited"
+    save()
+elif args[0] == "start":
+    c["status"] = "running"
+    save()
+elif args[0] == "rm":
+    state["container"] = None
+    save()
+elif args[0] == "exec":
+    cmd = args[2:]
+    if cmd[0] == "test":
+        sys.exit(0 if (base / "has-cozylobe").exists() else 1)
+    if state["images"][c["image"]].get("bad"):
+        state["n"] += 1
+        save()
+    print(state["n"] if "-o" in cmd else "up (pid 1) 5 seconds")
+elif args[0] == "compose":
+    rest = args[1:]
+    if rest[0] == "build":
+        while (base / "hang-build").exists():
+            time.sleep(0.05)
+        if (base / "fail-build").exists():
+            print("ERROR: could not build wheels")
+            sys.exit(1)
+        image = new_id("image")
+        state["images"][image] = {"bad": (base / "bad-image").exists()}
+        by_tag[os.environ.get("ALICE_IMAGE", "alice:latest")] = image
+        save()
+    elif rest[0] == "up":
+        state["container"] = {"id": new_id("container"), "image": by_tag["alice:latest"], "status": "running",
+                              "code": os.environ["ALICE_ROOT"] if "ALICE_ROOT" in os.environ else ""}
+        save()
+    elif rest[0] == "stop":
+        c["status"] = "exited"
+        save()
+    elif rest[0] != "pull":
+        sys.exit(f"fake docker: compose {rest}")
+else:
+    sys.exit(f"fake docker: {args}")

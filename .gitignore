@@ -7,6 +7,11 @@ __pycache__/
 .envrc
 .direnv/
 sandbox/docker-compose.override.yml
+config/plugins.local.yaml
+# alice-update's workspace; may hold the code's previous git history.
+/.alice-update/
+# New versions of files the owner changed, left beside them by alice-update.
+*.new-[0-9]*
 
 # Alice's mind repo — its own git repo, scaffolded by alice-init.
 # Keep out of this (runtime) repo's history.

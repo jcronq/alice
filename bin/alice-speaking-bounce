@@ -26,7 +26,7 @@ ALICE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 "$ALICE_ROOT/bin/alice-up"
 
-state="$(docker inspect -f '{{.State.Status}}' "$ALICE_CONTAINER" 2>/dev/null || echo missing)"
+state="$(docker inspect -f '{{.State.Status}}' "$ALICE_CONTAINER" 2>/dev/null)" || state=missing
 if [ "$state" != "running" ]; then
     echo "alice-speaking-bounce: container $ALICE_CONTAINER not running (state=$state). did alice-up succeed?" >&2
     exit 1

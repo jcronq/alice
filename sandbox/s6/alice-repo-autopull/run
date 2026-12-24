@@ -17,6 +17,8 @@
 #     alice.config.json `repo_autopull.poll_interval_seconds`) run
 #     `git fetch origin master` then `git merge --ff-only origin/master`.
 #   - Skip when working tree is dirty (refuse to overwrite WIP).
+#   - Do nothing on a detached checkout: that install follows releases and
+#     is moved by bin/alice-update.
 #   - Skip when not on master (someone might be on a feature branch).
 #   - Emit `alice_repo_autopull_advanced` (from_sha + to_sha) on FF.
 #   - Emit `alice_repo_autopull_noop` otherwise, throttled to once per
@@ -98,6 +100,12 @@ cd "$REPO" || { echo "alice-repo-autopull: cannot cd $REPO" >&2; exit 0; }
 if ! git diff --quiet || ! git diff --cached --quiet; then
     echo "alice-repo-autopull: uncommitted changes in $REPO; skipping pull" >&2
     skip_event dirty_worktree repo="$REPO"
+    exit 0
+fi
+
+# A detached checkout is an install that follows releases (alice-update);
+# it moves only when the owner says so. Nothing to report.
+if ! git symbolic-ref -q HEAD >/dev/null; then
     exit 0
 fi
 

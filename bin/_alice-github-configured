@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Exit 3 if the owner has not named any GitHub repositories (see
+# src/core/forge_repos.py). The GitHub services use this to stay idle instead
+# of failing every minute on an install that is only for chatting. Any other
+# result, including an error here, means: go ahead.
+exec /opt/alice-venv/bin/python - <<'PY'
+import sys
+sys.path.insert(0, "/home/alice/alice/src")
+from core.forge_repos import ForgeNotConfigured, forge_repos
+try:
+    forge_repos()
+except ForgeNotConfigured:
+    print("no GitHub repositories configured; idling")
+    sys.exit(3)
+PY

@@ -2,110 +2,103 @@
 
 ## What you need
 
-- Linux or macOS
-- Docker or Docker Desktop
-- `gh` authenticated against your GitHub account
-- A spare phone number for signal-cli (or your primary — Signal supports
-  linking as a secondary device)
+- A Linux computer that stays on (PC or Raspberry Pi, 64-bit), or a Mac.
+  At least 4 GB of memory and 20 GB of free disk space.
+- [Docker](https://docs.docker.com/engine/install/) with Compose, usable by
+  your own user, plus `git`, `curl` and `python3`.
+- A Claude subscription, an Anthropic API key, or a ChatGPT subscription.
+- For Signal: the Signal app on your phone.
+
+Use a network you trust. Anyone who can reach ports 7777, 8080 and 4000 on
+this computer can read Alice's activity, send Signal messages as her, or use
+your models.
 
 ## Install
 
 ```bash
 git clone https://github.com/jcronq/alice.git ~/alice
+cd ~/alice
+./install.sh
+```
+
+The installer:
+
+1. checks what's missing on your computer;
+2. offers the newest release instead of the development version;
+3. creates Alice's mind, a private git repository in `~/alice/data/alice-mind`;
+4. asks how you pay for the model, and optionally about Signal;
+5. builds and starts Alice, and asks her to say hello.
+
+The build takes 10 to 20 minutes on a PC. On a Raspberry Pi it can take hours,
+because part of Signal has to be compiled there. You can run `./install.sh`
+again at any time; it skips what is done.
+
+For a Claude subscription you need a token. Run `claude setup-token` on any
+computer that has Claude Code and a browser, and paste the result.
+
+Then add Alice's commands to your shell (put this in `~/.bashrc` or `~/.zshrc`):
+
+```bash
 export PATH="$HOME/alice/bin:$PATH"
-# add that export to your ~/.bashrc or ~/.zshrc
 ```
 
-## First-run setup
-
-```bash
-alice-init
-```
-
-This interactive tool will:
-
-1. Ask where Alice's mind should live:
-   - `1` — clone an existing mind repo
-   - `2` — use an existing local path
-   - `3` — create a fresh one from the default scaffold *(default)*
-2. Ask for your Signal account number and allowlisted senders, and write
-   `~/.config/alice/alice.env`.
-3. Print next-step commands.
-
-   Before starting Alice, set the GitHub repos she should target (there is no
-   default): add `ALICE_FORGE_REPOS`, `ALICE_FORGE_REPO`, `ALICE_BUG_FIX_REPO` and
-   `ALICE_TRUSTED_AUTHORS` (your GitHub login)
-   to `alice.env`, or a `"forge"` block to `config/alice.config.json`. See
-   [alice_forge](components/alice_forge.md#configuring-which-github-repos-alice-targets).
-
-If you picked the scaffold, `<repo>/data/alice-mind/` is now a local git
-repo (and the parent `data/` directory is gitignored from the runtime
-repo). Edit `IDENTITY.md`, `CLAUDE.md`, `USER.md` to taste.
-
-## Register Signal
-
-```bash
-docker exec -it -u alice alice signal-cli link -n "Alice"
-```
-
-Run it as the `alice` user (`-u alice`): the Signal daemon reads
-`/home/alice/.local/share/signal-cli`, so a link made as root is stored under
-root's home and never seen (and is lost when the container is recreated).
-Then set `SIGNAL_ACCOUNT=+1…` in `alice.env`; without it the speaking daemon
-logs "signal disabled (no SIGNAL_ACCOUNT)".
-
-This prints a QR code. Open Signal on your phone → Settings → Linked
-Devices → Link New Device → scan the QR. signal-cli's registration state
-lands in `~/.local/share/signal-cli/` — that's mounted into the container.
-
-*Can't link? You can also `register` a net-new number via signal-cli; see
-signal-cli docs.*
-
-## Start Alice
-
-```bash
-alice-up            # build image if needed, start container, wait for ready
-alice -p "ping"     # one-shot test — should print the model's reply
-```
-
-From an allowlisted sender's phone, text the Signal number Alice is
-registered as. Within a few seconds she should reply.
-
-## Daily use
+## Talk to her
 
 ```bash
 alice                 # interactive chat
-alice -p "…"          # one-shot
-alice-shell           # drop into her container (debugging)
-alice-down            # stop (state preserved)
-alice-down --rm       # stop and remove container (volumes persist)
+alice -p "ping"       # one question
 ```
 
-## Versioning her mind
+What she is doing is on <http://localhost:7777>.
 
-`<repo>/data/alice-mind/` is just a git repo. If you pointed it at a
-remote during `alice-init`, the in-container `alice-autopush` service
-commits and pushes every 15 minutes.
+To make her yours, edit `IDENTITY.md`, `SOUL.md` and `USER.md` in
+`~/alice/data/alice-mind`.
 
-To configure a remote on an existing local scaffold:
+## Add Signal
+
+1. In `~/.config/alice/alice.env`, set the number Alice sends from and who may
+   write to her:
+
+   ```
+   SIGNAL_ACCOUNT=+15555550100
+   ALLOWED_SENDERS=+15555550101:Sam
+   ```
+
+2. Link her to that number:
+
+   ```bash
+   docker exec -it -u alice alice signal-cli link -n "Alice"
+   ```
+
+   This prints a link starting with `sgnl://`. Turn it into a QR code, for
+   example with `qrencode -t ANSI '<the link>'`, while the command is still
+   running. On your phone, open Signal > Settings > Linked devices and scan it.
+   Keep `-u alice`: without it the link is stored where Alice can't see it.
+
+3. Restart her: `alice-down --rm && alice-up`.
+
+If Alice shares your own number, also set `SIGNAL_NOTE_TO_SELF=1` and write to
+her through Note to Self.
+
+## Everyday commands
 
 ```bash
-cd <repo>/data/alice-mind
+alice-down            # stop her (nothing is lost)
+alice-up              # start her
+alice-update          # move to a newer release
+alice-shell           # a shell inside her container
+```
+
+- Updating: [user/updating.md](user/updating.md)
+- Email, Discord, GitHub, chat in the browser, voice:
+  [user/optional-features.md](user/optional-features.md)
+
+## Keep a copy of her mind elsewhere
+
+Her mind is a git repository. If you give it a remote, Alice commits and pushes
+to it every 15 minutes. With the GitHub CLI:
+
+```bash
+cd ~/alice/data/alice-mind
 gh repo create --private --source . --push
 ```
-
-## Updating Alice
-
-Pull the runtime:
-
-```bash
-cd ~/alice
-git pull
-cd sandbox
-USER_ID=$(id -u) GROUP_ID=$(id -g) docker compose build
-alice-down --rm
-alice-up
-```
-
-Her mind is untouched by a runtime update — she comes back with everything
-she knew before.

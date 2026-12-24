@@ -310,6 +310,7 @@ class ModernMudTransport:
         from core.sdk_compat import _short
 
         from .._dispatch import (
+            _cue_kw,
             _interrupted_snapshot,
             _retire_mid_turn,
             _tool_calls_snapshot,
@@ -317,6 +318,7 @@ class ModernMudTransport:
             _vault_snapshot,
         )
         from ..domain.turn_log import new_turn
+        from ..retrieval import cue_query
         from ..tools.messaging import forget_self_sends
 
         msg = event.message
@@ -357,8 +359,14 @@ class ModernMudTransport:
                 stamp=stamp,
                 text=msg.text,
             )
+            query = cue_query.for_message(
+                ctx, transport=TRANSPORT_NAME, native_id=account, text=msg.text
+            )
             await ctx._run_turn(
-                prompt, turn_id=turn_id, outbound_recipient=f"modern-mud:{account}"
+                prompt,
+                turn_id=turn_id,
+                outbound_recipient=f"modern-mud:{account}",
+                **_cue_kw(query),
             )
         except Exception as exc:  # noqa: BLE001
             log.exception("modern-mud turn failed")

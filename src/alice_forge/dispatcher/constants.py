@@ -13,7 +13,7 @@ file for no readability win.
 
 from __future__ import annotations
 
-from core.forge_repos import primary_repo as _primary_repo, trusted_authors as _trusted_authors
+from core.forge_repos import primary_repo as _primary_repo, trusted_authors as _trusted_authors, unless_unset as _unless_unset
 import datetime as dt
 import json
 import os
@@ -27,7 +27,7 @@ from typing import Any, Callable
 # Defaults + constants
 # ---------------------------------------------------------------------------
 
-DEFAULT_REPO = _primary_repo()
+DEFAULT_REPO = _unless_unset(_primary_repo, "")
 DEFAULT_STATE_DIR = pathlib.Path("/state/worker")
 DEFAULT_STATE_FILE = "sm-dispatcher-state.json"
 
@@ -50,7 +50,7 @@ RECENT_ISSUE_LIMIT = 50
 # v0 author whitelist. Bot identities (the eventual ``alice-bot`` GitHub
 # App) land in a later phase — until then only Jason can drop tasks into
 # Alice's lane.
-TRUSTED_AUTHORS: frozenset[str] = _trusted_authors()
+TRUSTED_AUTHORS: frozenset[str] = _unless_unset(_trusted_authors, frozenset())
 
 # Strict ``sm:*`` allow-list. A typo like ``sm:building-pleaserun`` must
 # be skipped rather than fuzzy-matched into ``sm:building`` — drift in
