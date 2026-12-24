@@ -102,8 +102,8 @@ export function readAsBase64(file) {
 
 // ── message actions: permalinks, reactions, replies (issue #668) ──────
 
-export const QUICK_REACTS = ["👍", "❤️", "😂", "🎉", "👀"];
-export const MORE_REACTS = ["🙏", "🔥", "✅", "❌", "🤔", "😮", "😢", "💯"];
+export const QUICK_REACTS = ["👍", "👎", "❤️", "😂", "🤔"];
+export const MORE_REACTS = ["🎉", "👀", "🙏", "🔥", "✅", "❌", "😮", "😢", "💯"];
 export const HIGHLIGHT_MS = 1500;
 export const REPLY_PREVIEW_CHARS = 80;
 export const REPLY_QUOTE_CHARS = 300;

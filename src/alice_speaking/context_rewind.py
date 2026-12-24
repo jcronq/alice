@@ -76,7 +76,8 @@ REDACTED_ALICE = "[message deleted by Jason]"
 _CLAUDE_TRANSCRIPT_TYPES = frozenset(
     {"user", "assistant", "attachment", "system", "progress"}
 )
-_STATUS_CHAT_RE = re.compile(r"(?:^|[;&|\n(]\s*)(?:[\w./~-]*/)?status-chat\s")
+# ``--react`` puts an emoji on a message; it adds no row to the display.
+_STATUS_CHAT_RE = re.compile(r"(?:^|[;&|\n(]\s*)(?:[\w./~-]*/)?status-chat\s(?!\s*--react\b)")
 
 
 class ContextEditError(Exception):
@@ -972,15 +973,15 @@ def make_transform(
                     later_prompts.append((store.entry_id(e), scrub))
 
     for eid, scrub in later_prompts:
-        old_line = f"  {scrub['from']}: {scrub['old']}"
-        new_line = f"  {scrub['from']}: {scrub['new']}"
-
         # The prompt may have a space after an "@" (see core.mentions).
-        old = re.compile(re.escape(old_line).replace("@", "@ ?"))
+        forms = [
+            (re.compile(re.escape(o).replace("@", "@ ?")), n) for o, n in _quoted_forms(scrub)
+        ]
 
-        def _scrub(e: dict, o=old, n=new_line) -> None:
+        def _scrub(e: dict, forms=forms) -> None:
             for container, key in store.prompt_strings(e):
-                container[key] = o.sub(lambda _m: n, container[key])
+                for o, n in forms:
+                    container[key] = o.sub(lambda _m, n=n: n, container[key])
 
         prev = actions.get(eid)
         actions[eid] = _scrub if prev is None else (lambda e, a=prev, b=_scrub: (a(e), b(e)))
@@ -991,6 +992,18 @@ def make_transform(
             fn(e)
 
     return transform, len(actions)
+
+
+def _quoted_forms(scrub: dict) -> list[tuple[str, str]]:
+    """``(old, new)`` for each way a later prompt repeats the row: its line in
+    the recent chat, and a reaction to it."""
+    from status_site.chat_reactions import quote
+
+    who, old, new = scrub.get("from"), scrub["old"], scrub["new"]
+    forms = [(f"  {who}: {old}", f"  {who}: {new}")]
+    if who == "alice":
+        forms.append((f" to {quote(old)}", f" to {quote(new)}"))
+    return forms
 
 
 # ---------------------------------------------------------------------------
@@ -1026,13 +1039,12 @@ def mutate_turn_log(path: Path, *, drop_after_ts: Optional[float], scrubs: list[
                 continue
             end = s.get("end")
             in_turn = end is None or ts < end
-            o = old if in_turn else f"  {s.get('from')}: {old}"
-            n = new if in_turn else f"  {s.get('from')}: {new}"
-            for k in ("inbound", "outbound"):
-                v = obj.get(k)
-                if isinstance(v, str) and o in v:
-                    obj[k] = v.replace(o, n)
-                    changed = True
+            for o, n in [(old, new)] if in_turn else _quoted_forms(s):
+                for k in ("inbound", "outbound"):
+                    v = obj.get(k)
+                    if isinstance(v, str) and o in v:
+                        obj[k] = v.replace(o, n)
+                        changed = True
         kept.append(json.dumps(obj, ensure_ascii=False) if changed else raw)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text("".join(k + "\n" for k in kept), encoding="utf-8")

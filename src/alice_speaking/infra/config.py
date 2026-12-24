@@ -125,7 +125,8 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         # vs top-5, with 40% fewer noise tokens injected per turn.
         "top_n": 3,
         # Leave out notes that match more weakly than this (BM25; tuned on a
-        # vault of ~7,500 notes, a small vault needs a lower value).
+        # vault of ~7,500 notes, a small vault needs a lower value). Rises
+        # for messages of more than 8 searchable words.
         "min_score": 14.0,
         # Consecutive lines of the best passage shown per note.
         "per_note_line_cap": 3,

@@ -501,3 +501,17 @@ def test_learned_names_stay_unique() -> None:
     assert book.lookup_by_id("Robin").id == "robin"
     called("Sammy")
     assert book.lookup_by_id("Sammy").id == "sam"
+
+
+def test_edited_chat_line_is_found_in_its_plain_form() -> None:
+    from alice_speaking.context_rewind import make_transform
+
+    later = {"id": "b", "text": "Recent chat:\n  jason: see @ /x and @Sam\n"}
+    store = types.SimpleNamespace(
+        entry_id=lambda e: e["id"], is_prompt=lambda _e: True, prompt_strings=lambda e: [(e, "text")]
+    )
+    turn = types.SimpleNamespace(turn_id="t", leaf_before=None, leaf_after="a")
+    scrub = {"from": "jason", "old": "see @/x and @Sam", "new": "(deleted)"}
+    transform, count = make_transform(store, [{"id": "a"}, later], [turn], {"t": {"scrub": scrub}})
+    transform(later)
+    assert count == 1 and later["text"] == "Recent chat:\n  jason: (deleted)\n"

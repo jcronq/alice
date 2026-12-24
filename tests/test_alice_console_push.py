@@ -326,6 +326,8 @@ def test_watcher_seeds_then_reports_only_new_alice_rows():
     ]
     assert [r["id"] for r in w.feed(hist2)] == ["r3"]
     assert w.feed(hist2) == []  # same snapshot again: nothing new
+    reacted = [{**r, "reactions": {"👍": [{"from": "alice", "at": "t"}]}} for r in hist2]
+    assert w.feed(reacted) == []  # a reaction is no message: no alert
     w.reset()
     assert w.feed(hist2 + [alice(4)]) == []  # re-armed: seeds again
 

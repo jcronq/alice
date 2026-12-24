@@ -3410,6 +3410,8 @@ async def me(request: Request, session: dict[str, Any] = Depends(require_session
         "instance": ALICE_CONSOLE_INSTANCE,
         "chat_mode": CHAT_MODE,
         "chat_trace": CHAT_TRACE and p.is_owner,
+        # The status site keeps reactions on the default thread only.
+        "chat_react": CHAT_MODE != "podman-exec" and not p.chat_thread,
         "avatar_version": _avatar.avatar_version(_sys_ic.modules[__name__], session["u"]),
     }
 
@@ -5807,6 +5809,37 @@ async def chat_send_now(
         raise HTTPException(status_code=r.status_code, detail=str(data.get("error") or f"status-site {r.status_code}"))
     log.info("chat: send-now requested for a queued message")
     return JSONResponse({"ok": True, "requested": True}, status_code=202)
+
+
+@app.post("/api/chat/react")
+async def chat_react(
+    request: Request, _s: dict[str, Any] = Depends(require_session)
+) -> Response:
+    """Add / remove an emoji reaction: ``{at, emoji, action}``, stored by the
+    status site: its own chat shows the same ones, and it decides which ones
+    start a turn."""
+    _require_default_thread(_s)
+    if CHAT_MODE == "podman-exec":
+        raise HTTPException(status_code=501, detail="reactions need the status site")
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad json")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="expected object")
+    key = _status_key()
+    if not key:
+        raise HTTPException(status_code=503, detail="status-site key missing")
+    c = await _chat_client()
+    try:
+        r = await c.post("/api/chat/react", json={
+            "key": key, **{k: body[k] for k in ("at", "emoji", "action") if k in body}})
+        data = r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        raise HTTPException(status_code=502, detail="status-site unreachable") from e
+    if r.status_code != 200:
+        raise HTTPException(status_code=r.status_code, detail=str(data.get("error") or "status-site error"))
+    return JSONResponse(data)
 
 
 # Reads stay open for as long as the stream does; a status site that doesn't
