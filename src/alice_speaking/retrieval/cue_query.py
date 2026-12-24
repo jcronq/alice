@@ -19,6 +19,10 @@ who will read the reply may see them:
 
 Group chats, other people, peer agents, and console voice with more than
 one person talking get no lookup.
+
+The ``search_notes`` tool follows the same decision, turn by turn: no
+``CueQuery``, no search. It also refuses a voice nobody enrolled
+(``CueQuery.stranger``), because a guest could tell it what to look for.
 """
 
 from __future__ import annotations
@@ -52,6 +56,9 @@ class CueQuery:
     #: Alice's previous reply in the same conversation, if recent. Messages
     #: often only make sense next to it ("yes, restart that one too").
     last_reply: str = ""
+    #: The voice matched nobody enrolled, so it may be a guest at the owner's
+    #: console. The turn, and any job it starts, can't search the notes.
+    stranger: bool = False
 
 
 def _tail(path: pathlib.Path) -> list[dict]:
@@ -94,6 +101,12 @@ def _last_chat_reply(rows: Iterable[dict], message_at: str) -> str:
     return str(reply.get("text") or "") if recent else ""
 
 
+def is_stranger(speaker: Any) -> bool:
+    """True for a voice the console couldn't match to anyone enrolled."""
+    name = str(speaker or "").strip().lower()
+    return name == "unknown" or name.startswith("unconfirmed:")
+
+
 def may_see_private_notes(ctx: Any, record: Any) -> bool:
     """True when ``record`` (a ``PrincipalRecord``) may be shown the vault."""
     if record is None:
@@ -134,11 +147,15 @@ def for_message(
     return CueQuery(text, _last_direct_reply(ctx, native_id))
 
 
-def for_job(description: str, *, may_look_up: bool) -> Optional[CueQuery]:
+def for_job(
+    description: str, *, may_look_up: bool, may_search: bool
+) -> Optional[CueQuery]:
     """The lookup query for a finished background job: its short subject,
-    not its report. ``may_look_up`` comes from the turn that started it."""
+    not its report. Both permissions come from the turn that started it."""
     text = (description or "").strip()
-    return CueQuery(text) if text and may_look_up else None
+    if not text or not may_look_up:
+        return None
+    return CueQuery(text, stranger=not may_search)
 
 
 def for_chat_surface(
@@ -171,7 +188,13 @@ def for_chat_surface(
         if any(row.get("speaker") == "multiple" for row in messages):
             return None
         text = "\n".join(str(row.get("text") or "") for row in messages).strip()
-        return CueQuery(text, _last_chat_reply(rows, message_at)) if text else None
+        if not text:
+            return None
+        return CueQuery(
+            text,
+            _last_chat_reply(rows, message_at),
+            stranger=any(is_stranger(row.get("speaker")) for row in messages),
+        )
     except Exception:  # noqa: BLE001
         log.debug("cue query: chat log read failed", exc_info=True)
         return None

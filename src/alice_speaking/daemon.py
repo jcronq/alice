@@ -343,6 +343,7 @@ class SpeakingDaemon:
                     else None
                 ),
                 current_acl=lambda: self._current_group_acl,
+                may_see_notes=self._may_see_notes,
             )
         )
 
@@ -358,6 +359,8 @@ class SpeakingDaemon:
         # True while the current turn may see private vault notes (its
         # builder passed a ``cue_query``). Background jobs inherit it.
         self._turn_may_look_up: bool = False
+        # The same for ``search_notes``, which also needs a known voice.
+        self._turn_may_search: bool = False
         # Per-turn outbound text capture. Set to None at start of each turn;
         # _send_message records the most recent outbound text here so the
         # turn_log entry can attach it (Layer 2 bootstrap relies on this).
@@ -1012,6 +1015,7 @@ class SpeakingDaemon:
         self._turn_did_send = False
         self._turn_last_outbound = None
         self._turn_may_look_up = bool(cue_query)
+        self._turn_may_search = bool(cue_query) and not cue_query.stranger
         if not silent:
             prompt = _with_unseen_group_context(self, prompt)
         self._turn_reacted_ts = None
@@ -1048,6 +1052,7 @@ class SpeakingDaemon:
                 **({"cue_query": cue_query} if cue_query else {}),
             )
         finally:
+            self._turn_may_look_up = self._turn_may_search = False
             if activity is not None:
                 activity.end_turn(turn_id)
             if not silent:
@@ -1057,6 +1062,16 @@ class SpeakingDaemon:
                     editor.end_turn()
                 except Exception:  # noqa: BLE001
                     log.exception("context checkpoint (end) failed")
+
+    def _may_see_notes(self) -> bool:
+        """Whether everyone who will read this turn's reply may see private
+        notes. No turn, no permission; a group never has it."""
+        return self._turn_may_search and self._current_group_acl is None
+
+    def _others_may_hear(self) -> None:
+        """A message from a room with other people in it joined the running
+        turn: no private notes for the rest of it, nor for jobs it starts."""
+        self._turn_may_look_up = self._turn_may_search = False
 
     def _set_session_id_from_editor(self, sid: Optional[str]) -> None:
         self.turn_runner.session_id = sid
@@ -1671,6 +1686,10 @@ class SpeakingDaemon:
         new_key = self._channel_key(channel)
         if cur_key != new_key:
             return False
+        if isinstance(original_event, CLIEvent) and original_event.message.metadata.get(
+            "voice_mode"
+        ):
+            self._others_may_hear()
         entry_id = uuid.uuid4().hex[:12]
         self._mid_turn_inbox.setdefault(cur_key, []).append(
             (text, original_event, entry_id)
@@ -1975,6 +1994,8 @@ class SpeakingDaemon:
             # Its own turn already started, or Edit took it back.
             self.events.emit("chat_inject_gone", message_at=inj.message_at)
             return "gone"
+        if chat_inject_module.others_may_hear(inj):
+            self._others_may_hear()
         key = chat_inject_module.INJECT_KEY
         entry_id = uuid.uuid4().hex[:12]
         self._mid_turn_inbox.setdefault(key, []).append((inj.text, inj, entry_id))
@@ -2293,6 +2314,7 @@ class SpeakingDaemon:
         )
         channel = self._current_reply_channel
         may_look_up = getattr(self, "_turn_may_look_up", False)
+        may_search = getattr(self, "_turn_may_search", False)
         principal = self._current_principal_display_name or "?"
         try:
             running = await bg_command_module.BackgroundCommand.start(
@@ -2350,6 +2372,7 @@ class SpeakingDaemon:
                             principal_name=principal,
                             kind="command",
                             may_look_up=may_look_up,
+                            may_search=may_search,
                         )
                     )
 
@@ -2508,6 +2531,7 @@ class SpeakingDaemon:
         handle = f"bg-{uuid.uuid4().hex[:12]}"
         channel = self._current_reply_channel
         may_look_up = getattr(self, "_turn_may_look_up", False)
+        may_search = getattr(self, "_turn_may_search", False)
         principal = self._current_principal_display_name or "?"
         started = time.monotonic()
         self.events.emit(
@@ -2839,6 +2863,7 @@ class SpeakingDaemon:
                             stage=stage,
                             started_at=started_at_iso,
                             may_look_up=may_look_up,
+                            may_search=may_search,
                         )
                     )
                 except asyncio.QueueFull:

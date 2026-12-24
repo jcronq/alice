@@ -2110,6 +2110,7 @@ async def handle_background_task_complete(
                 cue_query.for_job(
                     event.description,
                     may_look_up=getattr(event, "may_look_up", False),
+                    may_search=getattr(event, "may_search", False),
                 )
             ),
         )

@@ -1,0 +1,116 @@
+"""``search_notes``: Alice looks something up in her own notes.
+
+The notes are private. The tool only runs in a turn whose reply is read by
+people who may see them, which is the same decision the automatic lookup makes
+(:mod:`alice_speaking.retrieval.cue_query`): the daemon answers it through
+``may_see_notes`` for the turn that is running now. Everywhere else the tool
+says that it isn't available and searches nothing. In a group turn driven by a
+guest the daemon's tool gate refuses the call before it gets here.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from claude_agent_sdk import SdkMcpTool, tool
+
+from core.config.personae import Personae, placeholder as placeholder_personae
+
+from ..infra.config import Config
+from ..retrieval import note_search
+
+MaySeeNotes = Callable[[], bool]
+
+REFUSAL = (
+    "Not available in this conversation: the notes are private, and not everyone "
+    "who may read the reply is known to be allowed to see them. Nothing was "
+    "searched. Answer without them, and don't look for them another way."
+)
+
+
+def _ok(text: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": text}]}
+
+
+def _dates(hit: note_search.NoteHit) -> str:
+    if hit.updated and hit.updated != hit.created:
+        return f"{hit.created or '?'}, updated {hit.updated}"
+    return hit.created or "no date"
+
+
+def render(query: str, result: note_search.SearchResult, vault: Any) -> str:
+    if result.outcome == "no_words":
+        return "Nothing to search for: use a few specific words you'd expect in the note."
+    if result.outcome == "unavailable":
+        return (
+            "The note search isn't working right now, so nothing was searched. "
+            f"This doesn't mean there is no note. Grep in {vault} still works."
+        )
+    stale = (
+        f"\n(The index is from {result.stale_since}; newer notes are missing.)"
+        if result.stale_since
+        else ""
+    )
+    if not result.hits:
+        return (
+            f"No note fits {query!r}. Try once with other words the note might use, "
+            f"or say you have nothing written down about it.{stale}"
+        )
+    parts = ["Best match first. These matched on words, so some may be off the subject."]
+    for n, hit in enumerate(result.hits, start=1):
+        parts.append(f"{n}. {hit.title} ({_dates(hit)})\n   {hit.path}")
+        parts.extend(f"   > {line}" for line in hit.lines)
+    parts.append(f"Read the file for the whole note.{stale}")
+    return "\n".join(parts)
+
+
+def build(
+    cfg: Config, *, may_see_notes: MaySeeNotes, personae: Personae | None = None
+) -> list[SdkMcpTool[Any]]:
+    agent = (personae or placeholder_personae()).agent.name
+
+    @tool(
+        name="search_notes",
+        description=(
+            f"Search {agent}'s own notes and get the best matches: title, date, the "
+            f"passage that fits and the file to read. Use it before answering when a "
+            f"message leans on something from before, or before stating a fact about "
+            f"the person, their house or their projects. Search with 2 to 6 words the "
+            f"note itself would contain, not the person's phrasing. At most two "
+            f"searches per message."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Words expected in the note"},
+                "limit": {
+                    "type": "integer",
+                    "description": (
+                        f"How many notes (default {note_search.DEFAULT_LIMIT}, "
+                        f"at most {note_search.MAX_LIMIT})"
+                    ),
+                },
+            },
+            "required": ["query"],
+        },
+    )
+    async def search_notes(args: dict) -> dict:
+        if not may_see_notes():
+            return _ok(REFUSAL)
+        query = str(args.get("query") or "").strip()
+        try:
+            limit = int(args["limit"])
+        except (KeyError, TypeError, ValueError):
+            limit = None
+        result = await note_search.search_notes(
+            query, cfg.speaking.get("cue_runner") or {}, mind_dir=cfg.mind_dir, limit=limit
+        )
+        # Someone else may have joined the conversation during the search.
+        if not may_see_notes():
+            return _ok(REFUSAL)
+        return _ok(render(query, result, cfg.mind_dir / "cortex-memory"))
+
+    return [search_notes]
+
+
+__all__ = ["MaySeeNotes", "REFUSAL", "build", "render"]

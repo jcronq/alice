@@ -82,6 +82,8 @@ class BackgroundTaskCompleteEvent:
     #: The turn that started this job was allowed to see private vault
     #: notes, so the turn that delivers its result is too.
     may_look_up: bool = False
+    #: Whether that turn could use ``search_notes``.
+    may_search: bool = False
 
 
 class BackgroundTaskCompletionSource:

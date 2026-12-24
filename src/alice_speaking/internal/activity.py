@@ -384,6 +384,7 @@ _TOOL_PHRASES = {
     "read_notes": "Reading notes",
     "read_thoughts": "Reading notes",
     "read_memory": "Looking through memory",
+    "search_notes": "Looking through her notes",
     "read_directive": "Reviewing instructions",
     "write_directive": "Updating instructions",
     "resolve_surface": "Wrapping up a note",
