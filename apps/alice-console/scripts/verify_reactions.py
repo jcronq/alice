@@ -82,6 +82,8 @@ async def login(page, base):
     await page.click('.login-form button[type="submit"]')
     await page.wait_for_selector("#profileBtn", timeout=10000)
     await page.locator(".chat-log.react-on").wait_for(timeout=10000)
+    # Messages are redrawn, and move, once the markdown library is there.
+    await page.wait_for_function("() => document.querySelector('alice-chat')?._marked", timeout=10000)
 
 
 async def run(base: str, site: str, cfg: Config, out: Path) -> list[str]:
@@ -129,12 +131,7 @@ async def run(base: str, site: str, cfg: Config, out: Path) -> list[str]:
 
         async def centre(loc):
             await loc.scroll_into_view_if_needed()
-            b = None
-            for _ in range(50):   # until it stops moving, else the press lands on a neighbour
-                was, b = b, await loc.bounding_box()
-                if b and b == was:
-                    break
-                await page.wait_for_timeout(100)
+            b = await loc.bounding_box()
             return b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
 
         async def hold(loc, ms=750):

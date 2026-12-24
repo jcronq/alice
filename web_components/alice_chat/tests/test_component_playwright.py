@@ -283,7 +283,7 @@ def test_component_boots_sends_and_renders_reply(test_host, tmp_path):
             page.on("console", lambda m: errors.append(f"console:{m.type}:{m.text}")
                     if m.type == "error" else None)
 
-            page.goto(test_host, wait_until="networkidle")
+            page.goto(test_host)
             # Element should be upgraded and visible.
             page.wait_for_selector("alice-chat", state="visible", timeout=10_000)
 
@@ -372,7 +372,7 @@ def test_queued_send_renders_once(test_host, kind):
         except Exception as e:
             pytest.skip(f"chromium unavailable: {e}")
         page = browser.new_page()
-        page.goto(f"{test_host}/q/{kind}", wait_until="networkidle")
+        page.goto(f"{test_host}/q/{kind}")
         page.wait_for_function("() => document.querySelector('alice-chat')?.shadowRoot?.querySelector('.chat-log')")
         send = """(t) => { const sr = document.querySelector('alice-chat').shadowRoot;
             sr.querySelector('textarea').value = t; sr.querySelector('form').requestSubmit(); }"""
@@ -388,6 +388,30 @@ def test_queued_send_renders_once(test_host, kind):
             .querySelectorAll('.chat-bubble.jason .body')].map(b => b.textContent.trim())""")
         browser.close()
     assert texts == [f"first {kind}", f"queued {kind}"], texts
+
+
+def test_messages_drawn_before_markdown_loads_are_redrawn(test_host):
+    """On a slow first load the history can beat marked.min.js: the messages
+    stayed roughly drawn (no lists, no paragraphs) until the page was reloaded."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+        except Exception as e:
+            pytest.skip(f"chromium unavailable: {e}")
+        page = browser.new_page()
+        held = []
+        page.route("**/marked.min.js", lambda route: held.append(route))
+        page.route("**/api/q/plain*", lambda route: route.fulfill(json={"messages": [
+            {"from": "alice", "at": "2026-12-19T21:43:00-0500", "text": "Checks:\n\n- one\n- two"}]}))
+        page.goto(f"{test_host}/q/plain", wait_until="commit")
+        body = page.locator("alice-chat .chat-bubble .body")
+        body.wait_for(timeout=10_000)
+        assert held and body.locator("li").count() == 0
+        held[0].continue_()
+        body.locator("li", has_text="two").wait_for(timeout=10_000)
+        browser.close()
 
 
 def test_resend_of_old_text_keeps_fresh_echo(test_host):
