@@ -63,6 +63,10 @@ MIN_QUERY_WORDS = 2
 #: the vault fits gets no packet. Tuned on a vault of about 7,500 notes; BM25 scores
 #: are lower in a small vault, so set ``cue_runner.min_score`` there.
 MIN_SCORE = 14.0
+#: ``min_score`` is for messages of up to this many searchable words and grows
+#: in proportion after that (twice as long, twice the score). Every word adds
+#: to the score, so a long message would pass on common words alone.
+FULL_SCORE_WORDS = 8
 #: Search with at most this many distinct words, so a pasted wall of text
 #: stays inside the time budget.
 _MAX_QUERY_WORDS = 64
@@ -425,9 +429,11 @@ def _search(
 
     A note's score is its BM25 score for the message plus
     ``CONTEXT_WEIGHT`` times its score for the previous reply, times its
-    folder's weight. A note is kept if it scores ``min_score`` or contains
-    every word of the message.
+    folder's weight. A note is kept if it scores ``min_score``, raised for
+    long messages (see ``FULL_SCORE_WORDS``), or contains every word of the
+    message.
     """
+    min_score *= max(1.0, len(query_words) / FULL_SCORE_WORDS)
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         def bm25(words: list[str]) -> dict[int, float]:
