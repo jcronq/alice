@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from core.forge_repos import primary_repo as _primary_repo
+from core.version import version
 import asyncio
 import datetime as dt
 import json
@@ -156,6 +157,7 @@ def create_app(paths: Paths | None = None) -> FastAPI:
     # without each route having to thread it through. Templates
     # use ``{{ personae.agent.name }}`` etc.
     templates.env.globals["personae"] = personae
+    templates.env.globals["alice_version"] = version()
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 

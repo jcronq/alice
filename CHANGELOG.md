@@ -1,0 +1,66 @@
+# What's new in Alice
+
+Written for the people who run Alice. Each release says what is new, what
+changes for you, and what you have to do. `alice-update` shows you the parts
+you don't have yet before it changes anything.
+
+Version numbers: the last number goes up for fixes, the middle one for new
+features, and the first one when an update needs real work from you.
+
+## 0.43.0 - not released yet
+
+Everything since 0.42.0, which came out in May 2026.
+
+### Security fix
+
+If Alice runs on ChatGPT or another model through pi, and is in a Signal group
+chat, **update soon**. Her permission check did not run there, so anyone in the
+group could get her to run commands on your computer. Until you have updated,
+take her out of group chats. Alice on Claude was not affected.
+
+### What's new
+
+- **Safe updates.** `alice-update` shows what changed, asks, backs up, updates,
+  and goes back to the old version by itself if the new one is not healthy.
+  `alice-update --rollback` undoes the last update.
+- **Conversations hold together better.** She picks up where she left off after
+  a restart, answers requests that a restart cut off, and you can refine a job
+  while she is still working on it. On Signal she no longer leaves a question
+  hanging, and gives a thumbs up when there is nothing to add.
+- **More ways to reach her.** Signal group chats, Note to Self if she shares
+  your own number, Gmail, and a network connection for apps you write yourself.
+- **Signal shortcuts** such as `/status` and `/recall`. For now they only work
+  in the author's own setup.
+- **A web console with chat and voice, and a status page.** Both are in the
+  code, but the installer does not set them up yet, and they take some skill
+  with Linux to run. See `docs/user/optional-features.md`.
+- **A memory worker** that files and tidies her notes separately from her
+  thinking, plus better recall when she answers you.
+- **More choice of model.** ChatGPT/Codex subscriptions, models on your own
+  hardware through the built-in LiteLLM proxy, and names like `opus-latest`
+  that follow the newest Claude model.
+
+### What changes for you
+
+- Alice now runs as one container called `alice`, plus two small helper
+  containers, `alice-litellm` and `alice-litellm-db`.
+- Her models are listed in `config/model.yml` in her mind. The update writes
+  this file for you, with the models you were already using.
+- She no longer assumes which GitHub repositories are yours.
+- Smart-home control through the cozylobe add-on is no longer built in for
+  everyone. If you had it, `alice-deploy` stops and tells you how to keep it.
+- Your copy of the code moves from following every change to following releases.
+
+### What you have to do
+
+- If you use Alice's GitHub features, set `ALICE_FORGE_REPOS` and
+  `ALICE_TRUSTED_AUTHORS` in `~/.config/alice/alice.env`.
+- Keep Alice on a network you trust. Anyone who can reach ports 7777, 8080 and
+  4000 on her machine can read her activity, send Signal messages as her, or
+  use your models. A firewall that only lets your own devices in is enough.
+- Set your own `LITELLM_MASTER_KEY` (starting with `sk-`) and
+  `LITELLM_UI_PASSWORD` in `alice.env`. The built-in ones are public.
+
+## 0.42.0 - 2026-05-15
+
+The first numbered version.

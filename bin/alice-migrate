@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""alice-migrate: bring an owner's settings and mind up to this release.
+
+Normally run by alice-update, with Alice stopped. Two jobs:
+
+1. Run each script in migrations/ that this install has not had yet, and
+   record it. Settings and mind are recorded separately (the mind can move
+   to another machine without the settings file).
+2. Refresh the files Alice ships into the mind (CLAUDE.md, prompts, skills,
+   examples). A file the owner never touched is replaced; a file the owner
+   changed is left alone and the new one is saved beside it.
+
+It never touches notes, memory or persona files; see SHIPPED below.
+
+    alice-migrate --mind DIR --env-file FILE --backup DIR [--dry-run]
+    alice-migrate --undo DIR          put back what the run saved in DIR changed
+    alice-migrate --record-shipped    (release script) remember template hashes
+
+Every write is journaled in the backup directory before it happens, so
+--undo works even after a crash part-way through. Standard library only: it
+runs on the owner's machine, not in the container.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import fnmatch
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# The only mind files a release may refresh. Everything else in the scaffold
+# (IDENTITY, SOUL, USER, MEMORY, personae.yml, cortex-memory/, inner/, daily
+# notes) belongs to the owner from the moment it is created.
+SHIPPED = (
+    "AGENTS.md",
+    "CLAUDE.md",
+    "HEMISPHERES.md",
+    "prompts/*",
+    ".claude/skills/*",
+    ".githooks/*",
+    "config/*.example",
+    "memory/EVENTS-SCHEMA.md",
+)
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+
+
+def atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
+    path = Path(os.path.realpath(path))  # write through a symlink, not over it
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if mode is None:
+        mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+    tmp = path.with_name(path.name + ".alice-tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+class Journal:
+    """What changed, saved before each change."""
+
+    def __init__(self, backup: Path):
+        self.dir = backup
+        self.file = backup / "journal.json"
+        self.entries: list[dict] = read_json(self.file, [])
+
+    def record(self, path: Path, after: bytes) -> None:
+        """`after` lists everything we ever put there, so a crash between
+        journaling and writing is not mistaken for an owner's edit."""
+        for entry in self.entries:
+            if entry["path"] == str(path):
+                entry["after"].append(sha(after))
+                self._save()
+                return
+        entry = {"path": str(path), "after": [sha(after)], "before": None}
+        if path.exists():
+            saved = self.dir / "files" / str(len(self.entries))
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, saved)
+            entry["before"] = saved.name
+        self.entries.append(entry)
+        self._save()
+
+    def _save(self) -> None:
+        atomic_write(self.file, json.dumps(self.entries, indent=1).encode(), 0o600)
+
+    def undo(self) -> list[str]:
+        kept = []
+        for entry in reversed(self.entries):
+            path = Path(entry["path"])
+            before = None
+            if entry["before"] is not None:
+                before = (self.dir / "files" / entry["before"]).read_bytes()
+            now = path.read_bytes() if path.exists() else None
+            if now == before:
+                continue
+            if now is None:
+                continue  # the owner deleted it since; leave it deleted
+            if sha(now) not in entry["after"]:
+                # The owner edited it after the update. Theirs wins.
+                if before is not None:
+                    atomic_write(path.with_name(path.name + ".before-update"), before,
+                                 path.stat().st_mode & 0o777)
+                kept.append(str(path))
+            elif before is None:
+                path.unlink()
+            else:
+                atomic_write(path, before)
+        # Done: a second --undo must not mistake restored files for edits.
+        if self.file.exists():
+            os.replace(self.file, self.dir / "journal.undone.json")
+        return kept
+
+
+class Context:
+    """What a migration may do. There is deliberately no "overwrite"."""
+
+    def __init__(self, mind: Path, env_file: Path, release: str,
+                 journal: Journal | None):
+        self.mind = mind
+        self.env_file = env_file
+        self.release = release
+        self._journal = journal  # None = dry run
+        self.changes: list[str] = []
+        self.notes: list[str] = []
+
+    def note(self, text: str) -> None:
+        """Tell the owner something they need to know or do."""
+        self.notes.append(text)
+
+    def _write(self, path: Path, data: bytes, mode: int | None = None) -> None:
+        if self._journal is not None:
+            self._journal.record(path, data)
+            atomic_write(path, data, mode)
+
+    # -- settings (alice.env) ------------------------------------------------
+
+    def env(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        if self.env_file.exists():
+            for line in self.env_file.read_text().splitlines():
+                m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)=(.*)$", line)
+                if m:
+                    value = m.group(2).strip()
+                    if value[:1] in ("'", '"'):
+                        value = value[1:].split(value[0], 1)[0]
+                    else:
+                        value = re.split(r"\s+#|^#", value)[0].strip()
+                    out[m.group(1)] = value
+        return out
+
+    def add_settings(self, values: dict[str, str], why: str) -> None:
+        """Append settings the owner does not have. Existing lines, even
+        blank ones, are never edited."""
+        have = self.env()
+        missing = {k: v for k, v in values.items() if k not in have}
+        if not missing:
+            return
+        text = self.env_file.read_text() if self.env_file.exists() else ""
+        if text and not text.endswith("\n"):
+            text += "\n"
+        text += f"\n# {why} (added by the update to {self.release})\n"
+        text += "".join(f"{k}={v}\n" for k, v in missing.items())
+        self._write(self.env_file, text.encode(),
+                    None if self.env_file.exists() else 0o600)
+        self.changes.append(f"settings: added {', '.join(missing)}")
+
+    def fill_blank_setting(self, key: str, value: str) -> None:
+        """Give a value to a setting that is present but empty, for when a
+        release changes what empty means."""
+        if self.env().get(key) != "":
+            return
+        text = re.sub(rf"(?m)^(\s*(?:export\s+)?{re.escape(key)}=)\s*(?:''|\"\")?[ \t]*$",
+                      rf"\g<1>{value}", self.env_file.read_text())
+        self._write(self.env_file, text.encode())
+        self.changes.append(f"settings: {key} was empty, now {value}")
+
+    # -- mind ----------------------------------------------------------------
+
+    def add_file(self, rel: str, content: str) -> bool:
+        """Create a file in the mind. Does nothing if one is there."""
+        path = self.mind / rel
+        if path.exists() or path.is_symlink():
+            return False
+        self._write(path, content.encode())
+        self.changes.append(f"mind: added {rel}")
+        return True
+
+
+# ---------------------------------------------------------------------------
+
+
+def load_migrations(directory: Path) -> list:
+    mods = []
+    for path in sorted(directory.glob("[0-9][0-9][0-9][0-9]_*.py")):
+        spec = importlib.util.spec_from_file_location(f"alice_migration_{path.stem}", path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(mod)
+        if mod.SCOPE not in ("settings", "mind"):
+            raise SystemExit(f"alice-migrate: {path.name}: SCOPE must be settings or mind")
+        mod.ID = path.stem
+        mods.append(mod)
+    return mods
+
+
+def is_shipped(rel: str) -> bool:
+    return any(fnmatch.fnmatchcase(rel, pattern) for pattern in SHIPPED)
+
+
+def shipped_templates() -> dict[str, Path]:
+    base = ROOT / "templates" / "mind-scaffold"
+    return {
+        p.relative_to(base).as_posix(): p
+        for p in sorted(base.rglob("*"))
+        if p.is_file() and is_shipped(p.relative_to(base).as_posix())
+    }
+
+
+def once_had(mind: Path, rel: str) -> bool:
+    """Did the mind's own git history ever contain this path?"""
+    done = subprocess.run(
+        ["git", "-C", str(mind), "log", "-1", "--format=%H", "--", rel],
+        capture_output=True, text=True,
+    )
+    return done.returncode == 0 and bool(done.stdout.strip())
+
+
+def refresh_shipped(ctx: Context, ledger: dict, known: dict[str, list[str]]) -> None:
+    seen = ledger.setdefault("shipped", {})
+    for rel, template in shipped_templates().items():
+        new = template.read_bytes()
+        path = ctx.mind / rel
+        last = seen.get(rel)
+        if not path.exists():
+            if last is None and not once_had(ctx.mind, rel):
+                ctx._write(path, new, template.stat().st_mode & 0o777)
+                ctx.changes.append(f"mind: added {rel}")
+        else:
+            current = path.read_bytes()
+            if current == new or last == sha(new):
+                pass  # already current, or nothing new since we last offered
+            elif sha(current) in known.get(rel, []):
+                ctx._write(path, new)
+                ctx.changes.append(f"mind: updated {rel} (you had not changed it)")
+            else:
+                beside = path.with_name(f"{path.name}.new-{ctx.release}")
+                if not beside.exists():
+                    ctx._write(beside, new)
+                ctx.changes.append(
+                    f"mind: kept your {rel}; the new version is beside it as {beside.name}")
+        seen[rel] = sha(new)
+
+
+def migrate(mind: Path, env_file: Path, release: str, backup: Path | None,
+            migrations: Path, known: dict[str, list[str]]) -> Context:
+    journal = Journal(backup) if backup else None
+    ctx = Context(mind, env_file, release, journal)
+    paths = {
+        "settings": env_file.parent / "migrations.json",
+        "mind": mind / ".alice" / "migrations.json",
+    }
+    ledgers = {scope: read_json(p, {}) for scope, p in paths.items()}
+
+    def save(scope: str) -> None:
+        data = (json.dumps(ledgers[scope], indent=1, sort_keys=True) + "\n").encode()
+        if not paths[scope].exists() or paths[scope].read_bytes() != data:
+            ctx._write(paths[scope], data)
+
+    for mod in load_migrations(migrations):
+        applied = ledgers[mod.SCOPE].setdefault("applied", {})
+        if mod.ID in applied:
+            continue
+        ctx.changes.append(f"- {mod.DESCRIPTION}")
+        mod.migrate(ctx)
+        applied[mod.ID] = {
+            "release": release,
+            "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        }
+        save(mod.SCOPE)
+    refresh_shipped(ctx, ledgers["mind"], known)
+    save("mind")
+    return ctx
+
+
+def record_shipped() -> None:
+    path = ROOT / "migrations" / "shipped-hashes.json"
+    known = read_json(path, {})
+    for rel, template in shipped_templates().items():
+        hashes = known.setdefault(rel, [])
+        digest = sha(template.read_bytes())
+        if digest not in hashes:
+            hashes.append(digest)
+    path.write_text(json.dumps(known, indent=1, sort_keys=True) + "\n")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="alice-migrate", description=__doc__.split("\n")[0])
+    ap.add_argument("--mind", type=Path)
+    ap.add_argument("--env-file", type=Path)
+    ap.add_argument("--backup", type=Path)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--undo", type=Path, metavar="BACKUP")
+    ap.add_argument("--record-shipped", action="store_true")
+    args = ap.parse_args()
+    if args.record_shipped:
+        record_shipped()
+        return 0
+    if args.undo:
+        for path in Journal(args.undo).undo():
+            print(f"kept your newer {path}")
+        return 0
+    if not (args.mind and args.env_file and (args.backup or args.dry_run)):
+        ap.error("need --mind, --env-file and --backup (or --dry-run)")
+    if not args.mind.is_dir():
+        ap.error(f"no mind directory at {args.mind}")
+    ctx = migrate(
+        args.mind, args.env_file, (ROOT / "VERSION").read_text().strip(),
+        None if args.dry_run else args.backup, ROOT / "migrations",
+        read_json(ROOT / "migrations" / "shipped-hashes.json", {}),
+    )
+    for line in ctx.changes:
+        print(line)
+    for line in ctx.notes:
+        print(f"NOTE: {line}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
