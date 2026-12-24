@@ -77,7 +77,7 @@ PUBLIC = {
     "/", "/login", "/login.js", "/passkey.js", "/login/passkey/options",
     "/login/passkey/verify", "/logout", "/healthz", "/favicon.ico",
     "/setup", "/setup.js", "/setup/passkey/options", "/setup/passkey/verify",
-    "/style.css", "/app.js", "/nav.js", "/connection.js", "/account.js", "/voice_config.js", "/pi_models_form.js",
+    "/style.css", "/app.js", "/nav.js", "/review.js", "/model_notes.js", "/connection.js", "/account.js", "/voice_config.js", "/pi_models_form.js",
     "/inference_cache.js", "/inference_cache.css",
     "/manifest.webmanifest", "/apple-touch-icon.png", "/icons/icon-192.png",
     "/icons/icon-512.png", "/icons/icon-maskable-512.png",
@@ -103,7 +103,7 @@ def _flat_routes(routes):
 
 def test_public_allowlist_is_explicit():
     assert sec.PUBLIC_PATHS == PUBLIC
-    assert sec.PUBLIC_PREFIXES == ("/shared/alice-chat/",)
+    assert sec.PUBLIC_PREFIXES == ("/shared/alice-chat/", "/review/")
 
 
 def test_every_route_needs_a_session_except_allowlist(auth):

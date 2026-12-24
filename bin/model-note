@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# model-note — add or update our notes on an AI model (model-note --help).
+#
+# Notes: $ALICE_MIND/inner/models/<model>.yaml, else ~/alice-mind/inner/models/.
+# The console's "Model notes" page reads the same files. The implementation is
+# apps/alice-console/backend/model_notes.py, shared with that page.
+
+set -u
+
+APP="$(cd "$(dirname "$(readlink -f "$0")")/../apps/alice-console" && pwd)" || exit 2
+PY="$(command -v python3)" || { echo "[model-note] no python3 available" >&2; exit 2; }
+export PYTHONPATH="$APP${PYTHONPATH:+:$PYTHONPATH}"
+
+exec "$PY" -c 'import sys; from backend.model_notes import main; sys.exit(main())' "$@"

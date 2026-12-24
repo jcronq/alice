@@ -23,6 +23,8 @@ take her out of group chats. Alice on Claude was not affected.
 - **Safe updates.** `alice-update` shows what changed, asks, backs up, updates,
   and goes back to the old version by itself if the new one is not healthy.
   `alice-update --rollback` undoes the last update.
+- **Model notes.** A page in the console with every AI model you have tried and
+  which one suits which job. Alice's workers fill it in as they test models.
 - **Conversations hold together better.** She picks up where she left off after
   a restart, answers requests that a restart cut off, and you can refine a job
   while she is still working on it. On Signal she no longer leaves a question
