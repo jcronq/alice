@@ -704,9 +704,6 @@ class TurnRunner:
         gating cheap for the common ``cue_runner.enabled = False``
         path.
         """
-        if self._conversation_only():
-            # A guest's question must not pull private notes into the prompt.
-            return CueContext(text="", candidates=[])
         cue_cfg = self._cfg.speaking.get("cue_runner", {})
         if not cue_cfg.get("enabled", False):
             return CueContext(text="", candidates=[])

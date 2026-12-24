@@ -317,8 +317,8 @@ def test_daemon_sends_only_staged_copies(home, photo, tmp_path) -> None:
     assert home.signal.files == [(HERE, "POSTED")]
 
 
-@pytest.mark.parametrize("sender, looked_up", [(GUEST, 0), (OWNER, 1)])
-def test_no_vault_lookup_for_a_guest(home, monkeypatch, sender, looked_up) -> None:
+@pytest.mark.parametrize("group, looked_up", [(True, 0), (False, 1)])
+def test_no_vault_lookup_in_a_group(home, monkeypatch, group, looked_up) -> None:
     asked = []
 
     async def build(query, *_a, **_k):
@@ -331,8 +331,9 @@ def test_no_vault_lookup_for_a_guest(home, monkeypatch, sender, looked_up) -> No
 
     monkeypatch.setattr(turn_runner_module, "build_cue_context", build)
     monkeypatch.setattr(turn_runner_module, "make_kernel", lambda *_a, **_k: Kernel())
-    home.cfg.speaking["cue_runner"] = {"enabled": True}
-    asyncio.run(home.message("Alice, what do you know?", sender=sender, name="X", group=True))
+    home.cfg.speaking["cue_runner"] = {"enabled": True, "private_principals": ["robin"]}
+    who = {"sender": GUEST, "name": "Sam", "group": True} if group else {}
+    asyncio.run(home.message("Alice, what do you know about boilers?", **who))
     assert len(asked) == looked_up
 
 
