@@ -98,6 +98,14 @@ def _speaks_to(text: str, display_name: str) -> bool:
     )
 
 
+def meant_for_someone_else(text: str, display_name: str, others: Iterable[str]) -> bool:
+    """``text`` is addressed to one of ``others`` ("Casey, …") and doesn't
+    name ``display_name`` at all."""
+    return not _names(text, display_name) and any(
+        _speaks_to(text, o) for o in others if o != display_name
+    )
+
+
 def is_follow_up(
     *,
     body: str,

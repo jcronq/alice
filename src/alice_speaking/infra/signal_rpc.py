@@ -88,6 +88,17 @@ class Attachment:
 
 
 @dataclass
+class InboundReaction:
+    """An emoji put on (or taken off) a message, as it came in."""
+
+    emoji: str
+    # Every address the envelope gives for the author of that message.
+    target_authors: tuple[str, ...]
+    target_timestamp: int
+    removed: bool = False
+
+
+@dataclass
 class SignalEnvelope:
     timestamp: int
     source: str
@@ -114,6 +125,8 @@ class SignalEnvelope:
     # Group display name when the envelope carries it (newer signal-cli
     # emits ``groupInfo.groupName``); else resolved via ``listGroups``.
     group_name: str = ""
+    # Set when this is a reaction, not a message: ``body`` is then empty.
+    reaction: Optional[InboundReaction] = None
 
 
 def _group_target(recipient: str) -> Optional[str]:
@@ -201,8 +214,9 @@ class SignalRPC:
         recipient: str,
         text: str,
         attachments: Optional[list[str]] = None,
-    ) -> None:
+    ) -> list[int]:
         """Send a Signal message, optionally with one or more attachments.
+        Returns the Signal timestamp of each part that was sent.
 
         ``attachments`` is a list of filesystem paths visible **inside the
         signal-cli daemon's container**. Cross-container path resolution
@@ -215,6 +229,7 @@ class SignalRPC:
         """
         chunks = _chunk(text, _CHUNK_LIMIT)
         total = len(chunks)
+        sent: list[int] = []
         for i, chunk in enumerate(chunks, start=1):
             payload = f"({i}/{total}) {chunk}" if total > 1 else chunk
             params: dict[str, Any] = {
@@ -235,8 +250,10 @@ class SignalRPC:
             ts = _response_timestamp(resp)
             if ts is not None:
                 self._outbound_ts.append((recipient, ts))
+                sent.append(ts)
             if self.note_to_self and _same_account(recipient, self.account):
                 self._remember_self_send(payload, resp)
+        return sent
 
     def sent_message_timestamps(self, recipient: str, since_ms: int) -> set[int]:
         """Signal timestamps of messages we sent to ``recipient`` at/after
@@ -278,7 +295,7 @@ class SignalRPC:
         sender themselves and the recipient (where the reaction is
         delivered) is the same number.
         """
-        await self._rpc(
+        resp = await self._rpc(
             "sendReaction",
             {
                 "account": self.account,
@@ -289,6 +306,9 @@ class SignalRPC:
             },
             request_id="react",
         )
+        ts = _response_timestamp(resp)
+        if ts is not None and self.note_to_self and _same_account(recipient, self.account):
+            self._sent_ts.append(ts)
 
     async def start_typing(self, recipient: str) -> None:
         """Kick off a 10s typing heartbeat for the recipient."""
@@ -347,6 +367,8 @@ class SignalRPC:
         if env.timestamp in self._sent_ts:
             log.info("note-to-self: dropping echo of our own send (ts=%s)", env.timestamp)
             return False
+        if env.reaction is not None:
+            return True  # never answered with a reaction, so it can't loop
         for sent_at, text in self._sent_texts:
             if now - sent_at <= _SELF_SENT_TEXT_WINDOW_S and text == env.body:
                 log.info("note-to-self: dropping echo of our own text (ts=%s)", env.timestamp)
@@ -518,7 +540,8 @@ def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[Sig
     with no dataMessage, etc.) or malformed JSON. A message qualifies if
     it has a source, a timestamp, and EITHER text body OR at least one
     attachment — image-only messages are valid inbound; we don't drop
-    them just because the body is empty.
+    them just because the body is empty. A reaction qualifies too; it
+    comes back with ``reaction`` set and nothing else to act on.
 
     When ``account`` is given (Note-to-Self enabled) one extra shape is
     accepted: a ``syncMessage.sentMessage`` that the owner sent from another
@@ -544,11 +567,17 @@ def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[Sig
             data_msg = sent
             ts = sent.get("timestamp", ts)
             from_self_sync = True
+    reaction = None
+    if data_msg.get("reaction"):
+        reaction = _parse_reaction(data_msg["reaction"])
+        if reaction is None:
+            return None
+        data_msg = {k: data_msg.get(k) for k in ("groupInfo", "groupV2")}
     body = data_msg.get("message") or ""
     attachments = _parse_attachments(data_msg.get("attachments") or [])
     if not source or ts is None:
         return None
-    if not body and not attachments:
+    if not body and not attachments and reaction is None:
         # Nothing to act on — ignore the envelope.
         return None
     # Group context only for real inbound dataMessages — a Note-to-Self
@@ -567,6 +596,28 @@ def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[Sig
         quote_text=_quote_text(data_msg.get("quote")),
         mention_spans=_parse_mention_spans(data_msg.get("mentions")),
         group_name=_group_name(data_msg) if group_id else "",
+        reaction=reaction,
+    )
+
+
+def _parse_reaction(raw: Any) -> Optional[InboundReaction]:
+    """signal-cli's ``JsonReaction``: ``emoji``, ``targetAuthor`` (plus
+    ``…Number`` / ``…Uuid``), ``targetSentTimestamp``, ``isRemove``."""
+    if not isinstance(raw, dict):
+        return None
+    ts = raw.get("targetSentTimestamp")
+    if isinstance(ts, bool) or not isinstance(ts, int):
+        return None
+    authors = (
+        raw.get(k) for k in ("targetAuthorNumber", "targetAuthor", "targetAuthorUuid")
+    )
+    return InboundReaction(
+        emoji=str(raw.get("emoji") or ""),
+        target_authors=tuple(
+            dict.fromkeys(a.strip() for a in authors if isinstance(a, str) and a.strip())
+        ),
+        target_timestamp=ts,
+        removed=raw.get("isRemove") is True,
     )
 
 

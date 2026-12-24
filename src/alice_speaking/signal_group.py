@@ -246,6 +246,8 @@ class HistoryEntry:
     body: str
     from_alice: bool = False
     source: str = ""
+    # ``body`` describes an emoji reaction; nobody wrote it.
+    reaction: bool = False
 
 
 class GroupHistory:
@@ -271,11 +273,17 @@ class GroupHistory:
         at: Optional[float] = None,
         from_alice: bool = False,
         source: str = "",
+        reaction: bool = False,
     ) -> HistoryEntry:
         at = time.time() if at is None else at
         buf = self._buf.setdefault(group_id, collections.deque(maxlen=self._max))
         entry = HistoryEntry(
-            at=at, sender_name=sender_name, body=body or "", from_alice=from_alice, source=source
+            at=at,
+            sender_name=sender_name,
+            body=body or "",
+            from_alice=from_alice,
+            source=source,
+            reaction=reaction,
         )
         buf.append(entry)
         if from_alice:
@@ -284,6 +292,17 @@ class GroupHistory:
 
     def alice_spoke_at(self, group_id: str) -> Optional[float]:
         return self._alice_last.get(group_id)
+
+    def find(self, group_id: str, timestamp_ms: int) -> Optional[HistoryEntry]:
+        """The member's message sent at ``timestamp_ms``, if still held."""
+        return next(
+            (
+                e
+                for e in self._buf.get(group_id, ())
+                if round(e.at * 1000) == timestamp_ms and not (e.from_alice or e.reaction)
+            ),
+            None,
+        )
 
     def recent(
         self,
@@ -308,7 +327,8 @@ class GroupHistory:
 def render_history(entries: list[HistoryEntry]) -> list[dict]:
     """Template-friendly dicts for the group turn prompt."""
     out = []
-    for e in entries:
+    # A reaction is filed when Alice sees it, after messages newer than it.
+    for e in sorted(entries, key=lambda e: e.at) if any(e.reaction for e in entries) else entries:
         body = " ".join((e.body or "").split())
         if len(body) > _HISTORY_BODY_CHARS:
             body = body[: _HISTORY_BODY_CHARS - 1] + "…"
@@ -675,6 +695,7 @@ class GroupStore:
                             body=str(rec.get("body") or ""),
                             from_alice=bool(rec.get("from_alice")),
                             source=str(rec.get("source") or ""),
+                            reaction=rec.get("action") == "reaction",
                         ),
                         str(rec.get("action") or ""),
                     )
