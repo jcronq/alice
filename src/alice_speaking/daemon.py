@@ -268,6 +268,7 @@ class SpeakingDaemon:
                 signal_client=self.signal,
                 inbound_journal=self._inbound_journal,
                 group_store_dir=cfg.state_dir / "signal-groups",
+                reaction_log_path=cfg.state_dir / "signal-reactions.json",
             )
             self.signal_transport._outbound_only = cfg.signal_outbound_only
         self.dedup = DedupStore(cfg.seen_path)
@@ -3216,6 +3217,8 @@ class SpeakingDaemon:
         if target is None or self.signal_transport is None:
             raise RuntimeError("react only works while answering a Signal message")
         channel, author, timestamp = target
+        if not timestamp:
+            raise RuntimeError("this turn was started by a reaction; there is no message to react to")
         # Set even if the send fails: she chose this emoji over a 👍.
         self._turn_reacted_ts = timestamp
         ok = await self.signal_transport.react(
