@@ -3510,6 +3510,24 @@ def speaker_note(speaker: str | None) -> str:
     return f"(Speaker: {speaker.capitalize()}, identified by voice.)"
 
 
+def _plain_mentions(text: str) -> str:
+    """core.mentions.plain_mentions, loaded by path like model_aliases.py."""
+    global _MENTIONS
+    if _MENTIONS is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "alice_console_mentions",
+            Path(__file__).resolve().parents[3] / "src/core/mentions.py",
+        )
+        _MENTIONS = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_MENTIONS)
+    return _MENTIONS.plain_mentions(text)
+
+
+_MENTIONS: Any = None
+
+
 def _podman_prompt(
     text: str, attachments: list[dict[str, Any]] | None, *, voice: bool = False,
     speaker: str | None = None, reply: dict[str, str] | None = None,
@@ -3523,6 +3541,8 @@ def _podman_prompt(
     notes = "\n".join(n for n in (about_note(about),
                                    reply_note(reply.get("reply_label"), reply.get("reply_quote")),
                                    CHAT_VOICE_NOTE if voice else "", speaker_note(speaker)) if n)
+    # The todo, the quoted reply and the file names may be anybody's words.
+    notes = _plain_mentions(notes)
     prompt = f"{notes}\n{text}" if notes and text else text
     if attachments:
         vf = _video_frames_mod()
@@ -3534,7 +3554,7 @@ def _podman_prompt(
             )
             if a.get("video") is not None and vf is not None:
                 lines.extend(vf.describe_for_prompt(a, _container_attach_path))
-        suffix = "\n\nAttachments (readable paths, may be empty if not needed):\n" + "\n".join(lines)
+        suffix = "\n\nAttachments (readable paths, may be empty if not needed):\n" + _plain_mentions("\n".join(lines))
         prompt = (prompt + suffix) if prompt else suffix.lstrip("\n")
     return prompt
 

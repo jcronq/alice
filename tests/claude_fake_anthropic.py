@@ -25,6 +25,8 @@ class FakeAnthropic:
     def __init__(self, script: list[Any]) -> None:
         self.script = list(script)
         self.requests: list[dict] = []
+        # Those, and the ones of workers and other sessions without her tools.
+        self.all_requests: list[dict] = []
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -50,6 +52,7 @@ class FakeAnthropic:
                 if not self.path.split("?")[0].endswith("/v1/messages"):
                     return self._answer(b'{"input_tokens": 1}', "application/json")
                 body = json.loads(raw)
+                outer.all_requests.append(body["messages"])
                 names = {t.get("name") for t in body.get("tools") or []}
                 step: dict = {"text": "ok"}
                 if "mcp__alice__send_message" in names:

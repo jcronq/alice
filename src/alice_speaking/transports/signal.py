@@ -40,6 +40,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Optional
 
+from core.mentions import own_mentions
+
 from .. import signal_group, silent_ack
 from ..infra.signal_rpc import SignalEnvelope
 from ..internal.inbound_journal import JournaledQueue
@@ -360,8 +362,10 @@ class SignalTransport:
         sender_name: str,
         stamp: str,
         batch: list[SignalEvent],
+        own: bool = False,
     ) -> str:
         """Compose the per-turn prompt for one or more Signal envelopes.
+        ``own``: the owner wrote them, so their file references work.
 
         Body lives in
         ``prompts/templates/speaking/turn.signal.md.j2``
@@ -377,7 +381,8 @@ class SignalTransport:
             env = ev.envelope
             messages.append(
                 {
-                    "body": env.body or "(no text — see attachments below)",
+                    "body": (own_mentions(env.body) if own else env.body)
+                    or "(no text — see attachments below)",
                     "attachments": [
                         {
                             "path": att.path,
@@ -549,7 +554,8 @@ class SignalTransport:
                 quote = f'{who}: "{q}"'
             messages.append(
                 {
-                    "body": env.body or "(no text — attachment only)",
+                    "body": (own_mentions(env.body) if ev.actionable else env.body)
+                    or "(no text — attachment only)",
                     "quote": quote,
                     "attachments": [
                         {

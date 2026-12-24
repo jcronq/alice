@@ -47,6 +47,8 @@ take her out of group chats. Alice on Claude was not affected.
 
 - Alice now runs as one container called `alice`, plus two small helper
   containers, `alice-litellm` and `alice-litellm-db`.
+- Writing `@path` to pull a file into the conversation works in your own
+  messages only. In anything else she reads, it is plain text.
 - Her models are listed in `config/model.yml` in her mind. The update writes
   this file for you, with the models you were already using.
 - She no longer assumes which GitHub repositories are yours.

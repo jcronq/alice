@@ -975,9 +975,12 @@ def make_transform(
         old_line = f"  {scrub['from']}: {scrub['old']}"
         new_line = f"  {scrub['from']}: {scrub['new']}"
 
-        def _scrub(e: dict, o=old_line, n=new_line) -> None:
+        # The prompt may have a space after an "@" (see core.mentions).
+        old = re.compile(re.escape(old_line).replace("@", "@ ?"))
+
+        def _scrub(e: dict, o=old, n=new_line) -> None:
             for container, key in store.prompt_strings(e):
-                container[key] = container[key].replace(o, n)
+                container[key] = o.sub(lambda _m: n, container[key])
 
         prev = actions.get(eid)
         actions[eid] = _scrub if prev is None else (lambda e, a=prev, b=_scrub: (a(e), b(e)))

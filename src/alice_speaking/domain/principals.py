@@ -238,6 +238,9 @@ class AddressBook:
         record = self.lookup_by_native(principal.transport, principal.native_id)
         if record is None:
             return
+        if self.lookup_by_id(principal.display_name) not in (None, record):
+            # Names stay unique: people are looked up by them.
+            return
         if principal.display_name and principal.display_name != record.display_name:
             log.debug(
                 "address book: refreshing display_name for %s: %r -> %r",

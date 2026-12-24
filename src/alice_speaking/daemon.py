@@ -212,6 +212,8 @@ def _with_unseen_group_context(daemon: Any, prompt: str) -> str:
     if take is None:
         return prompt
     acl = getattr(daemon, "_current_group_acl", None)
+    if acl is not None and acl.job_report:
+        return prompt
     personae = getattr(daemon, "_personae", None)
     try:
         preamble = take(
@@ -854,7 +856,6 @@ class SpeakingDaemon:
                 sender=self._send_message,
                 current_acl=lambda: self._current_group_acl,
             ),
-            conversation_only_getter=lambda: _conversation_only(self),
             # Plan-pi Phase C: kernel cwd swaps to the per-hemisphere
             # rendered skills dir; the agent retains read access to
             # the mind via add_dirs so skill bodies referencing
