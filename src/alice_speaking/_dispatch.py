@@ -37,6 +37,7 @@ from . import worker_report as worker_report_module
 from .domain.turn_log import new_turn
 from .internal import activity as activity_module
 from .pipeline.quiet_hours import is_quiet_hours
+from .retrieval import cue_query
 from .transports import ChannelRef, DaemonContext, OutboundMessage
 
 
@@ -659,8 +660,23 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 sender_name=sender_name, stamp=stamp, batch=batch
             )
             prompt = _with_outbound_awareness(ctx, prompt, source, turn_id)
+        # Group replies are read by other people: no lookup, so private
+        # notes never reach the prompt.
+        query = (
+            None
+            if is_group
+            else cue_query.for_message(
+                ctx,
+                transport="signal",
+                native_id=source,
+                text="\n".join(ev.envelope.body or "" for ev in batch),
+            )
+        )
         await ctx._run_turn(
-            prompt, turn_id=turn_id, outbound_recipient=channel.address
+            prompt,
+            turn_id=turn_id,
+            outbound_recipient=channel.address,
+            **_cue_kw(query),
         )
         if ctx._turn_did_send:
             terminal_state = "replied"
@@ -935,6 +951,15 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"cli:{msg.principal.native_id}",
+            **_cue_kw(
+                cue_query.for_message(
+                    ctx,
+                    transport="cli",
+                    native_id=msg.principal.native_id,
+                    text=msg.text,
+                    voice_mode=msg.metadata.get("voice_mode"),
+                )
+            ),
             **_voice_mode_kw(msg.metadata.get("voice_mode")),
         )
         await _deliver_unsent_final_text(ctx, final_text, turn_id=turn_id, kind="cli")
@@ -1045,6 +1070,14 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"ws:{msg.origin.address}",
+            **_cue_kw(
+                cue_query.for_message(
+                    ctx,
+                    transport="ws",
+                    native_id=msg.principal.native_id,
+                    text=msg.text,
+                )
+            ),
         )
         await _deliver_unsent_final_text(ctx, final_text, turn_id=turn_id, kind="ws")
     except Exception as exc:  # noqa: BLE001
@@ -1134,6 +1167,17 @@ async def handle_discord(ctx: DaemonContext, event: "DiscordEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"discord:{msg.principal.native_id}",
+            # DMs only: a server channel is read by other people.
+            **_cue_kw(
+                None
+                if msg.origin.address.startswith("channel:")
+                else cue_query.for_message(
+                    ctx,
+                    transport="discord",
+                    native_id=msg.principal.native_id,
+                    text=msg.text,
+                )
+            ),
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("discord turn failed for %s", msg.principal.display_name)
@@ -1222,6 +1266,14 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"gmail:{msg.principal.native_id}",
+            **_cue_kw(
+                cue_query.for_message(
+                    ctx,
+                    transport="gmail",
+                    native_id=msg.principal.native_id,
+                    text=f"{msg.metadata.get('subject') or ''}\n{msg.text}",
+                )
+            ),
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("gmail turn failed for %s", msg.principal.display_name)
@@ -1328,6 +1380,14 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"viewer-chat:{msg.origin.address}",
+            **_cue_kw(
+                cue_query.for_message(
+                    ctx,
+                    transport="viewer-chat",
+                    native_id=msg.principal.native_id,
+                    text=msg.text,
+                )
+            ),
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("viewer-chat turn failed for %s", msg.principal.display_name)
@@ -1505,6 +1565,12 @@ def _voice_mode_kw(voice_mode: Optional[str]) -> dict:
     return {}
 
 
+def _cue_kw(query: Optional[cue_query.CueQuery]) -> dict:
+    """``{"cue_query": ...}`` for ``ctx._run_turn`` when this turn has
+    something to look up in the vault, else ``{}`` (no lookup)."""
+    return {"cue_query": query} if query else {}
+
+
 def _is_chat_surface(body: str) -> bool:
     """True for the ``type: status-chat`` surfaces the status site's
     Chat tab drops (the only turns that get a working-status group)."""
@@ -1516,6 +1582,13 @@ def _is_chat_surface(body: str) -> bool:
 
 
 _CHAT_THREAD = re.compile(r"^chat_thread:\s*(\S+)\s*$", re.M)
+
+
+def _chat_message_at(body: str) -> str:
+    """The ``message_at:`` of a status-chat surface (its chat-log row key),
+    or ``""``."""
+    m = re.search(r"^message_at:\s*(\S+)\s*$", body.split("\n---", 1)[0], re.M)
+    return m.group(1) if m else ""
 
 
 def _chat_surface_thread(body: str) -> Optional[str]:
@@ -1610,12 +1683,10 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     try:
         ctx._current_turn_is_status_chat = is_chat_turn
         if is_chat_turn:
-            m = re.search(
-                r"^message_at:\s*(\S+)\s*$", body.split("\n---", 1)[0], re.M
-            )
-            ctx.turn_runner.begin_chat_status(turn_id, m.group(1) if m else "")
-            if m and ctx.turn_runner.chat_status is not None:
-                ctx.turn_runner.chat_status.read(m.group(1))
+            message_at = _chat_message_at(body)
+            ctx.turn_runner.begin_chat_status(turn_id, message_at)
+            if message_at and ctx.turn_runner.chat_status is not None:
+                ctx.turn_runner.chat_status.read(message_at)
         # Surface turns don't have a single inbound recipient; the
         # ``outbound_recipient`` is informational only. Quiet hours
         # apply here — Alice's own thoughts wait for morning.
@@ -1626,11 +1697,24 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             if _is_chat_surface(body)
             else None
         )
+        voice_mode = vm.group(1) if vm else None
+        # A Chat-tab message is looked up by what the person typed. Alice's
+        # own thoughts already carry their context, so they get no lookup.
+        query = None
+        if _is_chat_surface(body):
+            query = cue_query.for_chat_surface(
+                ctx,
+                status_dir=getattr(ctx.turn_runner, "chat_status_dir", None),
+                message_at=_chat_message_at(body),
+                thread=_chat_surface_thread(body),
+                voice_mode=voice_mode,
+            )
         await ctx._run_turn(
             prompt,
             turn_id=turn_id,
             outbound_recipient=None,
-            **_voice_mode_kw(vm.group(1) if vm else None),
+            **_voice_mode_kw(voice_mode),
+            **_cue_kw(query),
         )
         turn_ok = True
     except Exception as exc:  # noqa: BLE001
@@ -2000,6 +2084,13 @@ async def handle_background_task_complete(
             prompt,
             turn_id=turn_id,
             outbound_recipient=(event.channel.address if event.channel else None),
+            # Look up the job's short subject, not its report.
+            **_cue_kw(
+                cue_query.for_job(
+                    event.description,
+                    may_look_up=getattr(event, "may_look_up", False),
+                )
+            ),
         )
     except Exception as exc:  # noqa: BLE001
         log.exception(

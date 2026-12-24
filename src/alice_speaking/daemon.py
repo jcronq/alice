@@ -148,6 +148,7 @@ from .transports.ws import resolve_token as resolve_ws_token
 # Re-export for back-compat with callers that import the event dataclass
 # from the daemon module (mirrors A2AEvent / CLIEvent / ViewerChatEvent).
 from .transports.ws import WSEvent  # noqa: E402,F401
+from .retrieval import CueQuery
 from .turn_runner import BUILTIN_TOOLS, TurnRunner
 
 
@@ -344,6 +345,9 @@ class SpeakingDaemon:
         # call to _run_turn(); flipped to True by _send_message when Alice
         # explicitly sends. Used to flag missed_reply events.
         self._turn_did_send: bool = False
+        # True while the current turn may see private vault notes (its
+        # builder passed a ``cue_query``). Background jobs inherit it.
+        self._turn_may_look_up: bool = False
         # Per-turn outbound text capture. Set to None at start of each turn;
         # _send_message records the most recent outbound text here so the
         # turn_log entry can attach it (Layer 2 bootstrap relies on this).
@@ -976,11 +980,15 @@ class SpeakingDaemon:
         outbound_recipient: Optional[str],
         silent: bool = False,
         voice_mode: Optional[str] = None,
+        cue_query: Optional[CueQuery] = None,
     ) -> str:
         """Facade so handlers / tests can keep calling ``ctx._run_turn``.
 
         ``voice_mode``: alice-console open-mic mode of this turn (lowers
         its thinking level; see ``turn_runner.thinking_for_voice_mode``).
+
+        ``cue_query``: what to look up in the vault for this turn, or
+        ``None`` for no lookup (see ``retrieval.cue_query``).
 
         Resets the per-turn flags (``_turn_did_send`` /
         ``_turn_last_outbound``) before delegating because those
@@ -990,6 +998,7 @@ class SpeakingDaemon:
         """
         self._turn_did_send = False
         self._turn_last_outbound = None
+        self._turn_may_look_up = bool(cue_query)
         if not silent:
             prompt = _with_unseen_group_context(self, prompt)
         self._turn_reacted_ts = None
@@ -1023,6 +1032,7 @@ class SpeakingDaemon:
                 outbound_recipient=outbound_recipient,
                 silent=silent,
                 **({"voice_mode": voice_mode} if voice_mode else {}),
+                **({"cue_query": cue_query} if cue_query else {}),
             )
         finally:
             if activity is not None:
@@ -2265,6 +2275,7 @@ class SpeakingDaemon:
             "background command"
         )
         channel = self._current_reply_channel
+        may_look_up = getattr(self, "_turn_may_look_up", False)
         principal = self._current_principal_display_name or "?"
         try:
             running = await bg_command_module.BackgroundCommand.start(
@@ -2321,6 +2332,7 @@ class SpeakingDaemon:
                             channel=channel,
                             principal_name=principal,
                             kind="command",
+                            may_look_up=may_look_up,
                         )
                     )
 
@@ -2478,6 +2490,7 @@ class SpeakingDaemon:
         """
         handle = f"bg-{uuid.uuid4().hex[:12]}"
         channel = self._current_reply_channel
+        may_look_up = getattr(self, "_turn_may_look_up", False)
         principal = self._current_principal_display_name or "?"
         started = time.monotonic()
         self.events.emit(
@@ -2808,6 +2821,7 @@ class SpeakingDaemon:
                             item_slug=item_slug,
                             stage=stage,
                             started_at=started_at_iso,
+                            may_look_up=may_look_up,
                         )
                     )
                 except asyncio.QueueFull:

@@ -1,0 +1,177 @@
+"""What a turn looks up in the vault: the person's own words.
+
+The lookup used to run on the whole assembled prompt (transport rules,
+reply instructions, recent chat), which swamped the message and returned
+the same few notes on almost every turn. Now the code that builds a turn
+says explicitly what to look up, and ``None`` means "don't look anything
+up". Nothing here parses a rendered prompt.
+
+Who gets a lookup
+-----------------
+
+The packet can contain private notes, so it is only built when everyone
+who will read the reply may see them:
+
+* the owner's own console thread, WebSocket and viewer chat;
+* principals whose id (or whose ``acts_on_behalf_of``) is listed in
+  ``speaking.cue_runner.private_principals``. Ids only: display names can
+  come from the sender.
+
+Group chats, other people, peer agents, and console voice with more than
+one person talking get no lookup.
+"""
+
+from __future__ import annotations
+
+import datetime
+import logging
+import pathlib
+import time
+from dataclasses import dataclass
+from typing import Any, Iterable, Optional
+
+log = logging.getLogger(__name__)
+
+#: Transports only the owner can reach (their own socket or token), so
+#: there is no address-book entry to check.
+_OWNER_ONLY_TRANSPORTS = frozenset({"ws", "viewer-chat"})
+#: Console open-mic modes with other people talking.
+_SHARED_VOICE_MODES = frozenset({"table", "counselor"})
+#: A chat row is written just before its surface, so it is near the end.
+_CHAT_TAIL_ROWS = 200
+#: Alice's previous reply still explains the new message for this long.
+_REPLY_MAX_AGE_S = 3600
+
+
+@dataclass(frozen=True)
+class CueQuery:
+    """What to look up for one turn."""
+
+    #: The person's message, or a finished job's subject.
+    text: str
+    #: Alice's previous reply in the same conversation, if recent. Messages
+    #: often only make sense next to it ("yes, restart that one too").
+    last_reply: str = ""
+
+
+def _tail(path: pathlib.Path) -> list[dict]:
+    from status_site.jsonl_tail import tail_rows
+
+    return [r for r in tail_rows(path, _CHAT_TAIL_ROWS) if isinstance(r, dict)]
+
+
+def _last_direct_reply(ctx: Any, native_id: str) -> str:
+    """Alice's latest reply to ``native_id`` from the turn log."""
+    try:
+        for row in reversed(_tail(ctx.turns.path)):
+            if time.time() - float(row.get("ts") or 0) > _REPLY_MAX_AGE_S:
+                break
+            if row.get("sender_number") == native_id and row.get("outbound"):
+                return str(row["outbound"])
+    except Exception:  # noqa: BLE001 — the message alone is still a query
+        log.debug("cue query: turn log read failed", exc_info=True)
+    return ""
+
+
+def _last_chat_reply(rows: Iterable[dict], message_at: str) -> str:
+    """Alice's latest chat reply before ``message_at``."""
+    reply: Optional[dict] = None
+    for row in rows:
+        if row.get("at") == message_at:
+            break
+        if row.get("from") == "alice" and row.get("kind") != "status":
+            reply = row
+    if reply is None:
+        return ""
+    try:
+        sent, asked = (
+            datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%S%z")
+            for at in (str(reply.get("at")), message_at)
+        )
+    except ValueError:
+        return ""
+    recent = (asked - sent).total_seconds() <= _REPLY_MAX_AGE_S
+    return str(reply.get("text") or "") if recent else ""
+
+
+def may_see_private_notes(ctx: Any, record: Any) -> bool:
+    """True when ``record`` (a ``PrincipalRecord``) may be shown the vault."""
+    if record is None:
+        return False
+    speaking = getattr(getattr(ctx, "cfg", None), "speaking", None) or {}
+    listed = (speaking.get("cue_runner") or {}).get("private_principals")
+    if not isinstance(listed, (list, tuple)):
+        return False  # a bare string would match parts of names
+    allowed = {p for p in listed if isinstance(p, str) and p}
+    return record.id in allowed or record.acts_on_behalf_of in allowed
+
+
+def for_message(
+    ctx: Any,
+    *,
+    transport: str,
+    native_id: str,
+    text: str,
+    voice_mode: Optional[str] = None,
+) -> Optional[CueQuery]:
+    """The lookup query for a direct message, or ``None`` for no lookup.
+
+    ``voice_mode``: a console open-mic turn sent over the CLI socket. Its
+    text already has notes about the speakers mixed in, and others may be
+    talking, so it gets no lookup.
+    """
+    text = (text or "").strip()
+    if not text or voice_mode:
+        return None
+    try:
+        if transport not in _OWNER_ONLY_TRANSPORTS and not may_see_private_notes(
+            ctx, ctx.address_book.lookup_by_native(transport, native_id)
+        ):
+            return None
+    except Exception:  # noqa: BLE001 — a lookup must never break a turn
+        log.debug("cue query: principal check failed", exc_info=True)
+        return None
+    return CueQuery(text, _last_direct_reply(ctx, native_id))
+
+
+def for_job(description: str, *, may_look_up: bool) -> Optional[CueQuery]:
+    """The lookup query for a finished background job: its short subject,
+    not its report. ``may_look_up`` comes from the turn that started it."""
+    text = (description or "").strip()
+    return CueQuery(text) if text and may_look_up else None
+
+
+def for_chat_surface(
+    ctx: Any,
+    *,
+    status_dir: Optional[pathlib.Path],
+    message_at: str,
+    thread: Optional[str],
+    voice_mode: Optional[str] = None,
+) -> Optional[CueQuery]:
+    """The lookup query for a console Chat-tab message.
+
+    Reads the message from the chat-log row it came from (``message_at``),
+    not from the rendered surface document. ``message_at`` has one-second
+    resolution, so two quick messages are looked up together.
+    """
+    if status_dir is None or not message_at or voice_mode in _SHARED_VOICE_MODES:
+        return None
+    try:
+        if thread is not None and not may_see_private_notes(
+            ctx, ctx.address_book.lookup_by_id(thread)
+        ):
+            return None
+        rows = _tail(status_dir / (f".chat-{thread}.jsonl" if thread else ".chat.jsonl"))
+        messages = [
+            row
+            for row in rows
+            if row.get("at") == message_at and row.get("from") != "alice"
+        ]
+        if any(row.get("speaker") == "multiple" for row in messages):
+            return None
+        text = "\n".join(str(row.get("text") or "") for row in messages).strip()
+        return CueQuery(text, _last_chat_reply(rows, message_at)) if text else None
+    except Exception:  # noqa: BLE001
+        log.debug("cue query: chat log read failed", exc_info=True)
+        return None

@@ -577,8 +577,10 @@ async def _handle_recall(argument: str, ctx: "DaemonContext") -> Response:
     # keeps the per-turn cue runner off. Cap top_n at 3 for Signal.
     raw_cfg["enabled"] = True
     raw_cfg["top_n"] = min(int(raw_cfg.get("top_n", 3)), 3)
+    # Asked for by hand, so show the best matches however weak.
+    raw_cfg["min_score"] = 0.0
     try:
-        cue = await build_cue_context(query, raw_cfg)
+        cue = await build_cue_context(query, raw_cfg, min_words=1)
     except Exception as exc:  # noqa: BLE001
         log.exception("/recall: build_cue_context failed")
         return Response(
@@ -589,8 +591,8 @@ async def _handle_recall(argument: str, ctx: "DaemonContext") -> Response:
         return Response(reply_text=f"/recall: no vault matches for {query!r}")
     lines = [f"/recall {query!r}:"]
     for cand in candidates[:3]:
-        slug = getattr(cand, "slug", None) or getattr(cand, "title", None) or "(no-slug)"
-        title = getattr(cand, "title", "") or ""
+        slug = cand.get("slug") or cand.get("title") or "(no-slug)"
+        title = cand.get("title") or ""
         if title and title != slug:
             lines.append(f"- {slug} — {title}")
         else:
