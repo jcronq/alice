@@ -26,7 +26,7 @@ try:
 except ImportError as e:
     pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
 
-P = ["Jason", "Katie"]
+P = ["Jordan", "Kim"]
 PROSODY = {"rms_db": -24.0, "f0": 115.0, "f0_range": 4.0, "rate": 3.0, "words": 10}   # no a/v/d: SER down
 
 
@@ -48,13 +48,13 @@ def client():
         main.app.dependency_overrides.pop(main.require_session, None)
 
 
-def _jason(n, loud_last=False, fresh=True):
+def _jordan(n, loud_last=False, fresh=True):
     out = []
     for i in range(n):
         af = dict(PROSODY, rms_db=PROSODY["rms_db"] + (0.3 * (i % 3)))
         if loud_last and i == n - 1:
             af["rms_db"] = -14.0
-        out.append({"speaker": "Jason", "text": f"thought number {i}.", "ms": 3000, "fresh": fresh,
+        out.append({"speaker": "Jordan", "text": f"thought number {i}.", "ms": 3000, "fresh": fresh,
                     "affect": af})
     return cz.clean_lines(out)
 
@@ -64,15 +64,15 @@ def _jason(n, loud_last=False, fresh=True):
 def test_voice_line_once_baseline_met_all_fresh_prosody_only():
     """Every line still fresh (Alice hasn't spoken since): before the fix the
     baseline only came from pre-window lines, so the text was empty."""
-    assert cz.voice_text(_jason(2), 0, P) == ""                 # < 3 prior: no baseline yet
-    t = cz.voice_text(_jason(4), 0, P)
+    assert cz.voice_text(_jordan(2), 0, P) == ""                 # < 3 prior: no baseline yet
+    t = cz.voice_text(_jordan(4), 0, P)
     assert t == "voices near their usual levels"
-    t = cz.voice_text(_jason(5, loud_last=True), 0, P)
-    assert t.startswith("Jason: energy +") and "baseline" in t
+    t = cz.voice_text(_jordan(5, loud_last=True), 0, P)
+    assert t.startswith("Jordan: energy +") and "baseline" in t
 
 
 def test_voice_route_for_by_name_turns(client):
-    lines = [dict(x) for x in _jason(4)]
+    lines = [dict(x) for x in _jordan(4)]
     r = client.post("/api/voice/counsel/voice", json={"lines": lines, "partners": P, "history": []})
     assert r.status_code == 200 and r.json()["affect"] == "voices near their usual levels"
     r = client.post("/api/voice/counsel/voice", json={"lines": [], "partners": P})
@@ -81,15 +81,15 @@ def test_voice_route_for_by_name_turns(client):
 
 def test_decide_reports_voice_once_baseline_met(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", down)
-    r = run(cz.decide(_jason(5, loud_last=True), partners=P, session={"elapsed_s": 5}))
-    assert r["affect"].startswith("Jason: energy +")
+    r = run(cz.decide(_jordan(5, loud_last=True), partners=P, session={"elapsed_s": 5}))
+    assert r["affect"].startswith("Jordan: energy +")
 
 
 # ── solo (1:1) mode ──────────────────────────────────────────────────────
 
 def _solo(texts, **sess):
-    lines = cz.clean_lines([{"speaker": "Jason", "text": t, "ms": 4000} for t in texts])
-    return lines, {"elapsed_s": 30, "voices": {"Jason": {"n": 6, "ms": 30000}}, **sess}
+    lines = cz.clean_lines([{"speaker": "Jordan", "text": t, "ms": 4000} for t in texts])
+    return lines, {"elapsed_s": 30, "voices": {"Jordan": {"n": 6, "ms": 30000}}, **sess}
 
 
 def test_auto_solo_answers_finished_thought_without_name(monkeypatch):
@@ -112,23 +112,23 @@ def test_auto_solo_needs_20s_and_no_pending_voice(monkeypatch):
     lines, s = _solo(["Work has been a lot lately."], elapsed_s=8)
     assert run(cz.decide(lines, partners=P, session=s))["session"]["mode"] == "couple"
     lines, s = _solo(["Work has been a lot lately."])
-    s["voices"]["Unrecognized voice"] = {"n": 2, "ms": 8000}    # maybe Katie, not enrolled yet
+    s["voices"]["Unrecognized voice"] = {"n": 2, "ms": 8000}    # maybe Kim, not enrolled yet
     assert run(cz.decide(lines, partners=P, session=s))["session"]["mode"] == "couple"
 
 
 def test_solo_start_and_marker_flag(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", down)
     lines, s = _solo(["Thanks for listening."], elapsed_s=2, mode="solo")
-    r = run(cz.decide(lines, partners=["Jason"], session=s))
+    r = run(cz.decide(lines, partners=["Jordan"], session=s))
     assert r["session"]["mode"] == "solo" and r["action"] == "respond"
 
 
 def test_second_adult_voice_reverts_to_couple(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", down)
-    lines = cz.clean_lines([{"speaker": "Jason", "text": "So that's where I'm at.", "ms": 3000},
-                            {"speaker": "Katie", "text": "I'm here too now.", "ms": 2000}])
+    lines = cz.clean_lines([{"speaker": "Jordan", "text": "So that's where I'm at.", "ms": 3000},
+                            {"speaker": "Kim", "text": "I'm here too now.", "ms": 2000}])
     s = {"mode": "solo", "instructions": ["solo"], "elapsed_s": 300,
-         "voices": {"Jason": {"n": 20, "ms": 90000}, "Katie": {"n": 1, "ms": 2000}}}
+         "voices": {"Jordan": {"n": 20, "ms": 90000}, "Kim": {"n": 1, "ms": 2000}}}
     r = run(cz.decide(lines, partners=P, session=s))
     assert r["session"]["mode"] == "couple" and r["action"] == "hold"
 
@@ -136,36 +136,36 @@ def test_second_adult_voice_reverts_to_couple(monkeypatch):
 def test_child_clips_are_background_and_session_stays_solo(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", down)
     lines = cz.clean_lines([
-        {"speaker": "Jason", "text": "I just feel stretched thin this month.", "ms": 4000},
+        {"speaker": "Jordan", "text": "I just feel stretched thin this month.", "ms": 4000},
         {"speaker": "Unrecognized voice 2", "text": "ba ba", "ms": 700},
         {"speaker": "Unrecognized voice 3", "text": "mama look", "ms": 900},
         {"speaker": "Speaker", "text": "no", "ms": 400}])
-    s = {"elapsed_s": 60, "voices": {"Jason": {"n": 8, "ms": 40000},
+    s = {"elapsed_s": 60, "voices": {"Jordan": {"n": 8, "ms": 40000},
                                      "Unrecognized voice 2": {"n": 3, "ms": 2100},
                                      "Unrecognized voice 3": {"n": 2, "ms": 1800},
                                      "Speaker": {"n": 1, "ms": 400}}}
     r = run(cz.decide(lines, partners=P, session=s))
-    assert r["session"]["mode"] == "solo" and r["session"]["people"] == ["Jason"]
+    assert r["session"]["mode"] == "solo" and r["session"]["people"] == ["Jordan"]
     assert set(r["session"]["background"]) == {"Unrecognized voice 2", "Unrecognized voice 3", "Speaker"}
     # Background talk counts for nobody, and the child's line isn't "a finished thought".
-    assert r["talk"]["share"] == {"Jason": 1.0}
+    assert r["talk"]["share"] == {"Jordan": 1.0}
     lines2 = lines + cz.clean_lines([{"speaker": "Unrecognized voice 2", "text": "juice!", "ms": 500,
                                       "fresh": True}])
     assert run(cz.decide(lines2[-1:], partners=P, session=s))["action"] == "hold"
 
 
 def test_unknown_voice_that_keeps_talking_becomes_a_partner():
-    ro = cz.roster({"Jason": {"n": 5, "ms": 20000}, "Unrecognized voice 1": {"n": 4, "ms": 15000}},
+    ro = cz.roster({"Jordan": {"n": 5, "ms": 20000}, "Unrecognized voice 1": {"n": 4, "ms": 15000}},
                    P, [])
-    assert ro["people"] == ["Jason", "Unrecognized voice 1"] and not ro["background"]
+    assert ro["people"] == ["Jordan", "Unrecognized voice 1"] and not ro["background"]
 
 
 # ── standing instructions ────────────────────────────────────────────────
 
 def test_instructions_regex_and_latest_wins():
-    f = cz.clean_lines([{"speaker": "Jason", "text": "Alice, it's just you and me tonight."},
-                        {"speaker": "Jason", "text": "Only speak when we ask, okay?"},
-                        {"speaker": "Jason", "text": "Actually feel free to jump in."}])
+    f = cz.clean_lines([{"speaker": "Jordan", "text": "Alice, it's just you and me tonight."},
+                        {"speaker": "Jordan", "text": "Only speak when we ask, okay?"},
+                        {"speaker": "Jordan", "text": "Actually feel free to jump in."}])
     assert run(cz.instructions(f, [], use_model=False)) == ["solo", "active"]
 
 
@@ -177,9 +177,9 @@ def test_instruction_model_on_demand_only_for_unmatched_alice_lines(monkeypatch)
         return json.dumps({"instruction": "quiet"})
 
     monkeypatch.setattr(cz._llm, "chat", fake)
-    f = cz.clean_lines([{"speaker": "Jason", "text": "Alice, just let us talk for a bit."}])
+    f = cz.clean_lines([{"speaker": "Jordan", "text": "Alice, just let us talk for a bit."}])
     assert run(cz.instructions(f, [])) == ["quiet"] and len(calls) == 1
-    f = cz.clean_lines([{"speaker": "Jason", "text": "We went to the store."}])
+    f = cz.clean_lines([{"speaker": "Jordan", "text": "We went to the store."}])
     assert run(cz.instructions(f, ["quiet"])) == ["quiet"] and len(calls) == 1
 
 
