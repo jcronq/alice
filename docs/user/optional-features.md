@@ -33,6 +33,13 @@ Open `http://<this computer>:8095/?k=<the key>`. Without the key you can read
 but not write; anyone on your network can read it. Set
 `ALICE_STATUS_PUBLIC_URL` in `alice.env` to the address you use.
 
+The links she sends you go to that address, so they only open at home. If you
+also run the web console and can reach it from anywhere, put its address in one
+line of `data/alice-mind/inner/status-server/console-url`, for example
+`https://console.example.com`. Her links then open there, behind the console's
+sign-in. No restart is needed. Don't put the status page itself on the internet:
+anyone who finds it can read it.
+
 `alice-update` does not restart this page. After an update, run the last
 command again with `--force-recreate` added.
 

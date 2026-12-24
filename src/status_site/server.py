@@ -123,7 +123,7 @@ from status_site.history import (
     safe_slug,
     title_slug as _title_slug,
 )
-from status_site import gh_links as _gh_links, review_items as _review_items
+from status_site import gh_links as _gh_links, public_links as _public_links, review_items as _review_items
 from status_site.sources import (
     bg_workers as _bg_workers,
     done_today as _done_today,
@@ -338,7 +338,7 @@ SPEAKING_FOOTER = (
 )
 
 CHAT_SPEAKING_FOOTER = (
-    "For Speaking: this came from Jason via the status site's Chat tab ({url}?p=chat, "
+    "For Speaking: this came from Jason via the status site's Chat tab ({url}, "
     "key-authenticated). No thread or item context — just a message. REPLY ON THE CHAT, "
     'not on Signal: run `status-chat "<your answer>"` (alice-tools/bin), which appends to '
     "the chat log and shows up on his screen within seconds. To show him a file (image, "
@@ -476,13 +476,13 @@ BUG_ACTIONS = ("approve", "reject")
 BUG_SPEAKING_FOOTERS = {
     "approve": (
         "For Speaking: Jason APPROVED this bug-fix from the status site's Bugs "
-        "page ({url}?p=bugs, key-authenticated). Execute: merge the draft PR "
+        "page ({url}, key-authenticated). Execute: merge the draft PR "
         "({pr_url}) — mark ready for review, wait for CI SUCCESS, then merge. "
         "Update ``bug-{report_id}.md`` frontmatter ``status: fixed``. Include "
         "his notes in the merge comment if he gave any."
     ),
     "reject": (
-        "For Speaking: Jason DENIED this bug-fix (Bugs page, {url}?p=bugs). "
+        "For Speaking: Jason DENIED this bug-fix (Bugs page, {url}). "
         "Execute: close the draft PR ({pr_url}) without merging, post his "
         "notes as a comment on it, then move ``bug-{report_id}.md`` back to "
         "``status: in-progress`` with ``pr_url:`` cleared so the dispatcher "
@@ -494,18 +494,18 @@ BUG_SPEAKING_FOOTERS = {
 REVIEW_SPEAKING_FOOTERS = {
     "approve": (
         "For Speaking: Jason APPROVED this plan via the status site's Review page "
-        "({url}?p=review-{slug}, key-authenticated). Execute the GitHub side: post "
+        "({url}, key-authenticated). Execute the GitHub side: post "
         "`[SM] design-approved` on {ref}, move the issue to `sm:selected` / ship it, "
         "include his notes in the comment if any. Then move the item off *Waiting on you*."
     ),
     "modify": (
         "For Speaking: Jason wants this plan MODIFIED (Review page, "
-        "{url}?p=review-{slug}). Execute the GitHub side: post his notes as an amendment "
+        "{url}). Execute the GitHub side: post his notes as an amendment "
         "comment on {ref} (`[SM] design-revise`) and move the issue back to `sm:designing`. "
         "Keep the item on *Waiting on you* until the revised plan is ready."
     ),
     "reject": (
-        "For Speaking: Jason REJECTED this plan (Review page, {url}?p=review-{slug}). "
+        "For Speaking: Jason REJECTED this plan (Review page, {url}). "
         "Execute the GitHub side: comment his notes on {ref}, close the issue and label it "
         "`sm:rejected`. Then move the item off *Waiting on you*."
     ),
@@ -513,12 +513,12 @@ REVIEW_SPEAKING_FOOTERS = {
 
 REVIEW_ITEM_FOOTERS = {
     "approve": (
-        "For Speaking: Jason APPROVED this on his review page ({url}?p=review-{slug}, "
+        "For Speaking: Jason APPROVED this on his review page ({url}, "
         "key-authenticated). Do what the page said approving does (above). It has left his "
         "list; nothing needs closing."
     ),
     "modify": (
-        "For Speaking: Jason wants CHANGES (review page, {url}?p=review-{slug}). It has left "
+        "For Speaking: Jason wants CHANGES (review page, {url}). It has left "
         "his list until you have something new to show: make the changes, then run "
         "`status-review update {slug}` with what is different, which puts it back in front "
         "of him."
@@ -656,6 +656,9 @@ class Config:
     # Upload dir as seen by Speaking (the surface lists paths she can Read).
     upload_dir_alias: str = ""
     public_url: str = "http://10.20.30.177:8095"
+    # Holds ``console-url``: where links go when the console is reachable from
+    # anywhere (public_links.py). None = next to the status dir.
+    config_dir: Path | None = None
     max_upload: int = MAX_PER_FILE
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # Set at boot by ``main()`` after ``make_server``. Holds the
@@ -686,6 +689,11 @@ class Config:
     presence: PresenceState = field(
         default_factory=PresenceState, repr=False
     )
+
+    def page_url(self, page: str = "") -> str:
+        """The address to give the owner for ``page`` (``""`` = the overview)."""
+        folder = self.config_dir or _public_links.config_dir(self.status_dir)
+        return _public_links.page_url(_public_links.console_url(folder), self.public_url, page)
 
     @property
     def threads_dir(self) -> Path:
@@ -756,6 +764,7 @@ class Config:
             host=e.get("HOST", "0.0.0.0"),
             upload_dir_alias=e.get("UPLOAD_DIR_ALIAS", "") or str(upload_dir),
             public_url=e.get("PUBLIC_URL", cls.public_url),
+            config_dir=Path(key_file).parent,
             max_upload=int(e.get("MAX_UPLOAD_BYTES", str(cls.max_upload))),
         )
 
@@ -1251,7 +1260,7 @@ Recent chat (for context, last {CHAT_SURFACE_TAIL} lines before this message):
 {tail or "  (none: this is the first message)"}
 
 ---
-{CHAT_SPEAKING_FOOTER.format(url=cfg.public_url)}
+{CHAT_SPEAKING_FOOTER.format(url=cfg.page_url("chat"))}
 """
 
 
@@ -1729,7 +1738,7 @@ Recent chat (for context, the last {CHAT_SURFACE_TAIL} lines):
 {tail}
 
 ---
-{CHAT_SPEAKING_FOOTER.format(url=cfg.public_url)}
+{CHAT_SPEAKING_FOOTER.format(url=cfg.page_url("chat"))}
 """)
         mark_reaction_turn(cfg.chat_reactions_log, at=at, emoji=emoji, who="jason",
                            reacted_at=reacted_at)
@@ -1835,7 +1844,7 @@ Attachments (Read them; stored privately, not served):
 {attached or "  none"}
 
 ---
-{SPEAKING_FOOTER.format(url=cfg.public_url, tid=tid)}
+{SPEAKING_FOOTER.format(url=cfg.page_url(), tid=tid)}
 """
 
 
@@ -3192,7 +3201,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         # bullets with the ``**Review changes: <title>**`` headline
         # the existing dismissal filter already understands.
         review_todo_rows = _review_todos.read_rows(dismissed=dismissed)
-        review_md = _review_todos.render_markdown(review_todo_rows, cfg.public_url)
+        review_md = _review_todos.render_markdown(review_todo_rows, cfg.page_url)
         parts: list[str] = []
         if hand_zone_md:
             parts.append(hand_zone_md)
@@ -3343,7 +3352,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         # Open pull requests and designs in the pipeline are running work and
         # live in ``in_flight``.
         review_rows = [
-            _review_items.row(i, cfg.public_url)
+            _review_items.row(i, cfg.page_url)
             for i in _review_items.open_items(cfg.status_dir)
         ]
         ask_rows = _ask_rows()
@@ -3394,7 +3403,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         # is only called from Alice-authored code paths (see
         # ``core.review_todos``).
         review_todo_rows = _review_todos.read_rows(dismissed=dismissed)
-        review_md = _review_todos.render_markdown(review_todo_rows, cfg.public_url)
+        review_md = _review_todos.render_markdown(review_todo_rows, cfg.page_url)
         if review_md:
             # Splice into the hand-zone blob so the ``Asks`` React
             # group renders review items alongside Jason's own
@@ -4114,7 +4123,7 @@ def render_review_surface(
         else slug
     )
     footer = REVIEW_SPEAKING_FOOTERS[action].format(
-        url=cfg.public_url, slug=slug, ref=ref
+        url=cfg.page_url(f"review-{slug}"), ref=ref
     )
     return f"""---
 priority: action
@@ -4150,7 +4159,7 @@ def render_item_surface(cfg: Config, *, action: str, item: dict, notes: str) -> 
     if item.get("kind") == "todo":
         footer = "For Speaking: act on his answer. The line has left his list."
     else:
-        footer = REVIEW_ITEM_FOOTERS[action].format(url=cfg.public_url, slug=slug)
+        footer = REVIEW_ITEM_FOOTERS[action].format(url=cfg.page_url(f"review-{slug}"), slug=slug)
     chose = "APPROVED" if action == "approve" else "ASKED FOR CHANGES TO"
     technical = "\n".join(f"- {t['label']}: {t['url']}" for t in item.get("technical") or []) or "(none)"
     return f"""---
@@ -5399,7 +5408,7 @@ def render_bug_action_surface(
     report_id = bug["report_id"]
     pr_url = bug.get("pr_url") or "(none)"
     footer = BUG_SPEAKING_FOOTERS[action].format(
-        url=cfg.public_url, report_id=report_id, pr_url=pr_url
+        url=cfg.page_url("bugs"), report_id=report_id, pr_url=pr_url
     )
     return f"""---
 priority: action

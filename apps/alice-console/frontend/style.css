@@ -1666,6 +1666,40 @@ table.channels-table select {
   padding: 0.2rem 0.75rem; border: 1px solid var(--accent); border-radius: 999px;
   color: var(--accent); text-decoration: none; font-size: 0.85rem;
 }
+.home-only::after { content: " (home network only)"; color: var(--text-dim); font-size: 0.85em; }
+/* Review pages (review.js) and their row on the Tasks tab. */
+.review-card { color: var(--text); border-color: var(--accent-dim); }
+.review-card:hover { background: var(--accent-soft); }
+.review-card .task-main > * { display: block; }
+.review-card .task-ctx { display: -webkit-box; }
+.review-open { color: var(--accent); font-weight: 600; flex: none; }
+.review-page { max-width: 700px; font-size: 1rem; line-height: 1.6; overflow-wrap: anywhere; padding-bottom: 1.5rem; }
+.review-page h2 { font-size: 1.5rem; line-height: 1.3; }
+.review-page h3 { font-size: 1.1rem; }
+.review-back { display: inline-flex; align-items: center; min-height: 44px; }
+.review-prose, .review-box p, .review-answer p { white-space: pre-line; }
+.review-box { border: 1px solid var(--accent-dim); background: var(--accent-soft); border-radius: 8px; padding: 0.9rem 1rem; margin: 1rem 0; }
+.review-box .btn-link { padding-left: 0; min-height: 36px; color: var(--accent); }
+.review-page section { margin: 1.5rem 0; }
+.review-page section:empty, .review-technical:empty { display: none; }
+.review-file { margin: 0 0 1.2rem; }
+.review-file blockquote { margin: 0.2rem 0 0.4rem; padding-left: 0.7rem; border-left: 3px solid var(--border); color: var(--text-muted); white-space: pre-line; }
+.review-file audio { display: block; width: 100%; height: 44px; }
+.review-file img, .review-file video { display: block; max-width: 100%; height: auto; border-radius: var(--radius); }
+.review-file img { cursor: zoom-in; }
+.review-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.5rem 1.1rem;
+  font: inherit; font-weight: 600; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--accent); color: var(--bg); }
+.review-btn.home-only::after { color: inherit; font-weight: 400; margin-left: 0.4rem; }
+.review-btn.second { background: transparent; color: var(--accent); }
+.review-btn:disabled { opacity: 0.5; cursor: default; }
+.review-answer label { display: block; margin: 0.8rem 0 0.3rem; }
+/* 16px: iOS zooms the page into a smaller field. */
+.review-answer textarea { width: 100%; min-height: 6.5rem; padding: 0.6rem; font: inherit; font-size: 16px;
+  color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
+.review-answer-row { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.6rem; }
+.review-answer-row .review-btn { flex: 1 1 9rem; }
+.review-technical { font-size: 0.8rem; color: var(--text-dim); }
+.review-technical a { color: inherit; text-decoration: underline; }
 .btn-sm { padding: 0.3rem 0.7rem; font-size: 0.82rem; }
 .chip { padding: 0.05rem 0.45rem; border-radius: 999px; background: var(--bg-elev-2); color: var(--text-muted); }
 .status { padding: 0.05rem 0.45rem; border-radius: 4px; background: var(--bg-elev-2); color: var(--text-muted); font-weight: 600; text-transform: uppercase; font-size: 0.68rem; letter-spacing: 0.04em; }

@@ -118,9 +118,9 @@ def bullets(md: str) -> list[dict[str, str]]:
 
 def _review_row(r: dict) -> dict:
     return {
-        "title": r.get("title") or "", "link": r.get("link") or "",
-        "repo": r.get("repo") or "", "number": r.get("number"),
-        "age_seconds": r.get("age_seconds"), "ci": r.get("ci") or "",
+        "slug": r.get("slug") or "", "title": r.get("title") or "",
+        "summary": r.get("summary") or "", "asked_at": r.get("asked_at") or "",
+        "link": r.get("link") or "",
     }
 
 
@@ -207,7 +207,7 @@ def tasks_view(snap: dict, viewer: str = "") -> dict:
     seen = {w["title"].strip().lower() for w in waiting}
     notes = [b for b in bullets(yt.get("your_todo_md") or "") if b["title"].strip().lower() not in seen]
     notes += bullets(yt.get("external_todos_md") or "")
-    # What Alice put in front of him; each links to its page on the status site.
+    # What Alice put in front of him; each opens its page (/review/<slug>).
     # A status site from before ``reviews`` sends pull requests instead: not his.
     reviews = [_review_row(r) for r in yt.get("reviews") or [] if isinstance(r, dict)]
     return {

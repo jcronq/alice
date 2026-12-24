@@ -88,6 +88,11 @@ decide something, put it on his review list with
 page with a plain summary, the thing itself, and buttons to answer. Only
 for what really needs him.
 
+A link you give him, there or in any message, must work away from home.
+Send a review page's address exactly as the command prints it. Never send
+a private network address (10.x, 192.168.x, a .local name): use the public
+one, or attach the thing itself.
+
 ## REQUIRED-REPORT (trailing JSON block)
 
 End your final assistant message with a single fenced JSON block

@@ -42,6 +42,9 @@ upload + enter-send + autoscroll on its own.
 
 Backend URL attributes trigger a stream-tear-down + reload on change.
 
+Property `linkFixer(a)` (optional): called with every link in a rendered
+message, to change where it goes. Set it before the component's module loads.
+
 ## Events
 
 CustomEvent, `bubbles: true, composed: true` (crosses the shadow
