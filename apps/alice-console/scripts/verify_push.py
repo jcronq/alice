@@ -94,7 +94,13 @@ SW_HARNESS = """async ({src, origin}) => {
   await fire("notificationclick", {notification: note});
   windows = [{url: origin + "/#tasks", focus: async () => { focused = true; }, postMessage: (m) => posted.push(m)}];
   await fire("notificationclick", {notification: note});
-  return {shown: s1, shown_bad: bad, opened, posted, focused, fetch_listeners: (L.fetch || []).length};
+  // An alert about a review page: to an open console, and to one showing the sign-in.
+  const review = {data: {url: "/review/new-map", msg_id: "r2"}, close() {}};
+  await fire("notificationclick", {notification: review});
+  const navigated = [];
+  windows = [{url: origin + "/login", focus: async () => {}, postMessage: (m) => posted.push(m), navigate: async (u) => { navigated.push(u); }}];
+  await fire("notificationclick", {notification: review});
+  return {shown: s1, shown_bad: bad, opened, posted, navigated, focused, fetch_listeners: (L.fetch || []).length};
 }"""
 
 VIEWPORTS = {
@@ -201,7 +207,10 @@ async def run(base: str, out: Path) -> list[str]:
                     fails.append(f"{tag} non-JSON push handled wrong: {res['shown_bad']}")
                 if res["opened"] != [base + "/?m=r1#chat"]:
                     fails.append(f"{tag} notificationclick with no window opened {res['opened']}")
-                if res["posted"] != [{"type": "alice-push-open", "msg_id": "r1"}] or not res["focused"]:
+                want = [{"type": "alice-push-open", "msg_id": "r1", "url": "/"}, {"type": "alice-push-open", "msg_id": "r2", "url": "/review/new-map"}]
+                if res["navigated"] != [base + "/review/new-map"]:
+                    fails.append(f"{tag} notificationclick on the sign-in page went to {res['navigated']}")
+                if res["posted"] != want or not res["focused"]:
                     fails.append(f"{tag} notificationclick with a window: posted {res['posted']}, focused {res['focused']}")
                 if res["fetch_listeners"]:
                     fails.append(f"{tag} sw.js registers a fetch handler")
