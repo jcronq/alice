@@ -12,7 +12,8 @@ this service can do one thing only.
 | State | `~/.local/state/mud-teller/today.json`: today's counters |
 
 **Endpoints.** `POST /line` takes the facts of a blow (`Moment` in `main.py`; anything else is refused with 422) and answers
-`{"line", "ms", "tokens_in", "tokens_out"}`. `GET /status`: limits, today's counters, whether there is a login. Both want the
+`{"line", "ms", "tokens_in", "tokens_out"}`. `GET /status`: limits, today's counters, whether there is a login, and how much of the
+allowance is used (as Anthropic said with the last answer). Both want the
 header `X-Teller-Key` and an address in `MUD_TELLER_ALLOW`. `GET /healthz` is open and says nothing.
 
 **The login** is read from its file for each call: `CLAUDE_CODE_OAUTH_TOKEN` in `~/.config/alice/alice.env`, then

@@ -33,7 +33,7 @@ class Model:
         events = [{"type": "message_start", "message": {"usage": {"input_tokens": 600, "cache_read_input_tokens": 5}}}, {"type": "ping"},
                   *({"type": "content_block_delta", "delta": {"type": "text_delta", "text": t}} for t in (self.line[:half], self.line[half:])),
                   {"type": "message_delta", "delta": {"stop_reason": self.stop}, "usage": {"output_tokens": 12}}, {"type": "message_stop"}]
-        return httpx.Response(200, text="".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events))
+        return httpx.Response(200, headers={"anthropic-ratelimit-unified-5h-utilization": "0.21", "anthropic-secret": "x"}, text="".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events))
 
 
 @pytest.fixture
@@ -136,6 +136,7 @@ async def test_the_login_is_read_each_time_and_told_to_nobody(teller, caplog):
     teller.login_file.write_text("")
     assert (await teller.ask()).status_code == 503
     status = (await teller.ask(path="/status")).json()
+    assert status["allowance_used"] == {"5h-utilization": "0.21"}
     assert status["login"] is False and status["today"]["lines"] == 2
     assert not any(t in caplog.text + json.dumps(status) + teller.state.read_text() for t in (TOKEN, "renewed", "hound"))
 

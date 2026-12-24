@@ -156,6 +156,7 @@ class Limits:
         self.fights: OrderedDict[str, int] = OrderedDict()
         self.today = {"day": "", "calls": 0, "lines": 0, "failed": 0, "refused": 0, "tokens_in": 0, "tokens_out": 0}
         self.shut_until = 0.0
+        self.allowance: dict[str, str] = {}  # how much of it is used, as Anthropic said with the last answer
         try:
             self.today.update(json.loads(file.read_text()) if file else {})
         except (OSError, ValueError):
@@ -202,7 +203,7 @@ class CallFailed(RuntimeError):
         self.wait_s = wait_s
 
 
-async def ask(client: httpx.AsyncClient, token: str, text: str) -> tuple[str, int, int]:
+async def ask(client: httpx.AsyncClient, token: str, text: str, allowance: dict[str, str]) -> tuple[str, int, int]:
     """(the line, tokens read, tokens written). Streamed: the line is there with its last word, not after the closing."""
     body = {"model": MODEL, "max_tokens": MAX_TOKENS, "stream": True, "thinking": {"type": "disabled"},
             "output_config": {"effort": "low"},
@@ -211,6 +212,8 @@ async def ask(client: httpx.AsyncClient, token: str, text: str) -> tuple[str, in
     headers = {"anthropic-version": "2023-06-01", "authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20"}
     said, read, written, stop = "", 0, 0, None
     async with client.stream("POST", API_URL, json=body, headers=headers) as r:
+        allowance.update({k.removeprefix("anthropic-ratelimit-unified-"): v for k, v in r.headers.items()
+                          if k.startswith("anthropic-ratelimit-unified-") and k.endswith("utilization")})
         if r.status_code != 200:
             await r.aread()
             wait = r.headers.get("retry-after", "")
@@ -275,7 +278,7 @@ def build(client: Optional[httpx.AsyncClient] = None, limits: Optional[Limits] =
             if token is None:
                 raise CallFailed("no login")
             async with gate:
-                said, read, written = await asyncio.wait_for(ask(client, token, prompt(moment)), timeout_s)
+                said, read, written = await asyncio.wait_for(ask(client, token, prompt(moment), limits.allowance), timeout_s)
         except (CallFailed, httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError) as exc:
             limits.note(failed=1)
             limits.shut_until = max(limits.shut_until, time.time() + getattr(exc, "wait_s", 0.0))
@@ -288,7 +291,7 @@ def build(client: Optional[httpx.AsyncClient] = None, limits: Optional[Limits] =
     async def status(request: Request) -> dict:
         check(request)
         return {"model": MODEL, "per_fight": limits.per_fight, "per_day": limits.per_day,
-                "login": login() is not None, "today": limits._day()}
+                "login": login() is not None, "today": limits._day(), "allowance_used": limits.allowance}
 
     @app.get("/healthz")
     async def healthz() -> dict:
