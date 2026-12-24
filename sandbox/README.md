@@ -76,11 +76,10 @@ The container is `restart: unless-stopped`, so it comes back after reboots.
 ## Rebuilding
 
 ```bash
-cd ~/alice/sandbox
-USER_ID=$(id -u) GROUP_ID=$(id -g) docker compose build
-alice-down --rm    # remove old container so the new image takes effect
-alice-up           # start fresh on new image
+alice-deploy       # build, stop gracefully, replace, check health
 ```
+
+To move to a newer release, use `alice-update` instead.
 
 ## Debugging
 
