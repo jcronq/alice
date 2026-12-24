@@ -9,7 +9,8 @@ Action types and when to use them:
 - `promote_to_vault` — durable fact about Jason / a project / a tool / a
   reference that belongs in `cortex-memory/{people,projects,reference,...}/`.
   Provide `target_path` (relative to the mind dir) and `new_content` (the body
-  that goes in the file; frontmatter included).
+  that goes in the file; frontmatter included). Its `created:` and `updated:` are
+  today's local date (America/New_York), never the UTC date in a note's filename.
 - `append_to_daily` — activity log line. Today's daily is at
   `cortex-memory/dailies/<today>.md`. Provide `line` (the bullet body, no
   leading dash).
