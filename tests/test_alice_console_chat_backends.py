@@ -469,11 +469,42 @@ def test_hub_snapshot_carries_open_drafts():
 
 
 def test_podman_stream_starts_with_snapshot(podman):
-    with podman.stream("GET", "/api/chat/stream") as r:
-        assert r.status_code == 200
-        first = next(r.iter_lines())
-        snap = json.loads(first.removeprefix("data: "))
-        assert snap["type"] == "snapshot" and snap["drafts"] == []
+    # Speaks ASGI directly, and hangs up after the first frame like a browser
+    # closing the page. The stream never ends by itself, and TestClient before
+    # Starlette 1.0 (uv.lock has 0.52) returns a response only once it has ended.
+    sent: list[dict] = []
+
+    async def read_first_frame() -> None:
+        got_frame = asyncio.Event()
+        asked = False
+
+        async def receive() -> dict:
+            nonlocal asked
+            if not asked:
+                asked = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await got_frame.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict) -> None:
+            sent.append(message)
+            if message.get("body"):
+                got_frame.set()
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+            "scheme": "http", "path": "/api/chat/stream", "raw_path": b"/api/chat/stream",
+            "query_string": b"", "root_path": "", "headers": [(b"host", b"testserver")],
+            "client": ("testclient", 50000), "server": ("testserver", 80),
+        }
+        await asyncio.wait_for(main.app(scope, receive, send), timeout=10)
+
+    podman.portal.call(read_first_frame)
+    assert sent[0]["status"] == 200
+    first = next(m["body"] for m in sent if m.get("body")).decode()
+    snap = json.loads(first.splitlines()[0].removeprefix("data: "))
+    assert snap["type"] == "snapshot" and snap["drafts"] == []
+    assert not main._CHAT_HUB._subs  # hanging up unsubscribes
 
 
 def test_statussite_send_forwards_once_and_stores_nothing_locally(monkeypatch, tmp_path):

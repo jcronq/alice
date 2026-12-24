@@ -178,11 +178,19 @@ packages = [
 pythonpath = ["src"]
 testpaths = ["tests"]
 asyncio_mode = "strict"
+# A hung test fails instead of blocking the run (pytest-timeout; the slowest
+# ordinary test takes ~90 s). "thread" because the default "signal" fires only
+# once: a test whose teardown then hangs too would still block forever. It ends
+# the pytest process with a stack dump; under pytest-xdist only that test fails.
+timeout = 300
+timeout_method = "thread"
 
 [dependency-groups]
 dev = [
     "pytest>=9.0.3",
     "pytest-asyncio>=1.3.0",
+    "pytest-timeout>=2.4",
+    "pytest-xdist>=3.8",
     "ruff>=0.6",
     "mypy>=1.11",
     "numpy>=1.26",

@@ -148,6 +148,21 @@ def _seed(cfg):
     )
 
 
+def _mark_issue_60_live(monkeypatch):
+    """Since #892 an ``sm:building`` row is only in flight with a live worker
+    behind it. The fixture's issue #60 has none, so hand the renderer a scan
+    that shows one (this also keeps the test off the host's real ``ps``)."""
+    fake_scan = P_live.LivenessScan(
+        ps_output="alice 99 0.0 0.0 /usr/bin/claude --issue 60 --continue",
+        worktrees=(),
+        active_spawn_issues=frozenset(),
+    )
+    monkeypatch.setattr(
+        P_live.LivenessScan, "collect",
+        classmethod(lambda cls, **kw: fake_scan),
+    )
+
+
 def test_your_todo_payload_collects_everything_blocking_jason(tmp_path, monkeypatch):
     monkeypatch.setenv("ALICE_MIND", str(tmp_path / "nomind"))
     cfg = _cfg(tmp_path)
@@ -171,20 +186,7 @@ def test_in_flight_payload_is_alice_owned_only(tmp_path, monkeypatch):
     (cfg.surface_dir / "2026-11-06T10-00-00-one.md").write_text(
         "---\ntype: note\nsource: alice\n---\nbody\n"
     )
-    # Slice 2b: the in_flight renderer liveness-probes every row. The
-    # fixture issue #60 (sm:building) isn't backed by a real worker in
-    # the sandbox, so we hand it a synthetic scan that marks it live —
-    # otherwise the ghost-demotion kicks in and the test breaks for
-    # reasons unrelated to what it's trying to pin.
-    fake_scan = P_live.LivenessScan(
-        ps_output="alice 99 0.0 0.0 /usr/bin/claude --issue 60 --continue",
-        worktrees=(),
-        active_spawn_issues=frozenset(),
-    )
-    monkeypatch.setattr(
-        P_live.LivenessScan, "collect",
-        classmethod(lambda cls, **kw: fake_scan),
-    )
+    _mark_issue_60_live(monkeypatch)
     data = section_renderers(cfg)["in_flight"]()
     assert [r["number"] for r in data["pipeline"]] == [60]
     assert [s["slug"] for s in data["surfaces"]] == ["one"]
@@ -291,6 +293,12 @@ def served(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path, sse_tick_seconds=0.2)
     cfg.key = KEY
     _seed(cfg)
+    _mark_issue_60_live(monkeypatch)
+    # Without a queue file the Thinking section reports a problem and so opens
+    # itself (#769).
+    (cfg.status_dir / ".thinking-queue.json").write_text(
+        json.dumps({"synced_at": time.time(), "items": []})
+    )
     srv = make_server(cfg)
     cfg.broadcaster = SectionBroadcaster(section_renderers(cfg), tick_seconds=0.2)
     cfg.broadcaster.start()
@@ -336,8 +344,10 @@ def test_overview_tiers_render_in_browser(served, scheme, width):
             assert needle in pg.inner_text('[data-tier="middle"]')
         assert pg.locator('[data-tier="top"] details:not([open])').count() == 0
 
-        # MIDDLE is info-only: nothing Jason can press.
-        assert pg.locator('[data-tier="middle"] button, [data-tier="middle"] input').count() == 0
+        # MIDDLE is info-only: nothing Jason can press, except the arrow that
+        # unfolds a pipeline row's history (#848), one for issue #60.
+        controls = pg.locator('[data-tier="middle"] button, [data-tier="middle"] input')
+        assert [c.get_attribute("aria-label") for c in controls.all()] == ["expand history"]
         assert "building it" in pg.inner_text('[data-tier="middle"]')
 
         # Asides are collapsed disclosures.

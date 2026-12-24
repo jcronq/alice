@@ -50,7 +50,7 @@ def test_claude_backends_list_aliases_then_ids(backend) -> None:
     assert r["kind"] == "claude" and r["current_in_list"]
     vals = [o["value"] for o in r["options"]]
     assert vals[:4] == ["opus-latest", "sonnet-latest", "haiku-latest", "fable-latest"]
-    assert r["options"][0]["label"] == "Opus (latest) → claude-opus-5-5"
+    assert r["options"][0]["label"] == "Opus (latest) → claude-opus-5-6"
     assert "claude-sonnet-5-5" in vals and "claude-opus-4-7" in vals
 
 

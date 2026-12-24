@@ -98,6 +98,7 @@ def test_speaker_id_in_browser(tmp_path):
 TURN_SCRIPT = SCRIPT.parent / "verify_turn_taking.py"
 
 
+@pytest.mark.timeout(1200)  # some 20 spoken conversations in real time, ~8 min
 def test_conversation_turn_taking_in_browser(tmp_path):
     """Adaptive end of turn, capture order, soft send + supersede, never-held clips,
     speaker inheritance, status posts silent, barge-in (user vs echo), End + Undo."""

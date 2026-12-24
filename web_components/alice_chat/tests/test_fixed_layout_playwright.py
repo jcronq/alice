@@ -71,8 +71,7 @@ PROFILES = [p for p in PROFILES if HAVE[p[1]]]
 def console_url(tmp_path_factory):
     """Real console frontend + fake chat backend on one local port."""
     app = fake_backend.make_app(tmp_path_factory.mktemp("console"), seed=60)
-    statics = ("style.css", "app.js", "inference_cache.css",
-               "inference_cache.js", "pi_models_form.js")
+    statics = [p.name for p in CONSOLE_FE.iterdir() if p.suffix in (".css", ".js")]
 
     @app.get("/console")
     async def console_index():
@@ -84,7 +83,7 @@ def console_url(tmp_path_factory):
 
     @app.get("/api/me")
     async def me():
-        return JSONResponse({"username": "jason", "instance": "production"})
+        return JSONResponse({"username": "jason", "instance": "production", "role": "owner"})
 
     url, stop = fake_backend.serve(app)
     yield url + "/console"
@@ -336,6 +335,7 @@ def test_console_other_tabs_scroll_normally(request, pw, profile):
     browser, ctx, pg, hsel = _open(request, pw, "console", profile)
     try:
         assert _m(pg, hsel)["fit"]
+        pg.click("#profileBtn")  # Config is in the profile menu since 0802e14
         pg.click('.tab[data-tab="config"]')
         pg.wait_for_timeout(300)
         st = pg.evaluate("""() => ({fit: document.documentElement.classList.contains('ac-fit-viewport'),

@@ -278,8 +278,14 @@ async def check_instance(base: str, mode: str, out: Path, backend_sends) -> list
         await page.fill("#password", PASSWORD)
         await page.click('.login-form button[type="submit"]')
         await page.wait_for_selector("#profileBtn", timeout=10000)
-        chip = await page.locator("#instanceOption").text_content()
         want_inst = "experimental" if mode == "podman-exec" else "production"
+        # Filled in once /api/me answers; the button above is there before that.
+        label = page.locator("#instanceOption")
+        try:
+            await label.filter(has_text=want_inst).wait_for(state="attached", timeout=10000)
+        except Exception:
+            pass
+        chip = await label.text_content()
         if chip != want_inst:
             fails.append(f"{mode}: instance label {chip!r} != {want_inst!r}")
 

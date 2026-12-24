@@ -20,6 +20,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -66,6 +67,7 @@ jobs:
       # The console's deps aren't in uv.lock, so the run above skips these
       # tests. Overlay the non-voice deps (no model downloads); the import
       # check makes a missing dep fail here instead of skipping again.
+      # The rest of the console's tests run in the ``console`` job below.
       - name: console counselor tests
         env:
           ALICE_CONSOLE_VOICE: "off"
@@ -101,3 +103,56 @@ jobs:
                      || echo "0000000000000000000000000000000000000000")
           printf 'refs/heads/ci %s refs/heads/master %s\n' "$LOCAL_SHA" "$BASE_SHA" \
             | bash .githooks/pre-push
+
+  # The console (apps/alice-console), its web components and the status site in
+  # a real browser. The ``test`` job skips these: it has neither the console's
+  # deps nor a browser, and web_components/ is outside pytest's testpaths.
+  # Fakes and temp dirs only. Runs beside ``test``, so it adds no waiting.
+  console:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ALICE_CONSOLE_VOICE: "off"
+    defaults:
+      run:
+        shell: bash   # adds pipefail
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.1.0
+        with:
+          enable-cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install browsers and ffmpeg
+        run: |
+          uvx playwright@1.66.1 install --with-deps chromium webkit
+          command -v ffprobe || sudo apt-get install -y -qq ffmpeg
+          # test_copy_playwright: a plain-http origin that isn't localhost.
+          echo "127.0.0.1 chat.lan.test" | sudo tee -a /etc/hosts
+
+      - name: console tests
+        run: |
+          # Every test file that touches the console or a browser, so a new one
+          # is picked up without being listed here.
+          mapfile -t files < <(git grep -lE 'alice-console|playwright' -- 'tests/test_*.py')
+          uv run --frozen --python 3.12 \
+            --with-requirements apps/alice-console/requirements-web.txt \
+            --with playwright==1.66.1 \
+            pytest -n 4 -rs --durations=10 "${files[@]}" web_components | tee "$RUNNER_TEMP/console.log"
+
+      # Skipping is how these tests went unrun for weeks: a skip for something
+      # missing is a failure. "Desktop only" and the like are fine.
+      - name: nothing skipped for a missing dependency
+        run: |
+          ! grep -E "^SKIPPED.*(could not import|deps missing|not installed|unavailable|did not load|doesn't resolve|No module)" \
+            "$RUNNER_TEMP/console.log"

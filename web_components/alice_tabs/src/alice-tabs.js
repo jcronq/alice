@@ -301,6 +301,8 @@ class AliceTabs extends HTMLElement {
   // --- internals --------------------------------------------------
 
   _render() {
+    // Rebuilding the buttons drops keyboard focus; put it back at the end.
+    const hadFocus = this._tabsEl.contains(this.shadowRoot.activeElement);
     this._tabsEl.innerHTML = "";
     const orientation = normaliseOrientation(this.getAttribute("orientation"));
     this._tabsEl.setAttribute("aria-orientation", orientation);
@@ -357,6 +359,7 @@ class AliceTabs extends HTMLElement {
     });
 
     this._applyActive();
+    if (hadFocus) this._focusIndex(this._focusedIndex);
   }
 
   _applyActive() {

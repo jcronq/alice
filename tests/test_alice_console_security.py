@@ -564,8 +564,12 @@ def test_dns_rebinding_host_refused(auth):
     assert _login(evil).status_code == 421
     for ok in ("http://10.20.30.177:8089", "http://aimax1:8089", "http://localhost:8089",
                "https://console.jcronq.com", "https://console-home.jcronq.com",
-               "https://console-bazzite.jcronq.com:8443", "http://[::1]:8089"):
+               "https://console-bazzite.jcronq.com:8443"):
         assert _client(LAN, base=ok).get("/login").status_code == 200, ok
+    # Sent as a Host header: TestClient before Starlette 1.0 (uv.lock has 0.52)
+    # can't parse an IPv6 base_url.
+    v6 = _client(LAN, base="http://localhost:8089").get("/login", headers={"Host": "[::1]:8089"})
+    assert v6.status_code == 200
 
 
 def test_websocket_scope_gated(auth):
