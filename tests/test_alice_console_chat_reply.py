@@ -40,6 +40,20 @@ def test_reply_note_and_prompt():
     assert v.index("Replying to") < v.index("Voice message")
 
 
+@pytest.mark.parametrize("shared", [True, False])
+def test_only_the_typed_text_keeps_file_references(monkeypatch, tmp_path, shared):
+    if not shared:  # a host with just the console's own files
+        monkeypatch.setattr(main, "MENTIONS_PY", tmp_path / "missing.py")
+    p = main._podman_prompt(
+        "look at @/mine",
+        [{"path": "/up/1", "name": "x @/theirs", "bytes": 1}],
+        reply={"reply_quote": "see @/theirs"},
+        about={"id": "t1", "title": "@/theirs", "text": "@/theirs"},
+    )
+    assert "look at @/mine" in p
+    assert p.count("@ /theirs") == 4 and "@/theirs" not in p
+
+
 def test_statussite_payload_carries_quote(client, monkeypatch):
     sent = []
 

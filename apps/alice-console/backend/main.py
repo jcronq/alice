@@ -3510,22 +3510,20 @@ def speaker_note(speaker: str | None) -> str:
     return f"(Speaker: {speaker.capitalize()}, identified by voice.)"
 
 
+MENTIONS_PY = Path(__file__).resolve().parents[3] / "src/core/mentions.py"
+
+
 def _plain_mentions(text: str) -> str:
-    """core.mentions.plain_mentions, loaded by path like model_aliases.py."""
-    global _MENTIONS
-    if _MENTIONS is None:
-        import importlib.util
+    """core.mentions.plain_mentions. A host that only has the console's own
+    files doesn't have that module; there every ``@`` gets the space."""
+    import importlib.util
 
-        spec = importlib.util.spec_from_file_location(
-            "alice_console_mentions",
-            Path(__file__).resolve().parents[3] / "src/core/mentions.py",
-        )
-        _MENTIONS = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_MENTIONS)
-    return _MENTIONS.plain_mentions(text)
-
-
-_MENTIONS: Any = None
+    if not MENTIONS_PY.is_file():
+        return text.replace("@", "@ ")
+    spec = importlib.util.spec_from_file_location("alice_console_mentions", MENTIONS_PY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.plain_mentions(text)
 
 
 def _podman_prompt(

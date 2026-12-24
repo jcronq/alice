@@ -513,7 +513,7 @@ def _from_owner(ctx: DaemonContext, transport: str, native_id: str) -> bool:
         behalf = sender.acts_on_behalf_of if transport == "cli" else None
         return bool(behalf) and signal_group.owner_principal_id(book, behalf) == owner
     except Exception:  # noqa: BLE001 — unsure means no
-        log.debug("owner check failed", exc_info=True)
+        log.debug("sender check failed", exc_info=True)
         return False
 
 
@@ -570,7 +570,7 @@ def _as_typed_in_console(ctx: DaemonContext, body: str) -> str:
         rows = [
             r
             for r in tail_rows(path, 200)
-            if isinstance(r, dict) and r.get("from") == "jason" and r.get("input") != "voice"
+            if isinstance(r, dict) and r.get("from") != "alice" and r.get("input") != "voice"
         ]
     except Exception:  # noqa: BLE001 — unsure means it's only text
         log.debug("console log read failed", exc_info=True)
