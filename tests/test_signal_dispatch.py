@@ -12,6 +12,7 @@ import json
 import pathlib
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from alice_speaking.infra.signal_rpc import SignalEnvelope
@@ -20,7 +21,6 @@ from alice_speaking.signal_dispatch import (
     SignalDispatchConfig,
     SignalDispatchConfigError,
     build_forward_payload,
-    forward_to_a2a,
     from_mapping,
 )
 from alice_speaking.transports.signal import SignalEvent, SignalTransport
@@ -328,65 +328,12 @@ def test_build_forward_payload_empty_body_renders_empty_text():
 
 
 # ---------------------------------------------------------------------------
-# forward_to_a2a wire behaviour
-
-
-@pytest.mark.asyncio
-async def test_forward_to_a2a_calls_injected_poster():
-    calls: list[tuple[str, dict]] = []
-
-    async def fake_post(url: str, payload: dict):
-        calls.append((url, payload))
-
-    rule = ForwardRule(
-        senders=frozenset({"+1"}),
-        target="http://10.200.0.2:7878",
-        label="grandparents-home",
-    )
-    await forward_to_a2a(
-        rule=rule,
-        body="hello",
-        sender="+1",
-        sender_name="Carol",
-        timestamp_ms=99,
-        http_post=fake_post,
-    )
-    assert len(calls) == 1
-    url, payload = calls[0]
-    assert url == "http://10.200.0.2:7878"
-    assert payload["method"] == "SendMessage"
-    # The forward MUST remain fire-and-forget end-to-end, not just
-    # when callers go through build_forward_payload directly.
-    assert payload["params"]["configuration"] == {"return_immediately": True}
-
-
-@pytest.mark.asyncio
-async def test_forward_to_a2a_propagates_poster_errors():
-    async def bad_post(url, payload):
-        raise RuntimeError("boom")
-
-    rule = ForwardRule(
-        senders=frozenset({"+1"}), target="http://x", label="l"
-    )
-    with pytest.raises(RuntimeError, match="boom"):
-        await forward_to_a2a(
-            rule=rule,
-            body="",
-            sender="+1",
-            sender_name="",
-            timestamp_ms=0,
-            http_post=bad_post,
-        )
-
-
-# ---------------------------------------------------------------------------
 # SignalTransport._produce fork
 #
 # These exercise the integration: a producer loop iteration consults
 # ``ctx.cfg.signal_dispatch``, forwards matching senders, and never
-# puts the event on the local inbox. On HTTP failure the sender
-# receives a short "unreachable" Signal notice and the message is
-# dropped — cross-tenant fallback would break the isolation the
+# puts the event on the local inbox. When the peer can't be reached
+# the sender receives a short Signal notice and the message is dropped — cross-tenant fallback would break the isolation the
 # forward is designed to enforce.
 
 
@@ -484,6 +431,19 @@ async def _run_producer_once(
         poster or default_fake_post,
     )
 
+    async def old_peer(url: str, *, token=None) -> bool:
+        return False
+
+    monkeypatch.setattr(
+        "alice_speaking.signal_dispatch._default_dedup_probe", old_peer, raising=False
+    )
+    monkeypatch.setattr(
+        "alice_speaking.signal_dispatch.UNREACHABLE_AFTER_S", 0.0, raising=False
+    )
+    monkeypatch.setattr(
+        "alice_speaking.transports.signal._UNKNOWN_NOTICE_AFTER_S", 0.0, raising=False
+    )
+
     client = _FakeSignalClient(envelopes)
     transport = SignalTransport(signal_client=client)
     ctx = _StubCtx(dispatch, mind_dir=mind_dir, identity_token=identity_token)
@@ -497,6 +457,9 @@ async def _run_producer_once(
         if transport._inbox.qsize() + len(captured) >= len(envelopes):
             break
     await asyncio.sleep(0.02)  # let any trailing iteration finish
+    forwards = set(getattr(transport, "_forward_tasks", ()))
+    if forwards:
+        await asyncio.wait(forwards, timeout=5)
     produce_task.cancel()
     try:
         await produce_task
@@ -584,7 +547,7 @@ async def test_forward_failure_sends_unreachable_and_drops(
         envelopes,
         _DISPATCH,
         monkeypatch=monkeypatch,
-        raise_from_poster=RuntimeError("peer down"),
+        raise_from_poster=httpx.ConnectError("peer down"),
         mind_dir=tmp_path,
     )
     # Forward POST was attempted once.
@@ -595,7 +558,7 @@ async def test_forward_failure_sends_unreachable_and_drops(
     assert len(transport._signal.sends) == 1
     recipient, text = transport._signal.sends[0]
     assert recipient == "+15555550103"
-    assert "reach" in text.lower()
+    assert "couldn't get your message through" in text
     # A log line records the failure so operators can trace it.
     msgs = "\n".join(rec.message for rec in caplog.records)
     assert "signal forward failed" in msgs
@@ -607,11 +570,169 @@ async def test_forward_failure_sends_unreachable_and_drops(
     assert "+15555550103" in surface_text  # sender number is metadata
     assert "grandparents-home" in surface_text  # label is metadata
     assert "http://10.200.0.2:7878" in surface_text  # target is metadata
-    assert "RuntimeError" in surface_text  # error class is metadata
+    assert "ConnectError" in surface_text  # error class is metadata
     # CRITICAL: the surface must NOT contain the message body.
     # Tenant isolation requires aimax Alice to never see a forwarded
     # sender's content, even in a failure trail.
     assert "SECRET-BODY-CONTENT" not in surface_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ReadTimeout(""),
+        httpx.ReadError("reset"),
+        httpx.RemoteProtocolError("server disconnected"),
+    ],
+)
+async def test_unknown_outcome_never_claims_the_message_was_lost(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: pathlib.Path,
+    error: Exception,
+):
+    """The request went out and no answer came back: the peer may have the
+    message. Neither the sender nor the surface may be told otherwise."""
+    transport, captured = await _run_producer_once(
+        [SignalEnvelope(timestamp=12, source="+15555550103", body="SECRET-BODY")],
+        _DISPATCH,
+        monkeypatch=monkeypatch,
+        raise_from_poster=error,
+        mind_dir=tmp_path,
+    )
+    assert len(captured) == 1, "an older peer could answer a second copy"
+    assert transport._inbox.empty()
+    [(recipient, notice)] = transport._signal.sends
+    assert recipient == "+15555550103"
+    assert "not sure" in notice
+    assert "couldn't" not in notice and "can't reach" not in notice.lower()
+    [surface] = (tmp_path / "inner" / "surface").glob("*.md")
+    text = surface.read_text()
+    assert "type: signal-forward-unconfirmed" in text
+    assert "delivery: unknown" in text
+    assert "NOT known whether it arrived" in text
+    assert "dropped" not in text and "unreachable" not in text
+    assert "SECRET-BODY" not in text + caplog.text
+
+
+@pytest.mark.asyncio
+async def test_peer_error_text_is_not_logged_or_surfaced(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: pathlib.Path,
+):
+    """A peer's error message can quote the message back at us."""
+    from alice_speaking.signal_dispatch import A2AForwardRejected
+
+    await _run_producer_once(
+        [SignalEnvelope(timestamp=12, source="+15555550103", body="SECRET-BODY")],
+        _DISPATCH,
+        monkeypatch=monkeypatch,
+        raise_from_poster=A2AForwardRejected(-32602, "bad text: SECRET-BODY"),
+        mind_dir=tmp_path,
+    )
+    [surface] = (tmp_path / "inner" / "surface").glob("*.md")
+    assert "-32602" in surface.read_text()
+    assert "SECRET-BODY" not in surface.read_text() + caplog.text
+
+
+@pytest.mark.asyncio
+async def test_slow_peer_holds_up_only_that_sender_and_keeps_their_order(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    dispatch = SignalDispatchConfig(
+        forwards=(
+            ForwardRule(
+                senders=frozenset({"+15555550103", "+15555550104"}),
+                target="http://10.200.0.2:7878",
+                label="other-home",
+            ),
+        )
+    )
+    release = asyncio.Event()
+    log: list[str] = []
+
+    async def poster(url, payload, *, token=None):
+        text = payload["params"]["message"]["parts"][0]["text"]
+        log.append(f"start {text}")
+        if text == "a1":
+            await release.wait()
+        log.append(f"end {text}")
+
+    async def probe(url, *, token=None):
+        return False
+
+    mod = "alice_speaking.signal_dispatch"
+    monkeypatch.setattr(f"{mod}._default_http_post", poster)
+    monkeypatch.setattr(f"{mod}._default_dedup_probe", probe, raising=False)
+    client = _FakeSignalClient(
+        [
+            SignalEnvelope(timestamp=1, source="+15555550103", body="a1"),
+            SignalEnvelope(timestamp=2, source="+15555550103", body="a2"),
+            SignalEnvelope(timestamp=3, source="+15555550104", body="b1"),
+            SignalEnvelope(timestamp=4, source="+15555550100", body="local"),
+        ]
+    )
+    transport = SignalTransport(signal_client=client)
+    produce = asyncio.create_task(transport._produce(_StubCtx(dispatch)))
+    try:
+        local = await asyncio.wait_for(transport._inbox.get(), 2)
+        assert local.envelope.body == "local"
+        for _ in range(100):
+            if "end b1" in log:
+                break
+            await asyncio.sleep(0.01)
+        assert log == ["start a1", "start b1", "end b1"]
+        release.set()
+        await asyncio.wait(set(transport._forward_tasks), timeout=2)
+        assert log[3:] == ["end a1", "start a2", "end a2"]
+        assert not transport._forward_last
+    finally:
+        produce.cancel()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_reports_a_forward_it_cuts_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+):
+    """A reload must not swallow messages that are on their way. The one in
+    flight may have arrived; the one behind it never left."""
+    started = asyncio.Event()
+
+    async def poster(url, payload, *, token=None):
+        started.set()
+        await asyncio.Event().wait()
+
+    async def probe(url, *, token=None):
+        return False
+
+    mod = "alice_speaking.signal_dispatch"
+    monkeypatch.setattr(f"{mod}._default_http_post", poster)
+    monkeypatch.setattr(f"{mod}._default_dedup_probe", probe)
+    monkeypatch.setattr("alice_speaking.transports.signal._FORWARD_DRAIN_S", 0.05)
+    transport = SignalTransport(
+        signal_client=_FakeSignalClient(
+            [
+                SignalEnvelope(timestamp=1, source="+15555550103", body="one"),
+                SignalEnvelope(timestamp=2, source="+15555550103", body="two"),
+            ]
+        )
+    )
+    ctx = _StubCtx(_DISPATCH, mind_dir=tmp_path)
+    transport._produce_task = asyncio.create_task(transport._produce(ctx))
+    await asyncio.wait_for(started.wait(), 2)
+    await asyncio.wait_for(transport.drain(), 5)
+
+    outcomes = {
+        "signal_timestamp: 1\n": "delivery: unknown",
+        "signal_timestamp: 2\n": "delivery: not_delivered",
+    }
+    texts = [p.read_text() for p in (tmp_path / "inner" / "surface").glob("*.md")]
+    assert len(texts) == 2
+    for stamp, outcome in outcomes.items():
+        assert outcome in next(t for t in texts if stamp in t)
+    assert len(transport._signal.sends) == 2
 
 
 @pytest.mark.asyncio

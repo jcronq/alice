@@ -80,7 +80,9 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import contextvars
 import logging
+import pathlib
 import time
 import uuid
 from dataclasses import dataclass
@@ -102,10 +104,12 @@ from a2a.server.tasks import InMemoryTaskStore
 from a2a.types import (
     AgentCapabilities,
     AgentCard,
+    AgentExtension,
     AgentInterface,
     AgentSkill,
     TaskState,
 )
+from a2a.utils.errors import InvalidParamsError
 from starlette.applications import Starlette
 
 from ..infra.a2a_content_filter import (
@@ -114,6 +118,8 @@ from ..infra.a2a_content_filter import (
     FilterDecision,
     evaluate as _evaluate_content,
 )
+from ..internal.forward_ledger import ForwardLedger, forward_key
+from ..signal_dispatch import FORWARD_DEDUP_EXTENSION
 from .a2a_client import A2AClient, A2AReply, PEER_TOKEN_HEADER
 from .base import (
     A2A_CAPS,
@@ -206,6 +212,16 @@ _install_proto_utils_patch()
 # artifact name surfaces in some clients as a label.
 _REPLY_ARTIFACT = "reply"
 
+# Set by :class:`_InboundAuditMiddleware` once the JSON response to the
+# current request has been handed to the socket. The executor's task copies
+# the request's context, so it sees the same event.
+_response_sent: contextvars.ContextVar[Optional[asyncio.Event]] = (
+    contextvars.ContextVar("a2a_response_sent", default=None)
+)
+# How long a fire-and-forget message may be held back so its
+# acknowledgement goes out first. Normally a few milliseconds.
+ACK_FIRST_MAX_S = 2.0
+
 
 @dataclass
 class A2AEvent:
@@ -257,6 +273,7 @@ class A2ATransport:
         peer_content_filters: Optional[dict[str, str]] = None,
         content_classifier: Optional[ContentClassifier] = None,
         events: Optional[object] = None,
+        forward_ledger_path: Optional[pathlib.Path] = None,
     ) -> None:
         self._port = port
         self._host = host
@@ -307,6 +324,10 @@ class A2ATransport:
         # Daemon EventLogger (``.emit(event, **fields)``); optional so
         # tests / minimal builds can omit it.
         self._events = events
+        # Relayed Signal messages already taken in, so a relay that never
+        # heard our acknowledgement can send one again without it being
+        # answered twice.
+        self._forward_ledger = ForwardLedger(forward_ledger_path)
         # Outbound A2A client — lazy inner construction so tests that
         # don't exercise outbound can instantiate the transport without
         # touching httpx. Shared across every peer URL; the client
@@ -333,7 +354,7 @@ class A2ATransport:
         )
         routes: list = []
         routes.extend(create_agent_card_routes(agent_card))
-        # enable_v0_3_compat=True: signal_dispatch.forward_to_a2a builds
+        # enable_v0_3_compat=True: the signal_dispatch forwarder built
         # v0.3-style `message/send` payloads. Without this flag the A2A
         # SDK returns MethodNotFound for every forward and the inbound
         # never produces a turn. Keep the flag until the forwarder is
@@ -783,6 +804,22 @@ class A2ATransport:
             dispatch_label=metadata.get("dispatch_label"),
         )
 
+    def _note_duplicate(self, *, task_id: str, peer_id: Optional[str], metadata: dict) -> None:
+        log.info(
+            "a2a inbound repeat: already have this forward; acknowledged, no "
+            "new turn (task=%s peer=%s label=%s)",
+            task_id,
+            peer_id or self._principal_name,
+            metadata.get("dispatch_label") or "-",
+        )
+        self._emit_audit(
+            "a2a_inbound_duplicate",
+            task_id=task_id,
+            peer_id=peer_id or self._principal_name,
+            signal_sender=metadata.get("signal_sender"),
+            dispatch_label=metadata.get("dispatch_label"),
+        )
+
     def _note_dropped(
         self,
         *,
@@ -868,7 +905,23 @@ class A2ATransport:
             version=self._agent_version,
             default_input_modes=["text/plain"],
             default_output_modes=["text/plain"],
-            capabilities=AgentCapabilities(streaming=True),
+            capabilities=AgentCapabilities(
+                streaming=True,
+                extensions=(
+                    [
+                        AgentExtension(
+                            uri=FORWARD_DEDUP_EXTENSION,
+                            description=(
+                                "A relayed Signal message sent twice (same "
+                                "sender and timestamp) is answered once."
+                            ),
+                            required=False,
+                        )
+                    ]
+                    if self._forward_ledger.durable
+                    else []
+                ),
+            ),
             skills=[
                 AgentSkill(
                     id="conversation",
@@ -939,6 +992,8 @@ class _InboundAuditMiddleware:
         req_chunks: list[bytes] = []
         resp_chunks: list[bytes] = []
         is_json = False
+        sent = asyncio.Event()
+        _response_sent.set(sent)
 
         async def _receive():
             msg = await receive()
@@ -962,6 +1017,8 @@ class _InboundAuditMiddleware:
                     except Exception:  # noqa: BLE001 — never break the response
                         log.debug("a2a inbound audit failed", exc_info=True)
             await send(msg)
+            if msg.get("type") == "http.response.body" and not msg.get("more_body"):
+                sent.set()
 
         await self.app(scope, _receive, _send)
 
@@ -1013,6 +1070,18 @@ class _AliceExecutor(AgentExecutor):
         self._t = transport
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
+        held: list[str] = []
+        try:
+            await self._execute(context, event_queue, held)
+        finally:
+            # Not queued for a turn → a later copy must count as new.
+            for key in held:
+                self._t._forward_ledger.release(key)
+
+    async def _execute(
+        self, context: RequestContext, event_queue: EventQueue, held: list[str]
+    ) -> None:
+        """``held`` collects the ledger claims this request makes."""
         # Create or pick up the Task. The SDK requires us to enqueue a
         # Task BEFORE any status / artifact updates — that's what
         # registers the task in the in-memory store and lets clients
@@ -1020,11 +1089,34 @@ class _AliceExecutor(AgentExecutor):
         # references an existing task id (resumes, follow-ups);
         # otherwise we mint a new one from the inbound message.
         task = context.current_task
+        is_new = task is None
         if task is None:
-            task = new_task_from_user_message(context.message)
-            await event_queue.enqueue_event(task)
+            try:
+                task = new_task_from_user_message(context.message)
+            except ValueError as exc:
+                # E.g. an empty text part. As a plain ValueError this would
+                # reach the caller as "internal error", which doesn't say
+                # that the message was refused.
+                raise InvalidParamsError(message=str(exc)) from exc
         task_id = task.id
         ctx_id = task.context_id or task_id
+        config = getattr(context, "configuration", None)
+        fire_and_forget = bool(getattr(config, "return_immediately", False))
+
+        async def finish_now(state: TaskState, reason: str) -> None:
+            """End the task without a turn. A fire-and-forget caller only
+            ever sees the first event, so for it the verdict goes there;
+            otherwise a refusal would read as an acceptance."""
+            update = new_text_status_update_event(
+                task_id=task_id, context_id=ctx_id, state=state, text=reason
+            )
+            if is_new and fire_and_forget:
+                task.status.CopyFrom(update.status)
+                await event_queue.enqueue_event(task)
+                return
+            if is_new:
+                await event_queue.enqueue_event(task)
+            await event_queue.enqueue_event(update)
 
         text = (
             (get_message_text(context.message) or "").strip() if context.message else ""
@@ -1034,13 +1126,8 @@ class _AliceExecutor(AgentExecutor):
             self._t._note_dropped(
                 reason="empty_message", task_id=task_id, peer_id=None, metadata=caller_md
             )
-            await event_queue.enqueue_event(
-                new_text_status_update_event(
-                    task_id=task_id,
-                    context_id=ctx_id,
-                    state=TaskState.TASK_STATE_FAILED,
-                    text="empty message; nothing to do",
-                )
+            await finish_now(
+                TaskState.TASK_STATE_FAILED, "empty message; nothing to do"
             )
             return
 
@@ -1074,27 +1161,30 @@ class _AliceExecutor(AgentExecutor):
             self._t._note_dropped(
                 reason="unauthorized", task_id=task_id, peer_id=None, metadata=caller_md
             )
-            await event_queue.enqueue_event(
-                new_text_status_update_event(
-                    task_id=task_id,
-                    context_id=ctx_id,
-                    state=TaskState.TASK_STATE_FAILED,
-                    text="unauthorized: unknown or missing peer token",
-                )
+            await finish_now(
+                TaskState.TASK_STATE_FAILED, "unauthorized: unknown or missing peer token"
             )
             return
+        # A repeat of a relayed message we already have: say so and stop.
+        # Before the rate limit, so "we have it" is never reported as a
+        # refusal. No await between this check and the claim below.
+        ledger = self._t._forward_ledger
+        repeat_key = forward_key(peer_id or "", caller_md)
+        if repeat_key is not None and not ledger.claim(repeat_key):
+            self._t._note_duplicate(
+                task_id=task_id, peer_id=peer_id, metadata=caller_md
+            )
+            await finish_now(TaskState.TASK_STATE_COMPLETED, "already received")
+            return
+        if repeat_key is not None:
+            held.append(repeat_key)
         if self._t._rate_limited(peer_id):
             log.warning("a2a inbound from %s rate-limited; task %s rejected", peer_id, task_id)
             self._t._note_dropped(
                 reason="rate_limited", task_id=task_id, peer_id=peer_id, metadata=caller_md
             )
-            await event_queue.enqueue_event(
-                new_text_status_update_event(
-                    task_id=task_id,
-                    context_id=ctx_id,
-                    state=TaskState.TASK_STATE_FAILED,
-                    text="rate limited: too many requests this hour; retry later",
-                )
+            await finish_now(
+                TaskState.TASK_STATE_FAILED, "rate limited: too many requests this hour; retry later"
             )
             return
         if peer_id:
@@ -1109,6 +1199,11 @@ class _AliceExecutor(AgentExecutor):
             value = caller_md.get(key)
             if value is not None:
                 inbound_metadata[key] = value
+
+        # Everything that can refuse at once has passed: registering the task
+        # is what acknowledges it to a fire-and-forget caller.
+        if is_new:
+            await event_queue.enqueue_event(task)
 
         # Content filter — after auth + rate limit, before anything can
         # reach Speaking. Fails closed (see a2a_content_filter).
@@ -1133,6 +1228,15 @@ class _AliceExecutor(AgentExecutor):
             )
             return
 
+        # Queuing the message can start its turn at once, and a turn's setup
+        # holds the event loop (seconds, on a host that has been idle). Let
+        # the acknowledgement leave first or the caller times out on a
+        # message we took.
+        sent = _response_sent.get()
+        if fire_and_forget and sent is not None:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(sent.wait(), ACK_FIRST_MAX_S)
+
         outbox = self._t._open_task_outbox(task_id)
         try:
             inbound = InboundMessage(
@@ -1143,6 +1247,8 @@ class _AliceExecutor(AgentExecutor):
                 metadata=inbound_metadata,
             )
             await self._t._push_inbound(inbound)
+            if repeat_key is not None:
+                self._t._forward_ledger.commit(repeat_key)
             self._t._note_accepted(
                 task_id=task_id, peer_id=peer_id, metadata=inbound_metadata
             )

@@ -214,3 +214,82 @@ async def test_tokened_forward_to_filtered_peer_without_model_fails_open_loudly(
     unconfigured = [f for n, f in events.emitted if n == "a2a_content_filter_unconfigured"]
     assert unconfigured and unconfigured[0]["peer_id"] == "aimax-signal-relay"
     assert not any(n == "a2a_inbound_dropped" for n, _ in events.emitted)
+
+
+# ---------------------------------------------------------------------------
+# Acknowledge first, answer once
+
+
+@pytest.mark.asyncio
+async def test_acknowledged_before_the_turn_can_start():
+    """2026-12-23: the peer took the message, then its turn's setup held the
+    event loop before the HTTP answer was written, and the relay timed out
+    on a message that had arrived."""
+    order: list[str] = []
+    t = _transport()
+    app = t.build_app()
+
+    async def recording_app(scope, receive, send):
+        async def _send(msg):
+            await send(msg)
+            if msg["type"] == "http.response.body" and not msg.get("more_body"):
+                order.append("acknowledged")
+
+        await app(scope, receive, _send)
+
+    async def daemon():
+        await t._inbox.get()
+        order.append("turn starts")
+
+    consumer = asyncio.create_task(daemon())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=recording_app), base_url="http://peer"
+    ) as client:
+        await post_forward(client, "http://peer", _payload())
+        await asyncio.wait_for(consumer, 5)
+    assert order == ["acknowledged", "turn starts"]
+
+
+@pytest.mark.asyncio
+async def test_same_message_twice_is_answered_once():
+    events = _Events()
+    t = _transport(events)
+    async with _client(t) as client:
+        await post_forward(client, "http://peer", _payload())
+        await asyncio.wait_for(t._inbox.get(), 5)
+        await post_forward(client, "http://peer", _payload())
+        await asyncio.sleep(0.05)
+    assert t._inbox.empty()
+    assert [n for n, _ in events.emitted] == [
+        "a2a_inbound_accepted",
+        "a2a_inbound_duplicate",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["unauthorized", "rate_limited", "photo_only"])
+async def test_immediate_refusal_does_not_read_as_accepted(why):
+    t = A2ATransport(
+        port=0,
+        peer_tokens={"tok": "relay"},
+        peer_content_filters={"relay": "off"},
+        peer_rate_limits={"relay": 1},
+        require_peer_token=True,
+    )
+    payload = _payload()
+    token = "tok"
+    if why == "unauthorized":
+        token = "wrong"
+    elif why == "rate_limited":
+        t._rate_limited("relay")
+    else:
+        payload["params"]["message"]["parts"] = [
+            {"text": ""},
+            {"raw": "aGk=", "media_type": "image/jpeg"},
+        ]
+    async with _client(t) as client:
+        with pytest.raises(RuntimeError) as ei:
+            await post_forward(client, "http://peer", payload, token=token)
+    if why == "photo_only":
+        assert ei.value.code == -32602
+    assert t._inbox.empty()
