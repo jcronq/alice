@@ -31,6 +31,7 @@ import time
 import uuid
 from typing import Any, Callable
 
+from core.mentions import plain_mentions
 from alice_forge.dispatcher.constants import (
     ACTIVE_SM_LABEL,
     ART_LABEL_WHITELIST,
@@ -888,7 +889,7 @@ def spawn_agent(
 
     prompt_text = compose_spawn_prompt(issue, spawn_config)
     prompt_path = work_dir / "prompt.txt"
-    prompt_path.write_text(prompt_text)
+    prompt_path.write_text(plain_mentions(prompt_text, os.getcwd()))
 
     # Issue #137: pre-mint a session id so we can find the worker's
     # session JSONL after the fact (and copy it into the spawn dir on
@@ -1071,7 +1072,7 @@ def spawn_rebase_agent(
         repo_path=repo_path,
     )
     prompt_path = work_dir / "prompt.txt"
-    prompt_path.write_text(prompt_text)
+    prompt_path.write_text(plain_mentions(prompt_text, os.getcwd()))
 
     session_id = new_session_id()
     (work_dir / SESSION_ID_FILENAME).write_text(session_id)

@@ -44,6 +44,8 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional
 from zoneinfo import ZoneInfo
 
+from core.mentions import plain_mentions
+
 log = logging.getLogger(__name__)
 
 GROUP_ADDRESS_PREFIX = "group:"
@@ -405,22 +407,6 @@ def decide(
 
 
 # ---------------------------------------------------------------------------
-# Text from other people is only text
-
-_PLAIN_NAME = re.compile(r"\w+[^\w\s/\\]*")
-
-
-def plain_mentions(text: str) -> str:
-    """``text`` with a space after each ``@`` that Claude Code would treat as
-    a file mention. ``@Name`` and e-mail addresses stay as they are."""
-
-    def fix(m: re.Match) -> str:
-        return "@" if _PLAIN_NAME.fullmatch(m[1]) else "@ "
-
-    return re.sub(r"(?<![A-Za-z0-9_.+-])@(?=(\S+))", fix, text or "")
-
-
-# ---------------------------------------------------------------------------
 # Procedural tool gate for the active group turn
 
 
@@ -500,6 +486,10 @@ class GroupTurnACL:
     posted: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
     # Spool copies made by :meth:`stage_posted`.
     staged: set[str] = field(default_factory=set)
+    # The turn reports a finished job the owner started in this group. It has
+    # the owner's tools but nobody's message to answer, so what members have
+    # said meanwhile waits for another turn.
+    job_report: bool = False
 
     def _posted_path(self, raw: str) -> Optional[str]:
         """The posted file ``raw`` really names, or ``None``."""
@@ -609,12 +599,14 @@ def owner_principal_id(address_book, owner_name: Optional[str]) -> Optional[str]
     return rec.id if rec is not None else None
 
 
-def is_owner_source(address_book, owner_name: Optional[str], source: str) -> bool:
-    """True only when ``source`` (a Signal number/uuid) belongs to the owner."""
+def is_owner_source(
+    address_book, owner_name: Optional[str], source: str, transport: str = "signal"
+) -> bool:
+    """True only when ``source`` (on Signal a number/uuid) belongs to the owner."""
     owner_id = owner_principal_id(address_book, owner_name)
     if owner_id is None or address_book is None:
         return False
-    rec = address_book.lookup_by_native("signal", source)
+    rec = address_book.lookup_by_native(transport, source)
     return rec is not None and rec.id == owner_id
 
 

@@ -185,6 +185,18 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   `python3 apps/alice-console/scripts/verify_nav_redesign.py --out /tmp/nav-shots`; real
   data (read-only) — add `--live-status http://10.20.30.177:8095`.
 
+## Model notes
+
+Avatar menu → **Model notes** (`/#model-notes`, owner only): every AI model we have tried and which
+one we use for which job. Not the System → Models tab, which is LiteLLM configuration.
+- **Source:** `$ALICE_MIND/inner/models/*.yaml`, read on each open. No copy, no cache; written by
+  `bin/model-note` or by hand. Format, checks and the page's view: `backend/model_notes.py`.
+- **`private: true`** models leave no trace: no row, count or pick, and any claim in another note that
+  names one is dropped. A note with a mistake in it is left out; `model-note check` lists those.
+- Hosts without the directory show "No notes yet."
+- Browser pass (counts on screen against the files, desktop + phone):
+  `python3 apps/alice-console/scripts/verify_model_notes.py --out /tmp/model-notes [--notes <dir>]`.
+
 ## Connection mark (top left)
 
 The Alice mark (LCD "a" + cursor, same glyph as the app icon) shows whether a message can

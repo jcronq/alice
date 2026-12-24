@@ -50,6 +50,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
+from core.mentions import plain_mentions
+
 # ---------------------------------------------------------------------------
 # Defaults + paths
 # ---------------------------------------------------------------------------
@@ -503,7 +505,7 @@ def _spawn_claude_detached(
         # Unlinked temp file as the detached child's stdin: holds the
         # whole prompt (no pipe-buffer limit, no writer to keep alive).
         prompt_f = tempfile.TemporaryFile()
-        prompt_f.write(prompt.encode("utf-8"))
+        prompt_f.write(plain_mentions(prompt, scratch_dir).encode("utf-8"))
         prompt_f.seek(0)
     except OSError:
         return None

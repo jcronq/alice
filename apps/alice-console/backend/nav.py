@@ -45,6 +45,8 @@ import httpx
 import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
 
+from . import model_notes as _model_notes
+
 SNAPSHOT_TTL_S = 10.0
 # Subscription usage. Fetched SERVER-SIDE only; the OAuth token never
 # leaves this process. URL is overridable so local verify scripts can
@@ -714,6 +716,11 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
             "title": fm.get("title") or user, "updated": str(fm.get("updated") or mtime),
             "markdown": body,
         }
+
+    @r.get("/model-notes")
+    def model_notes(_s: dict = Depends(require_session)) -> dict:
+        """Our notes on AI models (owner only: household sessions get 403)."""
+        return _model_notes.page_view(alice_mind / "inner/models")
 
     @r.get("/usage")
     async def usage(_s: dict = Depends(require_session)) -> dict:

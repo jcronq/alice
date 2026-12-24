@@ -310,6 +310,7 @@ class ModernMudTransport:
         from core.sdk_compat import _short
 
         from .._dispatch import (
+            _as_written,
             _cue_kw,
             _interrupted_snapshot,
             _retire_mid_turn,
@@ -357,7 +358,7 @@ class ModernMudTransport:
             prompt = self.build_prompt(
                 principal_name=msg.principal.display_name,
                 stamp=stamp,
-                text=msg.text,
+                text=_as_written(ctx, TRANSPORT_NAME, msg),
             )
             query = cue_query.for_message(
                 ctx, transport=TRANSPORT_NAME, native_id=account, text=msg.text

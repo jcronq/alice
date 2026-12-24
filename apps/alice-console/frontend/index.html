@@ -63,6 +63,7 @@
       </div>
       <button class="menu-item tab" role="menuitem" data-tab="account">Profile &amp; sign-in</button>
       <button class="menu-item tab" role="menuitem" data-tab="about">What Alice knows about you</button>
+      <button class="menu-item tab" role="menuitem" data-tab="model-notes" data-owner-only>Model notes <span class="dim">what we've tried</span></button>
       <button class="menu-item menu-chat-only" role="menuitem" id="clearChatBtn">Clear chat view <span class="dim">hide older messages</span></button>
       <div class="menu-label" data-owner-only>System</div>
       <button class="menu-item tab" role="menuitem" data-tab="config">Config <span class="dim">models · providers · voice</span></button>
@@ -470,6 +471,23 @@
     <div class="nav-panel"><article class="md-page" id="pageBody"></article></div>
   </section>
 
+  <!-- MODEL NOTES — every AI model we've tried (model_notes.js), read-only -->
+  <section class="tab-panel" data-panel="model-notes">
+    <div class="nav-panel mn-page">
+      <header class="panel-head"><h2>Model notes</h2>
+        <p class="muted">Every AI model we've tried, what it's good for and where it fails.</p></header>
+      <p class="err" id="mnErr" hidden></p>
+      <input type="search" id="mnSearch" placeholder="Search models, jobs, notes" aria-label="Search models, jobs, notes" autocomplete="off">
+      <section id="mnPicksWrap" hidden>
+        <h3 class="group-head">Which one for which job</h3>
+        <ul class="mn-picks" id="mnPicks"></ul>
+      </section>
+      <div class="mn-filters" id="mnFilters" role="group" aria-label="Show"></div>
+      <div id="mnGroups"></div>
+      <p class="dim" id="mnEmpty" hidden></p>
+    </div>
+  </section>
+
   <!-- ABOUT — what Alice knows about you (vault person note, read-only) -->
   <section class="tab-panel" data-panel="about">
     <div class="nav-panel">
@@ -547,6 +565,7 @@
 <script src="/connection.js"></script>
 <script src="/review.js"></script>
 <script src="/nav.js"></script>
+<script src="/model_notes.js"></script>
 <script src="/pi_models_form.js"></script>
 <script src="/app.js"></script>
 <script src="/inference_cache.js"></script>

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 # Visible on every viewport once the app shell has rendered.
 SHELL = "#profileBtn"
-MENU_TABS = {"config", "services", "inference", "models", "credentials", "account", "about"}
+MENU_TABS = {"config", "services", "inference", "models", "credentials", "account", "about", "model-notes"}
 
 
 async def open_tab(page, name: str) -> None:

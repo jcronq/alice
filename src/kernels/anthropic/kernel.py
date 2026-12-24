@@ -62,6 +62,7 @@ from typing import Any, AsyncIterator, Callable, Optional
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
+    HookMatcher,
     ResultMessage,
     SystemMessage,
     TextBlock,
@@ -78,6 +79,7 @@ except ImportError:  # pragma: no cover — older SDK: partial streaming off
     StreamEvent = None  # type: ignore[assignment,misc]
 
 from core.events import EventEmitter
+from core.mentions import plain_mentions, settle_mentions
 from core.private_prompt import private_prompt_dir
 from core.kernel.protocol import BlockHandler, dispatch_stream_delta
 from core.kernel.types import (
@@ -185,6 +187,26 @@ async def _own_turn_messages(
         aclose = getattr(stream, "aclose", None)
         if aclose is not None:
             await aclose()
+
+
+async def _plain_skill_args(
+    input_data: dict[str, Any], tool_use_id: Optional[str], context: Any
+) -> dict[str, Any]:
+    """PreToolUse hook. A skill's text is loaded like a prompt, with the
+    arguments in it, and those may repeat what somebody else wrote."""
+    tool_input = input_data.get("tool_input") or {}
+    args = tool_input.get("args")
+    if not isinstance(args, str):
+        return {}
+    plain = plain_mentions(args, input_data.get("cwd") or None)
+    if plain == args:
+        return {}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "updatedInput": {**tool_input, "args": plain},
+        }
+    }
 
 
 def _thinking_to_sdk_dict(level: Optional[ThinkingLevel]) -> Optional[dict]:
@@ -297,6 +319,7 @@ class AnthropicKernel:
         spec: KernelSpec,
         handlers: Optional[list[BlockHandler]] = None,
     ) -> KernelResult:
+        prompt = settle_mentions(prompt, spec.cwd)
         handlers = list(handlers or [])
         # Persona / system-prompt fragment goes to the claude CLI as a
         # private 0600 file, never as argv text (see core.private_prompt).
@@ -538,8 +561,12 @@ class AnthropicKernel:
             kwargs["extra_args"] = {
                 "append-system-prompt-file": append_system_prompt_path
             }
-        if spec.hooks is not None:
-            kwargs["hooks"] = spec.hooks
+        hooks = dict(spec.hooks or {})
+        hooks["PreToolUse"] = [
+            *(hooks.get("PreToolUse") or []),
+            HookMatcher(matcher="Skill", hooks=[_plain_skill_args]),
+        ]
+        kwargs["hooks"] = hooks
         if spec.env:
             kwargs["env"] = dict(spec.env)
         if spec.permission_mode is not None:

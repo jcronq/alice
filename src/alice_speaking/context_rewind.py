@@ -973,10 +973,15 @@ def make_transform(
                     later_prompts.append((store.entry_id(e), scrub))
 
     for eid, scrub in later_prompts:
-        def _scrub(e: dict, forms=_quoted_forms(scrub)) -> None:
+        # The prompt may have a space after an "@" (see core.mentions).
+        forms = [
+            (re.compile(re.escape(o).replace("@", "@ ?")), n) for o, n in _quoted_forms(scrub)
+        ]
+
+        def _scrub(e: dict, forms=forms) -> None:
             for container, key in store.prompt_strings(e):
                 for o, n in forms:
-                    container[key] = container[key].replace(o, n)
+                    container[key] = o.sub(lambda _m, n=n: n, container[key])
 
         prev = actions.get(eid)
         actions[eid] = _scrub if prev is None else (lambda e, a=prev, b=_scrub: (a(e), b(e)))
