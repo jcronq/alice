@@ -295,7 +295,8 @@ page of his is in view. `backend/push.py` + `frontend/push.js` + `frontend/sw.js
   `push` (title "Alice", body = plain-text preview ≤140 chars, `tag:
   alice-chat` so a newer one replaces the older) and `notificationclick`
   (focus an open console and `postMessage` it, else open `/?m=<row id>#chat`;
-  `push.js` switches to Chat and scrolls to that row). **No fetch handler.**
+  `push.js` switches to Chat and scrolls to that row; a message that links to exactly one
+  review page opens `/review/<slug>` instead; signed out, both come back after sign-in). **No fetch handler.**
 - **VAPID key:** generated on first use, `vapid.json` next to the auth file
   (mode 600, never in git): aimax1 `~/.config/alice-console/`, Bazzite
   `~/.config/alice-console-experimental/`. The public half is served at

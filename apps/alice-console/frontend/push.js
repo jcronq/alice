@@ -101,7 +101,10 @@
   }
   if (hasSW) {
     navigator.serviceWorker.addEventListener("message", (e) => {
-      if (e.data && e.data.type === "alice-push-open") openChatAt(String(e.data.msg_id || ""));
+      if (!e.data || e.data.type !== "alice-push-open") return;
+      const review = /^\/review\/([a-z0-9-]+)$/.exec(e.data.url || "");
+      if (review) window.consoleOpenReview(review[1], true);
+      else openChatAt(String(e.data.msg_id || ""));
     });
   }
 

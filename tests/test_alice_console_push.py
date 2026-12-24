@@ -393,6 +393,11 @@ def test_payload_deep_links_to_message():
         "url": "/?m=r7#chat",
     }
     assert push.payload_for({"from": "alice", "text": "x"})["url"] == "/#chat"
+    # A message about one review page opens that page.
+    for link in ("https://console.example.com/review/new-map", "http://192.168.1.2:8095/?p=review-new-map"):
+        assert push.payload_for({"id": "r8", "text": f"Have a look: {link}."})["url"] == "/review/new-map"
+    two = "https://console.example.com/review/a and https://console.example.com/review/b"
+    assert push.payload_for({"id": "r8", "text": two})["url"] == "/?m=r8#chat"
 
 
 def test_vapid_key_created_once_mode_600(tmp_path):
