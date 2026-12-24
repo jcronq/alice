@@ -142,41 +142,51 @@ the configured `SIGNAL_API` — which is the main container's
 signal-cli RPC. aimax's signal-cli sends the reply out over the
 shared account; the sender sees it as an ordinary reply.
 
-## Failure handling
+## Delivery and failure handling
 
-The forward POST is single-attempt (3s connect / 5s read — the
-receiver's A2A server returns as soon as it accepts the task via
-`configuration.blocking=False`, so a long-running kernel turn no
-longer trips the timeout). On any exception (connection refused,
-5xx, timeout, etc.) we log a WARNING, send the ORIGINAL SENDER a
-short "your Alice isn't reachable right now" notice over the shared
-signal-cli, and DROP the message. We do NOT fall through to the
-local inbox — cross-tenant leakage (one household's message
-processed by another household's Alice) would break the isolation
-the forward exists to enforce. Silent drops would strand the sender
-without a trail; the unreachable notice gives them a visible retry
-path. The operator sees the failure in `speaking.log`:
+Each forward runs in the background, so a slow peer holds up nobody
+else. One sender's messages go out one at a time, in order.
 
-```
-signal forward failed (sender=+15555550103 target=http://10.200.0.2:7878 label=grandparents-home): ConnectError('Connection refused'); sending unreachable notice + surface drop + dropping
-```
+A forward ends in one of three ways:
 
-Alongside the log line, a metadata-only surface is dropped into
-`<mind>/inner/surface/` (type: `signal-forward-failure`). The
-surface carries the sender number, target URL, dispatch label,
-and error class — enough for the local instance to investigate
-the broken pipe at her next wake. The sender's message body is
-intentionally NOT in the surface: tenant isolation means the
-local instance never sees a forwarded sender's content, even
-on failure. Investigation candidates: WireGuard tunnel handshake
-(`sudo wg show`), peer container state, A2A port exposure, and
-`signal.dispatch.forwards` config drift.
+| Outcome | When | What happens |
+|---|---|---|
+| Delivered | The peer acknowledged the task, or says it already has it | Log line only |
+| Not delivered | No connection could be made for 45s, or the peer refused (4xx, a request-validation JSON-RPC error, task failed at once) | The sender is told it didn't get through; surface `signal-forward-failure` |
+| Unknown | The request went out, but the answer timed out, the connection was lost, or a 5xx / internal error came back | See below |
+
+For an unknown outcome the relay sends the same message again for up to
+about 2.5 minutes, **only if the peer recognises repeats**. A peer says so in
+its agent card with the extension `urn:alice:a2a:signal-forward-dedup:v1`, and
+the relay checks both before the first send and before each repeat: a peer that
+was updated in between kept no record of the first copy. Any other peer gets
+one copy and 45s to acknowledge it, because a second copy could be answered
+twice. If the outcome is still unknown, the sender is told we're not sure (no
+sooner than a minute after their message), and the surface is
+`signal-forward-unconfirmed`. Neither says the message was lost.
+
+On the receiving side, a relayed message is identified by the relaying peer,
+`signal_sender` and `signal_timestamp`. Accepted ones are recorded (as hashes)
+in `$STATE_DIR/a2a-forwards-accepted`, so a repeat is recognised after a
+restart too; it is acknowledged and logged as `a2a_inbound_duplicate`, with no
+new turn. The acknowledgement is sent before the message is queued, because a
+turn's setup can hold the event loop for seconds.
+
+On shutdown, retries stop, requests in flight get 20s, and whatever is left is
+reported like any other outcome.
+
+In no case does the message fall through to the local inbox: one household's
+message processed by another household's Alice would break the isolation the
+forward exists to enforce. Logs and surfaces carry the sender number, target,
+label and error class or code, never the message text and never error text
+written by the peer, which could quote it.
 
 ## What's deliberately out of scope
 
 - Multi-target routing (one sender → many peers). One rule, one target.
 - Bidirectional A2A (Alice initiating to a peer Alice). Phase 1 is
   inbound-only on the receiver and inbound-only on the forwarder.
-- Retry / queue for failed forwards. Sender's retry is the recovery path.
+- A durable queue for forwards. After 45s without a connection, the
+  sender's own retry is the recovery path.
 - Per-sender principal mapping on the receiver. Still a single
   `ALICE_A2A_PRINCIPAL` in Phase 1.
