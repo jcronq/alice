@@ -261,6 +261,16 @@ def test_where_a_blow_lands_is_offered_and_not_where_the_last_ones_did(teller):
     assert row(told(teller, actor="a grey hound", struck=[struck("miss", name="you")])[0], "WHERE") is None
 
 
+def test_a_miss_says_whom_and_a_ward_is_what_stops_a_blow(teller):
+    """From the samples of 2026-12-24: "Your rusty blade cuts air", and "blade-arms swing down, and you shove them aside"."""
+    for result in ("fumble", "miss_close", "miss", "miss_wide"):
+        assert row(told(teller, struck=[struck(result)])[0], "HAPPENS").endswith("Say whom it misses.")
+        assert "whom" not in row(told(teller, actor="a grey hound", struck=[struck(result, name="you")])[0], "HAPPENS")
+    for seed in range(6):
+        text, _ = told(teller, seed=seed, actor="a grey hound", struck=[struck("blocked", name="you")])
+        assert "ward" in row(text, "HAPPENS") and "ward" in row(text, "SHOW")
+
+
 def test_the_last_blow_is_an_end(teller):
     won, about = told(teller, last=True, struck=[struck("hit", True)])
     lost, _ = told(teller, last=True, actor="a grey hound", struck=[struck("hit", True, "you")])

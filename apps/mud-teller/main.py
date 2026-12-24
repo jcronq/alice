@@ -64,7 +64,7 @@ HAPPENS = {
     "miss_close": "A near miss.",
     "miss": "A miss.",
     "miss_wide": "A wild miss, nowhere near.",
-    "blocked": "It is warded off at the last instant. Nobody is hurt.",
+    "blocked": "A ward flares up in the air and stops it at the last instant. Nobody is hurt.",
     "nothing": "It lands and does no harm at all.",
     "scratch": "A hit, but only a scratch.",
     "hit": "A hit that does harm.",
@@ -76,6 +76,7 @@ HAPPENS = {
 HOW = {
     "miss_close": (["it goes by with a hand's width to spare", "the creature leans out of its way", "it clips the edge of something beside the creature"],
                    ["it goes by with a hand's width to spare", "you lean out of its way", "you hear it go by your ear"]),
+    "blocked": 2 * (["the ward flares, and it glances off", "it rings on the ward and springs back", "sparks run along the ward where it is stopped"],),
     "scratch": (["the creature does not even slow down", "a chip, a hair or a flake comes away, no more"],
                 ["a thin line or a torn thread, and you stay where you are", "it plucks at you in passing, no more"]),
     "hit": (["the creature loses a step", "the creature is turned aside by it", "it leaves a mark that can be seen from where you stand"],
@@ -108,7 +109,7 @@ ANGLES = {
 }
 FITS = {  # what suits an outcome: where a blow goes that strikes nobody
     **dict.fromkeys(("miss", "miss_wide", "fumble"), ("instead", "passing", "distance", "light")),
-    "miss_close": ("force", "passing", "distance", "smell", "light"), "blocked": ("light", "sound", "distance"),
+    "miss_close": ("force", "passing", "distance", "smell", "light"), "blocked": ("force",),  # by the ward, never by hand
 }
 STRUCK = ("habit", "part", "sound", "smell", "light", "ground")  # a scratch or a hit; a harder blow is told by its force
 SEVERAL = ("ground", "light", "sound", "smell")  # what all of them have in common
@@ -152,6 +153,8 @@ class Moment(_Facts):
 def happens(m: Moment) -> str:
     if len(m.struck) == 1:
         s = m.struck[0]
+        if s.name != "you" and s.result in ("fumble", "miss_close", "miss", "miss_wide"):
+            return HAPPENS[s.result] + " Say whom it misses."
         return HAPPENS[s.result] + (" It brings you down." if s.falls and s.name == "you" else " It goes down for good." if s.falls else "")
     n, fallen, missed = len(m.struck), sum(s.falls for s in m.struck), sum(s.result in ("fumble", "miss_close", "miss", "miss_wide", "blocked") for s in m.struck)
     everybody = "both of them" if n == 2 else f"all {n} of them"
