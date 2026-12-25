@@ -1,0 +1,18 @@
+[Unit]
+Description=mud-teller: one sentence for a blow in Modern MUD (Claude Haiku; staging game server only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+# MUD_TELLER_KEY (the game's own secret), MUD_TELLER_ALLOW (addresses that may ask), the limits
+EnvironmentFile=%h/.config/mud-teller/teller.env
+WorkingDirectory=%h/apps/mud-teller
+ExecStart=%h/apps/mud-teller/venv/bin/uvicorn main:app --host ${MUD_TELLER_HOST} --port 8796 --log-level warning --no-access-log
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
