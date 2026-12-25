@@ -1698,6 +1698,25 @@ table.channels-table select {
   color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
 .review-answer-row { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.6rem; }
 .review-answer-row .review-btn { flex: 1 1 9rem; }
+/* Versions of the same talk, compared blind (review.js, talks.txt). */
+.talk-scene { border-top: 1px solid var(--border); padding-top: 1rem; }
+.talk-tabs { display: flex; gap: 0.5rem; position: sticky; top: var(--talk-tabs-top, 0); z-index: 2; background: var(--bg); padding: 0.5rem 0; }
+.talk-tab { flex: 1; min-height: 44px; font: inherit; font-weight: 600; color: var(--text-muted); background: transparent; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.talk-tab[aria-selected="true"] { color: var(--text); background: var(--accent-soft); border-color: var(--accent); }
+.review-page h4 { margin: 1.2rem 0 0.3rem; font-size: 1rem; }
+.talk p { margin: 0 0 0.8rem; white-space: pre-line; }
+.talk .talk-npc { outline: none; }
+.talk .talk-you { margin-left: 2rem; padding: 0.4rem 0.8rem; background: var(--accent-soft); border-radius: 10px; }
+.talk .talk-others { margin: -0.4rem 0 0.8rem 2rem; font-size: 0.85rem; color: var(--text-dim); }
+.talk-options { display: grid; gap: 0.5rem; margin: 0 0 1rem 2rem; }
+.talk-option { min-height: 44px; padding: 0.5rem 0.8rem; text-align: left; font: inherit; color: var(--accent); background: transparent; border: 1px solid var(--accent-dim); border-radius: 10px; cursor: pointer; }
+.talk-end { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
+.talk-end .btn-link { min-height: 44px; color: var(--accent); }
+.talk-choices { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.talk-choices .review-btn { flex: 1 1 4rem; }
+.talk-reveal p { margin: 0.6rem 0 0; }
+.review-box label { display: block; margin: 0.9rem 0 0.3rem; }
+.review-box textarea { width: 100%; min-height: 4.5rem; padding: 0.6rem; font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
 .review-technical { font-size: 0.8rem; color: var(--text-dim); }
 .review-technical a { color: inherit; text-decoration: underline; }
 .btn-sm { padding: 0.3rem 0.7rem; font-size: 0.82rem; }
