@@ -88,7 +88,7 @@ This has to happen *before* you explore memory or notes. Even if the rest of the
 
 ## Step 2 — drain the notes inbox
 
-**Daily initialization guard.** Before processing notes, check whether `cortex-memory/dailies/<YYYY-MM-DD>.md` exists for today. If not, create it with standard frontmatter:
+**Daily initialization guard.** Before processing notes, check whether `cortex-memory/dailies/<YYYY-MM-DD>.md` exists for today. Dailies go by the LOCAL day, not UTC: run `date +%Y-%m-%d` (no `-u`) and use that for the file name, `title`, `created` and every daily line you append this wake. In the evening the UTC date is already tomorrow's. If the file doesn't exist, create it with standard frontmatter:
 
 ```markdown
 ---

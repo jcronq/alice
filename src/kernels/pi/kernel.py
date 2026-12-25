@@ -246,7 +246,8 @@ Use this format:
    ---
 
 3. Append a single-line entry to today's daily note at \
-`~/alice-mind/cortex-memory/dailies/<today-UTC>.md` noting the \
+`~/alice-mind/cortex-memory/dailies/<local date>.md` (from \
+`date +%Y-%m-%d`, no `-u`: dailies go by the local day) noting the \
 interrupted wake and the handoff.
 
 Then stop. Do not start new work. Do not drain the inbox. Do not groom \
