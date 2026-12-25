@@ -11,6 +11,9 @@ Checks, per viewport:
               sideways scroll; what he types survives a poll.
   answer      "Ask for changes" without text is refused, with text it makes
               exactly one surface; the page then says so.
+  compare     versions of a talk side by side: tapped through, a rejoined piece
+              offers only what is left, how they were made stays hidden until he
+              picks, picks survive a reload, one answer goes out with all of it.
   links       a home-network link in the chat and the row on Tasks open the
               page here, Back returns; a home-only address elsewhere is marked.
 
@@ -52,6 +55,19 @@ def check(ok: object, what: str) -> None:
         fails.append(what)
 
 
+TALKS = {"question": "Which one feels most like a person?", "scenes": [
+    {"id": "s1", "title": "At the door", "intro": "You knock.", "versions": [
+        {"label": "A", "method": "Made by hand.", "parts": [{"audio": "line0.wav", "nodes": {
+            "n1": {"npc": "\"Who is it?\"", "options": [{"text": "Me.", "to": "n2"}, {"text": "What's that smell?", "to": "n3"}, {"text": "Unanswered", "to": None}]},
+            "n2": {"npc": "\"Then come in.\"", "end": True},
+            "n3": {"npc": "\"Soup.\"", "rejoin": "n1"}}}]},
+        {"label": "B", "method": "Made by machine.", "parts": [{"title": "Day one", "note": "It rains.", "script": [
+            {"npc": "\"Yes?\""}, {"you": "It's me.", "others": ["Nobody."]}, {"npc": "\"Oh. You.\""}]}]}]},
+    {"id": "s2", "title": "At the gate", "versions": [
+        {"label": "A", "method": "Made by machine.", "parts": [{"script": [{"npc": "\"Halt.\""}]}]},
+        {"label": "B", "method": "Made by hand.", "parts": [{"script": [{"npc": "\"Stop.\""}]}]}]}]}
+
+
 def seed(tmp: Path, item: Path | None):
     from PIL import Image
     from status_site import review_items
@@ -82,6 +98,12 @@ def seed(tmp: Path, item: Path | None):
             "ask": "Is this her?", "approve_does": "She sounds like this for everybody.",
             "link": f"The game at home={HOME}/game", "technical": ["https://github.com/acme/widgets/pull/12"], "files": files,
         }, new=True)
+    (tmp / "talks.txt").write_text(json.dumps(TALKS))
+    for tag, *_ in VIEWPORTS:
+        review_items.save(cfg.status_dir, f"talks-{tag}", {
+            "title": "Two ways to say hello", "summary": "The same short talk, written in two ways. Which one sounds right?",
+            "ask": "Pick one for each scene.", "approve_does": "Your picks are sent.",
+            "files": [{"path": str(tmp / "talks.txt")}, {"path": str(tmp / "line0.wav")}]}, new=True)
     if item:
         shutil.copytree(item, cfg.status_dir / "review-items" / item.name)
     (cfg.status_dir / ".chat.jsonl").write_text("".join(json.dumps(
@@ -192,6 +214,36 @@ async def run(base: str, cfg, out: Path, item: str) -> None:
             await page.reload()
             await page.wait_for_selector('[data-testid="review-settled"]')
             check("slower, please" in await page.inner_text("#review-ask"), f"{tag}: and still does after a reload")
+
+            # Versions of a talk, compared blind.
+            before = len(surfaces())
+            await page.goto(f"{base}/review/talks-{tag}")
+            s1 = page.locator('[data-scene="s1"]')
+            await s1.wait_for()
+            check("Made by" not in await page.inner_text("#reviewPage") and await page.locator("#talksSend").is_disabled(), f"{tag}: how they were made isn't shown yet")
+            check(not await page.locator("text=Unanswered").count(), f"{tag}: an answer without a reply isn't offered")
+            await s1.locator(".talk-option", has_text="smell").click()
+            check(await s1.locator(".talk-option").all_inner_texts() == ["Me."], f"{tag}: back among the answers, the used one is gone")
+            await s1.locator(".talk-option").click()
+            check("The talk ends here" in await s1.inner_text(), f"{tag}: the talk ends")
+            await s1.locator(".talk-tab", has_text="B").click()
+            check("Nobody." in await s1.inner_text() and "Soup" not in await s1.inner_text(), f"{tag}: the other version shows")
+            check(await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{tag}: versions: no sideways scroll")
+            await whole_page(page, out / f"{tag}-talks.png")
+            await s1.locator('[data-pick="A"]').click()
+            check("Made by machine." in await s1.inner_text() and "Made by" not in await page.locator('[data-scene="s2"]').inner_text(), f"{tag}: a pick shows how that scene was made, no other")
+            await s1.locator('[data-pick="B"]').click()
+            await s1.locator("textarea").fill("she sounds tired")
+            await page.reload()
+            await s1.wait_for()
+            check(await s1.locator("textarea").input_value() == "she sounds tired" and "1 of 2" in await page.inner_text("#talksCount"), f"{tag}: picks survive a reload")
+            await page.locator('[data-scene="s2"] [data-pick="none"]').click()
+            await page.click("#talksSend")
+            await page.wait_for_selector('[data-testid="review-settled"]')
+            said = [s.read_text() for s in surfaces()]
+            check(len(said) == before + 1 and any("At the door: A (Made by hand.), changed after the reveal to B (Made by machine.)" in s and "she sounds tired" in s and "At the gate: can't tell" in s for s in said),
+                  f"{tag}: one answer with every pick and remark")
+            check("You sent your picks." in await page.inner_text("#review-ask"), f"{tag}: the page says that they were sent")
 
             # A tapped alert, with the console open: the service worker's message.
             await page.goto(f"{base}/#chat")

@@ -142,7 +142,7 @@
     const a = mine || (doc && doc.answer);
     if (mine || status === "approved" || status === "changes") {
       const yes = a ? a.action === "approve" : status === "approved";
-      return (yes ? "You approved this." : "You asked for changes. It comes back to your list when there is something new to look at.")
+      return (yes ? (doc && talksFile() ? "You sent your picks." : "You approved this.") : "You asked for changes. It comes back to your list when there is something new to look at.")
         + (a && a.notes ? `\nYou wrote: ${a.notes}` : "");
     }
     return status === "closed" ? "This was taken off your list. Nothing to do here." : "";
@@ -169,6 +169,132 @@
     const groups = new Map();
     for (const f of doc.files || []) groups.set(f.group || "", [...(groups.get(f.group || "") || []), f]);
     return [...groups].map(([name, files]) => el("section", {}, name && el("h3", {}, name), files.map(fileView)));
+  }
+  // Versions of the same conversations, side by side and unlabelled: he reads
+  // (or taps his way through) each, picks one per scene, and only then sees how
+  // each was made. The data is a text file of the item called talks.txt:
+  //   {question, scenes: [{id, title, intro, versions: [{label, method, parts: [part]}]}]}
+  //   part: {title?, note?, audio?: file name} and one of
+  //     nodes: {n1: {npc, options: [{text, to}], rejoin?, end?}}   tapped through, from n1
+  //     script: [{npc} | {you, others: []}]                        read from top to bottom
+  // His picks stay on this device until he sends them, as the notes of his answer.
+  const talksFile = () => (doc.files || []).find(f => f.name === "talks.txt");
+  const fileUrl = (f) => `/api/review/${encodeURIComponent(doc.slug)}/file/${encodeURIComponent(f.id)}`;
+  let talkPicks = {};
+  const picksKey = () => `review-talks:${doc.slug}:${doc.rev}`;
+  function savePicks() { try { localStorage.setItem(picksKey(), JSON.stringify(talkPicks)); } catch { /* private mode */ } }
+
+  // A tree of pieces → the ones shown so far, and the answers to tap.
+  function talkTree(nodes) {
+    const box = el("div", { class: "talk" });
+    const own = (id) => (nodes[id].options || []).map((o, i) => ({ ...o, key: `${id}.${i}` }));
+    const answersAfter = (id, used) => (nodes[id].rejoin ? answersAfter(nodes[id].rejoin, used) : own(id)).filter(o => o.to && !used.has(o.key));
+    function start() {
+      const used = new Set();
+      box.replaceChildren();
+      (function say(id, jump) {
+        const piece = el("p", { class: "talk-npc", tabindex: "-1" }, nodes[id].npc);
+        box.append(piece);
+        if (jump) piece.focus({ preventScroll: true });
+        const opts = nodes[id].end ? [] : answersAfter(id, used);
+        if (!opts.length) {
+          box.append(el("div", { class: "talk-end" }, el("span", { class: "dim" }, "The talk ends here."),
+            el("button", { type: "button", class: "btn-link", onclick: () => { start(); box.scrollIntoView({ block: "start" }); } }, "Start again")));
+          return;
+        }
+        const row = el("div", { class: "talk-options" }, opts.map(o => el("button", { type: "button", class: "talk-option", onclick: () => {
+          used.add(o.key);
+          row.replaceWith(el("p", { class: "talk-you" }, o.text));
+          say(o.to, true);
+        } }, o.text)));
+        box.append(row);
+      })("n1", false);
+    }
+    start();
+    return box;
+  }
+  const talkScript = (lines) => el("div", { class: "talk" }, lines.flatMap(l => l.npc !== undefined ? el("p", { class: "talk-npc" }, l.npc) : [
+    el("p", { class: "talk-you" }, l.you),
+    (l.others || []).length ? el("p", { class: "talk-others" }, "Could also have said: ", l.others.join(" / ")) : null].filter(Boolean)));
+
+  function talkScene(scene, question, onPick) {
+    const views = scene.versions.map(v => el("div", { role: "tabpanel", hidden: true, "aria-label": `Version ${v.label}` }, (v.parts || []).map(p => {
+      const clip = p.audio && (doc.files || []).find(f => f.name === p.audio);
+      return el("div", { class: "talk-part" }, p.title && el("h4", {}, p.title), p.note && el("p", { class: "dim" }, p.note),
+        clip && el("figure", { class: "review-file" }, el("figcaption", { class: "dim" }, p.nodes ? "Listen to one way through:" : "Listen:"),
+          el("audio", { src: fileUrl(clip), controls: true, preload: "none", "aria-label": `Version ${v.label}, read aloud`,
+            onplay: (e) => document.querySelectorAll("#reviewPage audio").forEach(m => { if (m !== e.target) m.pause(); }) })),
+        p.nodes ? talkTree(p.nodes) : talkScript(p.script || []));
+    })));
+    const tabs = scene.versions.map((v, i) => el("button", { type: "button", role: "tab", class: "talk-tab", onclick: () => show(i) }, v.label));
+    function show(i) {
+      views.forEach((n, k) => { n.hidden = k !== i; n.querySelectorAll("audio").forEach(m => { if (k !== i) m.pause(); }); });
+      tabs.forEach((n, k) => n.setAttribute("aria-selected", String(k === i)));
+    }
+    show(0);
+    const mine = () => talkPicks[scene.id] || (talkPicks[scene.id] = {});
+    const reveal = el("div", { class: "talk-reveal", "aria-live": "polite" });
+    const choices = [...scene.versions.map(v => v.label), "none"].map(label => el("button", { type: "button", class: "review-btn second", "data-pick": label, onclick: () => {
+      if (!mine().first) mine().first = label;   // what he chose before he knew
+      mine().pick = label; savePicks(); paint(); onPick();
+    } }, label === "none" ? "Can't tell" : label));
+    function paint() {
+      const { pick } = mine();
+      choices.forEach(b => { const on = b.dataset.pick === pick; b.classList.toggle("second", !on); b.setAttribute("aria-pressed", String(on)); });
+      reveal.replaceChildren(...(pick ? [el("p", {}, el("strong", {}, "How they were made")), ...scene.versions.map(v => el("p", {}, el("strong", {}, `${v.label}: `), v.method))] : []));
+    }
+    const remark = el("textarea", { id: `talk-remark-${scene.id}`, maxlength: 1500, oninput: (e) => { mine().remark = e.target.value; savePicks(); } });
+    remark.value = mine().remark || "";
+    paint();
+    return el("section", { class: "talk-scene", "data-scene": scene.id }, el("h3", {}, scene.title), scene.intro && el("p", {}, scene.intro),
+      el("div", { class: "talk-tabs", role: "tablist", "aria-label": "Versions" }, tabs), views,
+      el("div", { class: "review-box" }, el("p", {}, el("strong", {}, question)), el("div", { class: "talk-choices" }, choices), reveal,
+        el("label", { for: remark.id }, "A remark, if you like:"), remark));
+  }
+  // The notes that go out with his answer.
+  function talkNotes(talks) {
+    return talks.scenes.map(s => {
+      const p = talkPicks[s.id] || {}, how = (l) => { const v = s.versions.find(x => x.label === l); return v ? `${l} (${v.method})` : "can't tell"; };
+      return `${s.title}: ${p.pick ? how(p.first) : "no pick"}${p.pick && p.pick !== p.first ? `, changed after the reveal to ${how(p.pick)}` : ""}${(p.remark || "").trim() ? `\n  Remark: ${p.remark.trim()}` : ""}`;
+    }).join("\n");
+  }
+  function talksView(file) {
+    const box = el("div", {}, el("p", { class: "dim" }, "Loading…"));
+    const forSlug = slug;
+    try { talkPicks = JSON.parse(localStorage.getItem(picksKey()) || "{}"); } catch { talkPicks = {}; }
+    fetch(fileUrl(file), { credentials: "same-origin" }).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(talks => {
+      if (slug !== forSlug) return;
+      const send = $("#talksSend");
+      const count = () => talks.scenes.filter(s => (talkPicks[s.id] || {}).pick).length;
+      const paint = () => { if (send) { send.disabled = !count(); $("#talksCount").textContent = `${count()} of ${talks.scenes.length} picked`; } };
+      box.replaceChildren(...talks.scenes.map(s => talkScene(s, talks.question, paint)));
+      if (send) send.talkNotes = () => talkNotes(talks);
+      paint();
+    }).catch(() => { box.replaceChildren(el("p", { class: "err", role: "alert" }, "The talks didn't load. Reload the page to try again.")); });
+    return box;
+  }
+  function talksAnswer() {
+    const err = el("p", { class: "err", role: "alert", hidden: true });
+    const fail = (text) => { err.textContent = text; err.hidden = false; };
+    const rev = doc.rev, forSlug = slug;
+    const btn = el("button", { type: "button", id: "talksSend", class: "review-btn", disabled: true, onclick: async () => {
+      const notes = btn.talkNotes();
+      err.hidden = true; btn.disabled = true; btn.textContent = "Sending…";
+      try {
+        const r = await fetch(`/api/review/${encodeURIComponent(forSlug)}/answer`, { method: "POST", credentials: "same-origin",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "approve", notes, rev }) });
+        if (r.status === 401) { fail("You were signed out. Your picks are kept here: reload the page to sign in, then send again."); return; }
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { fail(`That didn't go through: ${j.detail || `error ${r.status}`}.`); return; }
+        if (slug !== forSlug) return;
+        answered = { rev, action: "approve", notes };
+        render();
+        $("#review-ask").scrollIntoView({ block: "center" });
+      } catch {
+        fail("The connection dropped. Reload the page to see whether your answer went through.");
+      } finally { btn.disabled = false; btn.textContent = "Send my picks"; }
+    } }, "Send my picks");
+    return [el("h3", {}, "Done?"), el("p", { class: "dim", id: "talksCount" }), el("div", { class: "review-answer-row" }, btn), err];
   }
   function mainLink() {
     if (!doc.link) return null;
@@ -234,9 +360,11 @@
       el("h3", {}, "What I need from you"), el("p", {}, doc.ask || ""),
       el("button", { type: "button", class: "btn-link", onclick: () => $("#review-answer").scrollIntoView({ behavior: "smooth" }) }, "Go to your answer ↓")]);
     part("link", doc.link, mainLink);
-    part("files", doc.files, filesView);
-    part("body", doc.markdown, () => doc.markdown ? untrusted(doc.markdown) : null);
-    part("answer", [!!settled, doc.rev, doc.approve_does, doc.changes_does], () => settled ? null : answerForm());
+    const talks = talksFile();
+    part("files", doc.files, talks ? () => null : filesView);
+    part("answer", [!!settled, doc.rev, doc.approve_does, doc.changes_does], () => settled ? null : talks ? talksAnswer() : answerForm());
+    // After the answer part: its button shows how many scenes are picked.
+    part("body", [doc.markdown, talks && talks.id], () => talks ? talksView(talks) : doc.markdown ? untrusted(doc.markdown) : null);
     part("technical", doc.technical, () => (doc.technical || []).length ? ["Technical details: ",
       ...doc.technical.flatMap((l, i) => [i ? ", " : "", el("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label)])] : null);
   }
