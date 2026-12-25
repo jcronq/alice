@@ -2550,6 +2550,44 @@ def test_cli_append_alone_writes_after_window_close(
     assert types == {"vault_health", "birth_signal"}
 
 
+def test_cli_append_alone_writes_once_a_day_though_the_vault_changed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A second bare --append on the same day adds nothing, also when the
+    vault has changed in between. The next day gets its own events."""
+    import json
+
+    vault = _make_vault(tmp_path)
+    thoughts = tmp_path / "thoughts"
+    thoughts.mkdir()
+    surface = tmp_path / "surface"
+    surface.mkdir()
+    events = tmp_path / "events.jsonl"
+    args = _cli_args(vault, thoughts, events, surface, "--append")
+
+    morning = datetime(2026, 12, 24, 7, 4)
+    monkeypatch.setattr("metrics.vault_health._local_now", lambda: morning)
+    assert vault_health_main(args) == 0
+    first = events.read_text(encoding="utf-8")
+    assert len(first.splitlines()) == 2
+
+    (vault / "research").mkdir(exist_ok=True)
+    (vault / "research" / "new-note.md").write_text(
+        "---\ntitle: New\ncreated: 2026-12-24\n---\n\n[[no-such-note]]\n",
+        encoding="utf-8",
+    )
+    evening = datetime(2026, 12, 24, 21, 12)
+    monkeypatch.setattr("metrics.vault_health._local_now", lambda: evening)
+    assert vault_health_main(args) == 0
+    assert events.read_text(encoding="utf-8") == first
+
+    next_day = datetime(2026, 12, 25, 7, 4)
+    monkeypatch.setattr("metrics.vault_health._local_now", lambda: next_day)
+    assert vault_health_main(args) == 0
+    types = [json.loads(x)["type"] for x in events.read_text(encoding="utf-8").splitlines()]
+    assert sorted(types) == ["birth_signal"] * 2 + ["vault_health"] * 2
+
+
 # ---------------------------------------------------------------------------
 # Duplicate-entry regression (task-0595)
 # Design: cortex-memory/research/2026-07-28-vault-health-duplicate-entry-bug.md
