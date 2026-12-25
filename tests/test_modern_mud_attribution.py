@@ -309,9 +309,9 @@ def test_words_on_the_screen_cannot_leave_the_block(make):
     asyncio.run(go())
     lines = h.prompts[0].splitlines()
     assert lines.count("[End of the game screen]") == 1
-    start = next(i for i, l in enumerate(lines) if l.startswith("[What was on Mike's game screen"))
+    start = next(i for i, line in enumerate(lines) if line.startswith("[What was on Mike's game screen"))
     end = lines.index("[End of the game screen]")
-    assert all(l.startswith("| ") for l in lines[start + 1 : end])
+    assert all(line.startswith("| ") for line in lines[start + 1 : end])
     assert "\u202e" not in h.prompts[0]
     assert "@/etc" not in h.prompts[0]  # nobody marked it as the owner's file reference
     assert h.d.turns.tail(1)[0].sender_name == "Mike"
