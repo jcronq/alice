@@ -4493,8 +4493,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Append the assembled event as one JSON line to --events. "
-            "Combined with --check-existing, this is the entire morning "
-            "vault_health write path — no shell-side JSON assembly."
+            "Writes at most one event per day, with or without "
+            "--check-existing."
         ),
     )
     parser.add_argument(
@@ -4578,11 +4578,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
         try:
-            if args.check_existing and vault_health_event_exists_for_date(
-                args.events, today_str
-            ):
-                # Today's event already on disk. Silent no-op so the morning
-                # scan can call this unconditionally.
+            if vault_health_event_exists_for_date(args.events, today_str):
+                # One event per day, whichever flags the caller remembered: a
+                # bare --append wrote a second one whenever the vault had
+                # changed since the morning (Dec 14, 22 and 24, 2026).
                 return 0
 
             event = build_vault_health_event(
@@ -4647,20 +4646,16 @@ def main(argv: list[str] | None = None) -> int:
                 # (cortex-memory/research/2026-06-25-birth-signal-implementation-spec.md
                 # §"Future enhancements" item 4). vault_health embeds the
                 # metrics for correlation; the standalone event is the
-                # canonical record consumed by downstream tooling. Honor
-                # --check-existing so the daily scan can call this
-                # unconditionally without producing duplicates.
+                # canonical record consumed by downstream tooling. Also
+                # one per day.
                 try:
                     from metrics.birth_signal import (
                         birth_signal_event_exists_for_date,
                         build_birth_signal_event,
                     )
 
-                    if not (
-                        args.check_existing
-                        and birth_signal_event_exists_for_date(
-                            args.events, today_str,
-                        )
+                    if not birth_signal_event_exists_for_date(
+                        args.events, today_str,
                     ):
                         bs_event = build_birth_signal_event(
                             args.vault, now=now,
