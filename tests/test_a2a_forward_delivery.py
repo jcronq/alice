@@ -55,8 +55,12 @@ class _Wire:
         monkeypatch.setattr(sd, "_default_http_post", self._post)
         monkeypatch.setattr(sd, "_default_dedup_probe", self._card)
         monkeypatch.setattr(sd, "_RETRY_DELAYS_S", (0.01,))
-        monkeypatch.setattr(sd, "UNREACHABLE_AFTER_S", 0.3)
-        monkeypatch.setattr(sd, "UNCONFIRMED_AFTER_S", 0.5)
+        # Short only where the script never ends well and giving up is what is
+        # tested. Otherwise a slow CI machine uses the time up before the
+        # answer that would have come.
+        ends_well = self.posts[-1] == "ok" and self.cards[-1] == "ok"
+        monkeypatch.setattr(sd, "UNREACHABLE_AFTER_S", 4.0 if ends_well else 0.3)
+        monkeypatch.setattr(sd, "UNCONFIRMED_AFTER_S", 4.0 if ends_well else 0.5)
 
     @staticmethod
     def _next(script: list):
