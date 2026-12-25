@@ -139,6 +139,13 @@ done
 python3 "$SCRIPT_DIR/_autopush_frontmatter_repair.py" --repo "$REPO" \
     || echo "auto-push: frontmatter repair step failed (rc=$?) — continuing; hook still gates" >&2
 
+# A new vault note can't be created tomorrow. Agents copy the UTC date into
+# `created:` in the evening; set it to the local date before it is committed,
+# because afterwards it never changes. After the repair pass, so repaired notes
+# are checked too. A failure here never holds up the commit.
+python3 "$SCRIPT_DIR/_autopush_created_date.py" --repo "$REPO" \
+    || echo "auto-push: created-date check failed (rc=$?) — continuing" >&2
+
 # Staging may have produced no change (e.g. all paths are gitignored,
 # or the only dirty files were skipped-locked / quarantined and got reset out).
 if git diff --cached --quiet; then
