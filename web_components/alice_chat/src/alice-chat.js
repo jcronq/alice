@@ -466,8 +466,8 @@ const HTML = `
       placeholder="Ask Alice…"
       rows="2"
       aria-label="Message Alice"
-      autocorrect="off"
-      autocapitalize="off"
+      autocorrect="on"
+      autocapitalize="sentences"
       spellcheck="false"></textarea>
     <div class="composer-row">
       <label class="btn-link btn-attach" part="btn-attach" title="Attach files" aria-label="Attach files">
