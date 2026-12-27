@@ -187,3 +187,110 @@ def test_safe_load_via_yaml_module_directly_smoke(tmp_path: pathlib.Path) -> Non
     body = "agent:\n  name: Alice\nuser:\n  name: Friend\n"
     parsed = yaml.safe_load(body)
     assert parsed == {"agent": {"name": "Alice"}, "user": {"name": "Friend"}}
+
+
+# ---------------------------------------------------------------------------
+# agent.works_for
+
+
+def _render(agent: dict, user: dict) -> str:
+    from prompts import load as load_prompt
+
+    personae = from_mapping({"agent": agent, "user": user})
+    return load_prompt("meta.system_persona", **personae.as_template_context())
+
+
+_SAYS_WHO = "Each message from a person says who it is from, as far as that is known."
+_JORDAN = {
+    "name": "Jordan",
+    "pronouns": "they/them",
+    "relationship": "principal",
+    "about": ["Software engineer."],
+}
+
+
+@pytest.mark.parametrize(
+    ("names", "said"),
+    [
+        (["Jordan"], "Jordan"),
+        (["Jordan", "Sam"], "Jordan and Sam"),
+        (["Jordan", " Sam ", "Robin"], "Jordan, Sam and Robin"),
+    ],
+)
+def test_works_for_names_everyone(names: list[str], said: str) -> None:
+    assert _render({"name": "Eve", "works_for": names}, _JORDAN) == (
+        "You are Eve.\n"
+        f"You work for {said}. {_SAYS_WHO}\n"
+        "About Jordan (they/them):\n"
+        "- Software engineer.\n"
+    )
+
+
+def test_works_for_keeps_pronouns_without_about() -> None:
+    out = _render(
+        {"name": "Eve", "works_for": ["Jordan"]},
+        {"name": "Jordan", "pronouns": "they/them"},
+    )
+    assert out == (
+        f"You are Eve.\nYou work for Jordan. {_SAYS_WHO}\n"
+        "About Jordan (they/them).\n"
+    )
+
+
+GOLDEN_FULL = (
+    "You are Eve — terse.\n"
+    "Pronouns: she/her.\n"
+    "Named for someone.\n"
+    "Calm.\n"
+    "Voice:\n"
+    "- Be brief.\n"
+    "- No fluff.\n"
+    "You are talking with Jordan — principal (they/them).\n"
+    "About Jordan:\n"
+    "- Software engineer.\n"
+)
+GOLDEN_MINIMAL = (
+    "You are Eve.\n"
+    "You are talking with Jordan.\n"
+)
+
+
+@pytest.mark.parametrize("unset", [{}, {"works_for": None}, {"works_for": []}])
+def test_without_works_for_the_prompt_is_unchanged(unset: dict) -> None:
+    """Byte for byte what installs without the field have always had."""
+    full = {
+        "name": "Eve",
+        "pronouns": "she/her",
+        "tagline": "terse",
+        "lineage": "Named for someone.",
+        "voice": {"summary": "Calm.", "rules": ["Be brief.", "No fluff."]},
+    }
+    assert _render({**full, **unset}, _JORDAN) == GOLDEN_FULL
+    assert _render({"name": "Eve", **unset}, {"name": "Jordan"}) == GOLDEN_MINIMAL
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("Jordan", r"'agent\.works_for' must be a list of strings \(got str\)"),
+        ({"a": "b"}, r"'agent\.works_for' must be a list of strings \(got dict\)"),
+        (["Jordan", 3], r"agent\.works_for\[1\] must be a string \(got int\)"),
+        (["Jordan", "  "], r"agent\.works_for\[1\] must be a non-empty string"),
+    ],
+)
+def test_works_for_invalid(value: object, message: str) -> None:
+    with pytest.raises(PersonaeError, match=message):
+        from_mapping(
+            {"agent": {"name": "Eve", "works_for": value}, "user": {"name": "Jordan"}}
+        )
+
+
+def test_works_for_reaches_the_eval_prompt(tmp_path: pathlib.Path) -> None:
+    from eval.prompt import build_system_prompt
+
+    path = _write(
+        tmp_path, "agent: {name: Eve, works_for: [Jordan, Sam]}\nuser: {name: Jordan}\n"
+    )
+    assert build_system_prompt(personae_path=path) == (
+        f"You are Eve.\nYou work for Jordan and Sam. {_SAYS_WHO}\n"
+    )

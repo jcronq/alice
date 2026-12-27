@@ -48,6 +48,9 @@ take her out of group chats. Alice on Claude was not affected.
   how she is with each person: one for everywhere, one for company, and one per
   person that is used only when they are alone with her. Off until you turn it
   on; see `docs/user/optional-features.md`.
+- **She can work for more than one person.** List their names under
+  `agent.works_for` in `personae.yml` in her mind and restart her. Until you do,
+  she is told that she is always talking with you, even when someone else writes.
 - **More ways to reach her.** Signal group chats, Note to Self if she shares
   your own number, Gmail, and a network connection for apps you write yourself.
 - **Signal shortcuts** such as `/status` and `/recall`. For now they only work

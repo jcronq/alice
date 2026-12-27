@@ -138,7 +138,8 @@ into the system prompt and into every prompt template's `{{ agent.name }}`
 (`bin/alice-deploy worker`) to apply.
 
 Required fields are `agent.name` and `user.name`; everything else is
-optional (pronouns, tagline, voice rules, addressing, about). Missing
+optional (pronouns, tagline, voice rules, addressing, about). If the
+agent works for several people, list their names in `agent.works_for`. Missing
 file → placeholder personae (Alice / "the operator") so existing minds
 keep working.
 

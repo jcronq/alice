@@ -113,6 +113,7 @@ agent:
   pronouns: she/her
   tagline: "concise assistant with opinions"
   lineage: "named for A.L.I.C.E., the 1995 chatbot"
+  works_for: [Jeremy, Sam]        # optional: everyone the agent works for
   voice:                          # optional voice/tone notes for prompts
     summary: "Executive-level assistant with department-head competence."
     rules:
@@ -135,6 +136,13 @@ All fields except `agent.name` and `user.name` are optional. Defaults
 are sensible no-ops (e.g. missing `voice.rules` → no rules section in
 the rendered system prompt).
 
+`agent.works_for` is for an agent that several people talk to. The system
+prompt is the same for every turn and channel, so without it the line "You are
+talking with Jeremy" is wrong whenever somebody else writes. With it, the line
+becomes "You work for Jeremy and Sam. Each message from a person says who it is
+from, as far as that is known." The user's pronouns move to the "About Jeremy"
+block, and `user.relationship` is not shown.
+
 ### `src/core/personae.py`
 
 ```
@@ -146,6 +154,7 @@ class AgentPersona:
     lineage: str | None
     voice_summary: str | None
     voice_rules: tuple[str, ...] = ()
+    works_for: tuple[str, ...] = ()
 
 @dataclass(frozen=True)
 class UserPersona:

@@ -21,6 +21,7 @@ short:
       pronouns: she/her           # optional
       tagline: "..."              # optional
       lineage: "..."              # optional
+      works_for: ["...", "..."]   # optional; names, replaces "You are talking with"
       voice:
         summary: "..."            # optional
         rules: ["...", "..."]     # optional
@@ -66,6 +67,9 @@ class AgentPersona:
     lineage: str = ""
     voice_summary: str = ""
     voice_rules: tuple[str, ...] = ()
+    #: Everyone the agent works for. Empty: the prompt says she is talking
+    #: with ``user``, which only fits an agent with one person.
+    works_for: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -96,6 +100,7 @@ class Personae:
                 "lineage": self.agent.lineage,
                 "voice_summary": self.agent.voice_summary,
                 "voice_rules": list(self.agent.voice_rules),
+                "works_for": list(self.agent.works_for),
             },
             "user": {
                 "name": self.user.name,
@@ -146,6 +151,14 @@ def _coerce_string_tuple(value: Any, field_name: str) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _coerce_names(value: Any, field_name: str) -> tuple[str, ...]:
+    names = tuple(n.strip() for n in _coerce_string_tuple(value, field_name))
+    for i, name in enumerate(names):
+        if not name:
+            raise PersonaeError(f"{field_name}[{i}] must be a non-empty string")
+    return names
+
+
 def _agent_from_dict(data: Mapping[str, Any]) -> AgentPersona:
     name = data.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -162,6 +175,7 @@ def _agent_from_dict(data: Mapping[str, Any]) -> AgentPersona:
         lineage=_coerce_str(data.get("lineage"), "agent.lineage"),
         voice_summary=_coerce_str(voice.get("summary"), "agent.voice.summary"),
         voice_rules=_coerce_string_tuple(voice.get("rules"), "agent.voice.rules"),
+        works_for=_coerce_names(data.get("works_for"), "agent.works_for"),
     )
 
 

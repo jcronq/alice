@@ -11,9 +11,17 @@ Voice:
 {% for rule in agent.get('voice_rules') %}- {{ rule }}
 {% endfor %}
 {% endif %}
+{% set works_for = agent.get('works_for') %}
+{% if works_for %}
+You work for {% if works_for|length > 1 %}{{ works_for[:-1]|join(', ') }} and {% endif %}{{ works_for[-1] }}. Each message from a person says who it is from, as far as that is known.
+{% if user.get('pronouns') and not user.get('about') %}
+About {{ user.name }} ({{ user.get('pronouns') }}).
+{% endif %}
+{% else %}
 You are talking with {{ user.name }}{% if user.get('relationship') %} — {{ user.get('relationship') }}{% endif %}{% if user.get('pronouns') %} ({{ user.get('pronouns') }}){% endif %}.
+{% endif %}
 {% if user.get('about') %}
-About {{ user.name }}:
+About {{ user.name }}{% if works_for and user.get('pronouns') %} ({{ user.get('pronouns') }}){% endif %}:
 {% for note in user.get('about') %}- {{ note }}
 {% endfor %}
 {% endif %}
