@@ -299,21 +299,18 @@ def _now_iso() -> str:
 # concrete ``art:*`` value. The dispatcher's SPAWN_MAP lookup already
 # returns nothing for unrecognized ``(sm:*, art:*)`` pairs, so the
 # natural absence is sufficient — no defensive guard required.
-THINKING_RUNTIME_LABEL = os.environ.get(
-    "ALICE_THINKING_RUNTIME_LABEL",
-    "claude-agent-sdk:opus",
+# ``or``: docker-compose exports these as empty strings when they are not set.
+THINKING_RUNTIME_LABEL = os.environ.get("ALICE_THINKING_RUNTIME_LABEL") or (
+    "claude-agent-sdk:opus"
 )
-SPEAKING_RUNTIME_LABEL = os.environ.get(
-    "ALICE_SPEAKING_RUNTIME_LABEL",
-    "claude-agent-sdk:opus",
+SPEAKING_RUNTIME_LABEL = os.environ.get("ALICE_SPEAKING_RUNTIME_LABEL") or (
+    "claude-agent-sdk:opus"
 )
-REVIEWER_RUNTIME_LABEL = os.environ.get(
-    "ALICE_REVIEWER_RUNTIME_LABEL",
-    "claude-agent-sdk:sonnet",
+REVIEWER_RUNTIME_LABEL = os.environ.get("ALICE_REVIEWER_RUNTIME_LABEL") or (
+    "claude-agent-sdk:sonnet"
 )
-DESIGN_REVIEWER_RUNTIME_LABEL = os.environ.get(
-    "ALICE_DESIGN_REVIEWER_RUNTIME_LABEL",
-    "claude-agent-sdk:opus",
+DESIGN_REVIEWER_RUNTIME_LABEL = os.environ.get("ALICE_DESIGN_REVIEWER_RUNTIME_LABEL") or (
+    "claude-agent-sdk:opus"
 )
 
 _DEFAULT_SPAWN_MAP: dict[tuple[str, str], dict[str, str]] = {
