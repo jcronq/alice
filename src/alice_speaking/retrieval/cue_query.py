@@ -38,7 +38,7 @@ log = logging.getLogger(__name__)
 
 #: Transports only the owner can reach (their own socket or token), so
 #: there is no address-book entry to check.
-_OWNER_ONLY_TRANSPORTS = frozenset({"ws", "viewer-chat"})
+OWNER_ONLY_TRANSPORTS = frozenset({"ws", "viewer-chat"})
 #: Console open-mic modes with other people talking.
 _SHARED_VOICE_MODES = frozenset({"table", "counselor"})
 #: A chat row is written just before its surface, so it is near the end.
@@ -119,6 +119,14 @@ def may_see_private_notes(ctx: Any, record: Any) -> bool:
     return record.id in allowed or record.acts_on_behalf_of in allowed
 
 
+def is_private(ctx: Any, transport: str, native_id: str) -> bool:
+    """True when a direct reply to ``native_id`` is read only by people who
+    may be shown the vault."""
+    return transport in OWNER_ONLY_TRANSPORTS or may_see_private_notes(
+        ctx, ctx.address_book.lookup_by_native(transport, native_id)
+    )
+
+
 def for_message(
     ctx: Any,
     *,
@@ -137,9 +145,7 @@ def for_message(
     if not text or voice_mode:
         return None
     try:
-        if transport not in _OWNER_ONLY_TRANSPORTS and not may_see_private_notes(
-            ctx, ctx.address_book.lookup_by_native(transport, native_id)
-        ):
+        if not is_private(ctx, transport, native_id):
             return None
     except Exception:  # noqa: BLE001 — a lookup must never break a turn
         log.debug("cue query: principal check failed", exc_info=True)
@@ -158,6 +164,34 @@ def for_job(
     return CueQuery(text, stranger=not may_search)
 
 
+def chat_messages(
+    status_dir: pathlib.Path, thread: Optional[str], message_at: str
+) -> tuple[list[dict], list[dict]]:
+    """The end of a console thread's chat log, and what was said to Alice in
+    it at ``message_at``."""
+    rows = _tail(status_dir / (f".chat-{thread}.jsonl" if thread else ".chat.jsonl"))
+    return rows, [
+        row
+        for row in rows
+        if row.get("at") == message_at and row.get("from") != "alice"
+    ]
+
+
+def others_in_room(messages: Iterable[dict], voice_mode: Optional[str]) -> bool:
+    """True when a console message was spoken with other people there."""
+    return voice_mode in _SHARED_VOICE_MODES or any(
+        row.get("speaker") == "multiple" for row in messages
+    )
+
+
+def may_see_chat(ctx: Any, thread: Optional[str]) -> bool:
+    """True when the person whose console thread this is may be shown the
+    vault. ``None`` is the owner's own."""
+    return thread is None or may_see_private_notes(
+        ctx, ctx.address_book.lookup_by_id(thread)
+    )
+
+
 def for_chat_surface(
     ctx: Any,
     *,
@@ -172,20 +206,13 @@ def for_chat_surface(
     not from the rendered surface document. ``message_at`` has one-second
     resolution, so two quick messages are looked up together.
     """
-    if status_dir is None or not message_at or voice_mode in _SHARED_VOICE_MODES:
+    if status_dir is None or not message_at:
         return None
     try:
-        if thread is not None and not may_see_private_notes(
-            ctx, ctx.address_book.lookup_by_id(thread)
-        ):
+        if not may_see_chat(ctx, thread):
             return None
-        rows = _tail(status_dir / (f".chat-{thread}.jsonl" if thread else ".chat.jsonl"))
-        messages = [
-            row
-            for row in rows
-            if row.get("at") == message_at and row.get("from") != "alice"
-        ]
-        if any(row.get("speaker") == "multiple" for row in messages):
+        rows, messages = chat_messages(status_dir, thread, message_at)
+        if others_in_room(messages, voice_mode):
             return None
         text = "\n".join(str(row.get("text") or "") for row in messages).strip()
         if not text:

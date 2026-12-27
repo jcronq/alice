@@ -149,6 +149,10 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
             "timeout_ms": 1500,
         },
     },
+    # Soul pages: short texts in the mind (``soul/``) about who Alice is and
+    # how she is with whoever she is talking to. Hot-reloadable. See
+    # alice_speaking.soul.
+    "soul_pages": False,
     # Self-merge policy (issue #784). Gate the auto-merge path on a
     # /code-review run so the pipeline catches diffs that pass CI but
     # still carry dead code / off-by-ones / subtle regressions.

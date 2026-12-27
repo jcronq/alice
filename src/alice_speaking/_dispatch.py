@@ -37,6 +37,7 @@ from . import worker_report as worker_report_module
 from .domain.turn_log import new_turn
 from .internal import activity as activity_module
 from .pipeline.quiet_hours import is_quiet_hours
+from . import soul
 from .retrieval import cue_query
 from .transports import ChannelRef, DaemonContext, OutboundMessage
 
@@ -708,6 +709,13 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
             turn_id=turn_id,
             outbound_recipient=channel.address,
             **_cue_kw(query),
+            **soul.kwargs(
+                ctx,
+                soul.PUBLIC if is_group else soul.for_message,
+                ctx,
+                transport="signal",
+                native_id=source,
+            ),
         )
         if ctx._turn_did_send:
             terminal_state = "replied"
@@ -993,6 +1001,14 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
                 )
             ),
             **_voice_mode_kw(msg.metadata.get("voice_mode")),
+            **soul.kwargs(
+                ctx,
+                soul.for_message,
+                ctx,
+                transport="cli",
+                native_id=msg.principal.native_id,
+                voice_mode=msg.metadata.get("voice_mode"),
+            ),
         )
         await _deliver_unsent_final_text(ctx, final_text, turn_id=turn_id, kind="cli")
     except Exception as exc:  # noqa: BLE001
@@ -1102,6 +1118,13 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"ws:{msg.origin.address}",
+            **soul.kwargs(
+                ctx,
+                soul.for_message,
+                ctx,
+                transport="ws",
+                native_id=msg.principal.native_id,
+            ),
             **_cue_kw(
                 cue_query.for_message(
                     ctx,
@@ -1199,6 +1222,15 @@ async def handle_discord(ctx: DaemonContext, event: "DiscordEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"discord:{msg.principal.native_id}",
+            **soul.kwargs(
+                ctx,
+                soul.PUBLIC
+                if msg.origin.address.startswith("channel:")
+                else soul.for_message,
+                ctx,
+                transport="discord",
+                native_id=msg.principal.native_id,
+            ),
             # DMs only: a server channel is read by other people.
             **_cue_kw(
                 None
@@ -1298,6 +1330,13 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"gmail:{msg.principal.native_id}",
+            **soul.kwargs(
+                ctx,
+                soul.for_message,
+                ctx,
+                transport="gmail",
+                native_id=msg.principal.native_id,
+            ),
             **_cue_kw(
                 cue_query.for_message(
                     ctx,
@@ -1412,6 +1451,13 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"viewer-chat:{msg.origin.address}",
+            **soul.kwargs(
+                ctx,
+                soul.for_message,
+                ctx,
+                transport="viewer-chat",
+                native_id=msg.principal.native_id,
+            ),
             **_cue_kw(
                 cue_query.for_message(
                     ctx,
@@ -1534,6 +1580,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"a2a:{msg.origin.address}",
+            **soul.kwargs(ctx, soul.PUBLIC),
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("a2a turn failed for %s", msg.principal.display_name)
@@ -1732,21 +1779,24 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         voice_mode = vm.group(1) if vm else None
         # A Chat-tab message is looked up by what the person typed. Alice's
         # own thoughts already carry their context, so they get no lookup.
-        query = None
+        # Nobody knows yet whom a thought will be told to, if anyone.
+        query, audience = None, soul.kwargs(ctx, soul.NOBODY)
         if _is_chat_surface(body):
-            query = cue_query.for_chat_surface(
-                ctx,
+            chat = dict(
                 status_dir=getattr(ctx.turn_runner, "chat_status_dir", None),
                 message_at=_chat_message_at(body),
                 thread=_chat_surface_thread(body),
                 voice_mode=voice_mode,
             )
+            query = cue_query.for_chat_surface(ctx, **chat)
+            audience = soul.kwargs(ctx, soul.for_chat_surface, ctx, **chat)
         await ctx._run_turn(
             prompt,
             turn_id=turn_id,
             outbound_recipient=None,
             **_voice_mode_kw(voice_mode),
             **_cue_kw(query),
+            **audience,
         )
         turn_ok = True
     except Exception as exc:  # noqa: BLE001
@@ -1861,7 +1911,18 @@ async def handle_emergency(ctx: DaemonContext, event: "EmergencyEvent") -> None:
     verdict = "unknown"
     action = "none"
     try:
-        await ctx._run_turn(prompt, turn_id=turn_id, outbound_recipient=recipient)
+        await ctx._run_turn(
+            prompt,
+            turn_id=turn_id,
+            outbound_recipient=recipient,
+            **soul.kwargs(
+                ctx,
+                soul.for_message,
+                ctx,
+                transport=emergency_channel.transport,
+                native_id=recipient,
+            ),
+        )
         if ctx._turn_did_send:
             verdict = "voiced"
             action = f"sent to {recipient} via send_message (bypassed quiet hours)"
@@ -2135,6 +2196,7 @@ async def handle_background_task_complete(
             prompt,
             turn_id=turn_id,
             outbound_recipient=(event.channel.address if event.channel else None),
+            **soul.kwargs(ctx, soul.for_job, event),
             # Look up the job's short subject, not its report.
             **_cue_kw(
                 cue_query.for_job(
@@ -2397,6 +2459,7 @@ async def handle_idle(ctx: DaemonContext, event: "IdleEvent") -> None:
             turn_id=turn_id,
             outbound_recipient=None,
             silent=True,
+            **soul.kwargs(ctx, soul.NOBODY),  # it sends nothing
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("idle flush failed for %s", event.sender_name)

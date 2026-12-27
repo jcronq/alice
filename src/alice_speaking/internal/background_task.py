@@ -22,9 +22,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from ..transports.base import ChannelRef, DaemonContext
+
+if TYPE_CHECKING:
+    from ..soul import Audience
 
 
 log = logging.getLogger(__name__)
@@ -84,6 +87,9 @@ class BackgroundTaskCompleteEvent:
     may_look_up: bool = False
     #: Whether that turn could use ``search_notes``.
     may_search: bool = False
+    #: Who would read or hear that turn's reply (soul pages; ``None`` = off
+    #: or not known).
+    audience: Optional[Audience] = None
 
 
 class BackgroundTaskCompletionSource:

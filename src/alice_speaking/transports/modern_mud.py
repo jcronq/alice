@@ -366,6 +366,7 @@ class ModernMudTransport:
             _vault_snapshot,
         )
         from ..domain.turn_log import new_turn
+        from .. import soul
         from ..retrieval import cue_query
         from ..tools.messaging import forget_self_sends
 
@@ -417,6 +418,8 @@ class ModernMudTransport:
                 turn_id=turn_id,
                 outbound_recipient=f"modern-mud:{account}",
                 **_cue_kw(query),
+                # The game has its own idea of how she talks there.
+                **soul.kwargs(ctx, soul.NOBODY),
             )
         except Exception as exc:  # noqa: BLE001
             log.exception("modern-mud turn failed")
