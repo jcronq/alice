@@ -44,6 +44,10 @@ take her out of group chats. Alice on Claude was not affected.
   the reply may see those notes: never in a group, for other people, or for a
   voice she doesn't know. For direct messages, list who may in
   `speaking.cue_runner.private_principals`.
+- **Soul pages, if you want them.** Short texts you write about who she is and
+  how she is with each person: one for everywhere, one for company, and one per
+  person that is used only when they are alone with her. Off until you turn it
+  on; see `docs/user/optional-features.md`.
 - **More ways to reach her.** Signal group chats, Note to Self if she shares
   your own number, Gmail, and a network connection for apps you write yourself.
 - **Signal shortcuts** such as `/status` and `/recall`. For now they only work

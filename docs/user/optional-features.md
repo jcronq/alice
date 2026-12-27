@@ -14,6 +14,7 @@ After changing `alice.env`, restart her: `alice-down --rm && alice-up`.
 | **Models on your own hardware** | List them in `sandbox/litellm/config.yaml`; the ones in there now are examples from the author's network. Then point `config/model.yml` at them |
 | **Your own app talking to her** | Set a long random `ALICE_WS_GATEWAY_TOKEN`; she then listens on port 8765 |
 | **Another Alice or agent talking to her** | `ALICE_A2A_ENABLED=true` and `config/a2a-peers.yaml` |
+| **Soul pages: how she is with whom** | See below |
 | **Status page** | See below |
 | **Web console with chat and voice** | See below |
 
@@ -63,6 +64,28 @@ You need:
   first use, and a reasonably fast processor.
 
 After `alice-update`, install its requirements again and restart its service.
+
+## Soul pages
+
+Short texts about who Alice is and how she is with whoever she is talking to.
+They are files in her mind, all optional:
+
+- `soul/core.md`: the same everywhere;
+- `soul/people/<id>.md`: when she is alone with that person. The id is theirs
+  in `config/principals.yaml`, so a new person needs only a file;
+- `soul/public.md`: in every group, whoever is writing, and with anyone who has
+  no page and isn't in `speaking.cue_runner.private_principals`. People in that
+  list who have no page get only the core.
+
+Turn them on with `"soul_pages": true` under `speaking` in
+`config/alice.config.json`. That and changes to the pages count from her next
+turn, without a restart. A page is about 2,500 bytes at most; a longer one is
+cut at a paragraph, with a warning in the log.
+
+Don't write secrets in them. She is told to stop following a page when the
+company changes, but an earlier one is still in her conversation. Changing
+`core.md` makes her next turn slower and dearer, because it comes before
+everything else she has in mind; the other pages don't.
 
 ## Tied to the author's home
 

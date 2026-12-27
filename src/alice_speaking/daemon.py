@@ -143,6 +143,7 @@ from .transports.modern_mud import (
 )
 from .transports.viewer_chat import ViewerChatEvent
 from . import context_rewind
+from . import soul as soul_module
 from .transports.ws import resolve_token as resolve_ws_token
 
 # Re-export for back-compat with callers that import the event dataclass
@@ -201,6 +202,17 @@ def _conversation_only(daemon: Any) -> bool:
     """True during a group turn driven by someone who isn't the owner."""
     acl = getattr(daemon, "_current_group_acl", None)
     return acl is not None and not acl.actionable
+
+
+def _soul_page_for_joined(daemon: Any, *events: Any) -> str:
+    """``events`` bring other people into a turn that began alone with one
+    person: the public soul page, to go before their message. Else ""."""
+    began = getattr(daemon, "_turn_began_with", None)
+    if not soul_module.brings_others(daemon, began, events):
+        return ""
+    daemon._turn_audience = soul_module.PUBLIC
+    block = daemon.turn_runner.soul.others_joined()
+    return f"{block}\n\n" if block else ""
 
 
 def _with_unseen_group_context(daemon: Any, prompt: str) -> str:
@@ -363,6 +375,10 @@ class SpeakingDaemon:
         self._turn_may_look_up: bool = False
         # The same for ``search_notes``, which also needs a known voice.
         self._turn_may_search: bool = False
+        # Who reads or hears the current turn's reply (soul pages), as the
+        # turn began and as it is now. Background jobs inherit the latter.
+        self._turn_began_with: Optional[soul_module.Audience] = None
+        self._turn_audience: Optional[soul_module.Audience] = None
         # Per-turn outbound text capture. Set to None at start of each turn;
         # _send_message records the most recent outbound text here so the
         # turn_log entry can attach it (Layer 2 bootstrap relies on this).
@@ -937,7 +953,7 @@ class SpeakingDaemon:
         # returns current state, never the value at construction
         # time.
         self.context_probe = ContextProbe(
-            get_system_prompt=lambda: self._system_prompt,
+            get_system_prompt=lambda: self.turn_runner.persona_prompt(),
             get_builtin_tools=lambda: list(BUILTIN_TOOLS),
             get_custom_tool_names=lambda: list(self.custom_tool_names),
             get_mcp_servers=lambda: dict(self.mcp_servers or {}),
@@ -998,6 +1014,7 @@ class SpeakingDaemon:
         silent: bool = False,
         voice_mode: Optional[str] = None,
         cue_query: Optional[CueQuery] = None,
+        audience: Optional[soul_module.Audience] = None,
     ) -> str:
         """Facade so handlers / tests can keep calling ``ctx._run_turn``.
 
@@ -1006,6 +1023,9 @@ class SpeakingDaemon:
 
         ``cue_query``: what to look up in the vault for this turn, or
         ``None`` for no lookup (see ``retrieval.cue_query``).
+
+        ``audience``: who will read or hear the reply (see :mod:`.soul`);
+        left out when soul pages are off.
 
         Resets the per-turn flags (``_turn_did_send`` /
         ``_turn_last_outbound``) before delegating because those
@@ -1017,6 +1037,7 @@ class SpeakingDaemon:
         self._turn_last_outbound = None
         self._turn_may_look_up = bool(cue_query)
         self._turn_may_search = bool(cue_query) and not cue_query.stranger
+        self._turn_began_with = self._turn_audience = audience
         if not silent:
             prompt = _with_unseen_group_context(self, prompt)
         self._turn_reacted_ts = None
@@ -1051,9 +1072,11 @@ class SpeakingDaemon:
                 silent=silent,
                 **({"voice_mode": voice_mode} if voice_mode else {}),
                 **({"cue_query": cue_query} if cue_query else {}),
+                **({"audience": audience} if audience else {}),
             )
         finally:
             self._turn_may_look_up = self._turn_may_search = False
+            self._turn_began_with = self._turn_audience = None
             if activity is not None:
                 activity.end_turn(turn_id)
             if not silent:
@@ -1711,7 +1734,7 @@ class SpeakingDaemon:
                     "delivered": False,
                 },
             )
-        steered = self._push_pi_steer(entry_id, text)
+        steered = self._push_pi_steer(entry_id, text, event=original_event)
         self.events.emit(
             "mid_turn_inbound_diverted",
             channel=cur_key,
@@ -1771,12 +1794,21 @@ class SpeakingDaemon:
     # -- pi steering -----------------------------------------------------
 
     def _push_pi_steer(
-        self, entry_id: str, text: str, block: Optional[str] = None
+        self,
+        entry_id: str,
+        text: str,
+        block: Optional[str] = None,
+        *,
+        event: Any,
     ) -> bool:
         steer = getattr(self, "_pi_steer", None)
         if steer is None or not steer.active or not text:
             return False
-        return steer.push(entry_id, block or self._format_mid_turn_block([text]))
+        return steer.push(
+            entry_id,
+            _soul_page_for_joined(self, event)
+            + (block or self._format_mid_turn_block([text])),
+        )
 
     def _open_pi_steer(self, turn_id: str) -> PiSteerInbox:
         """TurnRunner's ``pi_steer_factory``: open this turn's steer
@@ -1792,13 +1824,21 @@ class SpeakingDaemon:
         self._pi_steer = inbox
         if self._current_reply_channel is not None and not self._current_turn_replied:
             key = self._channel_key(self._current_reply_channel)
-            for text, _evt, entry_id in self._mid_turn_inbox.get(key, []):
-                inbox.push(entry_id, self._format_mid_turn_block([text]))
+            for text, evt, entry_id in self._mid_turn_inbox.get(key, []):
+                inbox.push(
+                    entry_id,
+                    _soul_page_for_joined(self, evt)
+                    + self._format_mid_turn_block([text]),
+                )
         # Send-now chat corrections injected before the kernel launched.
-        for text, _evt, entry_id in self._mid_turn_inbox.get(
+        for text, evt, entry_id in self._mid_turn_inbox.get(
             chat_inject_module.INJECT_KEY, []
         ):
-            inbox.push(entry_id, chat_inject_module.format_block([text]))
+            inbox.push(
+                entry_id,
+                _soul_page_for_joined(self, evt)
+                + chat_inject_module.format_block([text]),
+            )
         return inbox
 
     def _on_pi_steer_closed(self, inbox: PiSteerInbox) -> None:
@@ -2001,7 +2041,7 @@ class SpeakingDaemon:
         entry_id = uuid.uuid4().hex[:12]
         self._mid_turn_inbox.setdefault(key, []).append((inj.text, inj, entry_id))
         steered = self._push_pi_steer(
-            entry_id, inj.text, chat_inject_module.format_block([inj.text])
+            entry_id, inj.text, chat_inject_module.format_block([inj.text]), event=inj
         )
         self.events.emit(
             "mid_turn_inbound_diverted",
@@ -2316,6 +2356,7 @@ class SpeakingDaemon:
         channel = self._current_reply_channel
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
+        audience = getattr(self, "_turn_audience", None)
         principal = self._current_principal_display_name or "?"
         try:
             running = await bg_command_module.BackgroundCommand.start(
@@ -2374,6 +2415,7 @@ class SpeakingDaemon:
                             kind="command",
                             may_look_up=may_look_up,
                             may_search=may_search,
+                            audience=audience,
                         )
                     )
 
@@ -2445,7 +2487,9 @@ class SpeakingDaemon:
         inject_key = chat_inject_module.INJECT_KEY
         injected = self._mid_turn_inbox.pop(inject_key, [])
         if injected:
-            block = chat_inject_module.format_block(
+            block = _soul_page_for_joined(
+                self, *(evt for _text, evt, _eid in injected)
+            ) + chat_inject_module.format_block(
                 [text for text, _evt, _eid in injected]
             )
             blocks.append(block)
@@ -2460,7 +2504,9 @@ class SpeakingDaemon:
             key = self._channel_key(self._current_reply_channel)
             pending = self._mid_turn_inbox.pop(key, [])
             if pending:
-                block = self._format_mid_turn_block(
+                block = _soul_page_for_joined(
+                    self, *(evt for _text, evt, _eid in pending)
+                ) + self._format_mid_turn_block(
                     [text for text, _evt, _eid in pending]
                 )
                 blocks.append(block)
@@ -2533,6 +2579,7 @@ class SpeakingDaemon:
         channel = self._current_reply_channel
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
+        audience = getattr(self, "_turn_audience", None)
         principal = self._current_principal_display_name or "?"
         started = time.monotonic()
         self.events.emit(
@@ -2865,6 +2912,7 @@ class SpeakingDaemon:
                             started_at=started_at_iso,
                             may_look_up=may_look_up,
                             may_search=may_search,
+                            audience=audience,
                         )
                     )
                 except asyncio.QueueFull:

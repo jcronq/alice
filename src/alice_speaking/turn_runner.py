@@ -48,7 +48,7 @@ import subprocess
 from typing import Any, Awaitable, Callable, Optional
 
 from core.config.model import BackendSpec
-from core.kernel import KernelSpec, NullHandler, ThinkingLevel, make_kernel
+from core.kernel import KernelSpec, NullHandler, SystemEvent, ThinkingLevel, make_kernel
 from core.sdk_compat import (
     looks_like_missing_session as _looks_like_missing_session,
 )
@@ -73,6 +73,7 @@ from .retrieval.note_search import index_path
 from status_site.chat_status import ChatStatusWriter
 from status_site.chat_trace import ChatTraceWriter
 from .silent_ack import reply_was_attempted
+from .soul import Audience, SoulPrompter
 from .transports import ChannelRef
 
 #: Pseudo-transport of the status-chat trace sidecar streamer.
@@ -376,6 +377,8 @@ class TurnRunner:
         # call via KernelSpec.append_system_prompt. None keeps today's
         # behaviour (no system prompt injected).
         self._system_prompt = system_prompt
+        # Soul pages (``speaking.soul_pages``, off by default).
+        self.soul = SoulPrompter(cfg, mind_dir or cfg.mind_dir)
         # Plan 06 Phase 3: model picked by the daemon factory from
         # mind/config/model.yml (or alice.config.json fallback).
         # ``None`` falls back to cfg.speaking["model"] inside
@@ -562,6 +565,18 @@ class TurnRunner:
         composed = f"{self._pending_preamble}\n\n{prompt}"
         self._pending_preamble = None
         return composed
+
+    def _with_soul_page(
+        self, prompt: str, audience: Optional[Audience], *, silent: bool
+    ) -> str:
+        """``prompt`` after the audience's soul page, when that isn't already
+        the one in force in this session."""
+        block = self.soul.begin(audience, session_id=self.session_id, silent=silent)
+        if not block:
+            return prompt
+        # Names the page only, so a log reader can check who got which.
+        self._events.emit("soul_page", page=block.split("]", 1)[0].lstrip("["))
+        return f"{block}\n\n{prompt}"
 
     # ------------------------------------------------------------------
     # Cut-off requests
@@ -795,8 +810,14 @@ class TurnRunner:
         )
         return max_s, stall, tool_stall
 
+    def persona_prompt(self) -> Optional[str]:
+        """The persona fragment, plus the core soul page when that is on.
+        The same on every turn, or the prompt cache would be lost."""
+        return self.soul.system_prompt(self._system_prompt)
+
     def _build_spec(self, thinking: ThinkingLevel = DEFAULT_TURN_THINKING) -> KernelSpec:
         max_seconds, stall_seconds, tool_stall_seconds = self._turn_budget()
+        persona = self.persona_prompt()
         return KernelSpec(
             model=self._model or self._backend.model or self._cfg.speaking.get("model"),
             allowed_tools=BUILTIN_TOOLS + self._custom_tool_names,
@@ -827,9 +848,9 @@ class TurnRunner:
             # voice turns lower it (see thinking_for_voice_mode).
             thinking=thinking,
             append_system_prompt=(
-                f"{self._system_prompt}\n\n{AUTOMATIC_REJECTION_NOTE}"
-                if self._system_prompt and self._backend.harness != "pi-mono"
-                else self._system_prompt
+                f"{persona}\n\n{AUTOMATIC_REJECTION_NOTE}"
+                if persona and self._backend.harness != "pi-mono"
+                else persona
             ),
             hooks=self._hooks,
             # Speaking runs headless in the s6-supervised ``alice-speaking``
@@ -921,6 +942,8 @@ class TurnRunner:
                     get_channel=self._current_reply_channel_getter,
                 )
             )
+        if self.soul.enabled:
+            handlers.append(CompactBoundaryHandler(self.soul.forget))
         if getattr(self, "_activity", None) is not None:
             handlers.append(ActivityHandler(self._activity))
         if self.chat_status is not None and not silent:
@@ -1079,6 +1102,7 @@ class TurnRunner:
         silent: bool = False,
         voice_mode: Optional[str] = None,
         cue_query: Optional[CueQuery] = None,
+        audience: Optional[Audience] = None,
     ) -> str:
         """Execute one SDK turn through the agent kernel.
 
@@ -1086,6 +1110,9 @@ class TurnRunner:
         the person's own words, passed by whoever built the turn (see
         :mod:`alice_speaking.retrieval.cue_query`). ``None`` = no lookup.
         It is never derived from ``prompt``.
+
+        ``audience`` is who will read or hear the reply; it picks the soul
+        page when those are on (see :mod:`alice_speaking.soul`).
 
         ``voice_mode`` (alice-console open-mic mode, or None) picks the
         turn's thinking level via :func:`thinking_for_voice_mode`.
@@ -1143,7 +1170,9 @@ class TurnRunner:
                 )
         if cue_query and not cue_query.stranger and not silent:
             prompt = self._with_search_note(prompt, voice=voice_mode is not None)
-        final_prompt = self.compose_prompt(prompt)
+        final_prompt = self.compose_prompt(
+            self._with_soul_page(prompt, audience, silent=silent)
+        )
         self._begin_drafts(turn_id, silent=silent)
         thinking = thinking_for_voice_mode(voice_mode)
         if voice_mode is not None:
@@ -1210,7 +1239,9 @@ class TurnRunner:
                     self.prime_bootstrap_preamble()
                     # The rejected attempt consumed the notice.
                     self._append_to_preamble(notice)
-                    retry_prompt = self.compose_prompt(prompt)
+                    retry_prompt = self.compose_prompt(
+                        self._with_soul_page(prompt, audience, silent=silent)
+                    )
                     retry_spec = self._build_spec(thinking)
                     # Drop any tool calls captured before the resume failure;
                     # the retry is the turn that actually runs.
@@ -1247,6 +1278,9 @@ class TurnRunner:
         # can read them off the runner, mirroring ``last_vault_*``.
         self.last_tool_calls = list(self._tool_capture)
         clean_end = not (result.is_error or result.error or self._bridge_interrupt)
+        self.soul.done(
+            session_id=self.session_id, ok=not (result.is_error or result.error)
+        )
 
         if result.is_error or result.error:
             # Kernel returned an error result (timeout, etc.). Callers
@@ -1507,6 +1541,18 @@ class ChatStatusHandler(NullHandler):
         self, tool_use_id: str, content: Any, is_error: bool
     ) -> None:
         self._writer.tool_end(tool_use_id, is_error)
+
+
+class CompactBoundaryHandler(NullHandler):
+    """Tell when the harness compacted the session by itself, which may have
+    dropped anything said earlier in it."""
+
+    def __init__(self, on_compacted: Callable[[], None]) -> None:
+        self._on_compacted = on_compacted
+
+    async def on_system(self, event: SystemEvent) -> None:
+        if event.subtype == "compact_boundary":
+            self._on_compacted()
 
 
 class ActivityHandler(NullHandler):
