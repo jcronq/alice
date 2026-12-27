@@ -210,6 +210,25 @@ export function isNearBottom(el, threshold = STICK_THRESHOLD_PX) {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
 }
 
+/** The commands to list for what's in the text box, or [].
+ *
+ * Only while the box holds a slash and the start of a command's name:
+ * "//hello", "/home/x" and "/recall barn" list nothing.
+ */
+export function matchCommands(text, commands) {
+  const m = /^\/([a-z0-9_-]*)$/i.exec(String(text || ""));
+  if (!m) return [];
+  const typed = m[1].toLowerCase();
+  return (commands || []).filter(c => c.verb.startsWith(typed));
+}
+
+/** The backend's list → [{verb, argument, help}], anything malformed dropped. */
+export function parseCommands(raw) {
+  return (Array.isArray(raw) ? raw : [])
+    .filter(c => c && /^[a-z0-9_-]{1,32}$/.test(c.verb))
+    .map(c => ({verb: c.verb, argument: String(c.argument || ""), help: String(c.help || "")}));
+}
+
 // Enter sends; Shift+Enter (newline) and IME composition fall through.
 export function shouldSubmitOnKey(e) {
   if (e.key !== "Enter" || e.shiftKey) return false;

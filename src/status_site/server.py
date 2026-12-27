@@ -43,6 +43,8 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
                                           SURFACE_DIR so Speaking merges or bounces the PR.
                                           ``action`` is ``approve`` or ``reject`` (the "Deny"
                                           button maps to ``reject`` to match SM vocabulary).
+    GET  /api/chat/commands?k=            {commands: [{verb, argument, help}]} — the slash commands the
+                                          console offers Jason (shared-key auth).
     POST /api/chat/react                  Add / remove an emoji reaction on a chat message (shared-key
                                           auth, body ``{at, emoji, action}``): appends to the
                                           ``.chat-reactions.jsonl`` sidecar, merged into ``GET /api/chat``.
@@ -979,6 +981,17 @@ def content_disposition(kind: str, filename: str) -> str:
     return f"{kind}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
 
 
+def chat_commands(cfg: Config) -> list[dict]:
+    """The slash commands Alice runs from the console chat. She writes the
+    list herself when she starts (``alice_speaking.slash_commands.publish``);
+    no file, no commands."""
+    try:
+        doc = json.loads((cfg.status_dir / ".chat-commands.json").read_text())
+        return [c for c in doc["commands"] if isinstance(c, dict)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def append_chat(cfg: Config, message: dict, thread: str | None = None) -> None:
     """Append one message to the general chat log (or ``thread``'s own)."""
     cfg.status_dir.mkdir(parents=True, exist_ok=True)
@@ -1210,10 +1223,15 @@ def render_chat_surface(
     about: dict[str, str] | None = None,
     about_text: str = "",
     reactions: list[str] | None = None,
+    command: bool = False,
 ) -> str:
     """Build the ``type: status-chat`` surface document (no thread/item fields).
 
     ``reactions``: lines about his emoji reactions, added to the recent chat.
+
+    ``command``: ``text`` may be a slash command he typed himself. It goes in
+    the frontmatter as ``typed_command`` (one line of JSON), where Speaking
+    finds it (``alice_speaking/slash_commands.py``).
 
     ``about`` / ``about_text``: the todo this message is about (alice-console
     "Ask Alice"): ``about:`` frontmatter + the item's full text in the body.
@@ -1232,6 +1250,7 @@ def render_chat_surface(
         message_line += f"speaker: {speaker}\n"
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
+    command_line = f"typed_command: {json.dumps(text)}\n" if command else ""
     voice_line = f"{CHAT_VOICE_NOTE}\n" if voice else ""
     if voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
@@ -1246,7 +1265,7 @@ reply_expected: true
 created: {time.strftime("%Y-%m-%d")}
 source: status-site
 page: chat
-{message_line}{chat_about_frontmatter(about)}---
+{message_line}{chat_about_frontmatter(about)}{command_line}---
 
 # Jason sent a message on the Chat tab
 
@@ -1427,6 +1446,9 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                     history, "jason", CHAT_SURFACE_TAIL,
                     reaction_turns_started(cfg.chat_reactions_log),
                 ),
+                # ``commands``: the caller checked that this is Jason's own
+                # sign-in (alice-console). The shared key alone doesn't say.
+                command=d.get("commands") in (True, "1") and not voice and text.startswith("/"),
             )
         else:
             doc = render_thread_chat_surface(
@@ -6112,6 +6134,7 @@ class Handler(BaseHTTPRequestHandler):
             "voice_mode": fields.get("voice_mode", ""),
             "thread": fields.get("thread", ""),
             "about": fields.get("about", ""),
+            "commands": fields.get("commands", ""),
         }
         try:
             return self._json(200, handle_chat(self.cfg, body, uploads=uploads))
@@ -6614,6 +6637,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._sse(head=head)
         if path == "/api/chat/stream":
             return self._chat_stream_sse(head=head)
+        if path == "/api/chat/commands":
+            key = (parse_qs(urlsplit(self.path).query).get("k") or [""])[0]
+            if not _sse_check_key(self.cfg.key, key):
+                return self._json(403, {"error": "bad key"}, head=head)
+            return self._json(200, {"commands": chat_commands(self.cfg)}, head=head)
         if path == "/api/activity":
             return self._activity_json(head=head)
         if path == "/api/pipeline-history":

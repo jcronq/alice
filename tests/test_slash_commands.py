@@ -40,8 +40,9 @@ def test_help_lists_every_slice1_verb(cfg):
     response = asyncio.run(slash_commands.handle("/help", "jason", ctx))
     assert response is not None
     assert response.reply_text is not None
-    for verb, _ in SLICE1_VERBS:
-        assert f"/{verb}" in response.reply_text
+    for command in SLICE1_VERBS:
+        assert f"/{command.verb}" in response.reply_text
+        assert command.help in response.reply_text
 
 
 def test_unknown_verb_falls_through(cfg):

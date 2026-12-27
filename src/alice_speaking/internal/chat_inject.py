@@ -189,6 +189,16 @@ def _parse(req: pathlib.Path, surface_dir: pathlib.Path) -> Optional[ChatInject]
     return ChatInject(message_at=at, surface=surface_dir / name, text=text)
 
 
+def _is_waiting_command(inj: ChatInject) -> bool:
+    from .. import slash_commands
+
+    try:
+        typed = slash_commands.typed_command(inj.surface.read_text(errors="replace"))
+    except OSError:
+        return False
+    return typed is not None and (typed.startswith("//") or slash_commands.is_command(typed))
+
+
 def process_requests(ctx: Any, surface_dir: pathlib.Path) -> int:
     """Surface-watcher tick: consume every Send-now request file.
 
@@ -218,6 +228,12 @@ def process_requests(ctx: Any, surface_dir: pathlib.Path) -> int:
         if not inj.surface.is_file() or not _surface_matches(inj.surface, inj.message_at):
             if emit:
                 emit("chat_inject_gone", message_at=inj.message_at)
+            continue
+        if _is_waiting_command(inj):
+            # It runs by itself when its turn comes; inside a running turn it
+            # would only be read as text.
+            if emit:
+                emit("chat_inject_fallback", message_at=inj.message_at, reason="command")
             continue
         handler = getattr(ctx, "inject_chat_message", None)
         if handler is None:

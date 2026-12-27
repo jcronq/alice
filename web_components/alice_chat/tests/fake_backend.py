@@ -13,6 +13,7 @@ Never talks to a real Alice. Serves the shared bundle plus:
   POST /test/event            any SSE event, as is
   POST /test/draft            {turn_id, text} → SSE a chat.draft
   GET  /files/<name>          stored uploads (FileResponse → Range/206)
+  GET  /api/chat/commands     the real slash-command list (page: ?commands=1)
   GET  /?theme=light|dark     host page, chat fills the viewport
 
 Used by test_jump_video_playwright.py and scripts/shoot_video_jump.py.
@@ -42,7 +43,7 @@ PAGE = """<!doctype html>
 </style></head>
 <body>
   <alice-chat id="ac" endpoint="{endpoint}" history="/api/chat"
-    stream="/api/chat/stream" instance-id="local-fake" poll-ms="60000"{voice}></alice-chat>
+    stream="/api/chat/stream" instance-id="local-fake" poll-ms="60000"{voice}{commands}></alice-chat>
   <script type="module" src="/shared/alice-chat/alice-chat.js"></script>
 </body></html>"""
 
@@ -94,12 +95,20 @@ def make_app(store: Path, seed: int = 40, upload_delay_s: float = 0.0):
         return fields, files
 
     @app.get("/", response_class=HTMLResponse)
-    async def index(theme: str = "dark", endpoint: str = "/api/chat", voice: int = 0):
+    async def index(theme: str = "dark", endpoint: str = "/api/chat", voice: int = 0,
+                    commands: int = 0):
         light = theme == "light"
         return PAGE.format(bg="#ffffff" if light else "#0f1116",
                            fg="#1d1f24" if light else "#e8e8ea",
                            vars=LIGHT_VARS if light else "", endpoint=endpoint,
-                           voice=' voice-url="/api/voice"' if voice else "")
+                           voice=' voice-url="/api/voice"' if voice else "",
+                           commands=' commands-url="/api/chat/commands" fit-viewport' if commands else "")
+
+    @app.get("/api/chat/commands")
+    async def commands():
+        from alice_speaking.slash_commands import SLICE1_VERBS
+
+        return {"commands": [c._asdict() for c in SLICE1_VERBS]}
 
     @app.get("/api/chat")
     async def hist():

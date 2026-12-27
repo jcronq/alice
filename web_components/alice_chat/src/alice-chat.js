@@ -14,6 +14,8 @@
 //   max-files    override MAX_FILES                    default 5
 //   poll-ms      fallback poll interval                default 5000
 //   mutate-url   POST URL for rewind / edit / delete   default "" (off)
+//   commands-url GET URL for the slash commands         default "" (off)
+//                → {commands: [{verb, argument, help}]}
 //   fit-viewport boolean: app-like page layout          default off
 //   voice-url    voice API base (push-to-talk + hands-free conversation mode) default "" (off)
 //   activity     boolean: keep a place for the "what Alice is doing" line
@@ -134,6 +136,11 @@
 // and its status line hide (CSS only — their state carries on) and come
 // back on blur with an empty box. Not while a voice mode is running.
 //
+// Commands: with ``commands-url`` set, "/" as the first character lists the
+// slash commands the backend gives this user, narrowed as they type. The
+// list lies over the thread, above the composer. Picking one fills the text
+// box (with a space when it takes text) and never sends.
+//
 // No globals. Component is independent per instance.
 
 import {
@@ -150,6 +157,8 @@ import {
   matchPendingEcho,
   earliestAt,
   shouldSubmitOnKey,
+  matchCommands,
+  parseCommands,
   imageFilesFromClipboard,
   attachmentName,
   validateAttachment,
@@ -374,6 +383,7 @@ const HTML = `
       <span class="jump-arrow" aria-hidden="true">↓</span>
       <span class="jump-label"></span>
     </button>
+    <div class="cmd-list" part="cmd-list" id="ac-cmd-list" role="listbox" aria-label="Commands" hidden></div>
   </div>
   <section class="tx-view" part="transcript" hidden>
     <div class="tx-bar" part="transcript-bar" data-state="">
@@ -466,6 +476,8 @@ const HTML = `
       placeholder="Ask Alice…"
       rows="2"
       aria-label="Message Alice"
+      aria-autocomplete="list"
+      aria-controls="ac-cmd-list"
       autocorrect="on"
       autocapitalize="sentences"
       spellcheck="false"></textarea>
@@ -662,6 +674,42 @@ const STYLE = `
   touch-action: manipulation;
 }
 .jump-latest[hidden] { display: none; }
+/* Slash commands: over the bottom of the thread, so never over the text box
+   and never taller than what the keyboard leaves. */
+.cmd-list {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 6px;
+  z-index: 6;
+  max-width: 560px;
+  max-height: min(calc(100% - 12px), 510px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--ac-border);
+  border-radius: var(--ac-radius);
+  background: var(--ac-bg);
+  box-shadow: 0 4px 18px rgba(0,0,0,0.35);
+}
+.cmd-list[hidden] { display: none; }
+.cmd-item {
+  min-height: 44px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.cmd-item[aria-selected="true"] { background: color-mix(in srgb, var(--ac-primary) 28%, transparent); }
+.cmd-name { font-weight: 600; font-size: 0.95rem; }
+.cmd-arg, .cmd-help { color: var(--ac-muted); }
+.cmd-item[aria-selected="true"] :is(.cmd-arg, .cmd-help) { color: var(--ac-fg); }
+.cmd-help { display: block; }
 .jump-latest:hover { filter: brightness(1.12); }
 .jump-latest:focus-visible { outline: 2px solid var(--ac-primary); outline-offset: 2px; }
 .jump-latest .jump-arrow { font-size: 1.05rem; line-height: 1; }
@@ -1960,6 +2008,7 @@ export class AliceChatElement extends HTMLElement {
     this._fileInput = r.querySelector('input[type="file"]');
     this._jumpBtn = r.querySelector(".jump-latest");
     this._jumpLabel = r.querySelector(".jump-label");
+    this._wireCommands(r);
     this._composerErr = r.querySelector(".composer-error");
     this._signinEl = r.querySelector(".signin-banner");
     this._signinEl.addEventListener("click", () => this._goSignIn());
@@ -1977,6 +2026,7 @@ export class AliceChatElement extends HTMLElement {
     // Event wiring
     this._form.addEventListener("submit", this._onSubmit.bind(this));
     this._textarea.addEventListener("keydown", (e) => {
+      if (this._commandKey(e)) return;
       if (e.key === "Escape" && this._edit) {
         e.preventDefault();
         this._cancelEdit();
@@ -2131,6 +2181,7 @@ export class AliceChatElement extends HTMLElement {
 
   disconnectedCallback() {
     _fitUnregister(this);
+    this._closeCommands();
     if (this._viewer) this._viewer.close();
     if (this._conv) this._convStop("");
     if (this._listen) this._lsnStop("");
@@ -2181,6 +2232,7 @@ export class AliceChatElement extends HTMLElement {
   get _historyUrl() { return this.getAttribute("history") || this._endpoint; }
   get _streamUrl() { return this.getAttribute("stream") || "/api/chat/stream"; }
   get _reactUrl() { return this.getAttribute("react-url") || ""; }
+  get _commandsUrl() { return this.getAttribute("commands-url") || ""; }
   get _mutateUrl() { return this.getAttribute("mutate-url") || ""; }
   get _sendNowUrl() {
     const a = this.getAttribute("send-now-url");
@@ -3907,6 +3959,122 @@ export class AliceChatElement extends HTMLElement {
       hasText: !!this._textarea.value.trim(),
       voiceActive: !!(this._conv || this._listen || this._rec),
     }));
+    this._paintCommands();
+  }
+
+  // ── slash commands ──
+  _wireCommands(r) {
+    this._commands = [];
+    this._cmdShown = [];       // what the open list holds
+    this._cmdAt = 0;           // the highlighted one
+    this._cmdQuiet = null;     // Escape / picked: closed while the text only grows from this
+    this._cmdEl = r.querySelector(".cmd-list");
+    // Pressing on the list must not take the focus: the phone's keyboard
+    // would drop.
+    this._cmdEl.addEventListener("mousedown", (e) => e.preventDefault());
+    this._cmdEl.addEventListener("click", (e) => {
+      const item = e.target.closest(".cmd-item");
+      if (item) this._pickCommand(this._cmdShown[Number(item.dataset.i)]);
+    });
+    this._onCmdOutside = (e) => {
+      const path = e.composedPath();
+      if (!path.includes(this._cmdEl) && !path.includes(this._textarea)) this._closeCommands();
+    };
+    const ta = r.querySelector("textarea");
+    ta.addEventListener("focus", () => { this._loadCommands(); this._paintCommands(); });
+    ta.addEventListener("blur", () => this._closeCommands());
+  }
+
+  // Asked for when the box is first used; an empty answer (or none) is
+  // asked again later, so the list turns up without a reload.
+  async _loadCommands() {
+    if (!this._commandsUrl || this._commands.length) return;
+    if (Date.now() - (this._cmdAskedAt || 0) < 30000) return;
+    this._cmdAskedAt = Date.now();
+    try {
+      const res = await fetch(this._commandsUrl, {credentials: "same-origin"});
+      if (!res.ok) return;
+      this._commands = parseCommands((await res.json()).commands);
+      this._paintCommands();
+    } catch {}
+  }
+
+  _paintCommands() {
+    const text = this._textarea.value;
+    if (this._cmdQuiet !== null && !text.startsWith(this._cmdQuiet)) this._cmdQuiet = null;
+    if (text.startsWith("/")) this._loadCommands();
+    const show = this._cmdQuiet !== null || this._edit || this._shadow.activeElement !== this._textarea
+      ? [] : matchCommands(text, this._commands);
+    if (!show.length) { this._closeCommands(); return; }
+    if (show.map(c => c.verb).join() === this._cmdShown.map(c => c.verb).join()) return;
+    this._cmdShown = show;
+    this._cmdEl.textContent = "";
+    show.forEach((c, i) => {
+      const item = document.createElement("div");
+      item.className = "cmd-item";
+      item.id = "ac-cmd-" + i;
+      item.dataset.i = i;
+      item.setAttribute("role", "option");
+      const span = (cls, s) => {
+        const el = document.createElement("span");
+        el.className = cls;
+        el.textContent = s;
+        return el;
+      };
+      item.append(span("cmd-name", "/" + c.verb));
+      if (c.argument) item.append(" ", span("cmd-arg", c.argument));
+      item.append(span("cmd-help", c.help));
+      this._cmdEl.append(item);
+    });
+    this._cmdEl.hidden = false;
+    this._cmdEl.scrollTop = 0;
+    this._highlightCommand(0);
+    document.addEventListener("pointerdown", this._onCmdOutside, true);
+  }
+
+  _highlightCommand(i) {
+    this._cmdAt = i;
+    this._cmdEl.querySelectorAll(".cmd-item").forEach((el, n) => {
+      el.setAttribute("aria-selected", String(n === i));
+      if (n === i) el.scrollIntoView({block: "nearest"});
+    });
+    this._textarea.setAttribute("aria-activedescendant", "ac-cmd-" + i);
+  }
+
+  _closeCommands() {
+    if (!this._cmdShown.length) return;
+    this._cmdShown = [];
+    this._cmdEl.hidden = true;
+    this._textarea.removeAttribute("aria-activedescendant");
+    document.removeEventListener("pointerdown", this._onCmdOutside, true);
+  }
+
+  // A key pressed in the text box while the list is open. True = used up.
+  _commandKey(e) {
+    const n = this._cmdShown.length;
+    if (!n || e.isComposing || e.keyCode === 229) return false;
+    if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return false;
+    const c = this._cmdShown[this._cmdAt];
+    if (e.key === "ArrowDown") this._highlightCommand((this._cmdAt + 1) % n);
+    else if (e.key === "ArrowUp") this._highlightCommand((this._cmdAt + n - 1) % n);
+    else if (e.key === "Escape") { this._cmdQuiet = this._textarea.value; this._closeCommands(); }
+    else if (e.key === "Enter" && !c.argument && this._textarea.value.toLowerCase() === "/" + c.verb) {
+      this._closeCommands();
+      return false;  // typed out in full, nothing to fill in: Enter sends it
+    } else if (e.key === "Enter" || e.key === "Tab") this._pickCommand(c);
+    else return false;
+    e.preventDefault();
+    e.stopPropagation();
+    return true;
+  }
+
+  _pickCommand(c) {
+    if (!c) return;
+    const ta = this._textarea;
+    ta.value = this._cmdQuiet = "/" + c.verb + (c.argument ? " " : "");
+    ta.focus({preventScroll: true});
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.dispatchEvent(new Event("input", {bubbles: true}));
   }
 
   _touchUi() {

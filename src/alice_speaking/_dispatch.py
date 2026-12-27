@@ -410,6 +410,18 @@ async def _fire_missed_reply_guardrail(
     return sent_ok
 
 
+async def _run_slash(
+    ctx: DaemonContext, text: str, principal_id: str
+) -> Optional[slash_commands.Response]:
+    """:func:`slash_commands.handle`, for every channel. ``None``: not a
+    command, or it broke; the message then gets a normal turn."""
+    try:
+        return await slash_commands.handle(text, principal_id, ctx)
+    except Exception:  # noqa: BLE001
+        log.exception("slash_commands.handle raised; falling through")
+        return None
+
+
 async def _maybe_dispatch_slash(
     ctx: DaemonContext, head: "SignalEvent"
 ) -> bool:
@@ -447,11 +459,7 @@ async def _maybe_dispatch_slash(
             principal_id or head.envelope.source,
         )
         return False
-    try:
-        response = await slash_commands.handle(body, principal_id, ctx)
-    except Exception:  # noqa: BLE001
-        log.exception("slash_commands.handle raised; falling through")
-        return False
+    response = await _run_slash(ctx, body, principal_id)
     if response is None:
         return False
     if response.rewritten_text is not None:
@@ -485,6 +493,57 @@ async def _maybe_dispatch_slash(
             reply_chars=len(response.reply_text or ""),
         )
     return True
+
+
+async def _maybe_dispatch_console_slash(
+    ctx: DaemonContext, path: pathlib.Path, body: str
+) -> Optional[str]:
+    """:func:`_maybe_dispatch_slash` for a console chat message, which comes
+    as the surface at ``path``.
+
+    ``None``: the command ran, its reply is in the chat and the surface is
+    archived, so there is no turn. Otherwise the surface text for the turn,
+    which for ``//hello`` or ``/food …`` carries the rewritten message.
+    """
+    typed = slash_commands.typed_command(body)
+    if typed is None or _chat_surface_thread(body) is not None:
+        return body
+    # The status site writes ``typed_command`` for Jason's own session only.
+    response = await _run_slash(ctx, typed, "jason")
+    body = slash_commands.without_typed_command(body)
+    if response is None:
+        return body
+    if response.rewritten_text is not None:
+        after = "\n\nAttachments (Read them;"
+        return body.replace(
+            f"\n{typed}{after}", f"\n{own_mentions(response.rewritten_text)}{after}", 1
+        )
+    message_at = _chat_message_at(body)
+    with contextlib.suppress(Exception):
+        ctx.turn_runner.mark_chat_read(message_at)  # clears "Queued"
+    if response.reply_text is not None:
+        try:
+            from status_site.cli import append_reply
+
+            append_reply(ctx.turn_runner.chat_status_dir, response.reply_text, message_at)
+        except Exception:  # noqa: BLE001
+            log.exception("slash-command reply to the console failed")
+    try:
+        ctx._surface_watcher.archive_unresolved(
+            path, verdict="slash command, answered by the daemon"
+        )
+    except OSError as exc:
+        log.warning("slash-command archive failed for %s: %s", path.name, exc)
+    with contextlib.suppress(Exception):
+        ctx.events.emit(
+            "slash_command_dispatched",
+            principal_id="jason",
+            channel="console",
+            surface_id=path.name,
+            body=_short(typed, 200),
+            reply_chars=len(response.reply_text or ""),
+        )
+    return None
 
 
 
@@ -1760,6 +1819,11 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         # status-site already archived the surface and dropped the row.
         ctx.events.emit("surface_chat_retracted", surface_id=path.name)
         return
+    if _is_chat_surface(body):
+        routed = await _maybe_dispatch_console_slash(ctx, path, body)
+        if routed is None:
+            return
+        body = routed
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
     ctx.events.emit(

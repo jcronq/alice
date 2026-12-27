@@ -64,6 +64,7 @@ from . import cron_hook as cron_hook_module
 from . import factory as factory_module
 from . import signal_group as signal_group_module
 from . import silent_ack as silent_ack_module
+from . import slash_commands
 from . import stage_run_client as stage_run_client_module
 from . import tools as tools_module
 from . import worker_markers as worker_markers_module
@@ -1212,6 +1213,9 @@ class SpeakingDaemon:
             # Follow-ups that were sitting in the mid-turn inbox when
             # the previous process died: re-queue them as surfaces.
             self._recover_mid_turn_inbox()
+
+            # The console offers the slash commands this daemon runs.
+            slash_commands.publish(self.turn_runner.chat_status_dir)
 
             ctx = _dispatch_module.DaemonContext(self)
 

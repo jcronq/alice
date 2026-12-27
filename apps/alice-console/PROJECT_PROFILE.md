@@ -140,6 +140,12 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   item's full text. The bubble shows the chip; tapping it fires `alice-chat-about-open` →
   Tasks, card highlighted. An owner's reference to an item that's gone is kept and marked
   gone; anyone else's is dropped.
+- **Slash commands**: "/" in the chat box lists Speaking's commands (`alice_speaking/slash_commands.py`,
+  `SLICE1_VERBS`). She writes the list to `.chat-commands.json` next to the chat log when she starts; the status
+  site serves it, and `GET /api/chat/commands` passes it on to the primary owner only. On his sends the console adds
+  `commands` (from the session, never from the request); the status site then puts what he typed in the surface's
+  `typed_command:` line, and Speaking runs it without a turn. Not in podman-exec mode.
+  Browser pass (local): `python3 apps/alice-console/scripts/verify_commands.py --out /tmp/command-shots`.
 - **Household Tasks**: items with `for: <principal id>` (woy task frontmatter / ask record)
   are that person's. Household sessions get `/api/nav/tasks` (their items only, no notes or
   reviews) and Done/Snooze on those only; the Tasks tab shows once they have any. The owner

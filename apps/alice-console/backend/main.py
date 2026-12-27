@@ -5294,6 +5294,27 @@ async def _status_file(request: Request, path: str, fname: str, want_dl: bool = 
 _CHAT_INFLIGHT = 0
 
 
+def _may_run_commands(p: "_principals.Principal | None") -> bool:
+    """Slash commands are Jason's: the primary owner's own session, in his own
+    chat. podman-exec has no path for them (it runs ``alice-client``)."""
+    return CHAT_MODE != "podman-exec" and p is not None and p.primary
+
+
+@app.get("/api/chat/commands")
+async def chat_commands(_s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
+    """What <alice-chat> lists when "/" is typed. Empty = no list."""
+    key = _status_key()
+    if not key or not _may_run_commands(_session_principal(_s)):
+        return {"commands": []}
+    try:
+        c = await _chat_client()
+        r = await c.get("/api/chat/commands", params={"k": key})
+        r.raise_for_status()
+        return {"commands": r.json().get("commands") or []}
+    except (httpx.HTTPError, ValueError):  # status site down, or older than this
+        return {"commands": []}
+
+
 @app.post("/api/chat")
 async def chat_post(
     request: Request, _s: dict[str, Any] = Depends(require_session)
@@ -5407,11 +5428,13 @@ async def _chat_post(
         _discard_staged(files)
         raise HTTPException(status_code=503, detail="status-site key missing")
     c = await _chat_client()
+    # From the session, never from the request.
+    commands = text.startswith("/") and _may_run_commands(principal)
     if files:
         return await _forward_multipart_to_statussite(
             c, key, files, text=text, reply_to=reply_to, client_id=client_id, voice=voice,
             speaker=speaker, voice_clip=voice_clip, voice_mode=_VOICE_MODE.get(), thread=thread,
-            about=about,
+            about=about, commands=commands,
         )
     # status-site's handle_chat expects the shared key in the BODY
     # (not the ?k= query param — that's for SSE/reads only), plus
@@ -5423,6 +5446,8 @@ async def _chat_post(
     }
     if thread:
         payload["thread"] = thread
+    if commands:
+        payload["commands"] = True
     if about:
         payload["about"] = about
     if reply_to:
@@ -5462,6 +5487,7 @@ async def _forward_multipart_to_statussite(
     voice_mode: str | None = None,
     thread: str = "",
     about: dict[str, str] | None = None,
+    commands: bool = False,
 ) -> Response:
     """Stream staged files to status-site as ``multipart/form-data``.
 
@@ -5473,6 +5499,8 @@ async def _forward_multipart_to_statussite(
     data: dict[str, str] = {"text": text}
     if thread:
         data["thread"] = thread
+    if commands:
+        data["commands"] = "1"
     if about:
         data["about"] = json.dumps(about)
     if reply_to:

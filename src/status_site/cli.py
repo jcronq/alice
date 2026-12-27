@@ -280,6 +280,16 @@ def _react(args: list[str]) -> int:
     return 0
 
 
+def append_reply(d: Path, text: str, in_reply_to: str) -> None:
+    """Alice's answer to the message sent at ``in_reply_to``, in Jason's chat,
+    written by the daemon itself (a slash command has no turn)."""
+    record = {"id": uuid.uuid4().hex, "from": "alice", "at": now_iso(), "text": text,
+              "kind": "reply", **({"in_reply_to": in_reply_to} if in_reply_to else {})}
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / ".chat.jsonl", "a") as f:
+        f.write(json.dumps(record) + "\n")
+
+
 def main_chat(argv: list[str] | None = None) -> int:
     """status-chat "text" [--attach PATH]... — post Alice's reply into the Chat tab."""
     argv = sys.argv[1:] if argv is None else argv

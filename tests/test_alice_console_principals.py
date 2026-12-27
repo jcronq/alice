@@ -789,6 +789,59 @@ def test_jason_chat_unchanged(home, fake_site):
     assert all("thread" not in (call[3] or {}) for call in fake_site.calls if call[0] == "GET")
 
 
+COMMANDS = [{"verb": "status", "argument": "", "help": "See what Alice is doing"}]
+
+
+def _commands_site(site, monkeypatch):
+    async def get(path, params=None, **kw):
+        site.calls.append(("GET", path, None, dict(params or {})))
+        r = MagicMock()
+        r.json = lambda: {"commands": COMMANDS}
+        return r
+
+    monkeypatch.setattr(site, "get", get)
+
+
+def test_slash_commands_are_the_primary_owners(home, fake_site, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "CHAT_ATTACH_DIR", tmp_path / "attachments")
+    _commands_site(fake_site, monkeypatch)
+    katie = _katie_session(home)
+    assert katie.get("/api/chat/commands").status_code == 403
+    # Claiming it in the request changes nothing.
+    katie.post("/api/chat", json={"text": "/status", "commands": True, "thread": "jason"})
+    body = fake_site.calls[-1][2]
+    assert body["thread"] == "katie" and "commands" not in body
+
+    jason = _client()
+    _login(jason, "jason", JASON_PW)
+    assert jason.get("/api/chat/commands").json() == {"commands": COMMANDS}
+    jason.post("/api/chat", json={"text": "/status"})
+    assert fake_site.calls[-1][2]["commands"] is True
+    jason.post("/api/chat", data={"text": "/food lunch"}, files={"attachments": ("a.png", b"x", "image/png")})
+    assert fake_site.calls[-1][2]["commands"] == "1"
+    jason.post("/api/chat", json={"text": "hello", "commands": True})
+    assert "commands" not in fake_site.calls[-1][2]
+
+
+def test_second_owner_has_no_slash_commands(home, fake_site, monkeypatch):
+    _commands_site(fake_site, monkeypatch)
+    katie = _katie_session(home)
+    f = home["dir"] / "principals.yaml"
+    f.write_text(f.read_text().replace("role: household", "role: owner"))
+    pr.REGISTRY.clear()
+    assert katie.get("/api/chat/commands").json() == {"commands": []}
+    katie.post("/api/chat", json={"text": "/status"})
+    assert "commands" not in fake_site.calls[-1][2]
+
+
+def test_no_slash_commands_on_a_podman_host(home, monkeypatch):
+    monkeypatch.setattr(main, "CHAT_MODE", "podman-exec")
+    monkeypatch.setattr(main, "_status_key", lambda: "test-key")
+    jason = _client()
+    _login(jason, "jason", JASON_PW)
+    assert jason.get("/api/chat/commands").json() == {"commands": []}
+
+
 def test_katie_attachments_only_her_own(home, fake_site, monkeypatch):
     c = _katie_session(home)
     # Not in her thread (e.g. a guessed name from Jason's): 404, never forwarded.

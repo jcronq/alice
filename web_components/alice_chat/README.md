@@ -28,6 +28,7 @@ upload + enter-send + autoscroll on its own.
 | Attribute       | Default              | Meaning                         |
 |-----------------|----------------------|---------------------------------|
 | `endpoint`      | `/api/chat`          | POST URL for sends              |
+| `commands-url`  | (off)                | GET URL for the slash commands listed when "/" is typed: `{commands: [{verb, argument, help}]}` |
 | `history`       | *same as `endpoint`* | GET URL for history             |
 | `stream`        | `/api/chat/stream`   | EventSource URL (SSE)           |
 | `react-url`     | *(empty — off)*      | POST URL for emoji reactions: `{at, emoji, action: add\|remove}` → `{reactions}` |

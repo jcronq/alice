@@ -1,9 +1,8 @@
-"""Signal slash-command dispatcher (issue #624, slice-1).
+"""Slash-command dispatcher for Signal and the console chat (issue #624, slice-1).
 
-Intercepts a Jason-only subset of Signal inbound messages that start with
-``/verb`` — ``/help``, ``/status``, ``/ack``, ``/q <msg>``, ``/recall
-<query>``, ``/remember <text>`` — and produces either a direct reply or a
-rewritten inbound for the normal turn pipeline.
+Intercepts a Jason-only subset of inbound messages that start with ``/verb``
+(:data:`SLICE1_VERBS`) and produces either a direct reply or a rewritten
+inbound for the normal turn pipeline.
 
 Slice-1 scope: no interrupt / cancel / pause / resume / skill shortcuts.
 See issue #624 for the deferred slice-2 verbs and the four open scope
@@ -31,6 +30,19 @@ Non-Jason principals never reach ``handle`` in production — the caller in
 a warning without replying for any other sender. The ACL test asserts the
 gate works even when a slash-looking message arrives from a non-Jason
 address.
+
+Console chat
+------------
+A console message reaches Speaking as a ``type: status-chat`` surface. The
+console server knows who is signed in; only for Jason's own session does it
+ask for commands, and the status site then puts what he typed in the
+surface's ``typed_command:`` line (:func:`typed_command`). Nobody else's
+message ever carries that line. ``_dispatch.handle_surface`` runs it through
+the same :func:`handle`.
+
+The list the console shows is :data:`SLICE1_VERBS`, written by the running
+daemon to :data:`LIST_FILE` next to the chat log (:func:`publish`) and served
+by the status site. So the list exists only where the commands work.
 """
 
 from __future__ import annotations
@@ -38,10 +50,11 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import os
 import pathlib
 import re
 from dataclasses import dataclass
-from typing import Any, Optional, TYPE_CHECKING
+from typing import Any, NamedTuple, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .transports.base import DaemonContext
@@ -50,20 +63,29 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-# Slice-1 verb set. Stored as a tuple of (verb, one-line-help) so /help
-# renders from the same source as the dispatch table — one source of
-# truth for the command list.
-SLICE1_VERBS: tuple[tuple[str, str], ...] = (
-    ("help", "list available slash commands"),
-    ("status", "one-line readout: current/last turn + queue depth + last outbound"),
-    ("ack", "resolve all pending surfaces without triggering a reply"),
-    ("q", "/q <msg> — queue as low-priority note for the next idle tick"),
-    ("recall", "/recall <query> — top-3 vault matches via the cue runner"),
-    ("remember", "/remember <text> — write a manual idea note to inner/notes/"),
-    ("food", "/food <text> — run the log-meal skill on <text>"),
-    ("workout", "/workout <text> — run the log-workout skill on <text>"),
-    ("weight", "/weight <text> — run the update-weight skill on <text>"),
-    ("log", "/log <text> — run the log-journal skill on <text>"),
+class SlashCommand(NamedTuple):
+    """One command, as people see it: in ``/help`` and in the console's list."""
+
+    verb: str
+    #: What to type after it, in a few words. Empty: the command takes no text.
+    argument: str
+    #: What it does, in plain words.
+    help: str
+
+
+# Slice-1 verb set. /help, the console's list and the dispatch table all come
+# from here — one source of truth for the command list.
+SLICE1_VERBS: tuple[SlashCommand, ...] = (
+    SlashCommand("help", "", "Show this list"),
+    SlashCommand("status", "", "See what Alice is doing and what she sent last"),
+    SlashCommand("ack", "", "Clear the notices waiting for Alice, unanswered"),
+    SlashCommand("q", "message", "Leave a note for later, without an answer now"),
+    SlashCommand("recall", "what to look for", "Find the three best matches in Alice's notes"),
+    SlashCommand("remember", "what to remember", "Save something to Alice's notes"),
+    SlashCommand("food", "what you ate", "Log a meal"),
+    SlashCommand("workout", "what you did", "Log a workout"),
+    SlashCommand("weight", "lift and new weight", "Change the weight for a lift"),
+    SlashCommand("log", "what to write down", "Add a journal entry"),
 )
 
 # Skill shortcuts: verb -> skill name. They bypass intent classification by
@@ -77,7 +99,7 @@ _SKILL_SHORTCUTS: dict[str, str] = {
 
 # Fast lookup for recognition. Values are intentionally unused — the
 # handler dispatches by verb inside _dispatch_known_verb.
-_KNOWN_VERBS: frozenset[str] = frozenset(v for v, _ in SLICE1_VERBS)
+_KNOWN_VERBS: frozenset[str] = frozenset(c.verb for c in SLICE1_VERBS)
 
 
 @dataclass
@@ -206,7 +228,7 @@ async def _dispatch_known_verb(
     if verb in _SKILL_SHORTCUTS:
         content = argument.strip()
         if not content:
-            return Response(reply_text=f"/{verb}: usage — /{verb} <text>")
+            return _usage(verb)
         return Response(
             rewritten_text=f"Use the {_SKILL_SHORTCUTS[verb]} skill: {content}"
         )
@@ -219,13 +241,74 @@ async def _dispatch_known_verb(
 # /help
 
 
+def _shape(command: SlashCommand) -> str:
+    """``/recall [what to look for]``. Square brackets: the console's chat
+    renders replies as Markdown, where ``<…>`` would vanish as a tag."""
+    return f"/{command.verb}" + (f" [{command.argument}]" if command.argument else "")
+
+
+def _usage(verb: str) -> Response:
+    command = next(c for c in SLICE1_VERBS if c.verb == verb)
+    return Response(reply_text=f"/{verb}: usage — {_shape(command)}")
+
+
 def _handle_help() -> Response:
-    lines = ["Slash commands (Jason-only, slice-1):"]
-    for verb, doc in SLICE1_VERBS:
-        lines.append(f"/{verb} — {doc}")
+    lines = ["Commands:"]
+    lines += [f"{_shape(c)} — {c.help}" for c in SLICE1_VERBS]
     lines.append("")
-    lines.append("Escape: //foo sends a literal /foo.")
+    lines.append("To start a message with a slash, type two: //hello arrives as /hello.")
     return Response(reply_text="\n".join(lines))
+
+
+# ---------------------------------------------------------------------------
+# Console chat
+
+#: The list for the console, next to the chat log. ``status_site.server``
+#: reads it (its container has no ``alice_speaking``).
+LIST_FILE = ".chat-commands.json"
+
+_TYPED_COMMAND = re.compile(r"^typed_command: (\".*\")\n", re.M)
+
+
+def publish(status_dir: Optional[pathlib.Path]) -> None:
+    """Write the command list for the console. Called when the daemon starts:
+    the file says this daemon runs commands from the console. Never raises."""
+    if status_dir is None:
+        return
+    path = pathlib.Path(status_dir) / LIST_FILE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"commands": [c._asdict() for c in SLICE1_VERBS]}, indent=1) + "\n")
+        os.replace(tmp, path)
+    except OSError:
+        log.warning("could not write the console's command list", exc_info=True)
+
+
+def typed_command(surface: str) -> Optional[str]:
+    """What Jason typed, if ``surface`` is a console message that may be a
+    command (``typed_command:`` in its frontmatter), else ``None``."""
+    if not surface.startswith("---\n"):
+        return None
+    m = _TYPED_COMMAND.search(surface.split("\n---", 1)[0] + "\n")
+    if m is None:
+        return None
+    try:
+        text = json.loads(m.group(1))
+    except ValueError:
+        return None
+    return text if isinstance(text, str) and text.startswith("/") else None
+
+
+def without_typed_command(surface: str) -> str:
+    """``surface`` as Alice should read it: the message is in its body already."""
+    return _TYPED_COMMAND.sub("", surface, count=1)
+
+
+def is_command(text: str) -> bool:
+    """True when :func:`handle` would act on ``text`` itself."""
+    parsed = _parse(text)
+    return parsed is not None and parsed[0] in _KNOWN_VERBS
 
 
 # ---------------------------------------------------------------------------
@@ -355,6 +438,9 @@ def _tail_log_snapshot(
 # /ack
 
 
+_CHAT_MESSAGE = re.compile(r"^type:\s*status-chat\s*$", re.M)
+
+
 def _handle_ack(ctx: "DaemonContext") -> Response:
     """Move every currently-pending ``inner/surface/*.md`` into
     ``.handled/<today>/`` with an ``acked by Jason`` verdict, and reply
@@ -362,8 +448,9 @@ def _handle_ack(ctx: "DaemonContext") -> Response:
 
     "Pending" means flat ``*.md`` under ``inner/surface/`` — the
     SurfaceWatcher's own view. Files under ``.handled/`` or any other
-    subdirectory are ignored. Reading / writing / unlinking are all
-    best-effort; a single file that fails to move logs a warning and
+    subdirectory are ignored, and so is a console chat message: that is
+    somebody waiting for an answer (and, from the console, the ``/ack``
+    itself). Reading / writing / unlinking are all best-effort; a single file that fails to move logs a warning and
     is skipped rather than aborting the whole batch.
     """
     try:
@@ -379,8 +466,10 @@ def _handle_ack(ctx: "DaemonContext") -> Response:
             if path.name.startswith("."):
                 continue
             try:
-                dest_dir.mkdir(parents=True, exist_ok=True)
                 body = path.read_text()
+                if _CHAT_MESSAGE.search(body.split("\n---", 1)[0]):
+                    continue
+                dest_dir.mkdir(parents=True, exist_ok=True)
                 trailer = (
                     "\n\n---\n"
                     f"resolved: "
@@ -438,7 +527,7 @@ def _handle_q(argument: str, ctx: "DaemonContext") -> Response:
     """
     content = argument.strip()
     if not content:
-        return Response(reply_text="/q: usage — /q <message>")
+        return _usage("q")
     note_path = _write_manual_note(
         ctx, content=content, tag="idea", slug_hint="q-manual", priority="low"
     )
@@ -455,7 +544,7 @@ def _handle_remember(argument: str, ctx: "DaemonContext") -> Response:
     """
     content = argument.strip()
     if not content:
-        return Response(reply_text="/remember: usage — /remember <text>")
+        return _usage("remember")
     note_path = _write_manual_note(
         ctx, content=content, tag="idea", slug_hint="manual", priority=None
     )
@@ -555,7 +644,7 @@ async def _handle_recall(argument: str, ctx: "DaemonContext") -> Response:
     """
     query = argument.strip()
     if not query:
-        return Response(reply_text="/recall: usage — /recall <query>")
+        return _usage("recall")
     # Local import so a missing cue_runner module doesn't break import
     # of this file (and hence the whole signal ingest path).
     try:
@@ -600,4 +689,14 @@ async def _handle_recall(argument: str, ctx: "DaemonContext") -> Response:
     return Response(reply_text="\n".join(lines))
 
 
-__all__ = ["Response", "SLICE1_VERBS", "handle"]
+__all__ = [
+    "LIST_FILE",
+    "Response",
+    "SLICE1_VERBS",
+    "SlashCommand",
+    "handle",
+    "is_command",
+    "publish",
+    "typed_command",
+    "without_typed_command",
+]
