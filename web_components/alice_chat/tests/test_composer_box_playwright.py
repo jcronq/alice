@@ -63,3 +63,46 @@ def test_slash_command_is_sent_as_typed(page):
     with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/api/chat")) as req:
         page.locator("alice-chat .btn-primary").tap()
     assert "/recall barn heat pump" in (req.value.post_data or "")
+
+
+RING = """async () => {
+  const r = document.querySelector('alice-chat').shadowRoot, t = r.querySelector('textarea');
+  const seen = new Set(), lost = [];
+  t.addEventListener('blur', () => lost.push(performance.now()));
+  let stop = false, frames = 0;
+  const look = () => { frames++; const c = getComputedStyle(t);
+    seen.add(JSON.stringify([c.outlineStyle, c.outlineWidth, c.outlineColor, t.matches(':focus')]));
+    if (!stop) requestAnimationFrame(look); };
+  look();
+  const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  for (const w of ['the ', 'quick ', 'brown ', 'fox ', 'jumps ', 'over ']) {
+    document.execCommand('insertText', false, w);
+    await wait(60);
+    for (let i = 0; i < w.length; i++) document.execCommand('delete');
+    document.execCommand('insertText', false, w.toUpperCase());
+    t.setSelectionRange(0, 1); t.setSelectionRange(t.value.length, t.value.length);
+    await wait(120);
+  }
+  stop = true;
+  return {seen: [...seen].map(s => JSON.parse(s)), lost: lost.length, frames, value: t.value};
+}"""
+
+
+def test_focus_ring_is_ours_and_steady(page):
+    """A swipe keyboard inserts whole words and swaps them for others. The box
+    keeps focus throughout, and its ring is a plain outline of our own, not the
+    browser's ``outline: auto``."""
+    page.locator("alice-chat textarea").tap()
+    got = page.evaluate(RING)
+    assert got["value"] == "THE QUICK BROWN FOX JUMPS OVER " and got["frames"] > 20, got
+    assert got["lost"] == 0, got
+    assert len(got["seen"]) == 1, got
+    style, width, _color, focused = got["seen"][0]
+    assert (style, width, focused) == ("solid", "2px", True), got
+
+
+def test_no_ring_without_focus(page):
+    box = page.locator("alice-chat textarea")
+    box.tap()
+    box.blur()
+    assert box.evaluate("t => getComputedStyle(t).outlineStyle") == "none"

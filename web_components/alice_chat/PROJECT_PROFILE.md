@@ -43,6 +43,9 @@ pytest -q web_components/alice_chat/tests/
   editor opens and is re-queued on Save / ✕; the delivered race falls back to
   rewind/edit; at 390x844 with a simulated keyboard the input and strip stay in
   the visual viewport. Desktop 1440 + phone 390 touch, local fake backend.
+- `test_composer_box_playwright.py` — the text box: what it asks of the phone
+  keyboard (capitals and correction on, spellcheck off), and its focus ring
+  while whole words are inserted and swapped, as a swipe keyboard does.
 - `test_reattach_reconnect_playwright.py` — the element taken off the page and
   put back (CozyHem's tabs), background + freeze + network drop, a request that
   never settles, outage banner with retry, pending question after a reload.
