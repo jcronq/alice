@@ -466,8 +466,8 @@ const HTML = `
       placeholder="Ask Alice…"
       rows="2"
       aria-label="Message Alice"
-      autocorrect="off"
-      autocapitalize="off"
+      autocorrect="on"
+      autocapitalize="sentences"
       spellcheck="false"></textarea>
     <div class="composer-row">
       <label class="btn-link btn-attach" part="btn-attach" title="Attach files" aria-label="Attach files">
@@ -1056,6 +1056,11 @@ const STYLE = `
   color: var(--ac-fg);
   font: inherit;
   font-family: var(--ac-sans);
+}
+/* A plain ring of our own. The browser's default ("auto") is drawn by the
+   system, and was seen blinking on an iPhone while a swipe keyboard typed. */
+.chat-composer textarea:focus {
+  outline: 2px solid color-mix(in srgb, var(--ac-primary) 75%, var(--ac-fg));
 }
 .chat-composer .composer-row {
   display: flex;
