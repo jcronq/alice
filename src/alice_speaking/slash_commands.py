@@ -355,6 +355,9 @@ def _tail_log_snapshot(
 # /ack
 
 
+_CHAT_MESSAGE = re.compile(r"^type:\s*status-chat\s*$", re.M)
+
+
 def _handle_ack(ctx: "DaemonContext") -> Response:
     """Move every currently-pending ``inner/surface/*.md`` into
     ``.handled/<today>/`` with an ``acked by Jason`` verdict, and reply
@@ -362,7 +365,8 @@ def _handle_ack(ctx: "DaemonContext") -> Response:
 
     "Pending" means flat ``*.md`` under ``inner/surface/`` — the
     SurfaceWatcher's own view. Files under ``.handled/`` or any other
-    subdirectory are ignored. Reading / writing / unlinking are all
+    subdirectory are ignored, and so are console chat messages: each is
+    somebody waiting for an answer. Reading / writing / unlinking are all
     best-effort; a single file that fails to move logs a warning and
     is skipped rather than aborting the whole batch.
     """
@@ -379,8 +383,10 @@ def _handle_ack(ctx: "DaemonContext") -> Response:
             if path.name.startswith("."):
                 continue
             try:
-                dest_dir.mkdir(parents=True, exist_ok=True)
                 body = path.read_text()
+                if _CHAT_MESSAGE.search(body.split("\n---", 1)[0]):
+                    continue
+                dest_dir.mkdir(parents=True, exist_ok=True)
                 trailer = (
                     "\n\n---\n"
                     f"resolved: "

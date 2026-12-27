@@ -114,6 +114,20 @@ def test_ack_moves_pending_surfaces(cfg):
         assert "acked by Jason" in path.read_text()
 
 
+def test_ack_leaves_console_chat_messages(cfg):
+    """A console chat message is somebody waiting for an answer, not a notice."""
+    ctx = _ctx(cfg)
+    surface = cfg.mind_dir / "inner" / "surface"
+    surface.mkdir(parents=True, exist_ok=True)
+    chat = surface / "chat.md"
+    chat.write_text("---\npriority: action\ntype: status-chat\n---\n\nAre you there?\n")
+    notice = surface / "notice.md"
+    notice.write_text("---\npriority: insight\n---\n\ntype: status-chat\n")
+    asyncio.run(slash_commands.handle("/ack", "jason", ctx))
+    assert chat.exists()
+    assert not notice.exists()
+
+
 def test_ack_reports_empty_when_no_pending(cfg):
     ctx = _ctx(cfg)
     # Dir doesn't exist yet — handler should still reply, not crash.
