@@ -22,7 +22,7 @@ from alice_speaking.signal_group import owner_principal_id
 from core.config.personae import load as load_personae
 
 from .events import TurnReader
-from .harness import pi_limits, write_json
+from .harness import install_search, pi_limits, write_json
 
 BASE = pathlib.Path(os.environ.get("ALICE_SHADOW_DIR") or "/state/shadow")
 EVENT_LOG = pathlib.Path("/state/worker/speaking.log")
@@ -41,6 +41,7 @@ class Home:
         self.base = base
         self.run = base / "run"  # one turn's files, removed after it
         self.turns = base / "turns"
+        self.bin = base / "bin"  # what pi searches with
         self.condensed = base / "condensed"  # one directory each time (:mod:`.condense`)
         self.agent = base / "pi-agent"  # pi's own config directory
         self.pi = base / f"pi-{PI_VERSION}"
@@ -78,6 +79,7 @@ class Home:
         keep = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TZ") if k in os.environ}
         return {
             **keep,
+            "PATH": f"{self.bin}:{keep.get('PATH', '/usr/bin:/bin')}",
             "PYTHONPATH": str(pathlib.Path(__file__).resolve().parents[2]),
             "PYTHONDONTWRITEBYTECODE": "1",
             "ALICE_PI_BIN": str(self.base / "pi"),
@@ -189,6 +191,7 @@ def prepare(home: Home) -> Setup:
             write=[str(home.run), str(home.agent)],
             read=readable_places(home, setup),
             ports=[port],
+            search=install_search(home.bin, node),
         ),
     )
     launcher = home.base / "pi"

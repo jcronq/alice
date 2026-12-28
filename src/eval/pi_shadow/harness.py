@@ -209,12 +209,29 @@ class ShadowPiKernel(PiKernel):
         return []  # servers on other machines: not in a shadow
 
 
+def install_search(directory: pathlib.Path, node: str) -> list[str]:
+    """``rg`` and ``fd`` as pi finds them on the ``PATH``: extensions/search.cjs
+    in front of the real ones."""
+    script = resources.files("eval.pi_shadow").joinpath("extensions", "search.cjs").read_text()
+    directory.mkdir(mode=0o700, exist_ok=True)
+    installed = []
+    for name, programs in (("rg", ("/usr/bin/rg",)), ("fd", ("/usr/bin/fdfind", "/usr/bin/fd"))):
+        real = next((str(pathlib.Path(p).resolve()) for p in programs if pathlib.Path(p).exists()), None)
+        if real is None:
+            continue
+        path = directory / name
+        path.write_text(f"#!{node}\n" + script.replace("PROGRAM", json.dumps(real), 1))
+        path.chmod(0o700)
+        installed.append(str(path))
+    return installed
+
+
 def pi_limits(
-    *, command: list[str], write: list[str], read: list[str], ports: list[int]
+    *, command: list[str], write: list[str], read: list[str], ports: list[int], search: list[str]
 ) -> dict[str, Any]:
     """What :mod:`.launch_pi` lets the program do: node, and the two search
     tools behind ``grep`` and ``find``. No shell."""
-    programs = [command[0], "/usr/bin/rg", "/usr/bin/fdfind", "/usr/bin/fd"]
+    programs = [command[0], "/usr/bin/rg", "/usr/bin/fdfind", "/usr/bin/fd", *search]
     loaders = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1"]
     execute = [str(pathlib.Path(p).resolve()) for p in [*programs, *loaders] if pathlib.Path(p).exists()]
     return {"command": command, "write": write, "read": read, "execute": execute, "ports": ports}

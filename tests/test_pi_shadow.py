@@ -17,7 +17,7 @@ import pytest
 from eval.pi_shadow import compare, condense, confine, history, runner, starts, summaries
 from eval.pi_shadow.events import Compaction, Follower, Turn, TurnReader, find_compaction
 from eval.pi_shadow.home import Home, Setup
-from eval.pi_shadow.harness import pi_limits, write_json
+from eval.pi_shadow.harness import install_search, pi_limits, write_json
 from eval.pi_shadow.policy import Policy, readable, same_call
 from alice_speaking.pipeline.compaction import build_summary_preamble
 from kernels.session_import.conversation import ToolCall
@@ -302,7 +302,8 @@ def shadow(tmp_path, monkeypatch):
         write_json(home.limits, pi_limits(
             command=[os.path.realpath(node), pi], write=[str(home.run), str(home.agent)],
             read=["/usr", "/lib", "/lib64", "/etc", "/proc/self", str(pathlib.Path(pi).parents[4]), str(src), str(cwd)],
-            ports=[int(server.url.split(":")[2].split("/")[0])]))
+            ports=[int(server.url.split(":")[2].split("/")[0])],
+            search=install_search(home.bin, os.path.realpath(node))))
         launcher = home.base / "pi"
         launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" -IB "{src}/eval/pi_shadow/launch_pi.py" "$@"\n')
         launcher.chmod(0o700)
@@ -883,3 +884,27 @@ def test_after_a_restart_it_does_what_it_missed(running) -> None:
 def test_two_words_with_a_slash_are_no_path() -> None:
     found = summaries.specifics("on chat/voice see docs/a.md, ~/x, /etc/beds, notes.md.")
     assert found["paths"] == {"docs/a.md", "x", "etc/beds", "notes.md"}
+
+
+@needs_pi
+@pytest.mark.skipif(not os.path.exists("/usr/bin/rg") or not os.path.exists("/usr/bin/fdfind"), reason="needs rg and fd")
+def test_withheld_files_do_not_spoil_a_search(shadow) -> None:
+    """The lock is the shadow's; pi must not look worse for it."""
+    mind = shadow.home.base.parent / "mind"
+    for name in ("a", "locked", "locked/deep"):
+        (mind / name).mkdir(parents=True, exist_ok=True)
+        for n in range(3):
+            (mind / name / f"{n}.md").write_text("tomatoes")
+    calls = [("grep", {"pattern": "tomatoes", "path": str(mind)}), ("grep", {"pattern": "beans", "path": str(mind)}),
+             ("find", {"pattern": "*.md", "path": str(mind)}), ("grep", {"pattern": "x", "path": str(mind / "locked/0.md")}),
+             ("grep", {"pattern": "tomatoes(", "path": str(mind)})]
+    with FakeOpenAI([{"tools": calls}, {"text": "ok"}]) as server:
+        shadow.ready(server, one=_session(2))
+        limits = json.loads(shadow.home.limits.read_text())
+        write_json(shadow.home.limits, {**limits, "read": [*limits["read"], str(mind / "a")]})
+        shadow.run(Turn("t1", "signal", "day 1]", 0.0, 4e9, "one"))
+        found, nothing, files, one, broken = server.tool_results(1)[-5:]
+    assert found.count("tomatoes") == 3 and "enied" not in found
+    assert nothing == "No matches found"
+    assert "a/0.md" in files and "enied" not in files
+    assert "enied" in one and "regex" in broken
