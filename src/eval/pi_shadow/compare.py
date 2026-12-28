@@ -40,6 +40,11 @@ def answer_of(record: dict[str, Any]) -> dict[str, Any]:
     return record.get("pi") or record.get("claude_code") or {}
 
 
+def rules_of(record: dict[str, Any]) -> int:
+    """The test's rules this turn had (:data:`.policy.RULES`)."""
+    return int(record.get("rules") or 1)
+
+
 def measure(record: dict[str, Any]) -> dict[str, Any]:
     """One turn that ran, in numbers."""
     channel, pi, real = record["channel"], answer_of(record), record["speaking"]
@@ -74,6 +79,8 @@ def measure(record: dict[str, Any]) -> dict[str, Any]:
         "bad_format": sum(bool(_CALL_IN_TEXT.search(t)) for t in pi["texts"])
         + sum(bool(c.get("is_error") and _BAD_ARGS.search(c.get("result") or "")) for c in pi["calls"]),
         "loop": max(seen.values(), default=0) >= LOOP,
+        "closed": bool(pi.get("loop")),  # see :mod:`.loops`
+        "ended": bool((pi.get("loop") or {}).get("ended")),
         "cut_off": any(r["stop"] == "length" for r in pi["requests"]),
         "first_token_s": round(first["first"] - first["started"], 1) if first and first["first"] else None,
         "seconds": pi["seconds"],
@@ -142,11 +149,14 @@ def _middle(rows: list[dict[str, Any]], key: str) -> str:
 
 def report(records: Iterable[dict[str, Any]], *, variant: Optional[str] = "") -> str:
     records = [r for r in records if variant is None or r.get("variant", "") == variant]
+    rules = Counter(rules_of(r) for r in records if answer_of(r))
     outcomes = Counter(r["outcome"] for r in records)
     done = [r for r in records if answer_of(r)]
     lines = [f"turns: {len(records)}  " + "  ".join(f"{k} {v}" for k, v in outcomes.most_common())]
     reasons = Counter(str(r["error"]).split(":")[0][:60] for r in records if r.get("error"))
     lines += [f"  failed: {n} x {reason}" for reason, n in reasons.most_common(5)]
+    if len(rules) > 1:
+        lines.append("  NOT ONE KIND: " + ", ".join(f"{n} turns under rules {v}" for v, n in sorted(rules.items())))
     if not done:
         return "\n".join(lines)
     rows = [measure(r) for r in done]
@@ -166,6 +176,7 @@ def report(records: Iterable[dict[str, Any]], *, variant: Optional[str] = "") ->
         f"  invented tool names     {_share(rows, 'invented')}",
         f"  format errors           {_share(rows, 'bad_format')}",
         f"  same call {LOOP}+ times      {_share(rows, 'loop')}",
+        f"  no more tools: a loop   {_share(rows, 'closed')}, ended as it went on even then: {_share(rows, 'ended')}",
         f"  cut off at the limit    {_share(rows, 'cut_off')}",
         f"  calls per turn          {_middle(rows, 'calls')}   Speaking {_middle(rows, 'real_calls')}",
         f"  length of the message   {_middle(rows, 'length')}   Speaking {_middle(rows, 'real_length')}",

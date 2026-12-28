@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .journal import close_left_over
 from .phrases import Phrases, ring_back
 from .session import ELSEWHERE, PATHS, Call, Caller, Deps
 from .signal_cli import SignalCli, SignalError
@@ -117,6 +118,7 @@ class Bridge:
         self._quick_ok = ok
 
     async def _open(self) -> None:
+        close_left_over(self._folder)
         self._listening = asyncio.create_task(self._signal.run())
         path = self._folder / "bridge.sock"
         path.unlink(missing_ok=True)

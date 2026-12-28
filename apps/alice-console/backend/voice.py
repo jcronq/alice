@@ -64,6 +64,7 @@ WHISPER_MODEL = "small.en"
 WHISPER_MODEL_MULTI = "small"                        # told the language explicitly
 STT_LANG = os.environ.get("ALICE_CONSOLE_STT_LANG", "en").strip().lower() or "en"
 INTERRUPT = "word"      # interrupt() where voice.json says nothing
+WAIT_MS = 800           # call_wait_ms(), the same
 LANG_RE = re.compile(r"^[a-z]{2}$")
 STT_RATE = 16000
 PAD_S = 0.5             # silence added on each side of a clip
@@ -632,6 +633,15 @@ def interrupt() -> str:
         return str(json.loads(SETTINGS_FILE.read_text()).get("interrupt") or INTERRUPT)
     except (OSError, ValueError, AttributeError):
         return INTERRUPT
+
+
+def call_wait_ms() -> int:
+    """How long after the caller's last word their turn is over, on a call: voice.json
+    ``call_wait_ms``, read when a call begins."""
+    try:
+        return min(3000, max(200, int(json.loads(SETTINGS_FILE.read_text())["call_wait_ms"])))
+    except (OSError, ValueError, TypeError, KeyError):
+        return WAIT_MS
 
 
 def _stt_key(lang: str) -> str:

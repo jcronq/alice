@@ -131,7 +131,14 @@ const TM_FILLERS = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", 
   "erm", "oh", "huh", "wah", "waah", "wa", "aah", "ahh", "ow", "ooh", "oo", "aw", "eee"]);
 
 // ``wordEndMs`` (word mode): how long to wait after the last new word, given
-// the words so far. Left out, as in the console: always TM_WORD_END_MS.
+// the words so far; then an "uh" at the end counts as well, up to TM_FILLER_MAX_MS
+// after the last word. Left out, as in the console: always TM_WORD_END_MS.
+export const TM_FILLER_MAX_MS = 4000;
+// Where the caller knows a voice from a noise it says since when there is one
+// (``voice_since``) or isn't (``quiet_since``), else null. A voice that began again after
+// his last word holds the end of the turn until its words are known, for so long. And
+// once the silence is known, the transcript only has to have caught up with its beginning.
+export const TM_VOICE_GRACE_MS = 1500;
 export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses = null, words = false,
                         wordEndMs = null, interrupt = TM_INTERRUPTS[0]} = {}) {
   return {
@@ -139,6 +146,7 @@ export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses =
     words: !!words,        // word mode: streamed partials decide the end of turn
     wordEndMs,
     interrupt,             // what stops her (TM_INTERRUPTS); may be changed at any time
+    voiceSince: null, quietSince: null,      // set by the caller (TM_VOICE_GRACE_MS)
     busy: false,           // set by the caller: part of an answer is still to be said
     over: false,           // he is speaking over an answer, and it was cut
     windowDefaultMs,
@@ -309,7 +317,9 @@ export function tmPartialEvent(msg, {start, t0}) {
     ? all.slice(Number(msg.stable) || 0).filter(w => Array.isArray(w) && !tmIsFiller(w[0])).length : 0;
   const spans = real.map(w => [t0 + Number(w[1]) * 1000, t0 + Number(w[2]) * 1000]);
   const last = real.length ? String(real[real.length - 1][0]).toLowerCase().replace(/[^a-z0-9']+/g, "") : "";
-  return {type: "partial", capture_start: start, text: String((msg && msg.text) || ""), spans, last, tail,
+  const end = words[words.length - 1];     // an "uh" there is no new word, but he isn't done
+  const filler_end = Array.isArray(end) && tmIsFiller(end[0]) ? t0 + Number(end[2]) * 1000 : null;
+  return {type: "partial", capture_start: start, text: String((msg && msg.text) || ""), spans, last, tail, filler_end,
           covered_at: t0 + (Number(msg && (msg.stable_ms != null ? msg.stable_ms : msg.audio_ms)) || 0)};
 }
 
@@ -441,7 +451,8 @@ function armWindow(st, fx) {
   const u = st.utt;
   if (!u || u.status !== "open" || u.lastEnd == null) return;
   const id = u.speaker || TM_DEFAULT_SPEAKER;
-  u.deadline = u.lastEnd + (st.words ? (st.wordEndMs ? st.wordEndMs(tmUttLiveText(u)) : TM_WORD_END_MS)
+  const end = st.wordEndMs ? Math.max(u.lastEnd, Math.min(u.fillerEnd || 0, u.lastEnd + TM_FILLER_MAX_MS)) : u.lastEnd;
+  u.deadline = end + (st.words ? (st.wordEndMs ? st.wordEndMs(tmUttLiveText(u)) : TM_WORD_END_MS)
     : tmWindowMs(st, id, {unfinished: !!u.unfinished}));
   if (st.words && u.streamStart != null) u.deadline = Math.min(u.deadline, u.streamStart + TM_STREAM_MAX_MS);
   fx.push({do: "arm", at: u.deadline});
@@ -670,11 +681,16 @@ function tryFinish(st, fx) {
   if (!u || u.status !== "open" || u.deadline == null || st.at < u.deadline) return;
   if (st.tentative) return;                                       // decided on its transcript first
   if (!st.words && humanSpeaking(st)) return;
+  if (st.voiceSince != null && st.voiceSince > u.lastEnd && st.at < u.deadline + TM_VOICE_GRACE_MS) {
+    u.ready = true;
+    fx.push({do: "arm", at: u.deadline + TM_VOICE_GRACE_MS});
+    return;
+  }
   if (st.words) {
     // The transcript must have caught up to (nearly) the deadline: a word
     // still in the recogniser's queue must get its chance to extend the turn.
     const open = u.clips.filter(c => c.streaming && !c.finalizing);
-    const cut = u.deadline - TM_COVER_SLACK_MS;
+    const cut = Math.min(u.deadline - TM_COVER_SLACK_MS, st.quietSince ?? Infinity);
     const behind = open.some(c => c.start < cut && (c.covered == null || c.covered < cut));
     if (behind) { u.ready = true; return; }
     if (open.some(c => c.tail > 0) && st.at < u.deadline + TM_TAIL_GRACE_MS) { u.ready = true; return; }
@@ -697,6 +713,7 @@ export function tmStep(prev, ev) {
   const at = ev.at == null ? st.at : ev.at;
   st.at = Math.max(st.at, at);
   if (ev.busy != null) st.busy = !!ev.busy;
+  if (ev.voice_since !== undefined) { st.voiceSince = ev.voice_since; st.quietSince = ev.quiet_since; }
 
   if (st.ended && ev.type !== "undo") {
     if (ev.type === "reply_arrived") fx.push({do: "reply", key: ev.key, verdict: "show"});
@@ -767,6 +784,7 @@ export function tmStep(prev, ev) {
         // "…right now?"), which matters when the wait depends on them.
         if (moved || u.lastEnd == null || st.wordEndMs) {
           u.lastEnd = lastWordOf(u.clips);
+          u.fillerEnd = ev.filler_end ?? null;
           armWindow(st, fx);
         }
       }

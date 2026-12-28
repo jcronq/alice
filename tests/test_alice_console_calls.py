@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import importlib
 import json
 import logging
@@ -305,6 +306,7 @@ def house(monkeypatch, tmp_path):
         pytest.skip("node is not installed")
     monkeypatch.setattr(voice, "VOICE_BACKEND", "fake")
     monkeypatch.setattr(voice, "_ENGINES", {"stt": voice.FakeSTT(), "tts": voice.FakeTTS()})
+    monkeypatch.setattr(voice, "SETTINGS_FILE", tmp_path / "voice.json")
     monkeypatch.setattr(voice, "_STT_SEM", asyncio.Semaphore(1))
     monkeypatch.setattr(voice, "_TTS_SEM", asyncio.Semaphore(1))
     monkeypatch.setattr(vad, "_VAD", {})
@@ -676,6 +678,45 @@ def test_her_own_voice_coming_back_is_not_the_caller():
     for _ in range(40):
         assert not ear.hear(ms(32, 0.3 / 12), -13)
     assert [ear.hear(ms(32, 0.3), -13) for _ in range(5)].count(True) == 1
+
+
+def test_a_pause_is_known_at_once_and_a_crackle_does_not_end_it():
+    E = importlib.import_module("backend.calls.ear")
+    says = iter([0.0] * 9 + [0.9] * 10 + [0.0] * 3 + [0.9] + [0.0] * 6 + [0.0, 0.9, 0.9, 0.0, 0.0] + [0.9] * 3)
+    ear, loud, out = E.Ear(lambda _x: next(says)), (np.sin(np.arange(512) / 9) * 2500).astype("<i2"), []
+    for i in range(37):
+        ear._window(loud if i > 8 else np.zeros(512, "<i2"), -120)
+        out.append(ear.talking)
+    # Known as a voice in the third window. A gap in the middle of a word is none; 0.2 s is.
+    assert out == [False] * 11 + [True] * 18 + [False] * 7 + [True]
+
+
+@pytest.mark.parametrize("wait,takes", [(400, 0.8), (1300, 1.3)])       # alone, the big one waits 0.8 s at least
+def test_when_they_stop_nothing_is_left_to_do(house, monkeypatch, wait, takes):
+    """What was said is transcribed in the pause, not when it is over."""
+    (session.voice.SETTINGS_FILE).write_text(json.dumps({"call_wait_ms": wait}))
+    monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", "is the front door locked?")
+    began, whole = [], voice.transcribe_file
+
+    async def slow(*a):
+        began.append(time.monotonic())
+        await asyncio.sleep(0.15)
+        return await whole(*a)
+
+    monkeypatch.setattr(voice, "transcribe_file", slow)
+
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            line.say(tone(1.5))
+            t = time.monotonic() + 1.5
+            await until(lambda: h.posts)
+            took = time.monotonic() - t
+            assert takes - 0.35 < took < takes + 0.35, took        # the fake's last word ends a little earlier or later
+            assert len(began) == 1 and began[0] - t < 0.5, began[0] - t
+
+    run(go())
 
 
 def test_her_own_words_coming_back_are_not_his():
@@ -1109,7 +1150,8 @@ def test_she_is_told_at_once_that_something_was_said(house):
             await h.answered(line)
             line.say(tone(1.6))
             await until(lambda: h.posts)
-            assert json.loads(await asyncio.wait_for(asyncio.get_running_loop().sock_recv(daemon, 999), 1)) == {"op": "wake"}
+            for op in ("talk", "wake"):                       # somebody is on the phone; they said something
+                assert json.loads(await asyncio.wait_for(asyncio.get_running_loop().sock_recv(daemon, 999), 1)) == {"op": op}
             daemon.close()                                    # restarting: the call goes on without
             line.say(tone(1.6))
             await until(lambda: len(h.posts) == 2)
@@ -1133,7 +1175,7 @@ class Daemon:
         with contextlib.suppress(BlockingIOError):
             while True:
                 self.got.append(json.loads(self.sock.recv(999)))
-        return [m for m in self.got if m["op"] != "wake"]
+        return [m for m in self.got if m["op"] not in ("wake", "talk")]
 
 
 @pytest.fixture
@@ -1611,7 +1653,7 @@ def test_hanging_up_does_not_wait_for_ever_for_her_to_finish(house, monkeypatch)
 # -- the wait before her turn ---------------------------------------------------
 
 
-def turn_end(partials, final):
+def turn_end(partials, final, wait=800):
     """One spoken utterance through the real driver, in 20 ms steps on an injected
     clock: a second of quiet, a second of speech, quiet. How long after the last word
     its turn ends, and is sent.
@@ -1627,6 +1669,7 @@ const run = (req) => { for (const e of t.step(req).fx) {
   if (e.do === "stream_final") { out.end = req.at - 2000; ended = req.at; }
   if (e.do === "send") out.sent = req.at - 2000;
 } };
+run({t: "start", at: 0, interrupt: "word", wait: %d});
 for (let at = 20; at <= 7000; at += 20) {
   const b = Buffer.alloc(N * 2);
   for (let i = 0; i < N; i++) {
@@ -1643,7 +1686,7 @@ for (let at = 20; at <= 7000; at += 20) {
   if (ended === at) run({t: "final", at, id, res: {text: final, speech_s: 1}});
 }
 console.log(JSON.stringify(out));
-""" % (json.dumps((Path(session.__file__).parent / "turn_driver.mjs").as_uri()), json.dumps([partials, final]))
+""" % (json.dumps((Path(session.__file__).parent / "turn_driver.mjs").as_uri()), json.dumps([partials, final]), wait)
     r = subprocess.run(["node", "--input-type=module"], input=script, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
@@ -1651,20 +1694,38 @@ console.log(JSON.stringify(out));
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 @pytest.mark.parametrize("partials,final,end,sent", [
-    # Sounds finished.
-    ([(400, "is the front door locked?")], "Is the front door locked?", 1100, 1100),
-    ([(400, "thanks alice, that is all.")], "Thanks Alice, that is all.", 1100, 1100),
-    # Trails off.
-    ([(400, "can you turn on the")], "Can you turn on the", 2500, 2500),
-    ([(400, "well um I think.")], "Well, um, I think.", 2500, 2500),
-    # It sounds finished only once the recogniser has heard the silence after it.
-    ([(400, "is the front door locked"), (1600, "is the front door locked?")], "Is the front door locked?", 1100, 1100),
+    # Sounds finished, whatever word it ends with.
+    ([(400, "is the front door locked?")], "Is the front door locked?", 800, 800),
+    ([(400, "what is it like?")], "What is it like?", 800, 800),
+    ([(400, "where is that?")], "Where is that?", 800, 800),
+    ([(400, "yeah uh another idea.")], "Yeah, uh, another idea.", 800, 800),
+    # The recogniser forgot the full stop, but nothing is left open.
+    ([(400, "is the front door locked")], "Is the front door locked", 800, 800),
+    # Trails off, also when it is given a full stop.
+    ([(400, "can you turn on the")], "Can you turn on the", 1500, 1500),
+    ([(400, "I went to the shop and.")], "I went to the shop and.", 1500, 1500),
+    ([(400, "I would like to")], "I would like to", 1500, 1500),
+    ([(400, "it is pretty uh")], "It is pretty, uh", 2000, 2000),
     # The whole sentence reads differently from what was heard while they spoke.
-    ([(400, "turn it off.")], "Turn it off and", 1100, 2500),
+    ([(400, "turn it off.")], "Turn it off and", 800, 1500),
 ])
 def test_how_long_she_waits_after_the_last_word(partials, final, end, sent):
     got = turn_end(partials, final)
     assert abs(got["end"] - end) <= 40 and abs(got["sent"] - sent) <= 40, got
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_wait_is_a_setting(tmp_path, monkeypatch):
+    done, left_open = ([(400, "is it open?")], "Is it open?"), ([(400, "is it the")], "Is it the")
+    # Before 600 ms the recogniser's own passes, every 400 ms here, are what takes the time.
+    assert abs(turn_end(*done, wait=400)["end"] - 400) <= 40 and abs(turn_end(*done, wait=1800)["end"] - 1800) <= 40
+    assert abs(turn_end(*left_open, wait=400)["end"] - 1500) <= 40 and abs(turn_end(*left_open, wait=1800)["end"] - 1800) <= 40
+    monkeypatch.setattr(session.voice, "SETTINGS_FILE", tmp_path / "voice.json")
+    for says, ms in ((None, 800), ("no json", 800), ('{"call_wait_ms": 400}', 400), ('{"call_wait_ms": 1}', 200),
+                     ('{"call_wait_ms": "x"}', 800), ('{"call_wait_ms": null}', 800), ("[]", 800)):
+        if says is not None:
+            (tmp_path / "voice.json").write_text(says)
+        assert session.voice.call_wait_ms() == ms, says
 
 
 def test_a_short_last_word_is_not_forgotten(tmp_path):
@@ -1684,8 +1745,8 @@ def test_a_short_last_word_is_not_forgotten(tmp_path):
         call._turns = types.SimpleNamespace(ask=ask)
         for sid, text, model_s in outs:
             await call._partial(types.SimpleNamespace(
-                id=sid, closed=False, busy=True, due=lambda: False,
-                partial=lambda text=text, model_s=model_s: {"text": text, "model_s": model_s}))
+                id=sid, closed=False, busy=True, due=lambda: False, words=[],
+                partial=lambda text=text, model_s=model_s: {"text": text, "model_s": model_s, "settled": False}))
 
     run(go())
     assert told == ["Thanks Alice, that is all."] * 3 + ["Thanks Alice, that is a", "Thanks"]
@@ -1791,6 +1852,121 @@ def test_she_calls_and_is_answered(house):
             assert (await h.request(op="hang_up"))[0] == {"ok": False}
 
     run(go())
+
+
+OPENING = "Hello Robin, the shed is still open and it is going to rain."
+
+
+async def she_calls(h):
+    """She has called Robin, who has just picked up. A moment of the room, and nothing was said yet."""
+    h.reply = ""
+
+    async def ready():
+        return True
+
+    h.bridge._deps = dataclasses.replace(h.bridge._deps, quick_ready=ready)
+    await h.request(op="call", to="robin", opening=OPENING)
+    line = h.signal.lines[900]
+    await until(lambda: len(line.heard) > 30)
+    return line
+
+
+@pytest.mark.parametrize("said", ["hello", "hey alice", "robin speaking"])
+def test_who_is_called_speaks_first(house, hears, no_fillers, spoken, said):
+    async def go():
+        async with house as h:
+            line = await she_calls(h)
+            await asyncio.sleep(0.3)
+            assert spoken == []
+            hears(said)
+            line.say(words(said))
+            over = time.monotonic() + 0.32 * len(said.split())
+            await until(lambda: spoken)
+            assert 0.3 < spoken[0][0] - over < 1.0 and spoken[0][2] == OPENING    # not after the end of a turn
+            await until(lambda: h.posts)
+            assert h.posts == [(said, None)] and h.about == [{"quick": {"hold": True}}]      # for nobody to answer
+            await until(lambda: not line.loud)
+            await asyncio.sleep(1.5)
+            assert len(h.posts) == 1 and len(spoken) == 1 and not h.bridge.call._owed
+            hears("then please close it")                      # an ordinary call from here on
+            line.say(words("then please close it"))
+            await until(lambda: len(h.posts) == 2)
+            assert h.about[1] == {"before": []}
+            await h.speaks("Closed.")
+            await until(lambda: answers(spoken)[1:] == ["Closed."])
+
+    run(go())
+
+
+@pytest.mark.parametrize("noise", [False, True])
+def test_if_nobody_speaks_she_begins(house, no_fillers, spoken, noise):
+    async def go():
+        async with house as h:
+            line = await she_calls(h)
+            t = time.monotonic()
+            if noise:
+                line.say(tone(12, hz=3200))
+            await until(lambda: spoken)
+            assert 1.9 < spoken[0][0] - t < (4.2 if noise else 2.7)
+            await asyncio.sleep(1)
+            assert h.posts == [] and answers(spoken) == [OPENING]
+
+    run(go())
+
+
+def test_what_they_ask_at_once_is_answered_after_the_opening(house, hears, no_fillers, spoken):
+    async def go():
+        async with house as h:
+            line = await she_calls(h)
+            hears("hey alice what about the shed")
+            line.say(words("hey alice what about the shed"))
+            await until(lambda: h.posts)
+            assert h.posts == [("hey alice what about the shed", None)] and h.about == [{"before": []}]
+            await h.speaks("It is open.")
+            await until(lambda: len(spoken) == 2)
+            assert answers(spoken) == [OPENING, "It is open."]
+
+    run(go())
+
+
+def test_a_late_hello_only_holds_her_up(house, hears, no_fillers, spoken):
+    async def go():
+        async with house as h:
+            line = await she_calls(h)
+            await until(lambda: spoken)
+            hears("hello")
+            line.say(tone(0.5))
+            await until(lambda: h.bridge.call._answers[0].settled)
+            assert h.bridge.call._answers[0].result.result() == {"why": "said", "heard": OPENING}
+            assert h.posts == [] and answers(spoken) == [OPENING]
+
+    run(go())
+
+
+def test_talking_over_the_opening_she_knows_how_much_was_heard(house, hears, no_fillers, spoken, monkeypatch):
+    monkeypatch.setitem(globals(), "OPENING", " ".join(LONG))
+
+    async def go():
+        async with house as h:
+            line = await she_calls(h)
+            await until(lambda: spoken)
+            hears("not now I am driving")
+            line.say(words("not now I am driving"))
+            await until(lambda: h.posts)
+            assert h.about[0]["heard"].startswith("This is") and h.about[0]["heard"].endswith("…")
+
+    run(go())
+
+
+@pytest.mark.parametrize("text,yes", [
+    ("Hello?", True), ("Hey, Alice!", True), ("Robin.", True), ("Yes, hello, this is Robin Miller.", True),
+    ("Hi, it's Sam.", True), ("Yellow", True), ("Hey Alice, what's up?", True), ("Good morning.", True),
+    ("Katie speaking", True), ("Hello? Are you there?", True),
+    ("Hey Alice, what's up with the garage?", False), ("Not now.", False), ("No.", False), ("Stop!", False),
+    ("Hi Alice, how are you?", False), ("Call me later", False), ("This is terrible.", False), ("", False),
+    ("Hello, you have reached the mailbox of Robin Miller.", False)])
+def test_only_a_hello(text, yes):
+    assert phrases.is_hello(text, "Robin Miller") is yes
 
 
 def test_nobody_answers(house):

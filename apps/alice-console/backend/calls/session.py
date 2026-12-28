@@ -22,9 +22,10 @@ from .answer import Answer, Speech, heard, sentences
 from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt
 from .duo import Duo, Line
 from .ear import Ear, without_hers
+from .journal import Talk
 from .live import Draft
 from .names import her_name
-from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting
+from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting, is_hello
 from .turns import Turns, now_ms
 from .quick import model as quick_model
 from .voices import Voices
@@ -37,6 +38,8 @@ PATHS = ("relay", "direct_first", "direct")
 PATH_CHECK_S = 2.0           # signal-call-tunnel says how the sound may go, or is too old to know
 CONNECT_S = 8.0              # they called and we accepted: the line is up within a second, or not at all
 GREET_AFTER_S = 0.2          # their phone needs a moment too, and would swallow the first word
+HELLO_PAUSE_S = 0.4          # she has called: so long after their "Hello?" she says why
+HELLO_WAIT_S = 2.5           # …and so long after they picked up if they say nothing
 FILL_AFTER_S = (3.5, 9.0)    # no answer this long after their turn: say something short, twice at most
 ONSET_HOLD_S = 1.5           # an answer waits this long at most for a sound that may be the caller
 IDLE_S = 300.0               # nobody has said anything for this long: hang up
@@ -44,6 +47,8 @@ WARN_S = 120.0               # this long before a call has lasted as long as it 
 END_GRACE_S = 1.0            # Alice hangs up: let the goodbye she just wrote arrive and be said
 END_MAX_S = 30.0             # …but not for longer than this
 TAIL_S = 0.05                # how often the chat log is looked at
+WORDS_PAUSE_S = 0.6          # …and where some voice is always there (a TV): no new word for so long
+BIG_WAIT_MS = 800            # every turn of the big one's is work she begins: so long a pause at least
 PREROLL_S = 1.0
 AHEAD_S = 4.0                # so much of an answer is made into sound before it is needed
 STT_FAILURES = 3
@@ -134,6 +139,7 @@ class Call:
         self._answer_s = answer_s
         self._phrases = phrases or Phrases()
         self._tell = tell              # a word to Alice's daemon
+        self._talk = Talk(folder, who.id, tell, opening=opening)      # for the minutes
         self._t0 = time.monotonic()
         self._connected: asyncio.Future = asyncio.get_running_loop().create_future()
         self._over = asyncio.Event()
@@ -149,6 +155,8 @@ class Call:
         self._ring: deque[np.ndarray] = deque()
         self._stream: stream_stt.StreamSession | None = None
         self._stt_failures = 0
+        self._pausing = False          # their voice has stopped, and hasn't come back since
+        self._early: tuple[list[Any], asyncio.Task] | None = None      # the words then, and their final transcript
         self._heard_text = ("", "")    # stream, what was heard in it so far
         self._voices = Voices(who.id, who.name)
         self._ear: Ear | None = None
@@ -156,6 +164,7 @@ class Call:
         # speaking
         self._to_make: asyncio.Queue[Speech] = asyncio.Queue()
         self._speech: deque[Speech] = deque()    # what she still has to say, in order
+        self._first: Speech | None = None        # why she calls, until they have said hello
         self._now: Speech | None = None          # what she is saying
         self._saying = ""              # …and what she said just before
         self._answers: dict[int, Answer] = {}    # turn → her answer, as she writes it
@@ -164,6 +173,7 @@ class Call:
         self._speaking = False
         self._held = False             # …but silent, until it is clear whether they said something
         self._interrupt = voice.interrupt()
+        self._wait_ms = voice.call_wait_ms() if quick else max(voice.call_wait_ms(), BIG_WAIT_MS)
         self._wake = asyncio.Event()
         self._end_at: float | None = None
         self._end_for_good = False     # …whatever they say
@@ -252,14 +262,15 @@ class Call:
 
     async def run(self) -> None:
         try:
-            self._turns = await Turns.start(self._interrupt)
+            self._turns = await Turns.start(self._interrupt, self._wait_ms)
             self._spawn(self._prepare())
             # Ready by the time they can hear it.
             first = self._opening or greeting(self.who.name)
-            self.say(first, "notice" if self._opening else "greeting")
-            if self.outgoing:
+            if self.outgoing:                  # who is called speaks first
+                self._first = self._make(Speech(first, "answer"))
                 self._spawn(self._check_path())
             else:
+                self.say(first, "greeting")
                 if not await self._check_path():
                     return
                 await self._signal.request("acceptCall", callId=self.call_id)
@@ -273,12 +284,13 @@ class Call:
                 self.over("not_answered" if self.outgoing else "no_line")
                 return
             log.info("calls: connected with %s", self.who.id)
+            self._talk.begin()
             self._active_at = self._began_at = time.monotonic()
             self._audio = await CallAudio.connect(self._audio_path(self._connected.result()))
             for part in (self._listen(), self._speak(), self._read_chat(), self._mind()):
                 self._spawn(part)
             if self.duo is not None:
-                self.duo.start(first)
+                self.duo.start("" if self.outgoing else first)
             await over
         except Exception as e:  # noqa: BLE001 — whatever it was, hang up below
             log.warning("calls: %s: %s", type(e).__name__, e)
@@ -301,6 +313,7 @@ class Call:
         return not self.ended
 
     async def _clean_up(self, *, hang_up: bool) -> None:
+        self._talk.over(self.reason)
         for t in self._tasks:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -334,6 +347,7 @@ class Call:
         self._speech.clear()
         for turn in list(self._times):
             self._log_times(turn, "unanswered")
+        self._talk.close()
         log.info("calls: call with %s is over (%s)", self.who.id, self.reason)
 
     def _audio_path(self, device: str | None) -> Path:
@@ -371,6 +385,8 @@ class Call:
             parts.append(part)
             hers = self._speaking and not self._held
             began = ear is not None and ear.hear(part, self._audio.level) and hers
+            if ear is not None and self._stream is not None:
+                self._pause(self._stream, not ear.talking)
             if len(parts) < FRAMES and not began:
                 continue
             frame, parts = np.concatenate(parts), []
@@ -381,13 +397,26 @@ class Call:
             if self._stream is not None:
                 self._feed(frame)
             await self._do(await self._turns.pcm(
-                frame.tobytes(), RATE, hers, self._answering, began if ear is not None and hers else None))
+                frame.tobytes(), RATE, hers, self._answering, began if ear is not None and hers else None,
+                ear is not None and ear.talking))
         await asyncio.sleep(0.3)               # Signal says why at about the same time
         self.over("audio_closed")
 
+    def _pause(self, s: stream_stt.StreamSession, now: bool) -> None:
+        """Once they stop, hear it through; when their turn is over nothing is
+        left to do. If they go on, that was for nothing."""
+        if now and not self._pausing:
+            s.settle = True
+            self._look(s)
+        elif not now:
+            self._early = None
+        self._pausing = now
+
     def _feed(self, x: np.ndarray) -> None:
-        s = self._stream
-        s.add(to_stt(x).tobytes())
+        self._stream.add(to_stt(x).tobytes())
+        self._look(self._stream)
+
+    def _look(self, s: stream_stt.StreamSession) -> None:
         if s.due():
             s.busy = True
             self._spawn(self._partial(s))
@@ -408,7 +437,7 @@ class Call:
             return
         finally:
             s.busy = False
-        if not s.closed:
+        if not s.closed and not await self._hello(s, out):
             # A short last word ("…about it.") is heard once and then left out,
             # because so little sound isn't worth another pass. Without it the
             # sentence seems to trail off, and she would wait longer.
@@ -422,12 +451,21 @@ class Call:
                 if self._echoed:
                     out |= {"words": his, "text": " ".join(w for w, *_ in his), "stable": min(out["stable"], len(his))}
             out["text"] = her_name(out["text"])
+            new = s.words and (self._early is None or self._early[0] != s.words)
+            if out["settled"] and new and s is self._stream:
+                self._early = (list(s.words), asyncio.create_task(self._transcribe(s)))
+            elif new and s.n / STT_RATE - s.words[-1][2] > WORDS_PAUSE_S:
+                s.settle = True
             await self._do(await self._turns.ask("partial", id=s.id, msg=out))
-        if s.due():
-            s.busy = True
-            self._spawn(self._partial(s))
+        self._look(s)
 
-    async def _final(self, s: stream_stt.StreamSession) -> None:
+    async def _final(self, s: stream_stt.StreamSession, early: "asyncio.Task | None") -> None:
+        res = await (early or self._transcribe(s))
+        if res is None:
+            self.say("Sorry, I didn't catch that.")
+        await self._do(await self._turns.ask("final", id=s.id, res=res))
+
+    async def _transcribe(self, s: stream_stt.StreamSession) -> "dict[str, Any] | None":
         try:
             with tempfile.NamedTemporaryFile(suffix=".wav", dir=_SHM, delete=False) as tmp:
                 tmp.write(voice.wav_bytes(s.audio(), STT_RATE))
@@ -436,11 +474,10 @@ class Call:
             # Lines by speaker stay as they were written: only then do they count as the recogniser's.
             if res.get("text") and (res.get("speaker") or {}).get("speaker") != "multiple":
                 res["text"] = her_name(res["text"])
+            return res
         except Exception as e:  # noqa: BLE001
             log.warning("calls: transcription failed: %s", type(e).__name__)
-            res = None
-            self.say("Sorry, I didn't catch that.")
-        await self._do(await self._turns.ask("final", id=s.id, res=res))
+            return None
 
     async def _do(self, effects: list[dict[str, Any]]) -> None:
         """Carry out what the turn machine decided."""
@@ -449,10 +486,12 @@ class Call:
             if do == "stream_start":
                 x = np.concatenate(self._ring)[-e["samples"]:]
                 self._stream = stream_stt.StreamSession(e["id"], voice.engines()[0], vad.vad())
-                self._stream.eager = self._speaking or bool(self._owed)      # the first word stops her
+                # The first word stops her, or is their hello.
+                self._stream.eager = self._speaking or bool(self._owed) or self._first is not None
                 self._feed(x)
             elif do in ("stream_final", "stream_cancel"):
                 s, self._stream = self._stream, None
+                early, self._early, self._pausing = self._early, None, False
                 if s is not None:
                     s.closed = True
                     if do == "stream_final":
@@ -460,20 +499,27 @@ class Call:
                         self._cut_at = now_ms()
                         last_word = s.words[-1][2] if s.words else s.n / STT_RATE
                         self._heard_until = now_ms() - (s.n / STT_RATE - last_word) * 1000
-                        self._spawn(self._final(s))
+                        # Has nothing been heard since? Else it is done again.
+                        self._spawn(self._final(s, early[1] if early and early[0] == s.words else None))
             elif do == "send":
                 self._over_her = False
                 if self._end_at is not None and _BYE.fullmatch(e["text"].strip()):
                     self._active_at = time.monotonic()     # and she hangs up
+                elif self._first is not None and is_hello(e["text"], self.who.name):
+                    await self._begin(e["text"])
                 else:
                     who = self._voices.who(e.get("tokens") or [], e["text"], e["turn"])
                     if self.duo is not None:
                         self.duo.take(e["text"], e["turn"], who)
                     else:
                         self._spawn(self._send(e["text"], e["turn"], self._overtake(), who))
+                    if self._first is not None:    # why she calls, and then the answer
+                        self._open(asked=True)
             elif do == "check":                    # "can you hear me?"
                 self._over_her = False
-                if not self._answering:            # else they can hear her
+                if self._first is not None:
+                    await self._begin(self._heard_text[1])
+                elif not self._answering:          # else they can hear her
                     self._quiet_since, self._filled = time.monotonic(), max(self._filled, 1)
                     self._fill(CHECKS)
             elif do == "cut":                      # they speak while she thinks or answers
@@ -500,6 +546,45 @@ class Call:
                 if self._echoed and self._ear is not None:
                     self._ear.was_hers()
         self._wake.set()
+
+    # ── she has called, and they speak first ──
+
+    async def _hello(self, s: stream_stt.StreamSession, out: dict[str, Any]) -> bool:
+        """Was that their hello, and is it over? Then she doesn't wait for the end of a turn."""
+        text = her_name(out["text"])
+        if (self._first is None or s is not self._stream or not out["words"]
+                or out["audio_ms"] / 1000 - out["words"][-1][2] < HELLO_PAUSE_S or not is_hello(text, self.who.name)):
+            return False
+        await self._begin(text)
+        return True
+
+    async def _begin(self, hello: str) -> None:
+        """They have said hello: nothing to answer, only to be noted."""
+        self._open(hello)
+        self._spawn(self._note_hello(hello))
+        await self._do(await self._turns.ask("forget"))
+
+    def _open(self, hello: str = "", *, asked: bool = False) -> None:
+        """She says why she calls. Like an answer: a noise only holds it up, and if
+        they talk over it, it is known how much they heard."""
+        first, self._first = self._first, None
+        a = self._answers[0] = Answer(0, uuid.uuid4().hex, self._turns.split, lambda _raw: first)
+        a.text, a.open = first.text, False
+        a.parts.append(first)
+        self._speech.append(first)
+        if self.duo is not None:
+            self.duo.opened(a, hello, asked)
+        log.info("calls: she begins %d ms after connecting (%s)", (time.monotonic() - self._began_at) * 1000,
+                 "they said hello" if hello else "they said something" if asked else "nobody spoke")
+        self._wake.set()
+
+    async def _note_hello(self, text: str) -> None:
+        """Into the chat, for nobody to answer. An older status page would pass it on."""
+        try:
+            if text and self._deps.quick_ready is not None and await self._deps.quick_ready():
+                await self._deps.post(text, self.who.thread, f"call-{uuid.uuid4().hex}", {"quick": {"hold": True}})
+        except Exception as e:  # noqa: BLE001 — it was only a hello
+            log.info("calls: their hello isn't in the chat: %s", type(e).__name__)
 
     # ── the chat ──
 
@@ -702,7 +787,10 @@ class Call:
     def say(self, text: str, kind: str = "notice", turn: int = 0) -> Speech:
         sp = Speech(text, kind, turn)
         self._speech.append(sp)
-        sound = self._phrases.sound(text)
+        return self._make(sp)
+
+    def _make(self, sp: Speech) -> Speech:
+        sound = self._phrases.sound(sp.text)
         if sound is not None:                      # made beforehand
             self._add_sound(sp, sound)
             sp.made = True
@@ -780,12 +868,17 @@ class Call:
             self._speech.popleft()
         return self._speech[0] if self._speech and self._speech[0].sound else None
 
+    @property
+    def _onset(self) -> bool:
+        """Has a sound just begun that may be the caller speaking?"""
+        return self._turns.onset if self._ear is None else self._ear.talking
+
     def _may_say(self, sp: Speech) -> bool:
         if not self._turns.can_speak:
             return False
         # A sound that has just begun may be them. If she started now, they would
         # stop her and never hear it. Any noise will do for that, so not for long.
-        return (not self._turns.onset or sp.kind == "greeting"
+        return (not self._onset or sp.kind == "greeting"
                 or time.monotonic() - sp.ready_at > ONSET_HOLD_S)
 
     async def _speak(self) -> None:
@@ -833,7 +926,8 @@ class Call:
         sp.begun = True
         if sp.kind == "answer":
             self._words = {t: w for t, w in self._words.items() if t > sp.turn}
-            self._voices.answered()
+            if sp.turn:
+                self._voices.answered()
         if sp.kind == "greeting":
             log.info("calls: greeting %d ms after connecting", (time.monotonic() - self._began_at) * 1000)
         elif sp.kind == "filler" and self._times:
@@ -877,6 +971,9 @@ class Call:
             for a in self._answers.values():
                 if not a.settled and a.said:
                     self._settle(a, "said")
+            if (self._first is not None and self._turns.can_speak and not (self._stream and self._stream.words)
+                    and now - self._began_at > HELLO_WAIT_S + (ONSET_HOLD_S if self._turns.onset else 0)):
+                self._open()                       # nobody says anything
             busy = self._busy
             left = self._began_at + self._max_s - now
             if self._end_at is not None:
@@ -893,7 +990,7 @@ class Call:
             elif (self._owed and not busy and not self._writing and self._filled < len(FILL_AFTER_S)
                   and now - self._quiet_since > FILL_AFTER_S[self._filled]):
                 # Not said and not used up either while they are talking.
-                if self._turns.can_speak and not self._turns.hearing and not self._turns.onset:
+                if self._turns.can_speak and not self._turns.hearing and not self._onset:
                     self._fill(FILLERS[self._filled])
                     self._filled += 1
             elif now - self._active_at > IDLE_S and not busy:

@@ -210,4 +210,8 @@ in this repo: it is public.
   after a restart it does what it missed, and `status` counts every message.
   `batch` gives the turns pi has had to Claude Code with pi's model as well, so
   that harness and model can be told apart; `compare` then shows all three.
+  A turn that goes round in circles is ended (outcome `loop`). A record names
+  the version of the test's rules (`RULES` in `policy.py`: raise it when results
+  stop being comparable); `compare` shows one version at a time, and
+  `batch --harness pi` runs pi's turns under older rules again.
 - Speaking's own operating manual — top-level `CLAUDE.md`

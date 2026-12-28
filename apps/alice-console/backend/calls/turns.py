@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .. import voice
+
 SCRIPT = Path(__file__).with_name("turn_driver.mjs")
 
 
@@ -29,12 +31,13 @@ class Turns:
         self.waiting = False       # a message of the caller's has no answer yet
 
     @classmethod
-    async def start(cls, interrupt: str = "word") -> "Turns":
-        """``interrupt``: what stops her (TM_INTERRUPTS in turn-machine.js)."""
+    async def start(cls, interrupt: str = "word", wait_ms: int = voice.WAIT_MS) -> "Turns":
+        """``interrupt``: what stops her (TM_INTERRUPTS in turn-machine.js). ``wait_ms``:
+        their turn is over so long after the last word, if the sentence isn't left open."""
         t = cls(await asyncio.create_subprocess_exec(
             "node", str(SCRIPT), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             limit=1 << 22))
-        await t.ask("start", interrupt=interrupt)
+        await t.ask("start", interrupt=interrupt, wait=wait_ms)
         return t
 
     async def ask(self, t: str, **req: Any) -> list[dict[str, Any]]:
@@ -58,8 +61,8 @@ class Turns:
         return say["items"], say["next"]
 
     async def pcm(self, pcm16: bytes, rate: int, playing: bool, busy: bool,
-                  voice: bool | None = None) -> list[dict[str, Any]]:
-        return await self.ask("pcm", rate=rate, playing=playing, busy=busy, voice=voice, b64=base64.b64encode(pcm16).decode())
+                  voice: bool | None = None, talking: bool = False) -> list[dict[str, Any]]:
+        return await self.ask("pcm", rate=rate, playing=playing, busy=busy, voice=voice, talking=talking, b64=base64.b64encode(pcm16).decode())
 
     async def close(self) -> None:
         if self._p.returncode is None:

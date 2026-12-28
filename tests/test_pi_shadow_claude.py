@@ -14,11 +14,12 @@ import time
 import pytest
 
 from eval.pi_shadow import arms, batch, claude, confine, history, runner
-from eval.pi_shadow.compare import measure
+from eval.pi_shadow.compare import measure, report
 from eval.pi_shadow.events import Turn
 from eval.pi_shadow.gateway import Gateway, to_openai
 from eval.pi_shadow.home import Home, Setup
-from eval.pi_shadow.policy import ClaudePolicy
+from eval.pi_shadow.loops import CLOSED, LAST_REPLIES, STUCK
+from eval.pi_shadow.policy import RULES, ClaudePolicy
 from kernels.session_import.conversation import ToolCall
 
 from tests.pi_fake_openai import FakeOpenAI
@@ -271,6 +272,21 @@ def test_it_gets_follow_ups_in_its_running_turn(shadow) -> None:  # noqa: F811
 
 
 @needs_claude
+def test_a_loop_is_ended_here_too(shadow) -> None:  # noqa: F811
+    again = {"tools": [("Read", {"file_path": str(shadow.cwd / "keep.txt")})]}
+    with FakeOpenAI([again] * 50) as server:
+        record = _go(shadow, server, one=_with_follow_ups())
+        assert len(server.requests) <= STUCK + 1 + LAST_REPLIES + 1  # the last may be cut off
+        assert CLOSED in server.tool_results()[-1]
+    assert (record["outcome"], record["error"]) == ("loop", "")
+    assert record["claude_code"]["loop"]["ended"] and measure(record)["ended"]
+    with FakeOpenAI([again] * (STUCK + 2) + [{"tools": [(SEND, {"message": "Dry."})]}, {"text": "ok"}]) as server:
+        record = _go(shadow, server)
+    assert record["outcome"] == "ran" and not record["claude_code"]["loop"]["ended"]
+    assert record["claude_code"]["text"] == "ok" and measure(record)["reached"]
+
+
+@needs_claude
 def test_a_refusal_of_the_model_is_recorded(shadow) -> None:  # noqa: F811
     refusal = {"status": 400, "error": {"message": "the prompt is too long for me"}}
     with FakeOpenAI([refusal] * 20) as server:
@@ -300,7 +316,7 @@ def _record(turn_id: str, *, variant: str = "", session: str = "s", at: float = 
     answer = {"text": "", "texts": [""], "calls": [{"name": n, "args": a} for n, a in calls], "how": {},
               "offered": [SEND, "Bash", "bash", "Read", "read"], "seconds": 5, "requests": [
                   {"started": 1, "first": 2, "ended": 3, "usage": {"read": 10, "cached": 90, "written": 5}, "stop": "stop"}]}
-    return {"turn_id": turn_id, "variant": variant, "session_id": session, "at": at, "ran_at": at + 9, "outcome": outcome,
+    return {"turn_id": turn_id, "variant": variant, "session_id": session, "at": at, "ran_at": at + 9, "outcome": outcome, "rules": more.pop("rules", RULES),
             "error": "", "channel": "signal", "prompt": "Log the beans.", "versions": {"system_prompt": "x"},
             "history": {"cut_tokens": 0, "needed_from_cut": []},
             "speaking": {"text": "ok", "seconds": 3, "calls": [
@@ -316,6 +332,19 @@ def test_what_is_left_goes_session_by_session() -> None:
                _record("b", variant="claude-code"), _record("c", variant="claude-code", outcome="error"),
                _record("e", variant="first")]
     assert [r["turn_id"] for r in batch.left(records)] == ["a", "c", "e"]
+
+
+def test_turns_under_other_rules_are_not_mixed() -> None:
+    old, new = RULES - 1, RULES
+    records = [_record("a", rules=old), _record("a", variant="claude-code", rules=old), _record("b"),
+               _record("b", variant="claude-code", rules=old), _record("c"), _record("c", variant="claude-code"),
+               _record("d", rules=old, outcome="error")]
+    del records[0]["rules"], records[1]["rules"]  # before there were any
+    assert [r["turn_id"] for r in batch.left(records)] == ["b"]
+    assert [r["turn_id"] for r in batch.left(records, "pi")] == ["a", "d"]
+    assert batch.left([*records, _record("a"), _record("d")], "pi") == []
+    assert [t[arms.PI]["turn_id"] for t in arms.together(records)] == ["a", "c"]
+    assert f"NOT ONE KIND: 2 turns under rules {old}, 2 turns under rules {new}" in report(records)
 
 
 @pytest.fixture

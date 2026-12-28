@@ -149,6 +149,39 @@ def test_a_word_commits_only_when_two_passes_agree():
     assert out[-1]["words"] == [["turn", 0.1, 0.3], ["off", 0.35, 0.6]]
 
 
+def test_a_pause_commits_at_once_what_was_heard():
+    s = stream.StreamSession("s1", ScriptedSTT([[("turn", 0.1, 0.3), ("it", 0.35, 0.5)],
+                                                [("turn", 0.1, 0.3), ("it", 0.35, 0.5), ("off.", 0.55, 0.7)]]), None)
+    s.add_float(tone(300, 0.6))
+    assert s.due() and s.partial()["stable"] == 0
+    s.add_float(silence(0.3))
+    assert not s.due()
+    s.settle = True
+    assert s.due()
+    o = s.partial()
+    assert (o["text"], o["stable"], o["stable_ms"], o["settled"]) == ("turn it off.", 3, 900, True) and not s.due()
+    # Too little new sound for the recogniser: then what the last pass heard counts.
+    s = stream.StreamSession("s1", CountingSTT(), vad.FakeVAD())
+    s.add_float(tone(300, 0.7))
+    heard = s.partial()
+    s.words, s.tail, s.committed = [*s.tail], [("it.", 0.68, 0.7)], [("that", 0.1, 0.65)]
+    s.add_float(silence(0.3))
+    s.settle = True
+    assert heard["stable"] == 0 and s.partial()["text"] == "that it."
+
+
+def test_a_word_heard_once_more_is_not_a_new_word():
+    """With silence after it, the last word is timed a little later than before."""
+    def text(*passes):
+        s = stream.StreamSession("s1", ScriptedSTT(passes), None)
+        return feed(s, tone(300, 0.4 * len(passes)))[-1]["text"]
+
+    a, b = ("again", 0.1, 0.5), ("today.", 0.6, 0.8)
+    assert text([a], [a, b], [a, b], [a, ("today.", 0.8, 1.1)], [a, ("today.", 0.8, 1.1)]) == "again today."
+    assert text([a], [a, b], [a, b], [a, b, ("today.", 0.85, 1.1)], [a, b, ("today.", 0.85, 1.1)]) == "again today. today."
+    assert text([a], [a, b], [a, b], [("today.", 1.2, 1.5)], [("today.", 1.2, 1.5)]) == "again today. today."
+
+
 def test_a_flickering_noise_word_is_never_committed():
     s = stream.StreamSession("s1", ScriptedSTT([[("yeah", 0.1, 0.3)], [], [("mm", 0.5, 0.7)], []]), None)
     out = feed(s, tone(300, 1.6))

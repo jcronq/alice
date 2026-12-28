@@ -231,6 +231,25 @@ SCENARIOS: dict[str, list[dict]] = {
         {"type": "vad_start", "at": 4500},
         {"type": "clip_transcribed", "at": 4700, "capture_start": 3600, "text": "", "noise": True},
     ],
+    # The caller can tell a voice from a noise (a phone call). It began again before the
+    # deadline: the words may still come…
+    "voice_goes_on": [
+        *said(2800), {"type": "window_elapsed", "at": 3100, "voice_since": 3000, "quiet_since": None},
+        {"type": "fire", "at": D}, P(3300, TURN), P(3700, [*TURN, ("now", 3050, 3300)]),
+        {"type": "window_elapsed", "at": 3900, "voice_since": None, "quiet_since": 3500}, P(4000, [*TURN, ("now", 3050, 3300)]),
+        {"type": "fire", "at": 6000},
+    ],
+    # …but not for ever, and a voice that was there all the time (a TV) holds nothing.
+    "voice_without_words": [
+        *said(2800), {"type": "window_elapsed", "at": 3100, "voice_since": 3000, "quiet_since": None},
+        *[P(t, TURN) for t in range(3200, 4401, 400)], {"type": "fire", "at": 5000},
+    ],
+    "voice_all_the_time": [
+        {"type": "window_elapsed", "at": 0, "voice_since": 0, "quiet_since": None}, *said(2800), {"type": "fire", "at": D}],
+    # He is known to be quiet since 750: a transcript as far as that is enough.
+    "known_silence": [
+        {"type": "vad_start", "at": 0}, P(950, TURN),
+        {"type": "window_elapsed", "at": 960, "voice_since": None, "quiet_since": 750}, {"type": "fire", "at": D}],
     "stream_lost_falls_back": [
         {"type": "vad_start", "at": 0}, P(800, TURN),
         {"type": "stream_lost", "at": 900},
@@ -444,6 +463,16 @@ def test_uncommitted_noise_holds_at_most_the_grace(out):
 def test_end_waits_for_the_transcript_to_catch_up(out):
     f = _fx(out["transcript_lag_waits"], "finalize")
     assert len(f) == 1 and f[0]["_at"] == 3350
+
+
+def test_a_voice_that_goes_on_holds_the_end_until_its_words_are_known(out):
+    assert [e["_at"] for e in _fx(out["voice_goes_on"], "finalize")] == [3300 + END]
+    assert [e["_at"] for e in _fx(out["voice_without_words"], "finalize")] == [D + 1500]
+    assert [e["_at"] for e in _fx(out["voice_all_the_time"], "finalize")] == [D]
+
+
+def test_a_known_silence_needs_no_further_pass(out):
+    assert [e["_at"] for e in _fx(out["known_silence"], "finalize")] == [D]
 
 
 def test_wordless_stream_never_opens_a_turn(out):

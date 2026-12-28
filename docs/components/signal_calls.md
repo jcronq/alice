@@ -19,7 +19,8 @@ caller ─ Signal ─ signal-cli ──(call events)──────┐
 The parts meet in one directory, `~/.local/state/alice/calls` on the host and
 `/state/calls` in the container: `signal-cli.sock`, a `call-<id>.sock` for each
 call's sound, `policy.json` (written by the daemon), `rings.json` (whom she has
-rung, and for what), `bridge.sock` (where the daemon asks for a call and passes on
+rung, and for what), `talk-<id>.json` and `minutes.json` (calls whose minutes aren't
+written yet), `bridge.sock` (where the daemon asks for a call and passes on
 her answers) and `wake.sock` (where the console tells the daemon that something was
 just said, or that she can stop thinking about what was said before).
 Only the owner of the files can open them.
@@ -53,6 +54,16 @@ to the rest:
 
 If nobody answers she is told, and can write instead.
 
+Whoever is called speaks first. She listens, and about 0.7 seconds after a "Hello?"
+or a name (a little more after a longer hello) she says why she calls; its sound was
+made while the phone was ringing. If nobody says anything, she begins after 2.5
+seconds; a noise makes that up to four. The hello is noted in the chat, but it is no
+message and gets no answer (`is_hello` in `calls/phrases.py` decides, without a model).
+If they ask something straight away, that is a message like any other: she waits until
+they have finished, says why she calls, and then answers. Said over her first words, a
+noise or another "Hello?" only holds her up. If they really cut her off, she knows how
+much of it was heard.
+
 ## A call that doesn't connect
 
 Sound goes through Signal's relay servers, and signal-cli asks for their
@@ -74,6 +85,32 @@ again while she is dialling, she doesn't call back.
 What can't be done from here is to ask a second time for the same call; that
 needs a change in signal-cli (`CallManager.getTurnServers`: try again after a
 failure). Up to 0.14.11 it is the same as in 0.14.5, so updating doesn't help.
+
+## Minutes after a call
+
+About a minute after a call she writes the person a short message on Signal: what was
+decided, what was found out, what she is doing, what is up to them, what stayed open. She
+writes it herself, in a turn of her normal session, so she knows what became of the things
+she promised. What she is still doing is named as such; she doesn't wait for it.
+
+- **Not after every call.** After a test, a hello or a wrong connection she sends nothing.
+  If nobody but her said anything, she isn't even asked.
+- **One message, to the person whose phone it was,** in their own Signal chat. Code sees to
+  that: in this turn `send_message` works once and for nobody else. A voice that wasn't
+  recognised is "somebody".
+- **Several calls in a row are one set.** If they ring again before the minutes are out, the
+  call goes first and the minutes come after it, for both. While anybody is on the phone no
+  minutes are begun, and minutes being written are broken off.
+- **At night too,** because they were on the phone a moment ago. If more than an hour has
+  passed, say after a breakdown, the usual quiet hours count. After twelve hours they are
+  dropped.
+- **A restart** of her daemon or the console neither loses them nor sends them twice. Only
+  if she is cut off in the very moment of sending, she can't know whether the message left,
+  and doesn't send it again. `minutes.json` holds times and names of calls, not what was said.
+- She gets what is in the chat about the call: what they said, and of her words what was
+  heard. "Can you hear me?" and the bare goodbye aren't in there.
+
+To switch it off: `"minutes": false` next to `allow`.
 
 ## Privacy
 
@@ -273,7 +310,7 @@ A container that is recreated later gets the new script by itself, as long as
 ### Changing settings, switching off
 
 Changes to `speaking.calls` count from her next turn: who may call, the quiet
-hours, how long a call may last. **The exception is `enabled`**: calling her works
+hours, how long a call may last, whether she writes minutes. **The exception is `enabled`**: calling her works
 at once, but her own tools for calling and hanging up are only there after her
 daemon has restarted (the `reload-requested` line above).
 
@@ -283,13 +320,14 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 
 ## Things to know
 
-- She greets you as soon as you are connected. The greeting and the other short
+- When you call, she greets you as soon as you are connected. The greeting and the other short
   phrases are made into sound beforehand, when calls are switched on or her voice
   is changed. You can talk over all of it.
-- She takes her turn 1.1 seconds after your last word if the sentence sounds
-  finished, and after 2.5 seconds, as in the console, if it trails off ("and
-  then…"). Then come her thinking and about half a second to start speaking. She
-  speaks the first sentence while she is writing the next.
+- She takes her turn 0.8 seconds after your last word, after 1.5 if the sentence is
+  plainly left open ("I went to the shop and…") and after 2 if you end in "uh". How
+  long can be [set](#how-soon-she-takes-her-turn). Then come her thinking and about a
+  quarter of a second to start speaking. She speaks the first sentence while she is
+  writing the next.
 - If there is no answer 3.5 seconds after that, she says something short ("One
   moment."), and something else after 9 seconds; never while you are talking.
 - **She answers what you are saying, not what you said.** Speak while she is
@@ -342,7 +380,8 @@ calls: times {"turn": 1, "pause_ms": 1130, "words_ms": 210, "post_ms": 12, "wake
 `filler_after_ms` is there if she said something short meanwhile, and `not_said`
 if the answer was never heard: `overtaken` (they said more) or
 `unanswered` (the call ended first). Other lines say how long after the first ring
-the call was accepted and connected, and when the greeting began.
+the call was accepted and connected, when the greeting began, and on a call she made,
+when and why she began (`they said hello`, `they said something`, `nobody spoke`).
 
 ## What stops her
 
@@ -387,6 +426,26 @@ heard. For the first moments the recogniser is asked every 0.1 s (`stream_stt.py
 she had said ahead is taken back from signal-call-tunnel by writing over it
 (`calls/audio.py`), so nothing is left to be played but what is on its way to the phone.
 In the browser it is loudness that opens the ears, after 0.3 s.
+
+## How soon she takes her turn
+
+```bash
+apps/alice-console/scripts/interrupt.sh aimax1 wait 400       # ms after your last word
+```
+
+It is `"call_wait_ms"` in the same `voice.json`, 200 to 3000, and counts from the next
+call. Without the quick one (below) it is never less than 800: each turn then is work the
+big one begins on. A sentence that is left open waits longer whatever is set.
+
+A pause is known by voice detection after 0.2 s. Then the recogniser hears the sentence
+through once more and the whole of it is transcribed, so that nothing is left to do
+when the turn is over. If you go on, that is thrown away. If your voice is there again when
+the time is up, but its words aren't yet, she waits for them, up to 1.5 s.
+
+Until 2026-12-28 the pause was 1.1 to 3 s where 1.1 was meant, for three reasons: a
+finished sentence that ends in "like", "for" or "is", or without a full stop, was taken for
+an open one; the last word was often heard a second time in the silence after it, as a new
+word, and the wait began again; and the end waited for the recogniser's next pass.
 
 ## A quick one in front (experimental, off by default)
 
@@ -447,7 +506,7 @@ decides it exists once:
 
 Separate, because the two really differ: a phone's sound goes through a socket and
 Python has to play it, the browser plays by itself and gets the words as a draft on
-its live stream (`calls/live.py`). The phone waits 1.1 seconds after a finished
+its live stream (`calls/live.py`). The phone waits 0.8 seconds after a finished
 sentence, the browser 2.5. The phone greets, fills silence and hangs up. On an iPhone
 the browser can't make her voice quieter while it is unclear whether you are
 interrupting (with `"interrupt": "voice"` it can: she pauses). A list or table is rewritten for the ear by a model in the browser;
@@ -474,6 +533,6 @@ have changed it further, they are entitled to your changes.
 
 `tests/test_alice_console_calls.py` (whole calls against stand-ins for Signal, in
 real time, and who is speaking), `tests/test_calls_quick.py` (the quick one and Alice behind it), `tests/test_signal_calls.py` (the daemon's rules, starting
-signal-cli), `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
+signal-cli), `tests/test_call_minutes.py` (the minutes), `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
 other on one machine) and `path_test.py` there (which addresses leave, and which
 way the sound goes).

@@ -6,13 +6,15 @@ import argparse
 import json
 import sys
 import time
+from collections import Counter
 from dataclasses import replace
 from typing import Any, Optional
 
 from . import arms, batch, claude, condense, runner
-from .compare import answer_of, latest, measure, report, tally
+from .compare import answer_of, latest, measure, report, rules_of, tally
 from .events import Job, find, find_compaction, read_since
 from .home import EVENT_LOG, Home, Setup, SetupError, prepare
+from .policy import RULES
 from .starts import PI_OWN, PI_PROMPT, SUMMARY
 
 
@@ -148,6 +150,7 @@ def main() -> int:
     compare = sub.add_parser("compare", help="pi and Speaking in numbers")
     compare.add_argument("--last", type=int, help="only the last N turns")
     compare.add_argument("--variant", default="", help="those of a replay, by its name")
+    compare.add_argument("--rules", type=int, default=RULES, help="turns under this version of the test's rules")
     compare.add_argument("--json", action="store_true", help="one line per turn")
     again = sub.add_parser("replay", help="run one past turn")
     again.add_argument("turn_id")
@@ -163,6 +166,10 @@ def main() -> int:
     )
     many = sub.add_parser("batch", help="Claude Code with pi's model on all turns pi has had; goes on where it was stopped")
     many.add_argument("--last", type=int, help="only the last N of those that are left")
+    many.add_argument(
+        "--harness", choices=("pi", claude.VARIANT), default=claude.VARIANT,
+        help="pi: pi once more, on its turns under older rules of the test",
+    )
     many.add_argument("--list", action="store_true", help="only say how many are left")
     past = sub.add_parser("condense", help="run one past time Speaking condensed her session")
     past.add_argument("turn_id", help="compact-…, or last")
@@ -180,11 +187,11 @@ def main() -> int:
             return replay(home, args.turn_id, args.newest, args.variant, args.from_summary, args.harness)
         if args.command == "batch":
             if args.list:
-                todo = batch.left(list(home.records()))
+                todo = batch.left(list(home.records()), args.harness)
                 print(f"{len(todo)} turns in {len({r['session_id'] for r in todo})} sessions; "
                       f"pi took {sum(r['pi']['seconds'] for r in todo) / 60:.0f} min for them")
                 return 0
-            return batch.run(home, last=args.last)
+            return batch.run(home, last=args.last, harness=args.harness)
         if args.command == "condense":
             return replay_condensing(home, args.turn_id, again=args.again)
         if args.command == "condensed":
@@ -197,7 +204,11 @@ def main() -> int:
             print(status(home))
         else:
             records = [r for r in latest(home.records()) if r.get("variant", "") == args.variant]
+            other = Counter(rules_of(r) for r in records if answer_of(r) and rules_of(r) != args.rules)
+            records = [r for r in records if not answer_of(r) or rules_of(r) == args.rules]
             records = records[-args.last :] if args.last else records
+            for rules, n in sorted(other.items()):
+                print(f"left out: {n} turns under rules {rules} (--rules {rules}); these had rules {args.rules}", file=sys.stderr)
             if args.json:
                 for r in records:
                     numbers = measure(r) if answer_of(r) else {}
@@ -207,8 +218,9 @@ def main() -> int:
                 if live and not args.variant:
                     print(f"since the first of these, {messages(home, min(live))}")
                 print(report(records, variant=None))
-                if not args.variant and (three := arms.report(home.records())):
-                    print(f"\n{three}\n  to read: {arms.write_side_by_side(home, home.records())}")
+                same = [r for r in home.records() if rules_of(r) == args.rules]
+                if not args.variant and (three := arms.report(same)):
+                    print(f"\n{three}\n  to read: {arms.write_side_by_side(home, same)}")
     except SetupError as exc:
         print(f"not started: {exc}", file=sys.stderr)
         return 1

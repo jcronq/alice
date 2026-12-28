@@ -31,6 +31,7 @@ ECHO_PCT = 90                # …then this percentile
 ECHO_MEMORY = 150            # of so many windows (5 s)
 UNSURE = 10                  # windows: one is learned from only if no voice began so soon after
 OVER = 40                    # windows without a voice, and the caller has finished
+PAUSE_S = 0.2                # no voice for so long: they have paused
 ECHO_LAG = (3, 16)           # windows from her sound being sent to its coming back: 0.1 to 0.5 s
 HERS_DB = -35.0              # quieter than that nothing of her comes back
 
@@ -60,6 +61,8 @@ class Ear:
         self._unsure: deque[float] = deque(maxlen=100)
         self._echo = ECHO_DB
         self._run = 0
+        self.talking = False                   # a voice that isn't hers, and no pause since
+        self._silent = 0                       # windows without it
         self._since: int | None = None         # windows since the caller's voice; None: they are quiet
 
     def hear(self, x: np.ndarray, hers: float) -> bool:
@@ -94,10 +97,14 @@ class Ear:
             self._unsure.append(db - her if db > room + 6 else ECHO_DB - 10)
         if p > VOICE and db > max(her + self._echo + self._margin, room + ROOM_DB, MIN_DB):
             self._run += 1
+            if self.talking or self._run >= IN_A_ROW:
+                self.talking, self._silent = True, 0
             if self._since is not None or self._run >= IN_A_ROW:
                 self._since = 0
             return self._run == IN_A_ROW
         self._run = 0
+        self._silent += 1
+        self.talking &= self._silent * WINDOW < PAUSE_S * STT_RATE
         if self._since is None:
             self._learn(max(0, len(self._unsure) - UNSURE))
         else:

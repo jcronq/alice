@@ -11,6 +11,7 @@ session again.
 ``events``      which turns count
 ``history``     Speaking's session at a turn, as a pi session
 ``policy``      what becomes of a tool call: read, replayed, made up, refused
+``loops``       ends a turn that goes round in circles
 ``confine``     the kernel's lock on top of that
 ``harness``     PiKernel with the policy in place of Alice's tools
 ``turn``        one shadow turn, in a process of its own
