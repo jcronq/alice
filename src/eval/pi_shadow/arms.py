@@ -189,7 +189,7 @@ def report(records: Iterable[dict[str, Any]]) -> str:
     other = sum(t[PI]["versions"].get("system_prompt") != t[CLAUDE]["versions"].get("system_prompt") for t in turns)
     late = [t[CLAUDE]["ran_at"] - t[PI]["ran_at"] for t in turns]
     lines += [
-        f"  Alice's system prompt was another one than for pi in {other} turns; Claude Code ran "
+        f"  Speaking's system prompt was another one than for pi in {other} turns; Claude Code ran "
         f"{statistics.median(late) / 3600:.1f} h later than pi",
         "  * by the words; for a reader to judge",
     ]
