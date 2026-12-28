@@ -15,16 +15,19 @@ next to the daemon's state directory:
   call didn't connect, nor she calling back.
 * ``rings.json``: whom she has rung, when and for which request. Written before
   the phone rings, so neither a turn that runs twice nor a restart rings twice.
+* ``talk-<id>.json`` and ``minutes.json``: calls that are over or going on, and the
+  minutes they need (:mod:`.call_minutes`).
 
 Settings (``speaking.calls`` in ``alice.config.json``)::
 
     "calls": {"enabled": true, "allow": ["<principal id>", ...], "max_minutes": 60,
               "path": {"<principal id>": "direct"}, "vpn": "Teleport",
-              "quick": true}
+              "quick": true, "minutes": true}
 
 People are listed by their id in ``principals.yaml``; a display name doesn't
 work, because people choose their own on Signal. ``quick``: a quick model answers
 at once while she thinks (:mod:`.call_director`); ``true`` or a model's name.
+``minutes``: she writes them what was said and decided, after the call.
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ from core.config.model_aliases import resolve_model
 
 from .call_answer import CallAnswer, put_in_chat
 from .call_director import Direction, private_texts
+from .call_minutes import CallMinutes
 from .call_over import Afterwards, drop_unheard
 from .domain.principals import AddressBook, PrincipalRecord
 from .pipeline.quiet_hours import is_quiet_hours
@@ -202,6 +206,7 @@ class Calls:
         self._cut: dict[str, None] = {}
         #: By thread: what stopped turns have done.
         self._left: dict[Optional[str], list[tuple[list[str], list[str]]]] = {}
+        self.minutes = CallMinutes(self)
 
     # -- who may call ------------------------------------------------------
 
@@ -276,6 +281,8 @@ class Calls:
             return
         if op == "wake":
             self._on_message()
+        elif op == "talk":
+            self.minutes.look()
         elif op == "cut":
             at = str(msg.get("at") or "")
             self._cut[at] = None

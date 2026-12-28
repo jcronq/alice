@@ -180,7 +180,7 @@ class Duo:
             await asyncio.shield(call._spawn(self._hand_over(line), call._out))
             return
         await asyncio.shield(call._spawn(self._post(line, reply), call._out))
-        await reply.answer.result
+        await asyncio.shield(reply.answer.result)    # it is still needed if the call ends now
         self._note(reply)
 
     async def _hand_over(self, line: Line) -> None:
@@ -508,7 +508,7 @@ class Duo:
             call.said.add(s.id)
             await a.feed(s.text)
             await a.close()
-            why = (await a.result)["why"]
+            why = (await asyncio.shield(a.result))["why"]
             await asyncio.sleep(POLL_S)        # as in _noted
             self._saying = None
             if why == "cut" and not a.heard():

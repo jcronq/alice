@@ -798,6 +798,7 @@ class SpeakingDaemon:
             cozyhem_subscriber=self._cozyhem_subscriber,
             idle_flush_source=self._idle_flush_source,
         )
+        self._registry.register_internal(self._calls.minutes)
         # Phase 6a of plan 01: outbound dispatch + quiet-queue
         # routing + canonical send-event emission live in
         # :class:`OutboxRouter`. Daemon's ``_send_message`` becomes
@@ -3226,6 +3227,10 @@ class SpeakingDaemon:
         CLI sends never queue: the user is at a terminal waiting; quiet
         hours don't apply.
         """
+        calls = getattr(self, "_calls", None)
+        if calls is not None and calls.minutes.writing is not None:
+            await calls.minutes.send(self, recipient, text, attachments)
+            return
         if recipient == SELF_RECIPIENT:
             channel = self._current_reply_channel
             if channel is None:

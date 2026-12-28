@@ -17,7 +17,7 @@ import pytest
 
 pytest.importorskip("numpy")
 
-from alice_speaking import call_over, calls as calls_module  # noqa: E402
+from alice_speaking import call_minutes, call_over, calls as calls_module  # noqa: E402
 from prompts import load as load_prompt  # noqa: E402
 from status_site import server  # noqa: E402
 from tests.test_alice_console_calls import (  # noqa: E402,F401
@@ -548,5 +548,34 @@ def test_yes_bye_is_an_answer_if_she_has_asked(house, question):  # noqa: F811
             await d.call._do([{"do": "send", "text": "Yes, bye.", "turn": 2, "tokens": []}])
             assert len(await docs(d)) == 1 + question
             assert d.chat()[-1] == ("sam", "Yes, bye.")
+
+    run(go())
+
+
+def test_the_minutes_have_the_last_words_and_wait_for_her_answer(house, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(call_minutes, "WAIT_S", 0)
+
+    async def go():
+        async with Duo(house, "All right.") as d:
+            await d.says_("The disk was 89 euros.")
+            await d.big("-")
+            await d.quiet()
+            for p in d.site.surface_dir.glob("*.md"):
+                p.unlink()                                      # that turn is over
+            d.call.over("signal:remote_hangup")
+            await d.call._do([{"do": "send", "text": "Send me the invoice.", "turn": 2, "tokens": []}])
+            await until(lambda: d.bridge.call is None)
+            await asyncio.sleep(0.2)
+            minutes = d.daemon.minutes
+            minutes.look()
+            [entry] = minutes._load()
+            rows = call_minutes._rows(d.status / ".chat-sam.jsonl")
+            assert "Send me the invoice." in call_minutes.transcript(rows, entry["calls"], "Sam")
+            assert minutes.due(d.site.surface_dir) == []        # first her answer to it
+            for p in d.site.surface_dir.glob("*.md"):
+                p.unlink()
+            assert minutes.due(d.site.surface_dir) == [entry["id"]]
+            call_over.drop_unheard(d.site.surface_dir, at="x", thread="sam", name="Sam", unheard=[("It is locked.", "")])
+            assert minutes.due(d.site.surface_dir) == []        # and what they hung up on
 
     run(go())
