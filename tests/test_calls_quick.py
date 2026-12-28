@@ -21,7 +21,7 @@ from alice_speaking.call_director import Direction, without_private  # noqa: E40
 from core.kernel import StreamDelta  # noqa: E402
 from prompts import load as load_prompt  # noqa: E402
 from status_site import call_quick, server  # noqa: E402
-from tests.test_alice_console_calls import SAM, House, house, run, session, until  # noqa: E402,F401
+from tests.test_alice_console_calls import SAM, House, house, run, session, tone, until  # noqa: E402,F401
 from backend.calls import bridge, duo, quick  # noqa: E402
 
 
@@ -179,6 +179,41 @@ def test_interrupted_and_everyone_knows_where(house):
             assert "they cut you off there" in doc
             assert "You were interrupted while saying this" in d.asked[1][1]
             assert d.asked[1][2][-2]["content"].endswith("—")
+
+    run(go())
+
+
+@pytest.mark.parametrize("who", ["quick", "big"])
+@pytest.mark.parametrize("how", ["word", "voice"])
+def test_the_first_word_stops_either_of_them(house, monkeypatch, who, how):
+    """Spoken on the phone, over a quick answer and over a sentence of the big one."""
+    monkeypatch.setattr(session.voice, "interrupt", lambda: how)
+    long = "There is quite a lot to say about that shed, more than you would think, honestly. " * 3
+
+    async def speak(d, words, secs):
+        monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", words)
+        d.line.say(tone(secs))
+
+    async def go():
+        async with Duo(house, "Sure. " + (long if who == "quick" else ""), "White.") as d:
+            await speak(d, "tell me about the shed", 1.6)
+            await d.big(*([] if who == "quick" else [f"<say>{long}</say>"]))
+            await until(lambda: d.call._now is not None and "shed" in d.call._now.text and d.line.loud)
+            await asyncio.sleep(0.3)
+            # Agreement stops neither.
+            await speak(d, "mhm", 0.4)
+            await asyncio.sleep(2.0)
+            assert not d.call._over_her and len(d.asked) == 1
+            await until(lambda: d.line.loud)
+            await speak(d, "colour", 1.0)                      # one word
+            began = time.monotonic()
+            await until(lambda: not d.line.loud, 1.0)
+            assert time.monotonic() - began < 0.9              # he is still speaking
+            await until(lambda: len(d.asked) == 2)
+            assert "You were interrupted while saying this" in d.asked[1][1]
+            await d.quiet()
+            assert ("quick cut" if who == "quick" else "big cut") in [by for by, _ in d.chat()]
+            assert d.chat()[-1] == ("quick", "White.") and not d.call.duo._later
 
     run(go())
 
