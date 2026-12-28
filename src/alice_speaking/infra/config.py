@@ -157,6 +157,8 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
     "calls": {
         "enabled": False,
         "allow": [],
+        # After a call she writes them what was decided and what is open.
+        "minutes": True,
         # She says so shortly before, then hangs up.
         "max_minutes": 60,
         "quiet_hours": {

@@ -30,6 +30,9 @@ take her out of group chats. Alice on Claude was not affected.
 - **Quicker answers on a call (experimental, off).** With `"quick": true` under
   `speaking.calls` a quick model answers at once, while Alice listens, looks things up and
   corrects it. See `docs/components/signal_calls.md`.
+- **Minutes after a call.** About a minute after a phone call she writes you on Signal what
+  was decided, found out and left open, if there was anything. `"minutes": false` under
+  `speaking.calls` switches it off.
 - **Safe updates.** `alice-update` shows what changed, asks, backs up, updates,
   and goes back to the old version by itself if the new one is not healthy.
   `alice-update --rollback` undoes the last update.

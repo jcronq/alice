@@ -19,7 +19,8 @@ caller ─ Signal ─ signal-cli ──(call events)──────┐
 The parts meet in one directory, `~/.local/state/alice/calls` on the host and
 `/state/calls` in the container: `signal-cli.sock`, a `call-<id>.sock` for each
 call's sound, `policy.json` (written by the daemon), `rings.json` (whom she has
-rung, and for what), `bridge.sock` (where the daemon asks for a call and passes on
+rung, and for what), `talk-<id>.json` and `minutes.json` (calls whose minutes aren't
+written yet), `bridge.sock` (where the daemon asks for a call and passes on
 her answers) and `wake.sock` (where the console tells the daemon that something was
 just said, or that she can stop thinking about what was said before).
 Only the owner of the files can open them.
@@ -74,6 +75,32 @@ again while she is dialling, she doesn't call back.
 What can't be done from here is to ask a second time for the same call; that
 needs a change in signal-cli (`CallManager.getTurnServers`: try again after a
 failure). Up to 0.14.11 it is the same as in 0.14.5, so updating doesn't help.
+
+## Minutes after a call
+
+About a minute after a call she writes the person a short message on Signal: what was
+decided, what was found out, what she is doing, what is up to them, what stayed open. She
+writes it herself, in a turn of her normal session, so she knows what became of the things
+she promised. What she is still doing is named as such; she doesn't wait for it.
+
+- **Not after every call.** After a test, a hello or a wrong connection she sends nothing.
+  If nobody but her said anything, she isn't even asked.
+- **One message, to the person whose phone it was,** in their own Signal chat. Code sees to
+  that: in this turn `send_message` works once and for nobody else. A voice that wasn't
+  recognised is "somebody".
+- **Several calls in a row are one set.** If they ring again before the minutes are out, the
+  call goes first and the minutes come after it, for both. While anybody is on the phone no
+  minutes are begun, and minutes being written are broken off.
+- **At night too,** because they were on the phone a moment ago. If more than an hour has
+  passed, say after a breakdown, the usual quiet hours count. After twelve hours they are
+  dropped.
+- **A restart** of her daemon or the console neither loses them nor sends them twice. Only
+  if she is cut off in the very moment of sending, she can't know whether the message left,
+  and doesn't send it again. `minutes.json` holds times and names of calls, not what was said.
+- She gets what is in the chat about the call: what they said, and of her words what was
+  heard. "Can you hear me?" and the bare goodbye aren't in there.
+
+To switch it off: `"minutes": false` next to `allow`.
 
 ## Privacy
 
@@ -273,7 +300,7 @@ A container that is recreated later gets the new script by itself, as long as
 ### Changing settings, switching off
 
 Changes to `speaking.calls` count from her next turn: who may call, the quiet
-hours, how long a call may last. **The exception is `enabled`**: calling her works
+hours, how long a call may last, whether she writes minutes. **The exception is `enabled`**: calling her works
 at once, but her own tools for calling and hanging up are only there after her
 daemon has restarted (the `reload-requested` line above).
 
@@ -474,6 +501,6 @@ have changed it further, they are entitled to your changes.
 
 `tests/test_alice_console_calls.py` (whole calls against stand-ins for Signal, in
 real time, and who is speaking), `tests/test_calls_quick.py` (the quick one and Alice behind it), `tests/test_signal_calls.py` (the daemon's rules, starting
-signal-cli), `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
+signal-cli), `tests/test_call_minutes.py` (the minutes), `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
 other on one machine) and `path_test.py` there (which addresses leave, and which
 way the sound goes).
