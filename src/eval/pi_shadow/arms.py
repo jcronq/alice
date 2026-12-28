@@ -22,8 +22,9 @@ from collections import Counter
 from typing import Any, Iterable, Optional
 
 from .claude import VARIANT
-from .compare import latest, measure
+from .compare import latest, measure, rules_of
 from .home import Home
+from .loops import OUTCOME as LOOP
 from .policy import REACT, SEND, as_claude
 
 REAL, CLAUDE, PI = "Claude Code + Claude (real)", "Claude Code + local", "pi + local"
@@ -110,12 +111,12 @@ def claims(text: str, calls: Iterable[tuple[str, dict[str, Any]]]) -> list[str]:
 
 
 def together(records: Iterable[dict[str, Any]]) -> list[dict[str, dict[str, Any]]]:
-    """The turns both others ran, each with its two records."""
+    """The turns both others ran under the same rules, each with its two records."""
     by: dict[str, dict[str, dict[str, Any]]] = {}
     for r in latest(records):
-        if r["outcome"] == "ran" and r.get("variant", "") in ("", VARIANT):
+        if r["outcome"] in ("ran", LOOP) and r.get("variant", "") in ("", VARIANT):
             by.setdefault(r["turn_id"], {})[CLAUDE if r.get("variant") else PI] = r
-    both = [t for t in by.values() if len(t) == 2]
+    both = [t for t in by.values() if len(t) == 2 and rules_of(t[PI]) == rules_of(t[CLAUDE])]
     return sorted(both, key=lambda t: t[PI]["at"])
 
 
@@ -140,7 +141,7 @@ def _row(arm: str, turn: dict[str, dict[str, Any]]) -> dict[str, Any]:
             "read_tokens": usage.get("read"), "written_tokens": usage.get("written"),
         }
     numbers = measure(record)
-    same = ("reached", "text_only", "silent", "invented", "bad_format", "loop", "cut_off", "first_token_s",
+    same = ("reached", "text_only", "silent", "invented", "bad_format", "loop", "closed", "ended", "cut_off", "first_token_s",
             "prompt_tokens", "cached_share", "read_tokens", "written_tokens")
     return {**row, **{k: numbers[k] for k in same}, "requests": len(answer["requests"])}
 
@@ -158,7 +159,8 @@ _LINES = (
     ("reached him", "reached", "share"), ("only text, not sent", "text_only", "share"),
     ("nothing at all", "silent", "share"), ("says it did what it didn't *", "claims", "share"),
     ("invented tool names", "invented", "share"), ("format errors", "bad_format", "share"),
-    ("same call 3+ times", "loop", "share"), ("cut off at the limit", "cut_off", "share"),
+    ("same call 3+ times", "loop", "share"), ("no more tools: a loop", "closed", "share"),
+    ("ended: went on even then", "ended", "share"), ("cut off at the limit", "cut_off", "share"),
     ("tool calls per turn", "calls", "middle"), ("requests per turn", "requests", "middle"),
     ("length of the message", "length", "middle"), ("whole turn, s", "seconds", "middle"),
     ("first token, s", "first_token_s", "middle"), ("first prompt, tokens", "prompt_tokens", "middle"),

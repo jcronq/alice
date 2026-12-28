@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import importlib
 import json
 import logging
@@ -1850,6 +1851,121 @@ def test_she_calls_and_is_answered(house):
             assert (await h.request(op="hang_up"))[0] == {"ok": False}
 
     run(go())
+
+
+OPENING = "Hello Robin, the shed is still open and it is going to rain."
+
+
+async def she_calls(h):
+    """She has called Robin, who has just picked up. A moment of the room, and nothing was said yet."""
+    h.reply = ""
+
+    async def ready():
+        return True
+
+    h.bridge._deps = dataclasses.replace(h.bridge._deps, quick_ready=ready)
+    await h.request(op="call", to="robin", opening=OPENING)
+    line = h.signal.lines[900]
+    await until(lambda: len(line.heard) > 30)
+    return line
+
+
+@pytest.mark.parametrize("said", ["hello", "hey alice", "robin speaking"])
+def test_who_is_called_speaks_first(house, hears, no_fillers, spoken, said):
+    async def go():
+        async with house as h:
+            line = await she_calls(h)
+            await asyncio.sleep(0.3)
+            assert spoken == []
+            hears(said)
+            line.say(words(said))
+            over = time.monotonic() + 0.32 * len(said.split())
+            await until(lambda: spoken)
+            assert 0.3 < spoken[0][0] - over < 1.0 and spoken[0][2] == OPENING    # not after the end of a turn
+            await until(lambda: h.posts)
+            assert h.posts == [(said, None)] and h.about == [{"quick": {"hold": True}}]      # for nobody to answer
+            await until(lambda: not line.loud)
+            await asyncio.sleep(1.5)
+            assert len(h.posts) == 1 and len(spoken) == 1 and not h.bridge.call._owed
+            hears("then please close it")                      # an ordinary call from here on
+            line.say(words("then please close it"))
+            await until(lambda: len(h.posts) == 2)
+            assert h.about[1] == {"before": []}
+            await h.speaks("Closed.")
+            await until(lambda: answers(spoken)[1:] == ["Closed."])
+
+    run(go())
+
+
+@pytest.mark.parametrize("noise", [False, True])
+def test_if_nobody_speaks_she_begins(house, no_fillers, spoken, noise):
+    async def go():
+        async with house as h:
+            line = await she_calls(h)
+            t = time.monotonic()
+            if noise:
+                line.say(tone(12, hz=3200))
+            await until(lambda: spoken)
+            assert 1.9 < spoken[0][0] - t < (4.2 if noise else 2.7)
+            await asyncio.sleep(1)
+            assert h.posts == [] and answers(spoken) == [OPENING]
+
+    run(go())
+
+
+def test_what_they_ask_at_once_is_answered_after_the_opening(house, hears, no_fillers, spoken):
+    async def go():
+        async with house as h:
+            line = await she_calls(h)
+            hears("hey alice what about the shed")
+            line.say(words("hey alice what about the shed"))
+            await until(lambda: h.posts)
+            assert h.posts == [("hey alice what about the shed", None)] and h.about == [{"before": []}]
+            await h.speaks("It is open.")
+            await until(lambda: len(spoken) == 2)
+            assert answers(spoken) == [OPENING, "It is open."]
+
+    run(go())
+
+
+def test_a_late_hello_only_holds_her_up(house, hears, no_fillers, spoken):
+    async def go():
+        async with house as h:
+            line = await she_calls(h)
+            await until(lambda: spoken)
+            hears("hello")
+            line.say(tone(0.5))
+            await until(lambda: h.bridge.call._answers[0].settled)
+            assert h.bridge.call._answers[0].result.result() == {"why": "said", "heard": OPENING}
+            assert h.posts == [] and answers(spoken) == [OPENING]
+
+    run(go())
+
+
+def test_talking_over_the_opening_she_knows_how_much_was_heard(house, hears, no_fillers, spoken, monkeypatch):
+    monkeypatch.setitem(globals(), "OPENING", " ".join(LONG))
+
+    async def go():
+        async with house as h:
+            line = await she_calls(h)
+            await until(lambda: spoken)
+            hears("not now I am driving")
+            line.say(words("not now I am driving"))
+            await until(lambda: h.posts)
+            assert h.about[0]["heard"].startswith("This is") and h.about[0]["heard"].endswith("…")
+
+    run(go())
+
+
+@pytest.mark.parametrize("text,yes", [
+    ("Hello?", True), ("Hey, Alice!", True), ("Robin.", True), ("Yes, hello, this is Robin Miller.", True),
+    ("Hi, it's Sam.", True), ("Yellow", True), ("Hey Alice, what's up?", True), ("Good morning.", True),
+    ("Katie speaking", True), ("Hello? Are you there?", True),
+    ("Hey Alice, what's up with the garage?", False), ("Not now.", False), ("No.", False), ("Stop!", False),
+    ("Hi Alice, how are you?", False), ("Call me later", False), ("This is terrible.", False), ("", False),
+    ("Hello, you have reached the mailbox of Robin Miller.", False)])
+def test_only_a_hello(text, yes):
+    assert phrases.is_hello(text, "Robin Miller") is yes
 
 
 def test_nobody_answers(house):

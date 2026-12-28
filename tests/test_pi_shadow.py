@@ -18,7 +18,8 @@ from eval.pi_shadow import compare, condense, confine, history, runner, starts, 
 from eval.pi_shadow.events import Compaction, Follower, Turn, TurnReader, find_compaction
 from eval.pi_shadow.home import Home, Setup
 from eval.pi_shadow.harness import install_search, pi_limits, write_json
-from eval.pi_shadow.policy import Policy, readable, same_call
+from eval.pi_shadow.loops import CLOSED, LAST_REPLIES, MAX_CALLS, STUCK, LoopGuard
+from eval.pi_shadow.policy import RULES, Policy, readable, same_call
 from alice_speaking.pipeline.compaction import build_summary_preamble
 from kernels.session_import.conversation import ToolCall
 from prompts import load as load_prompt
@@ -267,6 +268,45 @@ def test_keys_and_sessions_are_not_read(tmp_path, monkeypatch) -> None:
         assert not readable(path, "/tmp"), path
 
 
+# -- loops -------------------------------------------------------------------
+
+
+def _fed(*calls: tuple[str, str]) -> LoopGuard:
+    guard = LoopGuard()
+    for args, result in calls:
+        guard.result("bash", {"command": args}, result)
+    return guard
+
+
+def test_only_calls_that_tell_nothing_new_are_a_loop() -> None:
+    assert not _fed(*[("ls", "x")] * STUCK).closed
+    assert _fed(*[("ls", "x")] * (STUCK + 1)).row() == {
+        "why": "same call", "tool": "bash", "calls": STUCK + 1, "ended": False}
+    assert _fed(*[("ls", "x"), ("pwd", "y")] * STUCK).closed  # taking turns
+    assert not _fed(*[("date", str(n)) for n in range(MAX_CALLS - 1)]).closed  # waiting for something
+    assert _fed(*[("date", str(n)) for n in range(MAX_CALLS)]).why == "too many calls"
+    broken = [c for n in range(9) for c in [("ls", "x")] * (STUCK - 1) + [("cat", str(n))]]
+    assert not _fed(*broken).closed
+
+
+def test_after_a_loop_only_an_answer_goes_through() -> None:
+    policy = Policy(offered=["bash", "read", SEND], cwd="/tmp")
+    policy.stand_ins_ready = True
+    for _ in range(STUCK + 1):
+        assert policy.gate("read", {"path": "a"}) is None
+        policy.guard.result("read", {"path": "a"}, "x")
+    assert policy.gate("read", {"path": "b"}) == policy.gate("bash", {"command": "ls"}) == CLOSED
+    assert policy.gate(SEND, {"message": "Dry."}) is None
+    assert policy.gate("bash", {"command": 'status-chat "Dry."'}) is None
+    # One reply with many calls is one try.
+    for _ in range(LAST_REPLIES - 1):
+        policy.guard.reply(9)
+    policy.guard.reply(0)
+    assert not policy.guard.over
+    policy.guard.reply(1)
+    assert policy.guard.over
+
+
 # -- the whole thing, with the real pi ---------------------------------------
 
 
@@ -358,6 +398,26 @@ def test_a_whole_turn_has_no_effect_and_is_recorded(shadow) -> None:
     assert numbers["first_token_s"] is not None and numbers["prompt_tokens"] == 100
     assert numbers["reached"] and numbers["invented"] == ["mcp__alice__delete_everything"]
     assert "All done" not in compare.report([record])
+
+
+AGAIN = {"tools": [("read", {"path": "keep.txt"})]}
+
+
+@needs_pi
+def test_a_loop_is_ended_and_recorded(shadow) -> None:
+    with FakeOpenAI([AGAIN] * 50) as server:
+        record = shadow(server)
+        assert len(server.requests) == STUCK + 1 + LAST_REPLIES
+        assert server.tool_results()[-2:] == [CLOSED] * 2 and server.tool_results()[STUCK] == "old"
+    assert (record["outcome"], record["error"], record["rules"]) == ("loop", "", RULES)
+    assert record["pi"]["loop"] == {"why": "same call", "tool": "read", "calls": STUCK + 1, "ended": True}
+    numbers = compare.measure(record)
+    assert numbers["closed"] and numbers["ended"] and numbers["loop"]
+    assert "loop 1" in compare.report([record])
+    with FakeOpenAI([AGAIN] * (STUCK + 2) + [{"tools": [(SEND, {"message": "Dry."})]}, {"text": "ok"}]) as server:
+        record = shadow(server)
+    assert (record["outcome"], record["pi"]["loop"]["ended"], record["pi"]["text"]) == ("ran", False, "ok")
+    assert compare.measure(record)["reached"] and compare.measure(record)["closed"]
 
 
 @needs_pi
@@ -498,6 +558,15 @@ def test_it_stops_when_most_turns_fail(running) -> None:
     running.step()
     assert "failed" in running.stop_reason
     assert json.loads(running.home.state.read_text())["stop_reason"] == running.stop_reason
+
+
+def test_loops_do_not_stop_the_shadow(running) -> None:
+    for n in range(runner.MAX_FAILED + 1):
+        running.write(*_turns(f"t{n}"))
+        running.step()
+        running.finish("loop")
+    running.step()
+    assert not running.stop_reason and running.counts == {"loop": runner.MAX_FAILED + 1}
 
 
 def test_it_stops_when_memory_is_short_or_the_model_stays_away(running, monkeypatch) -> None:

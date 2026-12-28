@@ -27,6 +27,8 @@ take her out of group chats. Alice on Claude was not affected.
 - **She stops when you speak.** On a call and in conversation mode your first real word
   stops her, while you are still speaking. "Mhm" doesn't. A setting makes her stop at any
   voice instead, or only after two words (`docs/components/signal_calls.md`).
+- **When she calls you, you speak first.** She waits for your "Hello?" and then says why
+  she calls. If you say nothing, she begins after two and a half seconds.
 - **Quicker answers on a call (experimental, off).** With `"quick": true` under
   `speaking.calls` a quick model answers at once, while Alice listens, looks things up and
   corrects it. See `docs/components/signal_calls.md`.

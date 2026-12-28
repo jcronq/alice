@@ -53,6 +53,16 @@ to the rest:
 
 If nobody answers she is told, and can write instead.
 
+Whoever is called speaks first. She listens, and about 0.7 seconds after a "Hello?"
+or a name (a little more after a longer hello) she says why she calls; its sound was
+made while the phone was ringing. If nobody says anything, she begins after 2.5
+seconds; a noise makes that up to four. The hello is noted in the chat, but it is no
+message and gets no answer (`is_hello` in `calls/phrases.py` decides, without a model).
+If they ask something straight away, that is a message like any other: she waits until
+they have finished, says why she calls, and then answers. Said over her first words, a
+noise or another "Hello?" only holds her up. If they really cut her off, she knows how
+much of it was heard.
+
 ## A call that doesn't connect
 
 Sound goes through Signal's relay servers, and signal-cli asks for their
@@ -283,7 +293,7 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 
 ## Things to know
 
-- She greets you as soon as you are connected. The greeting and the other short
+- When you call, she greets you as soon as you are connected. The greeting and the other short
   phrases are made into sound beforehand, when calls are switched on or her voice
   is changed. You can talk over all of it.
 - She takes her turn 0.8 seconds after your last word, after 1.5 if the sentence is
@@ -343,7 +353,8 @@ calls: times {"turn": 1, "pause_ms": 1130, "words_ms": 210, "post_ms": 12, "wake
 `filler_after_ms` is there if she said something short meanwhile, and `not_said`
 if the answer was never heard: `overtaken` (they said more) or
 `unanswered` (the call ended first). Other lines say how long after the first ring
-the call was accepted and connected, and when the greeting began.
+the call was accepted and connected, when the greeting began, and on a call she made,
+when and why she began (`they said hello`, `they said something`, `nobody spoke`).
 
 ## What stops her
 

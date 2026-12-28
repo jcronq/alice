@@ -55,6 +55,8 @@ POLL_S = 0.05
 NOTED_S = 0.5
 AT_S = 2.0                   # how long the chat may take to show a message
 NOTHING = "Sorry, I couldn't find anything out about that."
+OPENED = ("What they said first they said before they had heard why you call. You say that first and your answer "
+          "right after it, in one breath: no greeting, nothing said twice, and only a few words if it is answered already.")
 BROKEN = "Sorry, something is broken on my side, so I can't look into that right now."
 
 
@@ -152,7 +154,7 @@ class Draft:
         self.leave()
         self.task.cancel()
 
-    def _ms(self) -> int:
+    def ms(self) -> int:
         return round((time.monotonic() - self.began) * 1000)
 
     def _written(self, task: asyncio.Task) -> None:
@@ -166,16 +168,16 @@ class Draft:
 
         async def deltas() -> Any:
             async for d in call._deps.quick(self._duo._model, quick.prompt(self.to.known), quick.turns_of(self.to.said)):
-                self.times.setdefault("word_ms", self._ms())
+                self.times.setdefault("word_ms", self.ms())
                 yield d
 
         async for s in quick.sentences(deltas()):
             if s.text:
-                self.times.setdefault("sentence_ms", self._ms())
+                self.times.setdefault("sentence_ms", self.ms())
             self.out.append(s)
             self._sounds.put_nowait(s)
             self.news.set()
-        self.times["all_ms"] = self._ms()
+        self.times["all_ms"] = self.ms()
 
     async def _prepare(self) -> None:
         """The sound of the first sentences, split as :class:`Answer` will."""
@@ -231,12 +233,23 @@ class Duo:
         self._failed, self._rest_until = 0, 0.0
 
     def start(self, first: str) -> None:
-        """``first``: what she says when the call begins."""
-        self.lines.append(hello := Line("quick", first))
-        hello.told = hello.news()              # nothing she has to hear of
+        """``first``: what she says when the call begins. Empty: they speak first (``opened``)."""
+        if first:
+            self.lines.append(hello := Line("quick", first))
+            hello.told = hello.news()          # nothing she has to hear of
         for _ in range(2):                     # one that is thrown away may still be under way
             self._call._spawn(quick.warm())
         self._call._spawn(self._say_later())
+
+    def opened(self, a: Answer, hello: str, asked: bool) -> None:
+        """She has called and says why now, after their ``hello``. ``asked``: they have
+        already said something that gets an answer of its own."""
+        line = Line("quick", answer=a)
+        line.told = line.news()
+        self._in_chat.add(a.id)                # as when they call: what she begins with isn't
+        self.lines[:0] = [*([Line("them", hello, posted=True)] if hello else []), line]
+        if asked:
+            self._hint, self._hint_at = OPENED, time.monotonic()
 
     @property
     def turns(self) -> set[int]:
@@ -295,21 +308,20 @@ class Duo:
             self.lines.remove(l)
         self.lines.append(line)
         call._taken(line.words, turn, who)
-        now, draft, to = time.monotonic(), None, self._to(self.lines)
-        if self._draft is not None and (self._draft.failed or not self._draft.answers(to)):
+        if self._draft is not None and (self._draft.failed or not self._draft.answers(self._to(self.lines))):
             self._throw()
-        if now >= self._rest_until:
-            draft = self._draft or Draft(self, to)
-            draft.times |= {"ahead_ms": round((now - draft.began) * 1000), "thrown": self._thrown}
+        times: dict[str, Any] = {"thrown": self._thrown} if self._thrown else {}
+        if (draft := self._draft) is not None:
+            times["ahead_ms"] = draft.ms()
         self._draft, self._thrown, self._begun = None, 0, self._begun if gone else 0
         self._writing += 1
-        call._spawn(self._turn(line, draft))
+        call._spawn(self._turn(line, draft, times))
 
-    async def _turn(self, line: Line, draft: "Draft | None") -> None:
+    async def _turn(self, line: Line, draft: "Draft | None", times: dict[str, Any]) -> None:
         call, turn = self._call, line.turn
         try:
             await call._do(await call._turns.ask("sent", turn=turn))
-            reply = await self._quick(line, draft) if draft is not None else None
+            reply = await self._quick(line, draft, times)
             if reply is not None:
                 line.stands = await self._really_said(reply)
                 if line.stands and not line.joined and not call.ended:
@@ -357,9 +369,11 @@ class Duo:
         if "BYE" in reply.marks and quick.parting(line.words):
             self._call.end_soon()
 
-    async def _quick(self, line: Line, draft: "Draft") -> Line | None:
+    async def _quick(self, line: Line, draft: "Draft | None", times: dict[str, Any]) -> Line | None:
         """Her answer, spoken while she writes it. ``None``: it's up to the big one."""
         call, turn = self._call, line.turn
+        if time.monotonic() < self._rest_until:
+            return None
         a = Answer(turn, uuid.uuid4().hex, call._turns.split, lambda raw: self._part(raw, turn))
         a.noted.set()
         if call._answers.get(turn) is not None or turn not in call._owed:
@@ -368,9 +382,10 @@ class Duo:
             call._answers[turn] = a
         reply = Line("quick", turn=turn, answer=a, told=None)
         if line.joined:
-            draft.leave()
             a.settle("cut")
             return reply
+        if draft is None:
+            draft = Draft(self, self._to(self.lines[:self.lines.index(line) + 1]))
         self.lines.insert(self.lines.index(line) + 1, reply)
         write = asyncio.create_task(self._write(a, draft, reply.marks))
         try:
@@ -393,7 +408,7 @@ class Duo:
             return None
         if not a.settled:
             self._failed = 0
-        log.info("calls: quick %s", json.dumps({"turn": turn, **draft.times, "marks": sorted(reply.marks),
+        log.info("calls: quick %s", json.dumps({"turn": turn, **draft.times, **times, "marks": sorted(reply.marks),
                                                 **({"broke_off": type(error).__name__} if error else {})}))
         if not a.settled:
             await call.written(a)
