@@ -387,18 +387,36 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 The console's log has one line per answer, with times and never words:
 
 ```
-calls: times {"turn": 1, "pause_ms": 1130, "words_ms": 210, "post_ms": 12, "wake_ms": 15, "think_ms": 2620, "voice_ms": 320, "floor_ms": 3, "total_ms": 4310}
+calls: times {"turn": 1, "pause_ms": 1130, "words_ms": 210, "post_ms": 12, "wake_ms": 15, "think_ms": 2620, "voice_ms": 320, "floor_ms": 3, "quiet_ms": 40, "total_ms": 4350, "way_ms": 410, "way": "echo", "heard_ms": 4760}
 ```
 
 | Step | From … to … |
 |---|---|
-| `pause` | their last word … their turn is over |
+| `pause` | the end of their voice … their turn is over |
 | `words` | … the whole sentence is transcribed |
 | `post` | … it is in the chat |
 | `wake` | … Alice's turn begins |
 | `think` | … the first sentence of her answer is written |
 | `voice` | … it is made into sound |
 | `floor` | … the first sound: nobody else is talking |
+| `quiet` | … something can be heard in it: speech begins with a little silence |
+
+`total_ms` is what passes on this machine. The caller waits longer, because the sound
+is under way to them and back: `way_ms`, and `heard_ms` is both together. `way` says
+how that is known:
+
+- `echo`: measured, phones included. On speaker some of her voice comes back, and the
+  delay is the way. No sound is kept for it.
+- `network`: from WebRTC's numbers, if signal-call-tunnel passes them on. It leaves out
+  what the phone itself needs; with a Bluetooth headset or in a car that is a lot.
+- `least`: not known. 200 ms is what two of these programs need without any network
+  between them; at home it is little more. Over a mobile line or a VPN 350 ms are usual,
+  and 600 to 750 when the line stalls now and then, because both sides then hold
+  the sound back to play it evenly.
+
+`since_ms` is there if they said more before she could answer: the wait from the first
+of what they said that got no answer. `late_ms` means that what they said has
+waited so long for a busy console. When the call is over, a line `calls: way {…}` sums up.
 
 `filler_after_ms` is there if she said something short meanwhile, and `not_said`
 if the answer was never heard: `overtaken` (they said more) or
