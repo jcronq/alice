@@ -70,7 +70,12 @@ from .pipeline.handlers import (
 from .pipeline.drafts import TRACE_TRANSPORTS, DraftStreamer, draft_channel_for
 from .retrieval import CueContext, CueQuery, build_cue_context
 from .retrieval.note_search import index_path
-from status_site.chat_status import ChatStatusWriter
+from status_site.chat_status import (
+    ChatStatusWriter,
+    begin_thread_turn,
+    end_thread_turn,
+    forget_open_turns,
+)
 from status_site.chat_trace import ChatTraceWriter
 from .silent_ack import reply_was_attempted
 from .soul import Audience, SoulPrompter
@@ -415,6 +420,8 @@ class TurnRunner:
         # :meth:`begin_chat_status` only for the duration of a
         # chat-origin turn, so other turns never write status rows.
         self._chat_status_dir = chat_status_dir
+        if chat_status_dir is not None:
+            forget_open_turns(chat_status_dir)
         self.chat_status: Optional[ChatStatusWriter] = None
         # Owner thinking/tool trace for status-chat turns (the console's
         # statussite mode has no CLI socket to stream it on): set by
@@ -502,6 +509,15 @@ class TurnRunner:
         if self._chat_status_dir is None or not message_at:
             return
         ChatStatusWriter(self._chat_status_dir, "injected").read(message_at)
+
+    def begin_thread_turn(self, thread: str, message_at: str) -> None:
+        """Somebody else's console thread: note which message this answers."""
+        if self._chat_status_dir is not None and message_at:
+            begin_thread_turn(self._chat_status_dir, thread, message_at)
+
+    def end_thread_turn(self, thread: str) -> None:
+        if self._chat_status_dir is not None:
+            end_thread_turn(self._chat_status_dir, thread)
 
     def end_chat_status(self, error: Optional[str] = None) -> None:
         if self.chat_status is not None:

@@ -637,3 +637,14 @@ def test_webpush_sender_encrypts_for_the_subscription(tmp_path):
         "msg_id": "r1",
         "url": "/?m=r1#chat",
     }
+
+
+def test_what_he_heard_on_the_phone_is_not_pushed(store):
+    store.upsert("jason", sub(), "phone")
+    sender = FakeSender()
+    n, _ = make_notifier(store, Clock(), sender)
+    n.heard = lambda row: row["id"] == "r1"
+    run(n.on_alice_row(alice(1)))
+    assert sender.sent == []
+    run(n.on_alice_row(alice(2)))
+    assert len(sender.sent) == 1

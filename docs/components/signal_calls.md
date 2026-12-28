@@ -17,8 +17,8 @@ caller ─ Signal ─ signal-cli ──(call events)──────┐
 
 The parts meet in one directory, `~/.local/state/alice/calls` on the host and
 `/state/calls` in the container: `signal-cli.sock`, a `call-<id>.sock` for each
-call's sound, `policy.json` (written by the daemon) and `bridge.sock` (where the
-daemon asks for a call). Only the owner of the files can open them.
+call's sound, `policy.json` (written by the daemon), `rings.json` (whom she has
+rung, and for what) and `bridge.sock` (where the daemon asks for a call). Only the owner of the files can open them.
 
 ## Who may call
 
@@ -32,11 +32,22 @@ hides their number, put their Signal account id in the address book too.
 ## When she calls
 
 `call_person` rings once per request, for up to a minute. She is told to use it
-only when somebody on the list asked for a call or in an emergency. The code
-refuses it in group chats, for people who aren't on the list, during quiet hours
-(23:00 to 08:00 Eastern unless `quiet_hours` says otherwise; `urgent` overrides
-that) and, within ten minutes of an unanswered call, for any call she starts by
-herself. If nobody answers she is told, and can write instead.
+only when somebody on the list asked for a call or in an emergency. The code sees
+to the rest:
+
+- Only people on the list can ask for a call, and only for one to themselves. The
+  owner can also have her call others on the list. Nobody can from a group chat.
+- During quiet hours (23:00 to 08:00 Eastern unless `quiet_hours` says otherwise)
+  she calls only for an emergency, or when the person talking to her asks to be
+  called right now. In a turn nobody is talking in, such as a thought of her own
+  or a finished job, "urgent" counts for nothing: it may come from a text she read.
+- The request is written to `rings.json` before the phone rings. A turn that
+  failed and runs again, or a restart, doesn't ring a second time. If she can't
+  tell whether she has rung, she doesn't.
+- By herself she doesn't call anybody she has called in the last ten minutes. An
+  emergency may, unless they didn't answer.
+
+If nobody answers she is told, and can write instead.
 
 ## Privacy
 
@@ -46,6 +57,11 @@ herself. If nobody answers she is told, and can write instead.
 - A phone can be on speaker and nobody checks whose voice it is. So during a call
   she behaves as in a shared voice session: no private notes, no note search, the
   public soul page, and no "yes" from a garbled sentence for anything important.
+- She reads out only the answers to what was said on that call. A question typed
+  in the console before or during it is answered there as always, with the usual
+  notification. If one answer covers both, she says it is in the chat.
+- The console takes no call unless the status page confirms that it knows calls.
+  An older one would answer with private notes.
 - Calls always go through Signal's relay servers, so callers don't learn the
   house's IP address. It adds a little delay.
 
@@ -53,32 +69,98 @@ herself. If nobody answers she is told, and can write instead.
 
 You need Signal, the status page and the web console with voice (see
 [optional features](../user/optional-features.md)), Node on the console's host,
-and Docker with about 6 GB of memory free for a few minutes.
+and Docker with 8 GB of memory free for a few minutes.
 
-1. Build the program that carries the sound: `bin/alice-call-tunnel`
+**First look at who can reach port 8080.** signal-cli has no password there. Once
+calls are set up, any device that reaches the port can have her number call
+people, not just send messages.
+
+1. Build the program that carries the sound: `bin/alice-call-tunnel`. It can't
+   take more than 8 GB (`MEMORY=…` changes that).
 2. In `~/.config/alice/alice.env`: `SIGNAL_CALLS=1`
 3. In `config/alice.config.json` in her mind, under `speaking`:
-   `"calls": {"enabled": true, "allow": ["<id>", "<id>"]}`
-4. Recreate her container, and only hers, from the directory of the code:
-
-   ```bash
-   ALICE_ROOT=$PWD bash -c '. bin/_alice-env.sh; cd sandbox; docker compose up -d --no-build --no-deps alice'
-   ```
-
-   A plain restart is not enough: signal-cli needs another start option. She first
-   finishes what she is doing.
+   `"calls": {"enabled": true, "allow": ["<id>", "<id>"]}`. If you recreate the
+   container in step 4, this has to come first.
+4. Give signal-cli its new start option. A plain restart is not enough. Either
+   recreate her container or change the running one, both below.
 5. Restart the status page and the console, if they are older than this feature.
+   The order doesn't matter.
 
 The console's log then says `calls: on, for …` and `calls: listening for calls`.
 
-To switch it off, set `enabled` to `false`. It counts from her next turn; a call
-that is going on is ended. To remove it, also take out `SIGNAL_CALLS`, repeat
-step 4, and run `bin/alice-call-tunnel --remove`.
+### Recreating the container
+
+**This throws away everything that exists only inside the container**: programs
+installed by hand, files outside the folders it shares with the host. `docker diff
+alice` lists what has changed in there; look first. If any of it matters, save it
+or use the other way.
+
+From the directory of the code, for her container and no other:
+
+```bash
+ALICE_ROOT=$PWD bash -c '. bin/_alice-env.sh; cd sandbox; docker compose up -d --no-build --no-deps alice'
+```
+
+She first finishes what she is doing.
+
+### Changing the running container
+
+Nothing is lost, and only signal-cli restarts. For a few seconds she can't send;
+messages to her wait at Signal. Two copies of the start script have to change: the
+one in use now (`/run`) and the one a `docker restart` begins with (`/etc`).
+
+If `docker exec alice printenv SIGNAL_OUTBOUND_PROXY` says `1` and the container has
+no `/etc/s6-overlay/s6-rc.d/signal-outbound-proxy`, recreate it instead: its image is
+too old for the new script.
+
+```bash
+docker exec -u root alice bash -ec '
+  cd /etc/s6-overlay/s6-rc.d/signal-daemon
+  [ -e /state/calls/run.before ] || cp -p run /state/calls/run.before
+  for d in /etc/s6-overlay/s6-rc.d /run/s6-rc/servicedirs; do
+    install -m 755 /home/alice/alice/sandbox/s6/signal-daemon/run $d/signal-daemon/run
+  done
+  /command/s6-svc -r /run/service/signal-daemon'
+```
+
+Then restart her daemon, so that she has the tools for calling:
+
+```bash
+echo '{"type":"hot"}' > ~/.local/state/alice/worker/reload-requested
+```
+
+The way back is the same with the old script:
+
+```bash
+docker exec -u root alice bash -ec '
+  for d in /etc/s6-overlay/s6-rc.d /run/s6-rc/servicedirs; do
+    install -m 755 /state/calls/run.before $d/signal-daemon/run
+  done
+  /command/s6-svc -r /run/service/signal-daemon'
+```
+
+A container that is recreated later gets the new script by itself, as long as
+`SIGNAL_CALLS=1` is set.
+
+### Changing settings, switching off
+
+Changes to `speaking.calls` count from her next turn: who may call, the quiet
+hours, how long a call may last. **The exception is `enabled`**: calling her works
+at once, but her own tools for calling and hanging up are only there after her
+daemon has restarted (the `reload-requested` line above).
+
+To switch it off, set `enabled` to `false`; a call that is going on is ended. To
+remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and run
+`bin/alice-call-tunnel --remove`.
 
 ## Things to know
 
-- She waits 2.5 seconds after your last word before she takes her turn, as in the
-  console. Then come her thinking and about a second to start speaking.
+- She takes her turn 1.5 seconds after your last word if the sentence sounds
+  finished, and after 2.5 seconds, as in the console, if it trails off ("and
+  then…"). Then come her thinking and about a second to start speaking.
+- A call lasts an hour at most (`"max_minutes"` next to `allow`). She says so about
+  two minutes before. She also hangs up when nobody has said anything for five
+  minutes, even if she still owes an answer; that one she then writes.
 - She does one thing at a time. If she is busy with something long when you
   speak, you hear "One moment" once, and then have to wait.
 - signal-cli calls its call support experimental. It needs 0.14.5 or newer. If

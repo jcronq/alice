@@ -227,6 +227,7 @@ def _chat_post_kind(d: Path) -> dict:
     """``kind: "reply"`` (+ ``in_reply_to`` = the Jason message's ``at``) when
     Speaking's own turn posts while a chat turn is open, else ``kind:
     "status"`` (worker milestones, surface posts, anything unprompted).
+    ``also_in_reply_to``: messages that joined that turn later (Send now).
     <alice-chat>'s voice modes read only replies aloud.
 
     "Speaking's own" = ``$ALICE_SPEAKING_TURN`` is set: the turn runner puts
@@ -244,7 +245,9 @@ def _chat_post_kind(d: Path) -> dict:
                 tid = str(g.get("turn_id") or "")
                 msg_at = next((r.get("msg_at") or r.get("message_at") for r in reversed(rows)
                                if r.get("kind") == "read" and str(r.get("turn_id")) == tid), None)
-                return {"kind": "reply", **({"in_reply_to": msg_at} if msg_at else {})}
+                joined = [a for a in cs.joined_messages(rows, tid) if a != msg_at]
+                return {"kind": "reply", **({"in_reply_to": msg_at} if msg_at else {}),
+                        **({"also_in_reply_to": joined} if joined else {})}
     except Exception:  # noqa: BLE001 — tagging must never block a post
         pass
     return {"kind": "status"}
@@ -312,6 +315,11 @@ def main_chat(argv: list[str] | None = None) -> int:
         # posts the reply; anything else is a status post.
         speaking = os.environ.get(SPEAKING_TURN_ENV) == "1"
         record["kind"] = "reply" if speaking and not force_status else "status"
+        if record["kind"] == "reply":
+            from status_site import chat_status as cs
+
+            if msg_at := cs.thread_turn(d, thread):
+                record["in_reply_to"] = msg_at
         log = d / f".chat-{thread}.jsonl"
     else:
         record.update({"kind": "status"} if force_status else _chat_post_kind(d))

@@ -12,6 +12,7 @@ import contextlib
 import json
 import logging
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -24,15 +25,21 @@ POLICY_EVERY_S = 5.0
 MAX_OPENING = 600
 
 
-def read_policy(path: Path) -> dict[str, Caller] | None:
-    """The people who may call, by id. ``None``: calls are off."""
+@dataclass(frozen=True)
+class Policy:
+    people: dict[str, Caller]
+    max_s: float
+
+
+def read_policy(path: Path) -> Policy | None:
+    """Who may call, and for how long. ``None``: calls are off."""
     try:
         d = json.loads(path.read_text())
         if d.get("enabled") is not True:
             return None
-        return {p["id"]: Caller(id=str(p["id"]), name=str(p["name"]), thread=p.get("thread") or None,
-                                signal=tuple(str(s) for s in p["signal"] if s))
-                for p in d["people"]}
+        return Policy({p["id"]: Caller(id=str(p["id"]), name=str(p["name"]), thread=p.get("thread") or None,
+                                       signal=tuple(str(s) for s in p["signal"] if s))
+                       for p in d["people"]}, max_s=60 * float(d.get("max_minutes") or 60))
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
@@ -48,8 +55,9 @@ def _tail(ev: dict[str, Any]) -> str:
 class Bridge:
     def __init__(self, folder: Path, deps: Deps) -> None:
         self._folder, self._deps = folder, deps
-        self._people: dict[str, Caller] | None = None
+        self._policy: Policy | None = None
         self.call: Call | None = None
+        self._last: Call | None = None         # this one or the one before
         self._seen: set[int] = set()
         self._signal = SignalCli(folder / "signal-cli.sock", self.on_event, self._tidy, self._lost)
         self._tasks: set[asyncio.Task] = set()
@@ -62,12 +70,12 @@ class Bridge:
         """Follow the policy file until cancelled."""
         try:
             while True:
-                self._people = read_policy(self._folder / "policy.json")
-                if self._people is not None and self._listening is None:
+                self._policy = read_policy(self._folder / "policy.json")
+                if self._policy is not None and self._listening is None:
                     await self._open()
-                elif self._people is None and self._listening is not None:
+                elif self._policy is None and self._listening is not None:
                     await self._close("calls_switched_off")
-                elif self.call is not None and self.call.who.id not in self._people:
+                elif self.call is not None and self.call.who.id not in self._policy.people:
                     self.call.over("no_longer_allowed")
                 await asyncio.sleep(POLICY_EVERY_S)
         finally:
@@ -79,7 +87,7 @@ class Bridge:
         path.unlink(missing_ok=True)
         self._server = await asyncio.start_unix_server(self._serve, str(path))
         os.chmod(path, 0o600)
-        log.info("calls: on, for %s", ", ".join(sorted(self._people)) or "nobody")
+        log.info("calls: on, for %s", ", ".join(sorted(self._policy.people)) or "nobody")
 
     async def _close(self, why: str) -> None:
         if self.call is not None:
@@ -140,7 +148,8 @@ class Bridge:
 
     def _ringing(self, cid: int, ev: dict[str, Any]) -> None:
         ids = {str(ev[k]) for k in ("number", "uuid") if ev.get(k)}
-        who = next((p for p in (self._people or {}).values() if ids & set(p.signal)), None)
+        people = self._policy.people.values() if self._policy else ()
+        who = next((p for p in people if ids & set(p.signal)), None)
         if who is None:
             log.warning("calls: turned away a call from someone not on the list (%s)", _tail(ev))
             self._spawn(self._quietly("rejectCall", cid))
@@ -149,14 +158,31 @@ class Bridge:
             self._spawn(self._quietly("rejectCall", cid))
         else:
             log.info("calls: %s is calling", who.id)
-            self._start(Call(who, self._deps, self._folder, self._signal, call_id=cid))
+            self._start(Call(who, self._deps, self._folder, self._signal, call_id=cid,
+                             max_s=self._policy.max_s))
+
+    async def _server_ready(self) -> bool:
+        try:
+            if await self._deps.server_ready():
+                return True
+            log.warning("calls: the status page doesn't know calls yet, so none are taken: restart it")
+        except Exception as e:  # noqa: BLE001 — not knowing is a no
+            log.warning("calls: the status page doesn't answer, so no calls are taken (%s)", type(e).__name__)
+        return False
+
+    def heard(self, row: dict[str, Any]) -> bool:
+        """Has this message of hers been said on the phone?"""
+        return self._last is not None and str(row.get("id")) in self._last.said
 
     def _start(self, call: Call) -> None:
-        self.call = call
+        self.call = self._last = call
 
         async def run() -> None:
             try:
-                await call.run()
+                if not call.outgoing and not await self._server_ready():
+                    await self._quietly("rejectCall", call.call_id)
+                elif not call.ended:            # they may have given up meanwhile
+                    await call.run()
             finally:
                 if self.call is call:
                     self.call = None
@@ -191,17 +217,19 @@ class Bridge:
             w.close()
 
     async def _call_out(self, to: str, opening: str, say: Any) -> None:
-        who = (self._people or {}).get(to)
+        who = self._policy.people.get(to) if self._policy else None
         if who is None or not who.signal:
             await say(ok=False, error="not_allowed")
             return
+        ready = self.call is None and await self._server_ready()
         if self.call is not None:
             await say(ok=False, error="busy")
             return
-        if not self._signal.connected:
+        if not ready or not self._signal.connected or self._policy is None:
             await say(ok=False, error="unavailable")
             return
-        call = Call(who, self._deps, self._folder, self._signal, opening=opening.strip()[:MAX_OPENING])
+        call = Call(who, self._deps, self._folder, self._signal, opening=opening.strip()[:MAX_OPENING],
+                    max_s=self._policy.max_s)
         self._start(call)                      # taken from here on: nobody else gets in between
         log.info("calls: calling %s", who.id)
         try:

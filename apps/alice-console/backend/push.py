@@ -412,9 +412,13 @@ class Notifier:
     vapid: Callable[[], dict[str, str]]
     window: float = COALESCE_S
     clock: Callable[[], float] = time.monotonic
+    #: Rows he has heard already, on the phone (backend/calls).
+    heard: Callable[[dict[str, Any]], bool] = lambda _row: False
     _dev: dict[str, _Device] = field(default_factory=dict)
 
     async def on_alice_row(self, row: dict[str, Any]) -> None:
+        if self.heard(row):
+            return
         payload = payload_for(row)
         now = self.clock()
         for sub in self.store.all():

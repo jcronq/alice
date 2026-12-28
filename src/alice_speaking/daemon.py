@@ -1061,7 +1061,7 @@ class SpeakingDaemon:
         self._turn_reacted_ts = None
         calls = getattr(self, "_calls", None)
         if calls is not None:
-            calls.new_turn()
+            calls.new_turn(turn_id)
         # A live (non-silent) kernel run is what a Send-now chat correction
         # may be injected into — any turn kind, incl. a background-task
         # completion with no channel; never compaction / idle flush.
@@ -1098,6 +1098,8 @@ class SpeakingDaemon:
         finally:
             self._turn_may_look_up = self._turn_may_search = False
             self._turn_began_with = self._turn_audience = None
+            if calls is not None:
+                calls.end_turn()
             if activity is not None:
                 activity.end_turn(turn_id)
             if not silent:
@@ -1115,20 +1117,10 @@ class SpeakingDaemon:
 
     async def _place_call(self, person: str, opening: str, urgent: bool) -> tuple[bool, str]:
         """``call_person``: ring somebody, if this turn may."""
-        channel = self._current_reply_channel
-        emergency = self._current_turn_kind == "emergency"
-        why_not = self._calls.refusal(
-            in_group=self._current_group_acl is not None,
-            channel=None if emergency else channel,
-        )
-        if why_not:
-            return False, why_not
-        ok, detail = await self._calls.place(
-            person,
-            opening,
-            urgent=urgent or emergency,
-            asked=not emergency and (channel is not None or self._current_turn_is_status_chat),
-        )
+        if self._current_group_acl is not None:
+            ok, detail = False, calls_module.NOT_FROM_A_GROUP
+        else:
+            ok, detail = await self._calls.place(person, opening, urgent=urgent)
         self.events.emit("call_placed" if ok else "call_refused", person=person[:40], detail=detail)
         return ok, detail
 
@@ -2410,6 +2402,7 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
+        asked_by = getattr(getattr(self, "_calls", None), "asker", None)
         principal = self._current_principal_display_name or "?"
         try:
             running = await bg_command_module.BackgroundCommand.start(
@@ -2468,6 +2461,7 @@ class SpeakingDaemon:
                             kind="command",
                             may_look_up=may_look_up,
                             may_search=may_search,
+                            asked_by=asked_by,
                             audience=audience,
                         )
                     )
@@ -2633,6 +2627,7 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
+        asked_by = getattr(getattr(self, "_calls", None), "asker", None)
         principal = self._current_principal_display_name or "?"
         started = time.monotonic()
         self.events.emit(
@@ -2965,6 +2960,7 @@ class SpeakingDaemon:
                             started_at=started_at_iso,
                             may_look_up=may_look_up,
                             may_search=may_search,
+                            asked_by=asked_by,
                             audience=audience,
                         )
                     )

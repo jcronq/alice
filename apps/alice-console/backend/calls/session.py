@@ -26,10 +26,13 @@ log = logging.getLogger("alice-console.calls")
 ANSWER_TIMEOUT_S = 75.0      # signal-cli gives up ringing after 60
 HOLD_S = 8.0                 # no answer yet: say one short thing, so the line doesn't seem dead
 IDLE_S = 300.0               # nobody has said anything for this long: hang up
+WARN_S = 120.0               # this long before a call has lasted as long as it may, she says so
 END_GRACE_S = 2.5            # Alice hangs up: let the goodbye she just wrote arrive and be said
+END_MAX_S = 30.0             # …but not for longer than this
 TAIL_S = 0.1                 # how often the chat log is looked at
 PREROLL_S = 1.0
 STT_FAILURES = 3
+ELSEWHERE = "I've written the answer in the chat."
 _SOCKET_NAME = re.compile(r"call-\d{1,20}\.sock")
 _SHM = "/dev/shm" if os.access("/dev/shm", os.W_OK) else None   # a clip is never written to disk
 
@@ -50,8 +53,9 @@ class Deps:
     post: Callable[[str, "str | None", str], Awaitable[None]]
     #: thread → the chat log Alice's answers land in
     chat_log: Callable[["str | None"], Path]
-    #: thread → called every few seconds during a call: no push notifications
-    present: Callable[["str | None"], None] = lambda _t: None
+    #: does the server that ``post`` talks to know what a call is? One that
+    #: doesn't would answer with private notes, on what may be a loudspeaker
+    server_ready: Callable[[], Awaitable[bool]]
 
 
 async def new_rows(path: Path) -> AsyncIterator[dict[str, Any]]:
@@ -84,8 +88,10 @@ async def new_rows(path: Path) -> AsyncIterator[dict[str, Any]]:
 
 class Call:
     def __init__(self, who: Caller, deps: Deps, folder: Path, signal: Any, *,
-                 call_id: int | None = None, opening: str = "") -> None:
+                 call_id: int | None = None, opening: str = "", max_s: float = 3600.0) -> None:
         self.who, self.call_id = who, call_id
+        self._max_s = max_s
+        self._warned = False
         self.outgoing = call_id is None
         self._deps, self._folder, self._signal = deps, folder, signal
         self._opening = opening or f"Hi {who.name}."
@@ -109,7 +115,10 @@ class Call:
         self._wake = asyncio.Event()
         self._end_at: float | None = None
         # the chat
-        self._turn_of: dict[str, int] = {}      # client id, later also the row's time → turn
+        self._turn_of: dict[str, int] = {}      # client id of what was said here → turn
+        self._ours: dict[str, int] = {}         # the time of its row in the chat → turn
+        self._others: set[str] = set()          # the times of messages from elsewhere
+        self.said: set[str] = set()             # ids of the answers that were read out
         self._sent_at: float | None = None      # of a message nobody has answered or excused
         self._active_at = time.monotonic()
         self._heard_until = 0.0        # ms: the caller's last word
@@ -128,6 +137,10 @@ class Call:
         await asyncio.wait({self._connected, over}, return_when=asyncio.FIRST_COMPLETED)
         over.cancel()
         return self._connected.done()
+
+    @property
+    def ended(self) -> bool:
+        return self._over.is_set()
 
     def over(self, reason: str) -> None:
         if not self._over.is_set():
@@ -155,7 +168,7 @@ class Call:
                 self.over("not_answered")
                 return
             log.info("calls: connected with %s", self.who.id)
-            self._active_at = time.monotonic()
+            self._active_at = self._began_at = time.monotonic()
             self._audio = await CallAudio.connect(self._audio_path(self._connected.result()))
             for part in (self._listen(), self._speak(), self._read_chat(), self._mind()):
                 self._spawn(part)
@@ -312,22 +325,45 @@ class Call:
 
     async def _read_chat(self) -> None:
         async for row in new_rows(self._deps.chat_log(self.who.thread)):
-            turn = self._turn_of.get(str(row.get("client_id") or ""))
-            if turn:
-                self._turn_of[str(row.get("at"))] = turn
+            at = str(row.get("at"))
+            if row.get("from") != "alice":
+                turn = self._turn_of.get(str(row.get("client_id") or ""))
+                if turn is None:
+                    self._others.add(at)
+                    continue
+                self._ours[at] = turn
                 if not row.get("queued"):
                     await self._do(await self._turns.ask("sent", turn=turn))
-            text = str(row.get("text") or "").strip()
-            if row.get("from") != "alice" or not text or row.get("kind") not in ("reply", "status", None):
                 continue
-            fx = await self._turns.ask("reply", key=str(row.get("id") or row.get("at")), kind=row.get("kind"),
-                                       turn=self._turn_of.get(str(row.get("in_reply_to") or ""), 0))
+            text, turn = self._to_say(row)
+            if not text:
+                continue
+            fx = await self._turns.ask("reply", key=str(row.get("id") or at), kind="reply", turn=turn)
             if any(f["do"] == "reply" and f["verdict"] == "speak" for f in fx):
                 self._sent_at = None
                 if self._metric and "reply" not in self._metric:
                     self._metric["reply"] = now_ms()
+                if text != ELSEWHERE:
+                    self.said.add(str(row.get("id")))
                 self.say(text)
             await self._do(fx)
+
+    def _to_say(self, row: dict[str, Any]) -> tuple[str, int]:
+        """What to read out of a message of hers, and which turn it answers.
+
+        Only answers to what was said on this call. Everything else, such as the
+        answer to a question typed in the console, may be private and stays there."""
+        text = str(row.get("text") or "").strip()
+        also = row.get("also_in_reply_to")
+        answers = {str(a) for a in (row.get("in_reply_to"), *(also if isinstance(also, list) else ())) if a}
+        ours = [self._ours[a] for a in answers if a in self._ours]
+        if row.get("kind") != "reply" or not text or not ours:
+            return "", 0
+        # It also answers something typed, or something typed in the very same
+        # second (all that tells two messages apart is their time).
+        if len(ours) < len(answers) or answers & self._others:
+            text = ELSEWHERE
+        return text, max(ours)
 
     # ── speaking ──
 
@@ -408,21 +444,25 @@ class Call:
     # ── the clock ──
 
     async def _mind(self) -> None:
-        present = 0.0
         while True:
             await asyncio.sleep(0.25)
             now = time.monotonic()
-            if now > present:
-                self._deps.present(self.who.thread)
-                present = now + 10
             busy = self._speaking or self._ready or self._unsaid
+            left = self._began_at + self._max_s - now
             if self._end_at is not None:
-                if now >= self._end_at and not busy:
+                if now >= self._end_at and (not busy or now >= self._end_at + END_MAX_S):
                     self.over("alice_hung_up")
+            elif left <= 0:
+                self.say("I have to hang up now. You can call me again.")
+                self.end_soon()
+            elif left <= min(WARN_S, self._max_s / 2) and not self._warned:
+                self._warned = True
+                self.say("We've been talking for a long time. I'll have to hang up soon.")
             elif self._sent_at is not None and now - self._sent_at > HOLD_S:
                 self._sent_at = None
                 if not busy and not self._turns.hearing and self._turns.can_speak:
                     self.say("One moment.")
-            elif now - self._active_at > IDLE_S and not busy and not self._turns.waiting:
-                self.say("I'll hang up now. Call me again any time.")
+            elif now - self._active_at > IDLE_S and not busy:
+                self.say("I'm not done with that yet. I'll write you the answer and hang up now."
+                         if self._turns.waiting else "I'll hang up now. Call me again any time.")
                 self.end_soon()

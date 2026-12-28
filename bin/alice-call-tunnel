@@ -6,7 +6,9 @@
 #   alice-call-tunnel --remove  take it away again
 #
 # Run on the host. It takes 5 to 15 minutes and about 6 GB while building, and
-# touches nothing that is running. What it is and under which licence:
+# touches nothing that is running. The build can't take more than MEMORY (8g):
+# it fails rather than push something else out of memory. With less to spare, try
+# JOBS=2 MEMORY=5g. What it is and under which licence:
 # sandbox/call-tunnel/README.md. The rest of the set-up:
 # docs/components/signal_calls.md.
 set -euo pipefail
@@ -22,9 +24,16 @@ case "${1:-}" in
     *) echo "alice-call-tunnel: unknown argument: $1" >&2; exit 2 ;;
 esac
 
+MEMORY="${MEMORY:-8g}"
+# Docker's own builder has no memory limit, so this uses one of its own, which
+# is gone again afterwards.
+BUILDER=alice-call-tunnel
 out="$(mktemp -d)"
-trap 'rm -rf "$out"' EXIT
-docker buildx build --build-arg "JOBS=${JOBS:-4}" --output "type=local,dest=$out" "$ALICE_ROOT/sandbox/call-tunnel"
+trap 'rm -rf "$out"; docker buildx rm --force "$BUILDER" >/dev/null 2>&1 || true' EXIT
+docker buildx rm --force "$BUILDER" >/dev/null 2>&1 || true      # left over from an interrupted build
+docker buildx create --name "$BUILDER" --driver docker-container \
+    --driver-opt "memory=$MEMORY" --driver-opt "memory-swap=$MEMORY" >/dev/null
+docker buildx build --builder "$BUILDER" --build-arg "JOBS=${JOBS:-4}" --output "type=local,dest=$out" "$ALICE_ROOT/sandbox/call-tunnel"
 
 mkdir -p "$CALLS_DIR"
 chmod 700 "$CALLS_DIR"

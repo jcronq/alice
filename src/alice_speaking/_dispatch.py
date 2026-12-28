@@ -624,6 +624,12 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     prev_group_acl = getattr(ctx, "_current_group_acl", None)
     ctx._current_turn_kind = "signal"
     ctx._current_group_acl = group_acl
+    _about(
+        ctx,
+        turn_id,
+        *(f"signal:{source}:{ev.envelope.timestamp}" for ev in batch),
+        speaking_to=("signal", source),
+    )
     ctx._current_reply_channel = channel
     ctx._current_principal_display_name = sender_name
     # Reset the drain-stopper for this turn — Alice hasn't replied
@@ -964,6 +970,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "cli"
+    _about(ctx, turn_id, turn_id, speaking_to=("cli", msg.principal.native_id))
     ctx._current_reply_channel = msg.origin
     ctx._current_principal_display_name = msg.principal.display_name
     ctx._current_turn_replied = False
@@ -1098,6 +1105,7 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "ws"
+    _about(ctx, turn_id, turn_id, speaking_to=("ws", msg.principal.native_id))
     ctx._current_reply_channel = msg.origin
     ctx._current_principal_display_name = msg.principal.display_name
     error: Optional[str] = None
@@ -1424,6 +1432,7 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "viewer-chat"
+    _about(ctx, turn_id, turn_id, speaking_to=("viewer-chat", msg.principal.native_id))
     ctx._current_reply_channel = msg.origin
     ctx._current_principal_display_name = msg.principal.display_name
     # Same drain-stopper reset as signal/cli/discord — viewer-chat
@@ -1684,6 +1693,31 @@ def _chat_surface_thread(body: str) -> Optional[str]:
     return thread
 
 
+_SURFACE_TYPE = re.compile(r"^type:\s*(\S+)\s*$", re.M)
+#: Requests a restart cut off, and calls nobody answered: she may have rung for
+#: these already, so they are no reason to ring.
+_NO_RING_SURFACES = frozenset(
+    {"cut-off-requests", "mid-turn-recovered", "mid-turn-recovered-summary", "call-not-answered"}
+)
+
+
+def _about(ctx: DaemonContext, turn_id: str, *requests: str, **who: Any) -> None:
+    """Tell :mod:`.calls` whose request the coming turn is. A turn it isn't
+    told about can't ring anybody."""
+    calls = getattr(ctx, "_calls", None)
+    if calls is not None:
+        calls.expect(turn_id, *requests, **who)
+
+
+def _about_surface(ctx: DaemonContext, turn_id: str, name: str, body: str) -> None:
+    if _is_chat_surface(body):
+        _about(ctx, turn_id, f"surface:{name}", speaking_to=("console", _chat_surface_thread(body)))
+        return
+    m = _SURFACE_TYPE.search(body.split("\n---", 1)[0])
+    if m is None or m.group(1).strip("\"'") not in _NO_RING_SURFACES:
+        _about(ctx, turn_id, f"surface:{name}")
+
+
 def _claim_chat_surface(path: pathlib.Path, body: str) -> bool:
     """Claim a status-chat surface for delivery (vs. its sender's Edit
     taking it back — :mod:`status_site.chat_claim`). True = run the turn.
@@ -1751,7 +1785,9 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     # focused tab must never swallow a Signal meant for her.
     is_chat_turn = _is_chat_surface(body) and _chat_surface_thread(body) is None
     turn_ok = False
+    thread = _chat_surface_thread(body) if _is_chat_surface(body) else None
     ctx._current_turn_kind = "surface"
+    _about_surface(ctx, turn_id, path.name, body)
     prev_origin = getattr(ctx, "_activity_origin", None)
     ctx._activity_origin = activity_module.surface_origin(
         body,
@@ -1766,6 +1802,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             ctx.turn_runner.begin_chat_status(turn_id, message_at)
             if message_at and ctx.turn_runner.chat_status is not None:
                 ctx.turn_runner.chat_status.read(message_at)
+        elif thread:
+            ctx.turn_runner.begin_thread_turn(thread, _chat_message_at(body))
         # Surface turns don't have a single inbound recipient; the
         # ``outbound_recipient`` is informational only. Quiet hours
         # apply here — Alice's own thoughts wait for morning.
@@ -1812,6 +1850,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             if getattr(ctx.turn_runner, "chat_trace", None) is not None:
                 await _close_drafts(ctx, failed=error is not None)
             ctx.turn_runner.end_chat_status(error)
+        elif thread:
+            ctx.turn_runner.end_thread_turn(thread)
         if path.is_file():
             try:
                 # Errored / cancelled turns and reply_expected surfaces
@@ -1905,6 +1945,7 @@ async def handle_emergency(ctx: DaemonContext, event: "EmergencyEvent") -> None:
     prev_channel = ctx._current_reply_channel
     ctx._emergency_bypass = True
     ctx._current_turn_kind = "emergency"
+    _about(ctx, turn_id, f"emergency:{path.name}", emergency=True)
     # Emergency reply channel = the address book's emergency
     # recipient. recipient='self' on an emergency turn routes here.
     ctx._current_reply_channel = emergency_channel
@@ -2181,6 +2222,7 @@ async def handle_background_task_complete(
         ctx._current_reply_channel = event.channel
         ctx._current_turn_kind = event.channel.transport
     ctx._current_principal_display_name = event.principal_name
+    _about(ctx, turn_id, f"job:{event.handle}", started_by=getattr(event, "asked_by", None))
     if group_id is not None:
         ctx._current_group_acl = signal_group.GroupTurnACL(
             group_id=group_id, actionable=True, sender_name=event.principal_name, job_report=True

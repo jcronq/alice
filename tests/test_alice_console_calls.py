@@ -15,9 +15,13 @@ import logging
 import math
 import os
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
+import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -33,6 +37,7 @@ try:
     audio = importlib.import_module("backend.calls.audio")
     bridge = importlib.import_module("backend.calls.bridge")
     session = importlib.import_module("backend.calls.session")
+    signal_cli_module = importlib.import_module("backend.calls.signal_cli")
 except ImportError as e:
     pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
 
@@ -103,6 +108,10 @@ class Line:
         self._server.close()
 
 
+class SignalRefuses(str):
+    pass
+
+
 class Signal:
     """signal-cli's JSON-RPC socket. Remembers what it was asked."""
 
@@ -122,7 +131,9 @@ class Signal:
                 q = json.loads(line)
                 p = q.get("params") or {}
                 self.asked.append((q["method"], p))
-                self.send({"id": q["id"], "result": await self._answer(q["method"], p)})
+                a = await self._answer(q["method"], p)
+                self.send({"id": q["id"], **({"error": {"code": -1, "message": str(a)}}
+                                             if isinstance(a, SignalRefuses) else {"result": a})})
 
     async def _answer(self, method, p):
         if method == "listCalls":
@@ -178,13 +189,13 @@ class House:
     """The console with calls on, and a chat Alice answers in."""
 
     def __init__(self, folder: Path) -> None:
-        self.folder, self.posts, self.reply, self.present = folder, [], "All good here.", []
+        self.folder, self.posts, self.reply, self.ready = folder, [], "All good here.", True
 
     async def __aenter__(self) -> "House":
         self.signal = await Signal(self.folder).open()
         self.policy(POLICY)
         self.bridge = bridge.Bridge(self.folder, session.Deps(
-            post=self._post, chat_log=self.log, present=self.present.append))
+            post=self._post, chat_log=self.log, server_ready=self._server_ready))
         self._run = asyncio.create_task(self.bridge.run())
         if (self.folder / "policy.json").exists():
             await until(lambda: self.signal.did("listCalls"))
@@ -201,15 +212,26 @@ class House:
     def log(self, thread) -> Path:
         return self.folder / f"chat-{thread or 'owner'}.jsonl"
 
-    def write(self, thread, **row) -> None:
+    def write(self, thread, **row) -> dict:
+        row = {"id": os.urandom(4).hex(), "at": str(time.time()), **row}
         with self.log(thread).open("a") as fh:
-            fh.write(json.dumps({"id": os.urandom(4).hex(), "at": str(time.time()), **row}) + "\n")
+            fh.write(json.dumps(row) + "\n")
+        return row
+
+    def answer(self, thread, text, to=None, **more) -> dict:
+        """Alice's answer to what was last said on the phone, or ``to`` that time."""
+        return self.write(thread, **{"from": "alice"}, kind="reply", text=text, in_reply_to=to or self.at, **more)
+
+    async def _server_ready(self) -> bool:
+        if isinstance(self.ready, Exception):
+            raise self.ready
+        return self.ready
 
     async def _post(self, text, thread, client_id) -> None:
         self.posts.append((text, thread))
-        self.write(thread, **{"from": thread or "jason"}, text=text, client_id=client_id)
+        self.at = self.write(thread, **{"from": thread or "jason"}, text=text, client_id=client_id)["at"]
         if self.reply:
-            self.write(thread, **{"from": "alice"}, kind="reply", text=self.reply)
+            self.answer(thread, self.reply)
 
     async def request(self, **req):
         r, w = await asyncio.open_unix_connection(str(self.folder / "bridge.sock"))
@@ -270,7 +292,6 @@ def test_a_whole_call(house, tmp_path, caplog):
             assert h.signal.did("hangupCall") == []           # they hung up; nothing left to end
             assert node.returncode is not None
             assert not list(h.folder.glob("call-*.sock"))
-            assert h.present and set(h.present) == {"sam"}
             assert len(asyncio.all_tasks()) <= 8              # the stand-ins' own
 
     run(go())
@@ -325,7 +346,7 @@ def test_a_long_wait_is_bridged_once_and_other_posts_stay_silent(house, monkeypa
             await until(lambda: said == ["One moment."])
             h.write(None, **{"from": "alice"}, kind="status", text="A job is finished.")
             await asyncio.sleep(1.5)
-            h.write(None, **{"from": "alice"}, kind="reply", text="Here it is.")
+            h.answer(None, "Here it is.")
             await until(lambda: len(said) == 2)
             assert said == ["One moment.", "Here it is."]
 
@@ -340,12 +361,252 @@ def test_she_says_so_when_the_chat_is_down(house, monkeypatch):
 
             line = await h.signal.ring(7, number=ROBIN)
             await h.answered(line)
-            h.bridge.call._deps = session.Deps(post=broken, chat_log=h.log)
+            h.bridge.call._deps = session.Deps(post=broken, chat_log=h.log, server_ready=h._server_ready)
             line.say(tone(1.6))
             await until(lambda: line.loud)
             assert h.bridge.call is not None
 
     run(go())
+
+
+# -- only what belongs to the call is read out ---------------------------------
+
+
+@pytest.fixture
+def said(monkeypatch):
+    out = []
+    say = session.Call.say
+    monkeypatch.setattr(session.Call, "say", lambda self, t: (out.append(t), say(self, t))[1])
+    monkeypatch.setattr(session, "HOLD_S", 60)
+    return out
+
+
+@pytest.mark.parametrize("who,thread", [(ROBIN, None), (SAM, "sam")])
+def test_answers_to_typed_messages_stay_in_the_console(house, said, who, thread):
+    me = {"from": thread or "jason"}
+
+    async def go():
+        async with house as h:
+            h.reply = ""
+            before = h.write(thread, **me, text="what did the doctor say", client_id="web-1", queued=True)
+            line = await h.signal.ring(7, number=who)
+            await h.answered(line)
+            del said[:]                                                   # her greeting
+            private = [h.answer(thread, "SECRET 1", to=before["at"])]     # asked before the call
+            line.say(tone(1.6))
+            await until(lambda: h.posts)
+            typed = h.write(thread, **me, text="and the bank", client_id="web-2")
+            private += [
+                h.answer(thread, "SECRET 2", to=typed["at"]),             # typed during it
+                h.write(thread, **{"from": "alice"}, kind="reply", text="SECRET 3"),      # doesn't say
+                h.write(thread, **{"from": "alice"}, text="SECRET 4"),
+                h.answer(thread, "SECRET 5", to="2020-01-01T00:00:00+00:00"),             # another call
+                h.write(thread, **{"from": "alice"}, kind="status", text="SECRET 6", in_reply_to=h.at),
+            ]
+            await asyncio.sleep(0.5)
+            assert said == []
+            real = h.answer(thread, "Seventy degrees.")
+            await until(lambda: said)
+            await until(lambda: line.loud)
+            assert said == ["Seventy degrees."]
+            # What was typed is answered as always: in the chat, and with a notification.
+            assert not any(h.bridge.heard(r) for r in private) and h.bridge.heard(real)
+            assert "SECRET 2" in h.log(thread).read_text()
+
+    run(go())
+
+
+@pytest.mark.parametrize("how", ["joined", "same second"])
+def test_an_answer_to_both_is_only_mentioned(house, said, how):
+    async def go():
+        async with house as h:
+            h.reply = ""
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            del said[:]
+            line.say(tone(1.6))
+            await until(lambda: h.posts)
+            typed = h.write(None, **{"from": "jason"}, text="and the bank", client_id="web-2",
+                            **({"at": h.at} if how == "same second" else {}))
+            both = h.answer(None, "SECRET", **({"also_in_reply_to": [typed["at"]]} if how == "joined" else {}))
+            await until(lambda: said)
+            assert said == [session.ELSEWHERE] and not h.bridge.heard(both)
+
+    run(go())
+
+
+# -- the status page has to know what a call is --------------------------------
+
+
+@pytest.mark.parametrize("ready", [False, OSError("down")])
+def test_no_calls_with_an_older_status_page(house, ready, caplog):
+    async def go():
+        async with house as h:
+            h.ready = ready
+            await h.signal.ring(7, number=ROBIN)
+            await until(lambda: h.signal.did("rejectCall") == [{"callId": 7}])
+            await h.over()
+            assert (await h.request(op="call", to="sam", opening="Hi"))[0] == {"ok": False, "error": "unavailable"}
+            assert h.signal.did("acceptCall") == h.signal.did("startCall") == []
+            h.ready = True                                    # restarted: works without touching the console
+            await h.signal.ring(8, number=ROBIN)
+            await until(lambda: h.signal.did("acceptCall") == [{"callId": 8}])
+
+    run(go())
+    assert "status page" in caplog.text
+
+
+@pytest.mark.parametrize("status,body,known", [
+    (200, {"voice_modes": ["conversation", "call"]}, True),
+    (200, {"voice_modes": ["conversation", "table", "counselor"]}, False),
+    (404, {"error": "not found"}, False),                     # from before calls
+])
+def test_the_console_asks_before_every_message(monkeypatch, status, body, known):
+    main = importlib.import_module("backend.main")
+    asked = []
+
+    class Client:
+        async def get(self, path, **_kw):
+            asked.append(("GET", path))
+            return types.SimpleNamespace(status_code=status, json=lambda: body)
+
+        async def post(self, path, json):
+            asked.append(("POST", json["voice_mode"]))
+            return types.SimpleNamespace(raise_for_status=lambda: None)
+
+    async def client():
+        return Client()
+
+    monkeypatch.setattr(main, "_chat_client", client)
+
+    async def go():
+        if known:
+            await main._post_call_message("hello", None, "call-1")
+        else:
+            with pytest.raises(RuntimeError):
+                await main._post_call_message("hello", None, "call-1")
+
+    run(go())
+    assert asked == [("GET", "/api/chat/voice-modes")] + ([("POST", "call")] if known else [])
+
+
+# -- how long a call lasts -----------------------------------------------------
+
+
+def test_a_call_ends_after_its_time_with_a_warning(house, said, monkeypatch):
+    monkeypatch.setattr(session, "WARN_S", 3.0)
+
+    async def go():
+        house.policy = lambda _p: (house.folder / "policy.json").write_text(
+            json.dumps({**POLICY, "max_minutes": 0.1}))
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await until(lambda: any("hang up soon" in t for t in said))
+            assert h.bridge.call is not None
+            await until(lambda: not line.loud)
+            await h.over()
+            assert h.signal.did("hangupCall") == [{"callId": 7}]
+            assert ["hang up now" in t for t in said] == [False, False, True]
+
+    run(go())
+
+
+@pytest.mark.parametrize("doc,secs", [({}, 3600), ({"max_minutes": 5}, 300)])
+def test_an_hour_unless_the_settings_say_otherwise(tmp_path, doc, secs):
+    (tmp_path / "policy.json").write_text(json.dumps({**POLICY, **doc}))
+    assert bridge.read_policy(tmp_path / "policy.json").max_s == secs
+
+
+@pytest.mark.parametrize("owes_an_answer", [False, True])
+def test_a_long_silence_ends_the_call(house, said, monkeypatch, owes_an_answer):
+    async def go():
+        async with house as h:
+            h.reply = ""
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            if owes_an_answer:
+                line.say(tone(1.6))
+                await until(lambda: h.posts)
+            monkeypatch.setattr(session, "IDLE_S", 1.0)
+            await h.over()
+            assert h.signal.did("hangupCall") == [{"callId": 7}]
+            assert ("I'll write you the answer" in said[-1]) is owes_an_answer
+
+    run(go())
+
+
+def test_hanging_up_does_not_wait_for_ever_for_her_to_finish(house, monkeypatch):
+    monkeypatch.setattr(session, "END_GRACE_S", 0.2)
+    monkeypatch.setattr(session, "END_MAX_S", 0.5)
+
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            h.bridge.call._unsaid += 1                        # speech that never gets ready
+            h.bridge.call.end_soon()
+            await h.over()
+
+    run(go())
+
+
+# -- the wait before her turn ---------------------------------------------------
+
+
+def turn_end(partials, final):
+    """One spoken utterance through the real driver, in 20 ms steps on an injected
+    clock: a second of quiet, a second of speech, quiet. How long after the last word
+    its turn ends, and is sent.
+
+    ``partials``: (from this time after the first word on, the words so far)."""
+    script = """
+const {CallTurns} = await import(%s);
+const [partials, final] = %s;
+const t = new CallTurns(), RATE = 48000, N = 960, out = {};
+let id = null, ended = null;
+const run = (req) => { for (const e of t.step(req).fx) {
+  if (e.do === "stream_start") id = e.id;
+  if (e.do === "stream_final") { out.end = req.at - 2000; ended = req.at; }
+  if (e.do === "send") out.sent = req.at - 2000;
+} };
+for (let at = 20; at <= 7000; at += 20) {
+  const b = Buffer.alloc(N * 2);
+  for (let i = 0; i < N; i++) {
+    const s = (at - 20) / 1000 + i / RATE;
+    b.writeInt16LE(Math.round(s >= 1 && s < 2 ? 9000 * Math.sin(2 * Math.PI * 300 * s) : 20 * Math.sin(i * i)), i * 2);
+  }
+  run({t: "pcm", at, rate: RATE, b64: b.toString("base64"), playing: false});
+  const now = partials.filter(([from]) => at >= 1000 + from).pop();
+  if (at %% 400 === 0 && id && now && ended == null) {
+    const words = now[1].split(" "), t0 = t.stream.t0;      // evenly spaced; the last one ends at 2000 ms
+    run({t: "partial", at, id, msg: {text: now[1], stable: words.length, audio_ms: at - t0, stable_ms: at - t0,
+      words: words.map((w, i) => [w, (1000 + 1000 * i / words.length - t0) / 1000, (1000 + 1000 * (i + 1) / words.length - t0) / 1000])}});
+  }
+  if (ended === at) run({t: "final", at, id, res: {text: final, speech_s: 1}});
+}
+console.log(JSON.stringify(out));
+""" % (json.dumps((Path(session.__file__).parent / "turn_driver.mjs").as_uri()), json.dumps([partials, final]))
+    r = subprocess.run(["node", "--input-type=module"], input=script, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("partials,final,end,sent", [
+    # Sounds finished.
+    ([(400, "is the front door locked?")], "Is the front door locked?", 1500, 1500),
+    ([(400, "thanks alice, that is all.")], "Thanks Alice, that is all.", 1500, 1500),
+    # Trails off.
+    ([(400, "can you turn on the")], "Can you turn on the", 2500, 2500),
+    ([(400, "well um I think.")], "Well, um, I think.", 2500, 2500),
+    # It sounds finished only once the recogniser has heard the silence after it.
+    ([(400, "is the front door locked"), (1600, "is the front door locked?")], "Is the front door locked?", 1500, 1500),
+    # The whole sentence reads differently from what was heard while they spoke.
+    ([(400, "turn it off.")], "Turn it off and", 1500, 2500),
+])
+def test_how_long_she_waits_after_the_last_word(partials, final, end, sent):
+    got = turn_end(partials, final)
+    assert abs(got["end"] - end) <= 40 and abs(got["sent"] - sent) <= 40, got
 
 
 # -- who may call -----------------------------------------------------------
@@ -403,7 +664,7 @@ def test_off_means_signal_is_not_even_asked(house, policy, monkeypatch):
         if policy is not None:
             (house.folder / "policy.json").write_text(policy if isinstance(policy, str) else json.dumps(policy))
         sig = await Signal(house.folder).open()
-        b = bridge.Bridge(house.folder, session.Deps(post=None, chat_log=house.log))
+        b = bridge.Bridge(house.folder, session.Deps(post=None, chat_log=house.log, server_ready=None))
         t = asyncio.create_task(b.run())
         await asyncio.sleep(0.5)
         assert sig.asked == [] and not (house.folder / "bridge.sock").exists()
@@ -441,7 +702,7 @@ def test_she_calls_and_is_answered(house):
             await until(lambda: h.posts and h.posts[0][1] == "sam")
             await until(lambda: line.loud)
             # She says goodbye and hangs up: the goodbye is heard first.
-            h.write("sam", **{"from": "alice"}, kind="reply", text="Goodbye Sam, talk to you soon.")
+            h.answer("sam", "Goodbye Sam, talk to you soon.")
             assert (await h.request(op="hang_up"))[0] == {"ok": True}
             await h.over()
             assert h.signal.did("hangupCall") == [{"callId": 900}]
@@ -531,6 +792,76 @@ def test_the_console_stops_during_a_call(house):
         assert h.bridge.call is None
 
     run(go())
+
+
+def test_she_asks_not_to_get_messages_before_anything_else(house):
+    async def go():
+        async with house as h:
+            assert [m for m, _ in h.signal.asked][:3] == ["unsubscribeReceive", "subscribeCallEvents", "listCalls"]
+
+    run(go())
+
+
+def test_a_signal_cli_that_keeps_sending_messages_still_works(house, monkeypatch):
+    real = Signal._answer
+
+    async def refuses(self, method, p):
+        if method == "unsubscribeReceive":
+            return SignalRefuses("Missing subscription parameter with subscription id")
+        return await real(self, method, p)
+
+    monkeypatch.setattr(Signal, "_answer", refuses)
+
+    async def go():
+        async with house as h:
+            await h.signal.ring(7, number=ROBIN)
+            await until(lambda: h.signal.did("acceptCall"))
+
+    run(go())
+
+
+def test_messages_are_taken_in_while_the_console_hangs(tmp_path):
+    """signal-cli waits for each message to be taken before it goes on receiving."""
+    folder = Path(tempfile.mkdtemp(prefix="calls-", dir="/tmp"))
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(folder / "s"))
+    server.listen()
+    hang, written, events = threading.Event(), threading.Event(), []
+
+    def signal_cli():
+        c, _ = server.accept()
+        f = c.makefile("rb")
+        for _ in range(2):                                    # unsubscribeReceive, subscribeCallEvents
+            c.sendall(json.dumps({"id": json.loads(f.readline())["id"], "result": {}}).encode() + b"\n")
+        hang.wait(10)
+        line = json.dumps({"method": "receive", "params": {"x": "y" * 60000}}).encode() + b"\n"
+        for _ in range(100):                                  # far more than a socket holds
+            c.sendall(line)
+        c.sendall(b'{"method": "callEvent", "params": {"result": {"callId": 1}}}\n')
+        written.set()
+
+    threading.Thread(target=signal_cli, daemon=True).start()
+
+    async def go():
+        ready = asyncio.Event()
+
+        async def on_ready():
+            ready.set()
+
+        s = signal_cli_module.SignalCli(folder / "s", events.append, on_ready, lambda: None)
+        t = asyncio.create_task(s.run())
+        await ready.wait()
+        hang.set()
+        assert written.wait(5), "signal-cli is stuck"         # blocks the console's event loop
+        assert events == []
+        await until(lambda: events == [{"callId": 1}])        # and nothing of ours is lost
+        t.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await t
+
+    run(go())
+    server.close()
+    shutil.rmtree(folder)
 
 
 def test_messages_on_the_same_socket_are_ignored_and_not_logged(house, caplog):

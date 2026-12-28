@@ -6623,18 +6623,22 @@ CALLS_DIR = Path(os.environ.get("ALICE_CONSOLE_CALLS_DIR") or HOME / ".local/sta
 _CALLS_TASK: asyncio.Task | None = None
 
 
+async def _calls_known() -> bool:
+    """A status page from before calls ignores ``voice_mode: call`` and would
+    have the turn run like a private one."""
+    r = await (await _chat_client()).get("/api/chat/voice-modes", timeout=5)
+    return r.status_code == 200 and "call" in r.json()["voice_modes"]
+
+
 async def _post_call_message(text: str, thread: str | None, client_id: str) -> None:
+    if not await _calls_known():           # it can be restarted during a call, too
+        raise RuntimeError("the status page doesn't know calls")
     c = await _chat_client()
     r = await c.post("/api/chat", json={
         "key": _status_key(), "text": text, "source": "alice-console", "client_id": client_id,
         "input": "voice", "voice_mode": "call", **({"thread": thread} if thread else {}),
     })
     r.raise_for_status()
-
-
-def _present_in_call(thread: str | None) -> None:
-    """Her answers are heard already: no push notifications meanwhile."""
-    _PUSH.presence.report(thread or str(_load_auth().get("username") or ""), "signal-call", True)
 
 
 @app.on_event("startup")
@@ -6648,11 +6652,13 @@ async def _start_calls() -> None:
     except ImportError as e:                    # a console without the voice stack
         log.info("calls: not available (%s)", e)
         return
-    _CALLS_TASK = asyncio.create_task(Bridge(CALLS_DIR, Deps(
+    bridge = Bridge(CALLS_DIR, Deps(
         post=_post_call_message,
         chat_log=lambda t: CHAT_STATUS_DIR / (f".chat-{t}.jsonl" if t else ".chat.jsonl"),
-        present=_present_in_call,
-    )).run())
+        server_ready=_calls_known,
+    ))
+    _PUSH.heard = bridge.heard
+    _CALLS_TASK = asyncio.create_task(bridge.run())
 
 
 @app.on_event("shutdown")

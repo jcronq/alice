@@ -44,8 +44,8 @@ def build(*, place_call: PlaceCall, hang_up: HangUp) -> list[SdkMcpTool[Any]]:
                 "urgent": {
                     "type": "boolean",
                     "description": (
-                        "Call even at night. Only for an emergency, or when they asked "
-                        "to be called right now. Default false."
+                        "Call even at night: they asked just now to be called right now. "
+                        "Has no effect unless somebody is talking to you. Default false."
                     ),
                 },
             },

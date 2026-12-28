@@ -28,6 +28,11 @@ const SRC = new URL("../../../../web_components/alice_chat/src/", import.meta.ur
 const H = await import(new URL("chat-helpers.js", SRC));
 const T = await import(new URL("turn-machine.js", SRC));
 
+// On the phone a pause of 2.5 s is long. A sentence that sounds finished ends
+// the turn sooner; one that trails off ("and then…") waits as in the console.
+export const CALL_WORD_END_MS = 1500;
+const wordEndMs = (text) => (H.awaitsMore(text) ? T.TM_WORD_END_MS : CALL_WORD_END_MS);
+
 const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply"]);
 
 export class CallTurns {
@@ -45,7 +50,7 @@ export class CallTurns {
 
   step(req) {
     this.fx = [];
-    if (!this.tm) this.tm = T.tmInit({at: req.at, words: true, windowDefaultMs: T.TM_WINDOW_CONV_MS});
+    if (!this.tm) this.tm = T.tmInit({at: req.at, words: true, windowDefaultMs: T.TM_WINDOW_CONV_MS, wordEndMs});
     while (this.timers.length && Math.min(...this.timers) <= req.at) {
       const due = Math.min(...this.timers);
       this.timers = this.timers.filter(x => x !== due);
