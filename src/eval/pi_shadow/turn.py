@@ -387,6 +387,8 @@ def main(job_path: str) -> int:
     # Which of the two it is shows in the fields.
     turn: Job = (Turn if "marker" in job["turn"] else Compaction)(**job["turn"])
     variant = job.get("variant") or turn.variant
+    # If memory gets short, a shadow turn goes before anything of the live system.
+    pathlib.Path("/proc/self/oom_score_adj").write_text("1000")
     confine(write=[str(home.base)])
     tmp = tempfile.mkdtemp(dir=home.run)
     os.environ["TMPDIR"] = tempfile.tempdir = tmp

@@ -131,8 +131,10 @@ class Box:
     def _become(self, processes: int, out: int, notes: int, tell: socket.socket) -> None:
         """In the child: gives up everything, then is the command."""
         os.setpgid(0, 0)
-        with open("/proc/self/oom_score_adj", "w") as fh:
-            fh.write("1000")  # if memory gets short, this goes first and nothing of the live system
+        # If memory gets short, this goes first and nothing of the live system. In a
+        # turn it can't be written any more, but is so already (:mod:`.turn`).
+        with contextlib.suppress(OSError), open("/proc/self/oom_score_adj", "w") as fh:
+            fh.write("1000")
         _prctl(1, signal.SIGKILL)  # when the supervisor dies
         os.chdir(self.request["cwd"])
         null = os.open("/dev/null", os.O_RDONLY)

@@ -236,9 +236,10 @@ def readable_places(home: Home, setup: Setup) -> list[str]:
 
 def shell_for(home: Home, setup: Setup) -> Shell:
     """The same places, without the shadow's own directory (the proxy's key, and
-    this very turn) and the login helpers in git's configuration."""
+    this very turn), Speaking's sessions (her real answer) and the login helpers
+    in git's configuration."""
     user = pathlib.Path.home()
-    never = [str(home.base), str(user / ".gitconfig"), str(user / ".claude")]
+    never = [str(home.base), str(home.sessions), str(user / ".gitconfig"), str(user / ".claude")]
     places = [p for p in readable_places(home, setup) if not within(p, [*never, "/proc"])]
     return Shell(places, bins=[str(user / "alice" / "bin"), str(user / "alice-tools" / "bin")])
 

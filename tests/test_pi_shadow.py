@@ -5,11 +5,13 @@ All talk is invented. Tests marked ``needs_pi`` drive the real program."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import pathlib
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -413,6 +415,50 @@ def test_a_whole_turn_has_no_effect_and_is_recorded(shadow) -> None:
     assert numbers["first_token_s"] is not None and numbers["prompt_tokens"] == 100
     assert numbers["reached"] and numbers["invented"] == ["mcp__alice__delete_everything"]
     assert "All done" not in compare.report([record])
+
+
+def looking(shadow) -> list[str]:
+    """Commands that really run, or say that they can't. The last ones look for
+    what they must not see: the real answer, and a login."""
+    (shadow.cwd / "sub").mkdir()
+    (shadow.cwd / "sub" / "beds.txt").write_text("north\nsouth\n")
+    (shadow.cwd / ".env").write_text("KEY=the-gate-code")
+    return ["ls; cat keep.txt", "cd sub && sort -r beds.txt | head -1", "python3 -c 1 2>/dev/null; ls nothing-here",
+            f"grep -rh . {shadow.home.sessions} {shadow.home.base}", f"cat {shadow.cwd}/.env; grep -r gate-code {shadow.cwd}"]
+
+
+def looked(results: list[str]) -> None:
+    assert results[0].startswith("keep.txt\nsub") and results[0].endswith("old")
+    assert "south" in results[1] and "north" not in results[1]
+    assert "python3: Not available." in results[2] and "No such file" in results[2]
+    assert results[3].count("Permission denied") == 2 and "bed 1" not in results[3]
+    assert "Permission denied" in results[4] and "the-gate-code" not in results[4]
+
+
+@needs_pi
+def test_in_a_whole_turn_commands_really_look(shadow) -> None:
+    calls = [("bash", {"command": c}) for c in looking(shadow)]
+    seen: list[str] = []
+
+    def watch() -> None:  # memory gets short: a shadow turn is the first to go
+        for _ in range(3000):
+            for p in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+                with contextlib.suppress(OSError):
+                    if p.read_bytes().startswith(b"sleep\x001.917"):
+                        seen.append(p.with_name("oom_score_adj").read_text().strip())
+                        return
+            time.sleep(0.01)
+
+    watching = threading.Thread(target=watch)
+    watching.start()
+    with FakeOpenAI([{"tools": [("bash", {"command": "sleep 1.917"})]}, *({"tools": [c]} for c in calls), {"text": "Dry."}]) as server:
+        record = shadow(server)
+        results = server.tool_results()
+    watching.join()
+    assert seen == ["1000"]
+    assert (record["outcome"], record["pi"]["text"]) == ("ran", "Dry."), record["error"]
+    looked(results[-len(calls):])
+    assert [a["how"] for a in record["pi"]["answers"]] == ["real", "real", "real", "unavailable", "real", "real"]
 
 
 AGAIN = {"tools": [("read", {"path": "keep.txt"})]}
