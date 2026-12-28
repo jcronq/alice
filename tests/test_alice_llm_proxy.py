@@ -5,6 +5,7 @@ prompt here is synthetic."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import json
 import socket
@@ -437,6 +438,293 @@ def test_affinity_falls_back_when_sticky_slot_externally_busy(stack):
     assert row["affinity"] == "moved"
 
 
+# ───────────────────────── backend restarts, leaks ─────────────────────────
+
+
+class RestartableLlama:
+    """Bare-socket llama-server that can die in mid-stream and come back on
+    the same port. Task ids start again with every new process."""
+
+    def __init__(self) -> None:
+        self.port = _free_port()
+        self.prompt_tokens = 40
+        self.hang = False  # stream one chunk, then nothing
+        self.start()
+
+    def start(self) -> None:
+        self.tasks: list[int | None] = [None, None]
+        self.running = [0, 0]
+        self.next_task = 0
+        self.conns: list[socket.socket] = []
+        self.sock = socket.create_server(("127.0.0.1", self.port))
+        threading.Thread(target=self._accept, args=(self.sock,), daemon=True).start()
+
+    def kill(self) -> None:
+        for c in (self.sock, *self.conns):
+            with contextlib.suppress(OSError):
+                c.shutdown(socket.SHUT_RDWR)
+        self.sock.close()
+
+    def _accept(self, sock) -> None:
+        while True:
+            try:
+                c, _ = sock.accept()
+            except OSError:
+                return
+            self.conns.append(c)
+            threading.Thread(target=self._serve, args=(c,), daemon=True).start()
+
+    def _serve(self, c) -> None:
+        with contextlib.suppress(OSError, ValueError), c, c.makefile("rb") as f:
+            line = f.readline()
+            size = 0
+            while (h := f.readline().strip().lower()) != b"":
+                if h.startswith(b"content-length:"):
+                    size = int(h.split(b":")[1])
+            head = b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
+            if line.startswith(b"GET"):
+                slots = []
+                for i in (0, 1):
+                    s = {"id": i, "is_processing": self.running[i] > 0}
+                    if self.tasks[i] is not None:
+                        s["id_task"] = self.tasks[i]
+                    slots.append(s)
+                data = json.dumps(slots).encode()
+                c.sendall(head + b"Content-Length: %d\r\n\r\n" % len(data) + data)
+                return
+            slot = json.loads(f.read(size))["id_slot"]
+            running = self.running
+            running[slot] += 1
+            self.next_task += 1
+            self.tasks[slot] = self.next_task
+            c.sendall(
+                head + b"Content-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n"
+            )
+            usage = {"prompt_tokens": self.prompt_tokens, "completion_tokens": 1}
+            for obj in (
+                {"choices": [{"delta": {"content": "t0"}}]},
+                {"choices": [], "usage": usage},
+            ):
+                d = f"data: {json.dumps(obj)}\n\n".encode()
+                c.sendall(b"%x\r\n" % len(d) + d + b"\r\n")
+                if self.hang:
+                    c.recv(1)  # until killed or the client goes
+                    running[slot] -= 1
+                    return
+            c.sendall(b"0\r\n\r\n")
+            running[slot] -= 1
+
+
+@pytest.fixture
+def restartable(tmp_path):
+    llama = RestartableLlama()
+    cfg = config_mod.parse_config(
+        {
+            "backends": {
+                "swift": {
+                    "url": f"http://127.0.0.1:{llama.port}",
+                    "slots": 2,
+                    "affinity": True,
+                }
+            },
+            "models": [{"name": "qwen-local", "backend": "swift"}],
+            "affinity": {"wait_s": 1.0, "poll_s": 0.05},
+        }
+    )
+    app = proxy_app.create_app(
+        cfg=cfg,
+        data_dir=tmp_path / "data",
+        master_key=KEY,
+        auth_file=tmp_path / "auth.json",
+        public_url="http://proxy.test",
+    )
+    with _Server(app) as px:
+        yield llama, f"http://127.0.0.1:{px.port}", app.state.proxy
+    llama.kill()
+
+
+def _conv(name, **kw):
+    return _chat(
+        stream=True, messages=[{"role": "user", "content": f"synthetic {name}"}], **kw
+    )
+
+
+def _ask(base, name, timeout=5.0):
+    return httpx.post(
+        f"{base}/v1/chat/completions", json=_conv(name), headers=AUTH, timeout=timeout
+    )
+
+
+def _fill_both_slots(llama, base, pool):
+    llama.prompt_tokens = 100_000
+    for name in ("big one", "big two"):
+        assert _ask(base, name).status_code == 200
+    assert pool.value == [100_001, 100_001]
+    llama.prompt_tokens = 40
+
+
+def test_restart_between_requests_drops_protection_of_dead_caches(restartable, caplog):
+    """The outage of 2026-12-28: both slots owned by big conversations, the
+    backend was restarted while nobody asked, and every later small request
+    waited longer for the dead caches than its client had patience."""
+    llama, base, proxy = restartable
+    pool = proxy.pools["swift"]
+    _fill_both_slots(llama, base, pool)
+    httpx.get(f"{base}/api/v1/slots")  # the proxy has seen the task ids
+    llama.kill()
+    llama.start()
+    t0 = time.monotonic()
+    r = _ask(base, "small")
+    assert r.status_code == 200
+    assert time.monotonic() - t0 < 0.9  # not even the stickiness wait
+    row = _wait_status(base, r.headers["x-request-id"], "ok")
+    assert row["affinity"] == "new" and row["wait_s"] < 0.9
+    lines = [x.getMessage() for x in caplog.records if "slot state" in x.getMessage()]
+    assert len(lines) == 1 and "backend restarted" in lines[0]
+    assert "synthetic" not in lines[0]
+
+
+def test_backend_dies_in_mid_stream_and_comes_back(restartable):
+    llama, base, proxy = restartable
+    pool = proxy.pools["swift"]
+    _fill_both_slots(llama, base, pool)
+    llama.hang = True
+    with httpx.stream(
+        "POST", f"{base}/v1/chat/completions", json=_conv("big one"), headers=AUTH
+    ) as r:
+        rid = r.headers["x-request-id"]
+        chunks = r.iter_raw()
+        next(chunks)
+        assert sum(pool.inflight) == 1
+        llama.kill()
+        for _ in chunks:
+            pass
+    assert "stream broke" in _wait_status(base, rid, "error")["error"]
+    assert pool.owner == [None, None] and pool.inflight == [0, 0]
+    assert _ask(base, "small").status_code == 502  # at once, not after a wait
+    assert pool.owner == [None, None] and pool.inflight == [0, 0]
+    llama.hang = False
+    llama.start()
+    t0 = time.monotonic()
+    assert _ask(base, "small").status_code == 200
+    assert time.monotonic() - t0 < 0.9
+
+
+def test_client_that_leaves_while_waiting_holds_nothing(restartable):
+    llama, base, proxy = restartable
+    pool = proxy.pools["swift"]
+    llama.running[:] = [1, 1]  # someone else's requests
+    with pytest.raises(httpx.ReadTimeout):
+        _ask(base, "small", timeout=0.4)
+    deadline = time.time() + 5
+    while proxy.inflight and time.time() < deadline:
+        time.sleep(0.02)
+    row = httpx.get(f"{base}/api/v1/requests/recent").json()["rows"][0]
+    assert row["status"] == "cancelled" and row["slot"] is None
+    assert row["error"] == "client disconnected while waiting for a slot"
+    assert row["wait_s"] >= 0.3
+    assert pool.inflight == [0, 0]
+
+
+def _direct(tmp_path, upstream):
+    """A Proxy without a server, for steps a real client can't time."""
+    cfg = config_mod.parse_config(
+        {
+            "backends": {"b": {"url": "http://llama", "slots": 2, "affinity": True}},
+            "models": [{"name": "qwen-local", "backend": "b"}],
+        }
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+    app = proxy_app.create_app(
+        cfg, tmp_path / "d", KEY, tmp_path / "auth.json", "http://p", client
+    )
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "query_string": b"",
+        "headers": [(b"authorization", f"Bearer {KEY}".encode())],
+        "client": ("127.0.0.1", 1),
+    }
+    return app.state.proxy, scope
+
+
+def _receiver(body, gone):
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": json.dumps(body).encode()}
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    return receive
+
+
+def test_cancelled_right_after_taking_a_slot_frees_it(tmp_path):
+    async def go():
+        proxy, scope = _direct(tmp_path, lambda r: httpx.Response(200, json=[]))
+        pool = proxy.pools["b"]
+        real = pool.acquire
+        task = None
+
+        async def acquire(key, est):
+            lease = await real(key, est)
+            task.cancel()  # lands between acquire and dispatch
+            return lease
+
+        pool.acquire = acquire
+        req = Request(scope, _receiver(_chat(), asyncio.Event()))
+        task = asyncio.create_task(proxy.handle(req, "chat/completions"))
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert pool.stats == {"new": 1}
+        assert pool.inflight == [0, 0] and not proxy.inflight
+
+    asyncio.run(go())
+
+
+def test_client_gone_before_the_first_chunk_frees_the_slot(tmp_path):
+    def upstream(req):
+        if req.url.path == "/slots":
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, content=b"data: [DONE]\n\n")
+
+    async def go():
+        proxy, scope = _direct(tmp_path, upstream)
+        pool = proxy.pools["b"]
+        gone = asyncio.Event()
+        receive = _receiver(_chat(stream=True), gone)
+        resp = await proxy.handle(Request(scope, receive), "chat/completions")
+        assert pool.inflight != [0, 0]
+
+        async def send(_msg):
+            raise OSError("client gone")
+
+        gone.set()
+        with contextlib.suppress(Exception):
+            await resp(scope, receive, send)
+        assert pool.inflight == [0, 0] and not proxy.inflight
+
+    asyncio.run(go())
+
+
+def test_client_chosen_slot_does_not_free_somebody_elses(stack):
+    _, base, app, _ = stack
+    pool = app.state.proxy.pools["swift"]
+    held = pool._take(0, "someone", "new")
+    for slot in (held.slot, 7):
+        r = httpx.post(
+            f"{base}/v1/chat/completions", json=_chat(id_slot=slot), headers=AUTH
+        )
+        assert r.status_code == 200
+    assert pool.inflight[held.slot] == 1
+    assert not app.state.proxy.inflight
+
+
 # ───────────────────────── SlotPool unit ─────────────────────────
 
 
@@ -455,17 +743,17 @@ def _pool(busy=None, n=2):
 def test_pool_new_key_takes_cheapest_free_slot():
     async def go():
         pool, _ = _pool()
-        s_big, d = await pool.acquire("big")
-        assert d == "new"
-        pool.release(s_big, "big", 100_000)
-        s_aux, d = await pool.acquire("aux1")
-        assert s_aux != s_big
-        pool.release(s_aux, "aux1", 500)
-        s_aux2, _ = await pool.acquire("aux2")
-        assert s_aux2 == s_aux  # evicts the cheap cache, not the big one
-        pool.release(s_aux2, "aux2", 300)
-        s, d = await pool.acquire("big")
-        assert (s, d) == (s_big, "hit")
+        big = await pool.acquire("big")
+        assert big.decision == "new"
+        pool.release(big, 100_000)
+        aux = await pool.acquire("aux1")
+        assert aux.slot != big.slot
+        pool.release(aux, 500)
+        aux2 = await pool.acquire("aux2")
+        assert aux2.slot == aux.slot  # evicts the cheap cache, not the big one
+        pool.release(aux2, 300)
+        again = await pool.acquire("big")
+        assert (again.slot, again.decision) == (big.slot, "hit")
 
     asyncio.run(go())
 
@@ -473,17 +761,18 @@ def test_pool_new_key_takes_cheapest_free_slot():
 def test_pool_waits_for_sticky_then_moves():
     async def go():
         pool, st = _pool()
-        s, _ = await pool.acquire("a")
-        pool.release(s, "a", 1000)
-        st["busy"][s] = True
+        first = await pool.acquire("a")
+        pool.release(first, 1000)
+        st["busy"][first.slot] = True
         t0 = time.monotonic()
-        s2, d = await pool.acquire("a")
-        assert d == "moved" and s2 != s
+        second = await pool.acquire("a")
+        assert second.decision == "moved" and second.slot != first.slot
         assert time.monotonic() - t0 >= 0.1
         # mapping follows the conversation to its new slot
-        pool.release(s2, "a", 1000)
-        st["busy"][s] = False
-        assert (await pool.acquire("a")) == (s2, "hit")
+        pool.release(second, 1000)
+        st["busy"][first.slot] = False
+        third = await pool.acquire("a")
+        assert (third.slot, third.decision) == (second.slot, "hit")
 
     asyncio.run(go())
 
@@ -491,13 +780,14 @@ def test_pool_waits_for_sticky_then_moves():
 def test_pool_all_busy_queues_on_cheapest_slot():
     async def go():
         pool, st = _pool()
-        big, _ = await pool.acquire("big", est_tokens=50_000)
-        aux, _ = await pool.acquire("aux0", est_tokens=500)
+        big = (await pool.acquire("big", est_tokens=50_000)).slot
+        aux = (await pool.acquire("aux0", est_tokens=500)).slot
         assert aux != big
         st["busy"] = [True, True]
         t0 = time.monotonic()
-        s, d = await pool.acquire("aux1", est_tokens=500)
-        assert d == "queued" and s == aux  # never queue small work on big cache
+        got = await pool.acquire("aux1", est_tokens=500)
+        assert got.decision == "queued"
+        assert got.slot == aux  # never queue small work on big cache
         assert time.monotonic() - t0 >= 0.5
         # the big conversation keeps its slot ownership
         assert pool.sticky_slot("big") == big
@@ -508,40 +798,123 @@ def test_pool_all_busy_queues_on_cheapest_slot():
 def test_pool_small_request_waits_rather_than_evict_big_cache():
     async def go():
         pool, st = _pool()
-        big, _ = await pool.acquire("big", est_tokens=50_000)
-        pool.release(big, "big", 50_000)
-        aux, _ = await pool.acquire("aux0", est_tokens=500)  # stays in flight
-        st["busy"][aux] = True
+        big = await pool.acquire("big", est_tokens=50_000)
+        pool.release(big, 50_000)
+        aux = await pool.acquire("aux0", est_tokens=500)  # stays in flight
+        st["busy"][aux.slot] = True
 
-        async def free_aux_later():
-            await asyncio.sleep(0.15)
-            pool.release(aux, "aux0", 600)
-            st["busy"][aux] = False
+        async def free_aux_soon():
+            await asyncio.sleep(0.05)
+            pool.release(aux, 600)
+            st["busy"][aux.slot] = False
 
-        t = asyncio.create_task(free_aux_later())
-        s, d = await pool.acquire("aux1", est_tokens=500)
+        t = asyncio.create_task(free_aux_soon())
+        got = await pool.acquire("aux1", est_tokens=500)
         await t
-        assert (s, d) == (aux, "new")  # waited for the cheap slot
-        pool.release(s, "aux1", 600)
-        # if the cheap slot never frees, evict after protect_wait_s
-        st["busy"][aux] = True
-        pool.inflight[aux] += 1
-        s, d = await pool.acquire("aux2", est_tokens=500)
-        assert (s, d) == (big, "evict")
+        assert (got.slot, got.decision) == (aux.slot, "new")  # waited for it
+        # still running: after the short wait, evict the idle big cache
+        st["busy"][aux.slot] = True
+        got = await pool.acquire("aux2", est_tokens=500)
+        assert (got.slot, got.decision) == (big.slot, "evict")
 
     asyncio.run(go())
+
+
+def test_pool_does_not_evict_between_two_turns_of_a_conversation():
+    async def go():
+        pool, st = _pool()
+        st["busy"][1] = True
+        lease = await pool.acquire("big", est_tokens=50_000)
+        waiter = asyncio.create_task(pool.acquire("aux", est_tokens=500))
+        st["busy"][0] = True
+        await asyncio.sleep(0.15)  # past wait_s
+        st["busy"][0] = False
+        pool.release(lease, 50_000)
+        await asyncio.sleep(0.04)  # a gap between two turns
+        assert not waiter.done()
+        assert (await pool.acquire("big", 50_000)).decision == "hit"
+        st["busy"][0] = True
+        waiter.cancel()
+
+    asyncio.run(go())
+
+
+def test_pool_wait_for_a_free_slot_ignores_the_cache_size():
+    """However big the idle caches are, a client that gives up after 30 s
+    gets one of the slots."""
+
+    async def go():
+        pool, _ = _pool()
+        for k in ("a", "b"):
+            pool.release(await pool.acquire(k, est_tokens=90_000), 1_000_000)
+        t0 = time.monotonic()
+        got = await pool.acquire("small", est_tokens=500)
+        assert got.decision == "evict"
+        assert time.monotonic() - t0 < 0.3
+
+    asyncio.run(go())
+    shipped = affinity.SlotPool(2, None)
+    assert shipped.wait_s <= shipped.protect_wait_s <= 10
+
+
+def test_pool_believes_the_server_over_its_own_count():
+    async def go():
+        pool, st = _pool()
+        lost = [await pool.acquire("a"), await pool.acquire("b")]
+        got = await pool.acquire("c")  # server says: both idle
+        assert got.decision == "new"
+        # late releases of the dropped leases don't touch the new one
+        for x in lost:
+            pool.release(x, 5)
+        assert pool.inflight[got.slot] == 1
+        pool.release(got, 5)
+        pool.release(got, 5)
+        assert pool.inflight == [0, 0]
+
+    asyncio.run(go())
+
+
+def test_pool_resets_when_task_ids_start_again(caplog):
+    async def go():
+        pool, _ = _pool()
+        pool.backend_report([None, None])
+        pool.release(await pool.acquire("a", 50_000), 50_000)
+        pool.backend_report([7, None])
+        pool.backend_report([7, 9])
+        pool.backend_report([12, 9])
+        assert pool.value[0] == 50_000 and not caplog.records
+        old = await pool.acquire("a", 50_000)
+        pool.backend_report([None, 3])
+        assert pool.owner == [None, None]
+        assert pool.inflight == pool.value == [0, 0]
+        new = await pool.acquire("b")
+        pool.release(old, 50_000)
+        assert pool.inflight[new.slot] == 1 and pool.value[0] == 0
+        pool.release(new, 1)
+        # an outage logs once, however many requests run into it
+        for _ in range(3):
+            pool.backend_down("backend unreachable")
+            pool.release(await pool.acquire("b"), None)
+        pool.backend_report([None, None])
+        assert pool.owner == [None, None]
+
+    asyncio.run(go())
+    lines = [r.getMessage() for r in caplog.records]
+    assert len(lines) == 2
+    assert "backend restarted (forgot 1 owned slots, 50000 cached" in lines[0]
+    assert "backend unreachable" in lines[1]
 
 
 def test_pool_big_new_conversation_may_take_any_free_slot():
     async def go():
         pool, _ = _pool()
-        a, _ = await pool.acquire("a", est_tokens=20_000)
-        pool.release(a, "a", 20_000)
-        b, _ = await pool.acquire("b", est_tokens=30_000)
-        pool.release(b, "b", 30_000)
-        assert a != b
-        c, d = await pool.acquire("c", est_tokens=40_000)
-        assert d == "new" and c == a  # cheapest of the two
+        a = await pool.acquire("a", est_tokens=20_000)
+        pool.release(a, 20_000)
+        b = await pool.acquire("b", est_tokens=30_000)
+        pool.release(b, 30_000)
+        assert a.slot != b.slot
+        c = await pool.acquire("c", est_tokens=40_000)
+        assert c.decision == "new" and c.slot == a.slot  # cheapest of the two
 
     asyncio.run(go())
 
@@ -562,8 +935,8 @@ def test_estimate_tokens_ignores_image_payloads():
 def test_pool_concurrent_acquires_get_distinct_slots():
     async def go():
         pool, _ = _pool()
-        (a, _), (b, _) = await asyncio.gather(pool.acquire("p"), pool.acquire("q"))
-        assert a != b
+        a, b = await asyncio.gather(pool.acquire("p"), pool.acquire("q"))
+        assert a.slot != b.slot
 
     asyncio.run(go())
 
@@ -680,7 +1053,9 @@ def test_client_name_ua_rules_split_two_callers_on_one_ip():
 def test_client_name_explicit_header_wins_and_is_sanitised():
     cfg = _attr_cfg()
     ip = "10.20.30.199"
-    assert cfg.client_name(ip, "OpenAI/Python 2.54.0", "Bazzite Alice") == "Bazzite Alice"
+    assert (
+        cfg.client_name(ip, "OpenAI/Python 2.54.0", "Bazzite Alice") == "Bazzite Alice"
+    )
     assert cfg.client_name("10.9.9.9", None, "  probe \x00") == "probe"
     assert cfg.client_name(ip, "OpenAI/JS 6", "   ") == "Bazzite Alice"
     assert len(cfg.client_name(ip, None, "x" * 500)) == 60
