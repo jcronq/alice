@@ -148,7 +148,28 @@ SCENARIOS: dict[str, list[dict]] = {
     ],
     "barge_by_words": [
         *REPLYING, {"type": "vad_start", "at": 6000},
-        P(6400, [("wait", 6100, 6350)], start=6000),
+        P(6400, [("wait", 6100, 6350)], start=6000), P(6500, [("wait", 6100, 6350)], start=6000),
+    ],
+    **{f"over_her_{name}": [
+        *REPLYING, {"type": "interrupt", "is": how}, {"type": "vad_start", "at": 6000, "voice": voice},
+        *[P(6300 + 100 * n, [(w, 6100 + 100 * i, 6190 + 100 * i) for i, w in enumerate(heard.split())], start=6000)
+          for n, heard in enumerate(looks)],
+        *([{"type": "vad_end", "at": 6900}, P(7300, [(w, 6100, 6200) for w in looks[-1].split()], start=6000)] if ends else []),
+    ] for name, how, voice, looks, ends in (
+        ("one_word", "word", True, ["", "to", "tuesday", "tuesday is"], False),
+        ("misheard_once", "word", True, ["folks", "okay", "okay"], False),
+        ("two_words", "words:2", True, ["tuesday", "tuesday", "tuesday is", "tuesday is better"], False),
+        ("unknown_setting", "loud", True, ["tuesday", "tuesday"], False),
+        ("a_noise", "voice", False, ["", ""], True),
+        ("a_voice", "voice", True, ["", "tuesday", "tuesday"], False),
+        ("a_voice_no_words", "voice", True, ["", ""], True),
+    )},
+    "one_short_word": [
+        *REPLYING, {"type": "vad_start", "at": 6000},
+        *[{**P(t, [("why", 6100, 6300)], start=6000), "spans": [], "tail": 1} for t in (6400, 6500)],
+        {"type": "vad_end", "at": 6350}, {**P(6800, [("why", 6100, 6300)], start=6000), "spans": [], "tail": 1},
+        {"type": "clip_transcribed", "at": 7000, "capture_start": 6000, "text": "Why?", "speaker": "jason",
+         "confidence": "high", "token": "t9"}, {"type": "fire", "at": 9900},
     ],
     "barge_breathing_restores": [
         *REPLYING, {"type": "vad_start", "at": 6000},
@@ -236,6 +257,7 @@ for (const [name, evs] of Object.entries(scen)) {
     }
   };
   for (const ev of evs) {
+    if (ev.type === "interrupt") { st = {...st, interrupt: ev.is}; continue; }
     if (ev.type === "fire") {
       const due = armed.filter(a => a <= ev.at).sort((a, b) => a - b);
       armed = armed.filter(a => a > ev.at);
@@ -453,7 +475,7 @@ def test_breath_at_deadline_does_not_hold_the_send(out):
 def test_words_while_thinking_cut_on_the_partial(out):
     o = out["words_while_thinking"]
     cut = _fx(o, "cut")
-    assert len(cut) == 1 and cut[0]["_at"] == 4800              # three words ("and the" may be a cough), no wait for STT
+    assert len(cut) == 1 and cut[0]["_at"] == 5200              # "and the" may be a cough; "fan" twice; no wait for STT
     sends = _fx(o, "send")
     assert [s["text"] for s in sends] == ["Turn off.", "And the fan."] and sends[1]["_at"] == 7400
     assert sends[1]["tokens"] == [{"token": "t2", "inherit": None}]
@@ -464,7 +486,29 @@ def test_barge_confirmed_by_partial_words(out):
     o = out["barge_by_words"]
     assert [e["_at"] for e in _fx(o, "duck")] == [6000]
     st = _fx(o, "stop_tts")
-    assert len(st) == 1 and st[0]["_at"] == 6400 and st[0]["why"] == "barge-in"
+    assert len(st) == 1 and st[0]["_at"] == 6500 and st[0]["why"] == "barge-in"
+
+
+@pytest.mark.parametrize("name,duck,stopped_at", [
+    ("one_word", False, 6500),              # the second look with a word in it ("to", then "tuesday")
+    ("misheard_once", False, None),         # half an "okay"
+    ("two_words", False, 6600),
+    ("unknown_setting", False, 6400),
+    ("a_noise", None, None),                # not even quieter
+    ("a_voice", True, 6500),                # silent from the start…
+    ("a_voice_no_words", True, None),       # …and she goes on
+])
+def test_what_stops_her_is_a_setting(out, name, duck, stopped_at):
+    o = out[f"over_her_{name}"]
+    assert [e["silent"] for e in _fx(o, "duck")] == ([] if duck is None else [duck])
+    assert [e["_at"] for e in _fx(o, "stop_tts")] == ([stopped_at] if stopped_at else [])
+    assert bool(_fx(o, "unduck")) == name.startswith(("a_noise", "a_voice_no"))
+
+
+def test_one_short_word_is_heard_again_and_not_dropped(out):
+    o = out["one_short_word"]
+    assert [e["_at"] for e in _fx(o, "stop_tts")] == [6500] and _fx(o, "finalize")[-1]["_at"] == 6800
+    assert _fx(o, "send")[-1]["text"] == "Why?" and not _fx(o, "cancel_stream")
 
 
 def test_barge_breathing_restores(out):
@@ -516,3 +560,23 @@ def test_partial_event_counts_only_committed_words(out):
     assert e["spans"] == [[4800, 5000], [5100, 5400]]           # "the" not committed yet
     assert e["tail"] == 1                                        # "the" pending; "um" is a filler
     assert e["covered_at"] == 5500 and e["text"] == "turn off the um"
+
+
+PAUSE = """
+globalThis.HTMLElement = class {}; const made = {};
+globalThis.customElements = {define: (n, c) => { made[n] = c; }, get: n => made[n]};
+await import(%s);
+const chat = made["alice-chat"].prototype, log = [];
+const audio = {volume: 1, paused: false, currentTime: 2, pause() { this.paused = true; log.push(["pause", this.volume]); },
+               play() { this.paused = false; log.push(["play", this.currentTime]); return Promise.resolve(); }};
+const el = {_audio: audio, _speakingNow: true, _applyDuck: chat._applyDuck};
+chat._duckSpeech.call(el, true, true); chat._duckSpeech.call(el, false);
+chat._duckSpeech.call(el, true, false); log.push(audio.volume); chat._duckSpeech.call(el, false); log.push(audio.volume);
+console.log(JSON.stringify(log));
+"""
+
+
+def test_the_browser_pauses_her_or_makes_her_quieter():
+    r = subprocess.run(["node", "--input-type=module"], input=PAUSE % json.dumps((SRC / "alice-chat.js").as_uri()),
+                       capture_output=True, text=True, timeout=30, check=False)
+    assert json.loads(r.stdout) == [["pause", 1], ["play", 0], 0.3, 1], r.stderr

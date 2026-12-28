@@ -295,9 +295,10 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 - **She answers what you are saying, not what you said.** Speak while she is
   thinking or answering, and she is quiet and stops. What you add goes to her
   together with whatever she hasn't answered yet, and with how much of her answer
-  you heard. You get one answer, to all of it. "Stop", "wait" and "no" cut in at
-  once, anything else after two words; "mhm", "yeah, okay", a cough or a noise
-  don't. If it turns out that you said nothing after all, she goes on.
+  you heard. You get one answer, to all of it. Your first real word stops her, while
+  you are still speaking; "mhm", "yeah, okay", a cough or a noise don't. If it turns
+  out that you said nothing after all, she goes on with the sentence she was in. What
+  stops her can be changed, see [below](#what-stops-her).
 - If she was in the middle of doing something (a message, a job) when you spoke,
   that is finished first, for up to three seconds. It isn't undone, and she is told
   that it is done, or that she has to check.
@@ -342,6 +343,50 @@ calls: times {"turn": 1, "pause_ms": 1130, "words_ms": 210, "post_ms": 12, "wake
 if the answer was never heard: `overtaken` (they said more) or
 `unanswered` (the call ended first). Other lines say how long after the first ring
 the call was accepted and connected, and when the greeting began.
+
+## What stops her
+
+One setting, for calls and for conversation mode in the browser. It counts from the
+next call or conversation, without a restart:
+
+```bash
+apps/alice-console/scripts/interrupt.sh aimax1            # what is it now?
+apps/alice-console/scripts/interrupt.sh aimax1 voice      # change it
+```
+
+It is `"interrupt"` in the console's `voice.json`, next to `auth.json`.
+
+| `interrupt` | She stops |
+|---|---|
+| `word` (default) | at your first word that isn't "mhm", "yeah, okay" or the like |
+| `words:2` | at the second one; "stop", "wait" and "no" at once |
+| `voice` | at any voice that isn't hers, before a word is known. She goes on with the sentence if nothing comes of it. For four seconds after such a mistake only words count |
+
+Measured on simulated calls, with computer voices and recorded household noises; real
+ones will differ:
+
+| | `word` | `voice` |
+|---|---|---|
+| From the start of your voice until the phone is silent | 0.75 s (9 in 10 under 0.95) | 0.4 s (9 in 10 under 0.65) |
+| "Okay", "yeah" or "mhm" stops her | 1 in 13 | 9 in 10 at the ear, 4 in 10 on speaker |
+| A cough, laugh, dog, knock, … near the phone stops her | 1 in 16 | 1 in 3, across the room 1 in 8 |
+| Her own voice from the phone's speaker stops her | not in 12 minutes | about once a minute at first, on speaker |
+
+After an "mhm" with `voice` she is silent for about 1.7 s. `words:2` takes 1 s and lets
+no fewer noises through than `word`. If a phone hardly cancels her voice at all, about
+half of your interruptions get lost, with either setting: turn its volume down.
+
+With `word`, two looks in a row at what you have said so far have to find a word. The
+first look often takes half an "okay" for another word. She gets quieter as soon as a
+voice is heard, but not for a mere noise.
+
+How it works on the phone: Silero's voice detection knows a voice from a noise after
+about 0.1 s (`calls/ear.py`). Some of her own voice comes back from a phone on speaker;
+how loud it does is learned during the call, and her own words are taken out of what is
+heard. For the first moments the recogniser is asked every 0.1 s (`stream_stt.py`). What
+she had said ahead is taken back from signal-call-tunnel by writing over it
+(`calls/audio.py`), so nothing is left to be played but what is on its way to the phone.
+In the browser it is loudness that opens the ears, after 0.3 s.
 
 ## A quick one in front (experimental, off by default)
 
@@ -405,7 +450,7 @@ Python has to play it, the browser plays by itself and gets the words as a draft
 its live stream (`calls/live.py`). The phone waits 1.1 seconds after a finished
 sentence, the browser 2.5. The phone greets, fills silence and hangs up. On an iPhone
 the browser can't make her voice quieter while it is unclear whether you are
-interrupting. A list or table is rewritten for the ear by a model in the browser;
+interrupting (with `"interrupt": "voice"` it can: she pauses). A list or table is rewritten for the ear by a model in the browser;
 on the phone that would take too long.
 
 In the browser all of this needs calls to be switched on (the two sockets), not a

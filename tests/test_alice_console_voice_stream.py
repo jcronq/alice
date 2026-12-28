@@ -209,6 +209,26 @@ def client(monkeypatch, tmp_path):
         main.app.dependency_overrides.pop(main.require_session, None)
 
 
+def test_looks_in_between_commit_nothing():
+    s = stream.StreamSession("a", voice.FakeSTT(), vad.FakeVAD())
+    s.eager = True
+    s.add(pcm16(tone(300, 0.62)))
+    assert s.due() and s.partial()["stable"] == 0               # a pass
+    s.add(pcm16(tone(300, 0.05)))
+    assert not s.due()
+    s.add(pcm16(tone(300, 0.28)))
+    before = (list(s.committed), s.tail, s.partial_n)
+    assert s.due()
+    look = s.partial()
+    assert len(look["words"]) > len(before[1]) and look["stable"] == 0 and (s.committed, s.tail, s.partial_n) == before
+    s.add(pcm16(tone(300, 0.2)))
+    assert s.partial()["stable"] > 0                            # the next pass is on time
+    s.add(pcm16(tone(300, 1.2)))
+    s.partial()
+    s.add(pcm16(tone(300, 0.2)))
+    assert not s.due()                                          # only in the first moments
+
+
 def _recv_until(ws, kind):
     seen = []
     while True:
@@ -233,6 +253,15 @@ def test_ws_stream_partials_then_final_pass(client):
         # the /transcribe pipeline's own shape: text, ms, speech_s
         assert r["text"] == "hello alice this is a voice test" and "ms" in r and "speech_s" in r
         assert any(m["type"] == "partial" and m["words"] for m in seen + [p])
+
+
+def test_ws_says_first_what_stops_her(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(voice, "SETTINGS_FILE", tmp_path / "voice.json")
+    for saved, is_ in ((None, "word"), ('{"interrupt": "voice"}', "voice"), ("{broken", "word")):
+        if saved:
+            voice.SETTINGS_FILE.write_text(saved)
+        with client.websocket_connect("/api/voice/stream") as ws:
+            assert json.loads(ws.receive_text()) == {"type": "settings", "interrupt": is_}
 
 
 def test_ws_scream_only_stream_has_no_words_and_final_is_noise(client):
