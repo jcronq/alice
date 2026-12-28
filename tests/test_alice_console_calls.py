@@ -1109,7 +1109,8 @@ def test_she_is_told_at_once_that_something_was_said(house):
             await h.answered(line)
             line.say(tone(1.6))
             await until(lambda: h.posts)
-            assert json.loads(await asyncio.wait_for(asyncio.get_running_loop().sock_recv(daemon, 999), 1)) == {"op": "wake"}
+            for op in ("talk", "wake"):                       # somebody is on the phone; they said something
+                assert json.loads(await asyncio.wait_for(asyncio.get_running_loop().sock_recv(daemon, 999), 1)) == {"op": op}
             daemon.close()                                    # restarting: the call goes on without
             line.say(tone(1.6))
             await until(lambda: len(h.posts) == 2)
@@ -1133,7 +1134,7 @@ class Daemon:
         with contextlib.suppress(BlockingIOError):
             while True:
                 self.got.append(json.loads(self.sock.recv(999)))
-        return [m for m in self.got if m["op"] != "wake"]
+        return [m for m in self.got if m["op"] not in ("wake", "talk")]
 
 
 @pytest.fixture
