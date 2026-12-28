@@ -181,7 +181,7 @@ def refused(done: subprocess.CompletedProcess) -> str:
 def test_update_leaves_soul_pages_to_their_owner(world: World, has_pages: bool) -> None:
     """Only a new mind gets the starter pages and has them switched on."""
     world.install()
-    shutil.rmtree(world.mind / "soul")
+    shutil.rmtree(world.mind / "soul", ignore_errors=True)
     (world.mind / "config/alice.config.json").unlink()
     if has_pages:
         (world.mind / "soul/people").mkdir(parents=True)

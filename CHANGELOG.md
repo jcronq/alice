@@ -48,7 +48,8 @@ take her out of group chats. Alice on Claude was not affected.
   one for everywhere, one for company, and one per person that is used only when
   they are alone with her. She writes them herself, from what she notices, and
   doesn't ask you first; you can read, change or undo them at any time. On for
-  new installs. If you are updating, they stay off until you turn them on; see
+  new installs. If you are updating, they stay off until you turn them on. They
+  stay on your computer and are not in the git backup of her mind; see
   `docs/user/optional-features.md`.
 - **She can work for more than one person.** List their names under
   `agent.works_for` in `personae.yml` in her mind and restart her. Until you do,

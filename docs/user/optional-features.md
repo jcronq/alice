@@ -90,14 +90,35 @@ so that there is one place for this. All of that counts from her next turn,
 without a restart. A page is about 2,500 bytes at most; a longer one is cut at a
 paragraph, with a warning in the log.
 
-To undo a change: her mind is a git repository on a normal install, and changes
-to these pages are saved in it every 15 minutes.
+**Where they are.** In `~/alice/data/alice-mind/soul/`, on the computer she runs
+on. Like everything she reads, their text goes to the AI model she uses. They
+are not in the git backup of her mind, so if you push that to GitHub, they don't
+go along. A copy of her mind made with `git clone`
+doesn't have them either: copy the folder yourself if you move her or want a
+backup. `alice-update` does include them in the backups it keeps on the same
+computer.
+
+To undo a change, use the folder's own history. It is saved every 15 minutes and
+never sent anywhere:
 
 ```bash
-cd ~/alice/data/alice-mind
-git log -p -- soul                          # what changed, and when
-git checkout <commit> -- soul/core.md       # back to how it was then
+cd ~/alice/data/alice-mind/soul
+git log -p                            # what changed, and when
+git checkout <commit> -- core.md      # back to how it was then
 ```
+
+If you turned soul pages on before 0.43.0 came out, they may be in the mind's
+repository already. `git ls-files soul` in `~/alice/data/alice-mind` lists what
+is; Alice tells you too. New changes are no longer added. To take the pages out
+and keep the files, run this there, on the computer she runs on:
+
+```bash
+git rm -r -q --cached soul && git commit -q -m "Soul pages stay local" && git push
+```
+
+Older versions stay in the history, also on GitHub. Removing those means
+rewriting the history, for example with `git filter-repo`. Nothing does that
+for you.
 
 **Privacy.** She is told to put what she learns alone with someone on that
 person's page only, and no private facts on any page. In a group, or alone with

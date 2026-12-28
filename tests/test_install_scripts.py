@@ -95,6 +95,8 @@ def test_new_mind_starts_with_soul_pages_and_keeps_existing_ones(box) -> None:
     assert box(init + str(box.home / "new")).returncode == 0
     new = box.home / "new"
     assert (new / "soul/core.md").is_file() and (new / "soul/public.md").is_file()
+    tracked = subprocess.run(["git", "-C", str(new), "ls-files"], capture_output=True, text=True)
+    assert "CLAUDE.md" in tracked.stdout and "soul/" not in tracked.stdout
     config = json.loads((new / "config/alice.config.json").read_text())
     assert config["speaking"]["soul_pages"] is True
 
