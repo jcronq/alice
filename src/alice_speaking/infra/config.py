@@ -150,8 +150,10 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         },
     },
     # Soul pages: short texts in the mind (``soul/``) about who Alice is and
-    # how she is with whoever she is talking to. Hot-reloadable. See
-    # alice_speaking.soul.
+    # how she is with whoever she is talking to, which she keeps up herself.
+    # Hot-reloadable. New minds switch it on in their alice.config.json; off
+    # here, so that an update doesn't change how somebody's Alice behaves.
+    # See alice_speaking.soul.
     "soul_pages": False,
     # Self-merge policy (issue #784). Gate the auto-merge path on a
     # /code-review run so the pipeline catches diffs that pass CI but

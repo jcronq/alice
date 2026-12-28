@@ -44,10 +44,12 @@ take her out of group chats. Alice on Claude was not affected.
   the reply may see those notes: never in a group, for other people, or for a
   voice she doesn't know. For direct messages, list who may in
   `speaking.cue_runner.private_principals`.
-- **Soul pages, if you want them.** Short texts you write about who she is and
-  how she is with each person: one for everywhere, one for company, and one per
-  person that is used only when they are alone with her. Off until you turn it
-  on; see `docs/user/optional-features.md`.
+- **Soul pages.** Short texts about who she is and how she is with each person:
+  one for everywhere, one for company, and one per person that is used only when
+  they are alone with her. She writes them herself, from what she notices, and
+  doesn't ask you first; you can read, change or undo them at any time. On for
+  new installs. If you are updating, they stay off until you turn them on; see
+  `docs/user/optional-features.md`.
 - **She can work for more than one person.** List their names under
   `agent.works_for` in `personae.yml` in her mind and restart her. Until you do,
   she is told that she is always talking with you, even when someone else writes.

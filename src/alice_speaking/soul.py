@@ -25,6 +25,17 @@ An earlier page therefore stays readable further up in the conversation.
 This decides how she behaves, it doesn't keep anything secret: nothing
 private belongs in a page.
 
+Who writes them
+---------------
+
+She does, as she notices how things land. The system prompt says how
+(``prompts/templates/speaking/soul_pages.md.j2``), and each turn's block names
+the audience and its file, also when that file doesn't exist yet. Keeping what
+she learned from one person off everybody else's pages is up to her; code can't
+tell where a sentence came from. :func:`refuse_edit` only stops file edits to
+pages that aren't the audience's own, except when she is alone with the owner
+or nobody is there.
+
 Who is listening
 ----------------
 
@@ -40,10 +51,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import pathlib
 import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
+
+from prompts import load as load_prompt
 
 from .retrieval import cue_query
 from .signal_group import owner_principal_id, parse_group_address
@@ -54,7 +68,14 @@ SOUL_DIR = "soul"
 #: One page. Longer ones are cut at a paragraph.
 MAX_PAGE_BYTES = 2500
 
-_SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+_SAFE_ID = re.compile(r"[^\W_][\w.-]*")
+#: The tools that write one file, and where they take its path from.
+_FILE_EDITS = {
+    "Write": "file_path",
+    "Edit": "file_path",
+    "mcp__alice__write_file": "path",
+    "mcp__alice__edit_file": "path",
+}
 #: A 👍/👎/🤔 on the Chat tab (``status_site.server._reaction_key``): tapped by
 #: the owner, with no row of its own in the chat log.
 _REACTION_AT = re.compile(r"\S+#reacted-\S+")
@@ -202,12 +223,23 @@ def for_joined(ctx: Any, event: Any) -> Audience:
 
 @dataclass(frozen=True)
 class Page:
+    #: Who is there, and which file is theirs.
     label: str
+    #: "" when there is nothing to follow on top of ``core``.
     text: str
 
     @property
     def key(self) -> str:
         return hashlib.sha256(f"{self.label}\n{self.text}".encode()).hexdigest()
+
+
+def _own_file(audience: Audience) -> str:
+    """The audience's own page, relative to :data:`SOUL_DIR`. "" for none."""
+    if audience.kind == "public":
+        return "public.md"
+    if audience.kind == "person" and _SAFE_ID.fullmatch(audience.person):
+        return f"people/{audience.person}.md"
+    return ""
 
 
 def _cut(text: str) -> str:
@@ -227,6 +259,10 @@ class SoulPages:
     def __init__(self, mind_dir: pathlib.Path) -> None:
         self._dir = pathlib.Path(mind_dir) / SOUL_DIR
         self._warned: dict[pathlib.Path, str] = {}
+
+    @property
+    def folder(self) -> pathlib.Path:
+        return self._dir
 
     def exist(self) -> bool:
         return self._dir.is_dir()
@@ -258,21 +294,27 @@ class SoulPages:
         return self._read(self._dir / "core.md")
 
     def page_for(self, audience: Audience) -> Optional[Page]:
-        """The page on top of ``core``, or ``None`` for core only."""
-        if audience.kind == "person":
-            if _SAFE_ID.fullmatch(audience.person):
-                text = self._read(self._dir / "people" / f"{audience.person}.md")
-                if text:
-                    return Page(f"alone with {audience.person}", text)
-            if audience.trusted:
-                return None
-        elif audience.kind != "public":
+        """What goes on top of ``core``, or ``None`` when nobody is there.
+
+        Someone without a page still gets a label, so that she knows whose
+        page to start.
+        """
+        if audience.kind not in ("person", "public"):
             return None
-        text = self._read(self._dir / "public.md")
-        return Page("in company", text) if text else None
+        alone = audience.kind == "person"
+        who = f"alone with {audience.person}" if alone else "in company"
+        own = _own_file(audience)
+        text = self._read(self._dir / own) if own else ""
+        if text:
+            return Page(f"{who}, {own}", text)
+        if alone and not audience.trusted:
+            text = self._read(self._dir / "public.md")
+        return Page(f"{who}, {own} not written yet" if own else who, text)
 
 
 def page_block(page: Page) -> str:
+    if not page.text:
+        return f"[SOUL PAGE: {page.label}] {_NO_PAGE}"
     return (
         f"[SOUL PAGE: {page.label}]\n"
         "How you are with whoever reads or hears you now. It replaces every "
@@ -283,10 +325,11 @@ def page_block(page: Page) -> str:
     )
 
 
-PUT_AWAY = (
-    "[SOUL PAGE: none] No soul page applies now. Stop following any earlier "
+_NO_PAGE = (
+    "No soul page applies now. Stop following any earlier "
     "one in this conversation, and don't mention it."
 )
+PUT_AWAY = f"[SOUL PAGE: none] {_NO_PAGE}"
 
 
 class SoulPrompter:
@@ -305,11 +348,20 @@ class SoulPrompter:
         return enabled(self._cfg)
 
     def system_prompt(self, persona: Optional[str]) -> Optional[str]:
-        """The persona fragment with ``core.md`` after it."""
-        core = self._pages.core() if self.enabled else ""
-        if not core:
+        """The persona fragment, then ``core.md``, then how she keeps up the
+        pages. Constant until ``core.md`` changes: the whole conversation is
+        cached behind it."""
+        if not self.enabled:
             return persona
-        return f"{persona.rstrip()}\n\n{core}" if persona else core
+        core = self._pages.core()
+        upkeep = load_prompt(
+            "speaking.soul_pages",
+            folder=str(self._pages.folder),
+            has_core=bool(core),
+            max_bytes=MAX_PAGE_BYTES,
+        )
+        parts = ((persona or "").rstrip(), core, upkeep.strip())
+        return "\n\n".join(part for part in parts if part)
 
     def begin(
         self, audience: Optional[Audience], *, session_id: Optional[str], silent: bool
@@ -361,7 +413,7 @@ class SoulPrompter:
             return ""
         self.forget()
         page = self._pages.page_for(PUBLIC)
-        return page_block(page) if page else PUT_AWAY
+        return page_block(page) if page else ""
 
 
 def kwargs(ctx: Any, audience_of: Any, *args: Any, **kw: Any) -> dict:
@@ -381,3 +433,39 @@ def brings_others(ctx: Any, began: Optional[Audience], events: Iterable[Any]) ->
     if began is None or began.kind != "person":
         return False
     return any(for_joined(ctx, event) != began for event in events)
+
+
+def refuse_edit(
+    ctx: Any, tool_name: str, tool_input: Any, cwd: Optional[str] = None
+) -> str:
+    """Why this file edit may not go ahead, or "".
+
+    Whoever is there can only have an effect on their own page. Alone with the
+    owner, or with nobody there, she may edit any. This catches a slip or a
+    stranger's request, not intent: a shell command gets past it.
+    """
+    audience = getattr(ctx, "_turn_audience", None)
+    key = _FILE_EDITS.get(tool_name)
+    if key is None or audience is None or audience.kind == "nobody":
+        return ""
+    raw = tool_input.get(key) if isinstance(tool_input, dict) else None
+    if not isinstance(raw, str) or not raw or not enabled(ctx.cfg):
+        return ""
+    folder = os.path.realpath(ctx.cfg.mind_dir / SOUL_DIR)
+    path = os.path.realpath(os.path.join(cwd or "", os.path.expanduser(raw)))
+    if not path.startswith(folder + os.sep):
+        return ""
+    own = _own_file(audience)
+    if own and path == os.path.realpath(os.path.join(folder, own)):
+        return ""
+    if audience.kind == "person":
+        owner = _owner(ctx)
+        if owner is not None and owner.id == audience.person:
+            return ""
+    name = getattr(getattr(getattr(ctx, "_personae", None), "user", None), "name", "")
+    mine = f"only {own} can be changed" if own else "no soul page can be changed"
+    return (
+        f"Blocked: in this turn {mine}. Other soul pages can be changed when "
+        f"you are alone with {name or 'the person you work for'}, or in a turn of your own. Only put "
+        "it on this page instead if it belongs there."
+    )

@@ -86,3 +86,26 @@ def test_status_page_container_can_import_what_it_needs() -> None:
     compose = yaml.safe_load((REPO / "sandbox/docker-compose.yml").read_text())
     mounts = compose["services"]["status-site"]["volumes"]
     assert any(m.endswith("/src:/app:ro") for m in mounts)
+
+
+def test_new_mind_starts_with_soul_pages_and_keeps_existing_ones(box) -> None:
+    shutil.copytree(REPO / "templates", box.root / "templates")
+    init = "ALICE_INSTALLER=1 bin/alice-init --yes --target "
+
+    assert box(init + str(box.home / "new")).returncode == 0
+    new = box.home / "new"
+    assert (new / "soul/core.md").is_file() and (new / "soul/public.md").is_file()
+    config = json.loads((new / "config/alice.config.json").read_text())
+    assert config["speaking"]["soul_pages"] is True
+
+    # A half-made mind gets the rest, but its own pages and settings stay.
+    old = box.home / "old"
+    (old / "soul").mkdir(parents=True)
+    (old / "soul/core.md").write_text("mine\n")
+    (old / "config").mkdir()
+    (old / "config/alice.config.json").write_text("{}\n")
+    done = box(init + str(old))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (old / "CLAUDE.md").is_file() and (old / ".githooks/pre-push").is_file()
+    assert (old / "soul/core.md").read_text() == "mine\n"
+    assert (old / "config/alice.config.json").read_text() == "{}\n"

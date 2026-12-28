@@ -77,13 +77,37 @@ They are files in her mind, all optional:
   no page and isn't in `speaking.cue_runner.private_principals`. People in that
   list who have no page get only the core.
 
-Turn them on with `"soul_pages": true` under `speaking` in
-`config/alice.config.json`. That and changes to the pages count from her next
-turn, without a restart. A page is about 2,500 bytes at most; a longer one is
-cut at a paragraph, with a warning in the log.
+**She keeps them up herself.** She changes a line when she notices how something
+landed, and starts a page for a person once she knows something about how to be
+with them. She doesn't ask you or them first and doesn't announce it, but tells
+you if you ask. You can edit the files too.
 
-Don't write secrets in them. She is told to stop following a page when the
-company changes, but an earlier one is still in her conversation. Changing
+New installs have this on, with a short `core.md` and `public.md` to start from.
+On an older install, put `"soul_pages": true` under `speaking` in
+`config/alice.config.json`; the other way round, `false` turns it off. If you
+have a `SOUL.md`, move what you want to keep into `soul/core.md` and delete it,
+so that there is one place for this. All of that counts from her next turn,
+without a restart. A page is about 2,500 bytes at most; a longer one is cut at a
+paragraph, with a warning in the log.
+
+To undo a change: her mind is a git repository on a normal install, and changes
+to these pages are saved in it every 15 minutes.
+
+```bash
+cd ~/alice/data/alice-mind
+git log -p -- soul                          # what changed, and when
+git checkout <commit> -- soul/core.md       # back to how it was then
+```
+
+**Privacy.** She is told to put what she learns alone with someone on that
+person's page only, and no private facts on any page. In a group, or alone with
+anyone but you, her file tools refuse to change any other page. Whether a line
+came from a private chat with you is something only she can judge, so look at
+`public.md` now and then if that matters to you. Pages set her manner, never
+what she may do or whom she trusts.
+
+She is told to stop following a page when the company changes, but an earlier
+one is still in her conversation, so don't write secrets in them. Changing
 `core.md` makes her next turn slower and dearer, because it comes before
 everything else she has in mind; the other pages don't.
 

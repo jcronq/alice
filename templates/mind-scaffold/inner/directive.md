@@ -53,6 +53,6 @@ Domains not listed → skip bridge-link for that domain. Synthesis notes still g
 
 ## Things to avoid
 
-- Don't modify `SOUL.md`, `IDENTITY.md`, `USER.md`, `CLAUDE.md`, or `HEMISPHERES.md` without an explicit note saying so.
+- Don't modify `soul/` (speaking keeps that up herself), `IDENTITY.md`, `USER.md`, `CLAUDE.md`, or `HEMISPHERES.md` without an explicit note saying so.
 - Don't surface the same idea twice without new angle.
 - Don't over-compact — if a note is load-bearing, keep its body even when you add a tl;dr.
