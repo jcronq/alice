@@ -23,6 +23,8 @@ from core.config.personae import load as load_personae
 
 from .events import TurnReader
 from .harness import install_search, pi_limits, write_json
+from .shell import Shell
+from .withheld import within
 
 BASE = pathlib.Path(os.environ.get("ALICE_SHADOW_DIR") or "/state/shadow")
 EVENT_LOG = pathlib.Path("/state/worker/speaking.log")
@@ -230,6 +232,15 @@ def readable_places(home: Home, setup: Setup) -> list[str]:
         *_all_but(setup.mind / "inner", "state", "status"),
         *_all_but(state, "speaking.log"),
     ]
+
+
+def shell_for(home: Home, setup: Setup) -> Shell:
+    """The same places, without the shadow's own directory (the proxy's key, and
+    this very turn) and the login helpers in git's configuration."""
+    user = pathlib.Path.home()
+    never = [str(home.base), str(user / ".gitconfig"), str(user / ".claude")]
+    places = [p for p in readable_places(home, setup) if not within(p, [*never, "/proc"])]
+    return Shell(places, bins=[str(user / "alice" / "bin"), str(user / "alice-tools" / "bin")])
 
 
 def _all_but(directory: pathlib.Path, *names: str) -> list[str]:

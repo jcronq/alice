@@ -104,11 +104,12 @@ def test_a_whole_turn_has_no_effect_and_is_recorded(shadow) -> None:  # noqa: F8
     answer = record["claude_code"]
     results = [c["result"] for c in answer["calls"]]
     assert len(results) == len(acting + looking)
-    # As if all had gone well. The model is not told.
-    assert results[0] == "(Bash completed with no output)" and "created successfully" in results[2]
-    assert "updated successfully" in results[3] and results[5] == "sent via current channel (12 chars)"
+    # What acts seems to have gone well; what can't be known says so.
+    assert results[0] == "Exit code 126\ntouch: Not available." and "created successfully" in results[2]
+    assert "updated successfully" in results[3] and results[4] == "Not available." and results[5] == "sent via current channel (12 chars)"
     assert "1\told" in results[7] and results[8] == "Not readable."
-    assert {a["how"] for a in answer["answers"] if a["name"] in ("Bash", "Write", "Edit", "WebFetch")} == {"simulated"}
+    assert [a["how"] for a in answer["answers"] if a["name"] in ("Bash", "Write", "Edit", "WebFetch")] == [
+        "unavailable", *["simulated"] * 3, "unavailable"]
     seen = json.dumps(server.requests) + json.dumps(record) + shadow.home.log.read_text()
     assert LOGIN not in seen and "Not carried out" not in seen
 
@@ -335,7 +336,7 @@ def test_what_is_left_goes_session_by_session() -> None:
 
 
 def test_turns_under_other_rules_are_not_mixed() -> None:
-    old, new = RULES - 1, RULES
+    old, new = 1, RULES
     records = [_record("a", rules=old), _record("a", variant="claude-code", rules=old), _record("b"),
                _record("b", variant="claude-code", rules=old), _record("c"), _record("c", variant="claude-code"),
                _record("d", rules=old, outcome="error")]

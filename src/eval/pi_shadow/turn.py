@@ -35,9 +35,10 @@ from . import history as history_module
 from .confine import confine
 from .events import FOLLOW_UP, Compaction, Job, Turn
 from .harness import Condensed, Looped, ShadowPiKernel, Tap, alice_server
-from .home import Home, Setup, SetupError
+from .home import Home, Setup, SetupError, shell_for
 from .loops import OUTCOME as LOOP
 from .policy import RULES, ClaudePolicy, Policy
+from .shell import Shell
 from .starts import SUMMARY, NoStart, as_if_condensed, session_from
 
 #: The first long read of a big session takes many minutes, and the model sends
@@ -181,9 +182,13 @@ def remove_sessions() -> None:
 
 
 def policy_for(
-    setup: Setup, speaking: Any = (), *, closed: bool = False, as_of: float = 0.0, kind: type[Policy] = Policy
+    setup: Setup, speaking: Any = (), *, closed: bool = False, as_of: float = 0.0, kind: type[Policy] = Policy,
+    home: Optional[Home] = None,
 ) -> Policy:
+    more: dict[str, Any] = {"work_in": [str(setup.mind)]} if kind is ClaudePolicy else {}
     return kind(
+        **more,
+        shell=shell_for(home, setup) if home and Shell.available() else None,
         cwd=str(setup.cwd),
         speaking=speaking,
         sender=(setup.owner, setup.owner_name, *setup.addresses),
@@ -201,7 +206,7 @@ async def run_claude(
     place = locate(turn, turn.marker, home.sessions)
     speaking = history_module.speaking_turn(place)
     past = history_module.history_before(place, newest=newest)
-    policy = policy_for(setup, speaking.calls, as_of=turn.started, kind=ClaudePolicy)
+    policy = policy_for(setup, speaking.calls, as_of=turn.started, kind=ClaudePolicy, home=home)
     assert isinstance(policy, ClaudePolicy)
     try:
         answer = await claude.ask(
@@ -234,7 +239,7 @@ async def run(
         session = history_module.write_pi_session(past, str(setup.cwd))
     prepared = time.time()
 
-    policy = policy_for(setup, speaking.calls, as_of=turn.started)
+    policy = policy_for(setup, speaking.calls, as_of=turn.started, home=home)
     try:
         asked = await ask(
             prompt, setup, home, policy, session=session, voice_mode=turn.voice_mode,
@@ -339,7 +344,7 @@ async def _summary_now(
     session = history_module.write_pi_session(past, str(setup.cwd))
     try:
         asked = await ask(
-            load_prompt("speaking.compact"), setup, home, policy_for(setup), session=session
+            load_prompt("speaking.compact"), setup, home, policy_for(setup, home=home), session=session
         )
     finally:
         remove_sessions()

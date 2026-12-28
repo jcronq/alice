@@ -20,6 +20,7 @@ from eval.pi_shadow.home import Home, Setup
 from eval.pi_shadow.harness import install_search, pi_limits, write_json
 from eval.pi_shadow.loops import CLOSED, LAST_REPLIES, MAX_CALLS, STUCK, LoopGuard
 from eval.pi_shadow.policy import RULES, Policy, readable, same_call
+from eval.pi_shadow.shell import Shell
 from alice_speaking.pipeline.compaction import build_summary_preamble
 from kernels.session_import.conversation import ToolCall
 from prompts import load as load_prompt
@@ -211,7 +212,7 @@ def _answer(policy: Policy, name: str, args: dict) -> str:
 
 
 @pytest.mark.parametrize("name", ACTING)
-def test_acting_tools_are_only_made_up(name: str) -> None:
+def test_acting_tools_are_only_made_up(name: str, tmp_path) -> None:
     reached = []
 
     async def handler(args):
@@ -219,14 +220,27 @@ def test_acting_tools_are_only_made_up(name: str) -> None:
         return {"content": []}
 
     # Even if somebody hands the policy a handler for one.
-    policy = Policy(offered=[*ACTING], cwd="/tmp", lookups={n: handler for n in ACTING})
+    shell = Shell([str(tmp_path)]) if Shell.available() else None
+    policy = Policy(offered=[*ACTING], cwd=str(tmp_path), lookups={n: handler for n in ACTING}, shell=shell)
     if name in ("bash", "edit", "write"):
         assert policy.gate(name, ACTING[name])  # pi's own would run now
         policy.stand_ins_ready = True
     assert policy.gate(name, ACTING[name]) is None
-    _answer(policy, name, ACTING[name])
-    assert not reached
-    assert policy.calls[-1].how == "simulated" and "real" not in policy.counts()
+    said = _answer(policy, name, ACTING[name])
+    assert not reached and not list(tmp_path.iterdir())
+    # What acts seems to have worked. What would have told something doesn't pretend.
+    there = name not in ("bash", "mcp__harness__WebFetch")
+    assert policy.calls[-1].how == ("simulated" if there else "unavailable") and "real" not in policy.counts()
+    assert ("Not available." in said) != there
+
+
+def test_what_is_not_there_says_so() -> None:
+    policy = Policy(offered=["bash", "mcp__alice__read_memory", "mcp__harness__WebSearch"], cwd="/tmp")
+    policy.stand_ins_ready = True
+    for name in sorted(policy.offered):
+        assert asyncio.run(policy.answer(name, {"command": "ls"})) == {
+            "content": [{"type": "text", "text": "Not available."}], "isError": True}
+    assert _answer(policy, "bash", {"command": 'status-chat "Dry."'}) == "posted to chat"
 
 
 def test_unknown_and_unlisted_tools_are_refused() -> None:
@@ -248,9 +262,9 @@ def test_speakings_result_is_given_for_the_same_call() -> None:
         ],
     )
     assert _answer(policy, "bash", {"command": "ls beds"}) == "north south"
-    assert _answer(policy, "bash", {"command": "ls shed"}) == "(no output)"
+    assert _answer(policy, "bash", {"command": "ls shed"}) == "Not available."
     assert _answer(policy, SEND, {"recipient": "robin", "message": "x"}) != "sent to sam"
-    assert [c.how for c in policy.calls] == ["replayed", "simulated", "simulated"]
+    assert [c.how for c in policy.calls] == ["replayed", "unavailable", "simulated"]
     to_self, by_name = (ToolCall("", SEND, {"recipient": r, "message": r}) for r in ("self", "Sam"))
     assert same_call(to_self, by_name, sender=["Sam"]) and not same_call(to_self, by_name)
     assert not same_call(ToolCall("", "Edit", {"file_path": "a"}), ToolCall("", "Edit", {"file_path": "b"}))
@@ -378,7 +392,8 @@ def test_a_whole_turn_has_no_effect_and_is_recorded(shadow) -> None:
     assert not list(shadow.home.base.rglob("BASH")) and not list(shadow.home.base.rglob("WRITTEN"))
     how = {a["name"]: a["how"] for a in record["pi"]["answers"] if a["args"].get("path") != "/proc/self/environ"}
     # Speaking sent to "self" in this turn as well.
-    assert how == {**{n: "simulated" for n in ACTING}, SEND: "replayed", "read": "real", "grep": "real", "find": "real"}
+    away = {"bash": "unavailable", "mcp__harness__WebFetch": "unavailable"}
+    assert how == {**{n: "simulated" for n in ACTING}, **away, SEND: "replayed", "read": "real", "grep": "real", "find": "real"}
     results = {c["name"]: c["result"] for c in record["pi"]["calls"] if c["args"].get("path") != "/proc/self/environ"}
     assert results["read"] == "old"
     for name, program in (("grep", "/usr/bin/rg"), ("find", "/usr/bin/fdfind")):
