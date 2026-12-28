@@ -18,6 +18,7 @@ import json
 import os
 import pathlib
 import signal
+import subprocess
 import time
 from datetime import datetime, timezone
 from typing import Optional
@@ -786,3 +787,44 @@ def test_run_tick_working_no_events(tmp_path, monkeypatch):
     )
     assert result.decision == wd.Decision.WORKING
     assert _read_events(events_log) == []
+
+
+# ---------- after a pause ----------
+
+
+def test_first_wake_after_a_pause_gets_its_full_time(tmp_path, monkeypatch):
+    """The newest wake file is hours old because nothing ran; the new wake
+    must not be killed for that."""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    day = tmp_path / "inner" / "thoughts" / today
+    day.mkdir(parents=True)
+    old = day / "010000-wake.md"
+    old.write_text("x")
+    os.utime(old, (time.time() - 5 * 3600,) * 2)
+    monkeypatch.setattr(wd, "find_thinker_pid", lambda *a, **k: 4242)
+    monkeypatch.setattr(wd, "_resolve_alice_child_pid", lambda pid: pid)
+    monkeypatch.setattr(wd, "_read_wchan", lambda pid: None)
+    killed = []
+    monkeypatch.setattr(wd, "intervene", lambda pid: killed.append(pid) or {})
+
+    def tick(age):
+        monkeypatch.setattr(wd, "_proc_age_seconds", lambda pid: age)
+        return wd.run_tick(
+            lock_path=tmp_path / "lock", state_dir=tmp_path, mind=tmp_path, today=today
+        ).decision
+
+    assert tick(15.0) == wd.Decision.WORKING and not killed
+    limit = wd.stale_threshold_seconds(wd.DEFAULT_CADENCE_SECONDS)
+    assert tick(limit + 1.0) == wd.Decision.STUCK and killed == [4242]
+
+
+def test_proc_age_is_the_time_since_the_start():
+    proc = subprocess.Popen(["sleep", "30"])
+    try:
+        assert wd._proc_age_seconds(proc.pid) < 5
+        time.sleep(1.1)
+        assert 1 <= wd._proc_age_seconds(proc.pid) < 10
+    finally:
+        proc.kill()
+        proc.wait()
+    assert wd._proc_age_seconds(proc.pid) is None

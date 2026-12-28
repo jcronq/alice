@@ -19,7 +19,11 @@ Decision rules — one tick:
   vanished pid)                                       → ``"orphan_lock"``.
 * Process alive AND the most recent wake-file mtime
   is fresher than the staleness threshold M           → ``"working"``.
-* Process alive AND wake-file is older than M         → ``"stuck"``.
+* Process alive for longer than M AND wake-file is
+  older than M                                        → ``"stuck"``.
+
+The process's own age matters after a pause (thinking off, model away): the
+newest wake file is then older than M before the first new wake begins.
 
 Staleness threshold M (seconds):
 
@@ -473,6 +477,7 @@ def is_stuck(
     cadence: int,
     *,
     lock_exists: bool = False,
+    proc_age: Optional[float] = None,
 ) -> Decision:
     """Apply the deterministic rules and return one decision.
 
@@ -491,20 +496,27 @@ def is_stuck(
     # been exceeded relative to the process's own start time.
     if wake_age is None:
         return _classify_no_wake_file(pid, threshold)
-    if wake_age >= threshold:
-        return Decision.STUCK
-    return Decision.WORKING
+    if wake_age < threshold:
+        return Decision.WORKING
+    # The file may be from before a pause; this wake gets its full time.
+    if proc_age is not None and proc_age < threshold:
+        return Decision.WORKING
+    return Decision.STUCK
 
 
-def _proc_age_seconds(pid: int, *, now: Optional[float] = None) -> Optional[float]:
-    """Wall-clock age of the process. Reads ``/proc/<pid>``'s mtime —
-    that's the dirent for the process directory, which Linux sets at
-    fork. Returns ``None`` if the process is gone."""
+def _proc_age_seconds(pid: int) -> Optional[float]:
+    """Seconds since the process started, or ``None`` if it is gone.
+
+    From the start time in ``/proc/<pid>/stat``. The mtime of ``/proc/<pid>``
+    is no substitute: it is when the kernel last made up that inode."""
     try:
-        st = pathlib.Path(f"/proc/{pid}").stat()
-    except OSError:
+        stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+        uptime = float(pathlib.Path("/proc/uptime").read_text().split()[0])
+        # Field 22; the name in brackets (field 2) may contain spaces.
+        ticks = int(stat.rpartition(")")[2].split()[19])
+    except (OSError, ValueError, IndexError):
         return None
-    return (now if now is not None else time.time()) - st.st_mtime
+    return max(0.0, uptime - ticks / os.sysconf("SC_CLK_TCK"))
 
 
 def _classify_no_wake_file(pid: int, threshold: int) -> Decision:
@@ -715,7 +727,13 @@ def run_tick(
     cadence = current_cadence_seconds(state_dir)
     threshold = stale_threshold_seconds(cadence)
     wake_path, wake_age = wake_file_age(mind, today=today, now=now)
-    decision = is_stuck(pid, wake_age, cadence, lock_exists=lock_exists)
+    decision = is_stuck(
+        pid,
+        wake_age,
+        cadence,
+        lock_exists=lock_exists,
+        proc_age=_proc_age_seconds(pid) if pid is not None else None,
+    )
 
     state = WatchdogState(
         decision=decision,
