@@ -48,7 +48,7 @@ REQUEST_GLOB = ".inject-*.json"
 #: channel key: it targets whatever turn is in flight, not one channel.
 INJECT_KEY = "inject:status-chat"
 #: Turn kinds a correction never lands in (no live conversation).
-NO_INJECT_TURN_KINDS = frozenset({"idle_flush"})
+NO_INJECT_TURN_KINDS = frozenset({"idle_flush", "call_minutes"})
 MAX_TEXT = 8000
 
 __all__ = [

@@ -22,6 +22,7 @@ from .answer import Answer, Speech, heard, sentences
 from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt
 from .duo import Duo
 from .ear import Ear, without_hers
+from .journal import Talk
 from .live import Draft
 from .names import her_name
 from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting, is_hello
@@ -138,6 +139,7 @@ class Call:
         self._answer_s = answer_s
         self._phrases = phrases or Phrases()
         self._tell = tell              # a word to Alice's daemon
+        self._talk = Talk(folder, who.id, tell, opening=opening)      # for the minutes
         self._t0 = time.monotonic()
         self._connected: asyncio.Future = asyncio.get_running_loop().create_future()
         self._over = asyncio.Event()
@@ -282,6 +284,7 @@ class Call:
                 self.over("not_answered" if self.outgoing else "no_line")
                 return
             log.info("calls: connected with %s", self.who.id)
+            self._talk.begin()
             self._active_at = self._began_at = time.monotonic()
             self._audio = await CallAudio.connect(self._audio_path(self._connected.result()))
             for part in (self._listen(), self._speak(), self._read_chat(), self._mind()):
@@ -310,6 +313,7 @@ class Call:
         return not self.ended
 
     async def _clean_up(self, *, hang_up: bool) -> None:
+        self._talk.over(self.reason)
         for t in self._tasks:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -342,6 +346,7 @@ class Call:
         self._speech.clear()
         for turn in list(self._times):
             self._log_times(turn, "unanswered")
+        self._talk.close()
         log.info("calls: call with %s is over (%s)", self.who.id, self.reason)
 
     def _audio_path(self, device: str | None) -> Path:
