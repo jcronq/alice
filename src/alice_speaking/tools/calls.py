@@ -30,7 +30,7 @@ _NOT_LEARNING = {
     ),
     "unclear": (
         "the request wasn't clear enough to be sure of it. If that is what they want, ask them to say, in one "
-        'sentence and on their own: "Alice, please learn my voice."'
+        'sentence and on their own: "Please learn my voice."'
     ),
     "not_them": (
         "that didn't sound like the person whose phone this is, and you only learn their voice. Others "
