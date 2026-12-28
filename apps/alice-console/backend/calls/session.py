@@ -176,6 +176,7 @@ class Call:
         self._first: Speech | None = None        # why she calls, until they have said hello
         self._now: Speech | None = None          # what she is saying
         self._saying = ""              # …and what she said just before
+        self._asked = False            # …and whether that was a question
         self._answers: dict[int, Answer] = {}    # turn → her answer, as she writes it
         self._written: dict[int, tuple[str, str]] = {}    # turn → something she also put in the chat (id, text)
         self._gen = 0                  # goes up when she is interrupted
@@ -390,10 +391,10 @@ class Call:
         while set(self._turn_of.values()) - set(self._ours.values()) and time.monotonic() < until:
             await asyncio.sleep(TAIL_S)
 
-    def _said_last(self, text: str, turn: int, tokens: list[Any], open_: bool) -> None:
+    async def _said_last(self, text: str, turn: int, tokens: list[Any], open_: bool) -> None:
         """They said this and hung up."""
         who, cut = self._voices.who(tokens, text), self._cut_off or open_
-        bye = is_goodbye(text, asked=self._saying.rstrip().endswith("?"))
+        bye = is_goodbye(text, asked=self._asked)
         if self._first is not None and is_hello(text, self.who.name):
             self._spawn(self._note_hello(text, who), self._out)
         elif self.duo is not None:
@@ -402,6 +403,7 @@ class Call:
             self._spawn(self._note_hello(text, who), self._out)
         else:
             self._spawn(self._send(text, turn, {**self._overtake(), **({"cut_off": True} if cut else {})}, who), self._out)
+        await asyncio.sleep(0)                 # it is under way before the next one comes
 
     def _audio_path(self, device: str | None) -> Path:
         """The call's audio socket. The container calls the shared folder
@@ -565,7 +567,7 @@ class Call:
                         self._spawn(self._final(s, early[1] if early and early[0] == s.words else None), self._finals)
             elif self.ended and do in ("send", "check"):       # nobody is there to be told that she hears them
                 if do == "send":
-                    self._said_last(e["text"], e["turn"], e.get("tokens") or [], bool(e.get("open")))
+                    await self._said_last(e["text"], e["turn"], e.get("tokens") or [], bool(e.get("open")))
             elif do == "send":
                 self._over_her = False
                 if self._end_at is not None and _BYE.fullmatch(e["text"].strip()):
@@ -973,6 +975,7 @@ class Call:
             while gen == self._gen and (sp := self._next()) is not None:
                 if sp is not self._now:
                     self._saying = f"{self._now.text if self._now else ''} {sp.text}"
+                    self._asked = sp.kind == "answer" and sp.text.rstrip().endswith("?")
                 self._now = sp
                 answered |= sp.kind == "answer"
                 pcm = sp.sound.popleft()

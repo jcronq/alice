@@ -291,6 +291,10 @@ class Calls:
                 more = {k: True for k in ("cut", "owed") if msg.get(k)}
                 put_in_chat(_chat_log(self._chat_dir(), None if who.id == self._owner_id else who.id),
                             str(msg.get("text") or ""), str(msg.get("id")), str(msg.get("at") or ""), by="quick", **more)
+        elif op == "unheard":
+            # …and they hung up on it.
+            self._drop_unheard(None if person == self._owner_id else person, str(msg.get("at") or ""),
+                               [(str(msg.get("text") or ""), str(msg.get("heard") or ""))])
         elif op in ("no_line", "no_direct"):
             who = next((r for r in allowed_people(self._speaking, self._book) if r.id == person), None)
             if who is not None:
@@ -333,9 +337,13 @@ class Calls:
 
     def _follow_up(self, a: CallAnswer, thread: Optional[str]) -> None:
         """They hung up before they had heard all of it."""
-        who = self._whose(thread) if a.unheard else None
+        if a.unheard:
+            self._drop_unheard(thread, a.at, a.unheard)
+
+    def _drop_unheard(self, thread: Optional[str], at: str, unheard: list[tuple[str, str]]) -> None:
+        who = self._whose(thread)
         if who is not None and self._surface_dir is not None:
-            drop_unheard(self._surface_dir, at=a.at, thread=thread, name=spoken_name(who), unheard=a.unheard)
+            drop_unheard(self._surface_dir, at=at, thread=thread, name=spoken_name(who), unheard=unheard)
             self._on_message()
 
     def after_call(self, transport: str, address: str) -> Optional[Afterwards]:

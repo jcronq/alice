@@ -416,8 +416,15 @@ class Duo:
         for wait in (0.0, 1.0, 3.0, 10.0):     # her daemon may be restarting
             await asyncio.sleep(wait)
             if self._call._tell(op="said", person=self._call.who.id, **row):
+                if self._was_missed(l):
+                    self._call._tell(op="unheard", person=self._call.who.id, at=row["at"], text=l.text, heard=l.answer.heard())
                 return
         log.warning("calls: an answer isn't in the chat: her daemon doesn't listen")
+
+    def _was_missed(self, l: Line) -> bool:
+        """They hung up on an answer that the big one takes for given."""
+        return (l.turn > 0 and not l.hung_up and not l.owed and l.answer.settled and not l.answer.said
+                and l.answer.result.result()["why"] == "over" and not quick.parting(l.text))
 
     # ── the big one guides ──
 

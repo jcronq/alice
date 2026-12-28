@@ -55,10 +55,10 @@ def is_hello(text: str, name: str = "") -> bool:
     return " " not in words or re.fullmatch(rf"(?:(?:{_HELLO.replace('@', own)}|{own})(?: |$))+", words) is not None
 
 
-_BYE = r"bye|bye bye|goodbye|good bye|good night|night night|see (?:you|ya)|talk (?:to you )?(?:later|soon|tomorrow)|take care|cheers|thanks|thank you"
+_BYE = r"bye|goodbye|good bye|good night|see (?:you|ya)|talk (?:to you )?(?:later|soon|tomorrow)|take care|cheers|thanks|thank you"
 _YES = r"yes|yeah|yep|ok|okay|sure|alright|all right|great|perfect|fine|good|cool"
 _AND = (r"uh|um|oh|well|so|then|and|now|alice|later|soon|tomorrow|you too|very much|so much|a lot|for now|"
-        r"have a (?:good|nice|great) (?:one|day|night|evening|weekend)|(?:i |ive )?(?:got to|gotta|have to) (?:go|run)|thats (?:all|it))")
+        r"have a (?:good|nice|great) (?:one|day|night|evening|weekend)|(?:i |ive )?(?:got to|gotta|have to) (?:go|run)|thats (?:all|it)")
 
 
 def is_goodbye(text: str, *, asked: bool = False) -> bool:
