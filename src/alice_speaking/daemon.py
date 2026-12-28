@@ -2282,6 +2282,17 @@ class SpeakingDaemon:
                     "permissionDecisionReason": acl.deny_reason(tool_name),
                 }
             }
+        refusal = soul_module.refuse_edit(
+            self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
+        )
+        if refusal:
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": refusal,
+                }
+            }
         if tool_name == "Bash" and not input_data.get("agent_id"):
             bash_input = input_data.get("tool_input") or {}
             if bash_input.get("run_in_background") and bash_input.get("command"):

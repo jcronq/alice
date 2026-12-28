@@ -148,3 +148,93 @@ def test_commit_and_push_failures_do_not_dedupe_together(tmp_path: Path) -> None
     recs = [json.loads(x) for x in log.read_text().splitlines()]
     assert [r["stage"] for r in recs] == ["commit", "push"]
     assert recs[1]["count"] == 2 and recs[1]["ahead"] == 3
+
+
+# -- soul pages stay on this machine ----------------------------------------
+
+
+def _write_page(repo: Path, name: str, text: str) -> None:
+    path = repo / "soul" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def _soul_log(repo: Path) -> int:
+    return int(_git(repo / "soul", "rev-list", "--count", "HEAD").strip())
+
+
+def test_soul_pages_are_never_pushed_but_can_be_undone(env) -> None:
+    """The mind is an older one: nothing about soul/ in its .gitignore."""
+    repo, remote = env
+    _write_page(repo, "core.md", "one\n")
+    _write_page(repo, "people/sam.md", "hello\n")
+    (repo / "note.md").write_text("one\n")
+    assert _tick(repo).returncode == 0
+    _write_page(repo, "core.md", "two\n")
+    (repo / "note.md").write_text("two\n")
+    for _ in range(2):
+        assert _tick(repo).returncode == 0
+
+    pushed = _git(remote, "log", "--name-only", "--format=", "master").split()
+    assert "note.md" in pushed and not [p for p in pushed if p.startswith("soul")]
+    assert _git(repo, "show", "origin/master:note.md") == "two\n"
+    assert _git(repo, "status", "--porcelain") == ""
+    assert (repo / ".git/info/exclude").read_text().count("/soul/") == 1
+    assert not list(repo.glob("inner/surface/*soul*"))
+
+    assert _soul_log(repo) == 2
+    assert _git(repo / "soul", "remote") == ""
+    _git(repo / "soul", "checkout", "HEAD~1", "--", "core.md")
+    assert (repo / "soul/core.md").read_text() == "one\n"
+
+
+@pytest.mark.parametrize("git", [True, False])
+def test_soul_history_needs_no_remote_and_no_repository(tmp_path, git) -> None:
+    repo = tmp_path / "mind"
+    _write_page(repo, "core.md", "one\n")
+    if git:
+        _git(repo, "init", "-q")
+    _tick(repo)
+    assert _soul_log(repo) == 1
+
+
+def test_a_broken_soul_history_does_not_touch_the_mind(env) -> None:
+    repo, remote = env
+    _write_page(repo, "core.md", "one\n")
+    (repo / "soul/.git").mkdir()
+    (repo / "note.md").write_text("one\n")
+    proc = _tick(repo)
+    assert proc.returncode == 0 and "could not save the history" in proc.stderr
+    pushed = _git(remote, "log", "--name-only", "--format=", "master").split()
+    assert "note.md" in pushed and not [p for p in pushed if p.startswith("soul")]
+
+
+def test_pages_already_tracked_are_reported_and_left_out(env) -> None:
+    repo, remote = env
+    _write_page(repo, "core.md", "one\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "pages")
+    _git(repo, "push", "-q")
+
+    _write_page(repo, "core.md", "two\n")
+    _write_page(repo, "people/sam.md", "hello\n")
+    (repo / "note.md").write_text("one\n")
+    for _ in range(3):
+        proc = _tick(repo)
+        assert proc.returncode == 0, proc.stderr
+    # Nothing new left, nothing was removed or rewritten, and it is said once.
+    assert _git(remote, "show", "master:soul/core.md") == "one\n"
+    assert _git(remote, "ls-tree", "-r", "--name-only", "master", "soul").split() == ["soul/core.md"]
+    assert _git(remote, "show", "master:note.md") == "one\n"
+    assert (repo / "soul/core.md").read_text() == "two\n"
+    assert _soul_log(repo) == 1
+    [surface] = repo.glob("inner/surface/*soul-pages-tracked.md")
+
+    # What it tells the owner to run works, and the files stay.
+    [command] = [x.strip() for x in surface.read_text().splitlines() if "git rm" in x]
+    subprocess.run(command, shell=True, cwd=repo, check=True, capture_output=True)
+    _write_page(repo, "core.md", "three\n")
+    assert _tick(repo).returncode == 0
+    assert _git(remote, "ls-tree", "-r", "--name-only", "master", "soul") == ""
+    assert (repo / "soul/core.md").read_text() == "three\n"
+    assert _soul_log(repo) == 2

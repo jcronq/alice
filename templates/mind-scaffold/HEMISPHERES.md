@@ -157,7 +157,7 @@ This mechanism is how Alice gains the ability to initiate. Today's `CLAUDE.md` r
 
 ## Memory model
 
-- **System-prompt injection (once per speaking-Alice process lifetime):** `SOUL.md`, `IDENTITY.md`, `CLAUDE.md`, `USER.md`, and a snapshot of `memory/claude-code-project/MEMORY.md`. Not re-injected per turn — we are smart about this.
+- **System-prompt injection (once per speaking-Alice process lifetime):** `soul/core.md` (`SOUL.md` in older minds), `IDENTITY.md`, `CLAUDE.md`, `USER.md`, and a snapshot of `memory/claude-code-project/MEMORY.md`. Not re-injected per turn — we are smart about this.
 - **Rolling working context:** recent Signal exchanges + fresh thoughts appended to a bounded buffer (~2k tokens), included in each turn's system. Oldest drops.
 - **On-demand reads:** `read_memory(glob)` for deep lookups mid-conversation.
 - **Writes:** quick facts via `write_memory`; structural consolidation is thinking Alice's job.
@@ -362,7 +362,8 @@ We keep s6 supervision, the container, entrypoint, secrets wiring. Services in t
 alice-mind/                          # Alice's mind (git repo, mounted into container)
 ├── HEMISPHERES.md                   # this doc
 ├── DESIGN.md                        # v1 historical
-├── SOUL.md, IDENTITY.md, USER.md    # persona (system-prompt inputs)
+├── IDENTITY.md, USER.md             # persona (older minds also have SOUL.md)
+├── soul/                            # how she is with whom; she keeps it up herself
 ├── CLAUDE.md                        # operating manual
 ├── config/
 │   └── alice.config.json            # runtime config

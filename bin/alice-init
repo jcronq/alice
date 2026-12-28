@@ -153,8 +153,16 @@ case "$choice" in
         TARGET="$target"
         if [ "$skip_overlay" -eq 0 ]; then
             mkdir -p "$target"
-            # Copy scaffold preserving hidden files (.claude/, .githooks/, etc.)
-            cp -a "$SCAFFOLD_SRC"/. "$target"/
+            # Copy scaffold preserving hidden files (.claude/, .githooks/, etc.).
+            # Soul pages and settings that are already there stay as they are:
+            # she writes the first herself, and the second turns features on.
+            stage="$(mktemp -d)"
+            cp -a "$SCAFFOLD_SRC"/. "$stage"/
+            for own in soul config/alice.config.json; do
+                if [ -e "$target/$own" ]; then rm -rf "${stage:?}/$own"; fi
+            done
+            cp -a "$stage"/. "$target"/
+            rm -rf "$stage"
             if [ ! -d "$TARGET/.git" ]; then
                 (
                     cd "$TARGET"

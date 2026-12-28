@@ -1,6 +1,10 @@
 # Large data exports (keep references, not raw data)
 data/health-export/
 
+# How Alice is with people. Stays on this machine; soul/ has a history of its own.
+# (Changing the starter pages in Alice's code? This hides new files there: git add -f.)
+/soul/
+
 # Local-only state
 .openclaw/
 logs/

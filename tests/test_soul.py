@@ -29,6 +29,7 @@ from alice_speaking.transports.cli import CLIEvent
 from alice_speaking.transports.discord import DiscordEvent
 from alice_speaking.transports.modern_mud import ModernMudEvent, ModernMudTransport
 from core.kernel import SystemEvent
+from kernels.tool_bridge import claude_tool_call
 
 from tests.test_cue_query import (  # noqa: F401 — ``turn`` is a fixture
     FRIEND,
@@ -126,15 +127,21 @@ def test_trusted_person_without_a_page_gets_core_only(alice):
     (alice.daemon.cfg.mind_dir / "soul/people/partner.md").unlink()
     prompt = dm(alice, PARTNER)
     assert not pages_in(prompt)
+    # She is told whose page to start.
+    assert "[SOUL PAGE: alone with partner, people/partner.md not written yet]" in prompt
     assert CORE in alice.systems[0]
     # Right after the owner: the owner's page is put away.
     dm(alice, OWNER)
     prompt = dm(alice, PARTNER)
-    assert not pages_in(prompt) and soul.PUT_AWAY in prompt
+    assert not pages_in(prompt) and "Stop following any earlier one" in prompt
+    write_pages(alice.daemon.cfg.mind_dir, partner="NEW PAT")
+    assert "[SOUL PAGE: alone with partner, people/partner.md]" in dm(alice, PARTNER)
 
 
 def test_restricted_person_gets_the_public_page(alice):
-    assert pages_in(dm(alice, FRIEND)) == {PUBLIC}
+    prompt = dm(alice, FRIEND)
+    assert pages_in(prompt) == {PUBLIC}
+    assert "[SOUL PAGE: alone with friend, people/friend.md not written yet]" in prompt
 
 
 def test_a_borrowed_name_gets_no_page(alice):
@@ -206,7 +213,10 @@ def test_log_names_the_page_but_not_its_text(alice, monkeypatch):
     dm(alice, OWNER)
     group(alice, OWNER)
     pages = [kw["page"] for event, kw in logged if event == "soul_page"]
-    assert pages == ["SOUL PAGE: alone with owner", "SOUL PAGE: in company"]
+    assert pages == [
+        "SOUL PAGE: alone with owner, people/owner.md",
+        "SOUL PAGE: in company, public.md",
+    ]
 
 
 def test_owner_then_partner(alice):
@@ -560,12 +570,14 @@ def test_edited_pages_count_from_the_next_turn(alice):
 # -- files -----------------------------------------------------------------
 
 
-def test_missing_files_change_nothing(alice):
+def test_without_files_she_is_told_only_who_is_there(alice):
     import shutil
 
     shutil.rmtree(alice.daemon.cfg.mind_dir / "soul")
     on = [dm(alice, OWNER), group(alice, FRIEND)]
-    assert not any("SOUL PAGE" in p for p in on)
+    assert "[SOUL PAGE: alone with owner, people/owner.md not written yet]" in on[0]
+    assert "[SOUL PAGE: in company, public.md not written yet]" in on[1]
+    assert not any("END SOUL PAGE" in p for p in on)
     persona = alice.daemon._system_prompt
     assert alice.systems[0].startswith(persona) and CORE not in alice.systems[0]
 
@@ -574,7 +586,7 @@ def test_missing_public_page_still_ends_the_persons(alice):
     (alice.daemon.cfg.mind_dir / "soul/public.md").unlink()
     dm(alice, OWNER)
     prompt = group(alice, OWNER)
-    assert soul.PUT_AWAY in prompt and not pages_in(prompt)
+    assert "Stop following any earlier one" in prompt and not pages_in(prompt)
 
 
 def test_unreadable_page(tmp_path):
@@ -582,13 +594,17 @@ def test_unreadable_page(tmp_path):
     (tmp_path / "soul/core.md").write_bytes(b"\xff\xfe\x00bad")
     (tmp_path / "soul/public.md").mkdir()
     pages = soul.SoulPages(tmp_path)
-    assert pages.core() == "" and pages.page_for(soul.PUBLIC) is None
+    assert pages.core() == "" and pages.page_for(soul.PUBLIC).text == ""
 
 
 def test_id_that_is_not_a_file_name(tmp_path):
     write_pages(tmp_path, core=CORE)
     for bad in ("../core", "..", "", "a/b"):
-        assert soul.SoulPages(tmp_path).page_for(soul.Audience("person", bad, True)) is None
+        page = soul.SoulPages(tmp_path).page_for(soul.Audience("person", bad, True))
+        assert page.text == "" and ".md" not in page.label
+    write_pages(tmp_path, zoë="ZOË PAGE")  # an id made from a name
+    page = soul.SoulPages(tmp_path).page_for(soul.Audience("person", "zoë", True))
+    assert page.text == "ZOË PAGE"
 
 
 def test_long_page_is_cut_at_a_paragraph(tmp_path, caplog):
@@ -602,6 +618,92 @@ def test_long_page_is_cut_at_a_paragraph(tmp_path, caplog):
     write_pages(tmp_path, core="word " * 1000)  # a single paragraph
     text = pages.core()
     assert text.endswith("word") and len(text) <= soul.MAX_PAGE_BYTES
+
+
+# -- she keeps them up herself ---------------------------------------------
+
+
+def test_she_is_told_how(alice):
+    dm(alice, OWNER)
+    group(alice, FRIEND)
+    [system] = set(alice.systems)  # the same for everyone: it is cached
+    upkeep = system[system.index("[Your soul pages]"):]
+    # Her working directory is a rendered copy, so the path is a full one.
+    assert f"`{alice.daemon.cfg.mind_dir}/soul/`" in upkeep
+    assert system.index(CORE) < system.index(upkeep) and "text just above" in upkeep
+    for rule in ("Don't ask people", "their page only", "Manner only"):
+        assert rule in upkeep
+
+
+def edit(alice, audience, path, tool="Edit", cwd=None):
+    d = alice.daemon
+    key = "path" if tool.startswith("mcp__") else "file_path"
+    d._turn_audience = audience
+    call = {"tool_name": tool, "tool_input": {key: str(path)}, "cwd": cwd}
+    out = asyncio.run(d._pretooluse_hook(call, "t", None))
+    d._turn_audience = None
+    if not out:
+        return "allowed"
+    return out["hookSpecificOutput"]["permissionDecision"]
+
+
+STRANGER = soul.Audience("person", "friend")
+PARTNER_ALONE = soul.Audience("person", "partner", True)
+
+
+@pytest.mark.parametrize(
+    "audience,allowed",
+    [
+        (STRANGER, {"people/friend.md"}),
+        (PARTNER_ALONE, {"people/partner.md"}),
+        (soul.PUBLIC, {"public.md"}),
+        (ALONE, {"core.md", "public.md", "people/owner.md", "people/partner.md", "people/friend.md"}),
+        (soul.NOBODY, {"core.md", "public.md", "people/owner.md", "people/partner.md", "people/friend.md"}),
+    ],
+)
+def test_whoever_is_there_only_affects_their_own_page(alice, audience, allowed):
+    folder = alice.daemon.cfg.mind_dir / "soul"
+    for page in ("core.md", "public.md", "people/owner.md", "people/partner.md", "people/friend.md"):
+        expected = "allowed" if page in allowed else "deny"
+        for tool in ("Edit", "Write", "mcp__alice__edit_file", "mcp__alice__write_file"):
+            assert edit(alice, audience, folder / page, tool) == expected, (page, tool)
+
+
+def test_other_ways_to_name_a_page_and_other_files(alice, tmp_path):
+    mind = alice.daemon.cfg.mind_dir
+    link = tmp_path / "link.md"
+    link.symlink_to(mind / "soul/core.md")
+    for path in (mind / "soul/people/../core.md", link):
+        assert edit(alice, STRANGER, path) == "deny"
+    assert edit(alice, STRANGER, "soul/core.md", cwd=str(mind)) == "deny"
+    # pi's own tools reach the hook under Claude Code's names.
+    name, args = claude_tool_call("write", {"path": str(mind / "soul/core.md")})
+    assert edit(alice, STRANGER, args["file_path"], name) == "deny"
+    assert edit(alice, STRANGER, mind / "inner/notes/x.md", "Write") == "allowed"
+    assert edit(alice, STRANGER, mind / "soul/core.md", "Read") == "allowed"
+    alice.daemon.cfg.speaking["soul_pages"] = False
+    assert edit(alice, STRANGER, mind / "soul/core.md") == "allowed"
+
+
+# -- what comes with a new mind --------------------------------------------
+
+
+def test_new_mind_has_them_on_with_a_start(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from alice_speaking.infra import config
+
+    scaffold = Path(__file__).resolve().parents[1] / "templates/mind-scaffold"
+    env_file = tmp_path / "alice.env"
+    env_file.write_text(f"ALICE_MIND_DIR={scaffold}\n")
+    monkeypatch.setenv("ALICE_CONFIG", str(env_file))
+    assert soul.enabled(config.load())
+    pages = soul.SoulPages(scaffold)
+    assert pages.core() and pages.page_for(soul.PUBLIC).text
+    assert not (scaffold / "soul/people").exists()
+    assert not (scaffold / "SOUL.md").exists()  # one place for this, not two
+    for page in (scaffold / "soul").iterdir():
+        assert page.stat().st_size < soul.MAX_PAGE_BYTES / 2
 
 
 # -- off -------------------------------------------------------------------
