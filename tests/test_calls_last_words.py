@@ -316,7 +316,7 @@ def test_the_next_call_can_come_soon_and_knows_what_belongs_to_the_last(house, h
 
 
 async def docs(d):
-    await until(lambda: d.bridge.call is None)
+    await until(lambda: d.bridge.call is None and not d.call._out)
     await asyncio.sleep(0.2)
     return [p.read_text() for p in sorted(d.site.surface_dir.glob("*.md"), key=lambda p: p.stat().st_mtime_ns)] \
         if d.site.surface_dir.exists() else []

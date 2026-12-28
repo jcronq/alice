@@ -132,7 +132,7 @@ class Bridge:
         if self.call is not None:
             self.call.over(why)
         if self._tasks:                        # calls hang up through signal-cli, so before it goes
-            await asyncio.wait(self._tasks, timeout=6)
+            await asyncio.wait(self._tasks, timeout=10)
         if self._server is not None:
             self._server.close()
             self._server = None

@@ -59,7 +59,7 @@ NO_LINE = frozenset({"no_line", "signal:connectionfailure", "signal:timeout", "s
 NOTED_S = 0.5                # what was cut off should be in the chat before their next words
 SOUND_S = 0.15               # they have hung up: sound that was still on its way
 LAST_WORDS_S = 3.0           # …their last words are written down; if it takes longer, what was heard so far has to do
-LAST_POST_S = 4.0            # …and are in the chat. Later than that it goes on by itself, and the next call can come
+LAST_POST_S = 2.0            # …and are in the chat. Later than that it goes on by itself, and the next call can come
 AGAIN_S = (1.0, 3.0, 10.0)   # …if the status page is just being restarted
 BROKE_OFF = "Sorry, I lost my thread there. Could you say that again?"
 # Said while she hangs up, these don't keep her on the line.
