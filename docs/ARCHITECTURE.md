@@ -18,6 +18,7 @@
 │  <user>-mind — her personality + memory (per user)              │
 │                                                                  │
 │   IDENTITY.md, CLAUDE.md, USER.md   — system prompt pieces      │
+│   soul/                              — how she is with whom     │
 │   memory/                            — daily logs + events      │
 │   .claude/skills/                    — deterministic workflows  │
 │   .claude/sessions/                  — conversation transcripts │
@@ -46,7 +47,7 @@ s6-overlay supervises these long-run services:
 | `signal-daemon`    | `signal-cli --http 127.0.0.1:8080` — the phone line        |
 | `alice-speaking`   | Python daemon that routes inbound messages to claude       |
 | `alice-thinker`    | Wake-driven proactive turns                                |
-| `alice-autopush`   | Every 15 min, commits + pushes any changes in `alice-mind` |
+| `alice-autopush`   | Every 15 min, commits + pushes any changes in `alice-mind`. `soul/` is left out and gets a local history of its own |
 | `alice-gh-watcher` | Polls watched GitHub repos, drops PR activity into `inner/notes/` |
 
 Each has `run` and `finish` scripts under `sandbox/s6/<service>/`.

@@ -177,6 +177,25 @@ def refused(done: subprocess.CompletedProcess) -> str:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("has_pages", [False, True])
+def test_update_leaves_soul_pages_to_their_owner(world: World, has_pages: bool) -> None:
+    """Only a new mind gets the starter pages and has them switched on."""
+    world.install()
+    shutil.rmtree(world.mind / "soul", ignore_errors=True)
+    (world.mind / "config/alice.config.json").unlink()
+    if has_pages:
+        (world.mind / "soul/people").mkdir(parents=True)
+        (world.mind / "soul/core.md").write_text("my own\n")
+        (world.mind / "soul/people/sam.md").write_text("Sam likes puns.\n")
+    world.publish("0.43.0")
+    ok(world.update_from_outside("--yes", "--switch-to-releases"))
+
+    assert not (world.mind / "config/alice.config.json").exists()
+    pages = {p.name: p.read_text() for p in (world.mind / "soul").rglob("*.md*")}
+    expected = {"core.md": "my own\n", "sam.md": "Sam likes puns.\n"}
+    assert pages == (expected if has_pages else {})
+
+
 def test_updates_an_install_older_than_the_command(world: World) -> None:
     world.install()
     world.publish("0.43.0")

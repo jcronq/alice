@@ -25,6 +25,9 @@ PATTERNS=(
 
 z40="0000000000000000000000000000000000000000"
 
+added=$(mktemp)
+trap 'rm -f "$added"' EXIT
+
 while IFS= read -r line; do
     local_ref=$(echo "$line" | awk '{print $1}')
     local_sha=$(echo "$line" | awk '{print $2}')
@@ -43,12 +46,21 @@ while IFS= read -r line; do
 
     [[ -z "$commits" ]] && continue
 
+    # Added lines of every commit in the range, read to the end before matching.
+    # Never pipe git log into `grep -q`: it stops at the first match, git log
+    # dies of SIGPIPE, and pipefail turns a found secret into "no match".
+    # If git log itself fails, `set -e` stops the push.
+    # .claude/sessions is left out: transcripts mention secret-shaped strings.
+    git log -p "$range" -- . ':(exclude).claude/sessions' | sed -n '/^+/p' > "$added"
+
     for pattern in "${PATTERNS[@]}"; do
-        # Scan added lines in every commit in the push range.
-        # Exclude .claude/sessions/ — conversation transcripts routinely
-        # include benign mentions of secret-shaped strings and aren't a real
-        # leak surface on their own.
-        if git log -p "$range" -- . ':(exclude).claude/sessions' 2>/dev/null | grep -E "^\+" | grep -E "$pattern" -q; then
+        found=0
+        grep -qE -e "$pattern" "$added" || found=$?
+        if (( found > 1 )); then
+            echo "BLOCKED: the secret scan failed on pattern '$pattern'."
+            exit 1
+        fi
+        if (( found == 0 )); then
             echo "BLOCKED: pattern '$pattern' found in commits about to be pushed."
             echo "Review with:  git log -p $range -- . ':(exclude).claude/sessions' | grep -E '$pattern' -B3"
             echo "Rewrite history or remove the secret before pushing."

@@ -37,7 +37,7 @@ conversations from after the update.
 
 | Yours | What an update does |
 |---|---|
-| Notes, memory, `IDENTITY.md`, `SOUL.md`, `USER.md` | Never touches them |
+| Notes, memory, `IDENTITY.md`, `SOUL.md`, `USER.md`, the soul pages in `soul/` | Never touches them |
 | `alice.env` | Adds missing settings at the end. The one line it may fill in is `ALICE_A2A_ENABLED` when empty, so it stays off |
 | `CLAUDE.md`, prompts and skills that came with Alice | Updates the ones you never changed. If you changed one, yours stays and the new one is saved beside it, e.g. `CLAUDE.md.new-0.43.0` |
 | `config/plugins.yaml`, `sandbox/litellm/config.yaml` and the like | Yours stay; same rule for new versions |

@@ -50,6 +50,61 @@ push_backlog() {
         ${AUTOPUSH_PUSH_ALERT_AFTER:+--alert-after "$AUTOPUSH_PUSH_ALERT_AFTER"} || true
 }
 
+# The soul pages (soul/) stay on this machine: they are about people, and the
+# mind may be pushed to GitHub. They get a history of their own, without a
+# remote, so that an edit Alice makes unasked can be undone. Before everything
+# else, because it must also work in a mind that has no remote or no git.
+soul_git() {
+    # Not `git -C soul`: with a broken soul/.git that would find the mind's.
+    git --git-dir=soul/.git --work-tree=soul -c user.name=alice-mind-autopush \
+        -c user.email=alice@localhost -c commit.gpgsign=false "$@"
+}
+soul_history() {
+    [[ -d soul ]] || return 0
+    [[ -e soul/.git ]] || git init -q soul || return 1
+    local changed
+    changed="$(soul_git status --porcelain)" || return 1
+    [[ -n "$changed" ]] || return 0
+    soul_git add -A && soul_git commit -q -m "auto: $(date -Iseconds)"
+}
+soul_history || echo "auto-push: could not save the history of soul/ — continuing" >&2
+
+# Keep them out of the mind's own repository. New minds have this in
+# .gitignore; this covers the others without editing a file of the owner's.
+exclude="$(git rev-parse --git-path info/exclude)"
+if ! grep -qxF '/soul/' "$exclude" 2>/dev/null; then
+    mkdir -p "$(dirname "$exclude")"
+    printf '\n%s\n' '/soul/' >> "$exclude"
+fi
+
+# Ignoring does nothing for files that are tracked already. Taking those out is
+# the owner's decision, so say it once; below, their changes are left out.
+SOUL_TRACKED="$(git ls-files -- soul)"
+SOUL_TOLD="inner/state/soul-pages-tracked-told"
+if [[ -n "$SOUL_TRACKED" && ! -e "$SOUL_TOLD" ]]; then
+    mkdir -p inner/state inner/surface
+    cat > "inner/surface/$(date +%Y-%m-%d-%H%M%S)-soul-pages-tracked.md" <<'SURFACE'
+---
+priority: action
+context: "The soul pages are in the mind's git repository, so they are in its backup too."
+reply_expected: false
+---
+
+Some files in `soul/` are tracked by the mind's git repository. Where that is
+pushed, the versions committed so far went along. New changes are not added any
+more. Tell the person you work for, in private, and only do this if they say so.
+
+To take them out, on the computer Alice runs on, in the mind's folder (the pages
+themselves stay):
+
+    git rm -r -q --cached soul && git commit -q -m "Soul pages stay local" && git push
+
+Older versions stay in the repository's history. Removing those as well means
+rewriting it, which every other copy of the mind then has to follow.
+SURFACE
+    touch "$SOUL_TOLD"
+fi
+
 # Quick no-op check: nothing staged, nothing unstaged, nothing untracked.
 if git diff --quiet \
    && git diff --cached --quiet \
@@ -117,6 +172,10 @@ if [[ ${#SKIPPED_LOCKED[@]} -gt 0 ]]; then
 fi
 
 git add -A
+
+if [[ -n "$SOUL_TRACKED" ]]; then
+    git reset -q HEAD -- soul >/dev/null 2>&1 || true
+fi
 
 # Unstage any files a worker held locked when we started iterating; git
 # add -A above staged them unconditionally. Doing the reset after the

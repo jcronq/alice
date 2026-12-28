@@ -51,8 +51,10 @@ alice -p "ping"       # one question
 
 What she is doing is on <http://localhost:7777>.
 
-To make her yours, edit `IDENTITY.md`, `SOUL.md` and `USER.md` in
-`~/alice/data/alice-mind`.
+To make her yours, edit `IDENTITY.md`, `USER.md` and `personae.yml` in
+`~/alice/data/alice-mind`. How she is with people is in `soul/` there. She
+works that out and keeps it up herself; see
+[soul pages](user/optional-features.md#soul-pages).
 
 ## Add Signal
 
