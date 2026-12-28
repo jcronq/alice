@@ -274,6 +274,21 @@ def test_upstream_error_passthrough_and_logged(stack):
 # ───────────────────────── logging ─────────────────────────
 
 
+def test_a_client_can_ask_that_the_text_is_not_kept(stack):
+    _, base, app, data = stack
+    for stream in (False, True):
+        r = httpx.post(
+            f"{base}/v1/chat/completions",
+            json=_chat(stream=stream),
+            headers={**AUTH, "x-alice-store": "off"},
+        )
+        rid = r.headers["x-request-id"]
+        assert _wait_status(base, rid, "ok")["prompt_tokens"]
+        assert app.state.proxy.store.get_bodies(rid) is None
+    for f in (data / "data").glob("bodies.db*"):
+        assert b"synthetic" not in f.read_bytes()
+
+
 def test_nonstream_logging_fields(stack):
     _, base, app, _ = stack
     r = httpx.post(f"{base}/v1/chat/completions", json=_chat(), headers=AUTH)

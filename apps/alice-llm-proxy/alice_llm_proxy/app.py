@@ -392,7 +392,9 @@ class Proxy:
         stream = bool(meta["stream"])
         pool = self.pools.get(backend.name)
         try:
-            await asyncio.to_thread(self.store.put_request_body, rid, raw)
+            # Without this row the answer isn't stored either.
+            if request.headers.get("x-alice-store", "").lower() != "off":
+                await asyncio.to_thread(self.store.put_request_body, rid, raw)
         except Exception as e:  # pragma: no cover
             log.warning("body store failed for %s: %r", rid, e)
 

@@ -203,7 +203,7 @@ def write_registry(home: Home, mind: pathlib.Path) -> tuple[str, str]:
     proxy's list. The file thinking uses stays as it is."""
     known = json.loads((mind / "config" / "pi-models.json").read_text())["providers"]["llm-proxy"]
     model = {**known["models"][0], "contextWindow": CONTEXT_WINDOW}
-    provider = {**known, "headers": {"x-alice-client": "pi-shadow"}, "models": [model]}
+    provider = {**known, "headers": {"x-alice-client": "pi-shadow", "x-alice-store": "off"}, "models": [model]}
     write_json(home.agent / "models.json", {"providers": {"llm-proxy": provider}})
     write_json(home.agent / "settings.json", {"httpIdleTimeoutMs": "disabled"})
     return f"llm-proxy/{model['id']}", known["baseUrl"]
