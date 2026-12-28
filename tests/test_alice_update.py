@@ -86,7 +86,7 @@ class World:
         for name in SHIPPED:
             shutil.rmtree(self.upstream / name, ignore_errors=True)
             shutil.copytree(REPO / name, self.upstream / name,
-                            ignore=shutil.ignore_patterns("__pycache__", "*.bak*", "*.local.yaml",
+                            ignore=shutil.ignore_patterns("__pycache__", "*.bak*", "*.local.yaml", "*.local",
                                                           "docker-compose.override.yml"))
         shutil.copy(REPO / ".gitignore", self.upstream)
         (self.upstream / "VERSION").write_text(version + "\n")

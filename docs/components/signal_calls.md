@@ -101,8 +101,14 @@ docker diff alice | grep ^A | cut -d/ -f1-5 | sort | uniq -c | sort -rn | head -
 From the directory of the code, for her container and no other:
 
 ```bash
-ALICE_ROOT=$PWD bash -c '. bin/_alice-env.sh; cd sandbox; docker compose up -d --no-build --no-deps alice'
+bin/_alice-replace-hook before &&
+ALICE_ROOT=$PWD bash -c '. bin/_alice-env.sh; cd sandbox; docker compose up -d --no-build --no-deps alice' &&
+bin/_alice-replace-hook after
 ```
+
+The first and last lines run your own `config/before-replace.local` and
+`config/after-replace.local`, if you have them; see
+[updating.md](../user/updating.md#if-you-keep-things-inside-her-container).
 
 She first finishes what she is doing.
 

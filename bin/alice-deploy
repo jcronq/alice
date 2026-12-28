@@ -14,6 +14,11 @@
 #   ALICE_DEPLOY_ROOT      operate on this checkout instead of our own.
 #   ALICE_ROLLBACK_IMAGE   anchor tag to save to / restore from
 #                          (default alice:premigration).
+#   ALICE_SKIP_BEFORE_REPLACE=1  replace even if config/before-replace.local
+#                          fails. See _alice-replace-hook.
+#
+# Exit status: 3 when the new container is up but the owner's
+# config/after-replace.local failed; 1 for every other failure.
 #
 # Single-container shape (EKS Phase 2, #160). The compose service is
 # `alice`; the image tag is `alice:latest`. Before every fresh build we
@@ -33,6 +38,9 @@ set -euo pipefail
 
 ALICE_ROOT="${ALICE_DEPLOY_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 SANDBOX_DIR="$ALICE_ROOT/sandbox"
+# From beside this script, not from ALICE_ROOT: alice-update --rollback runs a
+# copy of this script on a checkout that may be older than the hooks.
+REPLACE_HOOK="$(cd "$(dirname "$0")" && pwd)/_alice-replace-hook"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-90}"
 SERVICE_PROBE_TIMEOUT="${SERVICE_PROBE_TIMEOUT:-60}"
 # A crash-looping service reports "up" between restarts, so each service must
@@ -285,6 +293,13 @@ check_plugins() {
     die "the running Alice has the cozylobe plugin, but no plugin manifest here lists it, so a new image would lose it. Copy config/plugins.local.yaml.example to config/plugins.local.yaml, or set ALICE_DROP_PLUGINS=1 to go without."
 }
 
+replace_hook() {
+    # The owner's config/{before,after}-replace.local, if any.
+    local dry=()
+    [ "$DRY_RUN" = 1 ] && dry=(--dry-run)
+    ALICE_CONTAINER="$CONTAINER" "$REPLACE_HOOK" ${dry[@]+"${dry[@]}"} "$1" "$ALICE_ROOT"
+}
+
 build_only() {
     check_plugins
     log "Building $NEXT_IMAGE ..."
@@ -295,12 +310,23 @@ build_only() {
 }
 
 deploy() {
+    local staged=""
     log "mode=deploy"
     if [ -n "$NEXT_IMAGE" ]; then
         [ "$DRY_RUN" = 1 ] || image_exists "$NEXT_IMAGE" || die "no such image: $NEXT_IMAGE"
     else
         check_plugins
+        if [ -e "$ALICE_ROOT/config/before-replace.local" ]; then
+            # Build under another name first, so that little time passes
+            # between the owner's hook and the stop, and a refusal leaves
+            # every tag as it was.
+            staged="alice:staged"
+            log "Building $staged ..."
+            ALICE_IMAGE="$staged" compose build alice
+            NEXT_IMAGE="$staged"
+        fi
     fi
+    replace_hook before
     # Snapshot the live image as the rollback anchor BEFORE building.
     # `docker compose build` would otherwise overwrite alice:latest and
     # the prior image would only be reachable by SHA. Skipped on first
@@ -328,7 +354,9 @@ deploy() {
     compose up -d --no-build alice
 
     post_up_verify "deploy"
+    [ -z "$staged" ] || run docker rmi "$staged" >/dev/null || true
     log "Deploy complete. $IMAGE is live; previous image preserved as $PREMIG_IMAGE."
+    replace_hook after
 }
 
 rollback() {
@@ -336,6 +364,7 @@ rollback() {
     if [ "$DRY_RUN" != 1 ] && ! image_exists "$PREMIG_IMAGE"; then
         die "no $PREMIG_IMAGE to roll back to (deploy at least once first)"
     fi
+    replace_hook before
 
     stage_hotswaps
     graceful_stop
@@ -351,6 +380,7 @@ rollback() {
 
     post_up_verify "rollback"
     log "Rollback complete. $IMAGE now points at the prior image."
+    replace_hook after
 }
 
 if [ "$BUILD_ONLY" = 1 ]; then

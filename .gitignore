@@ -8,6 +8,8 @@ __pycache__/
 .direnv/
 sandbox/docker-compose.override.yml
 config/plugins.local.yaml
+config/before-replace.local
+config/after-replace.local
 # alice-update's workspace; may hold the code's previous git history.
 /.alice-update/
 # New versions of files the owner changed, left beside them by alice-update.

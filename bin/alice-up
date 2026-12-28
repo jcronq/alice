@@ -76,6 +76,9 @@ container_field() {
 # that path stopped + destroyed the old container, renamed the new one
 # into place, and exited before starting it, leaving `alice` in Created.
 state="$(container_field '{{.State.Status}}' missing)"
+# Set when this run starts a container for the first time. alice-up never
+# replaces one, so only the owner's after-replace hook applies here.
+fresh=0
 case "$state" in
     running)
         health="$(container_field '{{.State.Health.Status}}' none)"
@@ -99,6 +102,7 @@ case "$state" in
         # present for the start to succeed (see alice-hotswap-sync).
         [ "$ALICE_HOTSWAP_ACTIVE" = 1 ] && "$ALICE_ROOT/bin/alice-hotswap-sync"
         docker start "$ALICE_CONTAINER" >/dev/null
+        [ "$state" = created ] && fresh=1
         ;;
     paused)
         docker unpause "$ALICE_CONTAINER" >/dev/null
@@ -118,6 +122,7 @@ case "$state" in
         # --no-recreate is belt-and-braces: we only get here when no
         # container exists, so there is nothing compose could replace.
         docker compose up -d --no-recreate alice >/dev/null
+        fresh=1
         ;;
     *)
         echo "alice-up: $ALICE_CONTAINER is in unexpected state '$state'; not touching it." >&2
@@ -136,7 +141,11 @@ while [ "$(date +%s)" -lt "$_deadline" ]; do
     if [ "$state" = "running" ]; then
         health="$(container_field '{{.State.Health.Status}}' none)"
         case "$health" in
-            healthy) _print_banner; exit 0 ;;
+            healthy)
+                _print_banner
+                [ "$fresh" = 0 ] || "$ALICE_ROOT/bin/_alice-replace-hook" after "$ALICE_ROOT"
+                exit 0
+                ;;
             unhealthy)
                 echo "alice-up: container $ALICE_CONTAINER reported unhealthy" >&2
                 exit 1
