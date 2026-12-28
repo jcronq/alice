@@ -17,7 +17,8 @@ next to the daemon's state directory:
 
 Settings (``speaking.calls`` in ``alice.config.json``)::
 
-    "calls": {"enabled": true, "allow": ["<principal id>", ...], "max_minutes": 60}
+    "calls": {"enabled": true, "allow": ["<principal id>", ...], "max_minutes": 60,
+              "path": {"<principal id>": "direct"}, "vpn": "Teleport"}
 
 People are listed by their id in ``principals.yaml``; a display name doesn't
 work, because people choose their own on Signal.
@@ -59,7 +60,10 @@ ANSWER_TIMEOUT_S = 90.0
 RETRY_AFTER_S = 600.0
 #: How long a request is remembered. Nothing repeats a turn after days.
 FORGET_AFTER_S = 30 * 86400.0
-MAX_MINUTES = 60.0
+MAX_MINUTES = 60.0#: Sent when somebody who wants direct calls only is on a network without a way.
+NO_DIRECT_TEXT = "I couldn't get a direct connection to your phone. Switch on {vpn} and ring again."
+#: How the sound may go (signal-call-tunnel's path.rs).
+PATHS = ("relay", "direct_first", "direct")
 
 _ERRORS = {
     "not_allowed": "they are not on the list of people you may call",
@@ -102,6 +106,12 @@ def max_minutes(speaking: dict[str, Any]) -> float:
     return float(m) if ok else MAX_MINUTES
 
 
+def path_of(speaking: dict[str, Any], person: str) -> Any:
+    """How the sound of calls with them may go; relays unless it says otherwise."""
+    paths = settings(speaking).get("path")
+    return paths.get(person, PATHS[0]) if isinstance(paths, dict) else (paths or PATHS[0])
+
+
 def allowed_people(speaking: dict[str, Any], book: AddressBook) -> list[PrincipalRecord]:
     """The people who may call and be called. Empty when calls are off."""
     listed = settings(speaking).get("allow")
@@ -111,7 +121,10 @@ def allowed_people(speaking: dict[str, Any], book: AddressBook) -> list[Principa
     for record in book.all_principals():
         if record.id not in listed or not record.allowed or record.acts_on_behalf_of:
             continue
-        if signal_ids(record):
+        if path_of(speaking, record.id) not in PATHS:
+            # Guessing could send their voice a way they don't want.
+            log.error("calls: %s can't call: \"path\" has to be one of %s", record.id, ", ".join(PATHS))
+        elif signal_ids(record):
             out.append(record)
         else:
             log.warning("calls: %s has no Signal address in the address book", record.id)
@@ -142,7 +155,7 @@ class Calls:
         owner_id: Optional[str],
         on_no_answer: Callable[[str], None],
         on_message: Callable[[], None] = lambda: None,
-        on_no_line: Callable[[PrincipalRecord], None] = lambda _who: None,
+        on_no_line: Callable[[PrincipalRecord, str], None] = lambda _who, _text: None,
     ) -> None:
         self._folder = folder
         self._speaking = speaking
@@ -179,6 +192,7 @@ class Calls:
                     # Their own thread in the console; the owner's is the default one.
                     "thread": None if r.id == self._owner_id else r.id,
                     "signal": signal_ids(r),
+                    "path": path_of(self._speaking, r.id),
                 }
                 for r in allowed_people(self._speaking, self._book)
             ],
@@ -230,10 +244,11 @@ class Calls:
             return
         if op == "wake":
             self._on_message()
-        elif op == "no_line":
+        elif op in ("no_line", "no_direct"):
             who = next((r for r in allowed_people(self._speaking, self._book) if r.id == person), None)
             if who is not None:
-                self._on_no_line(who)
+                vpn = str(settings(self._speaking).get("vpn") or "your VPN into the home network")
+                self._on_no_line(who, NO_LINE_TEXT if op == "no_line" else NO_DIRECT_TEXT.format(vpn=vpn))
 
     def began(self, message_at: str) -> None:
         """A turn on something said on the phone begins: the console measures

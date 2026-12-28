@@ -1915,23 +1915,25 @@ index 583ab4b..ebc4032 100644
                  }
              };
 diff --git a/signal-call-tunnel/src/main.rs b/signal-call-tunnel/src/main.rs
-index 7f59747..9d3ab7c 100644
+index 7f59747..2a6454a 100644
 --- a/signal-call-tunnel/src/main.rs
 +++ b/signal-call-tunnel/src/main.rs
-@@ -1,9 +1,12 @@
+@@ -1,9 +1,14 @@
  mod config;
  mod control;
++mod path;
 +mod pipe_audio;
  mod platform;
  
++use std::collections::VecDeque;
  use std::io::BufRead;
  use std::io::BufReader;
-+use std::sync::Arc;
++use std::sync::{Arc, Mutex};
 +use std::sync::atomic::{AtomicBool, Ordering};
  use std::sync::mpsc;
  use std::time::Duration;
  
-@@ -14,14 +17,14 @@ use ringrtc::common::{CallConfig, CallId, CallMediaType, DataMode, DeviceId};
+@@ -14,14 +19,15 @@ use ringrtc::common::{CallConfig, CallId, CallMediaType, DataMode, DeviceId};
  use ringrtc::core::{call_manager::CallManager, signaling};
  use ringrtc::lite::http;
  use ringrtc::native::{NativeCallContext, NativePlatform, PeerId};
@@ -1944,11 +1946,12 @@ index 7f59747..9d3ab7c 100644
  
  use crate::config::Config;
  use crate::control::{ControlMessage, start_control_channel};
++use crate::path::{CallPath, has_relay};
 +use crate::pipe_audio::PipeAudioDevice;
  use crate::platform::{
      PlatformEvent, TunnelGroupHandler, TunnelSignalingSender, TunnelStateHandler,
  };
-@@ -67,31 +70,28 @@ fn main() -> Result<()> {
+@@ -67,31 +73,28 @@ fn main() -> Result<()> {
          config.call_id, config.is_outgoing
      );
  
@@ -2002,7 +2005,7 @@ index 7f59747..9d3ab7c 100644
  
      // Channel for platform events (signaling + state changes)
      let (event_sender, event_receiver) = mpsc::channel::<PlatformEvent>();
-@@ -99,8 +99,8 @@ fn main() -> Result<()> {
+@@ -99,8 +102,8 @@ fn main() -> Result<()> {
      // Start control channel (stdin for commands, stdout for events)
      let control = start_control_channel(
          stdin_reader,
@@ -2013,7 +2016,7 @@ index 7f59747..9d3ab7c 100644
      )?;
  
      // Show WebRTC logs while debugging
-@@ -110,53 +110,9 @@ fn main() -> Result<()> {
+@@ -110,63 +113,35 @@ fn main() -> Result<()> {
      #[cfg(not(debug_assertions))]
      ringrtc::webrtc::logging::set_logger(log::LevelFilter::Warn);
  
@@ -2064,15 +2067,70 @@ index 7f59747..9d3ab7c 100644
 -        as u16;
 -    pcf.set_audio_playout_device(playout_index)?;
 -    info!("Selected playout device: index={}, name={}", playout_index, output_name);
+-
+-    // Create platform with our trait implementations
+-    let signaling_sender = Box::new(TunnelSignalingSender {
 +    let pcf = PeerConnectionFactory::new(&audio_config, false, "", None)?;
 +    // The factory holds the audio device now; let it go when the factory does.
 +    drop(audio_config);
++
++    // signal-cli passes a state it doesn't know on to whoever follows the call,
++    // with the reason.
++    let tell = |reason: String| {
++        let _ = event_sender.send(PlatformEvent::StateChange {
++            state: "Path".to_string(),
++            reason: Some(reason),
++        });
++    };
++    // Which way the sound may go is known once we know who is at the other end.
++    let path = Arc::new(Mutex::new(CallPath::Relay));
++    let ringing = Arc::new(AtomicBool::new(false));
++    let refused = Arc::new(AtomicBool::new(false));
++    let state_handler = Box::new(TunnelStateHandler {
+         event_sender: event_sender.clone(),
++        path: path.clone(),
++        ringing: ringing.clone(),
++        refused: refused.clone(),
+     });
+-    let state_handler = Box::new(TunnelStateHandler {
++    let signaling_sender = Box::new(TunnelSignalingSender {
+         event_sender: event_sender.clone(),
++        path: path.clone(),
+     });
+     let group_handler = Box::new(TunnelGroupHandler);
  
-     // Create platform with our trait implementations
-     let signaling_sender = Box::new(TunnelSignalingSender {
-@@ -197,7 +153,13 @@ fn main() -> Result<()> {
++    // Create platform with our trait implementations
+     let platform = NativePlatform::new(
+         pcf.clone(),
+         signaling_sender,
+@@ -193,11 +168,37 @@ fn main() -> Result<()> {
+         }
+     });
+ 
++    // An incoming call that may go direct says nothing until it has been
++    // accepted: what is held back until then.
++    let mut held: Option<ControlMessage> = None;
++    let mut held_ice: Vec<ControlMessage> = Vec::new();
++    let mut accept_when_ringing = false;
++    let mut accepted = false;
++    let mut todo: VecDeque<ControlMessage> = VecDeque::new();
++
+     // Main event loop: process control messages
      loop {
-         let msg = match control.msg_receiver.recv_timeout(Duration::from_millis(100)) {
+-        let msg = match control.msg_receiver.recv_timeout(Duration::from_millis(100)) {
++        if accept_when_ringing && ringing.load(Ordering::Relaxed) {
++            accept_when_ringing = false;
++            call_manager.accept_call(call_id);
++        }
++        if refused.swap(false, Ordering::Relaxed) {
++            error!("The call went over a relay, which it may not: hanging up");
++            call_manager.hangup();
++        }
++        let next = match todo.pop_front() {
++            Some(msg) => Ok(msg),
++            None => control.msg_receiver.recv_timeout(Duration::from_millis(20)),
++        };
++        let msg = match next {
              Ok(msg) => msg,
 -            Err(mpsc::RecvTimeoutError::Timeout) => continue,
 +            Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -2085,11 +2143,14 @@ index 7f59747..9d3ab7c 100644
              Err(mpsc::RecvTimeoutError::Disconnected) => {
                  info!("Control channel disconnected, exiting");
                  break;
-@@ -213,18 +175,14 @@ fn main() -> Result<()> {
+@@ -213,24 +214,41 @@ fn main() -> Result<()> {
                  let peer_id = PeerId::from(pid.as_str());
                  active_peer_id = peer_id.clone();
                  info!("Creating outgoing call: call_id={}, peer_id={}", cid, pid);
 -                if let Err(e) = call_manager.create_outgoing_call(
++                accepted = true;
++                *path.lock().unwrap() = CallPath::of(&pid);
++                tell(format!("path_allowed:{}", path.lock().unwrap().name()));
 +                // RingRTC >= 2.7x reports CallManager failures through the
 +                // state handler (Ended + reason), not a Result.
 +                call_manager.create_outgoing_call(
@@ -2108,22 +2169,44 @@ index 7f59747..9d3ab7c 100644
              }
              ControlMessage::Proceed {
                  call_id: cid,
-@@ -267,8 +225,13 @@ fn main() -> Result<()> {
+                 ice_servers,
+                 hide_ip,
+             } => {
++                let path = *path.lock().unwrap();
++                if path != CallPath::Relay && !accepted {
++                    // signal-cli sends this before anybody has looked at who is
++                    // calling, or whether we are on the phone. Our addresses go out
++                    // only once the call has been accepted, and signal-cli passes
++                    // that on once it believes the call is ringing.
++                    held = Some(ControlMessage::Proceed { call_id: cid, ice_servers, hide_ip });
++                    let _ = event_sender.send(PlatformEvent::StateChange {
++                        state: "Ringing".to_string(),
++                        reason: None,
++                    });
++                    continue;
++                }
++                let direct = std::env::var("SIGNAL_CALL_TUNNEL_DIRECT").is_ok_and(|v| v == "1");
++                if path == CallPath::Relay && !direct && !has_relay(&ice_servers) {
++                    tell("no_relays".to_string());       // then nothing can connect
++                }
++                let ice_servers = path.servers(ice_servers);
+                 let call_id = CallId::from(cid);
+                 info!("Proceeding with call: call_id={}", cid);
+ 
+@@ -267,8 +285,11 @@ fn main() -> Result<()> {
                          }
                      };
  
-+                // signal-cli sends this as soon as a call comes in, before anybody
-+                // has looked at who is calling, and connecting directly tells the
-+                // other side our IP address. So go through Signal's relays, like
-+                // the apps do for people you don't know.
-+                let direct = std::env::var("SIGNAL_CALL_TUNNEL_DIRECT").is_ok_and(|v| v == "1");
++                // Connecting directly tells the other side our IP address. So go
++                // through Signal's relays, like the apps do for people you don't
++                // know, unless it is set otherwise for this person.
                  let call_context = NativeCallContext::new(
 -                    hide_ip,
-+                    hide_ip || !direct,
++                    path == CallPath::Relay && (hide_ip || !direct),
                      ice_server_list,
                      outgoing_audio_track,
                      outgoing_video_track,
-@@ -280,15 +243,7 @@ fn main() -> Result<()> {
+@@ -280,15 +301,7 @@ fn main() -> Result<()> {
                      ..Default::default()
                  };
  
@@ -2140,7 +2223,16 @@ index 7f59747..9d3ab7c 100644
              }
              ControlMessage::ReceivedOffer {
                  call_id: cid,
-@@ -324,13 +279,7 @@ fn main() -> Result<()> {
+@@ -306,6 +319,8 @@ fn main() -> Result<()> {
+                     "Received offer: call_id={}, peer_id={}, sender_device={}",
+                     cid, pid, sender_device_id
+                 );
++                *path.lock().unwrap() = CallPath::of(&pid);
++                tell(format!("path_allowed:{}", path.lock().unwrap().name()));
+ 
+                 let offer = match signaling::Offer::new(CallMediaType::Audio, opaque) {
+                     Ok(o) => o,
+@@ -324,13 +339,7 @@ fn main() -> Result<()> {
                      receiver_identity_key,
                  };
  
@@ -2155,7 +2247,7 @@ index 7f59747..9d3ab7c 100644
              }
              ControlMessage::ReceivedAnswer {
                  opaque,
-@@ -355,15 +304,9 @@ fn main() -> Result<()> {
+@@ -355,48 +364,48 @@ fn main() -> Result<()> {
                      receiver_identity_key,
                  };
  
@@ -2171,9 +2263,22 @@ index 7f59747..9d3ab7c 100644
 -            ControlMessage::ReceivedIce { candidates } => {
 +            ControlMessage::ReceivedIce { candidates, sender_device_id } => {
                  debug!("Received {} ICE candidates", candidates.len());
++                if held.is_some() {
++                    held_ice.push(ControlMessage::ReceivedIce { candidates, sender_device_id });
++                    continue;
++                }
  
++                let path = *path.lock().unwrap();
                  let ice_candidates: Vec<signaling::IceCandidate> = candidates
-@@ -375,28 +318,18 @@ fn main() -> Result<()> {
+                     .into_iter()
+                     .map(signaling::IceCandidate::new)
++                    .filter(|c| path.allows(c))
+                     .collect();
++                if ice_candidates.is_empty() {
++                    continue;
++                }
+ 
+                 let received = signaling::ReceivedIce {
                      ice: signaling::Ice {
                          candidates: ice_candidates,
                      },
@@ -2194,8 +2299,14 @@ index 7f59747..9d3ab7c 100644
                  info!("Accepting call");
 -                if let Err(e) = call_manager.accept_call(call_id) {
 -                    error!("Failed to accept call: {}", e);
--                }
-+                call_manager.accept_call(call_id);
++                accepted = true;
++                if let Some(proceed) = held.take() {
++                    accept_when_ringing = true;
++                    todo.push_back(proceed);
++                    todo.extend(held_ice.drain(..));
++                } else {
++                    call_manager.accept_call(call_id);
+                 }
              }
              ControlMessage::Hangup => {
                  info!("Hanging up");
@@ -2206,7 +2317,7 @@ index 7f59747..9d3ab7c 100644
                  // Give time for hangup to be sent
                  std::thread::sleep(Duration::from_millis(500));
                  break;
-@@ -404,6 +337,9 @@ fn main() -> Result<()> {
+@@ -404,6 +413,9 @@ fn main() -> Result<()> {
          }
      }
  
@@ -2216,6 +2327,189 @@ index 7f59747..9d3ab7c 100644
      info!("signal-call-tunnel exiting");
      Ok(())
  }
+diff --git a/signal-call-tunnel/src/path.rs b/signal-call-tunnel/src/path.rs
+new file mode 100644
+index 0000000..c482d80
+--- /dev/null
++++ b/signal-call-tunnel/src/path.rs
+@@ -0,0 +1,177 @@
++//! Which way the sound of a call may go: through Signal's relay servers, or
++//! straight from one side to the other. Decided per call, by who the other side is.
++//!
++//! A direct connection tells the other side our network addresses. So everybody
++//! gets the relays unless `policy.json`, next to the audio sockets, says
++//! otherwise about them. It is read afresh for every call.
++
++use std::net::{IpAddr, Ipv4Addr};
++use std::path::Path;
++
++use ringrtc::core::signaling::IceCandidate;
++use serde_json::Value;
++
++use crate::control::IceServerConfig;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum CallPath {
++    /// Relays on our side; the other side never learns an address of ours.
++    Relay,
++    /// Whatever connects, a direct way if there is one.
++    DirectFirst,
++    /// Between private addresses only: the home network, or a VPN into it. No
++    /// relay and no address server on our side, and no way for one of theirs to
++    /// reach us, because relays are on the internet and we name and take only
++    /// addresses that don't exist there.
++    DirectOnly,
++}
++
++impl CallPath {
++    pub fn name(self) -> &'static str {
++        match self {
++            CallPath::Relay => "relay",
++            CallPath::DirectFirst => "direct_first",
++            CallPath::DirectOnly => "direct",
++        }
++    }
++
++    /// The path for `peer`, signal-cli's description of who is at the other end.
++    pub fn of(peer: &str) -> Self {
++        let dir = std::env::var("SIGNAL_CALL_TUNNEL_DIR").unwrap_or_else(|_| "/tmp".into());
++        std::fs::read_to_string(Path::new(&dir).join("policy.json"))
++            .map_or(CallPath::Relay, |policy| Self::from_policy(&policy, peer))
++    }
++
++    fn from_policy(policy: &str, peer: &str) -> Self {
++        let Ok(policy) = serde_json::from_str::<Value>(policy) else {
++            return CallPath::Relay;
++        };
++        if policy["enabled"] != Value::Bool(true) {
++            return CallPath::Relay;
++        }
++        // Whole numbers and account ids, never parts of them.
++        let ids: Vec<&str> = peer
++            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '-'))
++            .filter(|id| id.len() > 6)
++            .collect();
++        let them = policy["people"].as_array().into_iter().flatten().find(|p| {
++            p["signal"]
++                .as_array()
++                .into_iter()
++                .flatten()
++                .any(|id| id.as_str().is_some_and(|id| ids.contains(&id)))
++        });
++        match them.and_then(|p| p["path"].as_str()) {
++            Some("direct") => CallPath::DirectOnly,
++            Some("direct_first") => CallPath::DirectFirst,
++            _ => CallPath::Relay,
++        }
++    }
++
++    pub fn servers(self, servers: Vec<IceServerConfig>) -> Vec<IceServerConfig> {
++        if self == CallPath::DirectOnly { Vec::new() } else { servers }
++    }
++
++    /// May this candidate, ours or theirs, be used?
++    pub fn allows(self, candidate: &IceCandidate) -> bool {
++        self != CallPath::DirectOnly
++            || candidate.v3_sdp().is_some_and(|sdp| is_private_host(&sdp))
++    }
++}
++
++/// `candidate:<foundation> <component> <protocol> <priority> <ip> <port> typ <type> …`
++fn is_private_host(sdp: &str) -> bool {
++    let f: Vec<&str> = sdp.split_whitespace().collect();
++    f.len() >= 8
++        && f[2].eq_ignore_ascii_case("udp")
++        && f[6] == "typ"
++        && f[7] == "host"
++        && f[4].parse().is_ok_and(is_private)
++}
++
++/// Not reachable from the internet. Any such range will do: a VPN has its own.
++fn is_private(ip: IpAddr) -> bool {
++    match ip {
++        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || is_shared(v4) || v4.is_loopback(),
++        IpAddr::V6(v6) => {
++            v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80
++        }
++    }
++}
++
++/// 100.64.0.0/10, which some VPNs use.
++fn is_shared(ip: Ipv4Addr) -> bool {
++    ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64
++}
++
++pub fn has_relay(servers: &[IceServerConfig]) -> bool {
++    servers.iter().flat_map(|s| &s.urls).any(|u| u.starts_with("turn"))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const POLICY: &str = r#"{"enabled": true, "people": [
++        {"id": "a", "signal": ["+15550100001", "11111111-2222-3333-4444-555555555555"], "path": "direct"},
++        {"id": "b", "signal": ["+15550100002"], "path": "direct_first"},
++        {"id": "c", "signal": ["+15550100003"], "path": "relay"},
++        {"id": "d", "signal": ["+15550100004"]},
++        {"id": "e", "signal": ["+15550100005"], "path": "DIRECT"}]}"#;
++
++    fn peer(aci: &str, number: &str) -> String {
++        format!("RecipientAddress[aci=Optional[{aci}], pni=Optional.empty, number=Optional[{number}], username=Optional.empty]")
++    }
++
++    #[test]
++    fn direct_only_for_those_it_is_set_for() {
++        let of = |p: &str| CallPath::from_policy(POLICY, p);
++        assert_eq!(of(&peer("x", "+15550100001")), CallPath::DirectOnly);
++        assert_eq!(of("11111111-2222-3333-4444-555555555555"), CallPath::DirectOnly);
++        assert_eq!(of(&peer("x", "+15550100002")), CallPath::DirectFirst);
++        for number in ["+15550100003", "+15550100004", "+15550100005", "+15550109999", "+155501000012", "+1555010000", ""] {
++            assert_eq!(of(&peer("99999999-2222-3333-4444-555555555555", number)), CallPath::Relay, "{number}");
++        }
++    }
++
++    #[test]
++    fn relay_if_the_policy_is_off_or_broken() {
++        let off = POLICY.replace("true", "false");
++        for policy in ["", "[]", "{}", off.as_str(), r#"{"enabled": true, "people": 3}"#] {
++            assert_eq!(CallPath::from_policy(policy, "+15550100001"), CallPath::Relay);
++        }
++    }
++
++    #[test]
++    fn direct_only_takes_private_addresses_of_any_range() {
++        let ok = |sdp: &str| CallPath::DirectOnly.allows(&IceCandidate::from_v3_sdp(sdp.into()).unwrap());
++        for ip in ["10.1.2.3", "172.18.0.2", "192.168.7.9", "100.100.1.1", "fd00::1"] {
++            assert!(ok(&format!("candidate:1 1 udp 1 {ip} 50000 typ host generation 0")), "{ip}");
++        }
++        for sdp in [
++            "candidate:1 1 udp 1 203.0.113.9 50000 typ relay raddr 0.0.0.0 rport 0",
++            "candidate:1 1 udp 1 10.1.2.3 50000 typ relay raddr 0.0.0.0 rport 0",
++            "candidate:1 1 udp 1 203.0.113.9 50000 typ srflx raddr 10.1.2.3 rport 5",
++            "candidate:1 1 udp 1 203.0.113.9 50000 typ host",
++            "candidate:1 1 udp 1 2001:db8::1 50000 typ host",
++            "candidate:1 1 tcp 1 10.1.2.3 9 typ host tcptype active",
++            "candidate:1 1 udp 1 phone.local 50000 typ host",
++            "nonsense",
++        ] {
++            assert!(!ok(sdp), "{sdp}");
++            assert!(CallPath::Relay.allows(&IceCandidate::from_v3_sdp(sdp.into()).unwrap()));
++        }
++    }
++
++    #[test]
++    fn relays_in_the_server_list() {
++        let server = |url: &str| IceServerConfig {
++            username: String::new(),
++            password: String::new(),
++            urls: vec![url.into()],
++        };
++        assert!(!has_relay(&[]) && !has_relay(&[server("stun:192.0.2.1")]));
++        assert!(has_relay(&[server("stun:192.0.2.1"), server("turns:192.0.2.1")]));
++        assert!(CallPath::DirectOnly.servers(vec![server("turn:192.0.2.1")]).is_empty());
++    }
++}
 diff --git a/signal-call-tunnel/src/pipe_audio.rs b/signal-call-tunnel/src/pipe_audio.rs
 new file mode 100644
 index 0000000..bf120f3
@@ -2517,3 +2811,94 @@ index 0000000..bf120f3
 +    buf.drain(..available_samples * BYTES_PER_SAMPLE);
 +    samples
 +}
+diff --git a/signal-call-tunnel/src/platform.rs b/signal-call-tunnel/src/platform.rs
+index f9e2503..592fcde 100644
+--- a/signal-call-tunnel/src/platform.rs
++++ b/signal-call-tunnel/src/platform.rs
+@@ -1,5 +1,6 @@
+ use std::collections::{HashMap, HashSet};
+-use std::sync::mpsc;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Arc, Mutex, mpsc};
+ 
+ use anyhow::Result;
+ use base64::Engine;
+@@ -15,6 +16,8 @@ use ringrtc::native::{
+ use ringrtc::webrtc::peer_connection::AudioLevel;
+ use ringrtc::webrtc::peer_connection_observer::NetworkRoute;
+ 
++use crate::path::CallPath;
++
+ /// Events sent from the platform callbacks to the control channel writer.
+ #[derive(Debug)]
+ pub enum PlatformEvent {
+@@ -297,6 +300,7 @@ mod tests {
+ /// Implements SignalingSender -- relays signaling messages to the control channel.
+ pub struct TunnelSignalingSender {
+     pub event_sender: mpsc::Sender<PlatformEvent>,
++    pub path: Arc<Mutex<CallPath>>,
+ }
+ 
+ impl SignalingSender for TunnelSignalingSender {
+@@ -315,9 +319,19 @@ impl SignalingSender for TunnelSignalingSender {
+             signaling::Message::Answer(answer) => SignalingEvent::SendAnswer {
+                 opaque: answer.opaque,
+             },
+-            signaling::Message::Ice(ice) => SignalingEvent::SendIce {
+-                candidates: ice.candidates.into_iter().map(|c| c.opaque).collect(),
+-            },
++            signaling::Message::Ice(ice) => {
++                let path = *self.path.lock().unwrap();
++                let candidates: Vec<Vec<u8>> = ice
++                    .candidates
++                    .into_iter()
++                    .filter(|c| path.allows(c))
++                    .map(|c| c.opaque)
++                    .collect();
++                if candidates.is_empty() {
++                    return Ok(());
++                }
++                SignalingEvent::SendIce { candidates }
++            }
+             signaling::Message::Hangup(hangup) => {
+                 let (hangup_type, _device_id) = hangup.to_type_and_device_id();
+                 SignalingEvent::SendHangup {
+@@ -372,6 +386,11 @@ impl SignalingSender for TunnelSignalingSender {
+ /// Implements CallStateHandler -- relays state changes to the control channel.
+ pub struct TunnelStateHandler {
+     pub event_sender: mpsc::Sender<PlatformEvent>,
++    pub path: Arc<Mutex<CallPath>>,
++    /// The two sides can reach each other; the call can be accepted.
++    pub ringing: Arc<AtomicBool>,
++    /// It took a way it may not take.
++    pub refused: Arc<AtomicBool>,
+ }
+ 
+ impl CallStateHandler for TunnelStateHandler {
+@@ -388,7 +407,10 @@ impl CallStateHandler for TunnelStateHandler {
+             CallState::Outgoing(media_type) => {
+                 (format!("Outgoing({:?})", media_type), None)
+             }
+-            CallState::Ringing => ("Ringing".to_string(), None),
++            CallState::Ringing => {
++                self.ringing.store(true, Ordering::Relaxed);
++                ("Ringing".to_string(), None)
++            }
+             CallState::Connected => ("Connected".to_string(), None),
+             CallState::Connecting => ("Connecting".to_string(), None),
+             CallState::Ended(reason, _summary) => {
+@@ -444,6 +466,14 @@ impl CallStateHandler for TunnelStateHandler {
+         network_route: NetworkRoute,
+     ) -> Result<()> {
+         info!("Network route: {:?}", network_route);
++        let relayed = network_route.local_relayed || network_route.remote_relayed;
++        if relayed && *self.path.lock().unwrap() == CallPath::DirectOnly {
++            self.refused.store(true, Ordering::Relaxed);
++        }
++        let _ = self.event_sender.send(PlatformEvent::StateChange {
++            state: "Path".to_string(),
++            reason: Some(format!("path:{}", if relayed { "relay" } else { "direct" })),
++        });
+         Ok(())
+     }
+ 

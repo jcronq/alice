@@ -1127,7 +1127,7 @@ class SpeakingDaemon:
         self.events.emit("call_placed" if ok else "call_refused", person=person[:40], detail=detail)
         return ok, detail
 
-    def _write_instead_of_calling(self, who: PrincipalRecord) -> None:
+    def _write_instead_of_calling(self, who: PrincipalRecord, text: str) -> None:
         """Their call didn't connect, nor did calling back. They are holding the
         phone right now, so this goes out at night too, and without a turn."""
 
@@ -1135,7 +1135,7 @@ class SpeakingDaemon:
             try:
                 await self._dispatch_outbound(
                     ChannelRef("signal", calls_module.signal_ids(who)[0], durable=True),
-                    calls_module.NO_LINE_TEXT,
+                    text,
                     bypass_quiet=True,
                 )
             except Exception:  # noqa: BLE001

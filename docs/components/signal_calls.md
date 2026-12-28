@@ -59,8 +59,10 @@ addresses once per call, over a connection that can be dead without its knowing
 can connect. The caller hears no voice, only their phone still calling, and
 nothing can be said to them: there is no path for sound.
 
-A good call is connected within a second of being accepted. So after 8 seconds
-the console ends it and calls back, once, saying why. Before it dials it sends a
+signal-call-tunnel notices the empty list, and the console ends the call at once.
+An older one doesn't; but a good call is connected within a second of being
+accepted, so after 8 seconds the console gives up as well. Then it calls back,
+once, saying why. Before it dials it sends a
 harmless request (`listDevices`) over the same connection, which shows whether
 that is dead and has it replaced. She does this before every call she makes. If
 calling back fails too, or their call fails again within three minutes, they get
@@ -84,8 +86,42 @@ failure). Up to 0.14.11 it is the same as in 0.14.5, so updating doesn't help.
   notification. If one answer covers both, she says it is in the chat.
 - The console takes no call unless the status page confirms that it knows calls.
   An older one would answer with private notes.
-- Calls always go through Signal's relay servers, so callers don't learn the
-  house's IP address. It adds a little delay.
+- Calls go through Signal's relay servers, unless you say otherwise about somebody
+  (below), so callers don't learn the house's IP address. It adds a little delay.
+  The sound is encrypted from end to end either way.
+
+### Direct calls
+
+`"path"` next to `allow` says how the sound may go, for each person by their id;
+it needs a signal-call-tunnel built since this came out (step 1 again):
+
+```json
+"path": {"<id>": "direct"}, "vpn": "Teleport"
+```
+
+| `path` | The sound goes |
+|---|---|
+| `relay` (everybody you don't name) | through Signal's servers |
+| `direct_first` | straight if possible, else through a server |
+| `direct` | straight, or there is no call |
+
+- **`direct` works on your home network and through a VPN into it.** Alice names
+  only her private address, takes only private addresses from the phone, of any
+  range, and asks no server for anything. A relay, hers or the phone's, is on the
+  internet, where such addresses don't exist. If a relay is used all the same, the
+  call is ended.
+- If there is no direct way within 8 seconds, she ends the call and writes: "Switch
+  on Teleport and ring again" (the name is yours to set with `vpn`). She doesn't
+  call back and doesn't change to a relay.
+- No port has to be opened. Alice's side makes the first step, from her container
+  to the phone. So the router has to let the home network reach devices on the VPN,
+  and in Signal on the phone *Privacy → Advanced → Always relay calls* has to be off.
+- `direct_first` also names the house's public address, to somebody away from home.
+- Nobody gets an address before the call has been accepted: not a stranger, and not
+  somebody on the list who is turned away because she is on the phone.
+- With an older signal-call-tunnel people set to `direct` can't call or be called;
+  the console's log says what to do. A `path` nobody knows has the same effect.
+- The console's log says which way a call really went: `path:direct` or `path:relay`.
 
 ## Switching it on
 
@@ -250,5 +286,6 @@ have changed it further, they are entitled to your changes.
 
 `tests/test_alice_console_calls.py` (whole calls against stand-ins for Signal, in
 real time), `tests/test_signal_calls.py` (the daemon's rules, starting
-signal-cli) and `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
-other on one machine).
+signal-cli), `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
+other on one machine) and `path_test.py` there (which addresses leave, and which
+way the sound goes).

@@ -25,6 +25,9 @@ from .turns import Turns, now_ms
 log = logging.getLogger("alice-console.calls")
 
 ANSWER_TIMEOUT_S = 75.0      # signal-cli gives up ringing after 60
+# relay: through Signal's servers. direct_first: straight if possible. direct: never through a server.
+PATHS = ("relay", "direct_first", "direct")
+PATH_CHECK_S = 2.0           # signal-call-tunnel says how the sound may go, or is too old to know
 CONNECT_S = 8.0              # they called and we accepted: the line is up within a second, or not at all
 GREET_AFTER_S = 0.2          # their phone needs a moment too, and would swallow the first word
 FILL_AFTER_S = (2.5, 9.0)    # no answer this long after their turn: say something short, twice at most
@@ -53,6 +56,7 @@ class Caller:
     name: str
     thread: str | None                 # their console chat; None = the owner's
     signal: tuple[str, ...]            # numbers and account ids
+    path: str = "relay"                # how the sound may go: PATHS
 
 
 @dataclass(frozen=True)
@@ -145,6 +149,7 @@ class Call:
         self._over = asyncio.Event()
         self.reason = ""
         self._accepted = False
+        self._path_allowed: asyncio.Future = asyncio.get_running_loop().create_future()
         self.ring_back = False         # she calls because their own call didn't connect
         self._socket: Path | None = None
         self._turns: Turns | None = None
@@ -204,12 +209,30 @@ class Call:
     @property
     def no_line(self) -> bool:
         """They called and she accepted, but the two phones never got connected."""
-        return (not self.outgoing and self._accepted and not self._connected.done()
-                and self.reason.lower() in NO_LINE)
+        return (not self.outgoing and not self._connected.done()
+                and (self.reason == "no_relays" or (self._accepted and self.reason.lower() in NO_LINE)))
 
     @property
     def answered(self) -> bool:
         return self._connected.done()
+
+    def path_news(self, news: str) -> None:
+        """What signal-call-tunnel says about the way the sound goes."""
+        what, _, path = news.partition(":")
+        if what == "path_allowed" and not self._path_allowed.done():
+            self._path_allowed.set_result(path)
+        elif what == "no_relays":              # nothing can connect: don't wait for it
+            self.over("no_relays")
+        elif what == "path" and path == "relay" and self.who.path == "direct":
+            self.over("went_over_a_relay")     # the tunnel has hung up as well
+
+    async def _path_is_right(self) -> bool:
+        """An older signal-call-tunnel knows nothing of paths and would use a
+        relay for somebody who wants none."""
+        if self.who.path != "direct":
+            return True
+        done, _ = await asyncio.wait({self._path_allowed}, timeout=PATH_CHECK_S)
+        return bool(done) and self._path_allowed.result() == "direct"
 
     def step(self, what: str) -> None:
         log.info("calls: %s after %d ms", what, (time.monotonic() - self._t0) * 1000)
@@ -231,7 +254,11 @@ class Call:
             # Ready by the time they can hear it.
             first = self._opening or greeting(self.who.name)
             self.say(first, "notice" if self._opening else "greeting")
-            if not self.outgoing:
+            if self.outgoing:
+                self._spawn(self._check_path())
+            else:
+                if not await self._check_path():
+                    return
                 await self._signal.request("acceptCall", callId=self.call_id)
                 self._accepted = True
                 self.step("accepted")
@@ -257,6 +284,16 @@ class Call:
         finally:
             # "signal:…": Signal ended it, so there is nothing left to hang up.
             await asyncio.shield(self._clean_up(hang_up=not self.reason.startswith("signal:")))
+
+    async def _check_path(self) -> bool:
+        if self.outgoing and self.who.path == "direct":        # nothing to ask before it is dialled
+            while self.call_id is None:
+                await asyncio.sleep(0.05)
+        if not await self._path_is_right():
+            log.warning("calls: %s wants direct calls only, but signal-call-tunnel can't do that: "
+                        "build it again with bin/alice-call-tunnel", self.who.id)
+            self.over("no_direct_program")
+        return not self.ended
 
     async def _clean_up(self, *, hang_up: bool) -> None:
         for t in self._tasks:

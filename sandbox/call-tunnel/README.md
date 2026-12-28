@@ -22,11 +22,18 @@ only its owner can open; up to 500 ms of speech buffered; no echo cancelling or
 noise suppression on generated speech; no relay passwords in the log; and calls
 always go through Signal's relays, because signal-cli starts connecting before
 anybody has looked at who is calling, and a direct connection would show a
-stranger our IP address. (`SIGNAL_CALL_TUNNEL_DIRECT=1` allows direct
-connections, for tests.)
+stranger our IP address. People for whom `policy.json` next to the audio sockets
+says `direct` or `direct_first` are the exception (`src/path.rs`); for them nothing
+is sent before the call has been accepted. (`SIGNAL_CALL_TUNNEL_DIRECT=1` allows
+direct connections for everybody, for tests.) It also says which way a call goes,
+and that the list of relays is empty, as the reason of a state `Path`: signal-cli
+passes a state it doesn't know on to whoever follows the call.
 
 `ringrtc.patch` is #5's hook for a sound source of one's own, rewritten for 2.76.
 
 `pair_test.py <signal-call-tunnel> <empty directory>` lets two of them call each
 other on this machine, without Signal, and checks that a tone gets through. It
 needs numpy.
+
+`path_test.py` does the same for every kind of caller, with a relay server of its
+own, and checks which addresses leave and which way the sound goes.

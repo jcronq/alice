@@ -105,8 +105,8 @@ def test_the_console_gets_the_list_by_signal_identity(folder):
     make(folder).write_policy()
     path = folder / "policy.json"
     assert json.loads(path.read_text()) == {"enabled": True, "max_minutes": 60, "people": [
-        {"id": "owner", "name": "Olive", "thread": None, "signal": [OLIVE]},
-        {"id": "partner", "name": "Pat", "thread": "partner", "signal": [PAT, PAT_ID]},
+        {"id": "owner", "name": "Olive", "thread": None, "signal": [OLIVE], "path": "relay"},
+        {"id": "partner", "name": "Pat", "thread": "partner", "signal": [PAT, PAT_ID], "path": "relay"},
     ]}
     assert path.stat().st_mode & 0o777 == 0o600 and folder.stat().st_mode & 0o777 == 0o700
 
@@ -114,6 +114,14 @@ def test_the_console_gets_the_list_by_signal_identity(folder):
 @pytest.mark.parametrize("allow", [["Olive"], ["banned"], ["mailer"], ["agent"], ["nobody"], "owner", None, []])
 def test_only_ids_of_real_allowed_people_with_signal_count(allow):
     assert calls_module.allowed_people(settings(allow=allow), book()) == []
+
+
+def test_how_the_sound_may_go_is_set_per_person(folder, caplog):
+    make(folder, settings(path={"owner": "direct"})).write_policy()
+    assert [p["path"] for p in json.loads((folder / "policy.json").read_text())["people"]] == ["direct", "relay"]
+    make(folder, settings(path={"owner": "Direct!", "partner": "direct_first"})).write_policy()
+    assert [p["id"] for p in json.loads((folder / "policy.json").read_text())["people"]] == ["partner"]
+    assert "owner can't call" in caplog.text                  # rather than by a way they may not want
 
 
 def test_off_by_default_and_leaves_no_trace(folder, cfg):
@@ -880,10 +888,17 @@ def test_a_call_that_never_connected_is_answered_in_writing_even_at_night(alice,
         for who in ("partner", "friend", "nobody", OLIVE):    # only somebody who may call
             say(folder, op="no_line", person=who)
         await asyncio.sleep(0.2)
+        calls._speaking["calls"]["vpn"] = "Teleport"
+        say(folder, op="no_direct", person="owner")
+        await asyncio.sleep(0.2)
         calls.close()
 
     asyncio.run(go())
-    assert sent == [("signal", PAT, calls_module.NO_LINE_TEXT, {"bypass_quiet": True})]
+    assert sent == [
+        ("signal", PAT, calls_module.NO_LINE_TEXT, {"bypass_quiet": True}),
+        ("signal", OLIVE, "I couldn't get a direct connection to your phone. Switch on Teleport and ring again.",
+         {"bypass_quiet": True}),
+    ]
 
 
 # -- the repository's own commands ----------------------------------------------
