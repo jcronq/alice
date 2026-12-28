@@ -14,6 +14,9 @@ session again.
 ``confine``     the kernel's lock on top of that
 ``harness``     PiKernel with the policy in place of Alice's tools
 ``turn``        one shadow turn, in a process of its own
+``condense``    the same when Speaking condenses her session
+``starts``      a condensed session as the beginning of a turn
+``summaries``   summaries in numbers
 ``runner``      follows the daemon, queue, when to stop
 ``compare``     the numbers
 ==============  ==========================================================

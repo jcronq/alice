@@ -1,6 +1,12 @@
 """One shadow turn: Speaking's session just before a message, the same message,
 pi's answer, one record. Runs in a process of its own, which can write nowhere
-but in the shadow's directory (:mod:`.confine`)."""
+but in the shadow's directory (:mod:`.confine`). :mod:`.condense` runs in the
+same way.
+
+What the owner wrote while Speaking's turn ran goes to pi in its running turn as
+well, by the way pi has for it, after as many of pi's replies as it was of hers.
+When pi is done sooner, it gets the message right after its answer, in the same
+session. ``follow_ups`` in the record says which it was."""
 
 from __future__ import annotations
 
@@ -12,21 +18,25 @@ import shutil
 import sys
 import tempfile
 import time
-from dataclasses import asdict
-from typing import Any, Optional
+from dataclasses import asdict, dataclass, field, replace
+from typing import Any, Optional, Sequence
 
 from alice_speaking.tools.search_notes import build as build_search_notes
 from alice_speaking.turn_runner import BUILTIN_TOOLS, thinking_for_voice_mode
 from core.events import CapturingEmitter
 from core.kernel import KernelSpec
+from prompts import load as load_prompt
+from kernels.pi.steer import PiSteerInbox
 from kernels.session_import import session_dir
+from kernels.session_import.source import Source, file_fingerprint
 
 from . import history as history_module
 from .confine import confine
-from .events import Turn
-from .harness import ShadowPiKernel, alice_server
+from .events import FOLLOW_UP, Compaction, Job, Turn
+from .harness import Condensed, ShadowPiKernel, Tap, alice_server
 from .home import Home, Setup
 from .policy import Policy
+from .starts import SUMMARY, NoStart, as_if_condensed, session_from
 
 #: The first long read of a big session takes many minutes, and the model sends
 #: nothing meanwhile. Speaking's own limits for pi (600 s of silence) and pi's
@@ -38,42 +48,72 @@ class NoTurn(RuntimeError):
     """The turn can't be shadowed. The text never quotes the session."""
 
 
-def locate(turn: Turn, sessions: pathlib.Path) -> history_module.Place:
+def locate(turn: Job, marker: str, sessions: pathlib.Path) -> history_module.Place:
     path = sessions / f"{turn.session_id}.jsonl"
     if not turn.session_id or not path.is_file():
         raise NoTurn("Speaking's session file is not there")
-    place = history_module.find_turn(
-        path, marker=turn.marker, after=turn.started, before=turn.ended or time.time()
-    )
+    if marker == FOLLOW_UP:
+        place = history_module.find_follow_up(path, at=turn.started)
+    else:
+        place = history_module.find_turn(
+            path, marker=marker, after=turn.started, before=turn.ended or time.time()
+        )
     if place is None:
         raise NoTurn("the prompt is not in Speaking's session")
     return place
 
 
-async def run(
-    turn: Turn, home: Home, setup: Setup, *, newest: Optional[int] = None, variant: str = ""
-) -> dict[str, Any]:
-    """The turn's record. Raises :class:`NoTurn` when there is nothing to run."""
-    began = time.time()
-    place = locate(turn, home.sessions)
-    speaking = history_module.speaking_turn(place)
-    past = history_module.history_before(place, newest=newest)
-    session = history_module.write_pi_session(past, str(setup.cwd))
-    prepared = time.time()
+@dataclass
+class Asked:
+    """What pi did with one prompt."""
 
-    alice_tools = [f"mcp__alice__{d['name']}" for d in setup.tools]
-    allowed = [*BUILTIN_TOOLS, *alice_tools]
-    policy = Policy(
-        cwd=str(setup.cwd),
-        speaking=speaking.calls,
-        sender=(setup.owner, setup.owner_name, *setup.addresses),
-        lookups={"mcp__alice__search_notes": _search_notes(setup)},
-    )
+    text: str
+    error: str
+    tap: Optional[Tap]
+    events: list[str]
+    seconds: float
+
+    #: How each follow-up reached pi: "joined" its running turn, or came
+    #: "after" its answer.
+    follow_ups: list[str] = field(default_factory=list)
+
+    @property
+    def requests(self) -> list[dict[str, Any]]:
+        return [asdict(r) for r in self.tap.requests] if self.tap else []
+
+    def add(self, more: "Asked") -> None:
+        """What pi did with a second prompt in the same session."""
+        self.text, self.error = more.text or self.text, more.error
+        self.events = sorted({*self.events, *more.events})
+        self.seconds = round(self.seconds + more.seconds, 1)
+        if self.tap and more.tap:
+            self.tap.requests += more.tap.requests
+            self.tap.texts += more.tap.texts
+            self.tap.tool_calls += more.tap.tool_calls
+            self.tap.retries += more.tap.retries
+            self.tap.compactions += more.tap.compactions
+
+
+async def ask(
+    prompt: str,
+    setup: Setup,
+    home: Home,
+    policy: Policy,
+    *,
+    session: Optional[Source],
+    voice_mode: Optional[str] = None,
+    only_condense: bool = False,
+    env: Optional[dict[str, str]] = None,
+    follow_ups: Sequence[tuple[int, str]] = (),
+) -> Asked:
+    """pi with Speaking's tools and system prompt, in ``session``. The
+    ``follow_ups`` come in after so many of its replies."""
+    policy.stand_ins_ready = False  # each pi reports its own
     events = CapturingEmitter()
-    kernel = _Kernel(events, policy=policy)
+    kernel = _Kernel(events, policy=policy, only_condense=only_condense)
     spec = KernelSpec(
         model=setup.model,
-        allowed_tools=allowed,
+        allowed_tools=[*BUILTIN_TOOLS, *(f"mcp__alice__{d['name']}" for d in setup.tools)],
         mcp_servers={"alice": alice_server(setup.tools)},
         cwd=setup.cwd,
         resume=session.session_id if session else None,
@@ -81,31 +121,116 @@ async def run(
         stall_seconds=STALL_SECONDS,
         tool_stall_seconds=720,
         closeout_on_timeout=False,
-        thinking=thinking_for_voice_mode(turn.voice_mode),
+        thinking=thinking_for_voice_mode(voice_mode),
         append_system_prompt=setup.system_prompt,
-        env={"SHADOW_PI_LIMITS": str(home.limits)},
+        env={"SHADOW_PI_LIMITS": str(home.limits), **(env or {})},
     )
+    how: dict[str, str] = {}
+    if follow_ups:
+        kernel.attach_steer(inbox := PiSteerInbox(home.run / "steer").open())
+        waiting = list(enumerate(follow_ups))
+
+        def delivered(entry_id: str) -> None:
+            stops = [r.stop for r in kernel.tap.requests if r.stop] if kernel.tap else []
+            how[entry_id] = "joined" if stops and stops[-1] == "toolUse" else "after"
+
+        def on_request(number: int) -> None:
+            # While pi writes this reply: it hands the message over when the
+            # tools of that reply are done.
+            while waiting and waiting[0][1][0] <= number:
+                n, (_, said) = waiting.pop(0)
+                inbox.push(str(n), said)
+
+        inbox._on_delivered = delivered
+        kernel.on_request = on_request
+        spec = replace(spec, env={**(spec.env or {}), "ALICE_PI_STEER_POLL_MS": "20"})
+    began = time.time()
     error, text = "", ""
     try:
-        result = await kernel.run(place.prompt, spec)
+        result = await kernel.run(prompt, spec)
         text, error = result.text or "", result.error or ""
+    except Condensed:
+        pass
     except Exception as exc:  # noqa: BLE001 — a failed run is data
         error = f"{type(exc).__name__}: {exc}"[:500]
+    seen = sorted({e["event"] for e in events.events})
+    asked = Asked(text, error, kernel.tap, seen, round(time.time() - began, 1))
+    if follow_ups:
+        inbox.close()
+        asked.follow_ups = [how.get(str(n), "") for n in range(len(follow_ups))]
+        late = [said for (_, said), h in zip(follow_ups, asked.follow_ups) if not h]
+        if late and not error and (own := _pi_session()) is not None:
+            more = await ask("\n\n".join(late), setup, home, policy, session=own, voice_mode=voice_mode)
+            asked.add(more)
+            asked.follow_ups = [h or ("" if more.error else "after") for h in asked.follow_ups]
+    return asked
+
+
+def _pi_session() -> Optional[Source]:
+    """The one this run has written."""
+    for path in session_dir().glob("*_*.jsonl"):
+        return Source("pi", path.stem.split("_", 1)[1], path, file_fingerprint(path))
+    return None
+
+
+def remove_sessions() -> None:
+    for left in session_dir().glob("*.jsonl"):
+        left.unlink(missing_ok=True)
+
+
+def policy_for(
+    setup: Setup, speaking: Any = (), *, closed: bool = False, as_of: float = 0.0
+) -> Policy:
+    return Policy(
+        cwd=str(setup.cwd),
+        speaking=speaking,
+        sender=(setup.owner, setup.owner_name, *setup.addresses),
+        lookups={"mcp__alice__search_notes": _search_notes(setup)},
+        closed=closed,
+        as_of=as_of,
+    )
+
+
+async def run(
+    turn: Turn, home: Home, setup: Setup, *, newest: Optional[int] = None, variant: str = ""
+) -> dict[str, Any]:
+    """The turn's record. Raises :class:`NoTurn` when there is nothing to run."""
+    began = time.time()
+    place = locate(turn, turn.marker, home.sessions)
+    speaking = history_module.speaking_turn(place)
+    past = history_module.history_before(place, newest=newest)
+    prompt = place.prompt
+    summary: dict[str, Any] = {}
+    if turn.start == SUMMARY:
+        summary = await _summary_now(past, home, setup)
+        prompt = as_if_condensed(setup.mind, turn.started, prompt, summary.pop("text"))
+        session = None
+    elif turn.start:
+        session, prompt = session_from(home, turn.start, past, prompt, str(setup.cwd))
+    else:
+        session = history_module.write_pi_session(past, str(setup.cwd))
+    prepared = time.time()
+
+    policy = policy_for(setup, speaking.calls, as_of=turn.started)
+    try:
+        asked = await ask(
+            prompt, setup, home, policy, session=session, voice_mode=turn.voice_mode,
+            follow_ups=speaking.follow_ups,
+        )
     finally:
-        for left in session_dir().glob("*.jsonl"):
-            left.unlink(missing_ok=True)
+        remove_sessions()
 
     prints = history_module.fingerprints(past)
-    before = _last_prints(home, turn.session_id) if not newest else []
-    if not newest:
+    as_it_was = not newest and not turn.start
+    before = _last_prints(home, turn.session_id) if as_it_was else []
+    if as_it_was:
         home.prints.write_text(json.dumps({"session": turn.session_id, "prints": prints}))
-    tap = kernel.tap
-    requests = [asdict(r) for r in tap.requests] if tap else []
+    tap = asked.tap
     return {
         "turn_id": turn.turn_id,
         "variant": variant,
-        "outcome": "error" if error else "ran",
-        "error": error,
+        "outcome": "error" if asked.error else "ran",
+        "error": asked.error,
         "channel": turn.channel,
         "voice_mode": turn.voice_mode,
         "at": turn.started,
@@ -113,7 +238,15 @@ async def run(
         "waited_s": round(began - turn.ended, 1) if turn.ended else None,
         "session_id": turn.session_id,
         "versions": setup.versions,
-        "prompt": place.prompt,
+        "start": turn.start,
+        "summary": summary,
+        # A follow-up in a turn that was not his has a turn of its own.
+        "alone": turn.marker == FOLLOW_UP,
+        "follow_ups": [
+            {"messages": history_module.follow_up_count(said), "after_reply": n, "how": how}
+            for (n, said), how in zip(speaking.follow_ups, asked.follow_ups)
+        ],
+        "prompt": prompt,
         "history": {
             "tokens_estimated": past.tokens,
             "messages": past.messages,
@@ -130,25 +263,42 @@ async def run(
                 {"name": c.name, "args": c.args, "result": r, "is_error": e}
                 for c, r, e in speaking.calls
             ],
-            "joined_messages": speaking.joined,
+            "joined_messages": sum(history_module.follow_up_count(t) for _, t in speaking.follow_ups),
             "seconds": round(turn.ended - turn.started, 1) if turn.ended else None,
             "error": turn.error,
         },
         "pi": {
-            "text": text,
+            "text": asked.text,
             "texts": tap.texts if tap else [],
             "calls": tap.tool_calls if tap else [],
             "answers": policy.rows(),
             "how": policy.counts(),
             "offered": sorted(policy.offered),
-            "requests": requests,
+            "requests": asked.requests,
             "retries": tap.retries if tap else 0,
             "compactions": tap.compactions if tap else 0,
-            "events": sorted({e["event"] for e in events.events}),
+            "events": asked.events,
             "prepare_s": round(prepared - began, 1),
-            "seconds": round(time.time() - prepared, 1),
+            "seconds": asked.seconds,
         },
     }
+
+
+async def _summary_now(
+    past: history_module.History, home: Home, setup: Setup
+) -> dict[str, Any]:
+    """pi condenses the session on Speaking's prompt, as if it were time."""
+    session = history_module.write_pi_session(past, str(setup.cwd))
+    try:
+        asked = await ask(
+            load_prompt("speaking.compact"), setup, home, policy_for(setup), session=session
+        )
+    finally:
+        remove_sessions()
+    if not asked.text.strip():
+        raise NoStart("pi wrote no summary")
+    text = asked.text.strip()
+    return {"text": text, "words": len(text.split()), "seconds": asked.seconds, "requests": asked.requests}
 
 
 class _Kernel(ShadowPiKernel):
@@ -181,19 +331,24 @@ def main(job_path: str) -> int:
     job = json.loads(pathlib.Path(job_path).read_text())
     home = Home(pathlib.Path(job["home"]), pathlib.Path(job["sessions"]))
     setup = Setup.load(home)
-    turn = Turn(**job["turn"])
+    # Which of the two it is shows in the fields.
+    turn: Job = (Turn if "marker" in job["turn"] else Compaction)(**job["turn"])
+    variant = job.get("variant") or turn.variant
     confine(write=[str(home.base)])
     tmp = tempfile.mkdtemp(dir=home.run)
     os.environ["TMPDIR"] = tempfile.tempdir = tmp
     try:
-        record = asyncio.run(
-            run(turn, home, setup, newest=job.get("newest"), variant=job.get("variant", ""))
-        )
+        if isinstance(turn, Compaction):
+            from . import condense
+
+            record = asyncio.run(condense.run(turn, home, setup))
+        else:
+            record = asyncio.run(run(turn, home, setup, newest=job.get("newest"), variant=variant))
     except Exception as exc:  # noqa: BLE001
-        reason = str(exc) if isinstance(exc, NoTurn) else type(exc).__name__
+        reason = str(exc) if isinstance(exc, (NoTurn, NoStart)) else type(exc).__name__
         record = {
             "turn_id": turn.turn_id,
-            "variant": job.get("variant", ""),
+            "variant": variant,
             "outcome": "not_run",
             "error": reason,
             "at": turn.started,

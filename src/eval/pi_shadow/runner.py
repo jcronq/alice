@@ -6,6 +6,12 @@ wait in order; nothing is lost by waiting, as each reads the session as it was.
 More than ``MAX_WAITING``, or older than ``MAX_AGE_S``, and the oldest is
 dropped and recorded as ``dropped``.
 
+When Speaking has condensed her session, :mod:`.condense` takes its place in the
+same queue. The owner's first turn in the new session then runs three times, once
+from each summary (:mod:`.starts`). These jobs don't count as too many.
+
+At the start it looks up what it missed while it was stopped, and does that first.
+
 It stops itself, and :func:`status` says why, when the model is away, memory or
 disk gets short, or too many of the last turns failed.
 """
@@ -22,22 +28,26 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, Optional
 
 import httpx
 
-from .events import Follower, Turn
+from .compare import latest
+from .events import Compaction, Follower, Job, read_since
 from .home import EVENT_LOG, Home, Setup, prepare
 from .harness import write_json
+from .starts import PI_OWN, PI_PROMPT
 
-MAX_WAITING = 20
-MAX_AGE_S = 3 * 3600
+MAX_WAITING = 100
+MAX_AGE_S = 12 * 3600
 MODEL_AWAY_S = 600
 MIN_MEMORY_GB = 4.0
 MIN_DISK_GB = 10.0
 RECENT, MAX_FAILED = 10, 5
+STOPPED = "the shadow was stopped"
 _KILL_AFTER_S = 2 * 3600
+_KILL_CONDENSING_AFTER_S = 5 * 3600
 
 
 class Runner:
@@ -45,11 +55,13 @@ class Runner:
         self.home, self.setup = home, setup
         self.follower = Follower(log)
         self.reader = setup.reader()
-        self.waiting: collections.deque[Turn] = collections.deque()
+        self.waiting: collections.deque[Job] = collections.deque()
+        self.rolled = 0.0  # when Speaking condensed, until the first turn after it
+        self.first_after = ""  # that turn
         self.recent: collections.deque[bool] = collections.deque(maxlen=RECENT)
         self.counts: collections.Counter[str] = collections.Counter()
         self.child: Optional[subprocess.Popen[bytes]] = None
-        self.current: Optional[Turn] = None
+        self.current: Optional[Job] = None
         self.child_since = 0.0
         self.model_seen = time.time()
         self.checked = 0.0
@@ -60,9 +72,8 @@ class Runner:
 
     def step(self) -> None:
         for line in self.follower.lines():
-            turn = self.reader.feed(line)
-            if turn is not None:
-                self.waiting.append(turn)
+            for job in self.reader.feed(line):
+                self._queue(job)
         self._drop_old()
         self._collect()
         if time.time() - self.checked >= 5:
@@ -72,17 +83,46 @@ class Runner:
             self._launch(self.waiting.popleft())
         self.write_state()
 
-    def _drop_old(self) -> None:
-        while self.waiting and (
-            len(self.waiting) > MAX_WAITING or time.time() - self.waiting[0].ended > MAX_AGE_S
-        ):
-            self._not_run(self.waiting.popleft(), "dropped", "too many or too old")
+    def catch_up(self) -> None:
+        """Queue what has no record since the shadow last ran. The follower
+        stands at the end of the log already, so nothing is read twice."""
+        records = latest(self.home.records())
+        done = {(r["turn_id"], r.get("variant", "")): r["at"] for r in records if r["error"] != STOPPED}
+        if not done:
+            return  # it never ran
+        # Not before its first turn ever, or it would begin with old ones.
+        oldest = time.time() - MAX_AGE_S
+        since = max(oldest, min((at for at in done.values() if at >= oldest), default=oldest))
+        for job in read_since(self.follower.path, self.reader, since, self.follower.position()):
+            self._queue(job)
+        self.waiting = collections.deque(j for j in self.waiting if (j.turn_id, j.variant) not in done)
 
-    def _not_run(self, turn: Turn, outcome: str, why: str) -> None:
-        self.counts[outcome] += 1
+    def _drop_old(self) -> None:
+        old = [j for j in self.waiting if time.time() - j.ended > MAX_AGE_S]
+        turns = [j for j in self.waiting if j not in old and not self._part_of_condensing(j)]
+        for job in [*old, *turns[: max(0, len(turns) - MAX_WAITING)]]:
+            self.waiting.remove(job)
+            self._not_run(job, "dropped", "too many or too old")
+
+    def _part_of_condensing(self, job: Job) -> bool:
+        return isinstance(job, Compaction) or job.turn_id == self.first_after
+
+    def _queue(self, job: Job) -> None:
+        self.waiting.append(job)
+        if isinstance(job, Compaction):
+            self.rolled = job.ended
+        elif self.rolled and job.started >= self.rolled:
+            self.rolled, self.first_after = 0.0, job.turn_id
+            self.waiting.extend(replace(job, start=s) for s in (PI_PROMPT, PI_OWN))
+
+    def _count(self, job: Job, outcome: str) -> None:
+        self.counts[f"{job.variant} {outcome}".strip()] += 1
+
+    def _not_run(self, turn: Job, outcome: str, why: str) -> None:
+        self._count(turn, outcome)
         self.home.append(
             {
-                "turn_id": turn.turn_id, "variant": "", "outcome": outcome, "error": why,
+                "turn_id": turn.turn_id, "variant": turn.variant, "outcome": outcome, "error": why,
                 "channel": turn.channel, "at": turn.started, "ran_at": time.time(),
             }
         )
@@ -94,7 +134,9 @@ class Runner:
             self.stop_reason = f"the disk is nearly full ({disk:.0f} GB left)"
         elif time.time() - self.model_seen > MODEL_AWAY_S and not self._model_there():
             self.stop_reason = f"the model has been away for {MODEL_AWAY_S // 60} minutes"
-        elif self.child is not None and time.time() - self.child_since > _KILL_AFTER_S:
+        elif self.child is not None and time.time() - self.child_since > (
+            _KILL_CONDENSING_AFTER_S if isinstance(self.current, Compaction) else _KILL_AFTER_S
+        ):
             self.stop_reason = "a turn did not end"
 
     def _model_there(self) -> bool:
@@ -105,7 +147,7 @@ class Runner:
 
     # -- the child --------------------------------------------------------
 
-    def _launch(self, turn: Turn) -> None:
+    def _launch(self, turn: Job) -> None:
         self.current, self.child_since = turn, time.time()
         self.child = launch(self.home, turn)
 
@@ -121,12 +163,14 @@ class Runner:
         )
         if ours and record:
             outcome = record["outcome"]
-            self.counts[outcome] += 1
+            if self.current is not None:
+                self._count(self.current, outcome)
         else:
             outcome = "crashed"
             if self.current is not None:
                 self._not_run(self.current, outcome, f"exit {self.child.returncode}")
-        self.recent.append(outcome == "ran")
+        if self.current is not None and not self.current.variant:
+            self.recent.append(outcome == "ran")
         self.child = self.current = None
         if self.recent.count(False) >= MAX_FAILED:
             self.stop_reason = f"{self.recent.count(False)} of the last {len(self.recent)} turns failed"
@@ -136,7 +180,7 @@ class Runner:
             stop_child(self.child)
         for turn in [self.current, *self.waiting]:
             if turn is not None:
-                self._not_run(turn, "dropped", "the shadow was stopped")
+                self._not_run(turn, "dropped", STOPPED)
         self.child = self.current = None
         self.waiting.clear()
         self.write_state()
@@ -154,6 +198,7 @@ class Runner:
                 "started": self.started,
                 "seen": time.time(),
                 "waiting": len(self.waiting),
+                "waiting_ids": [j.turn_id for j in self.waiting if not j.variant],
                 "current": self.current.turn_id if self.current else None,
                 "current_since": self.child_since if self.current else None,
                 "counts": dict(self.counts),
@@ -163,7 +208,7 @@ class Runner:
         os.replace(tmp, self.home.state)
 
 
-def launch(home: Home, turn: Turn, **options: Any) -> subprocess.Popen[bytes]:
+def launch(home: Home, turn: Job, **options: Any) -> subprocess.Popen[bytes]:
     shutil.rmtree(home.run, ignore_errors=True)  # what a killed turn left
     home.make()
     job = home.run / "job.json"
@@ -239,6 +284,7 @@ def serve(home: Home) -> int:
     signal.signal(signal.SIGTERM, end)
     signal.signal(signal.SIGINT, end)
     try:
+        runner.catch_up()
         while not runner.stop_reason:
             runner.step()
             time.sleep(1)

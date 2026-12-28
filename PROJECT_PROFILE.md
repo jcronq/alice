@@ -206,4 +206,6 @@ in this repo: it is public.
 - The pi shadow (pi on the local model answers the owner's messages too,
   unheard, to compare it with Speaking) — `src/eval/pi_shadow/`, run by hand
   with `bin/alice-shadow`. Records are private and stay in `/state/shadow/`.
+  When Speaking condenses her session, pi does too (`condense`, `condensed`);
+  after a restart it does what it missed, and `status` counts every message.
 - Speaking's own operating manual — top-level `CLAUDE.md`

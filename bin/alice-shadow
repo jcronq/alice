@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # alice-shadow — pi on the local model answers the owner's messages too, unheard,
-# to compare it with Speaking: start | stop | status | compare | replay <turn id>.
+# to compare it with Speaking: start | stop | status | compare | replay <turn id> |
+# condense <compact-id> | condensed.
 # See src/eval/pi_shadow.
 
 set -u
