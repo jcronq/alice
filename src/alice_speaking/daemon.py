@@ -359,6 +359,8 @@ class SpeakingDaemon:
             ),
             on_message=lambda: self._surface_watcher.wake(),
             on_no_line=self._write_instead_of_calling,
+            chat_dir=lambda: self.turn_runner.chat_status_dir,
+            turn_log=cfg.turn_log_path,
         )
         self._calls.write_policy()
         calls_on = calls_module.enabled(cfg.speaking)

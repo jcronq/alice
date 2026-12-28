@@ -6750,6 +6750,18 @@ async def _calls_known() -> bool:
     return r.status_code == 200 and "call" in r.json()["voice_modes"]
 
 
+async def _quick_known() -> bool:
+    r = await (await _chat_client()).get("/api/chat/voice-modes", timeout=5)
+    return r.status_code == 200 and r.json().get("quick") is True
+
+
+def _public_soul_page() -> str:
+    try:
+        return (ALICE_MIND / "soul/public.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 async def _post_call_message(text: str, thread: str | None, client_id: str, about: dict) -> None:
     who, about = about.get("who") or {}, {k: v for k, v in about.items() if k != "who"}
     if not await _calls_known():           # it can be restarted during a call, too
@@ -6775,6 +6787,7 @@ async def _start_calls() -> None:
         return
     _CALLS = bridge = Bridge(CALLS_DIR, Deps(
         post=_post_call_message, chat_log=_chat_log_of, server_ready=_calls_known, live=_live_answer,
+        quick_ready=_quick_known, about_her=_public_soul_page,
     ))
     _PUSH.heard = bridge.heard
     _CALLS_TASK = asyncio.create_task(bridge.run())
