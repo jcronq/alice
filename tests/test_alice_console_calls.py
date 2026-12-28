@@ -34,6 +34,7 @@ sys.path.insert(0, str(_CONSOLE_DIR))
 try:
     vad = importlib.import_module("backend.vad")
     voice = importlib.import_module("backend.voice")
+    speaker = importlib.import_module("backend.speaker")
     audio = importlib.import_module("backend.calls.audio")
     bridge = importlib.import_module("backend.calls.bridge")
     session = importlib.import_module("backend.calls.session")
@@ -214,6 +215,7 @@ class House:
     def __init__(self, folder: Path) -> None:
         self.folder, self.posts, self.reply, self.ready = folder, [], "All good here.", True
         self.about: list[dict] = []        # what she is told about an answer that was cut off
+        self.voices: list[dict] = []       # with each post: whose voice
 
     async def __aenter__(self) -> "House":
         self.signal = await Signal(self.folder).open()
@@ -253,6 +255,8 @@ class House:
 
     async def _post(self, text, thread, client_id, about) -> None:
         self.posts.append((text, thread))
+        about = dict(about)
+        self.voices.append(about.pop("who", {}))
         self.about.append(about)
         self.at = self.write(thread, **{"from": thread or "jason"}, text=text, client_id=client_id)["at"]
         if self.reply:
@@ -304,6 +308,11 @@ def house(monkeypatch, tmp_path):
     monkeypatch.setattr(voice, "_STT_SEM", asyncio.Semaphore(1))
     monkeypatch.setattr(voice, "_TTS_SEM", asyncio.Semaphore(1))
     monkeypatch.setattr(vad, "_VAD", {})
+    # Never this machine's own voiceprints.
+    monkeypatch.setattr(speaker, "SPEAKERS_FILE", tmp_path / "speakers.json")
+    monkeypatch.setattr(speaker, "SCORES_LOG", tmp_path / "speaker-scores.jsonl")
+    for store in ("_EMB", "_tokens"):
+        monkeypatch.setattr(speaker, store, {})
     monkeypatch.setattr(bridge, "POLICY_EVERY_S", 0.1)
     # Clips would be kept here, if a call kept any.
     monkeypatch.setenv("ALICE_CONSOLE_VOICE_CLIPS_DIR", str(tmp_path / "clips"))
@@ -1301,6 +1310,7 @@ def test_the_console_asks_before_every_message(monkeypatch, status, body, known)
 
         async def post(self, path, json):
             asked.append(("POST", json["voice_mode"]))
+            assert json["speaker"] == "robin"
             return types.SimpleNamespace(raise_for_status=lambda: None)
 
     async def client():
@@ -1310,7 +1320,7 @@ def test_the_console_asks_before_every_message(monkeypatch, status, body, known)
 
     async def go():
         if known:
-            await main._post_call_message("hello", None, "call-1", {"before": []})
+            await main._post_call_message("hello", None, "call-1", {"before": [], "who": {"speaker": "robin"}})
         else:
             with pytest.raises(RuntimeError):
                 await main._post_call_message("hello", None, "call-1", {"before": []})
@@ -1854,3 +1864,165 @@ def test_frames_lose_nothing_on_the_way_to_the_recogniser():
     n = len(x) // audio.FRAME * audio.FRAME
     y = np.concatenate([audio.to_stt(f) for f in x[:n].reshape(-1, audio.FRAME)])
     assert np.array_equal(y, audio.to_stt(x[:n])) and len(y) == n // 3
+
+
+# -- whose voice it is ---------------------------------------------------------
+# A pitch is a person here (diarize.FakeDiarizer thinks so too).
+
+ROBINS, KATES, NOBODYS = 220, 520, 1500
+
+
+@pytest.fixture
+def enrolled(house, monkeypatch):
+    def by_pitch(_self, x):
+        hz = np.fft.rfftfreq(len(x), 1 / 16000)[np.abs(np.fft.rfft(x)).argmax()]
+        return np.eye(3, dtype="float32")[int(np.argmin([abs(hz - p) for p in (ROBINS, KATES, NOBODYS)]))]
+
+    monkeypatch.setattr(speaker.FakeEmbedder, "embed", by_pitch)
+    monkeypatch.setattr(voice, "CALL_NAME_WAIT_S", 10)        # a busy machine is no reason to fail
+    for name, hz in (("robin", ROBINS), ("kate", KATES)):
+        emb = speaker.FakeEmbedder().embed(audio.to_stt(tone(2, hz)).astype("float32") / 32768)
+        speaker.save_speaker(name, emb, 5, 1.0)
+    return speaker.SPEAKERS_FILE.read_bytes()
+
+
+def test_names_on_a_call(house, enrolled, tmp_path):
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            for n, hz in enumerate((ROBINS, KATES, KATES, NOBODYS), 1):
+                line.say(tone(1.8, hz))
+                await until(lambda: not len(line.talk))       # all of it is on the line
+                await until(lambda n=n: len(h.posts) == n)
+                await until(lambda: line.loud)
+                await until(lambda: not line.loud)
+
+    run(go())
+    assert house.voices == [{"speaker": "robin"}, {"speaker": "kate", "speaker_new": "kate"},
+                            {"speaker": "kate"}, {"speaker": "unknown"}]
+    # Nothing learned, nobody collected, no sound.
+    assert speaker.SPEAKERS_FILE.read_bytes() == enrolled
+    assert not (tmp_path / "clips").exists() and not list(tmp_path.glob("**/*cluster*"))
+    assert "embedding" not in speaker.SCORES_LOG.read_text()
+
+
+def test_two_people_in_one_sentence(house, enrolled):
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            line.say(np.concatenate([tone(3, ROBINS), np.zeros(9600, "<i2"), tone(3, KATES)]))
+            await until(lambda: h.posts)
+
+    run(go())
+    [(text, _)] = house.posts
+    assert [x.split(":")[0] for x in text.split("\n")] == ["Robin", "Kate"]
+    assert house.voices == [{"speaker": "multiple", "speaker_new": "kate"}]
+
+
+def test_nobody_enrolled_means_nobody_is_compared(house, monkeypatch):
+    monkeypatch.setattr(speaker.FakeEmbedder, "embed", lambda *_a: pytest.fail("compared"))
+
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            line.say(tone(1.6))
+            await until(lambda: h.posts)
+
+    run(go())
+    assert house.voices == [{}]
+
+
+def hear(x, mode):
+    """A sentence through the recogniser that calls and the browser share."""
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+        f.write(voice.wav_bytes(audio.to_stt(x).astype("float32") / 32768, 16000))
+    t0 = time.monotonic()
+    out = asyncio.run(voice.transcribe_file(Path(f.name), ".wav", 1, json.dumps({"mode": mode})))
+    return out, time.monotonic() - t0
+
+
+@pytest.fixture
+def sems(monkeypatch):
+    monkeypatch.setattr(speaker, "_SEM", asyncio.Semaphore(1))
+
+
+def test_the_name_may_take_a_tenth_of_a_second_longer():
+    assert voice.CALL_NAME_WAIT_S == 0.1
+
+
+@pytest.mark.parametrize("how", ["slow", "broken"])
+def test_a_name_that_isnt_there_is_left_out(house, enrolled, sems, monkeypatch, how):
+    wait_s = voice.CALL_NAME_WAIT_S if how == "broken" else 0.1
+
+    def identify(*_a, **_kw):
+        if how == "broken":
+            raise RuntimeError("no model")
+        time.sleep(1.0)
+
+    monkeypatch.setattr(speaker, "identify", identify)
+    monkeypatch.setattr(voice, "CALL_NAME_WAIT_S", wait_s)
+    t0 = time.monotonic()
+    waited = []
+    real = asyncio.wait
+
+    async def wait(*a, **kw):
+        t = time.monotonic()
+        out = await real(*a, **kw)
+        waited.append(time.monotonic() - t)
+        return out
+
+    monkeypatch.setattr(voice.asyncio, "wait", wait)
+    out, _ = hear(tone(1.6, ROBINS), "call")
+    assert out["text"] and max(waited) < 0.3 and time.monotonic() - t0 < 3
+    assert session.Voices("robin").who([{"token": out["voice_token"]}], out["text"]) == {}
+
+
+@pytest.mark.parametrize("score,browser,phone", [
+    (0.95, "kate", "kate"), (0.61, "probably:kate", "kate"), (0.59, "probably:kate", "probably:kate"),
+    (0.49, "unknown", "probably:kate"), (0.4, "unknown", "unknown")])
+def test_one_recogniser_with_bars_for_each_kind_of_sound(house, enrolled, sems, monkeypatch, score, browser, phone):
+    monkeypatch.setattr(speaker, "score_all", lambda _e, people: {k: score if k == "kate" else 0.1 for k in people})
+    for mode, want in (("conv", browser), ("call", phone)):
+        out, _ = hear(tone(3.5, KATES), mode)
+        assert out["speaker"]["speaker"] == want, mode
+
+
+def test_who_spoke_when_a_message_has_several_sentences(house, enrolled):
+    def who(*verdicts):
+        tokens = [{"token": speaker.issue_token({"speaker": v, "text": "hi"})} for v in verdicts]
+        return session.Voices("robin", "Robin").who(tokens, "hi").get("speaker")
+
+    assert who("kate", "kate") == who("kate", "short") == "kate"
+    assert who("kate", "unknown") == "probably:kate"
+    assert who("kate", "robin") == "unknown"
+    assert who("short") is None and who() is None
+
+
+def test_a_guess_is_not_greeted(house, enrolled):
+    v = session.Voices("robin", "Robin")
+    say = lambda verdict, text="hi": v.who([{"token": speaker.issue_token({"speaker": verdict, "text": text})}], text)  # noqa: E731
+    assert "speaker_new" not in say("probably:kate")
+    assert "speaker_new" not in say("multiple", "Robin: hi\nKate?: hello\nUnrecognized voice: Kate: ha")
+    assert say("multiple", "Robin: hi\nKate: hello")["speaker_new"] == "kate"
+    assert say("robin")["speaker_new"] == "kate"              # nothing of an answer was heard yet
+    v.answered()
+    assert "speaker_new" not in say("kate")
+
+
+def test_words_nobody_answered_yet_keep_their_voice_and_the_greeting(house, enrolled):
+    async def go():
+        async with house as h:
+            h.reply = ""
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            line.say(tone(1.8, KATES))
+            await until(lambda: len(h.posts) == 1)
+            line.say(tone(1.8, ROBINS))
+            await until(lambda: len(h.posts) == 2)
+
+    run(go())
+    assert house.voices == [{"speaker": "kate", "speaker_new": "kate"}, {"speaker": "robin", "speaker_new": "kate"}]
+    assert house.about[1]["before_by"] == ["kate"]

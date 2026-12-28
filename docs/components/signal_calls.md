@@ -80,9 +80,11 @@ failure). Up to 0.14.11 it is the same as in 0.14.5, so updating doesn't help.
 - Nothing is recorded. The sound is never written to disk: the recogniser gets
   each sentence through a file in memory, deleted straight after. Calls are kept
   out of the console's clip log and don't train voice recognition.
-- A phone can be on speaker and nobody checks whose voice it is. So during a call
-  she behaves as in a shared voice session: no private notes, no note search, the
-  public soul page, and no "yes" from a garbled sentence for anything important.
+- A phone can be on speaker. So during a call she behaves as in a shared voice
+  session: no private notes, no note search, the public soul page, and no "yes"
+  from a garbled sentence for anything important. Recognising a voice (below)
+  changes none of this: a name is a label, not a key. A voice she doesn't know is a
+  reason for more care.
 - She reads out only the answers to what was said on that call. A question typed
   in the console before or during it is answered there as always, with the usual
   notification. If one answer covers both, she says it is in the chat.
@@ -125,6 +127,62 @@ it needs a signal-call-tunnel built since this came out (step 1 again):
 - With an older signal-call-tunnel people set to `direct` can't call or be called;
   the console's log says what to do. A `path` nobody knows has the same effect.
 - The console's log says which way a call really went: `path:direct` or `path:relay`.
+
+## Who is speaking
+
+If people have enrolled their voices in the console (Config → Voice), she is told
+with each sentence who said it, and the chat shows the same name:
+
+| She is told | When | What she does with it |
+|---|---|---|
+| the name | a sure match (0.60 or more) | may use it; greets somebody who is new on this call |
+| probably the name | 0.48 to 0.60 | doesn't say it as if she knew |
+| a voice she doesn't know | below that | takes more care, doesn't guess |
+| somebody on Sam's phone | less than a second of speech, nobody enrolled, or not ready in time | the same; it is never taken for Sam |
+
+Two people in one sentence become two lines, each with its name.
+
+It is the console's own voice recognition, with other limits because everybody
+scores lower over a phone (`speaker.PHONE`). It runs while the words are being
+transcribed and may take 0.1 s longer than they do; then the message goes out
+without a name. Calls teach it nothing: no sound and no voiceprint is kept, and
+voices nobody enrolled are not collected. The console's score file gets the numbers.
+
+### How sure it is
+
+Measured with 28 computer voices enrolled as with the console's microphone and then
+heard through a simulated room, a phone's noise suppression and Opus as Signal sets
+it. Households of four, one person speaking:
+
+| Phone | 2.5 s of speech or more: right name / probably | 1.5 to 2.5 s | A guest given a name |
+|---|---|---|---|
+| at the ear | 100% / 0% | 97% / 3% | 4% |
+| on speaker, 1 m | 98% / 2% | 58% / 31% | 1% |
+| on speaker, 3 m | 56% / 30% | 11% / 38% | under 1% |
+| on speaker, 4 m, loud echo | 5% / 17% | 0% / 6% | 0% |
+
+- One enrolled person was practically never taken for another.
+- Two people in one sentence were told apart 50 to 70% of the time at the ear, about
+  half the time at 1 m and a fifth at 3 m. Otherwise it is one name or none, so a
+  name doesn't prove that every word was that person's.
+- **Computer voices are easier to tell apart than relatives, and always sound the
+  same.** Real numbers will be worse, above all for guests of the same sex and for
+  children. Repeat it with `apps/alice-console/scripts/call_voice_eval.py`.
+
+### If it isn't sure often enough
+
+First put the phone nearer. An enrolment made over the phone also helps, but only
+for a phone across the room: at 3 m the right name went from 56% to 73% with an
+enrolment from 1 m and to 82% with one from 3 m. At the ear and at 1 m the
+console's enrolment is as good.
+
+Enrolling on a call **doesn't exist yet**. It should go like this: the person asks
+for it, or she offers it once; she says what is kept (a voiceprint, no sound) and
+asks that person, by name, for a yes of their own, which nobody else can give. They
+talk for about a minute, alone, with the phone where it usually is. The sentences
+have to match each other, as in the console. The result is averaged with their
+voiceprint from the console, if there is one, and she tells them where to delete it
+(Config → Voice).
 
 ## Switching it on
 
@@ -325,7 +383,7 @@ have changed it further, they are entitled to your changes.
 ## Tests
 
 `tests/test_alice_console_calls.py` (whole calls against stand-ins for Signal, in
-real time), `tests/test_signal_calls.py` (the daemon's rules, starting
+real time, and who is speaking), `tests/test_signal_calls.py` (the daemon's rules, starting
 signal-cli), `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
 other on one machine) and `path_test.py` there (which addresses leave, and which
 way the sound goes).

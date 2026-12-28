@@ -56,6 +56,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(speaker, "SCORES_LOG", tmp_path / "cfg" / "speaker-scores.jsonl")
     monkeypatch.setattr(speaker, "_EMB", {})
     monkeypatch.setattr(speaker, "_tokens", {})
+    monkeypatch.setattr(voice._vad, "_VAD", {})        # another test may have loaded the real one: tones aren't speech
     return tmp_path
 
 

@@ -628,6 +628,10 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     100% of genuine clips at 0.9% false accepts overall (1.1% under 2.5 s, 3.2% same-sex
     same-accent; another 2–6% of impostors land in "probably"). With only one person
     enrolled there's no impostor contrast yet, so long clips keep 0.62.
+  - **Signal calls** go through the same code with their own bars, `speaker.PHONE` (0.60 at every
+    length, `probably:` from 0.48), at most 0.1 s after the transcript (`voice.CALL_NAME_WAIT_S`,
+    else no name), no overlap separation, nothing refined or clustered. `calls/voices.py` turns
+    the verdicts into who is speaking on the call. Numbers: `docs/components/signal_calls.md`.
   - **"Who said this?"** — every voice message's chip is a button (rows carry `voice_clip`): pick
     Jason / Katie / … / Someone else. A tap in this logged-in console is a confirmation (a spoken
     "yes it's me" never is): the clip goes into that person's voiceprint (`merge_clip`, weighted

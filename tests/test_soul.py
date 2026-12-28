@@ -271,6 +271,14 @@ def test_shared_voice_modes(alice, tmp_path, mode):
     assert console(alice, tmp_path, row, voice=True, voice_mode=mode) == {PUBLIC}
 
 
+@pytest.mark.parametrize("thread", [None, "partner"])
+@pytest.mark.parametrize("speaker", [None, "olive", "partner", "pat", "probably:olive", "unknown", "multiple"])
+def test_a_known_voice_on_a_call_changes_nothing(alice, tmp_path, speaker, thread):
+    kw = {"thread": thread} if thread else {}
+    row = {"speaker": speaker} if speaker else None
+    assert console(alice, tmp_path, row, voice=True, voice_mode="call", speaker=speaker, **kw) == {PUBLIC}
+
+
 @pytest.mark.parametrize("mode", ["conversation", "table", "counselor", "call"])
 def test_open_mic_over_the_cli(alice, mode):
     got = soul.for_message(

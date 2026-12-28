@@ -27,6 +27,8 @@ Policy:
     unreliable, so the clip is not identified (PTT sends it tagged; the
     conversation mode treats it like an unknown voice)
   * best score ≥ THRESHOLD → that speaker, else "unknown"
+  * the same for Signal calls, with bars for phone sound (PHONE); nothing is
+    learned or collected there
 """
 from __future__ import annotations
 
@@ -43,7 +45,7 @@ import threading
 import time
 import wave
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -68,6 +70,21 @@ THRESHOLD = float(os.environ.get("ALICE_CONSOLE_SPEAKER_THRESHOLD", "0.62"))
 SHORT_CLIP_S = 2.5
 THRESHOLD_SHORT = round(THRESHOLD - 0.07, 3)   # 0.55 by default
 PROBABLE_MIN = 0.50
+
+
+class Bars(NamedTuple):
+    """How close a voice has to be, for one kind of sound."""
+
+    sure: float
+    sure_short: float          # clips under SHORT_CLIP_S
+    probable: float
+
+
+CONSOLE = Bars(THRESHOLD, THRESHOLD_SHORT, PROBABLE_MIN)
+# Signal calls: Opus and often a phone on speaker across a room. Everybody scores
+# lower there, strangers too. No lower bar for short sentences: an echo makes them
+# seem longer. From scripts/call_voice_eval.py; see docs/components/signal_calls.md.
+PHONE = Bars(0.60, 0.60, 0.48)
 MIN_SPEECH_S = 1.0          # identify only clips with at least this much speech
 ENROLL_MIN_SPEECH_S = 1.5   # per enrollment clip
 ENROLL_CLIPS = (3, 8)
@@ -286,22 +303,23 @@ def score_all(emb, people: dict[str, Any]) -> dict[str, float]:
             for k, v in people.items()}
 
 
-def threshold_for(speech_s: float) -> float:
+def threshold_for(speech_s: float, bars: Bars = CONSOLE) -> float:
     """The match bar for a clip with this much speech."""
-    return THRESHOLD_SHORT if speech_s < SHORT_CLIP_S else THRESHOLD
+    return bars.sure_short if speech_s < SHORT_CLIP_S else bars.sure
 
 
-def decide(scores: dict[str, float], speech_s: float, threshold: float | None = None) -> str:
+def decide(scores: dict[str, float], speech_s: float, threshold: float | None = None,
+           bars: Bars = CONSOLE) -> str:
     """→ enrolled name, "probably:<name>", "unknown", or "short"."""
     if speech_s < MIN_SPEECH_S:
         return "short"
     if not scores:
         return "unknown"
-    thr = threshold_for(speech_s) if threshold is None else threshold
+    thr = threshold_for(speech_s, bars) if threshold is None else threshold
     best = max(scores, key=scores.get)
     if scores[best] >= thr:
         return best
-    if threshold is None and scores[best] >= PROBABLE_MIN:
+    if threshold is None and scores[best] >= bars.probable:
         return "probably:" + best
     return "unknown"
 
@@ -316,7 +334,7 @@ def _log_scores(rec: dict[str, Any]) -> None:
         log.warning("speaker: score log failed: %s", e)
 
 
-def identify(x, speech_s: float | None = None) -> dict[str, Any] | None:
+def identify(x, speech_s: float | None = None, bars: Bars = CONSOLE) -> dict[str, Any] | None:
     """Embed a decoded clip and score it against everyone enrolled.
 
     The embedding (``emb``) is computed whenever there's enough speech, even
@@ -334,10 +352,11 @@ def identify(x, speech_s: float | None = None) -> dict[str, Any] | None:
     emb = emb_.embed(x) if sp >= MIN_SPEECH_S else None
     scores = score_all(emb, people) if emb is not None and people else {}
     ms = round((time.perf_counter() - t0) * 1000, 1)
-    who = decide(scores, sp)
+    who = decide(scores, sp, bars=bars)
     if people:
         _log_scores({"ts": time.time(), "kind": "identify", "speech_s": sp, "scores": scores,
-                     "decision": who, "threshold": threshold_for(sp), "ms": ms})
+                     "decision": who, "threshold": threshold_for(sp, bars), "ms": ms,
+                     **({"phone": True} if bars is PHONE else {})})
     out: dict[str, Any] = {"speaker": who, "speech_s": sp, "ms": ms, "id_on": bool(people), "emb": emb}
     if who.startswith("probably:"):
         cand = who.split(":", 1)[1]

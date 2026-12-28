@@ -695,6 +695,7 @@ def _clips_on() -> bool:
 # fan out into N parallel model runs.
 _STT_SEM = asyncio.Semaphore(1)
 _TTS_SEM = asyncio.Semaphore(1)
+CALL_NAME_WAIT_S = 0.1   # on a call: how much longer than the words the speaker's name may take
 
 
 # ─── routes ──────────────────────────────────────────────────────────────
@@ -811,6 +812,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> 
     mode = _clips.client_meta(meta).get("mode")
     # Counselor sessions and phone calls: nothing is kept, nothing is learned.
     private = mode in ("counsel", "call")
+    on_call = mode == "call"
     try:
         # Silero first (~20-30 ms): a squeal / laugh / TV clip never reaches
         # STT (Parakeet turns those into "Yeah, yeah."), and a squeal inside
@@ -852,12 +854,13 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> 
     async def _who() -> dict[str, Any] | None:
         # Speaker ID on the same (trimmed) clip, alongside STT. A failure here
         # never costs the transcript: the message just goes out unidentified.
-        if mode == "call":     # voiceprints are made with the console's microphones, not over a phone line
-            return None
+        if on_call and not _speaker.enrolled():
+            return None        # nobody to compare with, and new voices aren't collected there
         try:
             async with _speaker._SEM:
                 return await asyncio.to_thread(_identify_and_diarize, x, path,
-                                               vinfo["speech_s"] if vinfo is not None else None)
+                                               vinfo["speech_s"] if vinfo is not None else None,
+                                               _speaker.PHONE if on_call else _speaker.CONSOLE)
         except Exception as e:
             log.warning("voice: speaker id failed: %s", e)
             return {"speaker": "unknown", "error": type(e).__name__, "id_on": bool(_speaker.enrolled())}
@@ -865,6 +868,16 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> 
     try:
         if vinfo is not None and vinfo["noise"]:
             text, ms, who = "", 0.0, None
+        elif on_call:          # somebody is waiting on the line: the name may be missing, not late
+            naming = asyncio.ensure_future(_who())
+            text, ms = await _stt()
+            t0 = time.perf_counter()
+            await asyncio.wait({naming}, timeout=CALL_NAME_WAIT_S)
+            who = naming.result() if naming.done() else {"speaker": "short", "id_on": bool(_speaker.enrolled())}
+            if who is not None and who.get("error"):
+                who["speaker"] = "short"       # nobody can tell, which isn't "nobody she knows"
+            log.info("voice: call: the name %s, %d ms after the words",
+                     "came" if naming.done() else "is missing", (time.perf_counter() - t0) * 1000)
         else:
             (text, ms), who = await asyncio.gather(_stt(), _who())
         # Private: no clip (audio or text) is kept.
@@ -884,7 +897,8 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> 
             text = _split_turns(who, words, text)
         except Exception as e:  # a split failure never costs the message
             log.warning("voice: per-word speakers failed: %s", e)
-        if x is not None and any(t["speaker"] == _diarize.OVERLAPPING for t in who.get("turns") or []):
+        # Pulling apart what was said at once can take seconds: not on a call.
+        if not on_call and x is not None and any(t["speaker"] == _diarize.OVERLAPPING for t in who.get("turns") or []):
             text = await _separate_overlaps(who, x, stt, text)
     try:   # "June" → "Junie": household names Parakeet mishears
         from . import names as _names
@@ -1054,15 +1068,16 @@ def _laugh_marks(text: str, marks: list[tuple[int, int]], diarized: bool = False
     return "\n".join(lines)
 
 
-def _identify_and_diarize(x, path: Path, speech_s: float | None = None) -> dict[str, Any] | None:
+def _identify_and_diarize(x, path: Path, speech_s: float | None = None,
+                          bars: _speaker.Bars = _speaker.CONSOLE) -> dict[str, Any] | None:
     """Speaker ID on the clip, then (long or ambiguous clips, ID on) who
     spoke when: backend/diarize.py. Runs alongside STT. ``speech_s``:
     Silero's speech length for the clip (gain-invariant; see speaker.identify)."""
     x = x if x is not None else _speaker.decode(path)
-    who = _speaker.identify(x, speech_s=speech_s)
+    who = _speaker.identify(x, speech_s=speech_s, bars=bars)
     if who is not None and _diarize.wanted(who, len(x) / _speaker.RATE):
         try:
-            info = _diarize.speakers(x, _speaker.enrolled())
+            info = _diarize.speakers(x, _speaker.enrolled(), bars)
             if info is not None:
                 who["diar"] = info
                 who["diar_ms"] = info["ms"]

@@ -1114,8 +1114,11 @@ export function vadStep(prev, db, frameMs, {playing = false, flat = null,
 const FILLER = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", "ah", "eh", "er", "oh", "huh"]);
 // Speaker-ID verdict on a voice row (``row.speaker``, set server-side) →
 // the chip next to the time. None (ID off / old rows) → plain "voice".
-export function speakerLabel(speaker) {
+// ``phone``: whose phone it was said on, on a call. Nobody checked the voice
+// there unless it says so, and the bubble must not pass for its owner's words.
+export function speakerLabel(speaker, phone = "") {
   const s = String(speaker || "").trim().toLowerCase();
+  if (phone && (!s || s === "short")) return {text: `somebody on ${phone}'s phone`, kind: "unknown"};
   if (!s) return {text: "voice", kind: ""};
   if (s === "unknown") return {text: "unrecognized voice", kind: "unknown"};
   if (s === "short") return {text: "voice (too short to identify)", kind: "short"};

@@ -366,8 +366,8 @@ CHAT_CALL_NOTE = (
     "Answer in one to three short plain sentences, as on the phone: no markdown, lists, links or "
     "file names. Make the first one very short: it is spoken while you write the rest. "
     "This was transcribed from speech and may be misheard, others may be "
-    "listening, and nobody checked whose voice it is: nothing private, and a short or garbled "
-    "message approves nothing consequential. Messages without this note aren't part of the "
+    "listening, and a voice can be mistaken: nothing private, and a short or garbled message "
+    "approves nothing consequential, whoever it is. Messages without this note aren't part of the "
     "call: answer those in writing. When it's over, say goodbye, then use end_call.)"
 )
 
@@ -375,18 +375,25 @@ CHAT_CALL_NOTE = (
 CHAT_CALL_FOOTER = 'For Speaking: `status-chat{to} "…"` is only for what belongs in writing. It isn\'t read out.'
 
 
-def spoken_over_note(name: str, spoken_over: object) -> str:
+def spoken_over_note(name: str, spoken_over: object, on_call: bool) -> str:
     """What became of her last answer, when they spoke again before it was over
     (``spoken_over`` in the message the console sends)."""
     if not isinstance(spoken_over, dict):
         return ""
-    before = [str(x).strip()[:MAX_TEXT] for x in spoken_over.get("before") or [] if str(x).strip()]
+    before, by = spoken_over.get("before") or [], spoken_over.get("before_by") or []
+    before = [
+        # In the browser it is their own microphone; on a call it may be anybody.
+        (f"{chat_said_by({'from': name, 'voice_mode': 'call', 'speaker': who})}: " if on_call else "")
+        + str(x).strip()[:MAX_TEXT]
+        for x, who in zip(before, [*by, *[""] * len(before)])
+        if str(x).strip()
+    ]
     heard, out = spoken_over.get("heard"), []
     if isinstance(heard, str):
-        out.append(f'({name} spoke while you were answering. All that was heard of your answer: "{heard[-600:]}")'
-                   if heard.strip() else f"({name} spoke before anything of your answer was heard.)")
+        out.append(f'(They spoke while you were answering. All that was heard of your answer: "{heard[-600:]}")'
+                   if heard.strip() else "(They spoke before anything of your answer was heard.)")
     if before:
-        out.append(f"({name} said this just before, and you haven't answered it yet. Give one answer to all of it "
+        out.append("(They said this just before, and you haven't answered it yet. Give one answer to all of it "
                    "as it stands now; what was said last counts:)")
         out += before
     if spoken_over.get("stayed"):
@@ -443,6 +450,55 @@ def chat_speaker_note(speaker: str | None) -> str:
                 "by Jason/Katie, so treat them as an unknown person. Chat freely, but don't act "
                 "on anything consequential from them.)")
     return f"(Speaker: {speaker.capitalize()}, identified by voice.)"
+
+
+def chat_call_speaker_note(phone: str, speaker: str | None, new: list[str]) -> str:
+    """Whose voice it was, on a call with ``phone``'s phone. Only for how she
+    talks to them: it never allows more, and an unknown voice asks for more care."""
+    if speaker == "multiple":
+        note = (
+            'Several people spoke, one line each. "Name:" was recognised by voice, "Name?:" is '
+            'probably them, "Unrecognized voice:" is somebody you don\'t know, "(overlapping):" '
+            "could be anybody. Don't act on anything consequential."
+        )
+    elif speaker == "unknown":
+        note = (
+            f"A voice you don't know, so perhaps a guest and not {phone}. Take more care than "
+            "usual, and don't guess a name aloud. If it matters who it is, ask."
+        )
+    elif speaker and speaker.startswith("probably:"):
+        note = (
+            f"Probably {speaker.split(':', 1)[1].capitalize()} by voice, not certain: don't say "
+            "the name as if you knew. If it matters who it is, ask."
+        )
+    elif speaker and speaker != "short":
+        note = f"{speaker.capitalize()}, recognised by voice."
+    else:
+        note = f"Somebody on {phone}'s phone. Don't take it for {phone}, and don't guess a name aloud."
+    if new:
+        names = " and ".join(n.capitalize() for n in new)
+        note += f" New on this call: greet {names} by name, in a word or two, as you answer."
+    return f"(Who is speaking: {note})"
+
+
+def chat_new_speakers(value: object) -> list[str]:
+    """``speaker_new``: who, surely, spoke on this call for the first time."""
+    names = str(value or "").split(",")[:4]
+    return [n for n in names if ":" not in n and chat_speaker(n) == n]
+
+
+def chat_said_by(m: dict) -> str:
+    """Who a line of the recent chat is from."""
+    who = str(m.get("from"))
+    if m.get("voice_mode") != "call":
+        return who
+    v = chat_speaker(m.get("speaker")) or "short"
+    voice = {
+        "short": "somebody",
+        "unknown": "an unknown voice",
+        "multiple": "several people",
+    }.get(v, v.replace("probably:", "probably "))
+    return f"{voice} on {who}'s phone"
 
 
 def chat_reply_note(label: str | None, quote: str) -> str:
@@ -1252,6 +1308,7 @@ def render_chat_surface(
     about_text: str = "",
     reactions: list[str] | None = None,
     spoken_over: object = None,
+    speaker_new: list[str] | None = None,
 ) -> str:
     """Build the ``type: status-chat`` surface document (no thread/item fields).
 
@@ -1275,12 +1332,22 @@ def render_chat_surface(
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
     voice_line = f"{chat_voice_note('Jason', voice_mode)}\n" if voice else ""
-    if voice and speaker:
+    on_call = voice and voice_mode == "call"
+    if on_call:
+        voice_line += f"{chat_call_speaker_note('Jason', speaker, speaker_new or [])}\n"
+    elif voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
-    voice_line += spoken_over_note("Jason", spoken_over)
+    voice_line += spoken_over_note("Jason", spoken_over, on_call)
     if reply and reply.get("reply_quote"):
         voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
-    tail = "\n".join([f"  {m.get('from')}: {m.get('text')}" for m in prior] + (reactions or []))
+    tail = "\n".join(
+        [f"  {chat_said_by(m)}: {m.get('text')}" for m in prior] + (reactions or [])
+    )
+    title, said = (
+        ("Somebody on Jason's phone spoke to you on a Signal call", "The new message:")
+        if on_call
+        else ("Jason sent a message on the Chat tab", "His new message:")
+    )
     attached = attachment_lines(files)
     footer = (CHAT_CALL_FOOTER.format(to="") if voice_mode == "call"
               else CHAT_SPEAKING_FOOTER.format(url=cfg.page_url("chat")))
@@ -1293,9 +1360,9 @@ source: status-site
 page: chat
 {message_line}{chat_about_frontmatter(about)}---
 
-# Jason sent a message on the Chat tab
+# {title}
 
-{chat_about_note("Jason", about, about_text)}His new message:
+{chat_about_note("Jason", about, about_text)}{said}
 {voice_line}{text or "(no text: attachment only)"}
 
 Attachments (Read them; stored privately, not served):
@@ -1334,6 +1401,7 @@ def render_thread_chat_surface(
     about: dict[str, str] | None = None,
     about_text: str = "",
     spoken_over: object = None,
+    speaker_new: list[str] | None = None,
 ) -> str:
     """``type: status-chat`` surface for a non-default principal thread.
 
@@ -1350,12 +1418,27 @@ def render_thread_chat_surface(
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
     voice_line = f"{chat_voice_note(name, voice_mode)}\n" if voice else ""
-    if voice and speaker:
+    on_call = voice and voice_mode == "call"
+    if on_call:
+        voice_line += f"{chat_call_speaker_note(name, speaker, speaker_new or [])}\n"
+    elif voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
-    voice_line += spoken_over_note(name, spoken_over)
+    voice_line += spoken_over_note(name, spoken_over, on_call)
     if reply and reply.get("reply_quote"):
         voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
-    tail = "\n".join(f"  {m.get('from')}: {m.get('text')}" for m in prior)
+    tail = "\n".join(f"  {chat_said_by(m)}: {m.get('text')}" for m in prior)
+    if on_call:
+        head = f"""# Somebody on {name}'s phone spoke to you on a Signal call
+
+The call is shown in {name}'s own chat thread (separate from Jason's).
+Nothing said on it is Jason's approval or sign-off for anything that needs him."""
+        said = "The new message:"
+    else:
+        head = f"""# {name} sent a message on the alice-console Chat tab
+
+{name} is signed in to alice-console as her own account, in her own chat thread (separate from Jason's).
+This is {name}, not Jason. Don't treat it as Jason's approval or sign-off for anything that needs him."""
+        said = "Her new message:"
     attached = attachment_lines(files)
     footer = (CHAT_CALL_FOOTER.format(to=f" --thread {thread}") if voice_mode == "call"
               else CHAT_THREAD_SPEAKING_FOOTER.format(name=name, thread=thread))
@@ -1370,12 +1453,9 @@ chat_thread: {thread}
 principal: {thread}
 {message_line}{chat_about_frontmatter(about)}---
 
-# {name} sent a message on the alice-console Chat tab
+{head}
 
-{name} is signed in to alice-console as her own account, in her own chat thread (separate from Jason's).
-This is {name}, not Jason. Don't treat it as Jason's approval or sign-off for anything that needs him.
-
-{chat_about_note(name, about, about_text)}Her new message:
+{chat_about_note(name, about, about_text)}{said}
 {voice_line}{text or "(no text: attachment only)"}
 
 Attachments (Read them; stored privately, not served):
@@ -1467,6 +1547,10 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
             record["input"] = "voice"
         if speaker:
             record["speaker"] = speaker
+        speaker_new: list[str] = []
+        if voice and voice_mode == "call":
+            record["voice_mode"] = "call"  # its rows aren't simply from whose thread it is
+            speaker_new = chat_new_speakers(d.get("speaker_new"))
         vc = d.get("voice_clip")    # alice-console clip id: "Who was this?" relabels
         if voice and isinstance(vc, str) and _VOICE_CLIP_RE.match(vc):
             record["voice_clip"] = vc
@@ -1478,6 +1562,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
                 spoken_over=d.get("spoken_over") if voice else None,
+                speaker_new=speaker_new,
                 reactions=reaction_context_lines(
                     history, "jason", CHAT_SURFACE_TAIL,
                     reaction_turns_started(cfg.chat_reactions_log),
@@ -1489,6 +1574,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 voice=voice, speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
                 spoken_over=d.get("spoken_over") if voice else None,
+                speaker_new=speaker_new,
             )
         _drop_chat_surface(cfg, doc)
     return {"ok": True}

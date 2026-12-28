@@ -141,7 +141,7 @@ def render(cfg: "Config") -> dict:
 
 
 PREVIEW_CHARS = 80
-_PREVIEW_START = "His new message:\n"
+_PREVIEW_START = re.compile(r"^(His|The) new message:\n", re.M)
 _PREVIEW_END = "\n\nAttachments"
 _ATTACHMENT_ONLY = "(no text: attachment only)"
 _TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
@@ -155,10 +155,10 @@ def chat_preview(body: str, limit: int = PREVIEW_CHARS) -> str:
     chars with ``…``. Attachment-only messages yield ``📎 attachment``;
     a body without the expected shape yields ``""``.
     """
-    start = body.find(_PREVIEW_START)
-    if start < 0:
+    found = _PREVIEW_START.search(body)
+    if found is None:
         return ""
-    start += len(_PREVIEW_START)
+    start = found.end()
     end = body.find(_PREVIEW_END, start)
     raw = body[start : end if end >= 0 else len(body)].strip()
     if raw == _ATTACHMENT_ONLY:

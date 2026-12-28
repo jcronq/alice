@@ -20,6 +20,10 @@ take her out of group chats. Alice on Claude was not affected.
 
 ### What's new
 
+- **She knows who is speaking on a call.** If people have enrolled their voices in
+  the console, she hears who on the phone said what, and the chat shows it. It works
+  well near the phone and less well across a room. It changes nothing about what she
+  may say on a call.
 - **Safe updates.** `alice-update` shows what changed, asks, backs up, updates,
   and goes back to the old version by itself if the new one is not healthy.
   `alice-update --rollback` undoes the last update.

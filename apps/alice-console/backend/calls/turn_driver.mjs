@@ -12,7 +12,8 @@
 //   {t: "pcm", at, rate, b64, playing, busy}   int16 mono that ended at ``at``;
 //        ``busy``: part of an answer is still to be said
 //   {t: "partial", at, id, msg}          stream_stt's partial for stream ``id``
-//   {t: "final", at, id, res}            the final transcript of that stream
+//   {t: "final", at, id, res}            the final transcript of that stream; its voice_token comes
+//                                        back in the send's ``tokens`` and changes nothing here
 //   {t: "sent", at, turn}                the turn's message was taken in
 //   {t: "reply", at, key, kind, turn}    Alice's answer to that turn is complete
 //   {t: "tts_started", at} {t: "tts_ended", at, more}
@@ -148,7 +149,7 @@ export class CallTurns {
     const speechMs = res && res.speech_s != null ? res.speech_s * 1000 : null;
     const noise = !res || !!res.noise || !text || H.transcriptVerdict(text, {speechMs}).action === "drop";
     this._dispatch({type: "clip_transcribed", at, capture_start: start, text: noise ? "" : text, noise,
-                    speaker: "", confidence: "none"});
+                    speaker: "", confidence: "none", token: (res && res.voice_token) || null});
   }
 
   _sent({at, turn}) { this._dispatch({type: "turn_ingested", at, turn}); }

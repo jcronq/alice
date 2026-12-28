@@ -3046,7 +3046,8 @@ export class AliceChatElement extends HTMLElement {
       const vt = document.createElement("span");
       vt.className = "voice-tag";
       vt.setAttribute("part", "voice-tag");
-      const lab = speakerLabel(row.speaker);
+      const from = String(row.from || "");
+      const lab = speakerLabel(row.speaker, row.voice_mode === "call" ? from.charAt(0).toUpperCase() + from.slice(1) : "");
       vt.textContent = lab.text + (row.speaker_confirmed ? " ✓" : "");
       if (lab.kind) vt.dataset.speaker = lab.kind;
       if (row.voice_clip && this._voiceUrl) {
