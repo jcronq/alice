@@ -509,16 +509,28 @@ class Calls:
 
     async def hang_up(self) -> bool:
         """End the call that is going on, after what she still has to say."""
+        return (await self._ask(op="hang_up")).get("ok") is True
+
+    async def learn_voice(self, stop: bool = False) -> dict[str, Any]:
+        """Learn the voice of whoever asks for it in the running turn, if that was said
+        on the phone. The console knows whose voice it was and decides."""
+        a = self._answering
+        if a is None or a.mode != "call" or a.stopped.is_set():
+            return {"ok": False, "error": "not_now"}
+        return await self._ask(op="learn_voice", at=a.at, stop=stop)
+
+    async def _ask(self, **req: Any) -> dict[str, Any]:
         try:
             reader, writer = await asyncio.open_unix_connection(str(self._folder / BRIDGE))
             try:
-                writer.write(b'{"op": "hang_up"}\n')
+                writer.write(json.dumps(req).encode() + b"\n")
                 await writer.drain()
-                return bool(json.loads(await asyncio.wait_for(reader.readline(), 5)).get("ok"))
+                got = json.loads(await asyncio.wait_for(reader.readline(), 5))
+                return got if isinstance(got, dict) else {}
             finally:
                 writer.close()
         except (OSError, ValueError, asyncio.TimeoutError):
-            return False
+            return {}
 
 
 def _chat_log(chat_dir: Optional[pathlib.Path], thread: Optional[str]) -> Optional[pathlib.Path]:

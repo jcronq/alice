@@ -41,6 +41,25 @@ MORE = [
     ("We should probably leave before it starts to snow.", 0.9),
     ("Do we have any onions left, or should I stop at the store on the way back?", 1.05),
 ]
+# What is said on a whole call (``people``): from two words to ten seconds.
+TALK = [
+    "Yes, please.", "No, not that one.", "Hang on a second.", "What time is it now?", "Sure, go ahead.",
+    "Did anybody call while I was out?", "That's not what I meant.", "I'm just driving home from work.",
+    "Can you read me the first one again?", "Put it on the list for tomorrow morning.",
+    "I don't know, maybe we should ask her first.", "Okay, and how long is that going to take?",
+    "The kids are asleep, so keep it short.", "Is the garage door closed, or did I forget it again?",
+    "Let's move the meeting to Friday, if that still works for everybody.",
+    "I was thinking we could paint the fence this weekend, if it doesn't rain.",
+    "He said the part comes on Monday, but I wouldn't count on it.",
+    "What did we decide about the trip in March, was it the lake or the mountains?",
+    "Well, the first thing I want to do is clean out the shed, then we'll see what's left to buy.",
+    "So the plumber came by, looked at the pipe for about two minutes, and told me the whole thing has to be "
+    "replaced before winter.",
+    "I started reading that book you told me about, and honestly the beginning is slow, but after the second "
+    "chapter I couldn't put it down any more.",
+    "If the store is still open, get some bread, a dozen eggs and that cheese we had last week, and ask them "
+    "whether they've got the big candles back in stock, because we need four of them for the table outside.",
+]
 # name: (metres from the phone, echo RT60 s, signal to noise dB, noise suppression, packets lost)
 PHONES = {
     "at the ear": (0.12, 0.35, 30, True, 0.0),
@@ -140,11 +159,11 @@ def upsample(x: np.ndarray, rate: int) -> np.ndarray:
     return np.fft.irfft(Y, n) * n / len(x)
 
 
-def through(x: np.ndarray, how: tuple, rng) -> np.ndarray:
+def through(x: np.ndarray, how: tuple, rng, room_=None, floor: float = 0.1) -> np.ndarray:
     """A clean voice (48 kHz) → what the console gets (48 kHz int16)."""
     dist, rt60, snr, ns, lost = how
     y = _fft_convolve(np.concatenate([np.zeros(RATE // 2), x, np.zeros(RATE // 2)]),
-                      room(dist * rng.uniform(0.8, 1.2), rt60, rng))
+                      room(dist * rng.uniform(0.8, 1.2), rt60, rng) if room_ is None else room_)
     pink = np.fft.rfft(rng.normal(size=len(y)))
     pink[1:] /= np.sqrt(np.arange(1, len(pink)))
     pink[: int(80 * len(y) / RATE)] = 0           # no phone hears below this
@@ -152,13 +171,72 @@ def through(x: np.ndarray, how: tuple, rng) -> np.ndarray:
     loud = np.sqrt(np.mean(y[RATE // 2: RATE // 2 + len(x)] ** 2))
     y = y + pink / pink.std() * loud / 10 ** (snr / 20)
     if ns:
-        y = suppress(y)
+        y = suppress(y, floor)
     y = y / np.abs(y).max() * rng.uniform(0.1, 0.5)
     y = (y * 32767).astype("<i2")
     return y if lost is None else opus(y, lost, rng)
 
 
 # ─── what a call does with it ────────────────────────────────────────────
+
+
+# ─── whole calls ─────────────────────────────────────────────────────────
+
+# The phones above were too kind. On the first real call the right person got 0.34 to
+# 0.58 for 1 to 2 s of speech, 0.55 for 4 s and 0.63 for 9 s; the voices above got 0.70
+# to 0.90. A computer voice is the same every day and into every microphone, a person
+# isn't. So here each person sounds different on the phone than they did at the console
+# (all of the voice 2 to 7% higher or lower, tone by some dB), a little different on
+# another day and in each sentence (2%), the phone has a sound of its own, isn't held
+# so close, and suppresses noise harder. ``calls`` prints the scores to compare.
+CALL_PHONES = {
+    "at the ear": (0.3, 0.4, 20, True, 0.0),
+    "speaker, 1 m": (1.0, 0.45, 16, True, 0.0),
+    "speaker, 3 m": (3.0, 0.5, 12, True, 0.0),
+}
+OFF_CONSOLE, OFF_DAY, OFF_SENTENCE, OFF_DB = (0.02, 0.07), 0.01, 0.02, 3.0
+SENTENCES = 12
+
+
+def tint(x: np.ndarray, gains_db: np.ndarray) -> np.ndarray:
+    X = np.fft.rfft(x)
+    f = np.log(np.maximum(np.fft.rfftfreq(len(x), 1 / RATE), 50))
+    X *= 10 ** (np.interp(f, np.log(np.geomspace(100, 8000, len(gains_db))), gains_db) / 20)
+    return np.fft.irfft(X, len(x))
+
+
+def higher(x: np.ndarray, by: float) -> np.ndarray:
+    return np.interp(np.arange(0, len(x) - 1, by), np.arange(len(x)), x)
+
+
+def record_call(job) -> dict:
+    """What a call hears of six people who all speak into one phone, a sentence at a
+    time: its owner (and again on another day), somebody else of the house, a guest, the
+    voice most like the owner's (``similar``), and one that is two thirds the owner's (``twin``)."""
+    k, how, d, names, like, vad = job
+    rng = np.random.default_rng([k, int(how[0] * 10)])
+    owner = names[k % len(names)]
+    same = [str(n) for n in rng.permutation(names) if n[1] == owner[1] and n not in (owner, like[owner])]
+    opp = [str(n) for n in rng.permutation(names) if n[1] != owner[1]]
+    other = (same if k % 2 else opp).pop()
+    guest = (same if k % 4 < 2 else opp).pop()
+    handset, sounds, out = rng.normal(0, OFF_DB, 8), {}, {"house": [owner, other, same.pop(), opp.pop()], "k": k}
+    room_ = room(how[0], how[1], rng)
+    for role, v in (("owner", owner), ("other", other), ("guest", guest), ("similar", like[owner]),
+                    ("twin", owner + "+"), ("again", owner)):
+        if v not in sounds:
+            sounds[v] = np.exp(rng.choice([-1, 1]) * rng.uniform(*OFF_CONSOLE)), rng.normal(0, OFF_DB, 8)
+        if role == "again":
+            room_ = room(how[0] * rng.uniform(0.8, 1.25), how[1], rng)
+        by, tone = sounds[v][0] * np.exp(rng.normal(0, OFF_DAY)), sounds[v][1] + handset
+        said = []
+        for i in rng.permutation(len(TALK))[:SENTENCES]:
+            x = higher(load(d / f"{v}__talk{i}.wav"), by * np.exp(rng.normal(0, OFF_SENTENCE)))
+            x = tint(x, tone + rng.normal(0, OFF_DB, 8))
+            y, sp = heard(through(x, how, rng, room_, 0.05), vad)
+            said.append(((y * 32767).astype("<i2"), sp))
+        out[role] = said
+    return out
 
 
 def to16(y48: np.ndarray) -> np.ndarray:
@@ -200,6 +278,58 @@ def cmd_gen(a) -> None:
         print(" ", v, flush=True)
 
 
+def _say(job) -> None:
+    """One sentence by somebody (a process of its own: ``cmd_people``)."""
+    from backend import voice
+
+    path, text, mix, speed, lang = job
+    k = _say.kokoro
+    style = sum(w * k.get_voice_style(v) for v, w in mix)
+    x, rate = k.create(text, voice=style.astype("float32"), speed=speed, lang=lang)
+    Path(path).write_bytes(voice.wav_bytes(x, rate))
+
+
+def _say_init(d: str) -> None:
+    import onnxruntime as ort
+    from kokoro_onnx import Kokoro
+
+    o = ort.SessionOptions()
+    o.intra_op_num_threads = 3
+    _say.kokoro = Kokoro.from_session(ort.InferenceSession(str(Path(d) / "kokoro-v1.0.onnx"), o),
+                                      str(Path(d) / "voices-v1.0.bin"))
+
+
+def cmd_people(a) -> None:
+    """Everybody, and a relative of everybody (``<voice>+``: two thirds the same voice),
+    saying what is said on calls. Never twice in quite the same voice."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    import speaker_eval
+    from kokoro_onnx import Kokoro
+
+    from backend import speaker
+
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    k = Kokoro(str(Path(a.kokoro_dir) / "kokoro-v1.0.onnx"), str(Path(a.kokoro_dir) / "voices-v1.0.bin"))
+    names, rng, jobs = speaker_eval.english_voices(k), np.random.default_rng(11), []
+    for v in names:
+        near = [n for n in names if n[1] == v[1] and n != v]
+        for who, base in ((v, [(v, 1.0)]), (v + "+", [(v, 0.67), (str(rng.choice(near)), 0.33)])):
+            for kind, sents in (("enroll", speaker.PROMPTS), ("talk", TALK)):
+                for i, text in enumerate(sents):
+                    odd = float(rng.uniform(0, 0.2))
+                    mix = [(n, w * (1 - odd)) for n, w in base] + [(str(rng.choice(near)), odd)]
+                    path = out / f"{who}__{kind}{i}.wav"
+                    if not path.exists():
+                        jobs.append((str(path), text, mix, float(rng.uniform(0.9, 1.2)),
+                                     "en-gb" if v[0] == "b" else "en-us"))
+    with ProcessPoolExecutor(a.jobs, initializer=_say_init, initargs=(a.kokoro_dir,)) as ex:
+        for i, _ in enumerate(ex.map(_say, jobs, chunksize=4), 1):
+            if i % 200 == 0:
+                print(i, "of", len(jobs), flush=True)
+
+
 def embed_all(a) -> dict:
     """{how: {voice: {clip: (embedding, speech_s)}}}"""
     from concurrent.futures import ThreadPoolExecutor
@@ -223,6 +353,35 @@ def embed_all(a) -> dict:
         for name, p, r in ex.map(one, enumerate(jobs)):
             v, clip = p.stem.split("__")
             out.setdefault(name, {}).setdefault(v, {})[clip] = r
+    return out
+
+
+def recorded(a) -> dict:
+    """{"prints": {voice: voiceprint}, "calls": {phone: [record_call(), …]}}, made once."""
+    import pickle
+    from concurrent.futures import ThreadPoolExecutor
+
+    from backend import speaker, vad
+
+    cache = Path(a.cache)
+    if cache.exists():
+        return pickle.loads(cache.read_bytes())
+    d, model = Path(a.clips), Path(a.voice_dir)
+    emb, silero = speaker.SherpaEmbedder(model / "speaker"), vad.SileroVAD(model / "vad")
+    names = sorted({p.name.split("__")[0] for p in d.glob("*__talk0.wav") if "+" not in p.name})
+
+    def enrol(v):
+        rng = np.random.default_rng(3)
+        return speaker._unit(np.mean([emb.embed(heard(through(load(d / f"{v}__enroll{i}.wav"), CONSOLE, rng), silero)[0])
+                                      for i in range(5)], axis=0))
+
+    with ThreadPoolExecutor(a.jobs) as ex:
+        prints = dict(zip(names, ex.map(enrol, names)))
+        like = {v: max((n for n in names if n[1] == v[1] and n != v), key=lambda n, v=v: prints[v] @ prints[n]) for v in names}
+        calls = {name: list(ex.map(record_call, [(k, how, d, names, like, silero) for k in range(a.n)]))
+                 for name, how in CALL_PHONES.items()}
+    out = {"prints": prints, "like": like, "calls": calls}
+    cache.write_bytes(pickle.dumps(out))
     return out
 
 
@@ -376,6 +535,10 @@ def main() -> None:
     g = sub.add_parser("gen")
     g.add_argument("--kokoro-dir", default=os.path.expanduser("~/.cache/alice-console/voice/kokoro"))
     g.add_argument("--out", required=True)
+    p = sub.add_parser("people")
+    p.add_argument("--kokoro-dir", default=os.path.expanduser("~/.cache/alice-console/voice/kokoro"))
+    p.add_argument("--out", required=True)
+    p.add_argument("--jobs", type=int, default=6)
     r = sub.add_parser("run")
     r.add_argument("--clips", required=True)
     r.add_argument("--voice-dir", default=os.path.expanduser("~/.cache/alice-console/voice"))
@@ -387,7 +550,7 @@ def main() -> None:
     t.add_argument("--voice-dir", default=os.path.expanduser("~/.cache/alice-console/voice"))
     t.add_argument("-n", type=int, default=40, help="sentences of each kind per phone")
     a = ap.parse_args()
-    {"gen": cmd_gen, "run": cmd_run, "talk": cmd_talk}[a.cmd](a)
+    {"gen": cmd_gen, "people": cmd_people, "run": cmd_run, "talk": cmd_talk}[a.cmd](a)
 
 
 if __name__ == "__main__":

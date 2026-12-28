@@ -31,7 +31,7 @@ import threading
 import time
 import wave
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -800,11 +800,15 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
     return JSONResponse(await transcribe_file(path, suffix, n, meta))
 
 
-async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> dict[str, Any]:
+async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
+                          judge: Callable[[Any, float], dict[str, Any] | None] | None = None) -> dict[str, Any]:
     """The whole /transcribe pipeline on a clip already on disk (deleted
     after): Silero gate + trim, STT, speaker ID / diarization, names, clip
     log, voice token. Also conversation mode's final pass on a streamed
-    utterance (stream_stt.py), so both paths send exactly the same thing."""
+    utterance (stream_stt.py), so both paths send exactly the same thing.
+
+    ``judge``: a call says whose voice it is (calls/voices.py): the trimmed sound and
+    its seconds of speech → what ``_identify_and_diarize`` returns."""
     stt, _ = _require()
     stt_path = path
     x = vinfo = None
@@ -854,13 +858,14 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> 
     async def _who() -> dict[str, Any] | None:
         # Speaker ID on the same (trimmed) clip, alongside STT. A failure here
         # never costs the transcript: the message just goes out unidentified.
-        if on_call and not _speaker.enrolled():
-            return None        # nobody to compare with, and new voices aren't collected there
+        if on_call and (judge is None or vinfo is None):
+            return None
         try:
+            if on_call:
+                return await asyncio.to_thread(judge, x, vinfo["speech_s"])
             async with _speaker._SEM:
                 return await asyncio.to_thread(_identify_and_diarize, x, path,
-                                               vinfo["speech_s"] if vinfo is not None else None,
-                                               _speaker.PHONE if on_call else _speaker.CONSOLE)
+                                               vinfo["speech_s"] if vinfo is not None else None)
         except Exception as e:
             log.warning("voice: speaker id failed: %s", e)
             return {"speaker": "unknown", "error": type(e).__name__, "id_on": bool(_speaker.enrolled())}
@@ -1068,16 +1073,15 @@ def _laugh_marks(text: str, marks: list[tuple[int, int]], diarized: bool = False
     return "\n".join(lines)
 
 
-def _identify_and_diarize(x, path: Path, speech_s: float | None = None,
-                          bars: _speaker.Bars = _speaker.CONSOLE) -> dict[str, Any] | None:
+def _identify_and_diarize(x, path: Path, speech_s: float | None = None) -> dict[str, Any] | None:
     """Speaker ID on the clip, then (long or ambiguous clips, ID on) who
     spoke when: backend/diarize.py. Runs alongside STT. ``speech_s``:
     Silero's speech length for the clip (gain-invariant; see speaker.identify)."""
     x = x if x is not None else _speaker.decode(path)
-    who = _speaker.identify(x, speech_s=speech_s, bars=bars)
+    who = _speaker.identify(x, speech_s=speech_s)
     if who is not None and _diarize.wanted(who, len(x) / _speaker.RATE):
         try:
-            info = _diarize.speakers(x, _speaker.enrolled(), bars)
+            info = _diarize.speakers(x, _speaker.enrolled())
             if info is not None:
                 who["diar"] = info
                 who["diar_ms"] = info["ms"]

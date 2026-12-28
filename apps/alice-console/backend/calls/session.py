@@ -322,6 +322,7 @@ class Call:
                 log.info("calls: hanging up: %s", e)
         if self._socket is not None:
             self._socket.unlink(missing_ok=True)
+        self._voices.forget()
         self._ring.clear()
         self._speech.clear()
         for turn in list(self._times):
@@ -407,7 +408,7 @@ class Call:
             with tempfile.NamedTemporaryFile(suffix=".wav", dir=_SHM, delete=False) as tmp:
                 tmp.write(voice.wav_bytes(s.audio(), STT_RATE))
             path = Path(tmp.name)
-            res = await voice.transcribe_file(path, ".wav", path.stat().st_size, '{"mode": "call"}')
+            res = await voice.transcribe_file(path, ".wav", path.stat().st_size, '{"mode": "call"}', self._voices.judge)
             # Lines by speaker stay as they were written: only then do they count as the recogniser's.
             if res.get("text") and (res.get("speaker") or {}).get("speaker") != "multiple":
                 res["text"] = her_name(res["text"])
@@ -546,6 +547,13 @@ class Call:
             text = self._words.pop(turn)
             self._stopped.discard(turn)
             self._spawn(self._send(text, turn, self._unanswered(), self._said_by.get(turn, {})))
+
+    def learn_voice(self, at: str, stop: bool) -> dict[str, Any]:
+        """Alice wants to learn the voice that asked for it in the message from ``at``."""
+        turn = self._ours.get(at)
+        if self.ended or turn is None or at in self._cut or turn != max(self._said_by, default=0):
+            return {"ok": False, "error": "not_now"}         # not the last thing said on this call
+        return self._voices.learn(stop=stop)
 
     # ── her answer, as she writes it ──
 
@@ -812,6 +820,7 @@ class Call:
         while True:
             await asyncio.sleep(0.1)
             now = time.monotonic()
+            self._voices.mind(self.say)
             for a in self._answers.values():
                 if not a.settled and a.said:
                     self._settle(a, "said")

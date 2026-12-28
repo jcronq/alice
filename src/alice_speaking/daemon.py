@@ -382,6 +382,7 @@ class SpeakingDaemon:
                 may_see_notes=self._may_see_notes,
                 place_call=self._place_call if calls_on else None,
                 hang_up=self._calls.hang_up if calls_on else None,
+                learn_voice=self._calls.learn_voice if calls_on else None,
             )
         )
 

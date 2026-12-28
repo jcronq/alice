@@ -111,6 +111,7 @@ def build(
     may_see_notes: Optional[search_notes.MaySeeNotes] = None,
     place_call: Optional[calls.PlaceCall] = None,
     hang_up: Optional[calls.HangUp] = None,
+    learn_voice: Optional[calls.LearnVoice] = None,
 ) -> tuple[
     dict[str, McpSdkServerConfig],
     list[str],
@@ -169,8 +170,8 @@ def build(
         tool_list.extend(
             search_notes.build(cfg, may_see_notes=may_see_notes, personae=personae)
         )
-    if place_call is not None and hang_up is not None:
-        tool_list.extend(calls.build(place_call=place_call, hang_up=hang_up))
+    if place_call is not None and hang_up is not None and learn_voice is not None:
+        tool_list.extend(calls.build(place_call=place_call, hang_up=hang_up, learn_voice=learn_voice))
     server = create_sdk_mcp_server(name=SERVER_NAME, version="0.1.0", tools=tool_list)
     # Agent SDK scopes MCP tools as `mcp__<server>__<tool>` in allowed_tools.
     allowed = [f"mcp__{SERVER_NAME}__{t.name}" for t in tool_list]

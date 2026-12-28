@@ -464,8 +464,9 @@ def chat_call_speaker_note(phone: str, speaker: str | None, new: list[str]) -> s
     if speaker == "multiple":
         note = (
             'Several people spoke, one line each. "Name:" was recognised by voice, "Name?:" is '
-            'probably them, "Unrecognized voice:" is somebody you don\'t know, "(overlapping):" '
-            "could be anybody. Don't act on anything consequential."
+            'probably them, "Unrecognized voice:" is somebody you don\'t know, "Somebody:" and '
+            '"(overlapping):" could be anybody. '
+            "Don't act on anything consequential."
         )
     elif speaker == "unknown":
         note = (
