@@ -362,7 +362,20 @@ It is `"interrupt"` in the console's `voice.json`, next to `auth.json`.
 | `words:2` | at the second one; "stop", "wait" and "no" at once |
 | `voice` | at any voice that isn't hers, before a word is known. She goes on with the sentence if nothing comes of it. For four seconds after such a mistake only words count |
 
-@@NUMBERS@@
+Measured on simulated calls, with computer voices and recorded household noises; real
+ones will differ:
+
+| | `word` | `voice` |
+|---|---|---|
+| From the start of your voice until the phone is silent | 0.75 s (9 in 10 under 0.95) | 0.4 s (9 in 10 under 0.65) |
+| "Okay", "yeah" or "mhm" stops her | 1 in 13 | 9 in 10 at the ear, 4 in 10 on speaker |
+| A cough, laugh, dog, knock, … near the phone stops her | 1 in 16 | 1 in 3, across the room 1 in 8 |
+| Her own voice from the phone's speaker stops her | not in 12 minutes | about once a minute at first, on speaker |
+
+After an "mhm" with `voice` she is silent for about 1.7 s. `words:2` takes 1 s and lets
+no fewer noises through than `word`. If a phone hardly cancels her voice at all, about
+half of your interruptions get lost, with either setting: turn its volume down.
+
 With `word`, two looks in a row at what you have said so far have to find a word. The
 first look often takes half an "okay" for another word. She gets quieter as soon as a
 voice is heard, but not for a mere noise.
