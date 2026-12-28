@@ -19,6 +19,7 @@ import json
 import os
 import pathlib
 import re
+from collections import Counter
 from dataclasses import replace
 from typing import Any, Iterable, Optional
 
@@ -38,21 +39,30 @@ from .source import Source, file_fingerprint, fingerprint_size, safe_id, same_di
 
 Entry = dict[str, Any]
 
-_DIR_NAME_MAX = 200
+DIR_NAME_MAX = 200
+
+_CONVERSATION = frozenset({"user", "assistant", "attachment", "system"})
+# What a copy of a session needs. "content-replacement" says which long results
+# Claude Code swapped for a preview; the rest is bookkeeping of the original.
+SESSION_ENTRIES = _CONVERSATION | {"content-replacement"}
+
+
+def projects_dir() -> pathlib.Path:
+    config = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (pathlib.Path(config) if config else pathlib.Path.home() / ".claude") / "projects"
 
 
 class ClaudeCodeReader:
     harness = "claude-code"
 
     def _project_dirs(self, cwd: str) -> Iterable[pathlib.Path]:
-        config = os.environ.get("CLAUDE_CONFIG_DIR")
-        projects = (pathlib.Path(config) if config else pathlib.Path.home() / ".claude") / "projects"
+        projects = projects_dir()
         for path in dict.fromkeys((cwd, os.path.realpath(cwd))):
             name = re.sub(r"[^a-zA-Z0-9]", "-", path)
-            if len(name) <= _DIR_NAME_MAX:
+            if len(name) <= DIR_NAME_MAX:
                 yield projects / name
             else:  # shortened, with a hash of the whole path behind it
-                yield from projects.glob(f"{name[:_DIR_NAME_MAX]}-*")
+                yield from projects.glob(f"{name[:DIR_NAME_MAX]}-*")
 
     def find(self, session_id: str, cwd: str) -> Optional[Source]:
         if not safe_id(session_id):
@@ -72,20 +82,9 @@ class ClaudeCodeReader:
     def read(self, source: Source) -> Conversation:
         conv = Conversation(self.harness, source.session_id, _recorded_cwd(source.path), [])
         rows = read_jsonl(source.path, fingerprint_size(source.fingerprint), conv.left_out)
-        entries: dict[str, Entry] = {}
-        retracted: set[str] = set()
-        for row in rows:
-            if row.get("type") not in ("user", "assistant", "attachment", "system"):
-                continue
-            if not isinstance(row.get("uuid"), str):
-                continue
-            if row.get("isSidechain") or row.get("teamName"):
-                conv.left_out["side_conversation_entries"] += 1
-                continue
-            entries[row["uuid"]] = row
-            retracted.update(u for u in row.get("retractedMessageUuids") or [] if isinstance(u, str))
+        entries, retracted = usable_entries(rows, conv.left_out)
         replies: dict[str, int] = {}  # API message id → its place in conv.messages
-        for entry in _active_branch(entries):
+        for entry in active_branch(entries):
             if entry["uuid"] in retracted:
                 conv.left_out["retracted_messages"] += 1
                 continue
@@ -123,6 +122,9 @@ class ClaudeCodeReader:
             conv.summary = "\n".join(b.text for b in _blocks(conv, content) if isinstance(b, Text))
             conv.summary_id = uuid
             return
+        if entry.get("isVisibleInTranscriptOnly") or entry.get("queueTranscriptOnly"):
+            conv.left_out["harness_notes"] += 1  # shown to the person, not to the model
+            return
         plain: list[Any] = []
         for i, b in enumerate(content if isinstance(content, list) else [content]):
             if isinstance(b, dict) and b.get("type") == "tool_result":
@@ -158,6 +160,21 @@ class ClaudeCodeReader:
         )
 
 
+def usable_entries(rows: Iterable[Entry], left_out: Counter[str]) -> tuple[dict[str, Entry], set[str]]:
+    """The main conversation's entries by uuid, and the uuids taken back."""
+    entries: dict[str, Entry] = {}
+    retracted: set[str] = set()
+    for row in rows:
+        if row.get("type") not in _CONVERSATION or not isinstance(row.get("uuid"), str):
+            continue
+        if row.get("isSidechain") or row.get("teamName"):
+            left_out["side_conversation_entries"] += 1
+            continue
+        entries[row["uuid"]] = row
+        retracted.update(u for u in row.get("retractedMessageUuids") or [] if isinstance(u, str))
+    return entries, retracted
+
+
 def _recorded_cwd(path: pathlib.Path) -> str:
     """Where the session was started: ``cwd`` of its first message."""
     try:
@@ -187,14 +204,25 @@ def _is_talk(entry: Entry) -> bool:
     return entry["type"] in ("user", "assistant")
 
 
-def _active_branch(entries: dict[str, Entry]) -> list[Entry]:
+def _last_talk(entry: Optional[Entry], entries: dict[str, Entry]) -> Optional[Entry]:
+    seen: set[str] = set()
+    while entry is not None and not _is_talk(entry) and entry["uuid"] not in seen:
+        seen.add(entry["uuid"])
+        entry = entries.get(str(entry.get("parentUuid")))
+    return entry if entry is not None and _is_talk(entry) else None
+
+
+def active_branch(entries: dict[str, Entry]) -> list[Entry]:
     entries = _link_kept_messages(entries)
     order = list(entries.values())
     place = {e["uuid"]: i for i, e in enumerate(order)}
-    talk = [e for e in order if _is_talk(e)]
-    if not talk:
+    # Where branches end, not just the newest message: after a compaction the
+    # messages it kept are older than the summary they stand behind.
+    parents = {e.get("parentUuid") for e in order}
+    ends = [t for e in order if e["uuid"] not in parents and (t := _last_talk(e, entries))]
+    if not ends:
         return []
-    leaf = max(talk, key=lambda e: (to_ms(e.get("timestamp")), place[e["uuid"]]))
+    leaf = max(ends, key=lambda e: (to_ms(e.get("timestamp")), place[e["uuid"]]))
 
     chain: list[Entry] = []
     seen: set[str] = set()

@@ -8,6 +8,10 @@ import re
 import sqlite3
 from typing import Any, Optional
 
+import pytest
+
+from kernels.session_import.conversation import Message, Text, ToolCall
+
 PNG = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 )
@@ -146,3 +150,57 @@ def hermes_message(db: sqlite3.Connection, sid: str, role: str, content: Any, **
 def _insert(db: sqlite3.Connection, table: str, **row: Any) -> None:
     db.execute(f"INSERT INTO {table} ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
     db.commit()
+
+
+@pytest.fixture(name="home")
+def home_fixture(tmp_path, monkeypatch):
+    """Empty stores for every harness, a working directory, a pi session dir."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi-agent"))
+    monkeypatch.setenv("ALICE_PI_SESSION_DIR", str(tmp_path / "sessions"))
+    (tmp_path / "work").mkdir()
+    (tmp_path / "sessions").mkdir()
+    return tmp_path
+
+
+def pi_rows(home: pathlib.Path, pi_id: str) -> list[dict]:
+    [path] = (home / "sessions").glob(f"*_{pi_id}.jsonl")
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def said(messages: list[Message]) -> list[str]:
+    """``role: text`` per message; calls as ``name(args)``."""
+    out = []
+    for m in messages:
+        parts = []
+        for b in m.blocks:
+            if isinstance(b, Text):
+                parts.append(b.text)
+            elif isinstance(b, ToolCall):
+                parts.append(f"{b.name}({json.dumps(b.args)})")
+            else:
+                parts.append("<image>")
+        out.append(f"{m.role}: " + " | ".join(parts))
+    return out
+
+
+def assert_valid_pi(rows: list[dict]) -> None:
+    """One chain, unique ids, each call followed by its own result."""
+    assert rows[0]["type"] == "session" and rows[0]["version"] == 3
+    ids = [r["id"] for r in rows[1:]]
+    assert len(set(ids)) == len(ids)
+    assert [r["parentId"] for r in rows[1:]] == [None, *ids[:-1]]
+    waiting: list[tuple[str, str]] = []
+    for r in rows[1:]:
+        if r["type"] != "message":
+            continue
+        m = r["message"]
+        if m["role"] == "toolResult":
+            assert waiting.pop(0) == (m["toolCallId"], m["toolName"])
+        else:
+            assert not waiting
+            if m["role"] == "assistant":
+                waiting = [(b["id"], b["name"]) for b in m["content"] if b["type"] == "toolCall"]
+    assert not waiting

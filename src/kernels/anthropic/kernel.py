@@ -93,8 +93,15 @@ from core.kernel.types import (
 )
 from core.sdk_compat import _short
 
+from ..session_import import resume_in
 
-__all__ = ["AnthropicKernel"]
+
+__all__ = ["AnthropicKernel", "SessionNotFoundError"]
+
+
+class SessionNotFoundError(RuntimeError):
+    """Claude Code did not take the session it was to resume. The speaking
+    daemon knows this name: it starts a fresh one with a recap."""
 
 
 #: How long to keep listening after a result we can't tie to our prompt.
@@ -187,6 +194,13 @@ async def _own_turn_messages(
         aclose = getattr(stream, "aclose", None)
         if aclose is not None:
             await aclose()
+
+
+def _is_refused_request(msg: AssistantMessage) -> bool:
+    """The API did not accept what was sent: a history it can't take, or one
+    that is too long. Limits, sign-in and outages are something else."""
+    text = "".join(b.text for b in msg.content if isinstance(b, TextBlock))
+    return msg.error == "invalid_request" or "API Error: 400" in text or "Prompt is too long" in text
 
 
 async def _plain_skill_args(
@@ -305,6 +319,8 @@ class AnthropicKernel:
         self.correlation_id = correlation_id
         self.silent = silent
         self._cap = short_cap
+        self._answered = False  # the model said or did something in this run
+        self._refused = False  # the API did not accept the request
 
     def _emit(self, event: str, **fields: Any) -> None:
         if self.silent:
@@ -321,6 +337,44 @@ class AnthropicKernel:
     ) -> KernelResult:
         prompt = settle_mentions(prompt, spec.cwd)
         handlers = list(handlers or [])
+        resume_id = (spec.resume or "").strip()
+        found: Optional[str] = None
+        self._answered = self._refused = False
+        if resume_id:
+            # The id may be a session of another harness, or an older copy of
+            # one that moved on there. Off the event loop: tens of MB.
+            found = await asyncio.to_thread(
+                resume_in,
+                "claude-code",
+                resume_id,
+                cwd=spec.cwd,
+                model=spec.model,
+                emit=self._emit,
+            )
+            spec = dataclasses.replace(spec, resume=found or resume_id)
+        try:
+            return await self._run_prompt(prompt, spec, handlers)
+        except Exception as exc:
+            # The CLI exits without a word when it has no such session or can't
+            # read it. Once it has answered, a retry could do the work twice.
+            if (
+                resume_id
+                and found != resume_id
+                and not self._answered
+                and (self._refused or type(exc).__name__ == "ProcessError")
+            ):
+                self._emit(
+                    "resume_rejected",
+                    session_id=spec.resume,
+                    imported=found is not None,
+                    error=type(exc).__name__,
+                )
+                raise SessionNotFoundError("Claude Code did not take this session") from exc
+            raise
+
+    async def _run_prompt(
+        self, prompt: str, spec: KernelSpec, handlers: list[BlockHandler]
+    ) -> KernelResult:
         # Persona / system-prompt fragment goes to the claude CLI as a
         # private 0600 file, never as argv text (see core.private_prompt).
         with private_prompt_dir() as private:
@@ -389,7 +443,9 @@ class AnthropicKernel:
                     if getattr(msg, "error", None) == "rate_limit":
                         raise RuntimeError("claude rate_limit")
                     if getattr(msg, "error", None):
+                        self._refused = _is_refused_request(msg)
                         raise RuntimeError(f"claude error: {msg.error}")
+                    self._answered = True
                     iter_norm = _normalize_iter_usage(getattr(msg, "usage", None))
                     if iter_norm is not None:
                         iter_usages.append(iter_norm)

@@ -52,7 +52,7 @@ from core.kernel import KernelSpec, NullHandler, SystemEvent, ThinkingLevel, mak
 from core.sdk_compat import (
     looks_like_missing_session as _looks_like_missing_session,
 )
-from kernels.pi.kernel import import_foreign_session, pi_session_exists
+from kernels.pi.kernel import pi_session_to_resume
 from kernels.pi.plan_errors import classify as classify_plan_error
 
 from .domain import session_state
@@ -645,7 +645,7 @@ class TurnRunner:
         """Resume the real pi session when it is on disk; otherwise
         start fresh with the turn_log preamble.
 
-        An id from another harness (the model was switched) is imported
+        An id from another harness (the model was switched) is copied
         first, and the conversation goes on under the copy's id.
 
         Pi persists every turn's transcript under ``--session-dir`` and
@@ -658,18 +658,17 @@ class TurnRunner:
         :meth:`run_turn`.
         """
         sid = self.session_id
-        if sid and not pi_session_exists(sid):
-            imported = await import_foreign_session(
-                sid,
-                cwd=self._skills_cwd or self._cfg.work_dir,
-                model=self._backend.model,
-                emit=self._events.emit,
-            )
-            if imported:
-                sid = self.session_id = imported
+        found = sid and await pi_session_to_resume(
+            sid,
+            cwd=self._skills_cwd or self._cfg.work_dir,
+            model=self._backend.model,
+            emit=self._events.emit,
+        )
+        if found:
+            if found != sid:
+                sid = self.session_id = found
                 with contextlib.suppress(OSError):
                     session_state.write(self._session_path, sid)
-        if sid and pi_session_exists(sid):
             if not silent:
                 # A preamble primed at daemon start is redundant now.
                 self._pending_preamble = None
