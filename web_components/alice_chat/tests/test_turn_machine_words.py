@@ -560,3 +560,23 @@ def test_partial_event_counts_only_committed_words(out):
     assert e["spans"] == [[4800, 5000], [5100, 5400]]           # "the" not committed yet
     assert e["tail"] == 1                                        # "the" pending; "um" is a filler
     assert e["covered_at"] == 5500 and e["text"] == "turn off the um"
+
+
+PAUSE = """
+globalThis.HTMLElement = class {}; const made = {};
+globalThis.customElements = {define: (n, c) => { made[n] = c; }, get: n => made[n]};
+await import(%s);
+const chat = made["alice-chat"].prototype, log = [];
+const audio = {volume: 1, paused: false, currentTime: 2, pause() { this.paused = true; log.push(["pause", this.volume]); },
+               play() { this.paused = false; log.push(["play", this.currentTime]); return Promise.resolve(); }};
+const el = {_audio: audio, _speakingNow: true, _applyDuck: chat._applyDuck};
+chat._duckSpeech.call(el, true, true); chat._duckSpeech.call(el, false);
+chat._duckSpeech.call(el, true, false); log.push(audio.volume); chat._duckSpeech.call(el, false); log.push(audio.volume);
+console.log(JSON.stringify(log));
+"""
+
+
+def test_the_browser_pauses_her_or_makes_her_quieter():
+    r = subprocess.run(["node", "--input-type=module"], input=PAUSE % json.dumps((SRC / "alice-chat.js").as_uri()),
+                       capture_output=True, text=True, timeout=30, check=False)
+    assert json.loads(r.stdout) == [["pause", 1], ["play", 0], 0.3, 1], r.stderr

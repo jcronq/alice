@@ -505,7 +505,8 @@ function stopsHer(st, text) {
 // His words so far cut off what she is thinking or saying.
 function cutOff(st, fx) {
   const u = st.utt;
-  if (st.over || !u || u.status !== "open" || !owesAnswer(st) || !lookedTwice(u.clips) || !tmCutsIn(tmUttLiveText(u), {interrupt: st.interrupt, quiet: true})) return;
+  if (st.over || !u || u.status !== "open" || !owesAnswer(st) || !lookedTwice(u.clips)
+      || !tmCutsIn(tmUttLiveText(u), {interrupt: st.interrupt, quiet: true})) return;
   st.over = true;
   fx.push({do: "cut"});
 }
