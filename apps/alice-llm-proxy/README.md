@@ -49,7 +49,8 @@ request's metadata, prompt, and response), plus `/requests/<id>/raw/{request,res
 
 `meta.db` holds metadata only. Request and response bodies go to a
 separate `bodies.db`, which only the authenticated viewer reads. Bodies
-are pruned after 14 days, metadata after 90. Upstream error strings keep
+are pruned after 14 days, metadata after 90. A client that sends
+`x-alice-store: off` gets neither body stored, only the metadata. Upstream error strings keep
 only `error.message`, truncated. The conversation key used for affinity
 is a SHA-256 prefix held in memory and never written anywhere.
 
