@@ -44,6 +44,7 @@ HINT_TURNS, HINT_S = 2, 60.0
 MAX_LINES = 80               # of the call so far, for the quick one
 MAX_PAGE = 1500              # characters
 POLL_S = 0.05
+NOTED_S = 0.5
 AT_S = 2.0                   # how long the chat may take to show a message
 NOTHING = "Sorry, I couldn't find anything out about that."
 BROKEN = "Sorry, something is broken on my side, so I can't look into that right now."
@@ -317,6 +318,8 @@ class Duo:
     async def _post(self, line: Line, reply: Line | None, *, ended: bool = False) -> None:
         """Into the chat, and to the big one."""
         call, client_id = self._call, f"call-{uuid.uuid4().hex}"
+        if self._notes:                        # first in the chat, what was said first
+            await asyncio.wait(self._notes, timeout=NOTED_S)
         await self._own_second()
         call._turn_of[client_id] = line.turn
         line.posted = True

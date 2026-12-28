@@ -404,6 +404,7 @@ def test_an_old_status_page_means_no_quick_one(house):
     ("Okay, I just sent it.", [], False, quick.INSTEAD, True),
     ("I've turned it off.", ["I turned off the hall light."], False, "I've turned it off.", False),
     ("I'll text her.", [], False, "I'll text her.", True),
+    ("I'll try to stop that order.", [], True, "I'll try to stop that order.", True),
     ("Let me check.", [], False, "Let me check.", True),
     ("Let me check.", [], True, "Let me check.", True),         # something new
     ("I'm still looking into it.", [], True, "I'm still looking into it.", False),

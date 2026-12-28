@@ -118,7 +118,7 @@ _DONE = re.compile(
     r"|^\W*(?:(?:it's|that's|they're|all|okay|ok|alright|and),? )*(done|sorted|taken care of|sent|ordered|booked)\b", re.I)
 #: She says that she will.
 _WILL = re.compile(
-    rf"\b(?:I'll|I will|I'm going to|let me|I'm)(?: (?:just|quickly|also|now|go|and))* {_DOING}\w*\b"
+    rf"\b(?:I'll|I will|I'm going to|let me|I'm)(?: (?:just|quickly|also|now|go|and|try to|have to))* {_DOING}\w*\b"
     r"|\b(?:I'll|I will|let me) (?:do (?:that|it)|take care|handle|sort|see to|get (?:that|it) )", re.I)
 _LOOKING = re.compile(
     r"\b(?:I'll|I will|let me|I'm|I am)(?: (?:just|quickly|go|and|still))* (?:check|look(?:ing)? (?!forward|like)|find(?:ing)? out)"
