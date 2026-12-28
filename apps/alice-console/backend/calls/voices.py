@@ -17,6 +17,7 @@ class Voices:
     def __init__(self, *caller: str) -> None:
         self._met = {c.lower() for c in caller}        # the greeting was for them
         self._new: dict[str, None] = {}                # surely here, and not greeted yet
+        self._last: dict[str, str] = {}
 
     def who(self, tokens: list[dict[str, Any]], text: str) -> dict[str, str]:
         """What to say about the voice(s) in a message made of the sentences
@@ -27,8 +28,25 @@ class Voices:
         verdict, _clip = speaker.chat_voice_multi(True, tokens, text)
         if verdict in (None, "short"):
             return {}
-        self._new.update(dict.fromkeys(n for n in self._sure(verdict, text) if n not in self._met))
-        return {"speaker": verdict, **({"speaker_new": ",".join(self._new)} if self._new else {})}
+        self._last = {"speaker": verdict}
+        self._new.update(self._unmet(verdict, text))
+        return self._label(verdict, self._new)
+
+    def likely(self, verdict: str | None, text: str) -> dict[str, str]:
+        """What ``who`` is going to say, from the recogniser's verdict."""
+        return {} if verdict in (None, "", "short") else self._label(verdict, {**self._new, **self._unmet(verdict, text)})
+
+    def guess(self, *, brief: bool) -> dict[str, str]:
+        """…and before there is one: the same voice as last time. Of a ``brief`` word
+        nobody can tell."""
+        return {} if brief else self._last
+
+    @staticmethod
+    def _label(verdict: str, new: dict[str, None]) -> dict[str, str]:
+        return {"speaker": verdict, **({"speaker_new": ",".join(new)} if new else {})}
+
+    def _unmet(self, verdict: str, text: str) -> dict[str, None]:
+        return dict.fromkeys(n for n in self._sure(verdict, text) if n not in self._met)
 
     def answered(self) -> None:
         """They hear her answer. Until then a greeting may have been cut off."""

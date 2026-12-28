@@ -727,7 +727,7 @@ export function tmStep(prev, ev) {
       const aliceTalking = st.alice.state === "speaking" || (st.alice.state === "reply_queued" && st.playing);
       if (aliceTalking && (!st.tentative || (ev.voice && !st.tentative.ducked))) {
         const ducked = ev.voice !== false && !tmNoisy(st);
-        if (ducked) fx.push({do: "duck", silent: st.interrupt === "voice"});
+        if (ducked) fx.push({do: "duck", silent: st.interrupt === "voice" || !!ev.sure});
         const open = openStreams(st.utt)[0];     // it may have begun as a mere sound
         st.tentative = {start: st.tentative ? st.tentative.start : Math.min(at, open ? open.start : at), ducked};
       }

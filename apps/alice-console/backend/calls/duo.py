@@ -13,6 +13,10 @@ What this file decides, so that no prompt has to:
 * What the quick one promises is *owed* until the big one has said something about it.
   If she ends her turn without, the caller is told so. "Never mind" ends her turn.
 * A hint is gone after two turns or a minute.
+* In a pause she begins to answer (:class:`Draft`). It is used only if nothing was added:
+  the same words, for the same voice, with the same knowledge.
+* She may take her turn too soon. If they go on before a second of her answer was heard,
+  it never was: no word of it in the chat, no promise, and their words become one message.
 * No first sentence after two seconds, or an error: the big one answers, as on a call
   without the quick one.
 """
@@ -28,7 +32,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from . import quick
-from .answer import Answer
+from .answer import Answer, sentences
 from .phrases import ELSEWHERE
 
 if TYPE_CHECKING:
@@ -37,6 +41,10 @@ if TYPE_CHECKING:
 log = logging.getLogger("alice-console.calls")
 
 FIRST_S = 2.0                # her first sentence has to be there by then
+STILL_S = 0.7                # …or so long after they finished, if she began before that
+MAX_AHEAD = 4                # so often she begins to answer in the pauses of one turn
+SOUNDS_AHEAD = 2             # sentences
+SAID_S = 1.0                 # so much of an answer has to be heard, or all of it, before it counts
 GAP_S = 3.0                  # …and each one after it this soon after the last
 FAILURES = 2                 # after so many in a row she is left out for a while
 REST_S = 60.0
@@ -60,6 +68,9 @@ class Line:
     who: dict[str, str] = field(default_factory=dict)
     answer: Answer | None = None               # hers, as it is written and heard
     owed: bool = False                         # she promised something with it
+    marks: set[str] = field(default_factory=set)
+    joined: bool = False                       # it has become part of the next message
+    stands: bool = False                       # theirs: her answer to it was heard, so it was all
     told: Any = None                           # what the big one knows of it
     posted: bool = False
     since: float = field(default_factory=time.monotonic)
@@ -74,6 +85,16 @@ class Line:
         return self.answer is not None and self.answer.settled and self.answer.result.result()["why"] == "cut"
 
     @property
+    def broken_off(self) -> bool:
+        """They spoke, or are just speaking, before she had finished."""
+        return self.cut or self.answer is not None and not self.answer.settled and not self.answer.said
+
+    @property
+    def said(self) -> str:
+        """How it stands in what the quick one reads."""
+        return self.answer.heard().replace(" …", "—") if self.broken_off else self.text
+
+    @property
     def heard(self) -> str:
         """What the caller knows of it."""
         return self.answer.heard() if self.cut else self.text
@@ -85,6 +106,79 @@ class Line:
         if self.by == "big" and not self.cut:
             return {}
         return {"by": self.by, "text": self.text, "owed": self.owed, **({"heard": self.heard} if self.cut else {})}
+
+
+@dataclass
+class To:
+    """What the quick one answers: what she knows, and the call so far."""
+
+    known: quick.Known
+    said: list[tuple[str, str]]                # role, words
+    last: Line
+
+
+class Draft:
+    """An answer she writes. In a pause nobody but the voice, which prepares the first
+    sentences, hears of it."""
+
+    def __init__(self, duo: "Duo", to: To) -> None:
+        self.to, self.began = to, time.monotonic()
+        self.out: list[quick.Sentence] = []
+        self.news = asyncio.Event()
+        self.times: dict[str, Any] = {}
+        self._duo = duo
+        self._sounds = asyncio.Queue()
+        self.task = asyncio.create_task(self._write())
+        self.task.add_done_callback(self._written)
+        self._voice = asyncio.create_task(self._prepare())
+
+    def answers(self, to: To) -> bool:
+        """Is it an answer to this too?"""
+        mine = self.to
+        return (mine.known == to.known and mine.said[:-1] == to.said[:-1]
+                and quick.same(mine.last.words, to.last.words) and quick.trusts(mine.last.who, to.last.who))
+
+    @property
+    def failed(self) -> bool:
+        return self.task.done() and not self.out
+
+    def cancel(self) -> None:
+        self.task.cancel()
+        self._voice.cancel()
+
+    def _ms(self) -> int:
+        return round((time.monotonic() - self.began) * 1000)
+
+    def _written(self, task: asyncio.Task) -> None:
+        self.news.set()
+        if not task.cancelled():
+            task.exception()                   # looked at in Duo._write, or by nobody
+
+    async def _write(self) -> None:
+        call = self._duo._call
+
+        async def deltas() -> Any:
+            async for d in call._deps.quick(self._duo._model, quick.prompt(self.to.known), quick.turns_of(self.to.said)):
+                self.times.setdefault("word_ms", self._ms())
+                yield d
+
+        async for s in quick.sentences(deltas()):
+            if s.text:
+                self.times.setdefault("sentence_ms", self._ms())
+            self.out.append(s)
+            self._sounds.put_nowait(s)
+            self.news.set()
+        self.times["all_ms"] = self._ms()
+
+    async def _prepare(self) -> None:
+        """The sound of the first sentences, split as :class:`Answer` will."""
+        text, at = "", 0
+        for _ in range(SOUNDS_AHEAD):
+            s = quick.check(await self._sounds.get(), known=self._duo.told(), busy=bool(self._duo.owed))
+            text += f"{s.text} "
+            items, at = await self._duo._call._turns.split(text, at, False)
+            for piece in (p for i in items for p in sentences(i)):
+                self._duo._call.sound_ahead(piece)
 
 
 @dataclass(eq=False)
@@ -107,7 +201,7 @@ class Duo:
         self._call, self._model = call, model
         self._about = quick.about(call._deps.about_her())
         self.page, self._page_at = "", 0.0
-        self._hint, self._hint_turn, self._hint_at = "", 0, 0.0
+        self._hint, self._hint_after, self._hint_at = "", 0, 0.0
         self.in_chat = False
         self.lines: list[Line] = []
         self.plain: set[int] = set()           # turns the big one answers by herself
@@ -118,7 +212,9 @@ class Duo:
         self._skip: set[int] = set()           # its words went out with a later turn
         self._later: deque[Say] = deque()
         self._saying: Say | None = None
-        self._writing = 0                      # quick answers under way
+        self._writing = 0                      # quick answers that don't count yet
+        self._draft: Draft | None = None       # begun in a pause; perhaps they go on
+        self._begun = self._thrown = 0         # …so many for this turn, and so many for nothing
         self._keys = 0
         self._spoke_at = 0.0                   # when the big one last had something said
         self._posted_at = 0.0
@@ -138,6 +234,43 @@ class Duo:
         """Turns the quick one has answered, or is about to."""
         return {l.turn for l in self.lines if l.by == "them"} - self.plain
 
+    # ── they have paused ──
+
+    def ahead(self, text: str, who: dict[str, str]) -> None:
+        """They may be done, with these words. She begins to answer, and nobody hears of
+        it: :meth:`take` has the answer if that was all, else it is thrown away."""
+        if time.monotonic() < self._rest_until or self._call.ended:
+            return
+        line, gone = self._joined(Line("them", text, who=who))
+        to = self._to([*(l for l in self.lines if l not in gone), line])
+        if self._draft is not None and self._draft.answers(to):
+            return
+        self._throw()
+        if self._begun < MAX_AHEAD:
+            self._begun += 1
+            self._draft = Draft(self, to)
+
+    def _throw(self) -> None:
+        if self._draft is not None:
+            self._thrown += 1
+            self._draft.cancel()
+            self._draft = None
+            self._call.forget_ahead()
+
+    def _joined(self, line: Line) -> tuple[Line, set[Line]]:
+        """If she had taken her turn too soon and they went on before she had really said
+        something, it is one message, and what she began to say never was. Which lines go?"""
+        last = next((l for l in reversed(self.lines) if l.by == "them"), None)
+        if last is None or last.posted or last.stands:
+            return line, set()
+        a, b = last.who.get("speaker", ""), line.who.get("speaker", "")
+        if a and b and a != b:                 # somebody else went on
+            return line, set()
+        who = line.who if b else {**last.who, **line.who}
+        about = {k: True for l in (last, line) for k in l.about if k == "stayed"}
+        return (Line("them", f"{last.words} {line.words}", line.turn, who, about={**line.about, **about}),
+                {last, *(l for l in self.lines if l.by == "quick" and l.turn == last.turn and l.turn)})
+
     # ── they have said something ──
 
     def take(self, text: str, turn: int, who: dict[str, str]) -> None:
@@ -146,35 +279,78 @@ class Duo:
         call._owed -= promised                 # she goes on looking into that
         about = call._overtake()
         call._owed |= promised
-        line = Line("them", text, turn, who, about={k: v for k, v in about.items() if k in ("answers", "stayed")})
+        line, gone = self._joined(
+            Line("them", text, turn, who, about={k: v for k, v in about.items() if k in ("answers", "stayed")}))
+        for l in gone:
+            l.joined = True
+            self.lines.remove(l)
         self.lines.append(line)
-        call._taken(text, turn, who)
+        call._taken(line.words, turn, who)
+        now, draft, to = time.monotonic(), None, self._to(self.lines)
+        if self._draft is not None and (self._draft.failed or not self._draft.answers(to)):
+            self._throw()
+        if now >= self._rest_until:
+            draft = self._draft or Draft(self, to)
+            draft.times |= {"ahead_ms": round((now - draft.began) * 1000), "thrown": self._thrown}
+        self._draft, self._thrown, self._begun = None, 0, self._begun if gone else 0
         self._writing += 1
-        call._spawn(self._turn(line))
+        call._spawn(self._turn(line, draft))
 
-    async def _turn(self, line: Line) -> None:
+    async def _turn(self, line: Line, draft: "Draft | None") -> None:
         call, turn = self._call, line.turn
         try:
             await call._do(await call._turns.ask("sent", turn=turn))
-            reply = await self._quick(line)
+            reply = await self._quick(line, draft) if draft is not None else None
+            if reply is not None:
+                line.stands = await self._really_said(reply)
+                if line.stands and not line.joined and not call.ended:
+                    self._agreed(line, reply)
         finally:
-            self._writing -= 1
+            self._writing -= 1                 # not sooner: "never mind" may be about what waits to be said
         if reply is None:
+            if line.joined:
+                return
             self.plain.add(turn)
+            line.posted = True
             await self._own_second()
             self._drop_older(turn)
-            line.posted = True
             await call._send(line.words, turn, {**line.about, "before": [], "quick": self._brief(line, None)}, line.who)
             return
+        if line.joined or call.ended:          # it is part of the next message, or finish() sees to it
+            return
+        if not line.stands:                    # somebody else spoke: what they say now goes out together with this
+            self._skip.add(turn)
         await asyncio.shield(self._post(line, reply))
         await reply.answer.result
         self._note(reply)
 
-    async def _quick(self, line: Line) -> Line | None:
+    async def _really_said(self, reply: Line) -> bool:
+        """Until then she may have spoken too soon, and nothing counts: nobody hears of
+        it, and nothing is promised."""
+        call, a = self._call, reply.answer
+        heard, last = 0.0, time.monotonic()
+        while not a.settled and heard < SAID_S:
+            await asyncio.sleep(POLL_S)
+            now = time.monotonic()
+            if call._speaking and not call._held and not call._over_her and call._now in a.parts and call._now.begun:
+                heard += now - last
+            last = now
+        return not a.settled or a.result.result()["why"] == "said"
+
+    def _agreed(self, line: Line, reply: Line) -> None:
+        """What her answer means, now that it was given."""
+        if "DROP" in reply.marks:
+            self._taken_back(line.turn)
+        if "ASK" in reply.marks:
+            reply.owed = True
+            self.owed[line.turn] = line.words
+            self._call._owed.add(line.turn)
+        if "BYE" in reply.marks and quick.parting(line.words):
+            self._call.end_soon()
+
+    async def _quick(self, line: Line, draft: "Draft") -> Line | None:
         """Her answer, spoken while she writes it. ``None``: it's up to the big one."""
-        call, turn, began = self._call, line.turn, time.monotonic()
-        if began < self._rest_until:
-            return None
+        call, turn = self._call, line.turn
         a = Answer(turn, uuid.uuid4().hex, call._turns.split, lambda raw: self._part(raw, turn))
         a.noted.set()
         if call._answers.get(turn) is not None or turn not in call._owed:
@@ -182,21 +358,21 @@ class Duo:
         else:
             call._answers[turn] = a
         reply = Line("quick", turn=turn, answer=a, told=None)
-        system, messages = self._prompt()
-        self.lines.append(reply)
-        marks: set[str] = set()
-        times: dict[str, Any] = {}
-        write = asyncio.create_task(self._write(a, system, messages, marks, times, began))
+        if line.joined:
+            draft.cancel()
+            a.settle("cut")
+            return reply
+        self.lines.insert(self.lines.index(line) + 1, reply)
+        write = asyncio.create_task(self._write(a, draft, reply.marks))
         try:
             await asyncio.wait({write, a.result}, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            draft.cancel()
             if not write.done():               # they speak, or the call is over
                 write.cancel()
             await asyncio.wait({write})
         error = None if write.cancelled() else write.exception()
-        if a.settled:
-            self._skip.add(turn)               # what they say now goes out together with this
-        elif not a.text.strip():
+        if not a.settled and not a.text.strip():
             self._failed += 1
             if self._failed >= FAILURES:
                 self._failed, self._rest_until = 0, time.monotonic() + REST_S
@@ -206,52 +382,39 @@ class Duo:
             call._answers.pop(turn, None)
             self.lines.remove(reply)
             return None
-        else:
+        if not a.settled:
             self._failed = 0
-        log.info("calls: quick %s", json.dumps({"turn": turn, **times, "marks": sorted(marks),
+        log.info("calls: quick %s", json.dumps({"turn": turn, **draft.times, "marks": sorted(reply.marks),
                                                 **({"broke_off": type(error).__name__} if error else {})}))
-        if "DROP" in marks:
-            self._taken_back(turn)
-        if "ASK" in marks:
-            reply.owed = True
-            self.owed[turn] = line.words
         if not a.settled:
             await call.written(a)
-        if reply.owed:
-            call._owed.add(turn)
-        if "BYE" in marks and quick.parting(line.words) and not a.settled:
-            call.end_soon()
         return reply
 
-    async def _write(self, a: Answer, system: str, messages: list[dict[str, str]], marks: set[str],
-                     times: dict[str, Any], began: float) -> None:
-        def ms() -> int:
-            return round((time.monotonic() - began) * 1000)
-
-        async def deltas() -> Any:
-            async for d in self._call._deps.quick(self._model, system, messages):
-                times.setdefault("word_ms", ms())
-                yield d
-
-        known = [self.page, *(l.text for l in self.lines if l.by == "big")]
-        loop = asyncio.get_running_loop()
-        until = loop.time() + FIRST_S
-        said = quick.sentences(deltas())
+    async def _write(self, a: Answer, draft: "Draft", marks: set[str]) -> None:
+        """What she drafts is said, a sentence at a time."""
+        known, n = self.told(), 0
+        until = max(draft.began + FIRST_S, time.monotonic() + STILL_S)
         while True:
-            try:                               # no asyncio.timeout: the console also runs on Python 3.10
-                s = await asyncio.wait_for(said.__anext__(), until - loop.time())
-            except StopAsyncIteration:
-                break
-            except asyncio.TimeoutError:       # before 3.11 not the TimeoutError that _quick looks for
-                raise TimeoutError from None
-            s = quick.check(s, known=known, busy=bool(self.owed))
+            while n == len(draft.out) and not draft.task.done():
+                draft.news.clear()
+                try:                           # no asyncio.timeout: the console also runs on Python 3.10
+                    await asyncio.wait_for(draft.news.wait(), until - time.monotonic())
+                except asyncio.TimeoutError:   # before 3.11 not the TimeoutError that _quick looks for
+                    raise TimeoutError from None
+            if n == len(draft.out):
+                await draft.task               # raises what went wrong
+                return
+            s = quick.check(draft.out[n], known=known, busy=bool(self.owed))
+            n += 1
             marks |= s.marks
             if s.text:
-                times.setdefault("sentence_ms", ms())
                 if s.text != quick.INSTEAD or quick.INSTEAD not in a.text:
                     await a.feed(f"{s.text} ")
-                until = loop.time() + GAP_S
-        times["all_ms"] = ms()
+                until = time.monotonic() + GAP_S
+
+    def told(self) -> list[str]:
+        """What she has from the big one."""
+        return [self.page, *(l.text for l in self.lines if l.by == "big")]
 
     def _part(self, raw: str, turn: int) -> Any:
         if (t := self._call._times.get(turn)) is not None:
@@ -278,23 +441,23 @@ class Duo:
 
     # ── what the quick one sees ──
 
-    def _prompt(self) -> tuple[str, list[dict[str, str]]]:
+    def _to(self, lines: list[Line]) -> "To":
+        """``lines``: the call so far. The last one is to be answered."""
         call, now = self._call, time.monotonic()
-        turns = [l.turn for l in self.lines if l.by == "them"]
-        if self._hint and (now - self._hint_at > HINT_S or sum(t > self._hint_turn for t in turns) > HINT_TURNS):
-            self._hint = ""
-        last = self.lines[-MAX_LINES:]
+        since_hint = sum(l.by == "them" for l in lines) - self._hint_after
+        hint = self._hint if now - self._hint_at <= HINT_S and since_hint <= HINT_TURNS else ""
+        last = lines[-MAX_LINES:]
         since = max((i for i, l in enumerate(last[:-1]) if l.by == "them"), default=0)
-        begun = {l.text for l in self.lines if l.by == "big" and l.cut and l.heard}      # cut off for good
+        begun = {l.text for l in lines if l.by == "big" and l.broken_off and l.said}      # cut off for good
         coming = [s.text for s in ([self._saying] if self._saying else []) + list(self._later)
                   if s.text.strip() not in begun]
-        system = quick.prompt(quick.Known(
+        known = quick.Known(
             name=call.who.name, about=self._about, page=self.page, page_age=now - self._page_at,
             in_chat=self.in_chat, busy_with=list(self.owed.values()), coming=coming,
-            cut_off=[l.text for l in last[since:] if l.cut and l.heard and l.text not in coming], hint=self._hint))
-        return system, quick.turns_of(
+            cut_off=[l.text for l in last[since:] if l.broken_off and l.said and l.text not in coming], hint=hint)
+        return To(known, [
             ("user", f"{quick.label(call.who.name, l.who)} {l.words}") if l.by == "them"
-            else ("assistant", l.heard.replace(" …", "—") if l.cut else l.text) for l in last)
+            else ("assistant", l.said) for l in last], last[-1])
 
     # ── what the big one is told ──
 
@@ -431,7 +594,7 @@ class Duo:
                     self.page, self._page_at = str(m["page"]).strip()[:MAX_PAGE], time.monotonic()
                 elif "hint" in m:
                     self._hint, self._hint_at = str(m["hint"]).strip()[:300], time.monotonic()
-                    self._hint_turn = max((l.turn for l in self.lines), default=0)
+                    self._hint_after = sum(l.by == "them" for l in self.lines)
                 elif "elsewhere" in m:
                     self.in_chat, sorry = True, ELSEWHERE
                 elif "end" in m:
@@ -496,8 +659,12 @@ class Duo:
         for s in [*self._later, *([self._saying] if self._saying else [])]:
             s.over("over")
         self._later.clear()
+        self._throw()
         for l in [l for l in self.lines if l.by == "them" and not l.posted]:
-            reply = next((x for x in self.lines if x.by == "quick" and x.turn == l.turn and x.text), None)
+            reply = next((x for x in self.lines if x.by == "quick" and x.turn == l.turn and x.heard), None)
+            if reply is not None and "ASK" in reply.marks:       # she writes it
+                reply.owed = True
+                self.owed[l.turn] = l.words
             self._skip.discard(l.turn)
             await self._post(l, reply, ended=True)
         for l in self.lines:

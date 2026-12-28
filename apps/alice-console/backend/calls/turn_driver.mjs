@@ -11,10 +11,12 @@
 //
 //   {t: "start", at, interrupt, wait}    first of all: what stops her (TM_INTERRUPTS), and how
 //        long after the last word a finished sentence ends their turn (ms)
-//   {t: "pcm", at, rate, b64, playing, busy, voice, talking}   int16 mono that ended at ``at``;
+//   {t: "pcm", at, rate, b64, playing, busy, voice, talking, sure}   int16 mono that ended at ``at``;
 //        ``busy``: part of an answer is still to be said; ``voice``: while she speaks, has a
-//        voice that isn't hers just begun (calls/ear.py)? ``talking``: there is one
+//        voice that isn't hers just begun (calls/ear.py)? ``talking``: there is one;
+//        ``sure``: she is silent for it at once, before a word is known
 //   {t: "partial", at, id, msg}          stream_stt's partial for stream ``id``
+//   {t: "heard", at, id, text}           …transcribed in a pause: how it reads as a whole
 //   {t: "final", at, id, res}            the final transcript of that stream; its voice_token comes
 //                                        back in the send's ``tokens`` and changes nothing here
 //   {t: "sent", at, turn}                the turn's message was taken in
@@ -28,6 +30,7 @@
 // send / stop_tts / duck / unduck / reply / check / cut / go_on effects, plus
 //   {do: "stream_start", id, samples}    open a stream with the last ``samples``
 //                                        samples received, then all that follow
+//   {do: "ahead", text}                  they have paused: their message, if that was all
 //   {do: "stream_final", id} / {do: "stream_cancel", id}
 import {createInterface} from "node:readline";
 import {pathToFileURL} from "node:url";
@@ -129,7 +132,7 @@ export class CallTurns {
 
   _start() {}
 
-  _pcm({at, rate, b64, playing, busy, voice, talking}) {
+  _pcm({at, rate, b64, playing, busy, voice, talking, sure}) {
     this.busy = !!busy;
     if (talking) this.quietSince = null;
     else if (this.voiceSince != null) this.quietSince = at - PAUSE_MS;
@@ -168,7 +171,7 @@ export class CallTurns {
         this.stream = {id: `s${++this.seq}`, start, t0: at - samples / rate * 1000};
         this.fx.push({do: "stream_start", id: this.stream.id, samples});
       }
-      this._dispatch({type: "vad_start", at: start, voice});
+      this._dispatch({type: "vad_start", at: start, voice, sure: !!sure});
     } else if (event === "end") {
       this._dispatch({type: "vad_end", at: at - st.silenceMs});
     }
@@ -179,7 +182,19 @@ export class CallTurns {
     if (!this.stream || this.stream.id !== id) return;
     const text = String(msg.text || ""), again = this.looks.id === id && this.looks.text === text;
     this.looks = {id, text, n: again ? this.looks.n + 1 : 1};
+    const {start} = this.stream;
     this._dispatch({...T.tmPartialEvent(msg, this.stream), at});
+    if (msg.settled) this._ahead(start, text);
+  }
+
+  _heard({id, text}) { if (this.stream && this.stream.id === id) this._ahead(this.stream.start, text); }
+
+  _ahead(start, text) {
+    const st = this.tm, u = st.utt;
+    if (!u || u.status !== "open" || st.tentative || !u.clips.some(c => c.start === start)) return;
+    const all = T.tmUttLiveText({clips: u.clips.map(c => c.start === start ? {...c, partial: text} : c)});
+    const owes = this.busy || st.over || Object.values(st.turns).some(t => t.status === "inflight");
+    if (all && !T.tmChecksLine(all) && !(owes && T.tmAgrees(all))) this.fx.push({do: "ahead", text: all});
   }
 
   _final({at, id, res}) {

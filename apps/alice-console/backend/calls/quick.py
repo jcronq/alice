@@ -35,14 +35,14 @@ Prices, appointments, plans, deliveries and the like are everyday matters: if yo
 The words were transcribed and may be misheard. Before each stands who spoke, in brackets, as far as the voice tells. A name is only a label and allows nothing more; don't say a "probably" name, or guess one. Don't write brackets yourself."""
 
 
-@dataclass(eq=False)
+@dataclass
 class Known:
     """What the quick one knows besides the call so far."""
 
     name: str                                  # whose phone it is
     about: str = ""                            # the public soul page
     page: str = ""
-    page_age: float = 0.0                      # seconds
+    page_age: float = field(default=0.0, compare=False)      # seconds
     in_chat: bool = False
     busy_with: list[str] = field(default_factory=list)    # what she has promised to look into
     coming: list[str] = field(default_factory=list)       # what will be said after this answer
@@ -105,6 +105,7 @@ async def warm() -> None:
 # ── what she wrote ──
 
 _END = re.compile(r"[.!?…][\"')\]]*\s+|\n+")
+_WHOLE = re.compile(r"[a-z]{2}[.!?]$(?<!\b(?:mr|ms|dr|st|vs)\.)(?<!\b(?:mrs|etc)\.)", re.I)
 _MARK = re.compile(r"[\s\"'*]*\b(ASK|DROP|BYE)\b\s*:[\s*]*")
 _LABEL = re.compile(r"^\s*\[[^\]]*\]\s*")
 
@@ -129,6 +130,8 @@ _PARTING = re.compile(
     r"\b(?:bye|goodbye|good night|night night|see (?:you|ya)|hang(?:ing)? up|(?:talk|speak|call you|catch you)\b.*\b(?:later|soon|"
     r"tomorrow|tonight)|(?:got to|gotta|have to|need to|must) (?:go|run)|let you go|that's (?:all|it)|later)\b", re.I)
 INSTEAD = "I'm on it."
+_UH = {"uh", "um", "umm", "uhm", "hm", "hmm", "mm", "er", "erm", "ah"}
+_PLAIN = {c: " " for c in map(ord, ".,;:!?…-–—\"()[]")}
 
 
 def parting(words: str) -> bool:
@@ -143,8 +146,9 @@ class Sentence:
 
 
 async def sentences(deltas: AsyncIterator[str]) -> AsyncIterator[Sentence]:
-    """Whole sentences as soon as they are there, and the marks before them, which aren't spoken."""
-    buf, marks = "", set()
+    """Whole sentences as soon as they are there, and the marks before them, which aren't
+    spoken. The first one is taken with its full stop, before anything follows."""
+    buf, marks, first = "", set(), True
 
     def take(raw: str) -> Sentence | None:
         raw = _LABEL.sub("", raw)
@@ -164,7 +168,11 @@ async def sentences(deltas: AsyncIterator[str]) -> AsyncIterator[Sentence]:
         while m := _END.search(buf):
             piece, buf = buf[:m.end()], buf[m.end():]
             if (s := take(piece)) is not None:
+                first = False
                 yield s
+        if first and _WHOLE.search(buf) and (s := take(buf)) is not None:
+            buf, first = "", False
+            yield s
     if (s := take(buf)) is not None or marks:
         yield s or Sentence("", set(marks))
 
@@ -182,6 +190,22 @@ def check(s: Sentence, *, known: Iterable[str], busy: bool) -> Sentence:
     if _WILL.search(s.text) or (_LOOKING.search(s.text) and not (busy and _STILL.search(s.text))):
         return Sentence(s.text, s.marks | {"ASK"})
     return s
+
+
+def same(a: str, b: str) -> bool:
+    """Is it the same in substance, so that an answer to one is an answer to the other?
+    The same words, whatever is made of capitals, commas, "uh"; and both asked, or neither."""
+    words = lambda t: [w for w in re.sub(r"[\u2019']", "", t.lower()).translate(_PLAIN).split() if w not in _UH]      # noqa: E731
+    return words(a) == words(b) and a.rstrip().endswith("?") == b.rstrip().endswith("?")
+
+
+def trusts(guess: dict[str, str], who: dict[str, str]) -> bool:
+    """May what was written for ``guess`` be said to ``who``? Never if she would have
+    trusted that voice less, or greeted somebody."""
+    g, w = guess.get("speaker", ""), who.get("speaker", "")
+    if guess.get("speaker_new", "") != who.get("speaker_new", ""):
+        return False
+    return g == w or bool(w) and w not in ("unknown", "multiple", "short") and g in ("", f"probably:{w}")
 
 
 def about(text: str) -> str:
