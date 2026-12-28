@@ -1551,7 +1551,9 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         # Rendered queued until speaking's ``read`` row for it lands.
         # Default thread only: speaking's status sidecar never tracks a
         # principal thread, so its ``queued`` would never clear.
-        if thread is None and _chat_status.chat_turn_active(
+        # What the quick one on a call has answered isn't waiting for anything.
+        quick = _call_quick.part(d.get("spoken_over")) if voice_mode == "call" else {}
+        if not (quick.get("answered") or quick.get("hold")) and thread is None and _chat_status.chat_turn_active(
             _chat_status.read_status_rows(cfg.status_dir)
         ):
             record["queued"] = True
@@ -1590,7 +1592,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 spoken_over=d.get("spoken_over") if voice else None,
                 speaker_new=speaker_new,
             )
-        if not (voice_mode == "call" and _call_quick.part(d.get("spoken_over")).get("hold")):
+        if not quick.get("hold"):
             _drop_chat_surface(cfg, doc)
     return {"ok": True}
 

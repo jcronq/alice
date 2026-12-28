@@ -521,6 +521,21 @@ def test_the_setting(tmp_path, value, model):
     assert bridge.read_policy(tmp_path / "policy.json").quick.startswith(model)
 
 
+@pytest.mark.parametrize("quick_,queued,surfaces", [
+    ({"answered": True, "said": "Hi."}, False, 1), ({"hold": True}, False, 0), ({"answered": False}, True, 1),
+])
+def test_on_the_owners_own_phone(tmp_path, monkeypatch, quick_, queued, surfaces):
+    """Alice is busy with something else. What has been answered isn't shown as waiting."""
+    (tmp_path / "status" / "threads").mkdir(parents=True)
+    site = server.Config(status_dir=tmp_path / "status", surface_dir=tmp_path / "surface", upload_dir=tmp_path / "up",
+                         key="k", port=0, host="127.0.0.1", upload_dir_alias="/x", max_upload=1024)
+    monkeypatch.setattr(server._chat_status, "chat_turn_active", lambda _rows: True)
+    server.handle_chat(site, {"key": "k", "text": "hello", "input": "voice", "voice_mode": "call",
+                              "spoken_over": {"quick": quick_}})
+    [row] = [json.loads(x) for x in (tmp_path / "status" / ".chat.jsonl").read_text().splitlines()]
+    assert row.get("queued", False) is queued and len(list((tmp_path / "surface").glob("*.md"))) == surfaces
+
+
 def test_the_prompt_of_the_big_one():
     owed, fine = (load_prompt("speaking.turn.direct", body="B", surface_id="s", left_behind="", owed=o) for o in (True, False))
     assert "there has to be a `<say>`" in owed and "write only `-`" in fine
