@@ -24,7 +24,7 @@ from .duo import Duo
 from .ear import Ear, without_hers
 from .live import Draft
 from .names import her_name
-from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting, is_hello
+from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting, is_goodbye, is_hello
 from .turns import Turns, now_ms
 from .quick import model as quick_model
 from .voices import Voices
@@ -56,6 +56,10 @@ NO_LINE = frozenset({"no_line", "signal:connectionfailure", "signal:timeout", "s
                      "signal:internalfailure", "signal:tunnel_exit", "signal:tunnel_error",
                      "signal:tunnel_spawn_error"})
 NOTED_S = 0.5                # what was cut off should be in the chat before their next words
+SOUND_S = 0.15               # they have hung up: sound that was still on its way
+LAST_WORDS_S = 3.0           # …their last words are written down; if it takes longer, what was heard so far has to do
+LAST_POST_S = 4.0            # …and are in the chat. Later than that it goes on by itself, and the next call can come
+AGAIN_S = (1.0, 3.0, 10.0)   # …if the status page is just being restarted
 BROKE_OFF = "Sorry, I lost my thread there. Could you say that again?"
 # Said while she hangs up, these don't keep her on the line.
 _BYE = re.compile(r"(?:(?:ok|okay|alright|all right|thanks|thank you|bye|bye bye|goodbye|good night|good bye|see you|"
@@ -149,6 +153,13 @@ class Call:
         self._turns: Turns | None = None
         self._audio: CallAudio | None = None
         self._tasks: set[asyncio.Task] = set()
+        # These go on when the call is over (_last_words):
+        self._finals: set[asyncio.Task] = set()  # words being written down
+        self._out: set[asyncio.Task] = set()     # messages on their way
+        self._ears: set[asyncio.Task] = set()    # listening, and reading the chat
+        self._cut_off = False          # they were in the middle of a sentence
+        self._posting = asyncio.Lock()
+        self._posted_at = 0.0
         # hearing
         self._ring: deque[np.ndarray] = deque()
         self._stream: stream_stt.StreamSession | None = None
@@ -284,7 +295,9 @@ class Call:
             log.info("calls: connected with %s", self.who.id)
             self._active_at = self._began_at = time.monotonic()
             self._audio = await CallAudio.connect(self._audio_path(self._connected.result()))
-            for part in (self._listen(), self._speak(), self._read_chat(), self._mind()):
+            self._listening = self._spawn(self._listen(), self._ears)
+            self._spawn(self._read_chat(), self._ears)
+            for part in (self._speak(), self._mind()):
                 self._spawn(part)
             if self.duo is not None:
                 self.duo.start("" if self.outgoing else first)
@@ -313,29 +326,31 @@ class Call:
         for t in self._tasks:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        hung_up = asyncio.create_task(self._hang_up()) if hang_up and self.call_id is not None else None
+        try:
+            await self._last_words()
+        except Exception as e:  # noqa: BLE001 — the turn driver has died, say
+            log.warning("calls: their last words are lost: %s", type(e).__name__)
         for a in self._answers.values():
             a.settle("over")                   # what they didn't hear they can read
         if self.duo is not None:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(self.duo.finish(), 3)
+            self._spawn(self.duo.finish(), self._out)
         if self._stopped and self._words:      # they began to say more, and then the call was over
-            with contextlib.suppress(Exception):
-                turn, text = self._words.popitem()
-                who = self._said_by.get(turn)
-                await asyncio.wait_for(self._deps.post(text, self.who.thread, f"call-{uuid.uuid4().hex}", {
-                    **self._unanswered(), "ended": True, **({"who": who} if who else {})}), 3)
-                self._tell(op="wake")
+            turn, text = self._words.popitem()
+            self._spawn(self._send(text, turn, self._unanswered(), self._said_by.get(turn, {})), self._out)
+        if self._out:
+            await asyncio.wait(self._out, timeout=LAST_POST_S)
+        for t in self._ears | self._finals:
+            t.cancel()
         if self._stream is not None:
             self._stream.closed = True
+        self._stream = self._early = self._ear = None      # and with them the sound
         for x in (self._audio, self._turns):
             if x is not None:
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(x.close(), 3)
-        if hang_up and self.call_id is not None:
-            try:
-                await self._signal.request("hangupCall", callId=self.call_id)
-            except Exception as e:  # noqa: BLE001 — usually it is over already
-                log.info("calls: hanging up: %s", e)
+        if hung_up is not None:
+            await hung_up
         if self._socket is not None:
             self._socket.unlink(missing_ok=True)
         self._ring.clear()
@@ -343,6 +358,50 @@ class Call:
         for turn in list(self._times):
             self._log_times(turn, "unanswered")
         log.info("calls: call with %s is over (%s)", self.who.id, self.reason)
+
+    async def _hang_up(self) -> None:
+        try:
+            await self._signal.request("hangupCall", callId=self.call_id)
+        except Exception as e:  # noqa: BLE001 — usually it is over already
+            log.info("calls: hanging up: %s", e)
+
+    async def _last_words(self) -> None:
+        """Hanging up ends their sentence, like a pause. What has been heard of it is
+        written down to the end and goes out, after what was on its way already."""
+        if self._turns is None or self._audio is None:
+            return
+        await asyncio.wait({self._listening}, timeout=SOUND_S)
+        self._listening.cancel()
+        await asyncio.wait({self._listening})
+        self._cut_off = self._ear is not None and self._ear.talking
+        fx = await self._turns.ask("hang_up")
+        missed, self._turns.missed = self._turns.missed, []
+        await self._do(missed + fx)
+        if self._finals:
+            await asyncio.wait(set(self._finals), timeout=LAST_WORDS_S)
+        if self._finals:
+            log.warning("calls: their last words take too long to write down; what was heard so far goes out")
+            self._cut_off = True
+            await self._do(await self._turns.ask("hang_up", now=True))
+        if self._out:
+            await asyncio.wait(set(self._out), timeout=LAST_POST_S)
+        # An older message can only be taken back when its row has been seen.
+        until = time.monotonic() + NOTED_S
+        while set(self._turn_of.values()) - set(self._ours.values()) and time.monotonic() < until:
+            await asyncio.sleep(TAIL_S)
+
+    def _said_last(self, text: str, turn: int, tokens: list[Any], open_: bool) -> None:
+        """They said this and hung up."""
+        who, cut = self._voices.who(tokens, text), self._cut_off or open_
+        bye = is_goodbye(text, asked=self._saying.rstrip().endswith("?"))
+        if self._first is not None and is_hello(text, self.who.name):
+            self._spawn(self._note_hello(text, who), self._out)
+        elif self.duo is not None:
+            self.duo.last(text, turn, who, bye=bye, cut=cut)
+        elif bye:
+            self._spawn(self._note_hello(text, who), self._out)
+        else:
+            self._spawn(self._send(text, turn, {**self._overtake(), **({"cut_off": True} if cut else {})}, who), self._out)
 
     def _audio_path(self, device: str | None) -> Path:
         """The call's audio socket. The container calls the shared folder
@@ -353,7 +412,7 @@ class Call:
         self._socket = self._folder / name
         return self._socket
 
-    def _spawn(self, coro: Any) -> None:
+    def _spawn(self, coro: Any, among: "set[asyncio.Task] | None" = None) -> asyncio.Task:
         async def guarded() -> None:
             try:
                 await coro
@@ -363,9 +422,11 @@ class Call:
                 log.warning("calls: %s: %s", type(e).__name__, e)
                 self.over(f"error:{type(e).__name__}")
 
+        among = self._tasks if among is None else among
         t = asyncio.create_task(guarded())
-        self._tasks.add(t)
-        t.add_done_callback(self._tasks.discard)
+        among.add(t)
+        t.add_done_callback(among.discard)
+        return t
 
     # ── hearing ──
 
@@ -455,15 +516,18 @@ class Call:
 
     async def _final(self, s: stream_stt.StreamSession, early: "asyncio.Task | None") -> None:
         res = await (early or self._transcribe(s))
-        if res is None:
+        if res is None and self.ended:         # better than nothing
+            res, self._cut_off = {"text": self._heard_text[1] if self._heard_text[0] == s.id else ""}, True
+        elif res is None:
             self.say("Sorry, I didn't catch that.")
         await self._do(await self._turns.ask("final", id=s.id, res=res))
 
     async def _transcribe(self, s: stream_stt.StreamSession) -> "dict[str, Any] | None":
+        path = None
         try:
             with tempfile.NamedTemporaryFile(suffix=".wav", dir=_SHM, delete=False) as tmp:
+                path = Path(tmp.name)
                 tmp.write(voice.wav_bytes(s.audio(), STT_RATE))
-            path = Path(tmp.name)
             res = await voice.transcribe_file(path, ".wav", path.stat().st_size, '{"mode": "call"}')
             # Lines by speaker stay as they were written: only then do they count as the recogniser's.
             if res.get("text") and (res.get("speaker") or {}).get("speaker") != "multiple":
@@ -472,6 +536,10 @@ class Call:
         except Exception as e:  # noqa: BLE001
             log.warning("calls: transcription failed: %s", type(e).__name__)
             return None
+        finally:                               # also if it was broken off
+            if path is not None:
+                for x in (path, path.with_name(f"{path.stem}-speech.wav")):
+                    x.unlink(missing_ok=True)
 
     async def _do(self, effects: list[dict[str, Any]]) -> None:
         """Carry out what the turn machine decided."""
@@ -494,7 +562,10 @@ class Call:
                         last_word = s.words[-1][2] if s.words else s.n / STT_RATE
                         self._heard_until = now_ms() - (s.n / STT_RATE - last_word) * 1000
                         # Has nothing been heard since? Else it is done again.
-                        self._spawn(self._final(s, early[1] if early and early[0] == s.words else None))
+                        self._spawn(self._final(s, early[1] if early and early[0] == s.words else None), self._finals)
+            elif self.ended and do in ("send", "check"):       # nobody is there to be told that she hears them
+                if do == "send":
+                    self._said_last(e["text"], e["turn"], e.get("tokens") or [], bool(e.get("open")))
             elif do == "send":
                 self._over_her = False
                 if self._end_at is not None and _BYE.fullmatch(e["text"].strip()):
@@ -506,7 +577,7 @@ class Call:
                     if self.duo is not None:
                         self.duo.take(e["text"], e["turn"], who)
                     else:
-                        self._spawn(self._send(e["text"], e["turn"], self._overtake(), who))
+                        self._spawn(self._send(e["text"], e["turn"], self._overtake(), who), self._out)
                     if self._first is not None:    # why she calls, and then the answer
                         self._open(asked=True)
             elif do == "check":                    # "can you hear me?"
@@ -572,11 +643,12 @@ class Call:
                  "they said hello" if hello else "they said something" if asked else "nobody spoke")
         self._wake.set()
 
-    async def _note_hello(self, text: str) -> None:
+    async def _note_hello(self, text: str, who: "dict[str, str] | None" = None) -> None:
         """Into the chat, for nobody to answer. An older status page would pass it on."""
         try:
             if text and self._deps.quick_ready is not None and await self._deps.quick_ready():
-                await self._deps.post(text, self.who.thread, f"call-{uuid.uuid4().hex}", {"quick": {"hold": True}})
+                await self.deliver(text, f"call-{uuid.uuid4().hex}",
+                                   {"quick": {"hold": True}, **({"who": who} if who else {})})
         except Exception as e:  # noqa: BLE001 — it was only a hello
             log.info("calls: their hello isn't in the chat: %s", type(e).__name__)
 
@@ -592,7 +664,7 @@ class Call:
             for t in late:
                 t.cancel()
         try:
-            await self._deps.post(text, self.who.thread, client_id, {**about, **({"who": who} if who else {})})
+            await self.deliver(text, client_id, {**about, **({"who": who} if who else {})})
         except Exception as ex:  # noqa: BLE001
             log.warning("calls: the message didn't go through: %s", type(ex).__name__)
             self._owed.discard(turn)
@@ -602,6 +674,25 @@ class Call:
             return
         times["posted"] = now_ms()
         self._tell(op="wake")
+
+    async def deliver(self, text: str, client_id: str, about: dict[str, Any]) -> None:
+        """Into the chat, in order. During a call they hear that it failed; afterwards it
+        is tried again."""
+        async with self._posting:
+            for wait in (*AGAIN_S, None):
+                # Two messages in the chat are told apart by the second they came in.
+                while int(time.time()) == int(self._posted_at):
+                    await asyncio.sleep(0.02)
+                self._posted_at = time.time()
+                try:
+                    await self._deps.post(text, self.who.thread, client_id,
+                                          {**about, **({"ended": True} if self.ended else {})})
+                    return
+                except Exception as e:  # noqa: BLE001
+                    # After a timeout it may be there all the same.
+                    if not self.ended or wait is None or "Timeout" in type(e).__name__:
+                        raise
+                await asyncio.sleep(wait)
 
     def _taken(self, text: str, turn: int, who: dict[str, str]) -> dict[str, float]:
         """A turn of theirs begins to be answered."""
@@ -659,7 +750,7 @@ class Call:
                 self._settle(a, "cut")
             text = self._words.pop(turn)
             self._stopped.discard(turn)
-            self._spawn(self._send(text, turn, self._unanswered(), self._said_by.get(turn, {})))
+            self._spawn(self._send(text, turn, self._unanswered(), self._said_by.get(turn, {})), self._out)
 
     # ── her answer, as she writes it ──
 
@@ -724,6 +815,8 @@ class Call:
                     self._tell(op="cut", at=at)
                 if not row.get("queued"):
                     await self._do(await self._turns.ask("sent", turn=turn))
+                continue
+            if self.ended:                         # nobody hears it any more
                 continue
             text, turns = self._to_say(row)
             if self.duo is not None and str(row.get("id")) not in self.said:
@@ -883,7 +976,12 @@ class Call:
                 self._now = sp
                 answered |= sp.kind == "answer"
                 pcm = sp.sound.popleft()
-                if await self._audio.play(pcm, lambda sp=sp: self._first_sound(sp)):
+                try:
+                    played = await self._audio.play(pcm, lambda sp=sp: self._first_sound(sp))
+                except asyncio.CancelledError:         # the call is over
+                    sp.part = self._audio.sent
+                    raise
+                if played:
                     sp.done, sp.part = sp.done + len(pcm), 0
                 else:
                     sp.part = self._audio.sent

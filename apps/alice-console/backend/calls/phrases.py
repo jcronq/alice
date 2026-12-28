@@ -55,6 +55,21 @@ def is_hello(text: str, name: str = "") -> bool:
     return " " not in words or re.fullmatch(rf"(?:(?:{_HELLO.replace('@', own)}|{own})(?: |$))+", words) is not None
 
 
+_BYE = r"bye|bye bye|goodbye|good bye|good night|night night|see (?:you|ya)|talk (?:to you )?(?:later|soon|tomorrow)|take care|cheers|thanks|thank you"
+_YES = r"yes|yeah|yep|ok|okay|sure|alright|all right|great|perfect|fine|good|cool"
+_AND = (r"uh|um|oh|well|so|then|and|now|alice|later|soon|tomorrow|you too|very much|so much|a lot|for now|"
+        r"have a (?:good|nice|great) (?:one|day|night|evening|weekend)|(?:i |ive )?(?:got to|gotta|have to) (?:go|run)|thats (?:all|it))")
+
+
+def is_goodbye(text: str, *, asked: bool = False) -> bool:
+    """Only a goodbye or thanks: nothing to answer when they have hung up. ``asked``: she
+    had just asked them something, and "yes, bye" is an answer."""
+    words = " ".join(re.findall(r"\w+", re.sub(r"['’]", "", text.lower())))
+    return (re.search(rf"\b(?:{_BYE})\b", words) is not None
+            and re.fullmatch(rf"(?:(?:{_BYE}|{_YES}|{_AND})(?: |$))+", words) is not None
+            and not (asked and re.search(rf"\b(?:{_YES})\b", words)))
+
+
 class Phrases:
     def __init__(self) -> None:
         self._sounds: dict[tuple[str, str], np.ndarray] = {}

@@ -64,6 +64,8 @@ class Line:
     owed: bool = False                         # she promised something with it
     told: Any = None                           # what the big one knows of it
     posted: bool = False
+    bye: bool = False                          # theirs: only a goodbye, nothing to answer
+    hung_up: bool = False                      # hers: they hung up before she had finished
     since: float = field(default_factory=time.monotonic)
     about: dict[str, Any] = field(default_factory=dict)
 
@@ -73,7 +75,8 @@ class Line:
 
     @property
     def cut(self) -> bool:
-        return self.answer is not None and self.answer.settled and self.answer.result.result()["why"] == "cut"
+        return self.hung_up or (
+            self.answer is not None and self.answer.settled and self.answer.result.result()["why"] == "cut")
 
     @property
     def heard(self) -> str:
@@ -174,14 +177,22 @@ class Duo:
             self._writing -= 1
         if reply is None:
             self.plain.add(turn)
-            await self._own_second()
-            self._drop_older(turn)
-            line.posted = True
-            await call._send(line.words, turn, {**line.about, "before": [], "quick": self._brief(line, None)}, line.who)
+            await asyncio.shield(call._spawn(self._hand_over(line), call._out))
             return
-        await asyncio.shield(self._post(line, reply))
+        await asyncio.shield(call._spawn(self._post(line, reply), call._out))
         await reply.answer.result
         self._note(reply)
+
+    async def _hand_over(self, line: Line) -> None:
+        """The big one answers it herself."""
+        line.posted = True
+        await self._own_second()
+        self._drop_older(line.turn)
+        await self._call._send(line.words, line.turn, {**line.about, "before": [], "quick": self._brief(line, None)}, line.who)
+
+    def last(self, text: str, turn: int, who: dict[str, str], *, bye: bool, cut: bool) -> None:
+        """They said this and hung up; :meth:`finish` sees to it."""
+        self.lines.append(Line("them", text, turn, who, bye=bye, about={"cut_off": True} if cut else {}))
 
     async def _quick(self, line: Line) -> Line | None:
         """Her answer, spoken while she writes it. ``None``: it's up to the big one."""
@@ -318,10 +329,10 @@ class Duo:
         told = [*news, (line, line.news()), *([(reply, reply.news())] if reply else [])]
         self._waiting[line.turn] = {"told": told, "turns": {line.turn, *self._skip, *self._waiting}}
         return {
-            "answered": reply is not None, "said": reply.text if reply else "",
+            "answered": reply is not None, "said": reply.heard if reply else "",
             "lines": [n for _, n in news],
             "owed": list(self.owed.values()),
-            "page": bool(self.page),
+            "page": bool(self.page) or self._call.ended,
         }
 
     def _drop_older(self, turn: int) -> None:
@@ -340,19 +351,19 @@ class Duo:
     async def _post(self, line: Line, reply: Line | None, *, ended: bool = False) -> None:
         """Into the chat, and to the big one."""
         call, client_id = self._call, f"call-{uuid.uuid4().hex}"
+        line.posted = True
         if self._notes:                        # first in the chat, what was said first
             await asyncio.wait(self._notes, timeout=NOTED_S)
         await self._own_second()
         call._turn_of[client_id] = line.turn
-        line.posted = True
         alone = line.turn not in self._skip
         # ``hold``: only for the chat. She hears of it with what they are saying now.
-        about = {"quick": self._brief(line, reply) if alone else {"hold": True}, **{k: True for k in ("stayed",) if k in line.about},
+        about = {"quick": self._brief(line, reply) if alone else {"hold": True}, **{k: True for k in ("stayed", "cut_off") if k in line.about},
                  **({"ended": True} if ended else {}), **({"who": line.who} if line.who else {})}
         if alone:
             self._drop_older(line.turn)
         try:
-            await call._deps.post(line.words, call.who.thread, client_id, about)
+            await call.deliver(line.words, client_id, about)
         except Exception as e:  # noqa: BLE001
             log.warning("calls: the message didn't go through: %s", type(e).__name__)
             self._waiting.pop(line.turn, None)
@@ -420,7 +431,7 @@ class Duo:
             await asyncio.sleep(POLL_S)
         turn = call._ours.get(at)
         if turn is None or call.ended or turn in self.plain:
-            await tell(ok=False)
+            await tell(ok=False, over=call.ended)
             return
         turns, said, ended, sorry = self.began(turn), False, False, NOTHING
         await tell(ok=True)
@@ -507,12 +518,23 @@ class Duo:
     async def finish(self) -> None:
         """Everything that was said gets to the big one and into the chat."""
         for s in [*self._later, *([self._saying] if self._saying else [])]:
-            s.over("over")
+            s.over("over", next((l.answer.heard() for l in self.lines if l.answer is not None and l.answer.id == s.id), ""))
         self._later.clear()
-        for l in [l for l in self.lines if l.by == "them" and not l.posted]:
-            reply = next((x for x in self.lines if x.by == "quick" and x.turn == l.turn and x.text), None)
-            self._skip.discard(l.turn)
-            await self._post(l, reply, ended=True)
+        left = [l for l in self.lines if l.by == "them" and not l.posted]
+        replies = {l.turn: x for l in left for x in self.lines if x.by == "quick" and x.turn == l.turn and x.turn}
+        for turn, x in list(replies.items()):
+            x.hung_up = not x.answer.said
+            if not x.heard:                    # then it is no answer
+                self.lines.remove(replies.pop(turn))
+        # She gets one message, the last that isn't just a goodbye, with all that was said before.
+        for l in left:
+            (self._skip.add if l.bye else self._skip.discard)(l.turn)
+            if l.bye:
+                l.told = l.news()
+        real = [l for l in left if not l.bye]
+        self._skip |= {l.turn for l in real[:-1]}
+        for l in left:
+            await self._post(l, replies.get(l.turn), ended=True)
         for l in self.lines:
             if l.by == "quick" and l.answer is not None:
                 self._note(l)

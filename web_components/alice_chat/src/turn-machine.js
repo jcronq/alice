@@ -26,6 +26,8 @@
 //   reply_arrived {kind: reply|status, turn?, key?}
 //   tts_started / tts_ended {more?}         playback of a chunk began / the queue drained
 //   user_stop_tap / end_tap / undo
+//   hang_up {now?}              nothing more can come: what he has said is all. ``now``: nor will
+//                               a final transcript, so the words heard so far have to do
 //
 // Effects  ({do, ...})
 //   arm {at}                      call back with window_elapsed at ``at``
@@ -159,6 +161,7 @@ export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses =
     tentative: null,       // {start}: a sound over her voice that may be him
     replyTurn: 0,          // the turn whose reply is queued / playing
     seedPauses: pauses,    // {speaker: [ms]} from a previous session (optional)
+    gone: false,           // he has hung up: his turn is over with his last word
     noiseAt: null,         // last clip that came back as noise (see TM_NOISE_HOLD_MS)
   };
 }
@@ -455,6 +458,7 @@ function armWindow(st, fx) {
   u.deadline = end + (st.words ? (st.wordEndMs ? st.wordEndMs(tmUttLiveText(u)) : TM_WORD_END_MS)
     : tmWindowMs(st, id, {unfinished: !!u.unfinished}));
   if (st.words && u.streamStart != null) u.deadline = Math.min(u.deadline, u.streamStart + TM_STREAM_MAX_MS);
+  if (st.gone) u.deadline = Math.min(u.deadline, st.at);
   fx.push({do: "arm", at: u.deadline});
 }
 
@@ -681,7 +685,7 @@ function tryFinish(st, fx) {
   if (!u || u.status !== "open" || u.deadline == null || st.at < u.deadline) return;
   if (st.tentative) return;                                       // decided on its transcript first
   if (!st.words && humanSpeaking(st)) return;
-  if (st.voiceSince != null && st.voiceSince > u.lastEnd && st.at < u.deadline + TM_VOICE_GRACE_MS) {
+  if (!st.gone && st.voiceSince != null && st.voiceSince > u.lastEnd && st.at < u.deadline + TM_VOICE_GRACE_MS) {
     u.ready = true;
     fx.push({do: "arm", at: u.deadline + TM_VOICE_GRACE_MS});
     return;
@@ -983,6 +987,25 @@ export function tmStep(prev, ev) {
       st.queued = false;
       st.playing = false;
       fx.push({do: "end", undoUntil: st.ended.until});
+      break;
+    }
+    case "hang_up": {
+      st.gone = true;
+      const u = st.utt;
+      if (!u || u.status !== "open") break;
+      for (const c of u.clips) {
+        if (ev.now && c.pending) {
+          Object.assign(c, {pending: false, streaming: false, end: c.end ?? at,
+            text: c.lastWord != null || c.cuts ? String(c.partial || "").trim() : ""});
+        } else if (c.streaming && !c.finalizing) {
+          c.finalizing = true;
+          fx.push({do: "finalize", capture_start: c.start});
+        }
+      }
+      if (u.lastEnd == null) u.lastEnd = at;
+      u.deadline = at;
+      if (ev.now) resolveTentative(st, fx);
+      if (st.utt === u) tryFinish(st, fx);
       break;
     }
     case "undo": {
