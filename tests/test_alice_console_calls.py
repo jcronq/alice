@@ -1652,15 +1652,17 @@ console.log(JSON.stringify(out));
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 @pytest.mark.parametrize("partials,final,end,sent", [
     # Sounds finished.
-    ([(400, "is the front door locked?")], "Is the front door locked?", 1100, 1100),
-    ([(400, "thanks alice, that is all.")], "Thanks Alice, that is all.", 1100, 1100),
+    ([(400, "is the front door locked?")], "Is the front door locked?", 600, 600),
+    ([(400, "thanks alice, that is all.")], "Thanks Alice, that is all.", 800, 800),
     # Trails off.
     ([(400, "can you turn on the")], "Can you turn on the", 2500, 2500),
     ([(400, "well um I think.")], "Well, um, I think.", 2500, 2500),
+    ([(400, "where are you?")], "Where are you?", 600, 600),
+    ([(400, "it is pretty uh")], "It is pretty, uh", 3000, 3000),
     # It sounds finished only once the recogniser has heard the silence after it.
-    ([(400, "is the front door locked"), (1600, "is the front door locked?")], "Is the front door locked?", 1100, 1100),
+    ([(400, "is the front door locked"), (1600, "is the front door locked?")], "Is the front door locked?", 600, 600),
     # The whole sentence reads differently from what was heard while they spoke.
-    ([(400, "turn it off.")], "Turn it off and", 1100, 2500),
+    ([(400, "turn it off.")], "Turn it off and", 800, 2500),
 ])
 def test_how_long_she_waits_after_the_last_word(partials, final, end, sent):
     got = turn_end(partials, final)
