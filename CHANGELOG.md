@@ -70,6 +70,9 @@ take her out of group chats. Alice on Claude was not affected.
 
 ### What changes for you
 
+- The image is about 1.3 GB bigger. It now has the tools Alice's workers use to
+  test code and look at web pages (pytest, ruff, uv, and Playwright with a
+  browser), so they no longer disappear when the container is recreated.
 - Alice now runs as one container called `alice`, plus two small helper
   containers, `alice-litellm` and `alice-litellm-db`.
 - Writing `@path` to pull a file into the conversation works in your own
