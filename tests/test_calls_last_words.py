@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import sys
 import time
 
 import pytest
@@ -427,6 +428,7 @@ def test_yes_bye_is_an_answer_if_she_has_asked(house, question):  # noqa: F811
     run(go())
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="the minutes are the daemon's, which has a newer Python")
 def test_the_minutes_have_the_last_words_and_wait_for_her_answer(house, monkeypatch):  # noqa: F811
     monkeypatch.setattr(call_minutes, "WAIT_S", 0)
 
