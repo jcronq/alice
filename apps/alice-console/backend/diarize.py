@@ -256,8 +256,9 @@ def wanted(verdict: dict[str, Any] | None, dur_s: float) -> bool:
     return dur_s > MIN_CLIP_S or who.startswith("probably:")
 
 
-def speakers(x, people: dict[str, Any]) -> dict[str, Any] | None:
+def speakers(x, people: dict[str, Any], bars: Any = None) -> dict[str, Any] | None:
     """Diarize a clip and name its voices → {segments, overlaps, labels, ms}.
+    ``bars``: speaker.Bars for this kind of sound (default: the console's).
 
     ``labels``: local speaker → {speaker, display, score?} where ``speaker``
     is an enrolled name, ``probably:<name>``, ``unknown`` or ``short`` (too
@@ -285,7 +286,7 @@ def speakers(x, people: dict[str, Any]) -> dict[str, Any] | None:
                 else np.zeros(0, dtype="float32")
             sp = _speaker.speech_seconds(audio)
             scores = _speaker.score_all(emb_.embed(audio), people) if sp >= _speaker.MIN_SPEECH_S else {}
-            who = _speaker.decide(scores, sp)
+            who = _speaker.decide(scores, sp, bars=bars or _speaker.CONSOLE)
             lab: dict[str, Any] = {"speaker": who, "speech_s": sp}
             name = who.split(":", 1)[1] if who.startswith("probably:") else who
             if name in people:

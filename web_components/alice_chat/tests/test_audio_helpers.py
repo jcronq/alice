@@ -55,6 +55,7 @@ console.log(JSON.stringify({
   tapUnknown: ux.convNeedsTap({speaker: "unknown"}), tapShort: ux.convNeedsTap({speaker: "short"}),
   tapKnown: ux.convNeedsTap({speaker: "katie"}), tapOff: ux.convNeedsTap(null),
   multi: ux.speakerLabel("multiple"),
+  call: [null, "short", "katie", "unknown", "probably:katie"].map(s => ux.speakerLabel(s, "Jason").text),
   tapMultiKnown: ux.convNeedsTap({speaker: "multiple", all_known: true}),
   tapMultiStranger: ux.convNeedsTap({speaker: "multiple", all_known: false}),
 }));
@@ -70,6 +71,8 @@ def test_speaker_chip_and_conversation_hold(tmp_path):
     assert out["unknown"]["text"] == "unrecognized voice"
     assert out["short"]["kind"] == "short"
     assert out["none"] == {"text": "voice", "kind": ""}
+    assert out["call"] == ["somebody on Jason's phone"] * 2 + [
+        "Katie (voice)", "unrecognized voice", "low confidence: Katie (voice)"]
     assert out["tapUnknown"] and out["tapShort"]
     assert not out["tapKnown"] and not out["tapOff"]
     assert out["multi"] == {"text": "several voices (voice)", "kind": "multiple"}

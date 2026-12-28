@@ -41,7 +41,7 @@ log = logging.getLogger(__name__)
 OWNER_ONLY_TRANSPORTS = frozenset({"ws", "viewer-chat"})
 #: Voice modes in which others may be talking or listening. A Signal call
 #: (``call``) comes from the person's own phone, but it may be on speaker, and
-#: nobody has checked the voice.
+#: recognising a voice there doesn't tell who else is listening.
 SHARED_VOICE_MODES = frozenset({"table", "counselor", "call"})
 #: A chat row is written just before its surface, so it is near the end.
 _CHAT_TAIL_ROWS = 200

@@ -231,6 +231,13 @@ def test_chat_with_others_in_the_room_gets_no_lookup(turn, tmp_path, mode):
     assert turn.prompts and turn.queries == []
 
 
+@pytest.mark.parametrize("speaker", ["owner", "olive", "probably:olive", "unknown", "multiple"])
+def test_a_known_voice_on_a_call_gets_no_lookup_either(turn, tmp_path, speaker):
+    event = _chat_surface(tmp_path, turn, voice=True, voice_mode="call", speaker=speaker)
+    asyncio.run(_dispatch.handle_surface(turn.ctx, event))
+    assert turn.prompts and turn.queries == []
+
+
 def test_other_persons_chat_thread_needs_permission(turn, tmp_path):
     event = _chat_surface(tmp_path, turn, thread="partner")
     asyncio.run(_dispatch.handle_surface(turn.ctx, event))

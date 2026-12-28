@@ -6751,12 +6751,13 @@ async def _calls_known() -> bool:
 
 
 async def _post_call_message(text: str, thread: str | None, client_id: str, about: dict) -> None:
+    who, about = about.get("who") or {}, {k: v for k, v in about.items() if k != "who"}
     if not await _calls_known():           # it can be restarted during a call, too
         raise RuntimeError("the status page doesn't know calls")
     c = await _chat_client()
     r = await c.post("/api/chat", json={
         "key": _status_key(), "text": text, "source": "alice-console", "client_id": client_id,
-        "input": "voice", "voice_mode": "call", "spoken_over": about, **({"thread": thread} if thread else {}),
+        "input": "voice", "voice_mode": "call", "spoken_over": about, **({"thread": thread} if thread else {}), **who,
     })
     r.raise_for_status()
 
