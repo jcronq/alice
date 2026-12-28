@@ -295,9 +295,10 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 - **She answers what you are saying, not what you said.** Speak while she is
   thinking or answering, and she is quiet and stops. What you add goes to her
   together with whatever she hasn't answered yet, and with how much of her answer
-  you heard. You get one answer, to all of it. "Stop", "wait" and "no" cut in at
-  once, anything else after two words; "mhm", "yeah, okay", a cough or a noise
-  don't. If it turns out that you said nothing after all, she goes on.
+  you heard. You get one answer, to all of it. Your first real word stops her, while
+  you are still speaking; "mhm", "yeah, okay", a cough or a noise don't. If it turns
+  out that you said nothing after all, she goes on with the sentence she was in. What
+  stops her can be changed, see [below](#what-stops-her).
 - If she was in the middle of doing something (a message, a job) when you spoke,
   that is finished first, for up to three seconds. It isn't undone, and she is told
   that it is done, or that she has to check.
@@ -343,6 +344,95 @@ if the answer was never heard: `overtaken` (they said more) or
 `unanswered` (the call ended first). Other lines say how long after the first ring
 the call was accepted and connected, and when the greeting began.
 
+## What stops her
+
+One setting, for calls and for conversation mode in the browser. It counts from the
+next call or conversation, without a restart:
+
+```bash
+apps/alice-console/scripts/interrupt.sh aimax1            # what is it now?
+apps/alice-console/scripts/interrupt.sh aimax1 voice      # change it
+```
+
+It is `"interrupt"` in the console's `voice.json`, next to `auth.json`.
+
+| `interrupt` | She stops |
+|---|---|
+| `word` (default) | at your first word that isn't "mhm", "yeah, okay" or the like |
+| `words:2` | at the second one; "stop", "wait" and "no" at once |
+| `voice` | at any voice that isn't hers, before a word is known. She goes on with the sentence if nothing comes of it. For four seconds after such a mistake only words count |
+
+Measured on simulated calls, with computer voices and recorded household noises; real
+ones will differ:
+
+| | `word` | `voice` |
+|---|---|---|
+| From the start of your voice until the phone is silent | 0.75 s (9 in 10 under 0.95) | 0.4 s (9 in 10 under 0.65) |
+| "Okay", "yeah" or "mhm" stops her | 1 in 13 | 9 in 10 at the ear, 4 in 10 on speaker |
+| A cough, laugh, dog, knock, … near the phone stops her | 1 in 16 | 1 in 3, across the room 1 in 8 |
+| Her own voice from the phone's speaker stops her | not in 12 minutes | about once a minute at first, on speaker |
+
+After an "mhm" with `voice` she is silent for about 1.7 s. `words:2` takes 1 s and lets
+no fewer noises through than `word`. If a phone hardly cancels her voice at all, about
+half of your interruptions get lost, with either setting: turn its volume down.
+
+With `word`, two looks in a row at what you have said so far have to find a word. The
+first look often takes half an "okay" for another word. She gets quieter as soon as a
+voice is heard, but not for a mere noise.
+
+How it works on the phone: Silero's voice detection knows a voice from a noise after
+about 0.1 s (`calls/ear.py`). Some of her own voice comes back from a phone on speaker;
+how loud it does is learned during the call, and her own words are taken out of what is
+heard. For the first moments the recogniser is asked every 0.1 s (`stream_stt.py`). What
+she had said ahead is taken back from signal-call-tunnel by writing over it
+(`calls/audio.py`), so nothing is left to be played but what is on its way to the phone.
+In the browser it is loudness that opens the ears, after 0.3 s.
+
+## A quick one in front (experimental, off by default)
+
+A second, quick model can hold the conversation while Alice herself stands behind it.
+It answers about a second after your words are known, and she gets every turn as well:
+she looks things up, does what was asked, corrects, and tells the quick one what to
+know. To you they are one person with one voice.
+
+```json
+"calls": {"enabled": true, "allow": ["<id>"], "quick": true}
+```
+
+`true` means the newest Sonnet; a model's name or an alias such as `haiku-latest` works
+too. It counts from the next call. The status page, the console and her daemon all have
+to be from after this came out; with an older status page the quick one stays off and
+the console's log says so. It uses the console's own Claude login (as reading aloud does).
+
+| | The quick one | Alice behind it |
+|---|---|---|
+| Sees | rules, the public soul page, the page for this call, the call so far, who is speaking | her session, every turn, what was said in her name and how much of it was heard |
+| Can | talk, promise to look into something, take a promise back, say goodbye and hang up | everything she can do on a call today |
+| Answers with | one or two sentences | nothing, or `<say>` (spoken), `<page>` (what the quick one goes by from now on), `<hint>` (for its next two answers) |
+
+What code sees to, whatever the models write:
+
+- **One voice.** What Alice wants said waits until nobody is talking. If you speak over it
+  before a word was heard, it comes after the next answer.
+- **No empty promises.** "I'll check" and the like hand the matter to Alice, and it stays
+  open until she has said something about it. If she has nothing to say, you are told so.
+  A claim that something is done is replaced by "I'm on it", unless Alice said it was.
+  "Never mind" ends her work on it. What she promised before you hung up, she writes.
+- **Nothing private on the page.** The quick one has no tools and reads no notes or chats.
+  The page is written in a turn that runs without notes, like all of a call, and
+  sentences that repeat six words in a row from another conversation are taken out of it.
+  Retelling in other words isn't caught by that; there she has only her instructions. If
+  something else is in the chat, the quick one is told "Something in the chat", no more.
+- **If it fails** (no first sentence within two seconds, an error, a rate limit), Alice
+  answers that turn herself, as without it. After two failures in a row it is left out for a
+  minute. The console's log says so.
+
+The log has a line for each answer, without words:
+`calls: quick {"turn": 3, "word_ms": 540, "sentence_ms": 760, "all_ms": 840, "marks": ["ASK"]}`.
+In the chat her rows carry `by: quick`.
+
+It costs more: every turn is answered twice.
+
 ## Shared with the browser
 
 The console's conversation mode and a call are the same conversation, so what
@@ -360,7 +450,7 @@ Python has to play it, the browser plays by itself and gets the words as a draft
 its live stream (`calls/live.py`). The phone waits 1.1 seconds after a finished
 sentence, the browser 2.5. The phone greets, fills silence and hangs up. On an iPhone
 the browser can't make her voice quieter while it is unclear whether you are
-interrupting. A list or table is rewritten for the ear by a model in the browser;
+interrupting (with `"interrupt": "voice"` it can: she pauses). A list or table is rewritten for the ear by a model in the browser;
 on the phone that would take too long.
 
 In the browser all of this needs calls to be switched on (the two sockets), not a
@@ -383,7 +473,7 @@ have changed it further, they are entitled to your changes.
 ## Tests
 
 `tests/test_alice_console_calls.py` (whole calls against stand-ins for Signal, in
-real time, and who is speaking), `tests/test_signal_calls.py` (the daemon's rules, starting
+real time, and who is speaking), `tests/test_calls_quick.py` (the quick one and Alice behind it), `tests/test_signal_calls.py` (the daemon's rules, starting
 signal-cli), `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
 other on one machine) and `path_test.py` there (which addresses leave, and which
 way the sound goes).

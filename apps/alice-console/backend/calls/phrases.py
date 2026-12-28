@@ -25,6 +25,7 @@ FILLERS = (
 )
 #: "Can you hear me?" gets this and nothing else: no promise that more is coming.
 CHECKS = ("Yes, I can hear you.", "I can hear you.", "Yes, I'm here.")
+ELSEWHERE = "I've written the answer in the chat."
 
 
 def greeting(name: str) -> str:

@@ -1387,7 +1387,7 @@ class TurnRunner:
         # Missed-reply observability: only meaningful when the turn
         # was supposed to be able to reach a user and Alice skipped
         # it.
-        said = on_call is not None and bool(on_call.text)
+        said = on_call is not None and on_call.answered
         if not silent and not said and not self._turn_did_send_getter():
             self.last_silence_deliberate = (
                 clean_end

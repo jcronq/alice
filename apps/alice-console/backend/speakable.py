@@ -34,7 +34,7 @@ import re
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable
 
 log = logging.getLogger("alice-console.speakable")
 
@@ -295,20 +295,22 @@ def _http():
     return _client
 
 
-async def anthropic_backend(text: str, context: str = "") -> AsyncIterator[str]:
+async def anthropic_stream(model: str, system: str, messages: list[dict[str, str]], *, max_tokens: int,
+                           **more: Any) -> AsyncIterator[str]:
+    """One request with the console's own login; the text as it is written."""
     headers = auth_headers()
     if headers is None:
         raise RuntimeError("no Anthropic credential")
     body = {
-        "model": MODEL,
-        "max_tokens": MAX_TOKENS,
+        "model": model,
+        "max_tokens": max_tokens,
         "stream": True,
         # Subscription (OAuth) tokens are only accepted for Claude Code's own
         # identity, so it leads the system prompt; API keys take it plain.
-        "system": ([{"type": "text", "text": OAUTH_IDENTITY}, {"type": "text", "text": SYSTEM_PROMPT}]
-                   if "authorization" in headers else SYSTEM_PROMPT),
-        "messages": [{"role": "user", "content": (f"<before>\n{context}\n</before>\n" if context else "")
-                      + f"<reply>\n{text}\n</reply>"}],
+        "system": ([{"type": "text", "text": OAUTH_IDENTITY}, {"type": "text", "text": system}]
+                   if "authorization" in headers else system),
+        "messages": messages,
+        **more,
     }
     async with _http().stream("POST", API_URL, json=body, headers={
         "anthropic-version": "2023-06-01", "content-type": "application/json", **headers,
@@ -331,6 +333,13 @@ async def anthropic_backend(text: str, context: str = "") -> AsyncIterator[str]:
                 raise RuntimeError(str(ev.get("error"))[:200])
             elif ev.get("type") == "message_stop":
                 return
+
+
+async def anthropic_backend(text: str, context: str = "") -> AsyncIterator[str]:
+    said = (f"<before>\n{context}\n</before>\n" if context else "") + f"<reply>\n{text}\n</reply>"
+    async for delta in anthropic_stream(MODEL, SYSTEM_PROMPT, [{"role": "user", "content": said}],
+                                        max_tokens=MAX_TOKENS):
+        yield delta
 
 
 # None → no model (tests with fake voice, or nothing configured): cleanup only.

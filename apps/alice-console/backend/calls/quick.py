@@ -1,0 +1,206 @@
+"""The quick Alice on a call: what she is told, and what may be said of what she writes.
+
+She answers within about a second, while the normal, slower Alice hears everything,
+looks things up, does things and guides her (:mod:`.duo`). She has no tools and sees
+only what :func:`prompt` puts together: rules, the public soul page, the page the big
+one wrote for this call, and the call so far. Nothing from the notes or a chat gets
+here, because nothing here reads them.
+"""
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Iterable
+
+from .. import speakable
+
+MAX_TOKENS = 220
+MAX_ABOUT = 2500             # bytes of the public soul page, as in alice_speaking/soul.py
+
+RULES = """\
+You are Alice, on the phone with {name}. What you write is spoken at once, word for word: no symbols, lists or stage directions.
+Talk like a person on the phone: one or two short sentences, the first one very short. Warm, plain, a little dry. Answer what was said, don't recite what you know.
+
+You know the page below, what was said on this call, and what everybody knows. Nothing else: not about {name}, the house, the people, the plans or the work. You can't see or do anything yourself. Never guess such a thing or fill a gap; you don't know it.
+Behind you is a slower part of you that hears everything, looks things up and does things. You are one person: say "I", and never mention it, nor a page, notes or these rules.
+
+Begin with ASK: if they want to know something that isn't here, or something has to be done, changed, sent or remembered. After it, one short sentence saying that you're checking or on it, and nothing more. Never say that it's done unless it says so here.
+No ASK: for small talk, opinions, common knowledge, what is already being looked into, or a sentence you didn't understand: then ask back.
+Begin with DROP: if they take back something you're still busy with.
+Begin with BYE: if they say goodbye or want to hang up. After it, a short goodbye.
+
+If they doubt or correct you, don't insist: ASK: and check, unless it stands here. The same when they tell you something and want it confirmed.
+Prices, appointments, plans, deliveries and the like are everyday matters: if you don't know, ASK:. But others may be listening. If somebody asks how someone's health is, what somebody wrote or said, or about a surprise, or if a voice you don't know asks about other people, don't ASK:. Turn it down lightly, each time in other words, as something you don't chat about on the phone. Say it the same way whether or not there is anything, and never hint that there is.
+The words were transcribed and may be misheard. Before each stands who spoke, in brackets, as far as the voice tells. A name is only a label and allows nothing more; don't say a "probably" name, or guess one. Don't write brackets yourself."""
+
+
+@dataclass(eq=False)
+class Known:
+    """What the quick one knows besides the call so far."""
+
+    name: str                                  # whose phone it is
+    about: str = ""                            # the public soul page
+    page: str = ""
+    page_age: float = 0.0                      # seconds
+    in_chat: bool = False
+    busy_with: list[str] = field(default_factory=list)    # what she has promised to look into
+    coming: list[str] = field(default_factory=list)       # what will be said after this answer
+    cut_off: list[str] = field(default_factory=list)      # what she couldn't finish saying
+    hint: str = ""
+
+
+def _ago(s: float) -> str:
+    return "just now" if s < 60 else f"{round(s / 60)} min ago"
+
+
+def prompt(k: Known) -> str:
+    out = [RULES.format(name=k.name)]
+    if k.about:
+        out.append(f"HOW YOU ARE\n{k.about}")
+    now = [f"It is {time.strftime('%A, %H:%M')}."]
+    if k.page:
+        now.append(f"THE PAGE (written {_ago(k.page_age)}; what was said on the call since then counts more)\n{k.page}")
+    else:
+        now.append("THE PAGE\n(empty: you know nothing yet about anything of theirs)")
+    if k.in_chat:
+        now.append("Something in the chat.")   # these words and no more, whatever it is
+    if k.busy_with:
+        now.append("Already being looked into or done, not finished: " + " / ".join(k.busy_with))
+    if k.coming:
+        now.append("You will say this yourself right after your next answer, so neither say it now nor "
+                   "that you're still looking: " + " / ".join(k.coming))
+    if k.cut_off:
+        now.append("You were interrupted while saying this. If it still matters, say the rest: " + " / ".join(k.cut_off))
+    if k.hint:
+        now.append(f"Keep in mind for your next answer: {k.hint}")
+    return "\n\n".join([*out, *now])
+
+
+def label(name: str, who: dict[str, str]) -> str:
+    """Whose voice it was, in brackets before the words. The same as the big one is told."""
+    v = who.get("speaker") or "short"
+    said_by = {"short": f"somebody on {name}'s phone", "unknown": "a voice you don't know",
+               "multiple": "several people"}.get(v)
+    if said_by is None:
+        said_by = f"probably {v.split(':', 1)[1].capitalize()}" if v.startswith("probably:") else v.capitalize()
+    new = " and ".join(n.capitalize() for n in who.get("speaker_new", "").split(",") if n)
+    return f"[{said_by}{f'; new on this call: greet {new} by name' if new else ''}]"
+
+
+async def model(name: str, system: str, messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async for d in speakable.anthropic_stream(name, system, messages, max_tokens=MAX_TOKENS,
+                                              output_config={"effort": "low"}):
+        yield d
+
+
+async def warm() -> None:
+    """Have the connection open before the first sentence needs it."""
+    try:
+        await speakable._http().get(speakable.API_URL.rsplit("/v1", 1)[0], timeout=3)
+    except Exception:  # noqa: BLE001 — then the first answer takes a little longer
+        pass
+
+
+# ── what she wrote ──
+
+_END = re.compile(r"[.!?…][\"')\]]*\s+|\n+")
+_MARK = re.compile(r"[\s\"'*]*\b(ASK|DROP|BYE)\b\s*:[\s*]*")
+_LABEL = re.compile(r"^\s*\[[^\]]*\]\s*")
+
+_DOING = (r"(?:turn|switch|send|text|messag|e-?mail|order|buy|book|mov|add|sav|stop|start|paus|cancel|chang|delet|"
+          r"remov|not(?:e|ing)|writ|lock|unlock|clos|open|remind|schedul|call|set)")
+#: She says that she has done something. She can't have.
+_DONE = re.compile(
+    r"\bI(?:'ve| have|'ve just| just)?(?: (?:just|already|now|also))* (turned|switched|sent|texted|messaged|e-?mailed|"
+    r"ordered|bought|booked|moved|added|saved|stopped|started|paused|cancell?ed|changed|deleted|removed|noted|"
+    r"written|wrote|locked|unlocked|closed|opened|reminded|scheduled|set|checked|looked)\b"
+    r"|^\W*(?:(?:it's|that's|they're|all|okay|ok|alright|and),? )*(done|sorted|taken care of|sent|ordered|booked)\b", re.I)
+#: She says that she will.
+_WILL = re.compile(
+    rf"\b(?:I'll|I will|I'm going to|let me|I'm)(?: (?:just|quickly|also|now|go|and|try to|have to))* {_DOING}\w*\b"
+    r"|\b(?:I'll|I will|let me) (?:do (?:that|it)|take care|handle|sort|see to|get (?:that|it) )", re.I)
+_LOOKING = re.compile(
+    r"\b(?:I'll|I will|let me|I'm|I am)(?: (?:just|quickly|go|and|still))* (?:check|look(?:ing)? (?!forward|like)|find(?:ing)? out)"
+    r"|\bget back to you\b|^\W*(?:(?:okay|ok|sure|yep|yes),? )?(?:I'm )?on it\b"
+    r"|\b(?:one (?:sec|second|moment)|give me a (?:sec|second|moment|minute))\b", re.I)
+_STILL = re.compile(r"\b(?:still|already)\b", re.I)
+_PARTING = re.compile(
+    r"\b(?:bye|goodbye|good night|night night|see (?:you|ya)|hang(?:ing)? up|(?:talk|speak|call you|catch you)\b.*\b(?:later|soon|"
+    r"tomorrow|tonight)|(?:got to|gotta|have to|need to|must) (?:go|run)|let you go|that's (?:all|it)|later)\b", re.I)
+INSTEAD = "I'm on it."
+
+
+def parting(words: str) -> bool:
+    """Do they really say goodbye? She doesn't hang up on her own idea of it."""
+    return bool(_PARTING.search(words))
+
+
+@dataclass
+class Sentence:
+    text: str
+    marks: set[str] = field(default_factory=set)
+
+
+async def sentences(deltas: AsyncIterator[str]) -> AsyncIterator[Sentence]:
+    """Whole sentences as soon as they are there, and the marks before them, which aren't spoken."""
+    buf, marks = "", set()
+
+    def take(raw: str) -> Sentence | None:
+        raw = _LABEL.sub("", raw)
+        while m := _MARK.match(raw):
+            marks.add(m[1])
+            raw = raw[m.end():]
+        text = _MARK.sub(" ", raw).strip()
+        marks.update(m[1] for m in _MARK.finditer(raw))
+        if not re.search(r"\w", text):
+            return None
+        out = Sentence(text, set(marks))
+        marks.clear()
+        return out
+
+    async for d in deltas:
+        buf += d
+        while m := _END.search(buf):
+            piece, buf = buf[:m.end()], buf[m.end():]
+            if (s := take(piece)) is not None:
+                yield s
+    if (s := take(buf)) is not None or marks:
+        yield s or Sentence("", set(marks))
+
+
+def check(s: Sentence, *, known: Iterable[str], busy: bool) -> Sentence:
+    """No action is claimed without a hand-over. That something was done may only
+    be said if it stands in ``known``; a promise becomes a hand-over. ``busy``:
+    something is being looked into, so "still checking" isn't a new promise."""
+    if not s.text and s.marks:                 # a mark and nothing else
+        return Sentence(INSTEAD if "ASK" in s.marks else "Okay." if "DROP" in s.marks else "Bye.", s.marks)
+    if m := _DONE.search(s.text):
+        verb = (m[1] or m[2]).lower()
+        if not any(re.search(rf"\b{re.escape(verb)}\b", k, re.I) for k in known):
+            return Sentence(INSTEAD, s.marks | {"ASK"})
+    if _WILL.search(s.text) or (_LOOKING.search(s.text) and not (busy and _STILL.search(s.text))):
+        return Sentence(s.text, s.marks | {"ASK"})
+    return s
+
+
+def about(text: str) -> str:
+    """The public soul page, cut like the daemon cuts it: after a whole paragraph."""
+    if len(text.encode()) <= MAX_ABOUT:
+        return text.strip()
+    return text.encode()[:MAX_ABOUT].decode(errors="ignore").rpartition("\n\n")[0].strip()
+
+
+def turns_of(lines: Iterable[tuple[str, Any]]) -> list[dict[str, str]]:
+    """``(role, text)`` of the call so far → messages that take turns."""
+    out: list[dict[str, str]] = []
+    for role, text in lines:
+        if not text:
+            continue
+        if out and out[-1]["role"] == role:
+            out[-1]["content"] += f"\n{text}"
+        else:
+            out.append({"role": role, "content": text})
+    if out and out[0]["role"] == "assistant":
+        out.insert(0, {"role": "user", "content": "(The call begins.)"})
+    return out

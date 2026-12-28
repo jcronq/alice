@@ -72,6 +72,7 @@ export class CallTurns {
     this.vad = H.vadInit();
     this.stream = null;       // {id, start, t0}
     this.finals = new Map();  // id → capture start, awaiting the final transcript
+    this.looks = {id: "", text: "", n: 0};   // what was heard last, and how often in a row
     this.timers = [];
     this.seq = 0;
     this.held = 0;            // samples since the last stream ended (pre-roll)
@@ -169,6 +170,8 @@ export class CallTurns {
 
   _partial({at, id, msg}) {
     if (!this.stream || this.stream.id !== id) return;
+    const text = String(msg.text || ""), again = this.looks.id === id && this.looks.text === text;
+    this.looks = {id, text, n: again ? this.looks.n + 1 : 1};
     this._dispatch({...T.tmPartialEvent(msg, this.stream), at});
   }
 
@@ -176,7 +179,11 @@ export class CallTurns {
     const start = this.finals.get(id);
     if (start == null) return;
     this.finals.delete(id);
-    const text = String((res && res.text) || "");
+    let text = String((res && res.text) || "");
+    // A short "Wait!" that stopped her is sometimes lost in the final pass. There was a
+    // voice, and look after look had the word: then that is what he said.
+    if (res && !res.noise && T.tmAgrees(text) && this.tm.over && this.looks.id === id && this.looks.n > 1
+        && T.tmCutsIn(this.looks.text)) text = this.looks.text;
     const speechMs = res && res.speech_s != null ? res.speech_s * 1000 : null;
     const noise = !res || !!res.noise || !text || H.transcriptVerdict(text, {speechMs}).action === "drop";
     this._dispatch({type: "clip_transcribed", at, capture_start: start, text: noise ? "" : text, noise,

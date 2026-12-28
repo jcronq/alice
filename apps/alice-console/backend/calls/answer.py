@@ -56,7 +56,7 @@ class Speech:
     @property
     def said(self) -> bool:
         """Heard to the end."""
-        return self.made and self.done >= self.length
+        return self.made and not self.dropped and self.done >= self.length
 
     def heard(self) -> str:
         """The words of it the caller has heard."""
