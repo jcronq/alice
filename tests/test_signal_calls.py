@@ -183,6 +183,16 @@ def test_who_may_ask_for_a_call_to_whom(folder, who, may_ring):
     asyncio.run(go())
 
 
+def test_an_owner_who_is_not_on_the_list_can_ask_for_nothing(folder):
+    async def go():
+        async with Bridge(folder, RINGING, ANSWERED) as b:
+            calls = make(folder, settings(allow=["partner"]))
+            turn(calls)
+            assert (await ring(calls, "partner"))[0] is False and b.asked == []
+
+    asyncio.run(go())
+
+
 def test_a_job_may_call_whom_its_starter_may(folder):
     async def go():
         async with Bridge(folder, RINGING, ANSWERED) as b:
