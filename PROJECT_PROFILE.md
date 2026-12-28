@@ -210,6 +210,10 @@ in this repo: it is public.
   after a restart it does what it missed, and `status` counts every message.
   `batch` gives the turns pi has had to Claude Code with pi's model as well, so
   that harness and model can be told apart; `compare` then shows all three.
+  Commands that only look really run (`shell.py`), each in a box the kernel locks
+  (`shell_box.py`: Landlock, seccomp, and a supervisor that opens the files itself);
+  what isn't there says "Not available." A program goes on the list `PROGRAMS` only
+  if the records show it is missed; what may never be read is in `withheld.py`.
   A turn that goes round in circles is ended (outcome `loop`). A record names
   the version of the test's rules (`RULES` in `policy.py`: raise it when results
   stop being comparable); `compare` shows one version at a time, and

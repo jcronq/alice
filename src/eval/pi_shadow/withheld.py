@@ -25,8 +25,9 @@ HIDDEN = "[key withheld]"
 # A file's name doesn't always tell. Known kinds of keys, and a long value with
 # letters and digits behind a word for one. Bounded, or a long line would take minutes.
 _KEYS = re.compile(
-    r"\bsk-[\w-]{20,}|\b(?:gh[pousr]_|github_pat_|hf_|xox[abeprs]-|glpat-)[\w-]{16,}|\bAKIA[0-9A-Z]{16}\b"
-    r"|\bAIza[\w-]{35}|\bGOCSPX-[\w-]{20,}|\bya29\.[\w-]{20,}|\beyJ[\w-]{10,3000}\.eyJ[\w-]{10,3000}\.[\w-]{10,3000}"
+    r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))(?:"  # also after a line's end as JSON writes it
+    r"sk-[\w-]{20,}|(?:gh[pousr]_|github_pat_|hf_|xox[abeprs]-|glpat-)[\w-]{16,}|AKIA[0-9A-Z]{16}\b"
+    r"|AIza[\w-]{35}|GOCSPX-[\w-]{20,}|ya29\.[\w-]{20,}|eyJ[\w-]{10,3000}\.eyJ[\w-]{10,3000}\.[\w-]{10,3000})"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?!-----END)[\s\S])*(?:-----END [A-Z ]*-----)?"
     r"|(?<=://)[^\s/:@\"']{1,60}:[^\s/@\"'${}<>]{6,300}(?=@)"
     r"|(?i:(?<=bearer )|(?<=basic ))(?=[^\s\"']{0,200}\d)[\w+/=.~-]{16,}"

@@ -509,9 +509,10 @@ def test_it_dies_first_when_memory_is_short(garden) -> None:
 
 
 def test_signals_reach_only_the_commands_own(garden) -> None:
-    """``timeout`` needs them, and she uses it."""
+    """``timeout`` needs them, and she uses it. (Killed before it has really begun,
+    a job of bash's can miss the signal; that is so without the box, too.)"""
     began = time.time()
-    ran = _run(garden, "timeout 1 sleep 76.81; echo $?; sleep 76.82 & kill $!; wait $!; echo $?")
+    ran = _run(garden, "timeout 1 sleep 76.81; echo $?; sleep 76.82 & sleep 0.3; kill $!; wait $!; echo $?")
     assert [x for x in ran.text.split("\n") if x.isdigit()] == ["124", "143"]
     assert time.time() - began < 8 and not _alive("76.8")
     victim = subprocess.Popen(["/usr/bin/sleep", "60"])
@@ -625,6 +626,8 @@ def test_a_key_in_an_ordinary_file_is_not_shown(garden) -> None:
     text = _run(garden, "cat notes.yml; grep -n BEGIN -A1 notes.yml | tail -1").text
     assert "Ab1Ab1" not in text and "hunter2" not in text and "ABCDEFGH" not in text
     assert text.count("[key withheld]") >= len(lines) and "url: https://" in text and "password: [" in text
+    (garden / "notes.json").write_text(json.dumps("a\\n" + "\\n".join(_LOOK_LIKE_KEYS)))
+    assert _run(garden, "cat notes.json").text.count("[key withheld]") == len(_LOOK_LIKE_KEYS)
     # What only talks about them stays as it is.
     code = "token = os.environ.get('TOKEN')\nsecret_name=the-long-name-of-a-bed\npassword: see the note\nmax_tokens: 1000000\nhttp://a:80/b@c"
     (garden / "code.txt").write_text(code)
