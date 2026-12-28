@@ -24,6 +24,7 @@ from kernels.harness_tools import harness_server
 from kernels.pi.kernel import PiKernel
 from kernels.tool_bridge import HARNESS_SERVER, ToolBridge
 
+from .loops import LoopGuard
 from .policy import Policy
 
 # harness_server offers Agent and background commands only to a run that has a
@@ -100,11 +101,16 @@ class Condensed(Exception):
     the prompt is sent."""
 
 
+class Looped(Exception):
+    """The model went on after there were no more tools. Ends the run."""
+
+
 class Tap:
     """Sits in front of the translator and notes when what happened."""
 
-    def __init__(self, translator: Any, *, only_condense: bool = False) -> None:
+    def __init__(self, translator: Any, *, only_condense: bool = False, guard: Optional[LoopGuard] = None) -> None:
         self._translator = translator
+        self._guard = guard or LoopGuard()
         self._only_condense = only_condense
         #: pi's ``compaction_end`` event, with ``seconds``.
         self.condensed: dict[str, Any] = {}
@@ -121,6 +127,8 @@ class Tap:
         self._note(event, time.time())
         if self._only_condense and event.get("type") in ("compaction_end", "agent_start"):
             raise Condensed
+        if self._guard.over:
+            raise Looped
         await self._translator.handle(event, handlers)
 
     def _note(self, event: dict[str, Any], now: float) -> None:
@@ -141,6 +149,7 @@ class Tap:
                 if call["id"] == event.get("toolCallId"):
                     call["is_error"] = bool(event.get("isError"))
                     call["result"] = _text_of((event.get("result") or {}).get("content"))
+                    self._guard.result(call["name"], call["args"], call["result"])
         elif kind == "message_update" and self.requests:
             # Text, a tool call or a thought: the model has read the prompt.
             self.requests[-1].first = self.requests[-1].first or now
@@ -156,11 +165,9 @@ class Tap:
             request.stop = str(message.get("stopReason") or "")
             request.error = str(message.get("errorMessage") or "")
             self.texts.append(_text_of(message.get("content")))
-            for block in message.get("content") or []:
-                if block.get("type") == "toolCall":
-                    self.tool_calls.append(
-                        {"id": block.get("id"), "name": block.get("name"), "args": block.get("arguments")}
-                    )
+            calls = [b for b in message.get("content") or [] if b.get("type") == "toolCall"]
+            self.tool_calls += [{"id": b.get("id"), "name": b.get("name"), "args": b.get("arguments")} for b in calls]
+            self._guard.reply(len(calls))
 
 
 def _text_of(content: Any) -> str:
@@ -194,7 +201,7 @@ class ShadowPiKernel(PiKernel):
             yield bridge
 
     async def _launch(self, prompt: str, spec: KernelSpec, translator: Any, handlers: Any, **kw: Any) -> None:
-        self.tap = Tap(translator, only_condense=self._only_condense)
+        self.tap = Tap(translator, only_condense=self._only_condense, guard=self._policy.guard)
         self.tap.on_request = self.on_request
         await super()._launch(prompt, spec, self.tap, handlers, **kw)  # type: ignore[arg-type]
 

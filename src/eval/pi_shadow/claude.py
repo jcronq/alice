@@ -287,6 +287,7 @@ async def ask(
         headers={**(provider.get("headers") or {}), "x-alice-client": "claude-code-shadow"},
         model=model["id"], max_tokens=model["maxTokens"],
         is_turn=lambda names: not opening and bool(names & alice), results=policy.results,
+        guard=policy.guard,
     ) as gateway:
         joined = FollowUps(follow_ups, gateway)
 
@@ -328,12 +329,15 @@ async def ask(
             nonlocal text, error
             kernel = _Kernel(events)
             kernel.launcher = str(launcher)
+            gateway.on_loop = kernel.interrupt
             try:
                 result = await kernel.run(said, dataclasses.replace(spec, resume=resume))
             except Exception as exc:  # noqa: BLE001 — a failed run is data
+                if policy.guard.over:
+                    return None
                 error = f"{type(exc).__name__}: {exc}"[:500]
                 return None
-            text, error = result.text or text, result.error or ""
+            text, error = result.text or text, "" if policy.guard.over else result.error or ""
             return result.session_id
 
         notes_file = kept(home) / "notes.json"
@@ -349,7 +353,7 @@ async def ask(
         events.clear()
         aside, began = gateway.aside, time.time()
         own = await go(prompt, session.session_id if session else None)
-        if own and (late := joined.late()):
+        if own and not policy.guard.over and (late := joined.late()):
             await go("\n\n".join(late), own)
             if error:
                 joined.how = ["" if h == "after" else h for h in joined.how]
@@ -360,6 +364,7 @@ async def ask(
             "calls": gateway.tool_calls,
             "answers": policy.rows(),
             "how": policy.counts(),
+            "loop": policy.guard.row(),
             "offered": sorted(gateway.offered),
             "requests": [dataclasses.asdict(r) for r in gateway.requests],
             "aside": gateway.aside - aside,

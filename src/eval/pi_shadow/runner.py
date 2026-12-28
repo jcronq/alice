@@ -37,6 +37,7 @@ from .compare import latest
 from .events import Compaction, Follower, Job, read_since
 from .home import EVENT_LOG, Home, Setup, prepare
 from .harness import write_json
+from .loops import OUTCOME as LOOP
 from .starts import PI_OWN, PI_PROMPT
 
 MAX_WAITING = 100
@@ -170,7 +171,7 @@ class Runner:
             if self.current is not None:
                 self._not_run(self.current, outcome, f"exit {self.child.returncode}")
         if self.current is not None and not self.current.variant:
-            self.recent.append(outcome == "ran")
+            self.recent.append(outcome in ("ran", LOOP))  # a loop is the model's doing
         self.child = self.current = None
         if self.recent.count(False) >= MAX_FAILED:
             self.stop_reason = f"{self.recent.count(False)} of the last {len(self.recent)} turns failed"

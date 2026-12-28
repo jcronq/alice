@@ -34,9 +34,10 @@ from . import claude
 from . import history as history_module
 from .confine import confine
 from .events import FOLLOW_UP, Compaction, Job, Turn
-from .harness import Condensed, ShadowPiKernel, Tap, alice_server
+from .harness import Condensed, Looped, ShadowPiKernel, Tap, alice_server
 from .home import Home, Setup, SetupError
-from .policy import ClaudePolicy, Policy
+from .loops import OUTCOME as LOOP
+from .policy import RULES, ClaudePolicy, Policy
 from .starts import SUMMARY, NoStart, as_if_condensed, session_from
 
 #: The first long read of a big session takes many minutes, and the model sends
@@ -150,7 +151,7 @@ async def ask(
     try:
         result = await kernel.run(prompt, spec)
         text, error = result.text or "", result.error or ""
-    except Condensed:
+    except (Condensed, Looped):
         pass
     except Exception as exc:  # noqa: BLE001 — a failed run is data
         error = f"{type(exc).__name__}: {exc}"[:500]
@@ -160,7 +161,7 @@ async def ask(
         inbox.close()
         asked.follow_ups = [how.get(str(n), "") for n in range(len(follow_ups))]
         late = [said for (_, said), h in zip(follow_ups, asked.follow_ups) if not h]
-        if late and not error and (own := _pi_session()) is not None:
+        if late and not error and not policy.guard.over and (own := _pi_session()) is not None:
             more = await ask("\n\n".join(late), setup, home, policy, session=own, voice_mode=voice_mode)
             asked.add(more)
             asked.follow_ups = [h or ("" if more.error else "after") for h in asked.follow_ups]
@@ -210,7 +211,7 @@ async def run_claude(
     finally:
         shutil.rmtree(claude.config_dir(home), ignore_errors=True)  # the session is in there
     error, how = answer.pop("error"), answer.pop("follow_ups")
-    return {**_record(turn, setup, place, speaking, past, how, error, began, variant), "claude_code": answer}
+    return {**_record(turn, setup, place, speaking, past, how, error, began, variant, policy), "claude_code": answer}
 
 
 async def run(
@@ -248,7 +249,7 @@ async def run(
     if as_it_was:
         home.prints.write_text(json.dumps({"session": turn.session_id, "prints": prints}))
     tap = asked.tap
-    record = _record(turn, setup, place, speaking, past, asked.follow_ups, asked.error, began, variant)
+    record = _record(turn, setup, place, speaking, past, asked.follow_ups, asked.error, began, variant, policy)
     record["history"] |= {
         "same_as_last": history_module.same_beginning(before, prints) if before else None,
         "last_had": len(before) or None,
@@ -263,6 +264,7 @@ async def run(
             "calls": tap.tool_calls if tap else [],
             "answers": policy.rows(),
             "how": policy.counts(),
+            "loop": policy.guard.row(),
             "offered": sorted(policy.offered),
             "requests": asked.requests,
             "retries": tap.retries if tap else 0,
@@ -284,12 +286,14 @@ def _record(
     error: str,
     began: float,
     variant: str,
+    policy: Policy,
 ) -> dict[str, Any]:
     """What is the same whoever answered."""
     return {
         "turn_id": turn.turn_id,
         "variant": variant,
-        "outcome": "error" if error else "ran",
+        "outcome": LOOP if policy.guard.over else "error" if error else "ran",
+        "rules": RULES,
         "error": error,
         "channel": turn.channel,
         "voice_mode": turn.voice_mode,

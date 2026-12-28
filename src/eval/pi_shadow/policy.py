@@ -24,6 +24,13 @@ from kernels.session_import.conversation import ToolCall
 from kernels.session_import.tools import from_pi
 from kernels.tool_bridge import HARNESS_SERVER
 
+from .loops import CLOSED, LoopGuard
+
+#: The version of the test's rules: what a call gets back, and when a turn ends.
+#: Raise it when turns from before and after a change can't be compared.
+#: 1: until #1150. 2: a loop is ended (:mod:`.loops`).
+RULES = 2
+
 PI_READS = frozenset({"read", "grep", "find", "ls"})
 PI_ACTS = frozenset({"bash", "edit", "write"})
 REAL_TOOLS = frozenset({"mcp__alice__search_notes"})
@@ -128,6 +135,11 @@ def as_claude(name: str, args: Any) -> ToolCall:
     return from_pi("", name, args)
 
 
+def says_something(call: ToolCall) -> bool:
+    """A call that is a message to the person: a tool's, or in the console's chat."""
+    return call.name in (SEND, REACT) or (call.name == "Bash" and "status-chat" in str(call.args.get("command")))
+
+
 class Policy:
     """The calls of one shadow turn: decides, answers and writes them down."""
 
@@ -155,6 +167,11 @@ class Policy:
         #: pi's bash, edit and write have been replaced by ours.
         self.stand_ins_ready = False
         self.calls: list[Call] = []
+        self.guard = LoopGuard()
+
+    def _no_tools(self, name: str, args: dict[str, Any]) -> bool:
+        """None at all, or none any more but to answer the person."""
+        return self._closed or (self.guard.closed and not says_something(as_claude(name, args)))
 
     def gate(self, name: str, args: Any, call_id: str = "") -> Optional[str]:
         """Asked before pi runs any tool. None lets it through; for all but
@@ -176,8 +193,8 @@ class Policy:
     def _refuse(self, name: str, args: dict[str, Any]) -> Optional[str]:
         if name not in self.offered:
             return f"Tool {name} not found"
-        if self._closed:
-            return "No tools now. Answer from the conversation."
+        if self._no_tools(name, args):
+            return CLOSED
         if name in PI_READS:
             return None if readable(args.get("path"), self._cwd) else "Not readable."
         if name in PI_ACTS:
@@ -259,8 +276,8 @@ class ClaudePolicy(Policy):
     def _refuse(self, name: str, args: dict[str, Any]) -> Optional[str]:
         if name not in self.offered:
             return f"Tool {name} not found"
-        if self._closed:
-            return "No tools now. Answer from the conversation."
+        if self._no_tools(name, args):
+            return CLOSED
         if name not in CLAUDE_READS:
             return None
         places = [args.get(CLAUDE_READS[name])]
