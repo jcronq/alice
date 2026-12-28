@@ -217,7 +217,9 @@ def readable_places(home: Home, setup: Setup) -> list[str]:
     return [
         *("/usr", "/lib", "/lib64", "/bin", "/etc", "/opt", "/proc/self", "/proc/meminfo"),
         *(str(p) for p in (home.pi, home.agent, home.run, pathlib.Path(__file__).parents[2])),
-        *(str(user / n) for n in ("alice", "alice-tools", "work", ".gitconfig")),
+        *(str(user / n) for n in ("alice-tools", "work", ".gitconfig")),
+        *_all_but(user / "alice", ".env", "data", "sandbox"),
+        *_all_but(user / "alice" / "sandbox", ".env"),
         str(user / ".local/share/signal-cli/attachments"),
         *_all_but(setup.mind, "config", ".git", "inner"),
         *_all_but(setup.mind / "inner", "state", "status"),
@@ -226,6 +228,8 @@ def readable_places(home: Home, setup: Setup) -> list[str]:
 
 
 def _all_but(directory: pathlib.Path, *names: str) -> list[str]:
+    if not directory.is_dir():
+        return []
     return [str(p) for p in directory.iterdir() if not p.name.startswith(names)]
 
 

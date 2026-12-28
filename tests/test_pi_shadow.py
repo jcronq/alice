@@ -518,3 +518,27 @@ def test_text_that_was_not_sent_reached_nobody() -> None:
     assert not compare.measure(record("signal", chat))["reached"]
     looping = compare.measure(record("signal", *[chat] * 3, text="<tool_call>"))
     assert looping["loop"] and looping["bad_format"] == 1
+
+
+def test_what_pi_may_open_leaves_out_passwords_and_the_real_answers(tmp_path, monkeypatch) -> None:
+    from eval.pi_shadow.home import readable_places
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    state = tmp_path / "state"
+    for name in ("mind/cortex-memory/a.md", "mind/config/bridge.env", "mind/inner/state/turns.jsonl",
+                 "mind/inner/notes/n.md", "state/speaking.log", "state/skills/speaking/CLAUDE.md",
+                 "alice/README.md", "alice/sandbox/.env", "alice/sandbox/Dockerfile", ".ssh/id"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x")
+    setup = Setup("m", "", state / "skills" / "speaking", tmp_path / "mind", [], "", {}, "sam", "Sam", [], {})
+    places = [pathlib.Path(p) for p in readable_places(Home(tmp_path / "shadow"), setup)]
+
+    def can_open(name: str) -> bool:
+        return any((tmp_path / name).is_relative_to(p) for p in places)
+
+    for name in ("mind/cortex-memory/a.md", "mind/inner/notes/n.md", "state/skills/speaking/CLAUDE.md",
+                 "alice/README.md", "alice/sandbox/Dockerfile"):
+        assert can_open(name), name
+    for name in ("mind/config/bridge.env", "mind/inner/state/turns.jsonl", "state/speaking.log",
+                 "alice/sandbox/.env", ".ssh/id"):
+        assert not can_open(name), name
