@@ -3,13 +3,16 @@
 
     call_voice_eval.py gen --kokoro-dir ~/.cache/alice-console/voice/kokoro --out /tmp/call-clips
     call_voice_eval.py run --clips /tmp/call-clips [--json out.json]
+    call_voice_eval.py people --kokoro-dir … --out /tmp/people
+    call_voice_eval.py calls --clips /tmp/people --cache /tmp/calls.pkl     # whole calls, before and now
     call_voice_eval.py talk --clips /tmp/call-clips     # one or two people, the whole pipeline, times
 
 ``gen`` is ``speaker_eval.py gen`` plus more short sentences, read at different
 speeds. ``run`` enrols every voice as with the console's microphone and, for
 comparison, as from a call; puts the test sentences through a phone (below) and
 then through what a call does with them: ``audio.to_stt``, Silero's trim, ERes2Net.
-Each voice is compared with every other, and with the bars for calls (``speaker.PHONE``).
+Each voice is compared with every other, a sentence at a time and with fixed bars (``BARS``).
+``calls`` plays whole calls, harder ones: see CALL_PHONES.
 ``talk`` uses made-up households of four and guests, and ``voice.transcribe_file`` as it is.
 
 The phone: a room (image sources in a box, by distance and echo), its noise, what
@@ -70,6 +73,7 @@ PHONES = {
 }
 CONSOLE = (0.4, 0.35, 30, False, None)          # the console's microphone: a room, no phone
 RATE = 48000
+BARS = (0.60, 0.48)         # sure, probably: how a sentence was judged before a call was judged as a whole
 
 
 # ─── the phone ───────────────────────────────────────────────────────────
@@ -213,8 +217,8 @@ def record_call(job) -> dict:
     """What a call hears of six people who all speak into one phone, a sentence at a
     time: its owner (and again on another day), somebody else of the house, a guest, the
     voice most like the owner's (``similar``), and one that is two thirds the owner's (``twin``)."""
-    k, how, d, names, like, vad = job
-    rng = np.random.default_rng([k, int(how[0] * 10)])
+    k, how, d, names, like, vad, seed = job
+    rng = np.random.default_rng([k, int(how[0] * 10), *([seed] if seed else [])])
     owner = names[k % len(names)]
     same = [str(n) for n in rng.permutation(names) if n[1] == owner[1] and n not in (owner, like[owner])]
     opp = [str(n) for n in rng.permutation(names) if n[1] != owner[1]]
@@ -378,11 +382,130 @@ def recorded(a) -> dict:
     with ThreadPoolExecutor(a.jobs) as ex:
         prints = dict(zip(names, ex.map(enrol, names)))
         like = {v: max((n for n in names if n[1] == v[1] and n != v), key=lambda n, v=v: prints[v] @ prints[n]) for v in names}
-        calls = {name: list(ex.map(record_call, [(k, how, d, names, like, silero) for k in range(a.n)]))
+        calls = {name: list(ex.map(record_call, [(k, how, d, names, like, silero, a.seed) for k in range(a.n)]))
                  for name, how in CALL_PHONES.items()}
     out = {"prints": prints, "like": like, "calls": calls}
     cache.write_bytes(pickle.dumps(out))
     return out
+
+
+def _before(x, speech_s: float, people: dict, emb) -> str:
+    """How it was at first: each sentence for itself, all of it, with fixed bars."""
+    from backend import speaker
+
+    if speech_s < 1.0:
+        return "short"
+    scores = speaker.score_all(emb.embed(x), people)
+    best = max(scores, key=scores.get)
+    return best if scores[best] >= BARS[0] else f"probably:{best}" if scores[best] >= BARS[1] else "unknown"
+
+
+def _calls_of(c: dict):
+    """(what happens, [(whose, sentence)])  ``None``: nobody enrolled."""
+    me, you = c["house"][:2]
+
+    def by(who, role, n=SENTENCES):
+        return [(who, u) for u in c[role][:n]]
+
+    yield "one speaker", by(me, "owner")
+    for name, role in (("a guest", "guest"), ("a similar voice", "similar"), ("nearly the same voice", "twin")):
+        yield f"only {name}", by(None, role)
+        yield f"handed to {name}", by(me, "owner", 6) + by(None, role, 6)
+    yield "handed to somebody enrolled", by(me, "owner", 6) + by(you, "other", 6)
+
+
+def cmd_calls(a) -> None:
+    """Whole calls through calls/voices.py: what each sentence is said to be by."""
+    import collections
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from backend import diarize, speaker
+    from backend.calls import voices
+
+    data, model = recorded(a), Path(a.voice_dir)
+    prints = data["prints"]
+    emb = speaker.SherpaEmbedder(model / "speaker")
+    split = diarize.SherpaDiarizer(model / "diarize", model / "speaker" / speaker.MODEL_NAME)
+    speaker.embedder, diarize.diarizer = lambda: emb, lambda: split
+    speaker._log_scores = lambda _r: None
+    now = threading.local()
+    speaker.enrolled, speaker.phone_prints = lambda: now.people, lambda: now.phone
+    scores: list = []
+
+    def sound(u):
+        return u[0].astype("float32") / 32767, u[1]
+
+    def kind(verdict: str, who) -> str:
+        name = verdict.removeprefix("probably:")
+        if name in now.people:
+            return ("right" if name == who else "WRONG") + (" probably" if name != verdict else "")
+        return {"short": "somebody"}.get(verdict, verdict)
+
+    def play(c) -> list:
+        now.people = {v: {"embedding": prints[v], "display": v} for v in c["house"]}
+        now.phone, out, me = {}, [], c["house"][0]
+        for x, sp in map(sound, c["owner"]):
+            scores.append((c["phone"], sp, float(np.dot(emb.embed(x), prints[me]))))
+        for what, said in _calls_of(c):
+            v, last, nth = voices.Voices(me), None, 0
+            for who, u in said:
+                x, sp = sound(u)
+                got = v.judge(x, sp)
+                nth = nth + 1 if (who,) == last else 1
+                last = (who,)
+                after = "split" if "diar" in got else kind(got["speaker"], who)
+                out.append((what, who, nth, kind(_before(x, sp, now.people, emb), who), after))
+        # Learned on this call; then another day, and everybody else on this phone.
+        lesson, secs = [], 0.0
+        for x, sp in map(sound, c["owner"]):
+            if sp >= 1.5 and secs < 20:
+                lesson.append(emb.embed(x) * min(sp, 6))
+                secs += sp
+        for what, phone in (("another day", {}), ("another day, learned", {me: {"embedding": speaker._unit(np.sum(lesson, axis=0))}})):
+            now.phone = phone
+            for role, who in (("again", me), ("guest", None), ("similar", None), ("twin", None)):
+                v = voices.Voices(me)
+                for nth, (x, sp) in enumerate(map(sound, c[role]), 1):
+                    got = v.judge(x, sp)
+                    out.append((f"{what}: {role}", who, nth, None, "split" if "diar" in got else kind(got["speaker"], who)))
+        now.phone = {}
+        # After four sentences, two people in one.
+        rng = np.random.default_rng(c["k"])
+        for role, name in (("other", "somebody enrolled"), ("guest", "a guest"), ("similar", "a similar voice"), ("owner", "nobody else")):
+            v = voices.Voices(me)
+            for u in c["owner"][:4]:
+                v.judge(*sound(u))
+            (x, s1), (y, s2) = sound(c["owner"][5]), sound(c[role][7])
+            got = v.judge(np.concatenate([x, np.zeros(int(16000 * rng.uniform(0.15, 0.5)), "float32"), y]), s1 + s2)
+            if "diar" in got:
+                named = {d["speaker"].removeprefix("probably:") for d in got["diar"]["labels"].values()} & set(now.people)
+                r = "split, WRONG" if named - {me, c["house"][1] if role == "other" else me} else "split"
+            else:
+                r = "one: " + kind(got["speaker"], me)
+            out.append((f"in one sentence with {name}", me, 1, None, r))
+        return out
+
+    order = ["right", "right probably", "somebody", "unknown", "split", "WRONG probably", "WRONG"]
+    rep: dict = {}
+    for phone, calls in data["calls"].items():
+        with ThreadPoolExecutor(a.jobs) as ex:
+            rows = [r for out in ex.map(play, [{**c, "phone": phone} for c in calls]) for r in out]
+        print(f"\n{phone}: scores of the right person, a sentence at a time (10%, half, 90%)")
+        for lo, hi in ((1.0, 1.5), (1.5, 2.0), (3.0, 5.0), (7.0, 99.0)):
+            if some := [s for p, sp, s in scores if p == phone and lo <= sp < hi]:
+                print(f"  {lo:g} to {hi:g} s:", " ".join(f"{np.percentile(some, q):.2f}" for q in (10, 50, 90)), f"({len(some)})")
+        for what, guest in dict.fromkeys((r[0], r[1] is None) for r in rows):
+            mine = [r for r in rows if r[0] == what and (r[1] is None) == guest]
+            for col, name in ((3, "before"), (4, "now")):
+                if mine[0][col] is None:
+                    continue
+                c = collections.Counter(r[col] for r in mine)
+                pct = {k: round(100 * c[k] / len(mine), 1) for k in [*order, *sorted(c.keys() - set(order))] if c[k]}
+                rep.setdefault(phone, {}).setdefault(f"{what} / {'guest' if guest else 'enrolled'}", {})[name] = pct
+                print(f"  {what:44} {'guest' if guest else 'enrolled':9}{name:7}", ", ".join(f"{k} {v:.0f}" for k, v in pct.items()))
+    if a.json:
+        Path(a.json).write_text(json.dumps(rep, indent=1))
 
 
 def cmd_run(a) -> None:
@@ -419,7 +542,7 @@ def cmd_run(a) -> None:
                                 i_near.append(s)
                 if not g:
                     continue
-                sure, maybe = speaker.PHONE.sure, speaker.PHONE.probable
+                sure, maybe = BARS
                 q = lambda s, p: round(float(np.percentile(s, p)), 3)      # noqa: E731
                 rep.setdefault(src, {}).setdefault(how, {})[f"{lo}-{hi}s"] = {
                     "n": len(g), "same_p5": q(g, 5), "same_p50": q(g, 50), "other_p99": q(i_all, 99),
@@ -445,6 +568,7 @@ def cmd_talk(a) -> None:
     import tempfile
 
     from backend import speaker, voice
+    from backend.calls import voices
 
     voice.VOICE_DIR = Path(a.voice_dir)
     clips = Path(a.clips)
@@ -456,6 +580,7 @@ def cmd_talk(a) -> None:
         for v in names}
     house: list[str] = []
     speaker.enrolled = lambda: {v: prints[v] for v in house}
+    speaker.phone_prints = lambda: {}
     speaker._log_scores = lambda _rec: None
     one, two = ["test3", "test4", "test5", "test6", "test7", "testm8", "testm9"], ["test2", "test3", "testm4", "testm5", "testm6"]
     table: dict = collections.defaultdict(collections.Counter)
@@ -480,7 +605,7 @@ def cmd_talk(a) -> None:
     async def say(x):
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
             tmp.write(voice.wav_bytes(x, 16000))
-        res = await voice.transcribe_file(Path(tmp.name), ".wav", len(x), '{"mode": "call"}')
+        res = await voice.transcribe_file(Path(tmp.name), ".wav", len(x), '{"mode": "call"}', voices.Voices("").judge)
         took["words"].append(res["ms"])
         sp = res.get("speaker") or {}
         if house:
@@ -545,12 +670,20 @@ def main() -> None:
     r.add_argument("--jobs", type=int, default=4)
     r.add_argument("--cache", help="keep the embeddings here")
     r.add_argument("--json")
+    c = sub.add_parser("calls")
+    c.add_argument("--clips", required=True, help="made by `people`")
+    c.add_argument("--voice-dir", default=os.path.expanduser("~/.cache/alice-console/voice"))
+    c.add_argument("--cache", required=True, help="keep the recorded calls here (30 MB a call)")
+    c.add_argument("--jobs", type=int, default=8)
+    c.add_argument("--seed", type=int, default=0)
+    c.add_argument("--json")
+    c.add_argument("-n", type=int, default=36, help="calls per phone")
     t = sub.add_parser("talk")
     t.add_argument("--clips", required=True)
     t.add_argument("--voice-dir", default=os.path.expanduser("~/.cache/alice-console/voice"))
     t.add_argument("-n", type=int, default=40, help="sentences of each kind per phone")
     a = ap.parse_args()
-    {"gen": cmd_gen, "people": cmd_people, "run": cmd_run, "talk": cmd_talk}[a.cmd](a)
+    {"gen": cmd_gen, "people": cmd_people, "calls": cmd_calls, "run": cmd_run, "talk": cmd_talk}[a.cmd](a)
 
 
 if __name__ == "__main__":
