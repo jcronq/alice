@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# pi-import-session — bring a session of another harness into pi, by id or path
+# (pi-import-session --help). PiKernel does the same by itself when it is to
+# resume an id pi doesn't know. The implementation is src/kernels/session_import.
+
+set -u
+
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)" || exit 2
+for PY in "$ROOT/.venv/bin/python3" /opt/alice-venv/bin/python; do
+    [ -x "$PY" ] && break
+done
+[ -x "$PY" ] || { echo "[pi-import-session] no Alice Python environment found" >&2; exit 2; }
+export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+
+exec "$PY" -m kernels.session_import "$@"

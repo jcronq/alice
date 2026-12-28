@@ -29,8 +29,10 @@ Session resume (2026-11-22): PiKernel honors
 transcript to :data:`_DEFAULT_SESSION_DIR` (overridable via
 ``ALICE_PI_SESSION_DIR``); when ``resume=<session_id>`` is passed
 and a matching file exists, pi replays the transcript before the
-new prompt so the model sees the full conversation. If the file
-is missing (first turn of a new session_id) we emit
+new prompt so the model sees the full conversation. If pi has no
+such file, the id may be a session of another harness: it is imported
+(:mod:`kernels.session_import`, events ``pi_session_imported`` /
+``pi_session_import_failed``) and the copy is resumed. Otherwise we emit
 ``pi_resume_file_missing`` and fall back to a fresh pi session —
 the transport-level id pi then generates is captured by the
 translator's ``session`` event and flows back to speaking so the
@@ -124,6 +126,7 @@ from core.kernel import (
 )
 
 from ..harness_tools import harness_server
+from ..session_import import import_for_resume
 from ..tool_bridge import HARNESS_SERVER, ToolBridge
 from . import mcp_bridge as _mcp_bridge
 from . import transport as _transport_mod
@@ -134,7 +137,13 @@ from .transport import stream_pi_events
 from .translator import PiEventTranslator
 
 
-__all__ = ["PiGateMissing", "PiKernel", "PiTurnStalled", "pi_session_exists"]
+__all__ = [
+    "PiGateMissing",
+    "PiKernel",
+    "PiTurnStalled",
+    "import_foreign_session",
+    "pi_session_exists",
+]
 
 
 class PiGateMissing(RuntimeError):
@@ -319,6 +328,30 @@ def pi_session_exists(session_id: Optional[str]) -> bool:
     path, which never holds pi sessions).
     """
     return _pi_session_file_exists(_resolve_session_dir(), (session_id or "").strip())
+
+
+async def import_foreign_session(
+    session_id: str,
+    *,
+    cwd: Optional[pathlib.Path],
+    model: str,
+    emit: Callable[..., Any],
+) -> Optional[str]:
+    """Import another harness's session; the pi id to resume, or None.
+
+    Only sessions of the same ``cwd`` are looked at. Off the event loop:
+    transcripts run to tens of MB.
+    """
+    # How much history fits is read from the model registry.
+    ensure_pi_models_json(emit=emit)
+    return await asyncio.to_thread(
+        import_for_resume,
+        session_id,
+        cwd=cwd,
+        session_dir=_resolve_session_dir(),
+        model=_normalize_pi_model(model),
+        emit=emit,
+    )
 
 
 def _thinking_to_pi_arg(level: Optional[ThinkingLevel]) -> str:
@@ -508,6 +541,14 @@ class PiKernel:
         # ``~/.pi/agent/models.json``. Idempotent + fail-soft — never
         # blocks the run, just emits a warning event on failure.
         ensure_pi_models_json(emit=self._emit)
+
+        resume_id = (spec.resume or "").strip()
+        if resume_id and not pi_session_exists(resume_id):
+            imported = await import_foreign_session(
+                resume_id, cwd=spec.cwd, model=spec.model, emit=self._emit
+            )
+            if imported:
+                spec = _dc_replace(spec, resume=imported)
 
         handlers = list(handlers or [])
         translator = PiEventTranslator(

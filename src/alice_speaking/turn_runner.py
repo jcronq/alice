@@ -52,7 +52,7 @@ from core.kernel import KernelSpec, NullHandler, SystemEvent, ThinkingLevel, mak
 from core.sdk_compat import (
     looks_like_missing_session as _looks_like_missing_session,
 )
-from kernels.pi.kernel import pi_session_exists
+from kernels.pi.kernel import import_foreign_session, pi_session_exists
 from kernels.pi.plan_errors import classify as classify_plan_error
 
 from .domain import session_state
@@ -641,9 +641,12 @@ class TurnRunner:
     # ------------------------------------------------------------------
     # Pi session resume
 
-    def _prepare_pi_session(self, *, silent: bool) -> None:
+    async def _prepare_pi_session(self, *, silent: bool) -> None:
         """Resume the real pi session when it is on disk; otherwise
         start fresh with the turn_log preamble.
+
+        An id from another harness (the model was switched) is imported
+        first, and the conversation goes on under the copy's id.
 
         Pi persists every turn's transcript under ``--session-dir`` and
         ``resume=<id>`` replays it (see :mod:`kernels.pi.kernel`), so a
@@ -655,6 +658,17 @@ class TurnRunner:
         :meth:`run_turn`.
         """
         sid = self.session_id
+        if sid and not pi_session_exists(sid):
+            imported = await import_foreign_session(
+                sid,
+                cwd=self._skills_cwd or self._cfg.work_dir,
+                model=self._backend.model,
+                emit=self._events.emit,
+            )
+            if imported:
+                sid = self.session_id = imported
+                with contextlib.suppress(OSError):
+                    session_state.write(self._session_path, sid)
         if sid and pi_session_exists(sid):
             if not silent:
                 # A preamble primed at daemon start is redundant now.
@@ -1174,7 +1188,7 @@ class TurnRunner:
         # the vault-context block stacks on top of the turn-log tail
         # (same order as the daemon-start bootstrap path).
         if self._backend.harness == "pi-mono":
-            self._prepare_pi_session(silent=silent)
+            await self._prepare_pi_session(silent=silent)
         notice = "" if silent else self._take_interruption_notice()
         self._append_to_preamble(notice)
         if cue_query and not silent:

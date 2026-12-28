@@ -2194,13 +2194,17 @@ class SpeakingDaemon:
         """Does ``session.json``'s id still have a transcript to resume?
 
         Claude Code keeps transcripts under the kernel cwd; pi keeps
-        them in its ``--session-dir`` (see :mod:`kernels.pi.kernel`).
+        them in its ``--session-dir`` (see :mod:`kernels.pi.kernel`),
+        and can import another harness's on its next turn.
         """
         harness = self._model_config.speaking.harness
         if harness == "pi-mono":
             from kernels.pi.kernel import pi_session_exists
+            from kernels.session_import import can_import
 
-            return pi_session_exists(session_id)
+            return pi_session_exists(session_id) or can_import(
+                session_id, self._skills_cwd
+            )
         return session_state.sdk_session_exists(self._skills_cwd, session_id)
 
     def _recover_inbound_journal(self) -> None:

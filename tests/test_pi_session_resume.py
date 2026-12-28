@@ -65,6 +65,7 @@ from core.events import CapturingEmitter
 from core.sdk_compat import looks_like_missing_session
 from kernels.pi import kernel as pi_kernel_mod
 from kernels.pi.kernel import PiKernel, pi_session_exists
+from tests.session_import_fixtures import ClaudeSession, garden
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +237,42 @@ async def test_rejected_session_retries_fresh(fake_pi, tmp_path, monkeypatch) ->
     assert "first" in retry["stdin"]  # bootstrap preamble on the retry
     assert "this request was cut off: lost one" in retry["stdin"]
     assert runner._events.of_kind("session_resume_failed")
+
+
+@pytest.mark.asyncio
+async def test_switch_from_claude_goes_on_with_its_session(fake_pi, tmp_path, monkeypatch) -> None:
+    """The model was switched and the daemon restarted: session.json holds a
+    Claude session id. Its history is imported, so no preamble is needed."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    garden(str(tmp_path)).save(tmp_path / "claude")
+    session_state.write(tmp_path / "session.json", "claude-1")
+    runner = _restart(tmp_path)
+    assert runner.session_id == "claude-1"
+    _log_turn(runner, "earlier question", "earlier answer")
+    await runner.run_turn("now", turn_id="t", outbound_recipient=None)
+    [run] = fake_pi()
+    pi_id = run["argv"][run["argv"].index("--session") + 1]
+    assert pi_id != "claude-1" and pi_session_exists(pi_id)
+    assert run["stdin"] == "now"
+    assert session_state.read(tmp_path / "session.json").session_id == pi_id
+    assert len(runner._events.of_kind("pi_session_imported")) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_import_falls_back_to_the_preamble(fake_pi, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    empty = ClaudeSession(cwd=str(tmp_path))
+    empty.add("system", subtype="informational")
+    empty.save(tmp_path / "claude")
+    session_state.write(tmp_path / "session.json", "claude-1")
+    runner = _restart(tmp_path)
+    _log_turn(runner, "earlier question", "earlier answer")
+    await runner.run_turn("now", turn_id="t", outbound_recipient=None)
+    [run] = fake_pi()
+    assert "--session" not in run["argv"]
+    assert "earlier question" in run["stdin"] and run["stdin"].endswith("now")
+    assert runner._events.of_kind("pi_session_import_failed")
+    assert runner._events.of_kind("pi_session_stale")
 
 
 def test_pi_rejection_text_counts_as_missing_session() -> None:
