@@ -609,6 +609,30 @@ def test_how_long_she_waits_after_the_last_word(partials, final, end, sent):
     assert abs(got["end"] - end) <= 40 and abs(got["sent"] - sent) <= 40, got
 
 
+def test_a_short_last_word_is_not_forgotten(tmp_path):
+    """The recogniser leaves it out of the passes after the one that heard it."""
+    outs = [("s1", "Thanks Alice, that is all.", 1.2), ("s1", "Thanks Alice, that is", 0), ("s1", "Thanks Alice, that is", 0),
+            ("s1", "Thanks Alice, that is a", 1.4),           # it listened again: that counts
+            ("s2", "Thanks", 0)]                              # and another utterance starts afresh
+    told = []
+
+    async def go():
+        call = session.Call(session.Caller("robin", "Robin", None, (ROBIN,)), None, tmp_path, None, call_id=7)
+
+        async def ask(_t, id, msg):
+            told.append(msg["text"])
+            return []
+
+        call._turns = types.SimpleNamespace(ask=ask)
+        for sid, text, model_s in outs:
+            await call._partial(types.SimpleNamespace(
+                id=sid, closed=False, busy=True, due=lambda: False,
+                partial=lambda text=text, model_s=model_s: {"text": text, "model_s": model_s}))
+
+    run(go())
+    assert told == ["Thanks Alice, that is all."] * 3 + ["Thanks Alice, that is a", "Thanks"]
+
+
 # -- who may call -----------------------------------------------------------
 
 

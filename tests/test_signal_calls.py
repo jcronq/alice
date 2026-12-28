@@ -89,7 +89,7 @@ class Bridge:
 
     async def __aexit__(self, *_exc):
         self.server.close()
-        self.path.unlink()
+        self.path.unlink(missing_ok=True)          # Python 3.13 does it itself
 
 
 RINGING, ANSWERED, MISSED = {"ok": True, "status": "ringing"}, {"status": "answered"}, {"status": "no_answer"}

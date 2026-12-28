@@ -106,6 +106,7 @@ class Call:
         self._ring: deque[np.ndarray] = deque()
         self._stream: stream_stt.StreamSession | None = None
         self._stt_failures = 0
+        self._heard_text = ("", "")    # stream, what was heard in it so far
         # speaking
         self._texts: asyncio.Queue[tuple[int, str]] = asyncio.Queue()
         self._ready: deque[np.ndarray] = deque()
@@ -238,6 +239,7 @@ class Call:
             if self._stream is not None:
                 self._feed(frame)
             await self._do(await self._turns.pcm(frame.tobytes(), RATE, self._speaking))
+        await asyncio.sleep(0.3)               # Signal says why at about the same time
         self.over("audio_closed")
 
     def _feed(self, x: np.ndarray) -> None:
@@ -264,6 +266,13 @@ class Call:
         finally:
             s.busy = False
         if not s.closed:
+            # A short last word ("…about it.") is heard once and then left out,
+            # because so little sound isn't worth another pass. Without it the
+            # sentence seems to trail off, and she would wait longer.
+            sid, before = self._heard_text
+            if sid == s.id and out["text"] and not out["model_s"] and before.startswith(out["text"]):
+                out["text"] = before
+            self._heard_text = (s.id, out["text"])
             await self._do(await self._turns.ask("partial", id=s.id, msg=out))
         if s.due():
             s.busy = True

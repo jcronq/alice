@@ -91,9 +91,12 @@ The console's log then says `calls: on, for …` and `calls: listening for calls
 ### Recreating the container
 
 **This throws away everything that exists only inside the container**: programs
-installed by hand, files outside the folders it shares with the host. `docker diff
-alice` lists what has changed in there; look first. If any of it matters, save it
-or use the other way.
+installed by hand, files outside the folders it shares with the host. Look at what
+there is first. If any of it matters, save it or use the other way.
+
+```bash
+docker diff alice | grep ^A | cut -d/ -f1-5 | sort | uniq -c | sort -rn | head -40
+```
 
 From the directory of the code, for her container and no other:
 
