@@ -140,10 +140,8 @@ class Shell:
 
 
 def _told(answer: Mapping[str, Any], programs: Collection[str]) -> Ran:
-    text = answer["head"] + answer["tail"]
-    cut = answer["size"] > len(answer["head"].encode()) + len(answer["tail"].encode())
-    if cut:
-        text = f"{answer['head']}\n[…]\n{answer['tail']}"
+    cut = answer["cut"]
+    text = f"{answer['head']}\n[…]\n{answer['tail']}" if cut else answer["head"]
 
     def ours(line: str) -> bool:
         """bash's words for a program the box did not start."""

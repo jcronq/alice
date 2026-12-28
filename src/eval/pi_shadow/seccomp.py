@@ -1,12 +1,12 @@
 """The system calls a program in :mod:`.shell_box` has. A list of what is allowed;
 everything else fails with EPERM. Standard library only.
 
-Not on it, among others: sockets of any kind, signals, changing any file or its
+Not on it, among others: sockets of any kind, changing any file or its
 owner, mode or times, locks (they would hold up the live system), new sessions or
 process groups (so one kill gets everything a command has started), limits and
 priorities of other processes, shared memory, io_uring, ptrace.
 
-Opening a file and starting a program are decided by the supervisor; ``listen``
+Opening a file, starting a program and sending a signal are decided by the supervisor; ``listen``
 returns the descriptor on which the kernel asks it.
 """
 
@@ -18,8 +18,8 @@ import os
 import platform
 import struct
 
-OPEN, OPENAT, EXECVE = 2, 257, 59
-_ASK = (OPENAT, OPEN, EXECVE)
+OPEN, OPENAT, EXECVE, KILL = 2, 257, 59, 62
+_ASK = (OPENAT, OPEN, EXECVE, KILL)
 _CLONE, _FCNTL, _IOCTL, _MMAP, _PRLIMIT, _SENDMSG = 56, 72, 16, 9, 302, 46
 #: The one descriptor a message may go to: how :mod:`.shell_box` gets the
 #: listener out. It is closed before the command begins, and no socket can be made.

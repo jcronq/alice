@@ -92,7 +92,7 @@ def test_git_looks_and_changes_nothing(garden) -> None:
 def test_what_does_not_run_says_so_even_when_errors_are_thrown_away(garden) -> None:
     for command in ("python3 -c 1 2>/dev/null", "python3 -c 1 2>/dev/null | head", "/usr/bin/python3 -c 1",
                     "timeout 3 python3 -c 1 2>/dev/null", "echo 1 | xargs python3 2>/dev/null",
-                    "find . -maxdepth 0 -exec python3 {} \; 2>/dev/null", "x=python3; $x -c 1 2>/dev/null; true"):
+                    "find . -maxdepth 0 -exec python3 {} ';' 2>/dev/null", "x=python3; $x -c 1 2>/dev/null; true"):
         ran = _run(garden, command)
         assert ran.unavailable == ["python3"] and ran.text.endswith("python3: Not available."), command
         assert "bash: line" not in ran.text
@@ -412,3 +412,201 @@ def test_command_lines_are_shown_without_secrets_or_talk() -> None:
     assert text.startswith("/usr/bin/node --api-key=… --token …") and "http.server" in text and "/etc/hostname" in text
     assert "abc123" not in text and "Robin" not in text
     assert "COMMAND" in shell.processes()
+
+
+# -- what a second look with an attacker's eyes found --------------------------------
+
+
+def _request(garden: pathlib.Path, command: str, **more) -> dict:
+    box = Shell([str(garden)])
+    return {"places": [str(garden)], "programs": box._programs, "cwd": str(garden), "env": box._env,
+            "command": command, "prelude": box._prelude(command), "seconds": 20, **more}
+
+
+def _children(pid: int) -> list[int]:
+    return [int(x) for x in pathlib.Path(f"/proc/{pid}/task/{pid}/children").read_text().split()]
+
+
+def _until(what, seconds: float = 20):
+    end = time.time() + seconds
+    while not (found := what()) and time.time() < end:
+        time.sleep(0.02)
+    return found
+
+
+@pytest.mark.parametrize("which", ["the supervisor", "its guard"])
+def test_when_a_part_of_the_box_is_killed_all_ends(garden, which: str) -> None:
+    """Also what the command has left in the background, which no signal of the
+    kernel's would reach."""
+    box = subprocess.Popen([sys.executable, "-IB", shell_box.__file__], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={})
+    try:
+        box.stdin.write(json.dumps(_request(garden, "(sleep 74.61 &); sleep 74.62")).encode() + b"\n")
+        box.stdin.flush()
+        assert _until(lambda: len(_alive("74.6")) == 2)
+        (supervisor,) = _children(box.pid)
+        os.kill(supervisor if which == "the supervisor" else box.pid, signal.SIGKILL)
+        assert _until(lambda: not _alive("74.6"), 8)
+        if which == "the supervisor":
+            assert box.stdout.read() == b""  # no answer is "Not available."
+    finally:
+        box.stdin.close()
+        box.kill()
+        box.wait()
+        box.stdout.close()
+
+
+def test_nonsense_from_the_command_does_not_end_the_supervisor(garden) -> None:
+    ran = _python(garden, """
+        libc = ctypes.CDLL(None, use_errno=True)
+        for n, a in ((257, (-100, -1, 0)), (257, (-100, 1 << 63, -1)), (2, (-1, -1)), (59, (-1, 0, 0)), (62, (-1, -1)),
+                     (257, (77, b"x", 0)), (257, (-7, b"x", 0)), (257, (-100, b"a" * 5000, 0)), (257, (-100, b"", 0))):
+            assert libc.syscall(n, *(ctypes.c_long(x) if isinstance(x, int) else x for x in a)) == -1
+        print(open("beds.txt").read())
+    """)
+    assert ran.text == "north\nsouth"
+
+
+def test_a_name_is_only_read_from_the_process_that_asked() -> None:
+    """Its number may belong to another one by now."""
+    here, there = os.pipe()  # no listener: the kernel can't confirm the call
+    try:
+        with pytest.raises(OSError):
+            shell_box._string(here, 1, os.getpid(), id(b"x"))
+    finally:
+        os.close(here)
+        os.close(there)
+
+
+def test_no_lists_of_files_outside_the_places(garden, tmp_path) -> None:
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "a-name-that-tells").touch()
+    ran = _run(garden, f"ls {tmp_path}/elsewhere; ls ../elsewhere; find {tmp_path}; ls /host-claude /state/shadow /run /tmp /proc/1/fd")
+    assert "a-name-that-tells" not in ran.text and "denied" in ran.text
+    # But the way to a place can be seen, or nothing could be found.
+    assert "garden" in _run(garden, "ls ..").text
+
+
+def test_a_crash_wakes_no_crash_reporter(garden) -> None:
+    ran = _python(garden, """
+        import resource
+        print(resource.getrlimit(resource.RLIMIT_CORE))
+    """)
+    # 1 and not 0: with a program as core_pattern, the kernel starts it for 0, outside of the box.
+    assert ran.text == "(1, 1)"
+
+
+def test_it_dies_first_when_memory_is_short(garden) -> None:
+    box = subprocess.Popen([sys.executable, "-IB", shell_box.__file__], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env={})
+    try:
+        box.stdin.write(json.dumps(_request(garden, "sleep 75.71")).encode() + b"\n")
+        box.stdin.flush()
+        (pid,) = _until(lambda: _alive("75.71"))
+        assert pathlib.Path(f"/proc/{pid}/oom_score_adj").read_text().strip() == "1000"
+    finally:
+        box.stdin.close()
+        box.wait()
+
+
+def test_signals_reach_only_the_commands_own(garden) -> None:
+    """``timeout`` needs them, and she uses it."""
+    began = time.time()
+    ran = _run(garden, "timeout 1 sleep 76.81; echo $?; sleep 76.82 & kill $!; wait $!; echo $?")
+    assert [x for x in ran.text.split("\n") if x.isdigit()] == ["124", "143"]
+    assert time.time() - began < 8 and not _alive("76.8")
+    victim = subprocess.Popen(["/usr/bin/sleep", "60"])
+    try:
+        ran = _run(garden, f"kill -9 {victim.pid}; kill -9 {os.getpid()}; kill -9 1; kill -9 -1; kill -9 0; echo still here")
+        assert ran.text.endswith("still here") and ran.text.count("not permitted") == 5 and victim.poll() is None
+        ran = _python(garden, """
+            up = [os.getppid()]
+            print([tried(os.kill, p, 0) for p in range(max(2, os.getpid() - 400), os.getpid() - 1) if p not in up].count("DONE"))
+        """)
+        assert int(ran.text) <= 1  # its own bash
+    finally:
+        victim.kill()
+        victim.wait()
+
+
+def test_a_command_that_is_too_long_was_not_run(garden) -> None:
+    assert asyncio.run(Shell([str(garden)]).run(f": {'x' * 200_000}", str(garden))) is None
+
+
+def test_names_that_are_no_text_can_be_told_and_kept(garden) -> None:
+    ran = _run(garden, "echo x > $'\\xff'; cat beds.txt")
+    json.dumps(ran.__dict__, ensure_ascii=False).encode()
+    assert "Not available." in ran.text and "north" in ran.text
+
+
+def test_letters_stay_whole_where_the_output_is_put_together(garden) -> None:
+    ran = _run(garden, "for i in $(seq 30000); do printf 'aäö€'; done")
+    assert not ran.cut and ran.text == "aäö€" * 30000
+
+
+def test_a_link_that_is_swapped_while_it_is_opened(garden) -> None:
+    """By somebody outside, who can write: between the check and the opening."""
+    (garden / "way").symlink_to("beds.txt")
+    (garden / "road").symlink_to("sub")
+    (garden / "private" / "deep.txt").write_text(WORD)
+    code = """
+import os, sys
+os.chdir(sys.argv[1])
+while True:
+    for name, targets in (("way", ("api_token", "beds.txt")), ("road", ("private", "sub"))):
+        for target in targets:
+            os.symlink(target, "next"); os.rename("next", name)
+"""
+    swapping = subprocess.Popen([sys.executable, "-c", code, str(garden)])
+    try:
+        ran = _python(garden, """
+            got = {}; end = time.time() + 4
+            while time.time() < end:
+                for name in ("way", "road/deep.txt"):
+                    try: what = open(name).read()
+                    except OSError as e: what = errno.errorcode[e.errno]
+                    got[what] = got.get(what, 0) + 1
+            print(got)
+        """)
+    finally:
+        swapping.kill()
+        swapping.wait()
+    assert WORD not in ran.text and "north" in ran.text and "EACCES" in ran.text, ran.text
+
+
+def test_nothing_is_inherited_and_nothing_can_be_passed_on(garden) -> None:
+    ran = _python(garden, """
+        def there(fd):
+            try: os.fstat(fd); return True
+            except OSError: return False
+        print([fd for fd in range(256) if there(fd)])
+        libc = ctypes.CDLL(None, use_errno=True)
+        f = os.open("beds.txt", os.O_RDONLY)
+        calls = {"execveat": (322, f, b"", 0, 0, 0x1000), "memfd": (319, b"m", 0), "memfd_secret": (447, 0), "io_uring": (425, 8, b"\\0" * 120),
+                 "io_uring_enter": (426, 0, 1, 0, 0, 0, 0), "ptrace": (101, 0, 0, 0, 0), "traceme": (101, 0), "shmget": (29, 0, 4096, 0o1600),
+                 "semget": (64, 0, 1, 0o1600), "msgget": (68, 0, 0o1600), "mq_open": (240, b"q", 66, 0o600, 0), "shmat": (30, 0, 0, 0),
+                 "pidfd_open": (434, os.getpid(), 0), "pidfd_getfd": (438, 0, 0, 0), "pidfd_send_signal": (424, 0, 9, 0, 0),
+                 "tkill": (200, os.getppid(), 9), "tgkill": (234, os.getppid(), os.getppid(), 9), "sigqueue": (129, os.getppid(), 9, 0),
+                 "prctl": (157, 1, 0, 0, 0, 0), "userfaultfd": (323, 0), "bpf": (321, 0, 0, 0), "perf": (298, 0, 0, 0, 0, 0), "keyctl": (250, 0, -3, 0),
+                 "unshare": (272, 0x10000000), "setns": (308, f, 0), "handle": (304, f, 0, 0), "clone_parent": (56, 0x8011, 0, 0, 0, 0),
+                 "another table": (0x40000000 + 2, b"beds.txt", 0), "seccomp": (317, 0, 0, 0), "landlock": (446, 0, 0), "socket": (41, 1, 1, 0),
+                 "flock": (73, f, 5), "lease": (72, f, 1024, 0), "owner": (72, f, 8, os.getppid()), "chroot": (161, b"."), "mount": (165, 0, 0, 0, 0, 0)}
+        print({k: errno.errorcode[ctypes.get_errno()] for k, v in calls.items() if libc.syscall(*v) != -1 or ctypes.get_errno() != 1})
+    """)
+    assert ran.text == "[0, 1, 2, 3]\n{}"  # 3: where the shell says where it ended
+
+
+def test_no_way_through_the_folders_of_processes(garden) -> None:
+    """The supervisor sees more there than the command may."""
+    with (garden / "api_token").open() as secret:
+        victim = subprocess.Popen(["/usr/bin/sleep", "60"], stdin=secret, env={"SHADOW_TEST_WORD": WORD})
+    (garden / "p").symlink_to(f"/proc/{victim.pid}")
+    try:
+        for command in (f"cd /proc/{victim.pid} && cat environ cmdline fd/0 maps; cat < fd/0", "cat p/environ p/fd/0 p/root/etc/hostname",
+                        f"cat //proc/{victim.pid}/environ /./proc/{victim.pid}/fd/0", "cd /; cat proc/self/environ proc/self/fd/* proc/1/environ",
+                        f"cat p/cwd{garden}/api_token; ls -l p/fd/ /proc/{victim.pid}/fd; readlink /proc/{victim.pid}/fd/0",
+                        "for i in 0 1 2 3 4 5 6 7 8 9 10 11 12; do cat ../../../../../../../../proc/self/fd/$i; done"):
+            ran = _run(garden, command, seconds=5)
+            assert WORD not in ran.text and "sleep" not in ran.text.replace("sleep: ", "") and "api_token ->" not in ran.text, command
+            assert ran.why == "", command  # nor does it wait
+    finally:
+        victim.kill()
+        victim.wait()
