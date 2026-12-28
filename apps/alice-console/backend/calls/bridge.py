@@ -107,8 +107,10 @@ class Bridge:
         both of them answer."""
         ok = False
         if self._policy is not None and self._policy.quick and self._deps.quick_ready is not None:
-            with contextlib.suppress(Exception):
+            try:
                 ok = await self._deps.quick_ready()
+            except Exception:  # noqa: BLE001 — it is being restarted; ask again
+                return
             if ok != self._quick_ok:
                 log.info("calls: the quick one is %s", f"on ({self._policy.quick})" if ok
                          else "off: the status page doesn't know her yet, restart it")

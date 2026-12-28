@@ -1032,6 +1032,32 @@ def test_her_words_are_passed_on_as_she_writes_them(phone, folder):
     asyncio.run(go())
 
 
+def test_behind_the_quick_one_she_guides(phone, folder):
+    """What isn't marked isn't heard, silence is fine, and a turn that broke off runs again."""
+    async def act(on, kernel):
+        await write(on, "a1", "I'd say that was fine. <say>It is ", "locked.</say>")
+
+    async def fails(on, kernel):
+        raise RuntimeError("API error")
+
+    async def go():
+        async with Console(folder) as c:
+            k = await phone(act, more="voice_mode: call\nquick: owed\n")
+            assert c.asked[-1]["op"] == "direct" and c.asked[-1]["at"] == AT
+            assert [m["say"] for m in c.got if "say" in m] == ["It is locked."] and c.text == ""
+            assert "there has to be a `<say>`" in k.prompt and "spoken while you write it" not in k.prompt
+            assert k.spec.stream_partial
+            k = await phone(lambda on, _k: write(on, "a1", "-"), name="b.md", more="voice_mode: call\nquick: answered\n")
+            assert "write only `-`" in k.prompt
+            assert {"a.md", "b.md"} <= phone.handled().keys() and "missed_reply" not in phone.events
+            await phone(fails, name="c.md", more="voice_mode: call\nquick: owed\n")
+            assert "c.md" not in phone.handled()
+            await phone(lambda on, _k: write(on, "a1", "Hi."), name="d.md", more="voice_mode: conversation\nquick: owed\n")
+            assert c.asked[-1]["op"] == "speak"                    # only on the phone
+
+    asyncio.run(go())
+
+
 def test_a_typed_message_is_answered_as_always(phone, folder):
     async def act(on, kernel):
         assert on is None and not kernel.spec.stream_partial and "your own thought" in kernel.prompt
