@@ -375,14 +375,16 @@ CHAT_CALL_NOTE = (
 CHAT_CALL_FOOTER = 'For Speaking: `status-chat{to} "…"` is only for what belongs in writing. It isn\'t read out.'
 
 
-def spoken_over_note(name: str, spoken_over: object) -> str:
+def spoken_over_note(name: str, spoken_over: object, on_call: bool) -> str:
     """What became of her last answer, when they spoke again before it was over
     (``spoken_over`` in the message the console sends)."""
     if not isinstance(spoken_over, dict):
         return ""
     before, by = spoken_over.get("before") or [], spoken_over.get("before_by") or []
     before = [
-        f"{chat_said_by({'from': name, 'voice_mode': 'call', 'speaker': who})}: {str(x).strip()[:MAX_TEXT]}"
+        # In the browser it is their own microphone; on a call it may be anybody.
+        (f"{chat_said_by({'from': name, 'voice_mode': 'call', 'speaker': who})}: " if on_call else "")
+        + str(x).strip()[:MAX_TEXT]
         for x, who in zip(before, [*by, *[""] * len(before)])
         if str(x).strip()
     ]
@@ -1335,7 +1337,7 @@ def render_chat_surface(
         voice_line += f"{chat_call_speaker_note('Jason', speaker, speaker_new or [])}\n"
     elif voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
-    voice_line += spoken_over_note("Jason", spoken_over)
+    voice_line += spoken_over_note("Jason", spoken_over, on_call)
     if reply and reply.get("reply_quote"):
         voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
     tail = "\n".join(
@@ -1421,7 +1423,7 @@ def render_thread_chat_surface(
         voice_line += f"{chat_call_speaker_note(name, speaker, speaker_new or [])}\n"
     elif voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
-    voice_line += spoken_over_note(name, spoken_over)
+    voice_line += spoken_over_note(name, spoken_over, on_call)
     if reply and reply.get("reply_quote"):
         voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
     tail = "\n".join(f"  {chat_said_by(m)}: {m.get('text')}" for m in prior)

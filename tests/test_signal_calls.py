@@ -670,6 +670,14 @@ def test_who_said_what_is_still_unanswered(site):
         assert f"{'kate' if by else 'somebody'} on Jason's phone: one\nsomebody on Jason's phone: two\n" in doc
 
 
+def test_the_browser_keeps_its_own_names(site):
+    server.handle_chat(site, {"key": "k", "text": "three", "input": "voice", "voice_mode": "conversation",
+                              "speaker": "kate", "spoken_over": {"before": ["one"]}})
+    [doc] = [p.read_text() for p in site.surface_dir.glob("*.md")]
+    assert "(Speaker: Kate, identified by voice.)" in doc and "\none\n" in doc
+    assert "'s phone" not in doc and "voice_mode" not in server.read_chat(site)[-1]
+
+
 def test_the_recent_chat_says_who_spoke_on_a_call(site):
     d = {"key": "k", "input": "voice", "voice_mode": "call"}
     for text, who in (("one", {"speaker": "kate"}), ("two", {}), ("three", {"speaker": "unknown"}),
