@@ -118,8 +118,10 @@ class Signal:
 
     def __init__(self, folder: Path) -> None:
         self.folder, self.asked, self.lines, self.left_over = folder, [], {}, []
+        self.says_no_relays = False        # the tunnel notices that itself
         self.answers = True                # does the person pick up when called?
         self.relays = True                 # does it get a list of relay servers? Without, nothing connects
+        self.path = "relay"                # how signal-call-tunnel lets the sound go; None: an old one
         self.dead = 0                      # requests its connection to Signal still fails
         self._w = None
 
@@ -153,6 +155,7 @@ class Signal:
         elif method == "startCall":
             await self.line(900)
             self.event(900, "RINGING_OUTGOING", out=True)
+            self.path_news(900, "RINGING_OUTGOING", out=True)
             if self.answers and self.relays:
                 asyncio.get_running_loop().call_later(0.1, self.event, 900, "CONNECTED", True)
             return {"callId": 900, "state": "RINGING_OUTGOING"}
@@ -176,7 +179,16 @@ class Signal:
     async def ring(self, cid, **who) -> Line:
         line = await self.line(cid)
         self.event(cid, "RINGING_INCOMING", **who)
+        self.path_news(cid, "RINGING_INCOMING", **who)
         return line
+
+    def path_news(self, cid, state, out=False, **who) -> None:
+        """signal-cli passes on what the tunnel says, as the reason of an event."""
+        if self.path:
+            self.event(cid, state, out, reason=f"path_allowed:{self.path}", **who)
+        if self.says_no_relays:                # this once
+            self.relays, self.says_no_relays = True, False
+            self.event(cid, state, out, reason="no_relays", **who)
 
     def end(self, cid, reason) -> None:
         if cid in self.lines:
@@ -699,6 +711,97 @@ def test_if_calling_back_fails_too_she_writes_once(house, quick, why):
             assert h.bridge.call is None
 
     run(go())
+
+
+def test_an_empty_list_is_not_waited_for(house, quick, monkeypatch):
+    monkeypatch.setattr(session, "CONNECT_S", 30)
+
+    async def go():
+        async with house as h:
+            h.signal.relays, h.signal.says_no_relays = False, True
+            await h.signal.ring(7, number=ROBIN)
+            await until(lambda: h.signal.did("hangupCall") == [{"callId": 7}], 1)
+            await until(lambda: h.signal.did("startCall"))
+            await h.answered(h.signal.lines[900])
+            assert h.signal.did("startCall") == [{"recipient": [ROBIN]}]
+
+    run(go())
+
+
+def direct(h, path="direct"):
+    h.policy({**POLICY, "people": [{**p, "path": path} for p in POLICY["people"]]})
+
+
+async def policy_read(h, path="direct"):
+    await until(lambda: h.bridge._policy and h.bridge._policy.people["robin"].path == path)
+
+
+def test_no_direct_way_is_said_in_writing_and_nobody_calls_back(house, quick):
+    async def go():
+        async with house as h:
+            d = Daemon(h.folder)
+            direct(h)
+            await policy_read(h)
+            h.signal.relays, h.signal.path = False, "direct"
+            await h.signal.ring(7, number=ROBIN)
+            await until(lambda: d.told() == [{"op": "no_direct", "person": "robin"}])
+            await asyncio.sleep(1.2)
+            assert h.signal.did("hangupCall") == [{"callId": 7}] and h.signal.did("startCall") == []
+
+    run(go())
+
+
+@pytest.mark.parametrize("tunnel", [None, "relay", "direct_first"])
+@pytest.mark.parametrize("calling", [False, True])
+def test_direct_only_never_becomes_a_relay_without_a_word(house, quick, monkeypatch, caplog, tunnel, calling):
+    """An old signal-call-tunnel doesn't know the setting and would use one."""
+    monkeypatch.setattr(session, "PATH_CHECK_S", 0.3)
+
+    async def go():
+        async with house as h:
+            direct(h)
+            await policy_read(h)
+            h.signal.path, h.signal.answers = tunnel, False
+            if calling:
+                await h.request(op="call", to="robin", opening="Hi")
+            else:
+                await h.signal.ring(7, number=ROBIN)
+            await until(lambda: h.signal.did("hangupCall"), 3)
+            await h.over()
+            assert h.signal.did("acceptCall") == [] and h.bridge._last.reason == "no_direct_program"
+
+    run(go())
+    assert "bin/alice-call-tunnel" in caplog.text
+
+
+@pytest.mark.parametrize("path,over", [("direct", True), ("direct_first", False), ("relay", False)])
+def test_which_way_the_sound_went_is_logged_and_checked(house, caplog, path, over):
+    caplog.set_level(logging.INFO)
+
+    async def go():
+        async with house as h:
+            direct(h, path)
+            await policy_read(h, path)
+            h.signal.path = path
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            h.signal.event(7, "CONNECTED", reason="path:direct")
+            await asyncio.sleep(0.2)
+            assert h.bridge.call is not None
+            h.signal.event(7, "CONNECTED", reason="path:relay")
+            await asyncio.sleep(0.5)
+            assert (h.bridge.call is None) is over
+
+    run(go())
+    assert "path:direct" in caplog.text
+
+
+def test_a_path_nobody_knows_means_no_calls(tmp_path):
+    p = tmp_path / "policy.json"
+    p.write_text(json.dumps({**POLICY, "people": [{**POLICY["people"][0], "path": "straight"}]}))
+    assert bridge.read_policy(p) is None
+    p.write_text(json.dumps(POLICY))                          # from before there was a choice
+    assert {c.path for c in bridge.read_policy(p).people.values()} == {"relay"}
 
 
 def test_they_give_up_first(house, quick):

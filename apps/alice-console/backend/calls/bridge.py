@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .phrases import Phrases, ring_back
-from .session import Call, Caller, Deps
+from .session import PATHS, Call, Caller, Deps
 from .signal_cli import SignalCli, SignalError
 
 log = logging.getLogger("alice-console.calls")
@@ -45,7 +45,8 @@ def read_policy(path: Path) -> Policy | None:
         if d.get("enabled") is not True:
             return None
         return Policy({p["id"]: Caller(id=str(p["id"]), name=str(p["name"]), thread=p.get("thread") or None,
-                                       signal=tuple(str(s) for s in p["signal"] if s))
+                                       signal=tuple(str(s) for s in p["signal"] if s),
+                                       path=PATHS[PATHS.index(p.get("path", "relay"))])
                        for p in d["people"]}, max_s=60 * float(d.get("max_minutes") or 60))
     except FileNotFoundError:
         return None
@@ -158,7 +159,9 @@ class Bridge:
                 self._ringing(cid, ev)
         elif state == "CONNECTED" and mine:
             call.connected(ev.get("inputDeviceName"))
-        elif state == "ENDED":
+        if self.call is not None and self.call.call_id == cid and state != "ENDED":
+            self.call.path_news(str(ev.get("reason") or ""))
+        if state == "ENDED":
             self._seen.discard(cid)
             if mine:
                 call.over(f"signal:{ev.get('reason') or 'ended'}")
@@ -216,15 +219,19 @@ class Bridge:
         self.call = self._last = call
 
         async def run() -> None:
+            ready = True
             try:
-                if not call.outgoing and not await self._server_ready():
+                ready = call.outgoing or await self._server_ready()
+                if not ready:
                     await self._quietly("rejectCall", call.call_id)
                 elif not call.ended:            # they may have given up meanwhile
                     await call.run()
+                elif call.no_line:
+                    await self._quietly("hangupCall", call.call_id)
             finally:
                 if self.call is call:
                     self.call = None
-            if call.no_line and self.call is None and self._listening is not None:
+            if ready and call.no_line and self.call is None and self._listening is not None:
                 self._line_failed(call.who)
 
         self._spawn(run())
@@ -236,6 +243,11 @@ class Bridge:
         from a connection that can be dead without signal-cli knowing, and it asks
         only once per call). They have just asked to talk, so she calls back: once."""
         if self._policy is None or who.id not in self._policy.people:
+            return
+        if who.path == "direct":
+            # Their network has no direct way, and calling back wouldn't find one.
+            log.warning("calls: no direct way to %s's phone; telling them in writing", who.id)
+            self._write_instead(who, "no_direct")
             return
         now = time.monotonic()
         if now - self._rang_back.get(who.id, -RING_BACK_AGAIN_S) < RING_BACK_AGAIN_S:
@@ -257,8 +269,8 @@ class Bridge:
 
         self._spawn(go())
 
-    def _write_instead(self, who: Caller) -> None:
-        if not self._tell(op="no_line", person=who.id):
+    def _write_instead(self, who: Caller, op: str = "no_line") -> None:
+        if not self._tell(op=op, person=who.id):
             log.warning("calls: and there is nobody to write to %s", who.id)
 
     async def _line_is_up(self) -> bool:
