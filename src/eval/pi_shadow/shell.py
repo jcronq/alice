@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Collection, Mapping, Optional, Sequence
 
 from . import confine, seccomp
+from .withheld import without_keys
 
 #: Nothing here can reach the network or start others by a name of its own. That
 #: is for the honest answer; what holds even a hostile program is the box.
@@ -141,7 +142,7 @@ class Shell:
 
 def _told(answer: Mapping[str, Any], programs: Collection[str]) -> Ran:
     cut = answer["cut"]
-    text = f"{answer['head']}\n[…]\n{answer['tail']}" if cut else answer["head"]
+    text = without_keys(f"{answer['head']}\n[…]\n{answer['tail']}" if cut else answer["head"])
 
     def ours(line: str) -> bool:
         """bash's words for a program the box did not start."""

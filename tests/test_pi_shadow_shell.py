@@ -19,6 +19,7 @@ import pytest
 from eval.pi_shadow import compare, shell, shell_box
 from eval.pi_shadow.policy import ClaudePolicy, Policy
 from eval.pi_shadow.shell import Ran, Shell, named_files, shown
+from eval.pi_shadow.withheld import without_keys
 from kernels.session_import.conversation import ToolCall
 
 pytestmark = pytest.mark.skipif(not Shell.available(), reason="needs landlock, seccomp and x86-64")
@@ -610,3 +611,42 @@ def test_no_way_through_the_folders_of_processes(garden) -> None:
     finally:
         victim.kill()
         victim.wait()
+
+
+# Put together here, so that this file has nothing that looks like one.
+_LOOK_LIKE_KEYS = ["sk-" + "ant-api03-" + "Ab1" * 12, "gh" + "p_" + "Ab1" * 12, "AK" + "IA" + "ABCDEFGH12345678", "ey" + "Jhbab12cdefg.ey" + "Jhbab12cdefg." + "Ab1" * 9]
+
+
+def test_a_key_in_an_ordinary_file_is_not_shown(garden) -> None:
+    pem = "-----BEGIN " + "PRIVATE KEY-----\n" + "Ab1" * 20 + "\n-----END " + "PRIVATE KEY-----"
+    lines = [*_LOOK_LIKE_KEYS, pem, "url: https://sam:" + "hunter2hunter@host/x", "password: " + "Ab1" * 7, "api_key = '" + "Ab1" * 7 + "'",
+             "Authorization: Bearer " + "Ab1" * 7]
+    (garden / "notes.yml").write_text("\n".join(lines))
+    text = _run(garden, "cat notes.yml; grep -n BEGIN -A1 notes.yml | tail -1").text
+    assert "Ab1Ab1" not in text and "hunter2" not in text and "ABCDEFGH" not in text
+    assert text.count("[key withheld]") >= len(lines) and "url: https://" in text and "password: [" in text
+    # What only talks about them stays as it is.
+    code = "token = os.environ.get('TOKEN')\nsecret_name=the-long-name-of-a-bed\npassword: see the note\nmax_tokens: 1000000\nhttp://a:80/b@c"
+    (garden / "code.txt").write_text(code)
+    assert _run(garden, "cat code.txt").text == code
+    for part in ("token", "eyJ-", "password=", "-eyJab12-", "Basic ", "https://a:", "sk-", "secret_", "a1", "-----BEGIN PRIVATE KEY-----"):
+        began = time.time()
+        without_keys(part * (320_000 // len(part)))
+        assert time.time() - began < 5, part
+
+
+@pytest.mark.parametrize("name", [
+    ".claude/sessions/a.jsonl", "claude/projects/x/a.txt", "cc/projects/-state-x/a.txt", ".claude/history.jsonl", "copy/0a1b2c3d-1111-2222-3333-0a1b2c3d4e5f.jsonl",
+    "copy/agent-0a1b2c.jsonl", "sm-dispatcher-spawns/a", "secrets/a.txt", ".aws/config", "id_ed25519", ".netrc", "AuthKey_X.p8", ".envrc",
+    "docker-compose.override.yml"])
+def test_more_names_that_are_withheld(garden, name: str) -> None:
+    (garden / name).parent.mkdir(parents=True, exist_ok=True)
+    (garden / name).write_text(WORD)
+    assert WORD not in _run(garden, f"cat {name}; grep -r . .").text
+
+
+@pytest.mark.parametrize("name", ["projects/alice/a.md", "claude/a.txt", "src/tokens.py", "notes/token-budget.md", "tasks/a.jsonl", "keyboard.txt"])
+def test_names_that_are_not(garden, name: str) -> None:
+    (garden / name).parent.mkdir(parents=True, exist_ok=True)
+    (garden / name).write_text("north")
+    assert _run(garden, f"cat {name}").text == "north"

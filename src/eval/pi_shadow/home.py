@@ -230,7 +230,7 @@ def readable_places(home: Home, setup: Setup) -> list[str]:
         str(user / ".local/share/signal-cli/attachments"),
         *_all_but(setup.mind, "config", ".git", "inner"),
         *_all_but(setup.mind / "inner", "state", "status"),
-        *_all_but(state, "speaking.log"),
+        *_all_but(state, "speaking.log", "signal-reactions"),
     ]
 
 
