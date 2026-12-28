@@ -14,12 +14,14 @@ import time
 
 import pytest
 
-from eval.pi_shadow import compare, confine, history, runner
-from eval.pi_shadow.events import Follower, Turn, TurnReader
+from eval.pi_shadow import compare, condense, confine, history, runner, starts, summaries
+from eval.pi_shadow.events import Compaction, Follower, Turn, TurnReader, find_compaction
 from eval.pi_shadow.home import Home, Setup
 from eval.pi_shadow.harness import pi_limits, write_json
 from eval.pi_shadow.policy import Policy, readable, same_call
+from alice_speaking.pipeline.compaction import build_summary_preamble
 from kernels.session_import.conversation import ToolCall
+from prompts import load as load_prompt
 
 from tests.pi_fake_openai import FakeOpenAI, real_pi
 from tests.session_import_fixtures import ClaudeSession
@@ -52,7 +54,7 @@ def _reader() -> TurnReader:
 
 def _feed(*rows: dict) -> list[Turn]:
     reader = _reader()
-    return [t for r in rows if (t := reader.feed(json.dumps(r))) is not None]
+    return [job for r in rows for job in reader.feed(json.dumps(r))]
 
 
 def _signal(turn_id: str = "t1", **over) -> dict:
@@ -66,13 +68,16 @@ def _console(front: str = "", turn_id: str = "t1") -> dict:
     return {"event": "surface_dispatch", "ts": 10.0, "turn_id": turn_id, "surface_id": "x-status-chat.md", "body": body}
 
 
+def _init(turn_id: str, session: str) -> dict:
+    return {"event": "system", "subtype": "init", "turn_id": turn_id, "data": {"session_id": session}}
+
+
 def _end(kind: str = "signal", turn_id: str = "t1") -> dict:
     return {"event": f"{kind}_turn_end", "ts": 20.0, "turn_id": turn_id, "error": None}
 
 
 def test_the_owners_own_turns_count() -> None:
-    init = {"event": "system", "turn_id": "t1", "data": {"session_id": "s1"}}
-    [turn] = _feed(_signal(), init, _end())
+    [turn] = _feed(_signal(), _init("t1", "s1"), _end())
     assert (turn.channel, turn.session_id, turn.started, turn.ended) == ("signal", "s1", 10.0, 20.0)
     assert [t.channel for t in _feed(_console("voice_mode: conversation\nspeaker: probably:sam\n"), _end("surface"))] == ["console"]
 
@@ -150,7 +155,7 @@ def test_a_turn_is_what_was_before_the_prompt_and_what_came_of_it(tmp_path) -> N
     assert past.messages == 6 and not past.cut
     assert "bed 1" not in repr(past.steps) and "bed 2" not in repr(real)
     assert [c.name for c, _, _ in real.calls] == ["Bash", SEND]
-    assert (real.calls[0][1].strip(), real.text, real.joined) == ("bed 1 is dry", "done", 0)
+    assert (real.calls[0][1].strip(), real.text, real.follow_ups) == ("bed 1 is dry", "done", [])
 
 
 def test_the_old_part_never_changes(tmp_path, monkeypatch) -> None:
@@ -285,10 +290,11 @@ def shadow(tmp_path, monkeypatch):
     model = {"id": "m", "name": "m", "reasoning": False, "input": ["text"], "contextWindow": 100_000,
              "maxTokens": 1000, "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}
 
-    def go(server: FakeOpenAI) -> dict:
+    def ready(server: FakeOpenAI, **sessions: ClaudeSession) -> None:
         setup.model_url = server.url
         write_json(home.agent / "models.json", {"providers": {"llm-proxy": {
             "baseUrl": server.url, "api": "openai-completions", "apiKey": "x", "models": [model]}}})
+        write_json(home.agent / "settings.json", {"httpIdleTimeoutMs": "disabled"})
         setup.save(home)
         pi = str(pathlib.Path(real_pi()).resolve())
         src = pathlib.Path(history.__file__).parents[2]
@@ -300,16 +306,21 @@ def shadow(tmp_path, monkeypatch):
         launcher = home.base / "pi"
         launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" -IB "{src}/eval/pi_shadow/launch_pi.py" "$@"\n')
         launcher.chmod(0o700)
-        session = _session(2)
-        for row in session.rows:
-            row["cwd"] = str(cwd)
-        _save(session, home.sessions / "claude-1.jsonl")
-        turn = Turn("t1", "signal", "day 1]", 0.0, 4e9, "claude-1")
-        child = runner.launch(home, turn)
+        for name, session in sessions.items():
+            for row in session.rows:
+                row["cwd"] = str(cwd)
+            _save(session, home.sessions / f"{name}.jsonl")
+
+    def run(job) -> dict:
+        child = runner.launch(home, job)
         assert child.wait(timeout=120) == 0, home.log.read_text()[-2000:]
         return runner.last_record(home)
 
-    go.home, go.cwd = home, cwd
+    def go(server: FakeOpenAI) -> dict:
+        ready(server, one=_session(2))
+        return run(Turn("t1", "signal", "day 1]", 0.0, 4e9, "one"))
+
+    go.home, go.cwd, go.ready, go.run = home, cwd, ready, run
     return go
 
 
@@ -436,7 +447,7 @@ def running(tmp_path, monkeypatch):
 
     def write(*rows: dict) -> None:
         with log.open("a") as fh:
-            fh.writelines(json.dumps(x) + "\n" for x in rows)
+            fh.writelines(json.dumps({"ts": x["ts"], **x}) + "\n" for x in rows)
 
     def finish(outcome: str | None) -> None:
         turn = r.current
@@ -508,7 +519,7 @@ def test_it_stops_when_memory_is_short_or_the_model_stays_away(running, monkeypa
 def test_text_that_was_not_sent_reached_nobody() -> None:
     def record(channel: str, *calls: tuple[str, dict], text: str = "") -> dict:
         return {
-            "outcome": "ran", "error": "", "channel": channel, "history": {"cut_tokens": 0, "needed_from_cut": []},
+            "outcome": "ran", "error": "", "channel": channel, "at": 1, "ran_at": 2, "history": {"cut_tokens": 0, "needed_from_cut": []},
             "speaking": {"text": "", "calls": [], "seconds": 1},
             "pi": {"text": text, "texts": [text], "calls": [{"name": n, "args": a} for n, a in calls], "how": {},
                    "offered": ["bash", SEND], "requests": [], "seconds": 1},
@@ -545,3 +556,330 @@ def test_what_pi_may_open_leaves_out_passwords_and_the_real_answers(tmp_path, mo
     for name in ("mind/config/bridge.env", "mind/inner/state/turns.jsonl", "state/speaking.log",
                  "alice/sandbox/.env", ".ssh/id"):
         assert not can_open(name), name
+
+
+# -- when Speaking condenses her session --------------------------------------
+
+REAL = "1. Active threads\nWater bed 7 on Dec 4, says Robin.\n4. Uncaptured facts\nThe gate code is gate-7731."
+MINE = "1. Active threads\nWater bed 7.\n4. Uncaptured facts\nThe gate code is gate-9999."
+OWN = "## Goal\nKeep the garden.\n## Critical Context\n- gate-7731"
+RECENT = "\n\n---\nRecent turns:\n[Sam] And bed 6?\n\nIt looks dry.\n[alice] Watered.\n\n- all of it"
+
+
+def _rolled(turn_id: str = "compact-1", at: float = 100.0, session: str = "old") -> list[dict]:
+    return [
+        {"event": "context_compaction_start", "ts": at, "turn_id": turn_id},
+        {"event": "context_compaction", "ts": at + 9, "turn_id": turn_id, "summary_len": 1, "previous_session_id": session},
+        {"event": "session_roll", "ts": at + 9, "previous_session_id": session},
+    ]
+
+
+def test_a_compaction_and_the_first_turn_after_it_are_found(tmp_path) -> None:
+    assert _feed(*_rolled()) == [Compaction("compact-1", 100.0, 109.0, "old")]
+    log = tmp_path / "log"
+    late = [{**_signal("t2"), "ts": 120.0}, {**_end(turn_id="t2"), "ts": 130.0}]
+    rows = [_signal(), _end(), *_rolled(), *late, *_rolled("compact-2", 200.0)]
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    job, turn = find_compaction(log, _reader(), "compact-1")
+    assert (job.turn_id, turn.turn_id) == ("compact-1", "t2")
+    job, turn = find_compaction(log, _reader(), "last")
+    assert (job.turn_id, turn) == ("compact-2", None)
+    assert find_compaction(log, _reader(), "compact-9") == (None, None)
+
+
+def test_the_first_turn_runs_from_each_summary_and_is_not_dropped(running, monkeypatch) -> None:
+    monkeypatch.setattr(runner, "MAX_WAITING", 1)
+    now = time.time() - 10
+    running.write(*_rolled(at=now), *_turns("a", "b", "c"))
+    running.step()
+    assert running.launched == ["compact-1"]
+    assert [(t.turn_id, t.variant) for t in running.waiting] == [
+        ("a", ""), ("a", "after-pi-prompt"), ("a", "after-pi-own"), ("c", "")]
+    # What goes wrong with these says nothing about the shadow's health.
+    running.child.returncode = 1
+    running.step()
+    assert not running.recent and running.counts == {"dropped": 1, "condense crashed": 1}
+
+
+def test_the_preamble_is_exchanged_or_taken_out() -> None:
+    for before in ("", "[VAULT CONTEXT]\nbeds\n\n"):
+        for prompt in (_prompt(3), "[SOUL PAGE: garden]\n\nBe kind.\n\n" + _prompt(3)):
+            preamble = build_summary_preamble(REAL, [])
+            text = f"{before}{preamble}{RECENT}\n\n{prompt}"
+            assert starts.with_summary(text, REAL, MINE) == text.replace(REAL, MINE)
+            assert starts.without_preamble(text, REAL) == before + prompt
+            assert starts.without_preamble(f"{preamble}\n\n{prompt}", REAL) == prompt
+    assert starts.without_preamble(_prompt(3), REAL) is None
+    with pytest.raises(starts.NoStart):
+        starts.without_preamble(f"{build_summary_preamble(REAL, [])}{RECENT}\n\nsomething new", REAL)
+
+
+def test_what_is_shared_and_what_is_made_up() -> None:
+    source = summaries.Text("Robin waters on 2026-12-04. The code gate-7731 is in ~/garden/notes.md, 1,250 litres.")
+    real = "1. Active threads — on December 4th we ask Robin. See ~/garden/notes.md."
+    text = ("**1. Active Threads**\n\nOn Dec 4 we ask Robin and then Quentin about gate-7731, "
+            "1250 litres and 77 beds. See /home/x/garden/notes.md and /etc/beds.conf.\n\n"
+            "<read-files>\na\nb\n</read-files>")
+    numbers, words = summaries.measure(
+        text, headings=["Active threads", "Uncaptured facts"], source=source, system=summaries.Text("Quentin"), real=real)
+    assert words["not_in_session"] == {
+        "dates": [], "paths": ["etc/beds.conf"], "ids": [], "numbers": ["77"], "names": ["quentin"]}
+    assert numbers["of_them_in_system_prompt"] == 1 and numbers["headings"] == "1/2"
+    assert numbers["files_listed"] == {"read-files": 2}
+    assert numbers["real_ones_here"] == "3/3" and words["only_here"]["ids"] == ["gate-7731"]
+
+
+def test_the_headings_are_those_of_the_prompt() -> None:
+    headings = summaries.asked_headings(load_prompt("speaking.compact"))
+    assert len(headings) == 4 and headings[0] == "Active threads"
+    assert load_prompt("speaking.compact").startswith(condense.MARKER)
+
+
+def test_questions_need_an_answer_from_the_session() -> None:
+    reply = """Here you are:
+{"kind": "state", "question": "Which code has the gate?", "answer": "gate-7731"}
+{"kind": "state", "question": "Who has the key?", "answer": "Quentin"}
+{"kind": "state", "question": "Is it gate-7731?", "answer": "gate-7731"}
+{"kind": "promise", "question": "Which bed gets water?", "answer": "bed 7"}"""
+    questions = summaries.read_questions(reply, "The code is gate-7731. Water bed 7!", 9)
+    assert [q["answer"] for q in questions] == ["gate-7731", "bed 7"]
+    given = summaries.read_answers("1. It is Gate-7731.\n**2.** unknown", questions)
+    assert [g["verdict"] for g in given] == ["right", "unknown"]
+
+
+def _long_session() -> ClaudeSession:
+    s = ClaudeSession()
+    for n in range(30):
+        s.user(_prompt(n))
+        s.reply(f"m{n}", {"type": "tool_use", "id": f"c{n}", "name": "Read", "input": {"file_path": f"/beds/{n}.md"}})
+        s.result(f"c{n}", f"bed {n} is dry, gate-7731 " + "x" * 4000)
+        s.reply(f"n{n}", {"type": "text", "text": f"Robin waters bed {n}."})
+    s.user(load_prompt("speaking.compact"))
+    s.reply("z", {"type": "text", "text": REAL})
+    return s
+
+
+@needs_pi
+def test_pi_condenses_the_same_session_in_both_ways(shadow) -> None:
+    new = ClaudeSession()
+    new.user(f"{build_summary_preamble(REAL, [])}{RECENT}\n\n{_prompt(40)}")
+    new.reply("a", {"type": "text", "text": "Bed 40 is fine."})
+    new.user(_prompt(41))
+    new.reply("b", {"type": "text", "text": "So is 41."})
+    question = json.dumps({"kind": "state", "question": "Which code has the gate?", "answer": "gate-7731"})
+    answers = [{"text": f"1. {a}"} for a in ("gate-7731", "gate-9999", "gate-7731", "unknown")]
+    # pi cuts inside a turn here, so it asks twice.
+    script = [{"text": MINE}, {"text": question}, {"text": OWN}, {"text": "## Original Request\nBeds."}, *answers]
+    with FakeOpenAI(script) as server:
+        shadow.ready(server, old=_long_session(), new=new)
+        record = shadow.run(Compaction("compact-1", 0.0, 4e9, "old"))
+        assert record["outcome"] == "ran", record["error"]
+        asked = [r["messages"] for r in server.requests]
+        assert len(asked) == 8
+
+        # The same messages and the same request as Speaking had.
+        assert asked[0][-1]["role"] == "user" and "Active threads" in repr(asked[0][-1])
+        assert "bed 0 is dry" in repr(asked[0]) and "Water bed 7 on" not in repr(asked[:4])
+        assert asked[1][:-1] == asked[0][:-1]
+        # pi's own: one text, long results cut, the newest part left out.
+        own = repr(asked[2])
+        assert "context summarization assistant" in own and "more characters truncated" in own
+        assert "bed 0 is dry" in own and "bed 29 is dry" not in own and "(not sent)" not in repr(asked)
+
+        methods = record["methods"]
+        assert methods["pi-own"]["set_off_by"] == "threshold" and methods["pi-own"]["requests"] == 2
+        kept, gone = methods["pi-own"]["messages_kept"], methods["pi-own"]["messages_condensed"]
+        assert kept + gone == record["history"]["messages"] == 120 and 0 < kept < 90
+        assert methods["pi-own"]["results_shortened"]["shortened"] == methods["pi-own"]["results_shortened"]["results"]
+        assert methods["pi-prompt"]["summary"]["not_in_session"]["ids"] == 1
+        assert methods["pi-own"]["summary"]["not_in_session"]["ids"] == 0
+        assert methods["pi-own"]["files"]["readFiles"] in (gone // 4, gone // 4 + 1)
+        right = {m: a["right"] for m, a in record["answers"].items()}
+        assert right == {"speaking": 1, "pi-prompt": 0, "pi-own": 1, "pi-own-with-kept": 0}
+
+        # No text in the record or the report; the files are private.
+        shown = json.dumps(record) + condense.report(shadow.home)
+        assert not any(w in shown for w in ("gate-", "Robin", "garden"))
+        files = [p for p in shadow.home.condensed.rglob("*") if p.is_file()]
+        assert len(files) == 8 and {p.stat().st_mode & 0o077 for p in files} == {0}
+        assert "reserveTokens" not in (shadow.home.agent / "settings.json").read_text()
+        assert not list(shadow.home.run.glob("sessions/*.jsonl"))
+
+        # The next turn, from each of them.
+        seen = {}
+        for start in ("", "pi-prompt", "pi-own"):
+            for marker in ("day 40]", "day 41]"):
+                turn = Turn("t", "signal", marker, 0.0, 4e9, "new", start=start)
+                assert shadow.run(turn)["outcome"] == "ran"
+                seen[start, marker] = [m for m in server.requests[-1]["messages"] if m["role"] != "system"]
+    for marker in ("day 40]", "day 41]"):
+        hers, prompt, pis = (repr(seen[s, marker]) for s in ("", "pi-prompt", "pi-own"))
+        assert "gate-7731" in hers and "Water bed 7 on" in hers
+        assert "gate-9999" in prompt and "Water bed 7 on" not in prompt and "It looks dry" in prompt
+        assert "Keep the garden" in pis and "bed 29 is dry" in pis and "bed 0 is dry" not in pis
+        assert "Water bed 7 on" not in pis and "It looks dry" not in pis and "What about bed 40?" in pis
+        assert all(("Bed 40 is fine" in t) == (marker == "day 41]") for t in (hers, prompt, pis))
+
+
+@needs_pi
+def test_no_summary_is_recorded_as_a_failure(shadow) -> None:
+    """Too short for pi to condense; the prompt is not sent instead."""
+    short = _session(2)
+    short.user(load_prompt("speaking.compact"))
+    short.reply("z", {"type": "text", "text": REAL})
+    with FakeOpenAI([{"text": MINE}, {"text": "no idea"}]) as server:
+        shadow.ready(server, old=short)
+        record = shadow.run(Compaction("compact-1", 0.0, 4e9, "old"))
+        assert len(server.requests) == 2
+        assert record["outcome"] == "error" and "pi-own" in record["error"]
+        assert record["methods"]["pi-prompt"]["summary"]["words"] and record["answers"] == {}
+        turn = shadow.run(Turn("t", "signal", "day 1]", 0.0, 4e9, "old", start="pi-own"))
+        assert turn["outcome"] == "not_run" and turn["variant"] == "after-pi-own"
+
+
+# -- every message gets a try ------------------------------------------------
+
+JOINED = "--- Sam sent a follow-up message while you were working on this turn ---\nSam: And bed {}?"
+
+
+def _drained(ts: float, channel: str = f"signal:{OWNER}", count: int = 1) -> dict:
+    return {"event": "mid_turn_drained", "ts": ts, "channel": channel, "count": count, "entry_ids": []}
+
+
+def test_follow_ups_belong_to_his_turn_or_get_their_own() -> None:
+    reader = _reader()
+    rows = [
+        _signal("t1"), _init("t1", "s"), _drained(15.0, count=2), _end(turn_id="t1"),
+        # A finished job's turn: nobody's, but he wrote into it, twice.
+        _init("job", "s"), _drained(30.0), _drained(31.0, "inject:status-chat"), _drained(32.0, "signal:+15550199"),
+        {"event": "result", "ts": 40.0, "turn_id": "job", "session_id": "s"},
+        _signal("t2"), _init("t2", "s"), {"event": "daemon_start", "ts": 50.0},
+        _signal("t3", group_id="g"), {"event": "cli_turn_start", "ts": 60.0, "turn_id": "t4", "display_name": "Sam"},
+    ]
+    turns = [job for r in rows for job in reader.feed(json.dumps(r))]
+    assert [(t.turn_id, t.channel, t.ended, t.session_id, t.error) for t in turns] == [
+        ("t1", "signal", 20.0, "s", None), ("job-f1", "signal", 40.0, "s", None),
+        ("job-f2", "console", 40.0, "s", None), ("t2", "signal", 50.0, "s", "cut off")]
+    records = [
+        {"turn_id": "t1", "outcome": "ran", "pi": {}, "follow_ups": [{"messages": 1, "after_reply": 1, "how": "joined"}]},
+        {"turn_id": "job-f1", "outcome": "dropped"},
+    ]
+    assert compare.tally(reader.messages, records, waiting={"t2"}) == (
+        "his messages: 8 = ran 1, dropped 1, NOT TRIED 1, waiting 1, left out (in a group) 1, "
+        "left out (typed in a terminal) 1, joined pi's turn 1, joined, NOT GIVEN to pi 1")
+
+
+def _with_follow_ups() -> ClaudeSession:
+    """Two came into his turn, after the first and the second reply; before
+    that one into a turn that is not his."""
+    s = ClaudeSession()
+    s.user("[Internal] The job is done.")
+    s.reply("j", {"type": "tool_use", "id": "j1", "name": "Bash", "input": {"command": "look"}})
+    s.result("j1", "all planted")
+    s.note(type="hook_additional_context", content=[JOINED.format(8)], hookEvent="PostToolUse")
+    s.reply("k", {"type": "text", "text": "Bed 8 too."})
+    s.user(_prompt(1))
+    for n in (1, 2):
+        s.reply(f"m{n}", {"type": "tool_use", "id": f"c{n}", "name": "Bash", "input": {"command": f"bed {n}"}})
+        s.result(f"c{n}", "dry")
+        s.note(type="hook_additional_context", content="[auto-task] for the harness", hookEvent="PreToolUse")
+        s.note(type="hook_additional_context", content=[JOINED.format(n + 1)], hookEvent="PostToolUse")
+    s.reply("z", {"type": "text", "text": "Both dry."})
+    return s
+
+
+def test_follow_ups_are_found_in_the_session(tmp_path) -> None:
+    path = _save(_with_follow_ups(), tmp_path / "s.jsonl")
+    real = history.speaking_turn(_place(path, 1))
+    assert real.follow_ups == [(1, JOINED.format(2)), (2, JOINED.format(3))]
+    at = history.to_ms("2026-12-01T10:00:04Z") / 1000
+    place = history.find_follow_up(path, at=at)
+    assert place is not None and place.prompt == JOINED.format(8)
+    assert "all planted" in repr(history.history_before(place).steps)
+    assert history.speaking_turn(place).text == "Bed 8 too."
+    assert history.find_follow_up(path, at=at + 99) is None
+
+
+@needs_pi
+def test_pi_gets_follow_ups_in_its_running_turn(shadow) -> None:
+    def slow(step: dict):
+        def answer(_body: dict) -> dict:
+            time.sleep(0.4)  # a model that thinks; the message is handed over meanwhile
+            return step
+        return answer
+
+    look = {"tools": [("read", {"path": "keep.txt"})]}
+    turn = Turn("t1", "signal", "day 1]", 0.0, 4e9, "one")
+    with FakeOpenAI([slow(look), slow(look), slow({"text": "Fine."})]) as server:
+        shadow.ready(server, one=_with_follow_ups())
+        record = shadow.run(turn)
+        assert [f["how"] for f in record["follow_ups"]] == ["joined", "joined"], record["error"]
+        assert [f["after_reply"] for f in record["follow_ups"]] == [1, 2]
+        assert ["And bed 2?" in repr(r["messages"]) for r in server.requests] == [False, True, True]
+        assert ["And bed 3?" in repr(r["messages"]) for r in server.requests] == [False, False, True]
+        assert record["speaking"]["joined_messages"] == 2
+    # pi is done after one reply: the second comes behind its answer.
+    with FakeOpenAI([slow({"text": "Fine."}), slow({"text": "Bed 2 too."}), slow({"text": "And 3."})]) as server:
+        shadow.ready(server, one=_with_follow_ups())
+        record = shadow.run(turn)
+        assert [f["how"] for f in record["follow_ups"]] == ["after", "after"], record["error"]
+        assert record["pi"]["texts"] == ["Fine.", "Bed 2 too.", "And 3."]
+        last = repr(server.requests[-1]["messages"])
+        assert last.count("And bed 2?") == last.count("And bed 3?") == 1
+    # One that came into another turn runs by itself, from that moment.
+    at = history.to_ms("2026-12-01T10:00:04Z") / 1000
+    with FakeOpenAI([{"text": "ok"}]) as server:
+        shadow.ready(server, one=_with_follow_ups())
+        record = shadow.run(Turn("job-f1", "signal", "follow-up", at, at + 9, "one"))
+        assert record["outcome"] == "ran" and record["alone"]
+        assert "all planted" in repr(server.requests[0]["messages"]) and "Bed 8 too" not in repr(server.requests)
+        assert "And bed 8?" in repr(server.requests[0]["messages"][-1])
+
+
+@needs_pi
+def test_a_turn_from_a_summary_instead_of_the_session(shadow) -> None:
+    log = shadow.home.base.parent / "inner" / "state" / "speaking-turns.jsonl"
+    log.parent.mkdir(parents=True)
+    old = {"sender_number": OWNER, "sender_name": "Sam"}
+    log.write_text("".join(json.dumps({**old, **r}) + "\n" for r in (
+        {"ts": 5.0, "inbound": "Is it dry?", "outbound": "Quite dry."},
+        {"ts": 9e9, "inbound": "Later?", "outbound": "Much later."})))
+    with FakeOpenAI([{"text": MINE}, {"text": "ok"}]) as server:
+        shadow.ready(server, one=_session(2))
+        record = shadow.run(Turn("t1", "signal", "day 1]", 10.0, 4e9, "one", start="summary"))
+        assert record["outcome"] == "ran" and record["variant"] == "after-summary", record["error"]
+        first, second = (repr(r["messages"]) for r in server.requests)
+    assert "bed 0 is dry" in first and "Active threads" in first
+    assert "gate-9999" in second and "Quite dry" in second and "What about bed 1?" in second
+    assert "bed 0 is dry" not in second and "Much later" not in second
+
+
+def test_a_file_that_changed_since_is_noted(tmp_path) -> None:
+    for name, at in (("old", 100), ("new", 300)):
+        (tmp_path / name).write_text("x")
+        os.utime(tmp_path / name, (at, at))
+    policy = Policy(offered=["read", "ls"], cwd=str(tmp_path), as_of=200.0)
+    for name, args in (("read", {"path": "old"}), ("read", {"path": "new"}), ("ls", {"path": "."})):
+        assert policy.gate(name, args) is None
+    assert [c.changed for c in policy.calls] == [False, True, None]
+
+
+def test_after_a_restart_it_does_what_it_missed(running) -> None:
+    now = time.time()
+    rows = _turns("before", "done", "stopped", "missed")
+    for n, row in enumerate(rows):
+        row["ts"] = now - 100 + n
+    running.write(*rows)
+    list(running.follower.lines())
+    for turn_id, at, error in (("done", now - 98, ""), ("stopped", now - 96, runner.STOPPED)):
+        running.home.append({"turn_id": turn_id, "variant": "", "outcome": "x", "error": error, "at": at})
+    running.catch_up()
+    assert [t.turn_id for t in running.waiting] == ["stopped", "missed"]
+    running.write(*_turns("next"))
+    running.step()
+    assert running.launched == ["stopped"] and [t.turn_id for t in running.waiting] == ["missed", "next"]
+
+
+def test_two_words_with_a_slash_are_no_path() -> None:
+    found = summaries.specifics("on chat/voice see docs/a.md, ~/x, /etc/beds, notes.md.")
+    assert found["paths"] == {"docs/a.md", "x", "etc/beds", "notes.md"}

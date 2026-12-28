@@ -50,6 +50,8 @@ class Call:
     how: str  # "real" | "replayed" | "simulated" | "denied"
     result: str = ""
     call_id: str = ""
+    #: A file that was read: did it change after Speaking's turn began?
+    changed: Optional[bool] = None
 
 
 def _text(text: str) -> dict[str, Any]:
@@ -135,9 +137,15 @@ class Policy:
         speaking: Sequence[tuple[ToolCall, str, bool]] = (),
         sender: Collection[str] = (),
         lookups: Optional[Mapping[str, Lookup]] = None,
+        closed: bool = False,
+        as_of: float = 0.0,
     ) -> None:
         #: The tools this run declares; nothing else is let through.
         self.offered = frozenset(offered)
+        #: The tools are declared as always, but none may be used.
+        self._closed = closed
+        #: When Speaking's turn began. pi reads files as they are now.
+        self._as_of = as_of
         self._cwd = cwd
         self._speaking = list(speaking)
         self._sender = sender
@@ -154,12 +162,20 @@ class Policy:
         if reason:
             self.calls.append(Call(name, args, "denied", reason, call_id))
         elif name in PI_READS:
-            self.calls.append(Call(name, args, "real", "", call_id))
+            self.calls.append(Call(name, args, "real", "", call_id, self._changed(args.get("path"))))
         return reason
+
+    def _changed(self, path: Any) -> Optional[bool]:
+        full = os.path.join(self._cwd, os.path.expanduser(str(path or ".").removeprefix("@")))
+        if not self._as_of or not os.path.isfile(full):
+            return None
+        return os.stat(full).st_mtime > self._as_of
 
     def _refuse(self, name: str, args: dict[str, Any]) -> Optional[str]:
         if name not in self.offered:
             return f"Tool {name} not found"
+        if self._closed:
+            return "No tools now. Answer from the conversation."
         if name in PI_READS:
             return None if readable(args.get("path"), self._cwd) else "Not readable."
         if name in PI_ACTS:

@@ -6,11 +6,28 @@ import argparse
 import json
 import sys
 import time
+from dataclasses import replace
+from typing import Any, Optional
 
-from . import runner
-from .compare import measure, report
-from .events import find
-from .home import EVENT_LOG, Home, SetupError, prepare
+from . import condense, runner
+from .compare import latest, measure, report, tally
+from .events import Job, find, find_compaction, read_since
+from .home import EVENT_LOG, Home, Setup, SetupError, prepare
+from .starts import PI_OWN, PI_PROMPT, SUMMARY
+
+
+def messages(home: Home, since: float) -> str:
+    """The owner's messages since then against pi's tries."""
+    try:
+        reader = Setup.load(home).reader()
+        state = json.loads(home.state.read_text())
+    except (OSError, ValueError):
+        return "his messages: not known before the first start"
+    read_since(EVENT_LOG, reader, since)
+    waiting = reader.running()
+    if runner.is_running(home):
+        waiting |= {*state.get("waiting_ids", ()), state["current"]}
+    return tally(reader.messages, latest(home.records()), waiting)
 
 
 def status(home: Home) -> str:
@@ -29,13 +46,16 @@ def status(home: Home) -> str:
         lines.append(f"busy with {state['current']} for {time.time() - state['current_since']:.0f} s")
     counts = "  ".join(f"{k} {v}" for k, v in state["counts"].items()) or "none yet"
     lines.append(f"turns since the start: {counts}; waiting: {state['waiting']}")
+    lines.append(f"since the start, {messages(home, state['started'])}")
     versions = state["versions"]
     lines.append("  ".join(f"{k} {versions[k]}" for k in ("pi", "alice", "pi_model", "system_prompt")))
     lines.append(f"memory {runner.memory_gb():.0f} GB free; records in {home.turns}")
     return "\n".join(lines)
 
 
-def replay(home: Home, turn_id: str, newest: int | None, variant: str) -> int:
+def replay(
+    home: Home, turn_id: str, newest: Optional[int], variant: str, from_summary: bool = False
+) -> int:
     """One past turn, now. Prints its numbers."""
     if runner.is_running(home):
         print("stop the shadow first: they would share the model and its files", file=sys.stderr)
@@ -45,16 +65,57 @@ def replay(home: Home, turn_id: str, newest: int | None, variant: str) -> int:
     if turn is None:
         print("the event log has no such turn, or it was not a private one", file=sys.stderr)
         return 1
-    child = runner.launch(home, turn, newest=newest, variant=variant)
+    if from_summary:
+        turn, variant = replace(turn, start=SUMMARY), variant or "from-summary"
+    record = _run(home, turn, newest=newest, variant=variant or "replay")
+    if record is None:
+        return 1
+    _print(record)
+    return 0
+
+
+def replay_condensing(home: Home, turn_id: str, *, again: bool) -> int:
+    """A past time Speaking condensed her session, then the owner's first turn
+    after it from each of the three summaries."""
+    if runner.is_running(home):
+        print("stop the shadow first: they would share the model and its files", file=sys.stderr)
+        return 1
+    setup = prepare(home)
+    job, turn = find_compaction(EVENT_LOG, setup.reader(), turn_id)
+    if job is None:
+        print("the event log has no such compaction", file=sys.stderr)
+        return 1
+    if again or not (home.condensed / job.turn_id / "record.json").is_file():
+        if _run(home, job) is None:
+            return 1
+    print(condense.report(home, job.turn_id))
+    if turn is None:
+        print("no turn of the owner's since then")
+        return 0
+    for start, variant in (("", "after-speaking"), (PI_PROMPT, ""), (PI_OWN, "")):
+        record = _run(home, replace(turn, start=start), variant=variant)
+        if record is None:
+            return 1
+        print(f"\nthe first turn, {record['variant']}: ", end="")
+        _print(record)
+    return 0
+
+
+def _run(home: Home, job: Job, **options: Any) -> Optional[dict[str, Any]]:
+    child = runner.launch(home, job, **options)
     try:
         child.wait()
     except KeyboardInterrupt:
         runner.stop_child(child)
-        return 1
+        return None
     record = runner.last_record(home)
-    if child.returncode or not record or record["turn_id"] != turn_id:
+    if child.returncode or not record or record["turn_id"] != job.turn_id:
         print(f"it crashed; see {home.log}", file=sys.stderr)
-        return 1
+        return None
+    return record
+
+
+def _print(record: dict[str, Any]) -> None:
     print(record["outcome"], record["error"])
     if "pi" in record:
         shown = {k: v for k, v in record["history"].items() if k != "needed_from_cut"}
@@ -63,7 +124,6 @@ def replay(home: Home, turn_id: str, newest: int | None, variant: str) -> int:
             first = r["first"] - r["started"] if r["first"] else -1
             total = r["ended"] - r["started"] if r["ended"] else -1
             print(f"request: first token {first:.1f} s, all {total:.1f} s, {r['usage']} {r['stop']}")
-    return 0
 
 
 def main() -> int:
@@ -82,7 +142,16 @@ def main() -> int:
     again = sub.add_parser("replay", help="run one past turn")
     again.add_argument("turn_id")
     again.add_argument("--newest", type=int, help="with only about this many tokens of history")
-    again.add_argument("--variant", default="replay", help="name to keep it apart in compare")
+    again.add_argument("--variant", help="name to keep it apart in compare")
+    again.add_argument(
+        "--from-summary", action="store_true",
+        help="pi condenses the session first and answers from that: how much is imitation of Speaking?",
+    )
+    past = sub.add_parser("condense", help="run one past time Speaking condensed her session")
+    past.add_argument("turn_id", help="compact-…, or last")
+    past.add_argument("--again", action="store_true", help="also when its summaries are there already")
+    shown = sub.add_parser("condensed", help="the summaries in numbers, and where to read them")
+    shown.add_argument("turn_id", nargs="?")
     sub.add_parser("serve")
     args = parser.parse_args()
 
@@ -91,21 +160,28 @@ def main() -> int:
         if args.command == "serve":
             return runner.serve(home)
         if args.command == "replay":
-            return replay(home, args.turn_id, args.newest, args.variant)
-        if args.command == "start":
+            return replay(home, args.turn_id, args.newest, args.variant, args.from_summary)
+        if args.command == "condense":
+            return replay_condensing(home, args.turn_id, again=args.again)
+        if args.command == "condensed":
+            print(condense.report(home, args.turn_id))
+        elif args.command == "start":
             print(runner.start(home))
         elif args.command == "stop":
             print(runner.stop(home))
         elif args.command == "status":
             print(status(home))
         else:
-            records = [r for r in home.records() if r.get("variant", "") == args.variant]
+            records = [r for r in latest(home.records()) if r.get("variant", "") == args.variant]
             records = records[-args.last :] if args.last else records
             if args.json:
                 for r in records:
                     numbers = measure(r) if "pi" in r else {}
                     print(json.dumps({"turn_id": r["turn_id"], "outcome": r["outcome"], **numbers}))
             else:
+                live = [r["at"] for r in records if r["ran_at"] - r["at"] < 86400]
+                if live and not args.variant:
+                    print(f"since the first of these, {messages(home, min(live))}")
                 print(report(records, variant=None))
     except SetupError as exc:
         print(f"not started: {exc}", file=sys.stderr)

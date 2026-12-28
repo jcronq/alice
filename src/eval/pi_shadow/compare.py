@@ -6,8 +6,9 @@ from __future__ import annotations
 import re
 import statistics
 from collections import Counter
-from typing import Any, Iterable, Optional
+from typing import Any, Collection, Iterable, Optional
 
+from .events import Message
 from .policy import REACT, SEND, as_claude
 
 #: Calls that serve the harness, not the request.
@@ -74,9 +75,50 @@ def measure(record: dict[str, Any]) -> dict[str, Any]:
         "cached_share": round(requests[0]["usage"]["cached"] / sizes[0], 3) if sizes and sizes[0] else None,
         "read_tokens": sum(r["usage"]["read"] for r in requests),
         "written_tokens": sum(r["usage"]["written"] for r in requests),
+        # pi reads files later than Speaking did.
+        "later_s": round(record["ran_at"] - record["at"]),
+        "files_read": sum(c.get("changed") is not None for c in pi.get("answers", ())),
+        "files_changed_since": sum(bool(c.get("changed")) for c in pi.get("answers", ())),
         "cut_tokens": record["history"]["cut_tokens"],
         "needed_from_cut": len(record["history"]["needed_from_cut"]),
     }
+
+
+def latest(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The last try of each turn: one that was stopped is done again."""
+    last = {(r["turn_id"], r.get("variant", "")): r for r in records}
+    return list(last.values())
+
+
+def tally(
+    messages: Iterable[Message], records: Iterable[dict[str, Any]], waiting: Collection[str] = ()
+) -> str:
+    """All messages of the owner in the event log, against what became of them.
+    Counted from the log, not from what the runner believes."""
+    by_turn = {r["turn_id"]: r for r in records if not r.get("variant")}
+    counts: Counter[str] = Counter()
+    joined: Counter[str] = Counter()
+    for m in messages:
+        r = by_turn.get(m.turn_id)
+        if m.left_out:
+            counts[f"left out ({m.left_out})"] += m.count
+        elif m.turn_id in waiting:
+            counts["waiting"] += m.count
+        elif r is None:
+            counts["NOT TRIED"] += m.count
+        elif m.joined and "pi" in r:
+            joined[m.turn_id] += m.count
+        else:
+            counts[r["outcome"]] += m.count
+    for turn_id, count in joined.items():
+        for f in by_turn[turn_id].get("follow_ups") or []:
+            if f["how"]:
+                counts["joined pi's turn" if f["how"] == "joined" else "joined after pi's answer"] += f["messages"]
+                count -= f["messages"]
+        if count > 0:
+            counts["joined, NOT GIVEN to pi"] += count
+    parts = ", ".join(f"{k} {v}" for k, v in counts.most_common())
+    return f"his messages: {sum(counts.values())} = {parts or 'none'}"
 
 
 def _share(rows: list[dict[str, Any]], key: str) -> str:
@@ -126,6 +168,12 @@ def report(records: Iterable[dict[str, Any]], *, variant: Optional[str] = "") ->
         f"  of it from the cache    {_middle(rows, 'cached_share')}",
         f"  history cut             {_share(rows, 'cut_tokens')}, needed something from there: "
         f"{_share(rows, 'needed_from_cut')}",
+    ]
+    read, changed = (sum(r[k] for r in rows) for k in ("files_read", "files_changed_since"))
+    lines += [
+        f"  later than Speaking, s  {_middle(rows, 'later_s')}",
+        f"  files read              {read}, changed since then {changed} "
+        f"(in {sum(bool(r['files_changed_since']) for r in rows)} turns)",
     ]
     how = Counter[str]()
     for r in rows:

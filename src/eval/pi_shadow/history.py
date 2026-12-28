@@ -23,7 +23,7 @@ import pathlib
 import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from kernels.session_import.claude_code import ClaudeCodeReader
 from kernels.session_import.conversation import (
@@ -60,7 +60,9 @@ class Place:
 class SpeakingTurn:
     text: str  # the last thing said; on Signal nobody reads it
     calls: list[tuple[ToolCall, str, bool]]  # call, result, is_error
-    joined: int  # messages that came in while the turn ran
+    #: What the owner wrote while the turn ran, as it was put to her, and after
+    #: how many of her replies.
+    follow_ups: list[tuple[int, str]]
 
 
 @dataclass
@@ -89,26 +91,65 @@ def _prompt_of(row: dict[str, Any]) -> Optional[str]:
     return content if isinstance(content, str) and content else None
 
 
+#: The daemon's heading over messages that join a running turn. Other notes that
+#: are stored the same way are not his.
+_FOLLOW_UP = re.compile(r"^--- .{1,60} sent (?:a|(\d+)) (?:follow-up message|mid-turn correction)", re.M)
+
+
+def follow_up_count(text: str) -> int:
+    return sum(int(m[1] or 1) for m in _FOLLOW_UP.finditer(text))
+
+
+def _follow_up_of(row: dict[str, Any]) -> Optional[str]:
+    if row.get("type") != "attachment" or row.get("isSidechain"):
+        return None
+    note = row.get("attachment") or {}
+    if note.get("type") != "hook_additional_context":
+        return None
+    content = note.get("content")
+    text = "\n".join(map(str, content)) if isinstance(content, list) else str(content or "")
+    return text if _FOLLOW_UP.search(text) else None
+
+
+def find_follow_up(path: pathlib.Path, *, at: float) -> Optional[Place]:
+    """What joined a running turn at that time. Everything before it, the
+    beginning of that turn too, is its history."""
+    return _find(path, b'"attachment"', _follow_up_of, lambda _text, when: abs(when - at) <= 5)
+
+
 def find_turn(path: pathlib.Path, *, marker: str, after: float, before: float) -> Optional[Place]:
     """The prompt with ``marker`` in it that was written between two times."""
+    return _find(
+        path, b'"user"', _prompt_of, lambda text, when: after - 1 <= when <= before + 1 and marker in text
+    )
+
+
+def _find(
+    path: pathlib.Path,
+    mark: bytes,
+    read: Callable[[dict[str, Any]], Optional[str]],
+    wanted: Callable[[str, float], bool],
+) -> Optional[Place]:
     found: Optional[tuple[int, str, str]] = None
     at = 0
     with path.open("rb") as fh:
         for line in fh:
             start, at = at, at + len(line)
-            if b'"user"' not in line or not line.endswith(b"\n"):
+            if (b'"user"' if found else mark) not in line or not line.endswith(b"\n"):
                 continue
             try:
                 row = json.loads(line)
             except ValueError:
                 continue
-            prompt = _prompt_of(row) if isinstance(row, dict) else None
+            if not isinstance(row, dict):
+                continue
+            prompt = _prompt_of(row) if found else read(row)
             if prompt is None:
                 continue
             if found:
                 return Place(path, found[0], start, found[1], found[2])
             when = to_ms(row.get("timestamp")) / 1000
-            if after - 1 <= when <= before + 1 and marker in prompt:
+            if wanted(prompt, when):
                 found = (start, str(row["uuid"]), prompt)
     return Place(path, found[0], at, found[1], found[2]) if found else None
 
@@ -126,15 +167,17 @@ def speaking_turn(place: Place) -> SpeakingTurn:
     begin = next((i for i, m in enumerate(messages) if m.id == place.uuid), None)
     if begin is None:
         raise SessionImportError("the turn is not part of the conversation any more")
-    text, calls, joined = "", [], 0
+    text, calls, follow_ups, replies = "", [], [], 0
     for step in steps(messages[begin + 1 :], Counter()):
         if step[0].role == "user":
-            joined += 1
+            if _FOLLOW_UP.search(said := _plain(step[0])):
+                follow_ups.append((replies, said))
             continue
+        replies += 1
         text = _plain(step[0]) or text
         for call, result in zip(step[0].calls, step[1:]):
             calls.append((call, _plain(result), result.is_error))
-    return SpeakingTurn(text, calls, joined)
+    return SpeakingTurn(text, calls, follow_ups)
 
 
 def history_before(
@@ -259,6 +302,11 @@ def _all_text(all_steps: list[Step]) -> str:
                 elif isinstance(b, ToolCall):
                     parts.append(json.dumps(b.args, ensure_ascii=False))
     return "\n".join(parts)
+
+
+def source_text(history: History) -> str:
+    """All pi can know of the session."""
+    return f"{history.summary}\n{_all_text(history.cut)}\n{_all_text(history.steps)}"
 
 
 def needed_from_cut(history: History, prompt: str, turn: SpeakingTurn) -> list[str]:

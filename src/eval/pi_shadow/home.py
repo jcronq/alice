@@ -41,6 +41,7 @@ class Home:
         self.base = base
         self.run = base / "run"  # one turn's files, removed after it
         self.turns = base / "turns"
+        self.condensed = base / "condensed"  # one directory each time (:mod:`.condense`)
         self.agent = base / "pi-agent"  # pi's own config directory
         self.pi = base / f"pi-{PI_VERSION}"
         self.limits = base / "pi-limits.json"
@@ -55,7 +56,7 @@ class Home:
         )
 
     def make(self) -> None:
-        for path in (self.base, self.run, self.turns, self.agent):
+        for path in (self.base, self.run, self.turns, self.condensed, self.agent):
             path.mkdir(parents=True, exist_ok=True)
             path.chmod(0o700)
 

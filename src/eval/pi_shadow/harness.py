@@ -13,7 +13,7 @@ import pathlib
 import time
 from dataclasses import dataclass, field
 from importlib import resources
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 from starlette.requests import Request
@@ -95,11 +95,22 @@ class ModelCall:
     error: str = ""
 
 
+class Condensed(Exception):
+    """pi has condensed its session, or was not going to. Ends the run before
+    the prompt is sent."""
+
+
 class Tap:
     """Sits in front of the translator and notes when what happened."""
 
-    def __init__(self, translator: Any) -> None:
+    def __init__(self, translator: Any, *, only_condense: bool = False) -> None:
         self._translator = translator
+        self._only_condense = only_condense
+        #: pi's ``compaction_end`` event, with ``seconds``.
+        self.condensed: dict[str, Any] = {}
+        self._condensing = 0.0
+        #: Called with the number of the request that begins.
+        self.on_request: Callable[[int], None] = lambda _n: None
         self.requests: list[ModelCall] = []
         self.texts: list[str] = []
         self.tool_calls: list[dict[str, Any]] = []
@@ -108,6 +119,8 @@ class Tap:
 
     async def handle(self, event: dict[str, Any], handlers: Any) -> None:
         self._note(event, time.time())
+        if self._only_condense and event.get("type") in ("compaction_end", "agent_start"):
+            raise Condensed
         await self._translator.handle(event, handlers)
 
     def _note(self, event: dict[str, Any], now: float) -> None:
@@ -115,10 +128,14 @@ class Tap:
         message: dict[str, Any] = event.get("message") or {}
         if kind == "turn_start":
             self.requests.append(ModelCall(now))
+            self.on_request(len(self.requests))
         elif kind == "auto_retry_start":
             self.retries += 1
         elif kind == "compaction_start":
             self.compactions += 1
+            self._condensing = now
+        elif kind == "compaction_end":
+            self.condensed = {**event, "seconds": round(now - self._condensing, 1)}
         elif kind == "tool_execution_end":
             for call in self.tool_calls:
                 if call["id"] == event.get("toolCallId"):
@@ -155,9 +172,11 @@ def _text_of(content: Any) -> str:
 class ShadowPiKernel(PiKernel):
     """``policy`` answers this run's tool calls. ``tap`` has its numbers."""
 
-    def __init__(self, emitter: Any, *, policy: Policy) -> None:
+    def __init__(self, emitter: Any, *, policy: Policy, only_condense: bool = False) -> None:
         super().__init__(emitter)
         self._policy = policy
+        self._only_condense = only_condense
+        self.on_request: Callable[[int], None] = lambda _n: None
         self.tap: Optional[Tap] = None
 
     @contextlib.asynccontextmanager
@@ -175,7 +194,8 @@ class ShadowPiKernel(PiKernel):
             yield bridge
 
     async def _launch(self, prompt: str, spec: KernelSpec, translator: Any, handlers: Any, **kw: Any) -> None:
-        self.tap = Tap(translator)
+        self.tap = Tap(translator, only_condense=self._only_condense)
+        self.tap.on_request = self.on_request
         await super()._launch(prompt, spec, self.tap, handlers, **kw)  # type: ignore[arg-type]
 
     def _build_argv(self, spec: KernelSpec, **kw: Any) -> list[str]:
