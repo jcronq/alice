@@ -135,7 +135,7 @@ class Duo:
     async def quiet(self) -> None:
         await until(lambda: not self.call.duo._writing and not self.call._busy and not self.call.duo._later
                     and all(a.settled for a in self.call._answers.values()))
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.3)               # her daemon writes it down
 
 
 async def _signal(folder):
@@ -221,7 +221,7 @@ def test_without_a_quick_answer_the_big_one_answers_as_ever(house, caplog, troub
             assert (time.monotonic() - t < 2.8) and "\nquick:" not in doc
             assert "hears silence until you answer" in doc and "quick part" not in doc
             await d.quiet()
-            assert d.chat() == [("sam", "Is the garage closed?"), ("big", "Yes, it is closed.")]
+            await until(lambda: d.chat() == [("sam", "Is the garage closed?"), ("big", "Yes, it is closed.")])
             await d.says_("Thanks.")
             await d.quiet()
             assert [m["content"] for m in d.asked[1][2][-2:]] == ["Yes, it is closed.", "[somebody on Sam's phone] Thanks."]
