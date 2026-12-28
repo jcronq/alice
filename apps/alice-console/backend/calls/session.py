@@ -20,6 +20,7 @@ import numpy as np
 from .. import stream_stt, vad, voice
 from .answer import Answer, Speech, heard, sentences
 from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt
+from .delay import Clock, Way, voice_end
 from .duo import Duo
 from .ear import Ear, without_hers
 from .live import Draft
@@ -49,6 +50,7 @@ TAIL_S = 0.05                # how often the chat log is looked at
 WORDS_PAUSE_S = 0.6          # …and where some voice is always there (a TV): no new word for so long
 BIG_WAIT_MS = 800            # every turn of the big one's is work she begins: so long a pause at least
 PREROLL_S = 1.0
+LATE_S = 0.1                 # what they say has waited longer than this for this process: worth noting
 AHEAD_S = 4.0                # so much of an answer is made into sound before it is needed
 STT_FAILURES = 3
 # What Signal says when it couldn't connect the two, as opposed to somebody hanging up.
@@ -190,7 +192,10 @@ class Call:
         self._filled = 0               # fillers said since then
         self._active_at = time.monotonic()
         # times (ms), never words
-        self._heard_until = 0.0        # the caller's last word
+        self._clock, self._way = Clock(), Way()
+        self._late = 0.0               # what they said has waited for this process, at most (s)
+        self._waiting_since = 0.0      # the end of the first turn of theirs that got no answer yet
+        self._heard_until = 0.0        # the caller's voice
         self._cut_at = 0.0             # their turn was over
         self._times: dict[int, dict[str, float]] = {}
         self.metrics: list[dict[str, int]] = []
@@ -234,6 +239,8 @@ class Call:
         what, _, path = news.partition(":")
         if what == "path_allowed" and not self._path_allowed.done():
             self._path_allowed.set_result(path)
+        elif what == "stats":
+            self._way.news(path)
         elif what == "no_relays":              # nothing can connect: don't wait for it
             self.over("no_relays")
         elif what == "path" and path == "relay" and self.who.path == "direct":
@@ -342,6 +349,9 @@ class Call:
         self._speech.clear()
         for turn in list(self._times):
             self._log_times(turn, "unanswered")
+        if self._audio is not None:
+            echo = {"echo_ms": e} if (e := self._way.echo_ms) is not None else {}
+            log.info("calls: way %s", json.dumps({**echo, **self._way.stats}))
         log.info("calls: call with %s is over (%s)", self.who.id, self.reason)
 
     def _audio_path(self, device: str | None) -> Path:
@@ -377,6 +387,10 @@ class Call:
         parts: list[np.ndarray] = []
         async for part in self._audio.frames():
             parts.append(part)
+            due = self._clock.due(len(part))
+            self._late = max(self._late, self._clock.late)
+            if self._way.hear(part, self._audio.saying(due, len(part))):
+                self._way.learn()
             hers = self._speaking and not self._held
             began = ear is not None and ear.hear(part, self._audio.level) and hers
             if ear is not None and self._stream is not None:
@@ -491,8 +505,8 @@ class Call:
                     if do == "stream_final":
                         self._active_at = time.monotonic()
                         self._cut_at = now_ms()
-                        last_word = s.words[-1][2] if s.words else s.n / STT_RATE
-                        self._heard_until = now_ms() - (s.n / STT_RATE - last_word) * 1000
+                        end = voice_end(s.audio(), s.words[-1][2]) if s.words else s.n / STT_RATE
+                        self._heard_until = now_ms() - (self._clock.late + s.n / STT_RATE - end) * 1000
                         # Has nothing been heard since? Else it is done again.
                         self._spawn(self._final(s, early[1] if early and early[0] == s.words else None))
             elif do == "send":
@@ -915,26 +929,36 @@ class Call:
         elif sp.kind == "filler" and self._times:
             self._times[max(self._times)].setdefault("filler", now_ms())
         elif sp.kind == "answer" and sp.turn in self._times:
-            self._times[sp.turn]["sound"] = now_ms()
+            self._times[sp.turn] |= {"sound": now_ms(), "heard": now_ms() + self._audio.silence * 1000}
             self._log_times(sp.turn)
 
     def _log_times(self, turn: int, instead: str = "") -> None:
-        """Every step from the caller's last word to the first sound of her answer."""
+        """Every step from the end of the caller's voice to the first sound of her answer, and
+        what they wait at their phone (delay.py)."""
         t = self._times.pop(turn, None)
         if t is None:
             return
         out: dict[str, Any] = {"turn": turn}
         last = t["end"]
         for name, key in (("pause", "cut"), ("words", "send"), ("post", "posted"), ("wake", "began"),
-                          ("think", "answer"), ("voice", "made"), ("floor", "sound")):
+                          ("think", "answer"), ("voice", "made"), ("floor", "sound"), ("quiet", "heard")):
             if key in t:
                 out[f"{name}_ms"], last = round(t[key] - last), t[key]
         if "filler" in t:
             out["filler_after_ms"] = round(t["filler"] - t["end"])
+        late, self._late = self._late, 0.0
+        if late > LATE_S:
+            out["late_ms"] = round(late * 1000)
         if instead:
             out["not_said"] = instead
+            self._waiting_since = self._waiting_since or t["end"]
         else:
-            out["total_ms"] = round(t["sound"] - t["end"])
+            way, known = self._way.ms()
+            out |= {"total_ms": round(t["heard"] - t["end"]), "way_ms": way, "way": known}
+            out["heard_ms"] = out["total_ms"] + way
+            if self._waiting_since:            # they have said more, but were they answered before?
+                out["since_ms"] = round(t["heard"] - self._waiting_since) + way
+                self._waiting_since = 0.0
             self.metrics.append(out)
         log.info("calls: times %s", json.dumps(out))
 

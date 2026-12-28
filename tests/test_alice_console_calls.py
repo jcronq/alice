@@ -37,6 +37,7 @@ try:
     voice = importlib.import_module("backend.voice")
     speaker = importlib.import_module("backend.speaker")
     audio = importlib.import_module("backend.calls.audio")
+    delay = importlib.import_module("backend.calls.delay")
     bridge = importlib.import_module("backend.calls.bridge")
     session = importlib.import_module("backend.calls.session")
     answer = importlib.import_module("backend.calls.answer")
@@ -1120,6 +1121,51 @@ def test_speech_begins_with_a_short_piece_and_never_asks_a_model(monkeypatch, te
     assert got == pieces if pieces else ("*" not in " ".join(got) and "percent" in " ".join(got))
 
 
+def test_they_wait_from_the_end_of_their_voice_not_of_the_word():
+    x = np.concatenate([tone(1.0), tone(0.5) * 0]).astype("float32")[::3] / 32768        # 16 kHz
+    x += np.random.default_rng(1).normal(0, 1e-3, len(x)).astype("float32")
+    assert abs(delay.voice_end(x, 1.18) - 1.0) < 0.03        # as the recogniser times it
+    assert abs(delay.voice_end(x, 0.9) - 1.0) < 0.03
+    assert delay.voice_end(x[:16000], 1.0) == pytest.approx(1.0, abs=0.03)
+    noise = np.random.default_rng(1).normal(0, 0.1, 24000).astype("float32")
+    assert delay.voice_end(noise, 1.1) == pytest.approx(1.1, abs=0.03)       # never quiet: the word counts
+
+
+def test_the_way_is_known_from_her_echo():
+    """Her voice comes back quietly, 0.42 s later, under the caller's own; and with no
+    echo nothing is claimed."""
+    rng = np.random.default_rng(4)
+    n, part = 48000 * 24, audio.FRAME // audio.FRAMES
+
+    def talk(seed):
+        r = np.random.default_rng(seed)
+        syllables = np.repeat(r.uniform(0, 1, n // 7200 + 1) ** 2, 7200)[:n]
+        return np.convolve(r.normal(0, 1, n), np.ones(6) / 6, "same") * syllables * 6000
+
+    hers, his = talk(1), talk(2) * (np.arange(n) % (48000 * 8) > 48000 * 6)
+    hers[his != 0] = 0
+    for echo in (0.1, 0.0):
+        back = his * 0.5 + np.roll(hers, int(0.42 * 48000)) * echo + rng.normal(0, 20, n)
+        way = delay.Way()
+        for i in range(0, n - part, part):
+            if way.hear(back[i:i + part].astype("<i2"), hers[i:i + part].astype("<i2")):
+                way.learn()
+        assert (way.echo_ms is not None and abs(way.echo_ms - 420) <= 20) if echo else way.echo_ms is None
+    assert way.ms() == (delay.LEAST_MS, "least")
+
+
+def test_a_late_console_is_noticed(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(delay.time, "monotonic", lambda: now[0])
+    clock = delay.Clock()
+    for _ in range(50):
+        now[0] += 0.01
+        assert clock.due(480) == pytest.approx(now[0]) and clock.late < 0.001
+    now[0] += 0.3                                            # blocked, then all of it at once
+    clock.due(480)
+    assert clock.late == pytest.approx(0.29, abs=0.001)
+
+
 def test_every_step_is_measured_and_no_word_is_logged(house, monkeypatch, caplog):
     caplog.set_level(logging.DEBUG)
 
@@ -1133,8 +1179,11 @@ def test_every_step_is_measured_and_no_word_is_logged(house, monkeypatch, caplog
             await h.speaks("It is locked.")
             await until(lambda: h.bridge.call.metrics)
             [m] = h.bridge.call.metrics
-            steps = [f"{k}_ms" for k in ("pause", "words", "post", "wake", "think", "voice", "floor")]
-            assert set(steps) <= set(m) and abs(sum(m[k] for k in steps) - m["total_ms"]) <= 7
+            steps = [f"{k}_ms" for k in ("pause", "words", "post", "wake", "think", "voice", "floor", "quiet")]
+            assert set(steps) <= set(m) and abs(sum(m[k] for k in steps) - m["total_ms"]) <= 8
+            assert m["way"] == "least" and m["heard_ms"] == m["total_ms"] + m["way_ms"]
+            h.bridge.call.path_news("stats:rtt=90,buffer=60,jitter=5,lost=0.5")
+            assert h.bridge.call._way.ms() == (290, "network")
 
     run(go())
     assert "calls: times" in caplog.text and "voice test" not in caplog.text and "locked" not in caplog.text
