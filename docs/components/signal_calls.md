@@ -4,22 +4,24 @@ Call Alice on Signal and talk with her, or have her call you. Off by default.
 
 A call is the web console's conversation mode with a phone instead of a browser:
 the same speech recognition, the same turn taking (`turn-machine.js`, run in
-Node), the same voice, and her answer comes from a normal turn. What is said
-appears in the caller's own chat in the console, like any voice message there.
+Node), the same voice, and her answer is the text of a normal turn, spoken while
+she writes it. What is said appears in the caller's own chat in the console, like
+any voice message there; of her answers, as much as was heard.
 
 ```
 caller ─ Signal ─ signal-cli ──(call events)──────┐
                       │ starts, one per call      │  apps/alice-console/backend/calls
               signal-call-tunnel ──(sound)──────── bridge ─ session ─ status-site chat ─ Alice
                                                    │
-             Alice's daemon ─(who may call, "call Sam")
+             Alice's daemon ─(who may call, "call Sam", her answers word by word)
 ```
 
 The parts meet in one directory, `~/.local/state/alice/calls` on the host and
 `/state/calls` in the container: `signal-cli.sock`, a `call-<id>.sock` for each
 call's sound, `policy.json` (written by the daemon), `rings.json` (whom she has
-rung, and for what), `bridge.sock` (where the daemon asks for a call) and
-`wake.sock` (where the console tells the daemon that something was just said).
+rung, and for what), `bridge.sock` (where the daemon asks for a call and passes on
+her answers) and `wake.sock` (where the console tells the daemon that something was
+just said, or that she can stop thinking about what was said before).
 Only the owner of the files can open them.
 
 ## Who may call
@@ -84,6 +86,7 @@ failure). Up to 0.14.11 it is the same as in 0.14.5, so updating doesn't help.
 - She reads out only the answers to what was said on that call. A question typed
   in the console before or during it is answered there as always, with the usual
   notification. If one answer covers both, she says it is in the chat.
+- Her thinking never leaves the daemon, only the text of her answer does.
 - The console takes no call unless the status page confirms that it knows calls.
   An older one would answer with private notes.
 - Calls go through Signal's relay servers, unless you say otherwise about somebody
@@ -225,16 +228,27 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 - She greets you as soon as you are connected. The greeting and the other short
   phrases are made into sound beforehand, when calls are switched on or her voice
   is changed. You can talk over all of it.
-- She takes her turn 1.5 seconds after your last word if the sentence sounds
+- She takes her turn 1.1 seconds after your last word if the sentence sounds
   finished, and after 2.5 seconds, as in the console, if it trails off ("and
   then…"). Then come her thinking and about half a second to start speaking. She
-  speaks sentence by sentence, and a long first one in two parts.
-- If there is no answer 2.5 seconds after that, she says something short ("One
+  speaks the first sentence while she is writing the next.
+- If there is no answer 3.5 seconds after that, she says something short ("One
   moment."), and something else after 9 seconds; never while you are talking.
-- What you say while she is thinking is a question of its own, and you hear both
-  answers. If it changes the matter ("no, tomorrow"), the first answer is left out.
-  "Can you hear me?" she answers at once by herself; it isn't sent as a message and
+- **She answers what you are saying, not what you said.** Speak while she is
+  thinking or answering, and she is quiet and stops. What you add goes to her
+  together with whatever she hasn't answered yet, and with how much of her answer
+  you heard. You get one answer, to all of it. "Stop", "wait" and "no" cut in at
+  once, anything else after two words; "mhm", "yeah, okay", a cough or a noise
+  don't. If it turns out that you said nothing after all, she goes on.
+- If she was in the middle of doing something (a message, a job) when you spoke,
+  that is finished first, for up to three seconds. It isn't undone, and she is told
+  that it is done, or that she has to check.
+- "Can you hear me?" she answers at once by herself; it isn't sent as a message and
   isn't in the chat.
+- She hangs up only when you have heard her goodbye. Say something more before that,
+  other than goodbye, and she stays on the line.
+- The usual speech recogniser likes to write "Ellis" for "Alice" and takes no hints.
+  Where you address her that is put right; "I met Ellis" stays.
 - A call lasts an hour at most (`"max_minutes"` next to `allow`). She says so about
   two minutes before. She also hangs up when nobody has said anything for five
   minutes, even if she still owes an answer; that one she then writes.
@@ -253,7 +267,7 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 The console's log has one line per answer, with times and never words:
 
 ```
-calls: times {"turn": 1, "pause_ms": 1530, "words_ms": 210, "post_ms": 12, "wake_ms": 15, "think_ms": 4020, "voice_ms": 420, "floor_ms": 3, "total_ms": 6210}
+calls: times {"turn": 1, "pause_ms": 1130, "words_ms": 210, "post_ms": 12, "wake_ms": 15, "think_ms": 2620, "voice_ms": 320, "floor_ms": 3, "total_ms": 4310}
 ```
 
 | Step | From … to … |
@@ -262,12 +276,12 @@ calls: times {"turn": 1, "pause_ms": 1530, "words_ms": 210, "post_ms": 12, "wake
 | `words` | … the whole sentence is transcribed |
 | `post` | … it is in the chat |
 | `wake` | … Alice's turn begins |
-| `think` | … her answer is in the chat |
-| `voice` | … its first sentence is made into sound |
+| `think` | … the first sentence of her answer is written |
+| `voice` | … it is made into sound |
 | `floor` | … the first sound: nobody else is talking |
 
 `filler_after_ms` is there if she said something short meanwhile, and `not_said`
-if the answer was never heard: `overtaken` (they changed the matter) or
+if the answer was never heard: `overtaken` (they said more) or
 `unanswered` (the call ended first). Other lines say how long after the first ring
 the call was accepted and connected, and when the greeting began.
 

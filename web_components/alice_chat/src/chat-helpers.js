@@ -1218,18 +1218,30 @@ export function commonPrefixLen(a, b) {
   return i;
 }
 const SENT_END = /([.!?…]+["')\]]*|\n+)(\s+|$)/g;
+// The first sentence decides how long he waits: a long one is begun with a part.
+const FIRST_PIECE = 70;
+const CLAUSE_END = /^[^]{25,}?[,;:]\s(?=[^]{15})/;
 // Sentence-sized pieces of ``rest`` → {pieces, used} (``used`` = chars consumed).
 function chunkSentences(rest, {final, first, maxChars, minFirst}) {
   const ends = [];
   SENT_END.lastIndex = 0;
   let m;
   while ((m = SENT_END.exec(rest))) {
+    // "It is 3." may go on "5 degrees".
+    if (!final && SENT_END.lastIndex === rest.length && /\d\.$/.test(rest)) break;
     ends.push(m.index + m[0].length);
     if (m[0].length === 0) SENT_END.lastIndex++;
   }
   if (final && (!ends.length || ends[ends.length - 1] < rest.length)) ends.push(rest.length);
   const pieces = [];
   let start = 0, isFirst = first;
+  const clause = first && (ends.length ? ends[0] : rest.length) > FIRST_PIECE && CLAUSE_END.exec(rest);
+  if (clause && clause[0].length < (ends[0] ?? Infinity)) {
+    pieces.push(clause[0].trim());
+    start = clause[0].length;
+    isFirst = false;
+    if (!ends.length) return {pieces, used: start};
+  }
   for (let i = 0; i < ends.length; i++) {
     let end = ends[i];
     const limit = isFirst ? minFirst : maxChars;

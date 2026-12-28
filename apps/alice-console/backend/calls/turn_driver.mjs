@@ -9,16 +9,19 @@
 // timers: every request carries ``at`` (ms), and a timer the machine asked for
 // fires on the first request after it is due (audio comes every 20-40 ms).
 //
-//   {t: "pcm", at, rate, b64, playing}   int16 mono that ended at ``at``
+//   {t: "pcm", at, rate, b64, playing, busy}   int16 mono that ended at ``at``;
+//        ``busy``: part of an answer is still to be said
 //   {t: "partial", at, id, msg}          stream_stt's partial for stream ``id``
 //   {t: "final", at, id, res}            the final transcript of that stream
 //   {t: "sent", at, turn}                the turn's message was taken in
-//   {t: "reply", at, key, kind, turn, also}   Alice wrote something (``also``: older turns it answers too)
+//   {t: "reply", at, key, kind, turn}    Alice's answer to that turn is complete
 //   {t: "tts_started", at} {t: "tts_ended", at, more}
+//   {t: "draft", at, text, from, final}  what can be said of a message that is still
+//        being written? One effect: {do: "say", items: [text], next}
 //
 // Answer: {fx: [...], can_speak, hearing, onset, waiting}. ``onset``: a sound has
 // just begun that may turn out to be the caller speaking. ``fx``: the machine's own
-// send / stop_tts / duck / unduck / reply / check / drop_before effects, plus
+// send / stop_tts / duck / unduck / reply / check / cut / go_on effects, plus
 //   {do: "stream_start", id, samples}    open a stream with the last ``samples``
 //                                        samples received, then all that follow
 //   {do: "stream_final", id} / {do: "stream_cancel", id}
@@ -31,13 +34,20 @@ const T = await import(new URL("turn-machine.js", SRC));
 
 // On the phone a pause of 2.5 s is long. A sentence that sounds finished ends
 // the turn sooner; one that trails off ("and then…") waits as in the console.
-export const CALL_WORD_END_MS = 1500;
+// Too soon does little harm: what he adds is added, and nothing was said yet.
+export const CALL_WORD_END_MS = 1100;
 const wordEndMs = (text) => (H.awaitsMore(text) ? T.TM_WORD_END_MS : CALL_WORD_END_MS);
 
 // A voice gets its first word within about this long; a noise never does.
 export const ONSET_MS = 1200;
 
-const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply", "check", "drop_before"]);
+const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply", "check", "cut", "go_on"]);
+
+// Short pieces, so that it is known what was heard, and a first word at once.
+function draft({text, from, final}) {
+  const {items, next} = H.draftSpeech(text, from, {final, maxChars: 90, minFirst: 3});
+  return {do: "say", items: items.map(i => i.text ?? i.block), next};
+}
 
 export class CallTurns {
   constructor() {
@@ -54,6 +64,7 @@ export class CallTurns {
 
   step(req) {
     this.fx = [];
+    if (req.t === "draft") return {fx: [draft(req)]};
     if (!this.tm) this.tm = T.tmInit({at: req.at, words: true, windowDefaultMs: T.TM_WINDOW_CONV_MS,
                                       wordEndMs, phone: true});
     while (this.timers.length && Math.min(...this.timers) <= req.at) {
@@ -92,7 +103,8 @@ export class CallTurns {
     this.fx.push({do: how, id: s.id});
   }
 
-  _pcm({at, rate, b64, playing}) {
+  _pcm({at, rate, b64, playing, busy}) {
+    this.tm.busy = !!busy;
     const raw = Buffer.from(b64, "base64");
     const x = new Float32Array(raw.length >> 1);
     for (let i = 0; i < x.length; i++) x[i] = raw.readInt16LE(i * 2) / 32768;
@@ -140,8 +152,8 @@ export class CallTurns {
 
   _sent({at, turn}) { this._dispatch({type: "turn_ingested", at, turn}); }
 
-  _reply({at, key, kind, turn, also}) {
-    this._dispatch({type: "reply_arrived", at, key, kind, also, ...(turn ? {turn} : {})});
+  _reply({at, key, kind, turn}) {
+    this._dispatch({type: "reply_arrived", at, key, kind, ...(turn ? {turn} : {})});
   }
 
   _tts_started({at}) { this._dispatch({type: "tts_started", at}); }

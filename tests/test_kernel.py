@@ -456,3 +456,30 @@ async def test_kernel_without_correlation_id_omits_turn_id(patched_sdk, monkeypa
 
     for ev in cap.events:
         assert "turn_id" not in ev, f"event {ev} should not carry a turn_id"
+
+
+def test_interrupt_goes_down_the_open_stdin_and_ends_the_run(monkeypatch, tmp_path):
+    """What the CLI does then was tried with the real one: it ends the request and
+    running tools, completes the transcript and answers with an error result."""
+    from claude_agent_sdk import ResultMessage
+    from kernels.anthropic import kernel as k
+
+    sent = []
+
+    async def fake_query(*, prompt, options):
+        async for msg in prompt:
+            sent.append(msg)
+            if msg["type"] == "user":
+                kernel.interrupt()
+            else:
+                yield ResultMessage(
+                    subtype="error_during_execution", duration_ms=1, duration_api_ms=1, is_error=True,
+                    num_turns=1, session_id="s1", total_cost_usd=0.0, usage={}, result=None,
+                )
+
+    monkeypatch.setattr(k, "query", fake_query)
+    monkeypatch.setattr(k, "ResultMessage", ResultMessage)
+    kernel = k.AnthropicKernel(CapturingEmitter())
+    result = asyncio.run(asyncio.wait_for(kernel.run("hi", KernelSpec(model="m", end_on_result=True)), 5))
+    assert [m["type"] for m in sent] == ["user", "control_request"] and sent[1]["request"] == {"subtype": "interrupt"}
+    assert (result.error, result.session_id) == ("interrupted", "s1")

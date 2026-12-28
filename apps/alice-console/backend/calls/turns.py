@@ -44,12 +44,18 @@ class Turns:
         if not line:
             raise RuntimeError("the turn driver stopped")
         out = json.loads(line)
-        self.can_speak, self.hearing = out["can_speak"], out["hearing"]
-        self.onset, self.waiting = out["onset"], out["waiting"]
+        if "can_speak" in out:
+            self.can_speak, self.hearing = out["can_speak"], out["hearing"]
+            self.onset, self.waiting = out["onset"], out["waiting"]
         return out["fx"]
 
-    async def pcm(self, pcm16: bytes, rate: int, playing: bool) -> list[dict[str, Any]]:
-        return await self.ask("pcm", rate=rate, playing=playing, b64=base64.b64encode(pcm16).decode())
+    async def split(self, text: str, start: int, final: bool) -> tuple[list[str], int]:
+        """What to say next of a message that is still being written."""
+        [say] = await self.ask("draft", text=text, final=final, **{"from": start})
+        return say["items"], say["next"]
+
+    async def pcm(self, pcm16: bytes, rate: int, playing: bool, busy: bool) -> list[dict[str, Any]]:
+        return await self.ask("pcm", rate=rate, playing=playing, busy=busy, b64=base64.b64encode(pcm16).decode())
 
     async def close(self) -> None:
         if self._p.returncode is None:

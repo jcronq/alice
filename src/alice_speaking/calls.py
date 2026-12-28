@@ -7,11 +7,12 @@ next to the daemon's state directory:
 * ``policy.json``: written here at start and when the settings change. Who may
   call, by the Signal numbers and account ids in the address book. The console
   goes by nothing else, and without this file there are no calls.
-* ``bridge.sock``: where the console takes requests to call or hang up, and
-  hears that a turn on something said on the phone has begun.
+* ``bridge.sock``: where the console takes requests to call or hang up, and her
+  answers, word by word (:mod:`.call_answer`).
 * ``wake.sock``: where the console says that something was just said on the
-  phone, so that nobody waits for the next look into ``inner/surface/``; and
-  that a call didn't connect, nor she calling back.
+  phone, so that nobody waits for the next look into ``inner/surface/``; that the
+  caller has said more, so that the turn on what came before ends; and that a
+  call didn't connect, nor she calling back.
 * ``rings.json``: whom she has rung, when and for which request. Written before
   the phone rings, so neither a turn that runs twice nor a restart rings twice.
 
@@ -37,6 +38,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from .call_answer import CallAnswer
 from .domain.principals import AddressBook, PrincipalRecord
 from .pipeline.quiet_hours import is_quiet_hours
 from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS
@@ -171,6 +173,12 @@ class Calls:
         #: Calls this process is waiting to see answered, by their time.
         self._following: set[float] = set()
         self._tasks: set[asyncio.Task] = set()
+        #: The answer she is giving on the phone.
+        self._answering: Optional[CallAnswer] = None
+        #: Times of messages the caller has added something to before they were answered.
+        self._cut: dict[str, None] = {}
+        #: By thread: what stopped turns have done.
+        self._left: dict[Optional[str], list[tuple[list[str], list[str]]]] = {}
 
     # -- who may call ------------------------------------------------------
 
@@ -244,28 +252,61 @@ class Calls:
             return
         if op == "wake":
             self._on_message()
+        elif op == "cut":
+            at = str(msg.get("at") or "")
+            self._cut[at] = None
+            for old in list(self._cut)[:-100]:
+                del self._cut[old]
+            if self._answering is not None and self._answering.at == at:
+                self._answering.stopped.set()
         elif op in ("no_line", "no_direct"):
             who = next((r for r in allowed_people(self._speaking, self._book) if r.id == person), None)
             if who is not None:
                 vpn = str(settings(self._speaking).get("vpn") or "your VPN into the home network")
                 self._on_no_line(who, NO_LINE_TEXT if op == "no_line" else NO_DIRECT_TEXT.format(vpn=vpn))
 
-    def began(self, message_at: str) -> None:
-        """A turn on something said on the phone begins: the console measures
-        how long each step takes. Nobody waits for this."""
+    # -- answering on the phone ----------------------------------------------
 
-        async def tell() -> None:
-            try:
-                _, w = await asyncio.open_unix_connection(str(self._folder / BRIDGE))
-                w.write(json.dumps({"op": "began", "at": message_at}).encode() + b"\n")
-                await w.drain()
-                w.close()
-            except OSError:
-                pass
+    async def answer(self, message_at: str, thread: Optional[str], chat_dir: Optional[pathlib.Path]) -> CallAnswer:
+        """The turn on what was said at ``message_at`` begins: its answer."""
+        chat_log = chat_dir / (f".chat-{thread}.jsonl" if thread else ".chat.jsonl") if chat_dir else None
+        a = CallAnswer(bridge=self._folder / BRIDGE, chat_log=chat_log, at=message_at)
+        self._answering = a
+        await a.open()
+        if a._task is not None:
+            self._tasks.add(a._task)
+            a._task.add_done_callback(self._tasks.discard)
+        if self.taken_over(message_at):        # just now
+            a.stopped.set()
+        return a
 
-        task = asyncio.create_task(tell())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+    def taken_over(self, message_at: str) -> bool:
+        """They have said more since; what they said then is part of that."""
+        return message_at in self._cut
+
+    def typed_joined(self) -> None:
+        """Something typed in the console joins the running turn."""
+        if self._answering is not None:
+            self._answering.elsewhere()
+
+    def answered(self, a: CallAnswer, thread: Optional[str], *, failed: bool = False) -> None:
+        """That turn is over."""
+        a.close(failed=failed)
+        self._answering = None
+        if a.stopped.is_set() and (a.did or a.busy):
+            self._left[thread] = [*self._left.get(thread, []), (a.did, a.unsure())]
+
+    def left_behind(self, thread: Optional[str]) -> str:
+        """What the turns did that were stopped since their last answer."""
+        left = self._left.pop(thread, [])
+        did = [x for d, _ in left for x in d]
+        unsure = [x for _, u in left for x in u]
+        out = ""
+        if did:
+            out += "Done already before you were interrupted, so don't do it again: " + "; ".join(did) + ". "
+        if unsure:
+            out += "Begun when you were interrupted, so check whether it happened: " + "; ".join(unsure) + ". "
+        return f"({out.strip()})" if out else ""
 
     def _write(self, path: pathlib.Path, doc: Any) -> None:
         self._folder.mkdir(parents=True, exist_ok=True, mode=0o700)

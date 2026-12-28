@@ -215,6 +215,8 @@ class StreamDelta:
         owner's console asked for a trace); otherwise thinking text
         never rides a StreamDelta.
       - ``"block_end"`` — the block identified by ``key`` closed.
+      - ``"message_end"`` — the whole assistant message is there. If another
+        one begins without it, the request broke off and is made again.
 
     ``key`` identifies the block within the turn (stable across its
     deltas, unique across assistant messages).
