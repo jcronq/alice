@@ -21,11 +21,11 @@ if [[ -n "$HOW" && ! "$HOW" =~ ^(word|words:[1-9]|voice)$ ]]; then
   echo "one of: word, words:2, voice; got: $HOW" >&2; exit 2
 fi
 
-"${RSH[@]}" bash -s -- "$HOW" "$HOST" <<'EOF'
+"${RSH[@]}" bash -s -- "$HOST" "$HOW" <<'EOF'
 set -euo pipefail
 AUTH="$(sed -n 's/^ALICE_CONSOLE_AUTH=//p' "$HOME/.config/alice-console/console.env" 2>/dev/null | tail -1)"
 AUTH="${AUTH:-$HOME/.config/alice-console/auth.json}"
-python3 - "$(dirname "$AUTH")/voice.json" "$1" "$2" <<'PY'
+python3 - "$(dirname "$AUTH")/voice.json" "${2:-}" "$1" <<'PY'
 import json, os, sys
 path, how, host = sys.argv[1:4]
 try:
