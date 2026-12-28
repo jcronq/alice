@@ -90,7 +90,7 @@ def replay_condensing(home: Home, turn_id: str, *, again: bool) -> int:
             return 1
     print(condense.report(home, job.turn_id))
     if turn is None:
-        print("no turn of the owner's since then")
+        print("he wrote nothing since then")
         return 0
     for start, variant in (("", "after-speaking"), (PI_PROMPT, ""), (PI_OWN, "")):
         record = _run(home, replace(turn, start=start), variant=variant)
