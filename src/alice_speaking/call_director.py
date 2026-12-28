@@ -63,7 +63,7 @@ class Direction(CallAnswer):
             self._speak(what)
         elif not self._elsewhere:              # else it may be about what was typed
             clean = without_private(what, self._private())
-            if clean != what:
+            if clean.split() != what.split():
                 log.warning("calls: part of a %s repeated another conversation and was left out", kind)
             if clean or kind == "page":
                 self._send(**{kind: clean[:MAX_PAGE]})
@@ -181,4 +181,4 @@ def without_private(text: str, private: set[str]) -> str:
         "".join(s for s in re.findall(r".*?(?:[.!?…]+(?=\s)\s*|$)", line) if not private.intersection(_runs(s)))
         for line in text.splitlines()
     ]
-    return "\n".join(k.rstrip() for k in kept if k.strip(" -*•"))
+    return "\n".join(k.strip() for k in kept if k.strip(" -*•"))

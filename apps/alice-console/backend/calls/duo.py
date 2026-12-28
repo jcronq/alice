@@ -61,6 +61,7 @@ class Line:
     owed: bool = False                         # she promised something with it
     told: Any = None                           # what the big one knows of it
     posted: bool = False
+    since: float = field(default_factory=time.monotonic)
     about: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -118,13 +119,16 @@ class Duo:
         self._saying: Say | None = None
         self._writing = 0                      # quick answers under way
         self._keys = 0
+        self._spoke_at = 0.0                   # when the big one last had something said
+        self._posted_at = 0.0
         self._notes: set[asyncio.Task] = set()
         self._in_chat: set[str] = set()        # her answers that are there, or on their way
         self._failed, self._rest_until = 0, 0.0
 
     def start(self, first: str) -> None:
         """``first``: what she says when the call begins."""
-        self.lines.append(Line("quick", first, told={}))
+        self.lines.append(hello := Line("quick", first))
+        hello.told = hello.news()              # nothing she has to hear of
         self._call._spawn(quick.warm())
         self._call._spawn(self._say_later())
 
@@ -156,6 +160,7 @@ class Duo:
             self._writing -= 1
         if reply is None:
             self.plain.add(turn)
+            await self._own_second()
             self._drop_older(turn)
             line.posted = True
             await call._send(line.words, turn, {**line.about, "before": [], "quick": self._brief(line, None)}, line.who)
@@ -300,19 +305,24 @@ class Duo:
         """What she hasn't begun on goes out once more, with this turn."""
         for t in self._waiting.keys() - {turn}:
             self._skip.add(t)
-            self._cut(t)
+            if t in self._at:
+                self._call._tell(op="cut", at=self._at[t], waiting=True)
 
-    def _cut(self, turn: int) -> None:
-        if turn in self._at:
-            self._call._tell(op="cut", at=self._at[turn], waiting=True)
+    async def _own_second(self) -> None:
+        """Two messages in the chat are told apart by the second they came in."""
+        while int(time.time()) == int(self._posted_at):
+            await asyncio.sleep(0.02)
+        self._posted_at = time.time()
 
     async def _post(self, line: Line, reply: Line | None, *, ended: bool = False) -> None:
         """Into the chat, and to the big one."""
         call, client_id = self._call, f"call-{uuid.uuid4().hex}"
+        await self._own_second()
         call._turn_of[client_id] = line.turn
         line.posted = True
         alone = line.turn not in self._skip
-        about = {"quick": self._brief(line, reply), **{k: True for k in ("stayed",) if k in line.about},
+        # ``hold``: only for the chat. She hears of it with what they are saying now.
+        about = {"quick": self._brief(line, reply) if alone else {"hold": True}, **{k: True for k in ("stayed",) if k in line.about},
                  **({"ended": True} if ended else {}), **({"who": line.who} if line.who else {})}
         if alone:
             self._drop_older(line.turn)
@@ -331,8 +341,6 @@ class Duo:
     def posted(self, at: str, turn: int) -> None:
         """Its row is in the chat."""
         self._at[turn] = at
-        if turn in self._skip:
-            self._cut(turn)
 
     def began(self, turn: int) -> set[int]:
         """The big one begins on it. Which turns does that cover?"""
@@ -343,7 +351,7 @@ class Duo:
             l.told = news
         for t in w["turns"]:
             self._waiting.pop(t, None)
-        self._skip -= w["turns"] & self._at.keys()
+        self._skip -= w["turns"]
         return w["turns"]
 
     def answers(self, a: Answer) -> None:
@@ -359,6 +367,7 @@ class Duo:
         t.add_done_callback(self._notes.discard)
 
     async def _noted(self, l: Line) -> None:
+        await asyncio.sleep(POLL_S)            # the sound has just been stopped; how far did it get?
         text = l.heard
         if not text or l.answer.id in self._in_chat:
             return
@@ -404,7 +413,7 @@ class Duo:
                     if call.ended or turns <= self._dropped:
                         s.over("over" if call.ended else "dropped")
                         continue
-                    said = True
+                    said, self._spoke_at = True, time.monotonic()
                     self._later.append(s)
                 elif "page" in m:
                     self.page, self._page_at = str(m["page"]).strip()[:MAX_PAGE], time.monotonic()
@@ -428,7 +437,9 @@ class Duo:
         promised = turns & self.owed.keys()
         for t in promised:
             self._release(t)
-        if promised and not said and not self._call.ended:
+        # She may have said it already, with something else.
+        asked = max((l.since for l in self.lines if l.by == "them" and l.turn in promised), default=0.0)
+        if promised and not said and self._spoke_at < asked and not self._call.ended:
             log.warning("calls: the big one said nothing about something that was promised")
             self._call.say(instead)
 
@@ -454,16 +465,17 @@ class Duo:
             call.said.add(s.id)
             await a.feed(s.text)
             await a.close()
-            result = await a.result
+            why = (await a.result)["why"]
+            await asyncio.sleep(POLL_S)        # as in _noted
             self._saying = None
-            if result["why"] == "cut" and not result["heard"]:
+            if why == "cut" and not a.heard():
                 self.lines.remove(line)
                 if s.dropped:
                     s.over("dropped")
                 else:                          # they were quicker: after the next answer
                     self._later.appendleft(s)
                 continue
-            s.over(result["why"], result["heard"])
+            s.over(why, a.heard())
 
     # ── the call is over ──
 

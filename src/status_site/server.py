@@ -1590,7 +1590,8 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 spoken_over=d.get("spoken_over") if voice else None,
                 speaker_new=speaker_new,
             )
-        _drop_chat_surface(cfg, doc)
+        if not (voice_mode == "call" and _call_quick.part(d.get("spoken_over")).get("hold")):
+            _drop_chat_surface(cfg, doc)
     return {"ok": True}
 
 
