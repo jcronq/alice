@@ -9,10 +9,12 @@ screaming near the mic (no words) can't hold a turn open.
 
 Protocol (one socket per conversation; one utterance stream at a time)
 
-  client → {"type": "start", "id": <str>}        a new utterance stream
+  client → {"type": "start", "id": <str>}        a new utterance stream; ``eager``: Alice
+                                                is speaking, so its first word is wanted soon
   client → binary int16 LE mono 16 kHz          audio for the current stream
   client → {"type": "final", "id", "meta"}      end of turn: full re-transcribe
   client → {"type": "cancel", "id"}             no words came: forget it
+  server → {"type": "settings", "interrupt"}    first: what stops her (voice.interrupt)
   server → {"type": "partial", "id", "seq", "text", "words": [[w, s, e]],
             "audio_ms", "ms", "speech_s"}       about every PARTIAL_STEP_S
   server → {"type": "final", "id", "result": <the /transcribe JSON>}
@@ -62,6 +64,12 @@ PARTIAL_STEP_S = 0.4         # new audio between partials (→ ~400 ms cadence)
 WINDOW_S = 10.0              # a pass never looks further back than this
 CONTEXT_S = 1.0              # lead-in before the uncommitted audio (words in it are dropped)
 STABLE_FORCE_S = 1.5         # a word ended this long before the pass's end is committed regardless
+# Over her voice the first word decides whether she stops, so for the first moments
+# there is a look at the words every EAGER_STEP_S. It commits nothing: so early, a
+# word is often still heard as another.
+EAGER_STEP_S = 0.1
+EAGER_FOR_S = 2.0
+EAGER_MIN_SPEECH_S = 0.1
 MASK_PAD_S = 0.2             # kept around each Silero speech segment
 # Less Silero speech than /transcribe's own gate (vad.MIN_SPEECH_S, 0.3 s) in
 # the window → no words, no model run. (0.15 let a breath through as a
@@ -92,6 +100,8 @@ class StreamSession:
         self._chunks: list[Any] = []
         self.n = 0                      # samples received
         self.partial_n = 0              # samples covered by the last partial started
+        self.looked_n = 0               # …or look (EAGER_STEP_S)
+        self.eager = False
         self.words: list[tuple[str, float, float]] = []      # committed + tail (what the bubble shows)
         self.committed: list[tuple[str, float, float]] = []  # agreed on; never changes
         self.tail: list[tuple[str, float, float]] = []       # the last pass's uncommitted words
@@ -118,8 +128,11 @@ class StreamSession:
         return self._chunks[0] if self._chunks else self._np.zeros(0, dtype="float32")
 
     def due(self) -> bool:
-        return (not self.busy and not self.closed
-                and self.n - self.partial_n >= int(PARTIAL_STEP_S * RATE))
+        if self.busy or self.closed:
+            return False
+        eager = self.eager and self.n <= EAGER_FOR_S * RATE
+        return (self.n - self.partial_n >= int(PARTIAL_STEP_S * RATE)
+                or eager and self.n - self.looked_n >= int(EAGER_STEP_S * RATE))
 
     def partial(self) -> dict[str, Any]:
         """One pass over the uncommitted tail (blocking; run in a thread).
@@ -134,10 +147,14 @@ class StreamSession:
         as new words for the end of turn. A burst of noise the recogniser
         turns into a word once ("Yeah.") is gone on the next pass and never
         committed.
+
+        In an ``eager`` stream the passes in between only look.
         """
         np = self._np
         t0 = time.perf_counter()
-        end = self.n
+        end = self.looked_n = self.n
+        look = end - self.partial_n < int(PARTIAL_STEP_S * RATE)
+        before = (self.partial_n, list(self.committed), self.tail, self.words)
         stable_ms = round(self.partial_n / RATE * 1000)   # audio every committed word has had two passes over
         self.partial_n = end
         x = self.audio()[:end]
@@ -157,7 +174,8 @@ class StreamSession:
         new = [(max(a, lead), b) for a, b in segs if b > lead]
         fresh: list[tuple[str, float, float]] = []
         model_s = 0.0
-        if sum(b - a for a, b in new) >= MIN_PARTIAL_SPEECH_S:
+        if sum(b - a for a, b in new) >= (EAGER_MIN_SPEECH_S if self.eager and end <= EAGER_FOR_S * RATE
+                                          else MIN_PARTIAL_SPEECH_S):
             # Start CONTEXT_S before the first new speech: after a long pause
             # the silence in between is never fed to the model.
             m0 = int(max(0.0, new[0][0] - CONTEXT_S) * RATE)
@@ -178,14 +196,18 @@ class StreamSession:
             k += 1
         self.committed += fresh[:k]
         self.tail = fresh[k:]
-        self.words = self.committed + self.tail
+        words = self.words = self.committed + self.tail
+        stable = len(self.committed)
+        if look:
+            words, stable = before[1] + fresh, len(before[1])
+            self.partial_n, self.committed, self.tail, self.words = before
         self.seq += 1
         ms = round((time.perf_counter() - t0) * 1000, 1)
         self.partial_ms.append(ms)
         return {"type": "partial", "id": self.id, "seq": self.seq,
-                "text": " ".join(w for w, _, _ in self.words),
-                "words": [[w, s, e] for w, s, e in self.words],
-                "stable": len(self.committed), "stable_ms": stable_ms,
+                "text": " ".join(w for w, _, _ in words),
+                "words": [[w, s, e] for w, s, e in words],
+                "stable": stable, "stable_ms": stable_ms,
                 "audio_ms": round(end / RATE * 1000), "ms": ms,
                 "model_s": round(model_s, 2), "speech_s": speech_s}
 
@@ -261,6 +283,7 @@ async def voice_stream(ws: WebSocket) -> None:
             log.warning("stream: final failed: %s", detail)
             await send({"type": "error", "id": s.id, "detail": str(detail)})
 
+    await send({"type": "settings", "interrupt": _voice.interrupt()})
     try:
         while True:
             msg = await ws.receive()
@@ -288,6 +311,7 @@ async def voice_stream(ws: WebSocket) -> None:
                 if e is not None and hasattr(e[0], "words_of"):
                     stt = e[0]
                 cur = StreamSession(sid, stt, _vad.vad())
+                cur.eager = bool(d.get("eager"))
             elif kind in ("final", "cancel") and cur is not None and cur.id == sid:
                 s, cur = cur, None
                 s.closed = True

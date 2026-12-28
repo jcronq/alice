@@ -38,6 +38,7 @@ class SileroVAD:
     def __init__(self, model_dir: Path) -> None:
         self._dir = model_dir
         self._cfg = None
+        self._net = None
         self._lock = threading.Lock()
 
     def _load(self):
@@ -87,12 +88,36 @@ class SileroVAD:
         return out
 
 
+    def stream(self):
+        """For sound as it comes: 512 samples (16 kHz, float32) → how likely
+        they are a voice. Keeps the state of its one stream; under a millisecond."""
+        import numpy as np
+        import onnxruntime as rt
+
+        self._load()                      # there, and the right file
+        if self._net is None:
+            so = rt.SessionOptions()
+            so.intra_op_num_threads = so.inter_op_num_threads = 1
+            self._net = rt.InferenceSession(str(self._dir / MODEL_NAME), so, providers=["CPUExecutionProvider"])
+        h = c = np.zeros((2, 1, 64), "float32")
+
+        def step(x) -> float:
+            nonlocal h, c
+            p, h, c = self._net.run(None, {"x": np.asarray(x, "float32")[None], "h": h, "c": c})
+            return float(p[0, 0])
+
+        return step
+
+
 class FakeVAD:
     """Tests / browser passes: 30 ms energy frames (no model). Stands in for
     Silero's squeal rejection: a clip whose spectral centroid is above
     FAKE_SQUEAL_HZ is not speech."""
 
     FAKE_SQUEAL_HZ = 2500
+
+    def stream(self):
+        return lambda x: float(bool(self.segments(x)))
 
     def segments(self, x) -> list[tuple[float, float]]:
         import numpy as np

@@ -5576,13 +5576,18 @@ export class AliceChatElement extends HTMLElement {
 
   // Tentative barge-in (turn-machine duck / unduck): her voice drops to
   // CONV_DUCK_VOLUME until his clip's words confirm the interruption.
-  // (No-op on iOS, see _applyDuck.)
-  _duckSpeech(on) {
-    this._ducked = !!on;
-    const a = this._audio;
+  // (No-op on iOS, see _applyDuck.) ``silent``: she pauses instead, and goes on
+  // from the start of the sentence.
+  _duckSpeech(on, silent = false) {
+    const a = this._audio, held = this._ducked === "silent";
+    this._ducked = on && silent ? "silent" : !!on;
     if (!a) return;
-    if (on) this._applyDuck(a);
-    else { try { a.volume = 1; } catch {} }
+    if (on && silent) { try { a.pause(); a.currentTime = 0; } catch {} }
+    else if (on) this._applyDuck(a);
+    else {
+      try { a.volume = 1; } catch {}
+      if (held && this._speakingNow && a.paused) { const p = a.play(); if (p && p.catch) p.catch(() => a.dispatchEvent(new Event("ac-stop"))); }
+    }
   }
 
   // iOS WebKit ignores HTMLMediaElement.volume (read-only, always 1): there
@@ -5712,7 +5717,8 @@ export class AliceChatElement extends HTMLElement {
     if (this._conv !== c) return;
     let m;
     try { m = JSON.parse(data); } catch { return; }
-    if (m.type === "partial") {
+    if (m.type === "settings") c.tm = {...c.tm, interrupt: m.interrupt};
+    else if (m.type === "partial") {
       const s = c.stream;
       if (!s || s.id !== m.id) return;
       s.partials += 1;
@@ -5892,7 +5898,7 @@ export class AliceChatElement extends HTMLElement {
       case "play":
         if (this._speakQ.length && !this._speakingNow) this._drainSpeech();
         break;
-      case "duck": this._duckSpeech(true); break;
+      case "duck": this._duckSpeech(true, e.silent); break;
       case "unduck": this._duckSpeech(false); break;
       case "stop_tts":
         if (e.why === "floor") break;          // not started: the queue waits
@@ -6312,7 +6318,7 @@ export class AliceChatElement extends HTMLElement {
                     prerollMs: Math.round((n - chunk.length) / mic.rate * 1000), speechMs: st.speechMs};
         c.stream = ns;
         c.ring = [];
-        if (c.ws && c.wsOpen) { try { c.ws.send(JSON.stringify({type: "start", id: ns.id})); } catch {} }
+        if (c.ws && c.wsOpen) { try { c.ws.send(JSON.stringify({type: "start", id: ns.id, eager: !!this._speakingNow})); } catch {} }
         for (const x of chunks) this._convStreamSend(c, ns, x, mic.rate);
       }
       c.note = "";

@@ -19,8 +19,9 @@ import numpy as np
 
 from .. import stream_stt, vad, voice
 from .answer import Answer, Speech, heard, sentences
-from .audio import DUCK_GAIN, RATE, STT_RATE, CallAudio, to_stt
+from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt
 from .duo import Duo
+from .ear import Ear, without_hers
 from .live import Draft
 from .names import her_name
 from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting
@@ -44,6 +45,7 @@ END_GRACE_S = 1.0            # Alice hangs up: let the goodbye she just wrote ar
 END_MAX_S = 30.0             # …but not for longer than this
 TAIL_S = 0.05                # how often the chat log is looked at
 PREROLL_S = 1.0
+AHEAD_S = 4.0                # so much of an answer is made into sound before it is needed
 STT_FAILURES = 3
 # What Signal says when it couldn't connect the two, as opposed to somebody hanging up.
 NO_LINE = frozenset({"no_line", "signal:connectionfailure", "signal:timeout", "signal:signalingfailure",
@@ -149,14 +151,19 @@ class Call:
         self._stt_failures = 0
         self._heard_text = ("", "")    # stream, what was heard in it so far
         self._voices = Voices(who.id, who.name)
+        self._ear: Ear | None = None
+        self._echoed = False           # what was heard last was her own voice
         # speaking
         self._to_make: asyncio.Queue[Speech] = asyncio.Queue()
         self._speech: deque[Speech] = deque()    # what she still has to say, in order
         self._now: Speech | None = None          # what she is saying
+        self._saying = ""              # …and what she said just before
         self._answers: dict[int, Answer] = {}    # turn → her answer, as she writes it
         self._written: dict[int, tuple[str, str]] = {}    # turn → something she also put in the chat (id, text)
         self._gen = 0                  # goes up when she is interrupted
         self._speaking = False
+        self._held = False             # …but silent, until it is clear whether they said something
+        self._interrupt = voice.interrupt()
         self._wake = asyncio.Event()
         self._end_at: float | None = None
         self._end_for_good = False     # …whatever they say
@@ -245,7 +252,7 @@ class Call:
 
     async def run(self) -> None:
         try:
-            self._turns = await Turns.start()
+            self._turns = await Turns.start(self._interrupt)
             self._spawn(self._prepare())
             # Ready by the time they can hear it.
             first = self._opening or greeting(self.who.name)
@@ -354,14 +361,26 @@ class Call:
     # ── hearing ──
 
     async def _listen(self) -> None:
-        async for frame in self._audio.frames():
+        detector = vad.vad()
+        if detector is not None:
+            self._ear = Ear(await asyncio.to_thread(detector.stream), sure=self._interrupt == "voice")
+        ear = self._ear
+        parts: list[np.ndarray] = []
+        async for part in self._audio.frames():
+            parts.append(part)
+            hers = self._speaking and not self._held
+            began = ear is not None and ear.hear(part, self._audio.level) and hers
+            if len(parts) < FRAMES and not began:
+                continue
+            frame, parts = np.concatenate(parts), []
             voice.mark_activity()              # deploys wait for a quiet moment
             self._ring.append(frame)
             while sum(map(len, self._ring)) - len(self._ring[0]) > PREROLL_S * RATE:
                 self._ring.popleft()
             if self._stream is not None:
                 self._feed(frame)
-            await self._do(await self._turns.pcm(frame.tobytes(), RATE, self._speaking, self._answering))
+            await self._do(await self._turns.pcm(
+                frame.tobytes(), RATE, hers, self._answering, began if ear is not None and hers else None))
         await asyncio.sleep(0.3)               # Signal says why at about the same time
         self.over("audio_closed")
 
@@ -396,6 +415,11 @@ class Call:
             if sid == s.id and out["text"] and not out["model_s"] and before.startswith(out["text"]):
                 out["text"] = before
             self._heard_text = (s.id, out["text"])
+            if self._speaking and not self._held and out["words"]:
+                his = without_hers(out["words"], self._saying)
+                self._echoed = len(his) < len(out["words"])
+                if self._echoed:
+                    out |= {"words": his, "text": " ".join(w for w, *_ in his), "stable": min(out["stable"], len(his))}
             out["text"] = her_name(out["text"])
             await self._do(await self._turns.ask("partial", id=s.id, msg=out))
         if s.due():
@@ -424,6 +448,7 @@ class Call:
             if do == "stream_start":
                 x = np.concatenate(self._ring)[-e["samples"]:]
                 self._stream = stream_stt.StreamSession(e["id"], voice.engines()[0], vad.vad())
+                self._stream.eager = self._speaking or bool(self._owed)      # the first word stops her
                 self._feed(x)
             elif do in ("stream_final", "stream_cancel"):
                 s, self._stream = self._stream, None
@@ -452,6 +477,8 @@ class Call:
                     self._fill(CHECKS)
             elif do == "cut":                      # they speak while she thinks or answers
                 self._over_her = True
+                if self._stream is not None:
+                    self._stream.eager = False
                 quick = self.duo.turns if self.duo is not None else set()
                 for turn in self._owed & self._words.keys() - quick:     # nothing heard yet: she needn't go on
                     self._stop(turn)
@@ -460,10 +487,17 @@ class Call:
                 self._go_on()
             elif do == "stop_tts" and e.get("why") != "floor":
                 self._hush()
+            elif do == "duck" and e["silent"]:
+                if self._speaking:
+                    self._held = True
+                    self._audio.stop()
             elif do == "duck":
                 self._audio.gain = DUCK_GAIN
             elif do == "unduck":
+                self._held = False
                 self._audio.gain = 1.0
+                if self._echoed and self._ear is not None:
+                    self._ear.was_hers()
         self._wake.set()
 
     # ── the chat ──
@@ -681,11 +715,12 @@ class Call:
         """They talk over her: she is quiet. An answer is kept until it is clear
         that they really said something."""
         self._gen += 1
+        self._held = False
         for sp in self._speech:
             sp.dropped |= sp.kind != "answer" and (sp is self._now or sp.kind in ("greeting", "filler"))
         if self._audio is not None:
-            self._audio.gain = 1.0
             self._audio.stop()
+            self._audio.gain = 1.0
 
     def _add_sound(self, sp: Speech, pcm: np.ndarray) -> None:
         if not sp.ready_at:
@@ -702,6 +737,8 @@ class Call:
             sp = await self._to_make.get()
             try:
                 for sentence in sentences(sp.text):
+                    while self._enough_made and not sp.dropped:
+                        await asyncio.sleep(TAIL_S)
                     if sp.dropped:
                         break
                     pcm = await self._phrases.make(sentence)
@@ -712,6 +749,13 @@ class Call:
             finally:
                 sp.made = True
                 self._wake.set()
+
+    @property
+    def _enough_made(self) -> bool:
+        """Making speech takes the cores from listening, so not while they are
+        speaking over her, and not a whole answer that they may cut off."""
+        ready = sum(len(x) for sp in self._speech if not sp.dropped for x in sp.sound)
+        return ready > (0 if self._stream is not None and self._speaking else AHEAD_S * RATE)
 
     async def _woken(self) -> None:
         self._wake.clear()
@@ -746,6 +790,8 @@ class Call:
             gen, answered = self._gen, False
             await self._do(fx)
             while gen == self._gen and (sp := self._next()) is not None:
+                if sp is not self._now:
+                    self._saying = f"{self._now.text if self._now else ''} {sp.text}"
                 self._now = sp
                 answered |= sp.kind == "answer"
                 pcm = sp.sound.popleft()
@@ -753,8 +799,10 @@ class Call:
                     sp.done, sp.part = sp.done + len(pcm), 0
                 else:
                     sp.part = self._audio.sent
-                    if gen != self._gen:           # if she may go on after all, from the beginning of the sentence
+                    if self._audio.stopped:        # if she may go on after all, from the beginning of the sentence
                         sp.sound.appendleft(pcm)
+                    while gen == self._gen and self._held:
+                        await self._woken()
                 while gen == self._gen and not sp.sound and not sp.over:      # the next sentence
                     await self._woken()
             self._now = None

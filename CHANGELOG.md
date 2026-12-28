@@ -24,6 +24,9 @@ take her out of group chats. Alice on Claude was not affected.
   the console, she hears who on the phone said what, and the chat shows it. It works
   well near the phone and less well across a room. It changes nothing about what she
   may say on a call.
+- **She stops when you speak.** On a call and in conversation mode your first real word
+  stops her, while you are still speaking. "Mhm" doesn't. A setting makes her stop at any
+  voice instead, or only after two words (`docs/components/signal_calls.md`).
 - **Quicker answers on a call (experimental, off).** With `"quick": true` under
   `speaking.calls` a quick model answers at once, while Alice listens, looks things up and
   corrects it. See `docs/components/signal_calls.md`.
