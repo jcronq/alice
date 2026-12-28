@@ -203,4 +203,7 @@ in this repo: it is public.
   uses the inbox `heartbeat` mtime for their liveness.
 - SM v2 code-worker lane — `src/alice_forge/dispatcher/spawn.py`,
   rules in `src/core/agent_library/agents.py`
+- The pi shadow (pi on the local model answers the owner's messages too,
+  unheard, to compare it with Speaking) — `src/eval/pi_shadow/`, run by hand
+  with `bin/alice-shadow`. Records are private and stay in `/state/shadow/`.
 - Speaking's own operating manual — top-level `CLAUDE.md`

@@ -60,7 +60,7 @@ class Home:
             path.chmod(0o700)
 
     def append(self, record: dict[str, Any]) -> None:
-        day = datetime.date.fromtimestamp(record.get("ran_at") or record["at"]).isoformat()
+        day = datetime.date.today().isoformat()  # so the last record is in the last file
         fd = os.open(self.turns / f"{day}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8", errors="replace") as fh:
             fh.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")

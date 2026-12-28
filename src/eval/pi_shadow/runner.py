@@ -76,15 +76,16 @@ class Runner:
         while self.waiting and (
             len(self.waiting) > MAX_WAITING or time.time() - self.waiting[0].ended > MAX_AGE_S
         ):
-            turn = self.waiting.popleft()
-            self.counts["dropped"] += 1
-            self.home.append(
-                {
-                    "turn_id": turn.turn_id, "variant": "", "outcome": "dropped",
-                    "error": "too many or too old", "channel": turn.channel,
-                    "at": turn.started, "ran_at": time.time(),
-                }
-            )
+            self._not_run(self.waiting.popleft(), "dropped", "too many or too old")
+
+    def _not_run(self, turn: Turn, outcome: str, why: str) -> None:
+        self.counts[outcome] += 1
+        self.home.append(
+            {
+                "turn_id": turn.turn_id, "variant": "", "outcome": outcome, "error": why,
+                "channel": turn.channel, "at": turn.started, "ran_at": time.time(),
+            }
+        )
 
     def _look_after(self) -> None:
         if (free := memory_gb()) < MIN_MEMORY_GB:
@@ -118,24 +119,27 @@ class Runner:
         ours = record is not None and self.current is not None and (
             record["turn_id"] == self.current.turn_id and record["ran_at"] >= self.child_since - 1
         )
-        outcome = record["outcome"] if ours and record else "crashed"
-        if outcome == "crashed" and self.current is not None:
-            self.home.append(
-                {
-                    "turn_id": self.current.turn_id, "variant": "", "outcome": "crashed",
-                    "error": f"exit {self.child.returncode}", "channel": self.current.channel,
-                    "at": self.current.started, "ran_at": time.time(),
-                }
-            )
-        self.counts[outcome] += 1
+        if ours and record:
+            outcome = record["outcome"]
+            self.counts[outcome] += 1
+        else:
+            outcome = "crashed"
+            if self.current is not None:
+                self._not_run(self.current, outcome, f"exit {self.child.returncode}")
         self.recent.append(outcome == "ran")
         self.child = self.current = None
         if self.recent.count(False) >= MAX_FAILED:
             self.stop_reason = f"{self.recent.count(False)} of the last {len(self.recent)} turns failed"
 
-    def kill_child(self) -> None:
+    def end(self) -> None:
         if self.child is not None:
             stop_child(self.child)
+        for turn in [self.current, *self.waiting]:
+            if turn is not None:
+                self._not_run(turn, "dropped", "the shadow was stopped")
+        self.child = self.current = None
+        self.waiting.clear()
+        self.write_state()
 
     # -- state ------------------------------------------------------------
 
@@ -160,6 +164,8 @@ class Runner:
 
 
 def launch(home: Home, turn: Turn, **options: Any) -> subprocess.Popen[bytes]:
+    shutil.rmtree(home.run, ignore_errors=True)  # what a killed turn left
+    home.make()
     job = home.run / "job.json"
     places = {"home": str(home.base), "sessions": str(home.sessions)}
     write_json(job, {**places, "turn": asdict(turn), **options})
@@ -240,8 +246,7 @@ def serve(home: Home) -> int:
         runner.stop_reason = f"the runner failed: {type(exc).__name__}"
         raise
     finally:
-        runner.kill_child()
-        runner.write_state()
+        runner.end()
     return 0
 
 

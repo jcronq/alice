@@ -461,6 +461,18 @@ def test_turns_wait_in_order_and_too_many_are_dropped(running, monkeypatch) -> N
     assert running.launched == ["a", "c"] and running.counts == {"dropped": 1, "ran": 1}
 
 
+def test_stopping_ends_the_running_turn_and_says_what_was_left(running, monkeypatch) -> None:
+    stopped = []
+    monkeypatch.setattr(runner, "stop_child", stopped.append)
+    running.write(*_turns("a", "b"))
+    running.step()
+    child, running.stop_reason = running.child, "stopped by hand"
+    running.end()
+    assert stopped == [child]
+    assert [(r["turn_id"], r["outcome"]) for r in running.home.records()] == [("a", "dropped"), ("b", "dropped")]
+    assert not json.loads(running.home.state.read_text())["running"]
+
+
 def test_it_stops_when_most_turns_fail(running) -> None:
     for n in range(runner.MAX_FAILED):
         running.write(*_turns(f"t{n}"))
