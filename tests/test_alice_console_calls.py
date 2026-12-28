@@ -1879,6 +1879,7 @@ def enrolled(house, monkeypatch):
         return np.eye(3, dtype="float32")[int(np.argmin([abs(hz - p) for p in (ROBINS, KATES, NOBODYS)]))]
 
     monkeypatch.setattr(speaker.FakeEmbedder, "embed", by_pitch)
+    monkeypatch.setattr(voice, "CALL_NAME_WAIT_S", 10)        # a busy machine is no reason to fail
     for name, hz in (("robin", ROBINS), ("kate", KATES)):
         emb = speaker.FakeEmbedder().embed(audio.to_stt(tone(2, hz)).astype("float32") / 32768)
         speaker.save_speaker(name, emb, 5, 1.0)
@@ -1892,6 +1893,7 @@ def test_names_on_a_call(house, enrolled, tmp_path):
             await h.answered(line)
             for n, hz in enumerate((ROBINS, KATES, KATES, NOBODYS), 1):
                 line.say(tone(1.8, hz))
+                await until(lambda: not len(line.talk))       # all of it is on the line
                 await until(lambda n=n: len(h.posts) == n)
                 await until(lambda: line.loud)
                 await until(lambda: not line.loud)
@@ -1947,14 +1949,21 @@ def sems(monkeypatch):
     monkeypatch.setattr(speaker, "_SEM", asyncio.Semaphore(1))
 
 
+def test_the_name_may_take_a_tenth_of_a_second_longer():
+    assert voice.CALL_NAME_WAIT_S == 0.1
+
+
 @pytest.mark.parametrize("how", ["slow", "broken"])
 def test_a_name_that_isnt_there_is_left_out(house, enrolled, sems, monkeypatch, how):
+    wait_s = voice.CALL_NAME_WAIT_S if how == "broken" else 0.1
+
     def identify(*_a, **_kw):
         if how == "broken":
             raise RuntimeError("no model")
         time.sleep(1.0)
 
     monkeypatch.setattr(speaker, "identify", identify)
+    monkeypatch.setattr(voice, "CALL_NAME_WAIT_S", wait_s)
     t0 = time.monotonic()
     waited = []
     real = asyncio.wait
