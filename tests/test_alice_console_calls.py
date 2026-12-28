@@ -748,6 +748,30 @@ def test_if_nothing_comes_of_it_she_goes_on(house, hears, no_fillers, spoken, mo
     run(go())
 
 
+@pytest.mark.parametrize("final,goes_out", [({"text": "", "speech_s": 1.2}, True), ({"text": "Yeah.", "speech_s": 1.2}, True),
+                                            ({"text": "", "noise": True, "speech_s": 0.1}, False)])
+def test_a_short_word_the_final_pass_loses(house, hears, no_fillers, spoken, monkeypatch, final, goes_out):
+    async def go():
+        async with house as h:
+            line = await ask(h, hears, "tell me about the garden")
+            v = await h.speaks(" ".join(LONG[:3]))
+            await until(lambda: answers(spoken))
+
+            async def last(*_a):
+                return final
+
+            monkeypatch.setattr(voice, "transcribe_file", last)
+            hears("wait")
+            line.say(tone(0.5))
+            await until(lambda: h.bridge.call._over_her)
+            assert (await v.got())["why"] == ("cut" if goes_out else "said")
+            if goes_out:
+                await until(lambda: len(h.posts) == 2)
+            assert [p for p, _ in h.posts][1:] == (["wait"] if goes_out else [])
+
+    run(go())
+
+
 def test_interrupted_just_as_the_answer_comes(house, hears, no_fillers, spoken):
     async def go():
         async with house as h:
