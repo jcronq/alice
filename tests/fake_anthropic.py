@@ -97,7 +97,10 @@ def _sse(text: str) -> bytes:
 
 def install(monkeypatch, tmp_path: pathlib.Path, url: str) -> None:
     """The CLI talks to ``url`` and has a config directory of its own."""
-    for name in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+    # Other tests leave a choice of provider behind in the environment.
+    for name in (
+        "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", url)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "fake")
