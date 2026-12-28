@@ -52,10 +52,11 @@ def confine(
     read: Optional[Iterable[str]] = None,
     execute: Optional[Iterable[str]] = None,
     ports: Optional[Iterable[int]] = None,
+    directories: Optional[Iterable[str]] = None,
 ) -> None:
     """Limit this process for good. ``write`` lists where it may change
-    anything. ``None`` leaves the other kinds as they are; directories can
-    always be listed. Raises :class:`ConfineError` when it can't."""
+    anything, ``directories`` where it may list them. ``None`` leaves the other
+    kinds as they are. Raises :class:`ConfineError` when it can't."""
     if not available():
         raise ConfineError("this kernel has no landlock (6.12 or newer is needed)")
     handled = _WRITE
@@ -70,6 +71,9 @@ def confine(
         handled |= READ_FILE
         grant(read, READ_FILE)
         grant(write, READ_FILE)
+    if directories is not None:
+        handled |= READ_DIR
+        grant(directories, READ_DIR)
     if execute is not None:
         handled |= EXECUTE
         grant(execute, EXECUTE | (READ_FILE if read is not None else 0))

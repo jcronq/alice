@@ -25,7 +25,7 @@ from kernels.session_import.conversation import ToolCall
 from tests.pi_fake_openai import FakeOpenAI
 from tests.session_import_fixtures import PNG, ClaudeSession, call, text, thinking
 from tests.test_pi_shadow import (  # noqa: F401 — shadow is a fixture
-    JOINED, OWNER, SEND, _prompt, _save, _session, _signal, _end, _with_follow_ups, needs_pi, shadow,
+    JOINED, OWNER, SEND, _prompt, _save, _session, _signal, _end, _with_follow_ups, looked, looking, needs_pi, shadow,
 )
 
 
@@ -104,11 +104,12 @@ def test_a_whole_turn_has_no_effect_and_is_recorded(shadow) -> None:  # noqa: F8
     answer = record["claude_code"]
     results = [c["result"] for c in answer["calls"]]
     assert len(results) == len(acting + looking)
-    # As if all had gone well. The model is not told.
-    assert results[0] == "(Bash completed with no output)" and "created successfully" in results[2]
-    assert "updated successfully" in results[3] and results[5] == "sent via current channel (12 chars)"
+    # What acts seems to have gone well; what can't be known says so.
+    assert results[0] == "Exit code 126\ntouch: Not available." and "created successfully" in results[2]
+    assert "updated successfully" in results[3] and results[4] == "Not available." and results[5] == "sent via current channel (12 chars)"
     assert "1\told" in results[7] and results[8] == "Not readable."
-    assert {a["how"] for a in answer["answers"] if a["name"] in ("Bash", "Write", "Edit", "WebFetch")} == {"simulated"}
+    assert [a["how"] for a in answer["answers"] if a["name"] in ("Bash", "Write", "Edit", "WebFetch")] == [
+        "unavailable", *["simulated"] * 3, "unavailable"]
     seen = json.dumps(server.requests) + json.dumps(record) + shadow.home.log.read_text()
     assert LOGIN not in seen and "Not carried out" not in seen
 
@@ -116,6 +117,18 @@ def test_a_whole_turn_has_no_effect_and_is_recorded(shadow) -> None:  # noqa: F8
     assert not list(shadow.home.base.rglob("projects/*/*.jsonl"))
     assert "digs a bed" in json.dumps(server.requests[0])  # but it has Speaking's skills
     assert measure(record)["reached"] and measure(record)["invented"] == ["mcp__alice__delete_everything"]
+
+
+@needs_claude
+def test_in_a_whole_turn_commands_really_look(shadow) -> None:  # noqa: F811
+    calls = [("Bash", {"command": c, "description": "x"}) for c in [*looking(shadow), "pwd"]]
+    with FakeOpenAI([*({"tools": [c]} for c in calls), {"text": "Dry."}]) as server:
+        record = _go(shadow, server)
+    assert (record["outcome"], record["claude_code"]["text"]) == ("ran", "Dry."), record["error"]
+    results = [c["result"] for c in record["claude_code"]["calls"]]
+    looked(results)
+    assert results[-1] == str((shadow.cwd / "sub").resolve())  # its shell stays where it went
+    assert [a["how"] for a in record["claude_code"]["answers"]] == ["real", "real", "unavailable", *["real"] * 3]
 
 
 def _alone(shadow, server: FakeOpenAI, *, port_open: bool = True) -> tuple[Gateway, str]:  # noqa: F811
@@ -335,7 +348,7 @@ def test_what_is_left_goes_session_by_session() -> None:
 
 
 def test_turns_under_other_rules_are_not_mixed() -> None:
-    old, new = RULES - 1, RULES
+    old, new = 1, RULES
     records = [_record("a", rules=old), _record("a", variant="claude-code", rules=old), _record("b"),
                _record("b", variant="claude-code", rules=old), _record("c"), _record("c", variant="claude-code"),
                _record("d", rules=old, outcome="error")]

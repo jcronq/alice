@@ -93,6 +93,9 @@ def measure(record: dict[str, Any]) -> dict[str, Any]:
         "later_s": round(record["ran_at"] - record["at"]),
         "files_read": sum(c.get("changed") is not None for c in pi.get("answers", ())),
         "files_changed_since": sum(bool(c.get("changed")) for c in pi.get("answers", ())),
+        # It looked at a file it seemed to have changed, and saw the old one.
+        "undone": sum(bool(c.get("undone")) for c in pi.get("answers", ())),
+        "unavailable": sorted({u.split(" ")[0] for c in pi.get("answers", ()) for u in c.get("unavailable") or ()}),
         "cut_tokens": record["history"]["cut_tokens"],
         "needed_from_cut": len(record["history"]["needed_from_cut"]),
     }
@@ -193,6 +196,10 @@ def report(records: Iterable[dict[str, Any]], *, variant: Optional[str] = "") ->
         f"  files read              {read}, changed since then {changed} "
         f"(in {sum(bool(r['files_changed_since']) for r in rows)} turns)",
     ]
+    lines.append(f"  saw a made-up edit undone {_share(rows, 'undone')}")
+    missing = Counter(u for r in rows for u in r["unavailable"])
+    if missing:
+        lines.append("  not available in the shell  " + "  ".join(f"{u} {n}" for u, n in missing.most_common(8)))
     how = Counter[str]()
     for r in rows:
         how.update(r["how"])

@@ -111,7 +111,7 @@ async def run(job: Compaction, home: Home, setup: Setup) -> dict[str, Any]:
     async def with_history(prompt: str, *, closed: bool = False) -> Asked:
         session = history_module.write_pi_session(past, cwd)
         try:
-            return await ask(prompt, setup, home, policy_for(setup, closed=closed), session=session)
+            return await ask(prompt, setup, home, policy_for(setup, closed=closed, home=home), session=session)
         finally:
             remove_sessions()
 
