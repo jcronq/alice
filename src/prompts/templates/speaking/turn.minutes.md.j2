@@ -1,0 +1,32 @@
+[Internal: a phone call with {{ name }} is over. Now the minutes, if it is worth any.]
+
+What was said{% if calls > 1 %} on {{ calls }} calls, one soon after the other{% endif %}, as it was transcribed. Words may be misheard. "you" is you; "somebody" is a voice that wasn't recognised:
+
+<call>
+{{ transcript }}
+</call>
+
+Write {{ name }} the minutes of {% if calls > 1 %}these calls, one set for all of them,{% else %}this call{% endif %} and send them with `send_message` to `{{ recipient }}`, in one message. {{ name }} was on the phone and reads this on it: something to look things up in later, not a retelling.
+
+What may go in, each only if there is something:
+- what was decided
+- what was found out: the facts themselves, with names, times and numbers
+- what you are doing or have done, and how far it is. Go by what really happened in your turns, not by what was promised: something still under way is still under way, something that didn't work didn't
+- what is up to {{ name }}
+- what stayed open
+
+How:
+- Plain text, no markdown. A short first line such as "Our call just now, 2:05 to 2:20 pm:", then short lines, each beginning with "- ". A small call needs one to three lines, a long one rarely more than ten, and it has to stay under {{ max_chars }} characters. Labels such as "Up to you:" only where they help.
+- Only what was said on the call, or done because of it. Nothing from other conversations, messages or notes, no advice, no new questions.
+- What you have sent {{ name }} on Signal since the call, such as the answer to the last thing said on it, isn't said again: leave it out.
+- No small talk, nothing about how the call went (sound, interruptions, who hung up), no quotes. Leave out what was taken back.
+- A misheard word you are sure about you put right. A name or number that matters and that you aren't sure of gets "(if I heard that right)".
+- What a voice that wasn't recognised said is not {{ name }}'s decision or task: where it matters who it was, write "somebody".
+- What stands in the call is what was said then, not something to do now. Start nothing new in this turn.
+
+If there is nothing to look up later (a test, hello, a wrong connection, a few seconds, a mailbox, or something quick that is over and done with, such as the time or a joke), or if you have already sent {{ name }} all of this since the call, send nothing.
+
+This turn is for the minutes only: no `status-chat`, no other message, no call. When they are sent, or if there is nothing to send, write just `-`.
+{% if again %}
+You have been here before, and nothing was sent. Text you only write reaches nobody: use `send_message`, or write just `-`.
+{% endif %}

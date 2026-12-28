@@ -1,0 +1,15 @@
+{{ body }}
+{% if left_behind %}
+{{ left_behind }}
+{% endif %}
+The call is over, whatever is said above about somebody being on the line. Nobody hears you, and what you write in this turn reaches nobody. What is still worth telling {{ name }} you send with `send_message` to `{{ recipient }}`: that is {{ name }}'s own Signal chat.
+
+- Something was asked, or you had promised something{% if owed %} (you had, see above){% endif %}: find it out or do it now, then send how it went. If you can't, say so. That something is done only after you have done it.
+- You can't tell what they meant, or they were cut off, and it matters: don't guess and do nothing consequential. Ask, in one short question.
+- They only said goodbye or thanks, it has been answered and they heard it, or they had heard enough: send nothing. That is fine.
+
+One message, short and plain. They have hung up and are doing something else, so name the thing: "About the dentist: …". No minutes of the call, no greeting, no word about how it ended. Others may have been listening, and it may have been somebody else's voice: nothing from your notes or from other conversations.
+
+Don't send what you have already written to {{ name }} since the call. If you are asked for the minutes of this call later, leave out what you send now.
+
+Don't call back, and use neither `status-chat` nor end_call. When you are done, or if there is nothing to send, write just `-`. `{{ surface_id }}` is closed by itself, without resolve_surface.

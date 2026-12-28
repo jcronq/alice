@@ -29,6 +29,7 @@ class Turns:
         self.hearing = False
         self.onset = False         # a sound just began; it may be the caller
         self.waiting = False       # a message of the caller's has no answer yet
+        self.missed: list[dict[str, Any]] = []     # effects for somebody who was cancelled while asking
 
     @classmethod
     async def start(cls, interrupt: str = "word", wait_ms: int = voice.WAIT_MS) -> "Turns":
@@ -42,6 +43,18 @@ class Turns:
 
     async def ask(self, t: str, **req: Any) -> list[dict[str, Any]]:
         """Send one event; the effects to carry out."""
+        job = asyncio.ensure_future(self._ask(t, **req))
+        try:
+            return await asyncio.shield(job)
+        except asyncio.CancelledError:         # else the next one would get this answer
+            job.add_done_callback(self._unclaimed)
+            raise
+
+    def _unclaimed(self, job: asyncio.Future) -> None:
+        if not job.cancelled() and job.exception() is None:
+            self.missed += job.result()
+
+    async def _ask(self, t: str, **req: Any) -> list[dict[str, Any]]:
         async with self._lock:
             req = {"t": t, "at": now_ms(), **req}
             self._p.stdin.write(json.dumps(req).encode() + b"\n")

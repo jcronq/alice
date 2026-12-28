@@ -23,6 +23,8 @@
 //   {t: "reply", at, key, kind, turn}    Alice's answer to that turn is complete
 //   {t: "tts_started", at} {t: "tts_ended", at, more}
 //   {t: "forget", at}                    what they have said so far was only a hello
+//   {t: "hang_up", at, now}              the call is over: what they have said so far is all. ``now``:
+//        and the final transcript of it takes too long
 //   {t: "draft", at, text, from, final}  what can be said of a message that is still
 //        being written? One effect: {do: "say", items: [text], next}
 //
@@ -33,6 +35,7 @@
 //                                        samples received, then all that follow
 //   {do: "ahead", text}                  they have paused: their message, if that was all
 //   {do: "stream_final", id} / {do: "stream_cancel", id}
+//   ``open`` with a send after hang_up: the sentence breaks off
 import {createInterface} from "node:readline";
 import {pathToFileURL} from "node:url";
 
@@ -117,6 +120,7 @@ export class CallTurns {
       if (e.do === "arm") this.timers.push(e.at);
       else if (e.do === "finalize") this._close(e.capture_start, "stream_final");
       else if (e.do === "cancel_stream") this._close(e.capture_start, "stream_cancel");
+      else if (e.do === "send" && this.tm.gone) this.fx.push({...e, open: wordEndMs(e.text, 0) > 0});
       else if (PASS_ON.has(e.do)) this.fx.push(e);
     }
   }
@@ -208,10 +212,22 @@ export class CallTurns {
     if (res && !res.noise && T.tmAgrees(text) && this.tm.over && this.looks.id === id && this.looks.n > 1
         && T.tmCutsIn(this.looks.text)) text = this.looks.text;
     const speechMs = res && res.speech_s != null ? res.speech_s * 1000 : null;
-    const noise = !res || !!res.noise || !text || H.transcriptVerdict(text, {speechMs}).action === "drop";
+    const noise = !res || !!res.noise || !text || H.transcriptVerdict(text, {speechMs}).action === "drop"
+      || (this.tm.gone && !this._wasSaid(id, start, text, speechMs));
     this._dispatch({type: "clip_transcribed", at, capture_start: start, text: noise ? "" : text, noise,
                     speaker: "", confidence: "none", token: (res && res.voice_token) || null});
   }
+
+  // They hung up: a click, a breath or half a syllable is easily taken for a word then, and
+  // nobody can ask. A word or two count only if they were heard while the call was still on.
+  _wasSaid(id, start, text, speechMs) {
+    const clip = this.tm.utt?.clips.find(c => c.start === start);
+    if (clip?.lastWord != null) return true;
+    if (T.tmAgrees(text)) return false;
+    return H.transcriptVerdict(text, {speechMs}).action === "send" || (this.looks.id === id && T.tmCutsIn(this.looks.text));
+  }
+
+  _hang_up({at, now}) { this._dispatch({type: "hang_up", at, now: !!now}); }
 
   _sent({at, turn}) { this._dispatch({type: "turn_ingested", at, turn}); }
 

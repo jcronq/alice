@@ -75,6 +75,8 @@ class Line:
     stands: bool = False                       # theirs: her answer to it was heard, so it was all
     told: Any = None                           # what the big one knows of it
     posted: bool = False
+    bye: bool = False                          # theirs: only a goodbye, nothing to answer
+    hung_up: bool = False                      # hers: they hung up before she had finished
     since: float = field(default_factory=time.monotonic)
     about: dict[str, Any] = field(default_factory=dict)
 
@@ -84,7 +86,8 @@ class Line:
 
     @property
     def cut(self) -> bool:
-        return self.answer is not None and self.answer.settled and self.answer.result.result()["why"] == "cut"
+        return self.hung_up or (
+            self.answer is not None and self.answer.settled and self.answer.result.result()["why"] == "cut")
 
     @property
     def broken_off(self) -> bool:
@@ -289,7 +292,7 @@ class Duo:
         if a and b and a != b:                 # somebody else went on
             return line, set()
         who = line.who if b else {**last.who, **line.who}
-        about = {k: True for l in (last, line) for k in l.about if k == "stayed"}
+        about = {k: True for l in (last, line) for k in l.about if k in ("stayed", "cut_off")}
         return (Line("them", f"{last.words} {line.words}", line.turn, who, about={**line.about, **about}),
                 {last, *(l for l in self.lines if l.by == "quick" and l.turn == last.turn and l.turn)})
 
@@ -333,16 +336,14 @@ class Duo:
                 return
             self.plain.add(turn)
             line.posted = True
-            await self._own_second()
-            self._drop_older(turn)
-            await call._send(line.words, turn, {**line.about, "before": [], "quick": self._brief(line, None)}, line.who)
+            await asyncio.shield(call._spawn(self._hand_over(line), call._out))
             return
         if line.joined or call.ended:          # it is part of the next message, or finish() sees to it
             return
         if not line.stands:                    # somebody else spoke: what they say now goes out together with this
             self._skip.add(turn)
-        await asyncio.shield(self._post(line, reply))
-        await reply.answer.result
+        await asyncio.shield(call._spawn(self._post(line, reply), call._out))
+        await asyncio.shield(reply.answer.result)    # it is still needed if the call ends now
         self._note(reply)
 
     async def _really_said(self, reply: Line) -> bool:
@@ -368,6 +369,22 @@ class Duo:
             self._call._owed.add(line.turn)
         if "BYE" in reply.marks and quick.parting(line.words):
             self._call.end_soon()
+
+    async def _hand_over(self, line: Line) -> None:
+        """The big one answers it herself."""
+        await self._own_second()
+        self._drop_older(line.turn)
+        await self._call._send(line.words, line.turn, {**line.about, "before": [], "quick": self._brief(line, None)}, line.who)
+
+    def last(self, text: str, turn: int, who: dict[str, str], *, bye: bool, cut: bool) -> None:
+        """They said this and hung up; :meth:`finish` sees to it."""
+        line, gone = Line("them", text, turn, who, bye=bye, about={"cut_off": True} if cut else {}), set()
+        if not bye:
+            line, gone = self._joined(line)
+        for l in gone:
+            l.joined = True
+            self.lines.remove(l)
+        self.lines.append(line)
 
     async def _quick(self, line: Line, draft: "Draft | None", times: dict[str, Any]) -> Line | None:
         """Her answer, spoken while she writes it. ``None``: it's up to the big one."""
@@ -492,10 +509,10 @@ class Duo:
         told = [*news, (line, line.news()), *([(reply, reply.news())] if reply else [])]
         self._waiting[line.turn] = {"told": told, "turns": {line.turn, *self._skip, *self._waiting}}
         return {
-            "answered": reply is not None, "said": reply.text if reply else "",
+            "answered": reply is not None, "said": reply.heard if reply else "",
             "lines": [n for _, n in news],
             "owed": list(self.owed.values()),
-            "page": bool(self.page),
+            "page": bool(self.page) or self._call.ended,
         }
 
     def _drop_older(self, turn: int) -> None:
@@ -514,19 +531,19 @@ class Duo:
     async def _post(self, line: Line, reply: Line | None, *, ended: bool = False) -> None:
         """Into the chat, and to the big one."""
         call, client_id = self._call, f"call-{uuid.uuid4().hex}"
+        line.posted = True
         if self._notes:                        # first in the chat, what was said first
             await asyncio.wait(self._notes, timeout=NOTED_S)
         await self._own_second()
         call._turn_of[client_id] = line.turn
-        line.posted = True
         alone = line.turn not in self._skip
         # ``hold``: only for the chat. She hears of it with what they are saying now.
-        about = {"quick": self._brief(line, reply) if alone else {"hold": True}, **{k: True for k in ("stayed",) if k in line.about},
+        about = {"quick": self._brief(line, reply) if alone else {"hold": True}, **{k: True for k in ("stayed", "cut_off") if k in line.about},
                  **({"ended": True} if ended else {}), **({"who": line.who} if line.who else {})}
         if alone:
             self._drop_older(line.turn)
         try:
-            await call._deps.post(line.words, call.who.thread, client_id, about)
+            await call.deliver(line.words, client_id, about)
         except Exception as e:  # noqa: BLE001
             log.warning("calls: the message didn't go through: %s", type(e).__name__)
             self._waiting.pop(line.turn, None)
@@ -579,8 +596,15 @@ class Duo:
         for wait in (0.0, 1.0, 3.0, 10.0):     # her daemon may be restarting
             await asyncio.sleep(wait)
             if self._call._tell(op="said", person=self._call.who.id, **row):
+                if self._was_missed(l):
+                    self._call._tell(op="unheard", person=self._call.who.id, at=row["at"], text=l.text, heard=l.answer.heard())
                 return
         log.warning("calls: an answer isn't in the chat: her daemon doesn't listen")
+
+    def _was_missed(self, l: Line) -> bool:
+        """They hung up on an answer that the big one takes for given."""
+        return (l.turn > 0 and not l.hung_up and not l.owed and l.answer.settled and not l.answer.said
+                and l.answer.result.result()["why"] == "over" and not quick.parting(l.text))
 
     # ── the big one guides ──
 
@@ -594,7 +618,7 @@ class Duo:
             await asyncio.sleep(POLL_S)
         turn = call._ours.get(at)
         if turn is None or call.ended or turn in self.plain:
-            await tell(ok=False)
+            await tell(ok=False, over=call.ended)
             return
         turns, said, ended, sorry = self.began(turn), False, False, NOTHING
         await tell(ok=True)
@@ -664,7 +688,7 @@ class Duo:
             call.said.add(s.id)
             await a.feed(s.text)
             await a.close()
-            why = (await a.result)["why"]
+            why = (await asyncio.shield(a.result))["why"]
             await asyncio.sleep(POLL_S)        # as in _noted
             self._saying = None
             if why == "cut" and not a.heard():
@@ -678,21 +702,35 @@ class Duo:
 
     # ── the call is over ──
 
-    async def finish(self) -> None:
-        """Everything that was said gets to the big one and into the chat."""
-        for s in [*self._later, *([self._saying] if self._saying else [])]:
-            s.over("over")
-        self._later.clear()
+    def stop(self) -> None:
+        """They have hung up: what she was going to say, or only preparing, is for nobody."""
         self._throw()
         for d in list(self.drafts):
             d.cancel()
-        for l in [l for l in self.lines if l.by == "them" and not l.posted]:
-            reply = next((x for x in self.lines if x.by == "quick" and x.turn == l.turn and x.heard), None)
-            if reply is not None and "ASK" in reply.marks:       # she writes it
-                reply.owed = True
-                self.owed[l.turn] = l.words
-            self._skip.discard(l.turn)
-            await self._post(l, reply, ended=True)
+
+    async def finish(self) -> None:
+        """Everything that was said gets to the big one and into the chat."""
+        for s in [*self._later, *([self._saying] if self._saying else [])]:
+            s.over("over", next((l.answer.heard() for l in self.lines if l.answer is not None and l.answer.id == s.id), ""))
+        self._later.clear()
+        left = [l for l in self.lines if l.by == "them" and not l.posted]
+        replies = {l.turn: x for l in left for x in self.lines if x.by == "quick" and x.turn == l.turn and x.turn}
+        for turn, x in list(replies.items()):
+            x.hung_up = not x.answer.said
+            if not x.heard:                    # then it is no answer
+                self.lines.remove(replies.pop(turn))
+            elif "ASK" in x.marks:             # she had begun to promise it: she writes it
+                x.owed = True
+                self.owed[turn] = next(l.words for l in left if l.turn == turn)
+        # She gets one message, the last that isn't just a goodbye, with all that was said before.
+        for l in left:
+            (self._skip.add if l.bye else self._skip.discard)(l.turn)
+            if l.bye:
+                l.told = l.news()
+        real = [l for l in left if not l.bye]
+        self._skip |= {l.turn for l in real[:-1]}
+        for l in left:
+            await self._post(l, replies.get(l.turn), ended=True)
         for l in self.lines:
             if l.by == "quick" and l.answer is not None:
                 self._note(l)

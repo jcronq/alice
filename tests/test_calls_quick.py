@@ -142,7 +142,7 @@ class Duo:
         return [l.heard for l in self.call.duo.lines if l.by != "them" and l.heard and l.turn]
 
     async def quiet(self) -> None:
-        await until(lambda: all(l.posted for l in self.call.duo.lines if l.by == "them") and not self.call.duo._writing and not self.call._busy and not self.call.duo._later
+        await until(lambda: all(l.posted for l in self.call.duo.lines if l.by == "them") and not self.call._out and not self.call.duo._writing and not self.call._busy and not self.call.duo._later
                     and all(a.settled for a in self.call._answers.values()))
         await asyncio.sleep(0.3)               # her daemon writes it down
 
