@@ -17,6 +17,7 @@ After changing `alice.env`, restart her: `alice-down --rm && alice-up`.
 | **Soul pages: how she is with whom** | See below |
 | **Status page** | See below |
 | **Web console with chat and voice** | See below |
+| **Phone calls with her on Signal** | See below |
 
 ## Status page
 
@@ -64,6 +65,17 @@ You need:
   first use, and a reasonably fast processor.
 
 After `alice-update`, install its requirements again and restart its service.
+
+## Phone calls on Signal
+
+You can call Alice on Signal and talk with her, and she can call you. Only
+people you list may call; everyone else is turned away. Nothing is recorded.
+
+**This is new, and signal-cli calls its part of it experimental.** It needs the
+web console with voice from the section above, and a program that you build on
+your own computer, because its licence (AGPL) doesn't let us simply include it.
+The steps, what she does and doesn't do on the phone, and how to switch it off
+again are in [Signal voice calls](../components/signal_calls.md).
 
 ## Soul pages
 

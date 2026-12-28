@@ -416,6 +416,12 @@ bubble in place for a normal one, so there's never a second bubble.
     `web_components/alice_chat/tests/test_edit_composer_playwright.py` (1440 + 390 touch +
     simulated iOS keyboard; `ALICE_CHAT_SHOTS=<dir>` for screenshots).
 
+## Signal voice calls
+
+`backend/calls/` holds a phone call the way conversation mode does in the browser. Off
+until Alice's daemon says who may call; needs `node` on the host and the `statussite`
+backend, so aimax1 only. [How it works](../../docs/components/signal_calls.md).
+
 ## Voice mode (push-to-talk + spoken replies)
 
 The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat voice-url="/api/voice">`.

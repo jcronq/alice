@@ -1,0 +1,10 @@
+# Signal voice calls: signal-cli needs one more option at start, which images
+# built before 0.43.0 don't know. This puts the checkout's start script over the
+# image's; with a newer image it changes nothing. bin/_alice-env.sh stacks this
+# file when SIGNAL_CALLS=1 is set in alice.env. See docs/components/signal_calls.md.
+services:
+  alice:
+    environment:
+      SIGNAL_CALLS: "1"
+    volumes:
+      - ${ALICE_REPO:-${HOME}/alice}/sandbox/s6/signal-daemon/run:/etc/s6-overlay/s6-rc.d/signal-daemon/run:ro

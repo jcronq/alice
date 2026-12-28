@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# alice-call-tunnel — build signal-call-tunnel, which carries the sound of a
+# Signal call, and put it where Alice's container and the web console find it.
+#
+#   alice-call-tunnel           build and install
+#   alice-call-tunnel --remove  take it away again
+#
+# Run on the host. It takes 5 to 15 minutes and about 6 GB while building, and
+# touches nothing that is running. The build can't take more than MEMORY (8g):
+# it fails rather than push something else out of memory. With less to spare, try
+# JOBS=2 MEMORY=5g. What it is and under which licence:
+# sandbox/call-tunnel/README.md. The rest of the set-up:
+# docs/components/signal_calls.md.
+set -euo pipefail
+
+ALICE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CALLS_DIR="${ALICE_CALLS_DIR:-$HOME/.local/state/alice/calls}"
+BIN="$CALLS_DIR/signal-call-tunnel"
+
+case "${1:-}" in
+    "") ;;
+    --remove) rm -f "$BIN"; echo "alice-call-tunnel: removed $BIN"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    *) echo "alice-call-tunnel: unknown argument: $1" >&2; exit 2 ;;
+esac
+
+MEMORY="${MEMORY:-8g}"
+# Docker's own builder has no memory limit, so this uses one of its own, which
+# is gone again afterwards.
+BUILDER=alice-call-tunnel
+out="$(mktemp -d)"
+trap 'rm -rf "$out"; docker buildx rm --force "$BUILDER" >/dev/null 2>&1 || true' EXIT
+docker buildx rm --force "$BUILDER" >/dev/null 2>&1 || true      # left over from an interrupted build
+docker buildx create --name "$BUILDER" --driver docker-container \
+    --driver-opt "memory=$MEMORY" --driver-opt "memory-swap=$MEMORY" >/dev/null
+docker buildx build --builder "$BUILDER" --build-arg "JOBS=${JOBS:-4}" --output "type=local,dest=$out" "$ALICE_ROOT/sandbox/call-tunnel"
+
+mkdir -p "$CALLS_DIR"
+chmod 700 "$CALLS_DIR"
+# A new file rather than new contents: a call that is going on keeps the old one.
+install -m 755 "$out/signal-call-tunnel" "$BIN.new"
+mv "$BIN.new" "$BIN"
+echo "alice-call-tunnel: installed $BIN"
+sha256sum "$BIN"

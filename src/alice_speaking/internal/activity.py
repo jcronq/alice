@@ -48,6 +48,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional
 
+from ..retrieval.cue_query import SHARED_VOICE_MODES
+
 log = logging.getLogger(__name__)
 
 __all__ = [
@@ -150,7 +152,7 @@ def origin_for(
             return Origin("Tidying up memory")
         if kind == "emergency":
             return Origin("Handling an urgent alert")
-        if voice_mode in _SHARED_VOICE_MODES:
+        if voice_mode in SHARED_VOICE_MODES:
             return OTHER
         if _is_owner(ctx, kind):
             if voice_mode or "(Speaker" in prompt:
@@ -163,8 +165,6 @@ def origin_for(
     return OTHER
 
 
-#: Open-mic modes with other people talking.
-_SHARED_VOICE_MODES = ("table", "counselor")
 #: On the owner's own screen, but the voice isn't certainly theirs.
 _MAYBE_OWNER_VOICE = Origin("Answering a voice message")
 
@@ -191,7 +191,7 @@ def surface_origin(
         if thread:
             return OTHER
         front = body.split("\n---", 1)[0]
-        if _front(front, "voice_mode") in _SHARED_VOICE_MODES:
+        if _front(front, "voice_mode") in SHARED_VOICE_MODES:
             return OTHER
         # CozyHem has no verified sender: anyone at home can type there.
         message = body.partition("new message:")[2].partition("\nAttachments")[0]
@@ -390,6 +390,8 @@ _TOOL_PHRASES = {
     "resolve_surface": "Wrapping up a note",
     "steer_worker": "Updating a background job",
     "list_workers": "Checking on background jobs",
+    "call_person": "Making a phone call",
+    "end_call": "Ending a phone call",
     "read_config": "Checking settings",
     "write_config": "Changing settings",
     "request_worker_reload": "Preparing a restart",

@@ -47,6 +47,25 @@ if [ "${SIGNAL_OUTBOUND_PROXY:-0}" = "1" ]; then
 else
     HTTP_BIND="${SIGNAL_CLI_HTTP_BIND:-0.0.0.0:8080}"
 fi
+
+# SIGNAL_CALLS=1: voice calls (docs/components/signal_calls.md). signal-cli
+# reports calls only on its socket, never over HTTP. The socket and the sound of
+# each call live in /state/calls, which the web console on the host shares.
+CALL_ARGS=()
+if [ "${SIGNAL_CALLS:-0}" = "1" ]; then
+    CALLS_DIR=/state/calls
+    if [ -x "$CALLS_DIR/signal-call-tunnel" ]; then
+        chown alice:alice "$CALLS_DIR"
+        chmod 700 "$CALLS_DIR"
+        rm -f "$CALLS_DIR"/signal-cli.sock "$CALLS_DIR"/call-*.sock
+        export SIGNAL_CALL_TUNNEL_BIN="$CALLS_DIR/signal-call-tunnel"
+        export SIGNAL_CALL_TUNNEL_DIR="$CALLS_DIR"
+        CALL_ARGS=(--socket "$CALLS_DIR/signal-cli.sock")
+    else
+        echo "[signal-daemon] SIGNAL_CALLS=1 but no $CALLS_DIR/signal-call-tunnel (bin/alice-call-tunnel builds it) — no calls" >> "$LOG_FILE"
+    fi
+fi
+
 exec s6-setuidgid alice bash -c \
-    'exec signal-cli -a "$1" -o json daemon --http "$3" >> "$2" 2>&1' \
-    -- "$SIGNAL_ACCOUNT" "$LOG_FILE" "$HTTP_BIND"
+    'log=$1; shift; exec signal-cli "$@" >> "$log" 2>&1' \
+    -- "$LOG_FILE" -a "$SIGNAL_ACCOUNT" -o json daemon --http "$HTTP_BIND" "${CALL_ARGS[@]}"

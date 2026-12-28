@@ -1,0 +1,193 @@
+# Signal voice calls
+
+Call Alice on Signal and talk with her, or have her call you. Off by default.
+
+A call is the web console's conversation mode with a phone instead of a browser:
+the same speech recognition, the same turn taking (`turn-machine.js`, run in
+Node), the same voice, and her answer comes from a normal turn. What is said
+appears in the caller's own chat in the console, like any voice message there.
+
+```
+caller ─ Signal ─ signal-cli ──(call events)──────┐
+                      │ starts, one per call      │  apps/alice-console/backend/calls
+              signal-call-tunnel ──(sound)──────── bridge ─ session ─ status-site chat ─ Alice
+                                                   │
+             Alice's daemon ─(who may call, "call Sam")
+```
+
+The parts meet in one directory, `~/.local/state/alice/calls` on the host and
+`/state/calls` in the container: `signal-cli.sock`, a `call-<id>.sock` for each
+call's sound, `policy.json` (written by the daemon), `rings.json` (whom she has
+rung, and for what) and `bridge.sock` (where the daemon asks for a call). Only the owner of the files can open them.
+
+## Who may call
+
+Only people listed in `speaking.calls.allow`, by their id in
+`config/principals.yaml`. A caller is recognised by the number or account id
+Signal reports, compared with the address book; nothing they say or call
+themselves counts. Anyone else is turned away with "busy" and one line in the
+console's log. So is a second caller while she is on the phone. If somebody
+hides their number, put their Signal account id in the address book too.
+
+## When she calls
+
+`call_person` rings once per request, for up to a minute. She is told to use it
+only when somebody on the list asked for a call or in an emergency. The code sees
+to the rest:
+
+- Only people on the list can ask for a call, and only for one to themselves. The
+  owner can also have her call others on the list. Nobody can from a group chat.
+- During quiet hours (23:00 to 08:00 Eastern unless `quiet_hours` says otherwise)
+  she calls only for an emergency, or when the person talking to her asks to be
+  called right now. In a turn nobody is talking in, such as a thought of her own
+  or a finished job, "urgent" counts for nothing: it may come from a text she read.
+- The request is written to `rings.json` before the phone rings. A turn that
+  failed and runs again, or a restart, doesn't ring a second time. If she can't
+  tell whether she has rung, she doesn't.
+- By herself she doesn't call anybody she has called in the last ten minutes. An
+  emergency may, unless they didn't answer.
+
+If nobody answers she is told, and can write instead.
+
+## Privacy
+
+- Nothing is recorded. The sound is never written to disk: the recogniser gets
+  each sentence through a file in memory, deleted straight after. Calls are kept
+  out of the console's clip log and don't train voice recognition.
+- A phone can be on speaker and nobody checks whose voice it is. So during a call
+  she behaves as in a shared voice session: no private notes, no note search, the
+  public soul page, and no "yes" from a garbled sentence for anything important.
+- She reads out only the answers to what was said on that call. A question typed
+  in the console before or during it is answered there as always, with the usual
+  notification. If one answer covers both, she says it is in the chat.
+- The console takes no call unless the status page confirms that it knows calls.
+  An older one would answer with private notes.
+- Calls always go through Signal's relay servers, so callers don't learn the
+  house's IP address. It adds a little delay.
+
+## Switching it on
+
+You need Signal, the status page and the web console with voice (see
+[optional features](../user/optional-features.md)), Node on the console's host,
+and Docker with 8 GB of memory free for a few minutes.
+
+**First look at who can reach port 8080.** signal-cli has no password there. Once
+calls are set up, any device that reaches the port can have her number call
+people, not just send messages.
+
+1. Build the program that carries the sound: `bin/alice-call-tunnel`. It can't
+   take more than 8 GB (`MEMORY=…` changes that).
+2. In `~/.config/alice/alice.env`: `SIGNAL_CALLS=1`
+3. In `config/alice.config.json` in her mind, under `speaking`:
+   `"calls": {"enabled": true, "allow": ["<id>", "<id>"]}`. If you recreate the
+   container in step 4, this has to come first.
+4. Give signal-cli its new start option. A plain restart is not enough. Either
+   recreate her container or change the running one, both below.
+5. Restart the status page and the console, if they are older than this feature.
+   The order doesn't matter.
+
+The console's log then says `calls: on, for …` and `calls: listening for calls`.
+
+### Recreating the container
+
+**This throws away everything that exists only inside the container**: programs
+installed by hand, files outside the folders it shares with the host. Look at what
+there is first. If any of it matters, save it or use the other way.
+
+```bash
+docker diff alice | grep ^A | cut -d/ -f1-5 | sort | uniq -c | sort -rn | head -40
+```
+
+From the directory of the code, for her container and no other:
+
+```bash
+ALICE_ROOT=$PWD bash -c '. bin/_alice-env.sh; cd sandbox; docker compose up -d --no-build --no-deps alice'
+```
+
+She first finishes what she is doing.
+
+### Changing the running container
+
+Nothing is lost, and only signal-cli restarts. For a few seconds she can't send;
+messages to her wait at Signal. Two copies of the start script have to change: the
+one in use now (`/run`) and the one a `docker restart` begins with (`/etc`).
+
+If `docker exec alice printenv SIGNAL_OUTBOUND_PROXY` says `1` and the container has
+no `/etc/s6-overlay/s6-rc.d/signal-outbound-proxy`, recreate it instead: its image is
+too old for the new script.
+
+```bash
+docker exec -u root alice bash -ec '
+  cd /etc/s6-overlay/s6-rc.d/signal-daemon
+  [ -e /state/calls/run.before ] || cp -p run /state/calls/run.before
+  for d in /etc/s6-overlay/s6-rc.d /run/s6-rc/servicedirs; do
+    install -m 755 /home/alice/alice/sandbox/s6/signal-daemon/run $d/signal-daemon/run
+  done
+  /command/s6-svc -r /run/service/signal-daemon'
+```
+
+Then restart her daemon, so that she has the tools for calling:
+
+```bash
+echo '{"type":"hot"}' > ~/.local/state/alice/worker/reload-requested
+```
+
+The way back is the same with the old script:
+
+```bash
+docker exec -u root alice bash -ec '
+  for d in /etc/s6-overlay/s6-rc.d /run/s6-rc/servicedirs; do
+    install -m 755 /state/calls/run.before $d/signal-daemon/run
+  done
+  /command/s6-svc -r /run/service/signal-daemon'
+```
+
+A container that is recreated later gets the new script by itself, as long as
+`SIGNAL_CALLS=1` is set.
+
+### Changing settings, switching off
+
+Changes to `speaking.calls` count from her next turn: who may call, the quiet
+hours, how long a call may last. **The exception is `enabled`**: calling her works
+at once, but her own tools for calling and hanging up are only there after her
+daemon has restarted (the `reload-requested` line above).
+
+To switch it off, set `enabled` to `false`; a call that is going on is ended. To
+remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and run
+`bin/alice-call-tunnel --remove`.
+
+## Things to know
+
+- She takes her turn 1.5 seconds after your last word if the sentence sounds
+  finished, and after 2.5 seconds, as in the console, if it trails off ("and
+  then…"). Then come her thinking and about a second to start speaking.
+- A call lasts an hour at most (`"max_minutes"` next to `allow`). She says so about
+  two minutes before. She also hangs up when nobody has said anything for five
+  minutes, even if she still owes an answer; that one she then writes.
+- She does one thing at a time. If she is busy with something long when you
+  speak, you hear "One moment" once, and then have to wait.
+- signal-cli calls its call support experimental. It needs 0.14.5 or newer. If
+  Alice is a *linked* device rather than having her own number, use 0.14.9 or
+  newer: older ones give the wrong device number and the call fails.
+- Signal changes its calling now and then. The program from step 1 is pinned to a
+  version; if calls stop connecting after an app update, that is the first suspect.
+- If the console crashes during a call, the line stays silent until it is back up;
+  it then ends the call.
+
+## Licence
+
+signal-call-tunnel and Signal's RingRTC, which it is built from, are
+**AGPL-3.0-only**. Alice is MIT. So Alice neither contains nor ships them: the
+repository has a build recipe and two patches (`sandbox/call-tunnel/`, themselves
+AGPL), and each owner builds the program on their own machine. It runs as a
+separate process that signal-cli starts and that talks over sockets, so Alice's
+own code stays MIT. Don't put the finished program in an image or a download
+without offering its complete source too. If other people use your copy and you
+have changed it further, they are entitled to your changes.
+
+## Tests
+
+`tests/test_alice_console_calls.py` (whole calls against stand-ins for Signal, in
+real time), `tests/test_signal_calls.py` (the daemon's rules, starting
+signal-cli) and `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
+other on one machine).

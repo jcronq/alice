@@ -111,6 +111,9 @@ if [ -z "${COMPOSE_FILE:-}" ]; then
     if [ "$ALICE_HOTSWAP_ACTIVE" = 1 ]; then
         _compose_files="$_compose_files:$ALICE_ROOT/sandbox/docker-compose.hotswap.yml"
     fi
+    if [ "${SIGNAL_CALLS:-0}" = 1 ]; then
+        _compose_files="$_compose_files:$ALICE_ROOT/sandbox/docker-compose.calls.yml"
+    fi
     if command -v docker >/dev/null 2>&1 \
        && docker info --format '{{json .Runtimes}}' 2>/dev/null \
             | grep -q '"nvidia"'; then

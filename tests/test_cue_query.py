@@ -224,7 +224,7 @@ def test_chat_surface_looks_up_only_the_message(turn, tmp_path):
     assert turn.contexts == ["EARLIER CHAT about the garden"]
 
 
-@pytest.mark.parametrize("mode", ["counselor", "table"])
+@pytest.mark.parametrize("mode", ["counselor", "table", "call"])
 def test_chat_with_others_in_the_room_gets_no_lookup(turn, tmp_path, mode):
     event = _chat_surface(tmp_path, turn, voice=True, voice_mode=mode)
     asyncio.run(_dispatch.handle_surface(turn.ctx, event))
@@ -310,7 +310,7 @@ def test_agent_acting_for_the_owner_gets_a_lookup(turn):
 
 def test_open_mic_voice_over_the_cli_gets_no_lookup(turn):
     kw = dict(transport="cli", native_id="1000", text=MESSAGE)
-    for mode in ("conversation", "table", "counselor"):
+    for mode in ("conversation", "table", "counselor", "call"):
         assert cue_query.for_message(turn.ctx, **kw, voice_mode=mode) is None
 
 

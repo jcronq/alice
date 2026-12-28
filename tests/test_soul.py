@@ -265,13 +265,13 @@ def test_voice_on_the_owners_console(alice, tmp_path, speaker, page):
     assert console(alice, tmp_path, {"speaker": speaker}, voice=True) == {page}
 
 
-@pytest.mark.parametrize("mode", ["table", "counselor"])
+@pytest.mark.parametrize("mode", ["table", "counselor", "call"])
 def test_shared_voice_modes(alice, tmp_path, mode):
     row = {"speaker": "olive"}
     assert console(alice, tmp_path, row, voice=True, voice_mode=mode) == {PUBLIC}
 
 
-@pytest.mark.parametrize("mode", ["conversation", "table", "counselor"])
+@pytest.mark.parametrize("mode", ["conversation", "table", "counselor", "call"])
 def test_open_mic_over_the_cli(alice, mode):
     got = soul.for_message(
         alice.ctx, transport="cli", native_id="1000", voice_mode=mode

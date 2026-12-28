@@ -6555,7 +6555,7 @@ async def push_recent_rows() -> list[dict[str, Any]]:
 
 from . import push as _push  # noqa: E402
 
-_push.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+_PUSH = _push.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 
 # ---------- voice mode (backend/voice.py) ----------
 #
@@ -6616,3 +6616,54 @@ from . import swipe_page as _swipe_page  # noqa: E402
 
 app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE))
 app.on_event("startup")(_voice.start_warmup)
+
+# Signal voice calls (backend/calls/): the same voice pipeline, with a phone at
+# the other end. Does nothing until Alice's daemon says who may call.
+CALLS_DIR = Path(os.environ.get("ALICE_CONSOLE_CALLS_DIR") or HOME / ".local/state/alice/calls")
+_CALLS_TASK: asyncio.Task | None = None
+
+
+async def _calls_known() -> bool:
+    """A status page from before calls ignores ``voice_mode: call`` and would
+    have the turn run like a private one."""
+    r = await (await _chat_client()).get("/api/chat/voice-modes", timeout=5)
+    return r.status_code == 200 and "call" in r.json()["voice_modes"]
+
+
+async def _post_call_message(text: str, thread: str | None, client_id: str) -> None:
+    if not await _calls_known():           # it can be restarted during a call, too
+        raise RuntimeError("the status page doesn't know calls")
+    c = await _chat_client()
+    r = await c.post("/api/chat", json={
+        "key": _status_key(), "text": text, "source": "alice-console", "client_id": client_id,
+        "input": "voice", "voice_mode": "call", **({"thread": thread} if thread else {}),
+    })
+    r.raise_for_status()
+
+
+@app.on_event("startup")
+async def _start_calls() -> None:
+    global _CALLS_TASK
+    if CHAT_MODE != "statussite" or _voice.VOICE_BACKEND == "off":
+        return
+    try:
+        from .calls.bridge import Bridge
+        from .calls.session import Deps
+    except ImportError as e:                    # a console without the voice stack
+        log.info("calls: not available (%s)", e)
+        return
+    bridge = Bridge(CALLS_DIR, Deps(
+        post=_post_call_message,
+        chat_log=lambda t: CHAT_STATUS_DIR / (f".chat-{t}.jsonl" if t else ".chat.jsonl"),
+        server_ready=_calls_known,
+    ))
+    _PUSH.heard = bridge.heard
+    _CALLS_TASK = asyncio.create_task(bridge.run())
+
+
+@app.on_event("shutdown")
+async def _stop_calls() -> None:
+    if _CALLS_TASK is not None:
+        _CALLS_TASK.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _CALLS_TASK

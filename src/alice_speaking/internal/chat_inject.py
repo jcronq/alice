@@ -76,7 +76,7 @@ class ChatInject:
 
 
 _OTHERS_RE = re.compile(
-    r"^(voice_mode:\s*(table|counselor)|speaker:\s*(multiple|unknown|unconfirmed:.*))\s*$",
+    r"^(voice_mode:\s*(table|counselor|call)|speaker:\s*(multiple|unknown|unconfirmed:.*))\s*$",
     re.M,
 )
 

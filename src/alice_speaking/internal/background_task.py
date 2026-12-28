@@ -87,6 +87,9 @@ class BackgroundTaskCompleteEvent:
     may_look_up: bool = False
     #: Whether that turn could use ``search_notes``.
     may_search: bool = False
+    #: Whom that turn was for (``calls.Turn.person``); bounds whom the turn
+    #: with the result may call. ``None``: not known, so nobody.
+    asked_by: Optional[str] = None
     #: Who would read or hear that turn's reply (soul pages; ``None`` = off
     #: or not known).
     audience: Optional[Audience] = None

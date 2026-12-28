@@ -183,6 +183,60 @@ class ChatStatusWriter:
         self._append("tool_end", tool_use_id=tool_use_id, is_error=bool(is_error))
 
 
+# ─── somebody else's console thread ─────────────────────────────────
+#
+# The sidecar above is about the owner's thread only. For another person's
+# thread there is just this: which message Speaking is answering right now, so
+# that ``status-chat --thread`` can say so on the reply (a phone call reads out
+# nothing but the answers to what was said on it).
+
+
+def _thread_turn_path(status_dir: Path, thread: str) -> Path:
+    return Path(status_dir) / f".thread-turn-{thread}"
+
+
+def begin_thread_turn(status_dir: Path, thread: str, message_at: str) -> None:
+    try:
+        _thread_turn_path(status_dir, thread).write_text(message_at)
+    except OSError:
+        pass
+
+
+def end_thread_turn(status_dir: Path, thread: str) -> None:
+    try:
+        _thread_turn_path(status_dir, thread).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def forget_open_turns(status_dir: Path) -> None:
+    """At start: whatever a crashed daemon was answering, this one isn't, so
+    nothing it posts is an answer to that."""
+    for g in build_groups(read_status_rows(status_dir)):
+        if g.get("active"):
+            ChatStatusWriter(status_dir, str(g["turn_id"])).turn_end()
+    for p in Path(status_dir).glob(".thread-turn-*"):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def thread_turn(status_dir: Path, thread: str) -> str:
+    try:
+        return _thread_turn_path(status_dir, thread).read_text().strip()
+    except OSError:
+        return ""
+
+
+def joined_messages(rows: list[dict], turn_id: str) -> list[str]:
+    """``at`` of the messages that joined the turn after it began (Send now)."""
+    start = next((i for i, r in enumerate(rows)
+                  if r.get("kind") == "turn_start" and str(r.get("turn_id")) == turn_id), 0)
+    return [str(r["msg_at"]) for r in rows[start:]
+            if r.get("kind") == "read" and r.get("turn_id") == "injected" and r.get("msg_at")]
+
+
 # ─── read side (status-site server) ──────────────────────────────────
 
 

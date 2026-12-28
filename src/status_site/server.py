@@ -360,6 +360,25 @@ CHAT_VOICE_NOTE = (
     "as approval for anything consequential; ask him to confirm.)"
 )
 
+# On a Signal call (apps/alice-console/backend/calls/) instead of the note above.
+CHAT_CALL_NOTE = (
+    "(Phone call: {name} is on a Signal call with you right now, from their own phone. This was "
+    "transcribed from speech, so words may be misheard. Whatever you post on this chat in answer "
+    "to it is spoken to them at once. Say one to three short plain sentences, as you would on the phone: no "
+    "markdown, lists, links or file names. If you have to look something up first, post one short "
+    "sentence saying so before you start, and the answer after. Others may be listening, and "
+    "nobody checked whose voice this is: don't bring up private matters, and don't take a short "
+    "or garbled message as approval for anything consequential. Only messages with this note are "
+    "part of the call: one they type meanwhile is answered in writing as usual, and that answer "
+    "isn't read out. When the conversation is over, "
+    "say goodbye and then use the end_call tool.)"
+)
+
+
+def chat_voice_note(name: str, voice_mode: str | None) -> str:
+    return CHAT_CALL_NOTE.format(name=name) if voice_mode == "call" else CHAT_VOICE_NOTE
+
+
 # alice-console speaker ID (apps/alice-console/backend/speaker.py) adds
 # ``speaker``: an enrolled name (Jason, Katie: same trust), ``unknown``
 # (didn't match anyone enrolled) or ``short`` (too short to identify).
@@ -1192,8 +1211,9 @@ def attachment_lines(files: list[dict] | None) -> str:
     return "\n".join(lines)
 
 
-#: alice-console open-mic voice modes a chat send may carry (``voice_mode``).
-CHAT_VOICE_MODES = ("conversation", "table", "counselor")
+#: alice-console open-mic voice modes a chat send may carry (``voice_mode``);
+#: ``call`` is a Signal call.
+CHAT_VOICE_MODES = ("conversation", "table", "counselor", "call")
 
 
 def render_chat_surface(
@@ -1232,7 +1252,7 @@ def render_chat_surface(
         message_line += f"speaker: {speaker}\n"
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
-    voice_line = f"{CHAT_VOICE_NOTE}\n" if voice else ""
+    voice_line = f"{chat_voice_note('Jason', voice_mode)}\n" if voice else ""
     if voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
     if reply and reply.get("reply_quote"):
@@ -1303,7 +1323,7 @@ def render_thread_chat_surface(
         message_line += f"speaker: {speaker}\n"
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
-    voice_line = f"{CHAT_VOICE_NOTE}\n" if voice else ""
+    voice_line = f"{chat_voice_note(name, voice_mode)}\n" if voice else ""
     if voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
     if reply and reply.get("reply_quote"):
@@ -1360,6 +1380,11 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         raw_files = d.get("files") or []
         if not text and not raw_files and not uploads:
             raise ReplyError(400, "empty message")
+        # Never drop a mode we don't know: it may be one that keeps private
+        # notes out of the turn.
+        voice_mode = d.get("voice_mode") or None
+        if voice_mode is not None and voice_mode not in CHAT_VOICE_MODES:
+            raise ReplyError(400, "unknown voice mode")
     except ReplyError:
         _multipart.cleanup(uploads or [])
         raise
@@ -1421,7 +1446,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         if thread is None:
             doc = render_chat_surface(
                 cfg, text=text, prior=prior, files=files, message_at=at, voice=voice,
-                speaker=speaker, reply=reply, voice_mode=d.get("voice_mode"),
+                speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
                 reactions=reaction_context_lines(
                     history, "jason", CHAT_SURFACE_TAIL,
@@ -1431,7 +1456,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         else:
             doc = render_thread_chat_surface(
                 cfg, thread=thread, text=text, prior=prior, files=files, message_at=at,
-                voice=voice, speaker=speaker, reply=reply, voice_mode=d.get("voice_mode"),
+                voice=voice, speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
             )
         _drop_chat_surface(cfg, doc)
@@ -6502,6 +6527,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.cfg.presence.snapshot(detailed=detailed),
                 head=head,
             )
+        if path == "/api/chat/voice-modes":
+            # The console asks before it takes a phone call: a server from
+            # before calls would run the turn with private notes.
+            return self._json(200, {"voice_modes": list(CHAT_VOICE_MODES)}, head=head)
         if path == "/api/chat":
             q = parse_qs(urlsplit(self.path).query)
             try:

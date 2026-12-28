@@ -35,6 +35,7 @@ from kernels.anthropic.kernel import AnthropicKernel, _thinking_to_sdk_dict
         ("conversation", "off"),
         ("table", "off"),
         ("counselor", "low"),
+        ("call", "off"),
         (None, "medium"),
         ("", "medium"),
         ("ptt", "medium"),

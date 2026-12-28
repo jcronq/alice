@@ -1,0 +1,150 @@
+// Turn-taking for a phone call: <alice-chat>'s own conversation mode without
+// the browser. Same voice detection (chat-helpers.js) and same turn machine
+// (turn-machine.js, word mode); this file only does what alice-chat.js's _conv*
+// methods do between them. If a rule about whose turn it is seems to belong
+// here, it belongs in turn-machine.js.
+//
+// Runs as a child of the console (backend/calls/turns.py): one JSON request
+// per line in, one JSON answer per line out, in order. It has no clock and no
+// timers: every request carries ``at`` (ms), and a timer the machine asked for
+// fires on the first request after it is due (audio comes every 20-40 ms).
+//
+//   {t: "pcm", at, rate, b64, playing}   int16 mono that ended at ``at``
+//   {t: "partial", at, id, msg}          stream_stt's partial for stream ``id``
+//   {t: "final", at, id, res}            the final transcript of that stream
+//   {t: "sent", at, turn}                the turn's message was taken in
+//   {t: "reply", at, key, kind, turn}    Alice wrote something
+//   {t: "tts_started", at} {t: "tts_ended", at, more}
+//
+// Answer: {fx: [...], can_speak, hearing, waiting}. ``fx``: the machine's own
+// send / stop_tts / duck / unduck / reply effects, plus
+//   {do: "stream_start", id, samples}    open a stream with the last ``samples``
+//                                        samples received, then all that follow
+//   {do: "stream_final", id} / {do: "stream_cancel", id}
+import {createInterface} from "node:readline";
+import {pathToFileURL} from "node:url";
+
+const SRC = new URL("../../../../web_components/alice_chat/src/", import.meta.url);
+const H = await import(new URL("chat-helpers.js", SRC));
+const T = await import(new URL("turn-machine.js", SRC));
+
+// On the phone a pause of 2.5 s is long. A sentence that sounds finished ends
+// the turn sooner; one that trails off ("and then…") waits as in the console.
+export const CALL_WORD_END_MS = 1500;
+const wordEndMs = (text) => (H.awaitsMore(text) ? T.TM_WORD_END_MS : CALL_WORD_END_MS);
+
+const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply"]);
+
+export class CallTurns {
+  constructor() {
+    this.tm = null;
+    this.vad = H.vadInit();
+    this.stream = null;       // {id, start, t0}
+    this.finals = new Map();  // id → capture start, awaiting the final transcript
+    this.timers = [];
+    this.seq = 0;
+    this.held = 0;            // samples since the last stream ended (pre-roll)
+    this.quietUntil = 0;
+    this.fx = [];
+  }
+
+  step(req) {
+    this.fx = [];
+    if (!this.tm) this.tm = T.tmInit({at: req.at, words: true, windowDefaultMs: T.TM_WINDOW_CONV_MS, wordEndMs});
+    while (this.timers.length && Math.min(...this.timers) <= req.at) {
+      const due = Math.min(...this.timers);
+      this.timers = this.timers.filter(x => x !== due);
+      this._dispatch({type: "window_elapsed", at: req.at});
+    }
+    this[`_${req.t}`](req);
+    return {
+      fx: this.fx,
+      can_speak: T.tmCanSpeak(this.tm),
+      hearing: T.tmHearing(this.tm),
+      waiting: Object.values(this.tm.turns).some(t => t.status === "inflight"),
+    };
+  }
+
+  _dispatch(ev) {
+    const {st, effects} = T.tmStep(this.tm, ev);
+    this.tm = st;
+    for (const e of effects) {
+      if (e.do === "arm") this.timers.push(e.at);
+      else if (e.do === "finalize") this._close(e.capture_start, "stream_final");
+      else if (e.do === "cancel_stream") this._close(e.capture_start, "stream_cancel");
+      else if (PASS_ON.has(e.do)) this.fx.push(e);
+    }
+  }
+
+  _close(start, how) {
+    const s = this.stream;
+    if (!s || s.start !== start) return;
+    this.stream = null;
+    this.held = Infinity;     // the next stream may reach back into this one
+    this.vad = {...this.vad, inSpeech: false, onsetMs: 0, onE: 0, onF: 0};
+    if (how === "stream_final") this.finals.set(s.id, s.start);
+    this.fx.push({do: how, id: s.id});
+  }
+
+  _pcm({at, rate, b64, playing}) {
+    const raw = Buffer.from(b64, "base64");
+    const x = new Float32Array(raw.length >> 1);
+    for (let i = 0; i < x.length; i++) x[i] = raw.readInt16LE(i * 2) / 32768;
+    const ms = x.length / rate * 1000;
+    if (playing) this.quietUntil = at + H.CONV_REOPEN_GRACE_MS;
+    const {st, event} = H.vadStep(this.vad, H.frameDb(x), ms, {
+      playing: at < this.quietUntil || playing,
+      flat: H.frameFlatness(x, rate),
+      maxMs: Infinity,        // word mode: loudness never ends a turn
+    });
+    this.vad = st;
+    if (this.stream && !T.tmStreamOpen(this.tm, this.stream.start)) {
+      this._close(this.stream.start, "stream_cancel");
+    }
+    if (event === "start") {
+      const start = at - st.speechMs;
+      if (!this.stream) {
+        const want = x.length + Math.round(rate * H.CONV_PREROLL_MS / 1000);
+        const samples = Math.min(want, this.held + x.length);
+        this.stream = {id: `s${++this.seq}`, start, t0: at - samples / rate * 1000};
+        this.fx.push({do: "stream_start", id: this.stream.id, samples});
+      }
+      this._dispatch({type: "vad_start", at: start});
+    } else if (event === "end") {
+      this._dispatch({type: "vad_end", at: at - st.silenceMs});
+    }
+    this.held += x.length;
+  }
+
+  _partial({at, id, msg}) {
+    if (!this.stream || this.stream.id !== id) return;
+    this._dispatch({...T.tmPartialEvent(msg, this.stream), at});
+  }
+
+  _final({at, id, res}) {
+    const start = this.finals.get(id);
+    if (start == null) return;
+    this.finals.delete(id);
+    const text = String((res && res.text) || "");
+    const speechMs = res && res.speech_s != null ? res.speech_s * 1000 : null;
+    const noise = !res || !!res.noise || !text || H.transcriptVerdict(text, {speechMs}).action === "drop";
+    this._dispatch({type: "clip_transcribed", at, capture_start: start, text: noise ? "" : text, noise,
+                    speaker: "", confidence: "none"});
+  }
+
+  _sent({at, turn}) { this._dispatch({type: "turn_ingested", at, turn}); }
+
+  _reply({at, key, kind, turn}) {
+    this._dispatch({type: "reply_arrived", at, key, kind, ...(turn ? {turn} : {})});
+  }
+
+  _tts_started({at}) { this._dispatch({type: "tts_started", at}); }
+  _tts_ended({at, more}) { this._dispatch({type: "tts_ended", at, more: !!more}); }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const turns = new CallTurns();
+  for await (const line of createInterface({input: process.stdin})) {
+    if (line.trim()) process.stdout.write(JSON.stringify(turns.step(JSON.parse(line))) + "\n");
+  }
+}

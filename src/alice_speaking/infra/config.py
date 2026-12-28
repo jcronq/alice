@@ -149,6 +149,22 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
             "timeout_ms": 1500,
         },
     },
+    # Signal voice calls. ``allow``: principal ids (principals.yaml) of the
+    # people who may call her and whom she may call; everyone else is turned
+    # away. She doesn't call during the quiet hours here unless it is urgent.
+    # Needs the web console and a program built from source, see
+    # docs/components/signal_calls.md and alice_speaking.calls.
+    "calls": {
+        "enabled": False,
+        "allow": [],
+        # She says so shortly before, then hangs up.
+        "max_minutes": 60,
+        "quiet_hours": {
+            "start": "23:00",
+            "end": "08:00",
+            "timezone": "America/New_York",
+        },
+    },
     # Soul pages: short texts in the mind (``soul/``) about who Alice is and
     # how she is with whoever she is talking to, which she keeps up herself.
     # Hot-reloadable. New minds switch it on in their alice.config.json; off

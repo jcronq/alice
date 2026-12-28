@@ -62,6 +62,10 @@ take her out of group chats. Alice on Claude was not affected.
   code, but the installer does not set them up yet, and they take some skill
   with Linux to run. See `docs/user/optional-features.md`. If your console is
   reachable from anywhere, one setting makes the links she sends you open there.
+- **Phone calls, if you want them.** Call Alice on Signal and talk with her, or
+  ask her to call you. Only people you list can get through, and nothing is
+  recorded. Off until you set it up: it needs the web console with voice and a
+  program you build yourself. See `docs/user/optional-features.md`.
 - **A memory worker** that files and tidies her notes separately from her
   thinking, plus better recall when she answers you.
 - **More choice of model.** ChatGPT/Codex subscriptions, models on your own

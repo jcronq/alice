@@ -114,10 +114,14 @@ export const TM_STOP_WORDS = new Set(["stop", "wait", "alice", "hold", "pause", 
 const TM_FILLERS = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", "mmm", "ah", "eh", "er",
   "erm", "oh", "huh", "wah", "waah", "wa", "aah", "ahh", "ow", "ooh", "oo", "aw", "eee"]);
 
-export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses = null, words = false} = {}) {
+// ``wordEndMs`` (word mode): how long to wait after the last new word, given
+// the words so far. Left out, as in the console: always TM_WORD_END_MS.
+export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses = null, words = false,
+                        wordEndMs = null} = {}) {
   return {
     at, seq: 0, turnSeq: 0, ended: null,
     words: !!words,        // word mode: streamed partials decide the end of turn
+    wordEndMs,
     windowDefaultMs,
     speakers: {},          // id → {state, pauses: [ms]}
     utt: null,             // the utterance being heard / soft-sent
@@ -387,7 +391,8 @@ function armWindow(st, fx) {
   const u = st.utt;
   if (!u || u.status !== "open" || u.lastEnd == null) return;
   const id = u.speaker || TM_DEFAULT_SPEAKER;
-  u.deadline = u.lastEnd + (st.words ? TM_WORD_END_MS : tmWindowMs(st, id, {unfinished: !!u.unfinished}));
+  u.deadline = u.lastEnd + (st.words ? (st.wordEndMs ? st.wordEndMs(tmUttLiveText(u)) : TM_WORD_END_MS)
+    : tmWindowMs(st, id, {unfinished: !!u.unfinished}));
   if (st.words && u.streamStart != null) u.deadline = Math.min(u.deadline, u.streamStart + TM_STREAM_MAX_MS);
   fx.push({do: "arm", at: u.deadline});
 }
@@ -758,7 +763,9 @@ export function tmStep(prev, ev) {
       if (c.lastWord != null) c.end = c.lastWord;
       const moved = c.lastWord !== prevLast;
       if (u.status === "open" && c.lastWord != null) {
-        if (moved || u.lastEnd == null) {
+        // The same words can read differently one pass later ("…right now" →
+        // "…right now?"), which matters when the wait depends on them.
+        if (moved || u.lastEnd == null || st.wordEndMs) {
           u.lastEnd = lastWordOf(u.clips);
           armWindow(st, fx);
         }
