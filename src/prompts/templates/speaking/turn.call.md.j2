@@ -1,3 +1,5 @@
 {{ body }}
-
-They are waiting on the line, so answer first. After that, and only then, call mcp__alice__resolve_surface with id `{{ surface_id }}`, a short `verdict` and `action_taken`.
+{% if left_behind %}
+{{ left_behind }}
+{% endif %}
+They are waiting on the line. Your answer is the text you write in this turn: it is spoken while you write it, and put in the chat afterwards. So write only what is meant for their ears: nothing to yourself, no report of what you did. Don't post the answer with `status-chat` or `send_message` as well. If you have to look something up or do something, say so in a few words first, do it, and then go on speaking. Stop when you are done: `{{ surface_id }}` is closed by itself, without resolve_surface.

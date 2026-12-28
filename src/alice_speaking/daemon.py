@@ -61,6 +61,7 @@ from claude_agent_sdk import HookMatcher
 from . import _dispatch as _dispatch_module
 from . import auto_fix as auto_fix_module
 from . import calls as calls_module
+from .call_answer import CallAnswer
 from . import cron_hook as cron_hook_module
 from . import factory as factory_module
 from . import signal_group as signal_group_module
@@ -1036,6 +1037,7 @@ class SpeakingDaemon:
         voice_mode: Optional[str] = None,
         cue_query: Optional[CueQuery] = None,
         audience: Optional[soul_module.Audience] = None,
+        on_call: Optional[CallAnswer] = None,
     ) -> str:
         """Facade so handlers / tests can keep calling ``ctx._run_turn``.
 
@@ -1097,6 +1099,7 @@ class SpeakingDaemon:
                 **({"voice_mode": voice_mode} if voice_mode else {}),
                 **({"cue_query": cue_query} if cue_query else {}),
                 **({"audience": audience} if audience else {}),
+                **({"on_call": on_call} if on_call else {}),
             )
         finally:
             self._turn_may_look_up = self._turn_may_search = False
@@ -2561,6 +2564,8 @@ class SpeakingDaemon:
         inject_key = chat_inject_module.INJECT_KEY
         injected = self._mid_turn_inbox.pop(inject_key, [])
         if injected:
+            if getattr(self, "_calls", None) is not None:
+                self._calls.typed_joined()
             block = _soul_page_for_joined(
                 self, *(evt for _text, evt, _eid in injected)
             ) + chat_inject_module.format_block(

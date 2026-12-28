@@ -34,6 +34,7 @@ from . import silent_ack
 from . import stage_run_client as stage_run_client_module
 from . import worker_markers as worker_markers_module
 from . import worker_report as worker_report_module
+from .call_answer import CallAnswer
 from .domain.turn_log import new_turn
 from .internal import activity as activity_module
 from .pipeline.quiet_hours import is_quiet_hours
@@ -1718,6 +1719,13 @@ def _about_surface(ctx: DaemonContext, turn_id: str, name: str, body: str) -> No
         _about(ctx, turn_id, f"surface:{name}")
 
 
+def _answered_on_the_phone(ctx: DaemonContext, answer: CallAnswer) -> bool:
+    """She has said something, or written it in the chat, or was interrupted."""
+    return bool(answer.text) or answer.stopped.is_set() or any(
+        "status-chat" in str((c.get("input") or {}).get("command")) for c in _tool_calls_with_input_snapshot(ctx)
+    )
+
+
 def _claim_chat_surface(path: pathlib.Path, body: str) -> bool:
     """Claim a status-chat surface for delivery (vs. its sender's Edit
     taking it back — :mod:`status_site.chat_claim`). True = run the turn.
@@ -1773,12 +1781,19 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         else None
     )
     voice_mode = vm.group(1) if vm else None
-    on_the_phone = voice_mode == "call"
-    if on_the_phone and getattr(ctx, "_calls", None) is not None:
-        ctx._calls.began(_chat_message_at(body))
+    calls = getattr(ctx, "_calls", None) if voice_mode == "call" else None
+    on_call: Optional[CallAnswer] = None
+    if calls is not None:
+        said_at, said_by = _chat_message_at(body), _chat_surface_thread(body)
+        if calls.taken_over(said_at):
+            ctx._surface_watcher.archive_unresolved(path, "they said more, and it is part of that")
+            ctx.events.emit("surface_taken_over", turn_id=turn_id, surface_id=path.name)
+            return
+        on_call = await calls.answer(said_at, said_by, getattr(ctx.turn_runner, "chat_status_dir", None))
     prompt = load_prompt(
-        "speaking.turn.call" if on_the_phone else "speaking.turn.surface",
+        "speaking.turn.call" if on_call is not None else "speaking.turn.surface",
         surface_id=path.name,
+        left_behind=calls.left_behind(said_by) if on_call is not None else "",
         body=_as_typed_in_console(ctx, body),
     )
     error: Optional[str] = None
@@ -1838,6 +1853,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             **_voice_mode_kw(voice_mode),
             **_cue_kw(query),
             **audience,
+            **({"on_call": on_call} if on_call is not None else {}),
         )
         turn_ok = True
     except Exception as exc:  # noqa: BLE001
@@ -1855,13 +1871,21 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             ctx.turn_runner.end_chat_status(error)
         elif thread:
             ctx.turn_runner.end_thread_turn(thread)
+        if on_call is not None:
+            calls.answered(on_call, said_by, failed=not turn_ok)
         if path.is_file():
             try:
                 # Errored / cancelled turns and reply_expected surfaces
                 # requeue (bounded) instead of silently archiving.
-                outcome = ctx._surface_watcher.settle_unresolved(
-                    path, errored=not turn_ok
-                )
+                if on_call is not None and _answered_on_the_phone(ctx, on_call):
+                    # The code sees to this, so that she needn't. And once she has
+                    # begun to speak, doing it over would say it twice.
+                    outcome = "archived"
+                    ctx._surface_watcher.archive_unresolved(path, "answered on the phone")
+                else:
+                    outcome = ctx._surface_watcher.settle_unresolved(
+                        path, errored=not turn_ok
+                    )
                 if outcome == "requeued":
                     ctx.events.emit("surface_requeued", turn_id=turn_id, surface_id=path.name, error=error)
                 elif outcome == "dropped":

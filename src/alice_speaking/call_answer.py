@@ -1,0 +1,209 @@
+"""Her answer on the phone: spoken while she is still writing it.
+
+On a call the answer is simply the text of the turn. This handler passes it on to
+the web console as it comes (``speak`` on ``bridge.sock``, see
+``apps/alice-console/backend/calls/bridge.py``), which says it sentence by
+sentence. When it has been said, or was cut off, the console tells how much the
+caller has heard, and that goes into their chat as one message.
+
+Thinking never leaves this process. If the console can't take the answer (no call
+any more), all of it goes into the chat instead.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import pathlib
+import time
+import uuid
+from typing import Any, Optional
+
+from core.kernel import NullHandler, StreamDelta
+from status_site.chat_status import describe_tool, now_iso
+
+log = logging.getLogger(__name__)
+
+OPEN_TIMEOUT_S = 3.0
+#: A turn is stopped in the middle of a tool only after this long: what it does
+#: (a message, a job) should be done or not done, and she should know which.
+TOOL_TIMEOUT_S = 3.0
+#: Tools that change nothing, so there is nothing to wait for or to tell.
+_ONLY_LOOKS = frozenset({
+    "Read", "Grep", "Glob", "LS", "NotebookRead", "WebSearch", "WebFetch", "ToolSearch", "TodoWrite", "Skill",
+    "search_notes", "read_memory", "read_notes", "read_thoughts", "read_directive", "read_config",
+    "list_workers", "arm_state", "resolve_surface",
+})
+
+
+class CallAnswer(NullHandler):
+    def __init__(self, *, bridge: pathlib.Path, chat_log: Optional[pathlib.Path], at: str) -> None:
+        self.at = at
+        #: The caller has said more, so this turn is to end.
+        self.stopped = asyncio.Event()
+        #: What the turn did, for the one that takes its place.
+        self.did: list[str] = []
+        self._bridge, self._chat_log = bridge, chat_log
+        self._id = uuid.uuid4().hex
+        self._r: Optional[asyncio.StreamReader] = None
+        self._w: Optional[asyncio.StreamWriter] = None
+        self._messages: list[str] = [""]    # what she wrote; the last one is being written
+        self._message = ""                  # the kernel's name for that one
+        self._whole = True                  # …and nothing of it is missing
+        self._blocks: dict[str, str] = {}   # its texts that haven't been confirmed
+        self._tools: dict[str, str] = {}    # running tools that may change something
+        self._elsewhere = False
+        self._ended = asyncio.Event()
+        self._task: Optional[asyncio.Task] = None
+
+    @property
+    def text(self) -> str:
+        """All she has written."""
+        return " ".join(m.strip() for m in self._messages if m.strip())
+
+    @property
+    def busy(self) -> bool:
+        """Is a tool at work that may change something?"""
+        return bool(self._tools)
+
+    # -- to the console ----------------------------------------------------
+
+    async def open(self) -> None:
+        try:
+            async with asyncio.timeout(OPEN_TIMEOUT_S):
+                self._r, self._w = await asyncio.open_unix_connection(str(self._bridge))
+                self._send(op="speak", at=self.at, id=self._id)
+                if json.loads(await self._r.readline()).get("ok") is not True:
+                    self._hang_up()
+        except (OSError, ValueError, AttributeError, TimeoutError):
+            self._hang_up()
+        self._task = asyncio.create_task(self._see_it_through())
+
+    def _hang_up(self) -> None:
+        if self._w is not None:
+            self._w.close()
+        self._r = self._w = None
+
+    def _send(self, **msg: Any) -> None:
+        if self._w is not None:
+            try:
+                self._w.write(json.dumps(msg).encode() + b"\n")
+            except (OSError, RuntimeError):
+                self._hang_up()
+
+    def _say(self, text: str) -> None:
+        self._messages[-1] += text
+        if not self._elsewhere:
+            self._send(text=text)
+
+    def _pause(self) -> None:
+        self._messages[-1] += " "
+        self._send(pause=True)
+
+    def elsewhere(self) -> None:
+        """Something typed has joined the turn. What she writes from here on may
+        be about that, and others may be listening: it is only written."""
+        if not self._elsewhere:
+            self._elsewhere = True
+            self._send(elsewhere=True)
+
+    # -- from the kernel ---------------------------------------------------
+
+    def _begin(self, message: str) -> None:
+        if message == self._message:
+            return
+        if self._whole:
+            self._messages.append("")
+            self._send(message=True)
+        else:                               # the connection broke; it is written once more
+            self._again()
+        self._message, self._whole, self._blocks = message, False, {}
+
+    def _again(self) -> None:
+        self._messages[-1] = ""
+        self._blocks = {}
+        self._send(again=True)
+
+    async def on_stream_delta(self, delta: StreamDelta) -> None:
+        if delta.kind == "message_end":
+            self._whole = True
+            return
+        self._begin(delta.key.rsplit(":", 1)[0])
+        if delta.kind == "text" and delta.delta:
+            self._blocks[delta.key] = self._blocks.get(delta.key, "") + delta.delta
+            self._say(delta.delta)
+        elif delta.kind == "block_end":
+            self._pause()
+
+    async def on_text(self, text: str) -> None:
+        """A whole paragraph. Usually it has been said by now."""
+        key = next(iter(self._blocks), None)
+        got = self._blocks.pop(key) if key is not None else ""
+        if not text.startswith(got):
+            self._again()
+            got = ""
+        if text[len(got):]:
+            self._say(text[len(got):])
+            self._pause()
+
+    async def on_user_message(self, content: Any) -> None:
+        self._whole = True
+
+    async def on_tool_use(self, name: str, input: Any, id: str) -> None:
+        self._pause()
+        if name.rsplit("__", 1)[-1] not in _ONLY_LOOKS:
+            self._tools[id] = describe_tool(name, input)[0]
+
+    async def on_tool_result(self, tool_use_id: str, content: Any, is_error: bool) -> None:
+        self._whole = True
+        if is_error and self.stopped.is_set():
+            return                          # broken off: it may have happened
+        what = self._tools.pop(tool_use_id, None)
+        if what is not None and not is_error:
+            self.did.append(what)
+
+    # -- the end -----------------------------------------------------------
+
+    async def finish_tools(self) -> None:
+        """Wait for tools that change something, but not for long."""
+        until = time.monotonic() + TOOL_TIMEOUT_S
+        while self.busy and time.monotonic() < until:
+            await asyncio.sleep(0.02)
+
+    def unsure(self) -> list[str]:
+        return list(self._tools.values())
+
+    def close(self, *, failed: bool = False) -> None:
+        """The turn is over."""
+        if not self._ended.is_set():
+            self._send(end=True, failed=failed and bool(self.text))    # else it is tried again
+            self._ended.set()
+
+    async def _see_it_through(self) -> None:
+        result: dict[str, Any] = {}
+        if self._r is not None:
+            try:
+                result = json.loads(await self._r.readline())
+            except (OSError, ValueError):
+                pass
+        cut = result.get("why") == "cut"
+        if not cut or self._elsewhere:
+            await self._ended.wait()
+        if self._elsewhere or not (cut or self.stopped.is_set()):
+            self._put_in_chat(self.text)
+        else:
+            self._put_in_chat(str(result.get("heard") or ""), cut=True)
+        self._send(noted=True)
+        self._hang_up()
+
+    def _put_in_chat(self, text: str, **more: Any) -> None:
+        if not text.strip() or self._chat_log is None:
+            return
+        row = {"id": self._id, "from": "alice", "at": now_iso(), "text": text.strip(),
+               "kind": "reply", "in_reply_to": self.at, **more}
+        try:
+            with self._chat_log.open("a") as fh:
+                fh.write(json.dumps(row) + "\n")
+        except OSError:
+            log.exception("calls: couldn't put the answer in the chat")

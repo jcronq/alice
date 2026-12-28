@@ -23,8 +23,8 @@ FILLERS = (
     ("Mm, let me think.", "One moment.", "Let me see.", "Hmm, give me a second."),
     ("I'm still on it.", "Bear with me, this takes a little longer.", "Just a bit longer, I'm still here."),
 )
-#: "Can you hear me?", while an answer is on its way.
-CHECKS = ("Yes, I'm here. One moment.", "I can hear you. Just a second.")
+#: "Can you hear me?" gets this and nothing else: no promise that more is coming.
+CHECKS = ("Yes, I can hear you.", "I can hear you.", "Yes, I'm here.")
 
 
 def greeting(name: str) -> str:

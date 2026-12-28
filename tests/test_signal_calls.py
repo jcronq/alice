@@ -21,14 +21,18 @@ import urllib.request
 import pytest
 
 from alice_speaking import _dispatch as dispatch
+from alice_speaking import call_answer
 from alice_speaking import calls as calls_module
 from alice_speaking import daemon as daemon_module
+from alice_speaking import turn_runner as turn_runner_module
+from alice_speaking.call_answer import CallAnswer
 from alice_speaking.domain.principals import AddressBook, PrincipalChannel, PrincipalRecord
 from alice_speaking.internal.background_task import BackgroundTaskCompleteEvent
 from alice_speaking.internal.emergency import EmergencyEvent
 from alice_speaking.infra import own_commands
 from alice_speaking.internal.surfaces import SurfaceEvent, SurfaceWatcher
 from alice_speaking.tools import build as build_tools
+from core.kernel import KernelResult, StreamDelta
 from status_site import chat_status, cli, server
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -628,7 +632,8 @@ def test_what_she_is_told_during_a_call(site, thread, name):
     assert f"Phone call: {name} is on a Signal call" in doc and "end_call" in doc
     assert "answer those in writing" in doc and "nothing private" in doc and "approves nothing" in doc
     assert server.CHAT_VOICE_NOTE not in doc and "--attach" not in doc
-    assert f'`status-chat{f" --thread {thread}" if thread else ""} "<your answer>"`' in doc
+    assert f'`status-chat{f" --thread {thread}" if thread else ""} "…"` is only for' in doc
+    assert "spoke before" not in doc and "said this just before" not in doc
     assert len(server.chat_voice_note(name, "call")) < 850      # she reads it every time they say something
     assert server.read_chat(site, thread=thread)[-1]["client_id"] == "call-1"
 
@@ -845,31 +850,326 @@ def test_the_wake_socket_comes_and_goes_with_the_setting(folder):
     asyncio.run(go())
 
 
-def test_a_call_turn_says_when_it_begins_and_asks_for_the_answer_first(alice, folder):
-    prompts = []
+# -- her answer on the phone ----------------------------------------------------
+
+
+AT = "2026-01-01T00:00:00+00:00"
+FRONT = "---\ntype: status-chat\nreply_expected: true\nmessage_at: {at}\n{more}---\nhello"
+
+
+class Console(Bridge):
+    """The console's end of an answer: takes every line, and says once what was heard."""
+
+    def __init__(self, folder, result=None, takes=True):
+        super().__init__(folder)
+        self.result, self.takes, self.got, self.cut = result, takes, [], asyncio.Event()
+
+    async def __aenter__(self):
+        self.path.parent.mkdir(exist_ok=True)
+
+        async def serve(r, w):
+            def tell(**d):
+                w.write(json.dumps(d).encode() + b"\n")
+
+            self.asked.append(json.loads(await r.readline()))
+            tell(ok=self.takes)
+            if not self.takes:
+                return w.close()
+
+            async def cut():
+                await self.cut.wait()
+                tell(**self.result)
+
+            task = asyncio.create_task(cut())
+            while line := await r.readline():
+                self.got.append(json.loads(line))
+                if "end" in self.got[-1] and not self.cut.is_set():
+                    tell(**(self.result or {"why": "said", "heard": "not looked at"}))
+            task.cancel()
+            w.close()
+
+        self.server = await asyncio.start_unix_server(serve, str(self.path))
+        return self
+
+    @property
+    def text(self):
+        return "".join(m.get("text", "") for m in self.got)
+
+
+def delta(kind, key, text="", name=None):
+    return StreamDelta(kind=kind, key=key, delta=text, name=name)
+
+
+async def write(on, message, *texts):
+    """One message of hers, the way the kernel reports it."""
+    for t in texts:
+        await on.on_stream_delta(delta("text", f"{message}:0", t))
+    await on.on_text("".join(texts))
+    await on.on_stream_delta(delta("block_end", f"{message}:0"))
+    await on.on_stream_delta(delta("message_end", f"{message}:"))
+
+
+@pytest.fixture
+def phone(alice, folder, tmp_path, monkeypatch):
+    """Her side of a call: ``await phone(act)`` runs a turn in which the kernel does ``act``."""
+    chat = tmp_path / "chat"
+    chat.mkdir()
+    alice.turn_runner._chat_status_dir = chat
+    kernels = []
+
+    async def turn_(act, name="a.md", at=AT, more="voice_mode: call\n", interrupt=True):
+        class Kernel:
+            def __init__(self):
+                self.interrupted, self.prompt, self.spec = asyncio.Event(), "", None
+                if interrupt:
+                    self.interrupt = self.interrupted.set
+
+            async def run(self, prompt, spec, handlers=None):
+                self.prompt, self.spec = prompt, spec
+                [on] = [h for h in handlers if isinstance(h, CallAnswer)] or [None]
+                await act(on, self)
+                return KernelResult(text="", session_id="s", usage=None, duration_ms=1, cost_usd=None,
+                                    is_error=self.interrupted.is_set(), num_turns=1,
+                                    error="interrupted" if self.interrupted.is_set() else None)
+
+        kernels.append(Kernel())
+        monkeypatch.setattr(turn_runner_module, "make_kernel", lambda *_a, **_kw: kernels[-1])
+        path = alice._surface_watcher.surface_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(FRONT.format(at=at, more=more))
+        await dispatch.handle_surface(alice, SurfaceEvent(path))
+        await asyncio.gather(*alice._calls._tasks)
+        await asyncio.sleep(0.05)
+        return kernels[-1]
+
+    turn_.chat = lambda thread=None: [
+        json.loads(x) for p in [chat / (f".chat-{thread}.jsonl" if thread else ".chat.jsonl")] if p.exists()
+        for x in p.read_text().splitlines()]
+    turn_.handled = lambda: {p.name: p.read_text() for p in alice._surface_watcher.handled_dir.glob("*/*.md")}
+    turn_.events = []
+    monkeypatch.setattr(alice.events, "emit", lambda kind, **kw: turn_.events.append(kind))
+    return turn_
+
+
+def test_her_words_are_passed_on_as_she_writes_them(phone, folder):
+    async def act(on, kernel):
+        await on.on_stream_delta(delta("thinking", "a1:0", "SECRET"))
+        await write(on, "a1", "Let me ", "check.")
+        await on.on_tool_use("Bash", {"command": "ls"}, "t1")
+        await on.on_tool_result("t1", "x", False)
+        await on.on_user_message([])
+        await write(on, "a2", "It is ", "locked.")
 
     async def go():
-        async with Bridge(folder, {"ok": True}) as b:
-            async def act():
-                await asyncio.sleep(0.1)
-
-            run = alice._run_turn
-
-            async def spy(prompt, **kw):
-                prompts.append(prompt)
-                return await run(prompt, **kw)
-
-            alice._run_turn = spy
-            front = "---\ntype: status-chat\nmessage_at: 2026-01-01T00:00:00+00:00\n{}---\nhello"
-            await run_surface(alice, "a.md", front.format("voice_mode: call\n"), act)
-            assert b.asked == [{"op": "began", "at": "2026-01-01T00:00:00+00:00"}]
-            await run_surface(alice, "b.md", front.format(""), act)
-            assert len(b.asked) == 1
+        async with Console(folder) as c:
+            for thread in (None, "partner"):
+                del c.got[:]
+                k = await phone(act, more="voice_mode: call\n" + (f"chat_thread: {thread}\n" if thread else ""))
+                assert c.asked[-1]["op"] == "speak" and c.asked[-1]["at"] == AT
+                assert c.text == "Let me check.It is locked." and "SECRET" not in json.dumps(c.got)
+                assert [next(iter(m)) for m in c.got if "text" not in m] == [
+                    "message", "pause", "pause", "message", "pause", "end", "noted"]
+                [row] = phone.chat(thread)                        # one message
+                assert row["text"] == "Let me check. It is locked." and row["id"] == c.asked[-1]["id"]
+                assert (row["from"], row["kind"], row["in_reply_to"]) == ("alice", "reply", AT)
+                assert k.spec.stream_partial and "spoken while you write it" in k.prompt
+            assert "answered on the phone" in phone.handled()["a.md"]     # she needn't see to that
+            assert "missed_reply" not in phone.events
 
     asyncio.run(go())
-    call, typed = prompts
-    assert call.index("answer first") < call.index("resolve_surface") and "a.md" in call
-    assert "your own thought" not in call and "your own thought" in typed
+
+
+def test_a_typed_message_is_answered_as_always(phone, folder):
+    async def act(on, kernel):
+        assert on is None and not kernel.spec.stream_partial and "your own thought" in kernel.prompt
+
+    async def go():
+        async with Console(folder) as c:
+            await phone(act, more="")
+            assert c.asked == [] and phone.chat() == []
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("console", ["none", "no call any more"])
+def test_without_a_call_the_answer_is_in_the_chat(phone, folder, console):
+    async def go():
+        async with contextlib.AsyncExitStack() as st:
+            if console != "none":
+                await st.enter_async_context(Console(folder, takes=False))
+            await phone(lambda on, _k: write(on, "a1", "It is locked."))
+            assert [r["text"] for r in phone.chat()] == ["It is locked."]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("texts,said", [
+    (["It is locked."], "It is locked."),                          # it streamed all of it
+    ([], "It is locked."), (["It is"], "It is locked."),           # none, or only a part
+    (["It was"], "It wasIt is locked."),                           # something else: from the beginning
+])
+def test_every_word_arrives_however_the_kernel_reports_it(phone, folder, texts, said):
+    async def act(on, kernel):
+        for t in texts:
+            await on.on_stream_delta(delta("text", "a1:0", t))
+        await on.on_text("It is locked.")
+
+    async def go():
+        async with Console(folder) as c:
+            await phone(act)
+            assert c.text == said and any("again" in m for m in c.got) is (texts == ["It was"])
+            assert phone.chat()[0]["text"] == "It is locked."
+
+    asyncio.run(go())
+
+
+def test_a_message_that_broke_off_is_marked_as_written_again(phone, folder):
+    async def act(on, kernel):
+        await on.on_stream_delta(delta("text", "a1:0", "It is locked. The gar"))
+        await write(on, "a2", "It is locked. The garage is open.")
+
+    async def go():
+        async with Console(folder) as c:
+            await phone(act)
+            assert [next(iter(m)) for m in c.got][:4] == ["message", "text", "again", "text"]
+            assert phone.chat()[0]["text"] == "It is locked. The garage is open."
+
+    asyncio.run(go())
+
+
+def test_an_error_after_the_first_word_is_not_tried_again(phone, folder):
+    async def act(on, kernel):
+        await on.on_stream_delta(delta("text", "a1:0", "It is"))
+        raise RuntimeError("API error")
+
+    async def before(on, kernel):
+        raise RuntimeError("API error")
+
+    async def go():
+        async with Console(folder) as c:
+            await phone(act)
+            assert c.got[-2] == {"end": True, "failed": True} and "a.md" in phone.handled()
+            await phone(before, name="b.md")                      # nothing said yet: it is
+            assert c.got[-2] == {"end": True, "failed": False} and "b.md" not in phone.handled()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_when_they_say_more_the_turn_ends(phone, alice, folder, interrupt):
+    async def act(on, kernel):
+        await on.on_stream_delta(delta("text", "a1:0", "The front door is "))
+        await on.on_tool_use("mcp__alice__send_message", {"recipient": "Fran"}, "t1")
+        await on.on_tool_use("Read", {"file_path": "/x"}, "t2")
+        say(folder, op="cut", at=AT)
+        await asyncio.sleep(0.3)
+        assert not kernel.interrupted.is_set()                     # not in the middle of sending something
+        await on.on_tool_result("t1", "sent", False)
+        await asyncio.wait_for(kernel.interrupted.wait() if interrupt else asyncio.sleep(30), 31)
+        kernel.ended = True
+
+    async def next_(on, kernel):
+        await write(on, "a1", "Both are locked.")
+
+    async def go():
+        alice._calls.listen()
+        async with Console(folder, {"why": "cut", "heard": "The front …"}) as c:
+            c.cut.set()
+            t = time.monotonic()
+            await phone(act, interrupt=interrupt)
+            assert time.monotonic() - t < 2
+            [row] = phone.chat()
+            assert row["text"] == "The front …" and row["cut"] is True      # what they heard, no more
+            assert "missed_reply" not in phone.events and "turn_interrupted" in phone.events
+            assert "a.md" in phone.handled()                       # and it doesn't run again
+            c.cut.clear()
+            c.result = None
+            k = await phone(next_, name="b.md", at="later")
+            assert "Done already" in k.prompt and "Fran" in k.prompt and "Read" not in k.prompt.split("Done already")[1]
+            assert "Done already" not in (await phone(next_, name="c.md", at="later still")).prompt
+        alice._calls.close()
+
+    asyncio.run(go())
+
+
+def test_a_tool_that_takes_long_is_stopped_and_she_is_told_to_check(phone, alice, folder, monkeypatch):
+    monkeypatch.setattr(call_answer, "TOOL_TIMEOUT_S", 0.2)
+
+    async def act(on, kernel):
+        await on.on_tool_use("Bash", {"command": "make coffee"}, "t1")
+        say(folder, op="cut", at=AT)
+        await kernel.interrupted.wait()
+        await on.on_tool_result("t1", "The user doesn't want to proceed", True)
+
+    async def go():
+        alice._calls.listen()
+        async with Console(folder):
+            await phone(act)
+            k = await phone(lambda on, _k: write(on, "a1", "Yes."), name="b.md", at="later")
+            assert "check whether it happened: " in k.prompt and "make coffee" in k.prompt
+        alice._calls.close()
+
+    asyncio.run(go())
+
+
+def test_a_message_they_have_added_to_gets_no_turn_of_its_own(phone, alice, folder):
+    """She was busy with something else, so it was still waiting."""
+    ran = []
+
+    async def act(on, kernel):
+        ran.append(1)
+
+    async def go():
+        alice._calls.listen()
+        say(folder, op="cut", at=AT)
+        await asyncio.sleep(0.1)
+        path = alice._surface_watcher.surface_dir / "a.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(FRONT.format(at=AT, more="voice_mode: call\n"))
+        await dispatch.handle_surface(alice, SurfaceEvent(path))
+        assert not path.exists() and "they said more" in phone.handled()["a.md"]
+        await phone(act, name="typed.md", more="")                 # typed in the same second: not theirs
+        assert ran == [1]
+        alice._calls.close()
+
+    asyncio.run(go())
+
+
+def test_what_joins_from_the_keyboard_is_answered_in_writing(phone, alice, folder):
+    async def act(on, kernel):
+        await write(on, "a1", "Let me see.")
+        alice._calls.typed_joined()
+        await write(on, "a2", "SECRET")
+
+    async def go():
+        async with Console(folder) as c:
+            await phone(act)
+            assert c.text == "Let me see." and {"elsewhere": True} in c.got
+            assert phone.chat()[0]["text"] == "Let me see. SECRET"
+
+    asyncio.run(go())
+
+
+def test_what_she_is_told_when_they_spoke_over_her(site):
+    d = {"key": "k", "text": "and the garage", "input": "voice", "voice_mode": "call"}
+
+    def told(call, **more):
+        server.handle_chat(site, {**d, "spoken_over": call, **more})
+        [p] = site.surface_dir.glob("*.md")
+        doc = p.read_text()
+        p.unlink()
+        return doc.split("new message:")[1].split("Attachments")[0]
+
+    doc = told({"before": ["is the door locked", "the front one"], "heard": ""})
+    assert doc.index("before anything of your answer was heard") < doc.index("is the door locked") < doc.index(
+        "the front one") < doc.index("and the garage")
+    doc = told({"before": [], "heard": "It is …", "stayed": True}, thread="partner")
+    assert '"It is …"' in doc and "haven't hung up" in doc and "said this just before" not in doc
+    assert "Answer in writing" in told({"before": [], "ended": True})
+    assert "It is …" not in told({"before": [], "heard": "It is …"}, input="", voice_mode=None)
+    for junk in (None, [], "x", {"before": None, "heard": 3}):
+        told(junk)
+    assert server.read_chat(site)[0]["text"] == "and the garage"       # the chat shows only what they said
 
 
 def test_a_call_that_never_connected_is_answered_in_writing_even_at_night(alice, folder, monkeypatch):

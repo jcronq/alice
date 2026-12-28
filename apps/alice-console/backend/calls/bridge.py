@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .phrases import Phrases, ring_back
-from .session import PATHS, Call, Caller, Deps
+from .session import ELSEWHERE, PATHS, Call, Caller, Deps
 from .signal_cli import SignalCli, SignalError
 
 log = logging.getLogger("alice-console.calls")
@@ -30,6 +30,7 @@ RING_BACK_S = 45.0           # how long she tries to reach somebody whose call d
 RING_BACK_AGAIN_S = 180.0    # …and not again this soon after
 LINE_CHECK_S = (0.0, 0.5, 2.0)   # before she dials: is signal-cli's own connection alive? waits between tries
 LINE_CHECK_TIMEOUT_S = 5.0
+ANSWER_NOTED_S = 5.0         # her daemon puts what was heard in the chat
 
 
 @dataclass(frozen=True)
@@ -322,10 +323,8 @@ class Bridge:
                 if self.call is not None:
                     self.call.end_soon()
                 await say(ok=self.call is not None)
-            elif req.get("op") == "began":
-                if self.call is not None:
-                    self.call.began(str(req.get("at") or ""))
-                await say(ok=self.call is not None)
+            elif req.get("op") == "speak":
+                await self._speak(str(req.get("at") or ""), str(req.get("id") or ""), r, say)
             elif req.get("op") == "call":
                 await self._call_out(str(req.get("to") or ""), str(req.get("opening") or ""), say)
             else:
@@ -334,6 +333,53 @@ class Bridge:
             pass
         finally:
             w.close()
+
+    async def _speak(self, at: str, row_id: str, r: asyncio.StreamReader, say: Any) -> None:
+        """Alice's answer to the message from ``at``, word by word as she writes it.
+
+        Lines from her daemon: ``text`` (the next few letters), ``pause`` (a
+        paragraph ends, or a tool is next), ``message`` (a new message of hers
+        begins), ``again`` (this one is written once more), ``elsewhere`` (from
+        here on it is no longer for the phone), ``end``, ``noted`` (it is in the
+        chat). It gets one: ``why`` it is over and what was ``heard``."""
+        call = self.call
+        a = await call.answer(at, row_id) if call is not None else None
+        await say(ok=a is not None)
+        if a is None:
+            return
+
+        async def read() -> None:
+            failed = True                      # until she says she is done
+            try:
+                while line := await r.readline():
+                    m = json.loads(line)
+                    if "text" in m:
+                        await a.feed(str(m["text"]))
+                    elif "elsewhere" in m:
+                        await a.pause()
+                        call.say(ELSEWHERE)
+                    elif "end" in m:
+                        failed = False
+                        await call.written(a, failed=bool(m.get("failed")))
+                    elif "noted" in m:
+                        a.noted.set()
+                    else:
+                        for what in ("pause", "message", "again"):
+                            if what in m:
+                                await getattr(a, what)()
+            finally:
+                a.noted.set()
+                if failed and not call.ended:
+                    await call.written(a, failed=bool(a.text))
+
+        reading = asyncio.create_task(read())
+        try:
+            await say(**await a.result)
+            await asyncio.wait({reading}, timeout=ANSWER_NOTED_S)
+        finally:
+            reading.cancel()
+            with contextlib.suppress(asyncio.CancelledError, ValueError, AttributeError, ConnectionError):
+                await reading
 
     async def _call_out(self, to: str, opening: str, say: Any) -> None:
         who = self._policy.people.get(to) if self._policy else None

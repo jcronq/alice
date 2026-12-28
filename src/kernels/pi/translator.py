@@ -452,6 +452,10 @@ class PiEventTranslator:
             # pi retried a failed request and this answer got through.
             self._state.is_error = False
             self._state.error_message = None
+            if self._stream_partial:
+                await dispatch_stream_delta(
+                    handlers, StreamDelta(kind="message_end", key=f"p{self._state.msg_seq}:")
+                )
         if is_error:
             self._state.is_error = True
             self._state.error_message = str(error_message)

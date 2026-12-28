@@ -48,7 +48,7 @@ import subprocess
 from typing import Any, Awaitable, Callable, Optional
 
 from core.config.model import BackendSpec
-from core.kernel import KernelSpec, NullHandler, SystemEvent, ThinkingLevel, make_kernel
+from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent, ThinkingLevel, make_kernel
 from core.sdk_compat import (
     looks_like_missing_session as _looks_like_missing_session,
 )
@@ -57,6 +57,7 @@ from kernels.pi.plan_errors import classify as classify_plan_error
 
 from .domain import session_state
 from .domain.turn_log import TurnLog, describe_interruption
+from .call_answer import CallAnswer
 from .infra.config import Config
 from .infra.events import EventLogger
 from .internal.activity import ActivityTracker
@@ -136,6 +137,9 @@ DEFAULT_PI_TURN_STALL_SECONDS = 600
 # ``ALICE_PI_MCP_CALL_TIMEOUT_MS``) so a slow MCP call fails with its
 # own error first and the model can react; tool progress resets it.
 DEFAULT_PI_TURN_TOOL_STALL_SECONDS = 720
+
+#: On a call: how long an interrupted turn may take to end by itself.
+INTERRUPT_TIMEOUT_S = 2.0
 
 #: Default thinking level for every user-facing Speaking turn.
 DEFAULT_TURN_THINKING: ThinkingLevel = "medium"
@@ -477,6 +481,8 @@ class TurnRunner:
         # resumes (cleared, not reassigned) so a re-handler-built retry
         # keeps writing to the same flag container.
         self._bridge_interrupt: list[str] = []
+        # The running turn's answer on the phone, else ``None``.
+        self._on_call: Optional[CallAnswer] = None
 
     @property
     def chat_status_dir(self) -> Optional[pathlib.Path]:
@@ -898,7 +904,8 @@ class TurnRunner:
             env={SPEAKING_TURN_ENV: "1"},
             # Incremental deltas only when a live CLI/WS client is
             # watching this turn (see :meth:`_begin_drafts`).
-            stream_partial=self.draft_streamer is not None,
+            # …or somebody on the phone waits for her words.
+            stream_partial=self.draft_streamer is not None or self._on_call is not None,
             # Reasoning text deltas only for an opted-in trace turn.
             stream_thinking=bool(
                 self.draft_streamer is not None and self.draft_streamer.trace
@@ -983,6 +990,8 @@ class TurnRunner:
         # call has to land before the daemon finalizes it.
         if self.draft_streamer is not None and not silent:
             handlers.append(self.draft_streamer)
+        if self._on_call is not None and not silent:
+            handlers.append(self._on_call)
         if self._backend.harness == "pi-mono" and self._pi_send_message is not None:
             handlers.append(PiSendMessageHandler(self._pi_send_message, self._events))
         return handlers
@@ -1133,8 +1142,13 @@ class TurnRunner:
         voice_mode: Optional[str] = None,
         cue_query: Optional[CueQuery] = None,
         audience: Optional[Audience] = None,
+        on_call: Optional[CallAnswer] = None,
     ) -> str:
         """Execute one SDK turn through the agent kernel.
+
+        ``on_call``: the turn answers somebody on the phone. Its text is the
+        answer and goes there as it is written; when they say more, the turn
+        ends (``on_call.stopped``) and returns ``""``.
 
         ``cue_query`` is what to look up in the vault before the turn:
         the person's own words, passed by whoever built the turn (see
@@ -1163,6 +1177,7 @@ class TurnRunner:
         # Pre-turn hygiene snapshot (Option A, log-only). Non-destructive,
         # subprocess failures swallowed. See :meth:`_log_pre_turn_hygiene`.
         self._log_pre_turn_hygiene()
+        self._on_call = on_call
         # Cue runner: prepend a vault-context packet to the pending
         # preamble before ``compose_prompt`` consumes it. Turns without a
         # ``cue_query`` (silent, internal, or read by other people) skip it.
@@ -1248,7 +1263,7 @@ class TurnRunner:
 
         try:
             try:
-                result = await kernel.run(final_prompt, spec, handlers=handlers)
+                result = await self._run_kernel(kernel, final_prompt, spec, handlers)
             except Exception as exc:  # noqa: BLE001
                 # Layer 1 failure recovery: stale resume= → drop session
                 # state, prime Layer 2, retry once with a fresh session.
@@ -1277,8 +1292,8 @@ class TurnRunner:
                     # the retry is the turn that actually runs.
                     self._tool_capture.clear()
                     retry_handlers = self._build_handlers(silent=silent)
-                    result = await kernel.run(
-                        retry_prompt, retry_spec, handlers=retry_handlers
+                    result = await self._run_kernel(
+                        kernel, retry_prompt, retry_spec, retry_handlers
                     )
                 else:
                     # MCP bridge watchdog: a bridge-down exception (legacy
@@ -1307,6 +1322,15 @@ class TurnRunner:
         # (_dispatch's turn-log writer, the correctness-eval harness)
         # can read them off the runner, mirroring ``last_vault_*``.
         self.last_tool_calls = list(self._tool_capture)
+        if result.error == "interrupted":
+            # They said more; the next turn answers that. A tool that was
+            # stopped for it is no sign of a dead bridge.
+            self._bridge_interrupt.clear()
+            self.soul.done(session_id=self.session_id, ok=False)
+            if self.session_id is None:
+                self.prime_bootstrap_preamble()
+            self._events.emit("turn_interrupted", turn_id=turn_id)
+            return ""
         clean_end = not (result.is_error or result.error or self._bridge_interrupt)
         self.soul.done(
             session_id=self.session_id, ok=not (result.is_error or result.error)
@@ -1363,7 +1387,8 @@ class TurnRunner:
         # Missed-reply observability: only meaningful when the turn
         # was supposed to be able to reach a user and Alice skipped
         # it.
-        if not silent and not self._turn_did_send_getter():
+        said = on_call is not None and bool(on_call.text)
+        if not silent and not said and not self._turn_did_send_getter():
             self.last_silence_deliberate = (
                 clean_end
                 and self._may_stay_silent_getter()
@@ -1380,6 +1405,31 @@ class TurnRunner:
             )
 
         return result.text
+
+    async def _run_kernel(self, kernel: Any, prompt: str, spec: KernelSpec, handlers: list) -> KernelResult:
+        """``kernel.run``, which on a call ends as soon as the caller says more."""
+        call = self._on_call
+        if call is None:
+            return await kernel.run(prompt, spec, handlers=handlers)
+        run = asyncio.ensure_future(kernel.run(prompt, spec, handlers=handlers))
+        stopped = asyncio.ensure_future(call.stopped.wait())
+        try:
+            await asyncio.wait({run, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            if run.done():
+                return run.result()
+            await call.finish_tools()
+            if hasattr(kernel, "interrupt"):
+                kernel.interrupt()
+                await asyncio.wait({run}, timeout=INTERRUPT_TIMEOUT_S)
+        finally:
+            stopped.cancel()
+            if not run.done():              # pi has no gentler way, nor has a CLI that hangs
+                run.cancel()
+                await asyncio.wait({run})
+        if not run.cancelled() and (exc := run.exception()) is not None:
+            log.info("calls: the turn that was stopped ended with %s", type(exc).__name__)
+        return KernelResult(text="", session_id=self.session_id, usage=None, duration_ms=None,
+                            cost_usd=None, is_error=True, num_turns=None, error="interrupted")
 
     async def _notify_plan_problem(self, turn_id: str, error: str) -> None:
         """The ChatGPT sign-in or allowance ran out: say so plainly

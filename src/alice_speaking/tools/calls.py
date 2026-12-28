@@ -66,8 +66,9 @@ def build(*, place_call: PlaceCall, hang_up: HangUp) -> list[SdkMcpTool[Any]]:
     @tool(
         name="end_call",
         description=(
-            "Hang up the phone call you are on. What you have just written in the "
-            "chat is still spoken first, so say goodbye before using this."
+            "Hang up the phone call you are on. Say goodbye first: what you have "
+            "written is spoken to the end before the line is cut. If they say "
+            "something more before that, you stay on the line and it reaches you."
         ),
         input_schema={"type": "object", "properties": {}},
     )

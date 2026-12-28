@@ -75,8 +75,9 @@ take her out of group chats. Alice on Claude was not affected.
   reachable from anywhere, one setting makes the links she sends you open there.
 - **Phone calls, if you want them.** Call Alice on Signal and talk with her, or
   ask her to call you. Only people you list can get through, and nothing is
-  recorded. She greets you when she picks up, doesn't leave you in silence while
-  she thinks, and calls back if a call doesn't connect. Calls go through Signal's
+  recorded. She greets you when she picks up, speaks while she is still working
+  out the rest of her answer, and stops when you speak: one answer follows, to all
+  you have said. She calls back if a call doesn't connect. Calls go through Signal's
   servers, or straight between you and her if you prefer. Off until you set it up:
   it needs the web console with voice and a program you build yourself. See `docs/user/optional-features.md`.
 - **A memory worker** that files and tidies her notes separately from her

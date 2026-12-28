@@ -60,6 +60,7 @@ class CallAudio:
         self._r, self._w = reader, writer
         self._stop = asyncio.Event()
         self.gain = 1.0
+        self.sent = 0              # samples of the last play() that went out
 
     @classmethod
     async def connect(cls, path: Path) -> "CallAudio":
@@ -78,7 +79,7 @@ class CallAudio:
         """Say ``pcm``. Returns when it has been heard; False if stopped."""
         self._stop.clear()
         start = time.monotonic()
-        sent = 0
+        self.sent = sent = 0
         while sent < len(pcm):
             if self._stop.is_set():
                 return False
@@ -97,7 +98,7 @@ class CallAudio:
                     return False
                 if not sent and on_first:
                     on_first()
-                sent = upto
+                self.sent = sent = upto
             await asyncio.sleep(STEP_S)
         left = start + len(pcm) / RATE - time.monotonic()
         if left > 0:

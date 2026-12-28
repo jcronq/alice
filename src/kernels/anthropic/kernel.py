@@ -116,6 +116,7 @@ async def _own_turn_messages(
     *,
     on_prompt_start: Callable[[], None],
     on_unmatched_result: Callable[[ResultMessage], None],
+    interrupted: asyncio.Event,
 ) -> AsyncIterator[Any]:
     """Yield the messages of one ``query()`` up to this prompt's result.
 
@@ -137,6 +138,11 @@ async def _own_turn_messages(
     doesn't finish, tag the prompt with a uuid, and have the CLI echo it
     (``--replay-user-messages``) when it starts on it. The first result
     after the echo is ours. Closing the query then ends the CLI.
+
+    ``interrupted`` stops the turn: the CLI's own interrupt request (what
+    ``ClaudeSDKClient.interrupt`` sends) goes down the same open stdin. It ends
+    the API request and running tools at once, completes the transcript and
+    answers with an error result, so the session can be resumed.
     """
     prompt_uuid = str(uuid.uuid4())
 
@@ -147,6 +153,12 @@ async def _own_turn_messages(
             "message": {"role": "user", "content": prompt},
             "parent_tool_use_id": None,
             "uuid": prompt_uuid,
+        }
+        await interrupted.wait()
+        yield {
+            "type": "control_request",
+            "request_id": f"interrupt-{prompt_uuid}",
+            "request": {"subtype": "interrupt"},
         }
         await asyncio.Event().wait()  # until the SDK cancels us on close
 
@@ -321,6 +333,12 @@ class AnthropicKernel:
         self._cap = short_cap
         self._answered = False  # the model said or did something in this run
         self._refused = False  # the API did not accept the request
+        self._interrupted = asyncio.Event()
+
+    def interrupt(self) -> None:
+        """End the turn that is running (``end_on_result`` specs only). ``run``
+        then returns with ``error="interrupted"``."""
+        self._interrupted.set()
 
     def _emit(self, event: str, **fields: Any) -> None:
         if self.silent:
@@ -428,6 +446,7 @@ class AnthropicKernel:
                 on_unmatched_result=lambda m: self._emit(
                     "result_skipped", num_turns=getattr(m, "num_turns", None)
                 ),
+                interrupted=self._interrupted,
             )
 
         async def _drive() -> None:
@@ -500,7 +519,7 @@ class AnthropicKernel:
                     )
                     for h in handlers:
                         await h.on_result(summary)
-                    if msg.is_error:
+                    if msg.is_error and not self._interrupted.is_set():
                         detail = getattr(msg, "result", None) or "unknown"
                         raise RuntimeError(f"claude result error: {detail}")
                 elif isinstance(msg, SystemMessage):
@@ -541,6 +560,7 @@ class AnthropicKernel:
             cost_usd=cost_usd,
             is_error=is_error,
             num_turns=num_turns,
+            error="interrupted" if self._interrupted.is_set() and is_error else None,
         )
 
     async def _dispatch_block(
@@ -684,6 +704,8 @@ async def _fan_stream_event(
                     delta = StreamDelta(kind="thinking", key=key, delta=text)
         elif etype == "content_block_stop":
             delta = StreamDelta(kind="block_end", key=key)
+        elif etype == "message_stop":
+            delta = StreamDelta(kind="message_end", key=f"a{state.msg_seq}:")
         if delta is not None:
             await dispatch_stream_delta(handlers, delta)
     except Exception:  # noqa: BLE001

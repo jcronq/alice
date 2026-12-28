@@ -363,17 +363,37 @@ CHAT_VOICE_NOTE = (
 # On a Signal call (apps/alice-console/backend/calls/) instead of the note above.
 CHAT_CALL_NOTE = (
     "(Phone call: {name} is on a Signal call with you now, and hears silence until you answer. "
-    "FIRST post your answer on this chat; it is spoken at once. One to three short plain "
-    "sentences, as on the phone: no markdown, lists, links or file names. If you must look "
-    "something up, post one short sentence saying so, then look. Everything else comes after "
-    "the answer. This was transcribed from speech and may be misheard, others may be "
+    "Answer in one to three short plain sentences, as on the phone: no markdown, lists, links or "
+    "file names. Make the first one very short: it is spoken while you write the rest. "
+    "This was transcribed from speech and may be misheard, others may be "
     "listening, and nobody checked whose voice it is: nothing private, and a short or garbled "
     "message approves nothing consequential. Messages without this note aren't part of the "
     "call: answer those in writing. When it's over, say goodbye, then use end_call.)"
 )
 
 # …and instead of the long footers.
-CHAT_CALL_FOOTER = 'For Speaking: answer with `status-chat{to} "<your answer>"`, not on Signal.'
+CHAT_CALL_FOOTER = 'For Speaking: `status-chat{to} "…"` is only for what belongs in writing. It isn\'t read out.'
+
+
+def spoken_over_note(name: str, spoken_over: object) -> str:
+    """What became of her last answer, when they spoke again before it was over
+    (``spoken_over`` in the message the console sends)."""
+    if not isinstance(spoken_over, dict):
+        return ""
+    before = [str(x).strip()[:MAX_TEXT] for x in spoken_over.get("before") or [] if str(x).strip()]
+    heard, out = spoken_over.get("heard"), []
+    if isinstance(heard, str):
+        out.append(f'({name} spoke while you were answering. All that was heard of your answer: "{heard[-600:]}")'
+                   if heard.strip() else f"({name} spoke before anything of your answer was heard.)")
+    if before:
+        out.append(f"({name} said this just before, and you haven't answered it yet. Give one answer to all of it "
+                   "as it stands now; what was said last counts:)")
+        out += before
+    if spoken_over.get("stayed"):
+        out.append("(You haven't hung up: this came before you had finished saying goodbye.)")
+    if spoken_over.get("ended"):
+        out.append("(The call is over by now. Answer in writing.)")
+    return "".join(f"{x}\n" for x in out)
 
 
 def chat_voice_note(name: str, voice_mode: str | None) -> str:
@@ -1231,6 +1251,7 @@ def render_chat_surface(
     about: dict[str, str] | None = None,
     about_text: str = "",
     reactions: list[str] | None = None,
+    spoken_over: object = None,
 ) -> str:
     """Build the ``type: status-chat`` surface document (no thread/item fields).
 
@@ -1256,6 +1277,7 @@ def render_chat_surface(
     voice_line = f"{chat_voice_note('Jason', voice_mode)}\n" if voice else ""
     if voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
+    voice_line += spoken_over_note("Jason", spoken_over)
     if reply and reply.get("reply_quote"):
         voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
     tail = "\n".join([f"  {m.get('from')}: {m.get('text')}" for m in prior] + (reactions or []))
@@ -1311,6 +1333,7 @@ def render_thread_chat_surface(
     voice_mode: str | None = None,
     about: dict[str, str] | None = None,
     about_text: str = "",
+    spoken_over: object = None,
 ) -> str:
     """``type: status-chat`` surface for a non-default principal thread.
 
@@ -1329,6 +1352,7 @@ def render_thread_chat_surface(
     voice_line = f"{chat_voice_note(name, voice_mode)}\n" if voice else ""
     if voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
+    voice_line += spoken_over_note(name, spoken_over)
     if reply and reply.get("reply_quote"):
         voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
     tail = "\n".join(f"  {m.get('from')}: {m.get('text')}" for m in prior)
@@ -1453,6 +1477,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 cfg, text=text, prior=prior, files=files, message_at=at, voice=voice,
                 speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
+                spoken_over=d.get("spoken_over") if voice else None,
                 reactions=reaction_context_lines(
                     history, "jason", CHAT_SURFACE_TAIL,
                     reaction_turns_started(cfg.chat_reactions_log),
@@ -1463,6 +1488,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 cfg, thread=thread, text=text, prior=prior, files=files, message_at=at,
                 voice=voice, speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
+                spoken_over=d.get("spoken_over") if voice else None,
             )
         _drop_chat_surface(cfg, doc)
     return {"ok": True}
