@@ -9,8 +9,10 @@
 // timers: every request carries ``at`` (ms), and a timer the machine asked for
 // fires on the first request after it is due (audio comes every 20-40 ms).
 //
-//   {t: "pcm", at, rate, b64, playing, busy}   int16 mono that ended at ``at``;
-//        ``busy``: part of an answer is still to be said
+//   {t: "start", at, interrupt}          first of all: what stops her (TM_INTERRUPTS)
+//   {t: "pcm", at, rate, b64, playing, busy, voice}   int16 mono that ended at ``at``;
+//        ``busy``: part of an answer is still to be said; ``voice``: while she speaks, has a
+//        voice that isn't hers just begun (calls/ear.py)?
 //   {t: "partial", at, id, msg}          stream_stt's partial for stream ``id``
 //   {t: "final", at, id, res}            the final transcript of that stream; its voice_token comes
 //                                        back in the send's ``tokens`` and changes nothing here
@@ -42,6 +44,10 @@ const wordEndMs = (text) => (H.awaitsMore(text) ? T.TM_WORD_END_MS : CALL_WORD_E
 // A voice gets its first word within about this long; a noise never does.
 export const ONSET_MS = 1200;
 
+// So much of a voice has gone by when it is known to be one.
+const VOICE_MS = 130;
+const VOICE_PREROLL_MS = 300;   // more would be her own words coming back
+
 const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply", "check", "cut", "go_on"]);
 
 // Short pieces, so that it is known what was heard, and a first word at once.
@@ -61,6 +67,7 @@ export class CallTurns {
     this.held = 0;            // samples since the last stream ended (pre-roll)
     this.quietUntil = 0;
     this.busy = false;
+    this.passed = false;      // a sound over her voice that wasn't taken for his
     this.fx = [];
   }
 
@@ -68,7 +75,7 @@ export class CallTurns {
     this.fx = [];
     if (req.t === "draft") return {fx: [draft(req)]};
     if (!this.tm) this.tm = T.tmInit({at: req.at, words: true, windowDefaultMs: T.TM_WINDOW_CONV_MS,
-                                      wordEndMs});
+                                      wordEndMs, interrupt: req.interrupt});
     while (this.timers.length && Math.min(...this.timers) <= req.at) {
       const due = Math.min(...this.timers);
       this.timers = this.timers.filter(x => x !== due);
@@ -105,18 +112,32 @@ export class CallTurns {
     this.fx.push({do: how, id: s.id});
   }
 
-  _pcm({at, rate, b64, playing, busy}) {
+  _start() {}
+
+  _pcm({at, rate, b64, playing, busy, voice}) {
     this.busy = !!busy;
     const raw = Buffer.from(b64, "base64");
     const x = new Float32Array(raw.length >> 1);
     for (let i = 0; i < x.length; i++) x[i] = raw.readInt16LE(i * 2) / 32768;
     const ms = x.length / rate * 1000;
     if (playing) this.quietUntil = at + H.CONV_REOPEN_GRACE_MS;
-    const {st, event} = H.vadStep(this.vad, H.frameDb(x), ms, {
+    let {st, event} = H.vadStep(this.vad, H.frameDb(x), ms, {
       playing: at < this.quietUntil || playing,
       flat: H.frameFlatness(x, rate),
       maxMs: Infinity,        // word mode: loudness never ends a turn
+      endSilenceMs: this.tm.tentative ? H.CONV_TENTATIVE_END_SILENCE_MS : undefined,   // may she go on?
     });
+    if (voice) {              // surer than loudness, and sooner
+      if (!st.inSpeech) st = {...st, inSpeech: true, speechMs: VOICE_MS, totalMs: VOICE_MS, runMs: VOICE_MS,
+                              silenceMs: 0, onsetMs: 0, onE: 0, onF: 0, onPk: -Infinity, pend: []};
+      event = "start";
+    } else if (voice === false && event === "start") {      // loud, but no voice, or her own
+      event = null;
+      this.passed = true;
+    } else if (voice == null && this.passed) {              // she has finished, and it goes on
+      if (st.inSpeech) event = "start";
+    }
+    if (event || !st.inSpeech) this.passed = false;
     this.vad = st;
     if (this.stream && !T.tmStreamOpen(this.tm, this.stream.start)) {
       this._close(this.stream.start, "stream_cancel");
@@ -124,12 +145,12 @@ export class CallTurns {
     if (event === "start") {
       const start = at - st.speechMs;
       if (!this.stream) {
-        const want = x.length + Math.round(rate * H.CONV_PREROLL_MS / 1000);
+        const want = x.length + Math.round(rate * (voice ? VOICE_PREROLL_MS : H.CONV_PREROLL_MS) / 1000);
         const samples = Math.min(want, this.held + x.length);
         this.stream = {id: `s${++this.seq}`, start, t0: at - samples / rate * 1000};
         this.fx.push({do: "stream_start", id: this.stream.id, samples});
       }
-      this._dispatch({type: "vad_start", at: start});
+      this._dispatch({type: "vad_start", at: start, voice});
     } else if (event === "end") {
       this._dispatch({type: "vad_end", at: at - st.silenceMs});
     }

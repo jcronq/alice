@@ -63,6 +63,7 @@ PARAKEET_MODEL_MULTI = "nemo-parakeet-tdt-0.6b-v3"   # 25 European languages, au
 WHISPER_MODEL = "small.en"
 WHISPER_MODEL_MULTI = "small"                        # told the language explicitly
 STT_LANG = os.environ.get("ALICE_CONSOLE_STT_LANG", "en").strip().lower() or "en"
+INTERRUPT = "word"      # interrupt() where voice.json says nothing
 LANG_RE = re.compile(r"^[a-z]{2}$")
 STT_RATE = 16000
 PAD_S = 0.5             # silence added on each side of a clip
@@ -176,6 +177,21 @@ def clean_transcript(text: str) -> str:
     return text if _LATIN.search(text) else ""
 
 
+def _cpu(threads: int = 0):
+    """How a model uses the CPU. By default a session's threads go on spinning
+    between two steps, waiting for work. In a conversation the recogniser runs while
+    speech is being made, and each then waits for cores the other one only burns:
+    without it, a word while she speaks takes 0.16 s instead of 0.45, and her
+    sentences half the time (2026-12-28)."""
+    import onnxruntime as rt
+
+    so = rt.SessionOptions()
+    so.intra_op_num_threads = threads          # 0: as many as there are cores
+    so.inter_op_num_threads = 1
+    so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    return so
+
+
 class FasterWhisperSTT:
     def __init__(self, model: str = WHISPER_MODEL, language: str = "en") -> None:
         self._name = model
@@ -261,15 +277,11 @@ class ParakeetSTT:
 
     def _open(self, quantization: str | None):
         import onnx_asr
-        import onnxruntime as rt
 
-        so = rt.SessionOptions()
-        so.intra_op_num_threads = CPU_THREADS
-        so.inter_op_num_threads = 1
         # Separate dir: onnx-asr won't fetch missing files into an existing one.
         d = VOICE_DIR / "parakeet" / (self._name + ("" if quantization else "-fp32"))
         return onnx_asr.load_model(self._name, str(d), quantization=quantization,
-                                   sess_options=so, providers=["CPUExecutionProvider"])
+                                   sess_options=_cpu(CPU_THREADS), providers=["CPUExecutionProvider"])
 
     def _selftest(self, model) -> str:
         x = prepare_clip(load_clip(SELFTEST_CLIP))
@@ -495,7 +507,7 @@ class KokoroTTS:
     def _load(self):
         with self._lock:
             if self._k is None:
-                os.environ.setdefault("OMP_NUM_THREADS", str(CPU_THREADS))
+                import onnxruntime as rt
                 from kokoro_onnx import Kokoro  # before any download: no deps, no fetch
 
                 d = VOICE_DIR / "kokoro"
@@ -504,7 +516,8 @@ class KokoroTTS:
                         log.info("voice: downloading %s", name)
                         _fetch(url, d / name)
 
-                self._k = Kokoro(str(d / "kokoro-v1.0.onnx"), str(d / "voices-v1.0.bin"))
+                self._k = Kokoro.from_session(rt.InferenceSession(
+                    str(d / "kokoro-v1.0.onnx"), _cpu(), providers=["CPUExecutionProvider"]), str(d / "voices-v1.0.bin"))
         return self._k
 
     def synth(self, text: str, voice: str | None = None) -> bytes:
@@ -609,6 +622,16 @@ def stt_lang() -> str:
     except (OSError, ValueError, AttributeError):
         pass
     return lang if LANG_RE.match(lang) else "en"
+
+
+def interrupt() -> str:
+    """What stops Alice when somebody speaks over her, on a call and in
+    conversation mode: voice.json ``interrupt``, read when a conversation begins.
+    turn-machine.js (TM_INTERRUPTS) says what there is."""
+    try:
+        return str(json.loads(SETTINGS_FILE.read_text()).get("interrupt") or INTERRUPT)
+    except (OSError, ValueError, AttributeError):
+        return INTERRUPT
 
 
 def _stt_key(lang: str) -> str:

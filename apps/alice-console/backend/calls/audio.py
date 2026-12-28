@@ -4,6 +4,10 @@ Both ways 48 kHz, 16-bit, mono. What the caller says is read as it comes.
 Alice's speech is written LEAD_S ahead of real time, because this process also
 runs the speech models and can't keep a 10 ms beat; the tunnel buffers it (up
 to 500 ms) and plays silence when there is nothing.
+
+What is written ahead has to go when she is to be quiet. The tunnel keeps the
+newest BUFFER_S and forgets what is older, so writing exactly that much takes the
+place of all it still had to say.
 """
 from __future__ import annotations
 
@@ -20,7 +24,10 @@ RATE = 48000
 STT_RATE = 16000
 FRAME = 2049                 # samples per frame handed on (43 ms): what the browser's voice detection
                              # is tuned for, made a multiple of three for to_stt
-LEAD_S = 0.2                 # how far ahead speech is written = how long she talks on when stopped
+FRAMES = 3                   # …which comes in so many parts
+LEAD_S = 0.2                 # how far ahead speech is written
+BUFFER_S = 0.5               # MAX_CAPTURE_MS in signal-call-tunnel (sandbox/call-tunnel/tunnel.patch)
+FADE_S = 0.01                # no click when she is stopped
 STEP_S = 0.02
 DUCK_GAIN = 0.3              # <alice-chat>'s CONV_DUCK_VOLUME
 
@@ -59,18 +66,22 @@ class CallAudio:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._r, self._w = reader, writer
         self._stop = asyncio.Event()
-        self.gain = 1.0
-        self.sent = 0              # samples of the last play() that went out
+        self._gain = 1.0
+        self._pcm: np.ndarray | None = None    # what she is saying
+        self._start = 0.0          # when its first sample was heard, as it were
+        self._full_until = 0.0     # the tunnel has silence to play until then
+        self.sent = 0              # samples of the last play() that went out; once stopped, those heard
 
     @classmethod
     async def connect(cls, path: Path) -> "CallAudio":
         return cls(*await asyncio.open_unix_connection(str(path)))
 
     async def frames(self) -> AsyncIterator[np.ndarray]:
-        """What the caller says, until the tunnel closes the socket."""
+        """What the caller says, a third of a FRAME at a time, until the tunnel
+        closes the socket."""
         while True:
             try:
-                raw = await self._r.readexactly(FRAME * 2)
+                raw = await self._r.readexactly(FRAME // FRAMES * 2)
             except (asyncio.IncompleteReadError, ConnectionError):
                 return
             yield np.frombuffer(raw, dtype="<i2")
@@ -78,39 +89,95 @@ class CallAudio:
     async def play(self, pcm: np.ndarray, on_first: Any = None) -> bool:
         """Say ``pcm``. Returns when it has been heard; False if stopped."""
         self._stop.clear()
-        start = time.monotonic()
-        self.sent = sent = 0
-        while sent < len(pcm):
-            if self._stop.is_set():
-                return False
-            now = time.monotonic()
-            if start + sent / RATE < now - 0.01 and sent:   # held up: go on from here, don't rush
-                start = now - sent / RATE
-            upto = min(len(pcm), int((now - start + LEAD_S) * RATE))
-            if upto > sent:
-                part = pcm[sent:upto]
-                if self.gain != 1.0:
-                    part = (part * self.gain).astype("<i2")
+        self._pcm, self._start, self.sent = pcm, time.monotonic(), 0
+        try:
+            while self.sent < len(pcm):
+                if self._stop.is_set():
+                    return False
+                now = time.monotonic()
+                first = not self.sent
+                if first and now < self._full_until:
+                    self._replace(0)
+                else:
+                    if self._start + self.sent / RATE < now - 0.01 and not first:
+                        self._start = now - self.sent / RATE     # held up: go on from here, don't rush
+                    upto = min(len(pcm), int((now - self._start + LEAD_S) * RATE))
+                    if upto > self.sent:
+                        self._write(self._louder(pcm[self.sent:upto]))
+                        self.sent = upto
                 try:
-                    self._w.write(part.tobytes())
                     await self._w.drain()
                 except ConnectionError:
                     return False
-                if not sent and on_first:
+                if self._stop.is_set():
+                    return False
+                if first and on_first:
                     on_first()
-                self.sent = sent = upto
-            await asyncio.sleep(STEP_S)
-        left = start + len(pcm) / RATE - time.monotonic()
-        if left > 0:
-            try:
-                await asyncio.wait_for(self._stop.wait(), left)
-                return False
-            except asyncio.TimeoutError:
-                pass
-        return True
+                await asyncio.sleep(STEP_S)
+            left = self._start + len(pcm) / RATE - time.monotonic()
+            if left > 0:
+                try:
+                    await asyncio.wait_for(self._stop.wait(), left)
+                    return False
+                except asyncio.TimeoutError:
+                    pass
+            return True
+        finally:
+            self._pcm = None
 
     def stop(self) -> None:
+        """Quiet at once, also what was written ahead."""
         self._stop.set()
+        if self._pcm is not None and self.sent:
+            at = self._at()
+            end = self._louder(self._pcm[at:at + int(FADE_S * RATE)])
+            self._replace(at, (end * np.linspace(1, 0, len(end))).astype("<i2"))
+            self.sent, self._pcm = at, None
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    @property
+    def gain(self) -> float:
+        return self._gain
+
+    @gain.setter
+    def gain(self, gain: float) -> None:
+        """How loud she is, from now on: not only what is still to be written."""
+        if gain != self._gain:
+            self._gain = gain
+            if self._pcm is not None and self.sent:
+                self._replace(self._at())
+
+    @property
+    def level(self) -> float:
+        """How loud she is just now, in dB."""
+        if self._pcm is None:
+            return -120.0
+        at = self._at()
+        x = self._pcm[max(0, at - RATE // 32):at]
+        return float(20 * np.log10(np.sqrt(np.mean((x / 32768.0) ** 2)) * self._gain + 1e-6)) if len(x) else -120.0
+
+    def _at(self) -> int:
+        """How many samples of it have been heard."""
+        return max(0, min(self.sent, int((time.monotonic() - self._start) * RATE)))
+
+    def _louder(self, x: np.ndarray) -> np.ndarray:
+        return x if self._gain == 1.0 else (x * self._gain).astype("<i2")
+
+    def _replace(self, at: int, by: np.ndarray | None = None) -> None:
+        """What the tunnel still has to say is forgotten: it goes on with what
+        she says from sample ``at`` on, or with ``by`` and then silence."""
+        n = int(BUFFER_S * RATE)
+        x = self._louder(self._pcm[at:at + n]) if by is None else by
+        self._write(np.concatenate([x, np.zeros(n - len(x), "<i2")]))
+        self.sent = at + len(x)
+        self._full_until = time.monotonic() + BUFFER_S
+
+    def _write(self, x: np.ndarray) -> None:
+        if not self._w.is_closing():
+            self._w.write(x.astype("<i2").tobytes())
 
     async def close(self) -> None:
         self.stop()

@@ -80,7 +80,7 @@ class Line:
 
     async def _rx(self, r) -> None:
         while chunk := await r.read(1 << 16):
-            self._buf += chunk
+            self._buf = (self._buf + chunk)[-int(audio.BUFFER_S * audio.RATE) * 2:]     # as the tunnel does
 
     async def _clock(self, w) -> None:
         t = time.monotonic()
@@ -593,6 +593,106 @@ def test_she_stops_at_once_and_knows_what_was_heard(house, hears, no_fillers, sp
     run(go())
 
 
+@pytest.mark.parametrize("how", ["word", "words:2", "voice"])
+def test_what_stops_her_can_be_switched(house, hears, no_fillers, spoken, monkeypatch, tmp_path, how):
+    monkeypatch.setattr(voice, "SETTINGS_FILE", tmp_path / "voice.json")
+    voice.SETTINGS_FILE.write_text(json.dumps({"interrupt": how}))
+
+    async def go():
+        async with house as h:
+            line = await ask(h, hears, "tell me about the garden")
+            await h.speaks(" ".join(LONG))
+            await until(lambda: len(answers(spoken)) == 2)
+            await asyncio.sleep(0.1)
+            hears("tuesday")
+            line.say(tone(1.2))
+            n, t = len(line.heard), time.monotonic()
+            await until(lambda: not line.loud, 2 if how != "words:2" else 4)
+            took = time.monotonic() - t
+            if how == "voice":
+                assert took < 0.45                                     # before any word
+            if how != "words:2":
+                await until(lambda: len(h.posts) == 2)
+                assert max(line.heard[n + 200:n + 220]) < 300          # and stays quiet
+
+    run(go())
+
+
+def test_a_voice_without_words_only_holds_her(house, hears, no_fillers, spoken, monkeypatch):
+    monkeypatch.setattr(voice, "interrupt", lambda: "voice")
+
+    async def go():
+        async with house as h:
+            line = await ask(h, hears, "tell me about the garden")
+            v = await h.speaks(" ".join(LONG[:3]))
+            await until(lambda: len(answers(spoken)) == 1)
+            hears("mhm")
+            line.say(tone(0.5))
+            await until(lambda: h.bridge.call._held)
+            await until(lambda: not line.loud, 0.3)
+            await until(lambda: line.loud, 3)                          # the same sentence again
+            assert (await v.got()) == {"why": "said", "heard": " ".join(LONG[:3])}
+            assert len(h.posts) == 1
+
+    run(go())
+
+
+def test_what_was_written_ahead_is_taken_back():
+    async def go(folder):
+        line = await Line(Path(folder) / "call-1.sock").open()
+        a = await audio.CallAudio.connect(line.path)
+        play = asyncio.create_task(a.play(tone(3)))
+        await until(lambda: line.loud)
+        await asyncio.sleep(0.5)
+        assert a.level > -20
+        a.gain = 0.1
+        await asyncio.sleep(0.05)
+        assert 300 < line.heard[-1] < 1500                             # quieter at once, not when the rest is written
+        a.gain = 1.0
+        await asyncio.sleep(0.05)
+        assert line.heard[-1] > 3000
+        a.stop()
+        await asyncio.sleep(0.05)
+        assert line.heard[-1] < 10 and a.level < -100
+        assert await play is False and 0.5 < a.sent / audio.RATE < 1.0
+        again = asyncio.create_task(a.play(tone(0.3)))                 # not behind the silence
+        await asyncio.sleep(0.08)
+        assert line.heard[-1] > 3000 and await again is True
+        await a.close()
+        line.close()
+
+    with tempfile.TemporaryDirectory(prefix="calls-", dir="/tmp") as folder:
+        run(go(folder))
+
+
+def test_her_own_voice_coming_back_is_not_the_caller():
+    rng = np.random.default_rng(1)
+    E = importlib.import_module("backend.calls.ear")
+    ear = E.Ear(vad.FakeVAD().stream())
+    ms = lambda n, amp: (tone(n / 1000, amp=amp) + rng.normal(0, 12, int(n * 48))).astype("<i2")      # noqa: E731
+    assert not ear.hear(ms(1000, 0), -120) and not ear.hear(ms(130, 0), -13)       # it takes a moment to come back
+    for _ in range(40):                                                # 25 dB below what she says, then a little louder
+        assert not ear.hear(ms(32, 0.3 / 18), -13)
+    for _ in range(40):
+        assert not ear.hear(ms(32, 0.3 / 12), -13)
+    assert [ear.hear(ms(32, 0.3), -13) for _ in range(5)].count(True) == 1
+
+
+def test_her_own_words_coming_back_are_not_his():
+    E = importlib.import_module("backend.calls.ear")
+    left = lambda text: " ".join(w for w, *_ in E.without_hers(      # noqa: E731
+        [[w, 0, 0] for w in text.split()], "The later one has a table, and a quiet coach."))
+    assert left("one has a table") == "" and left("has a table no wait") == "no wait"
+    assert left("a different one") == "a different one"
+    ear = E.Ear(lambda _x: 1.0)
+    for _ in range(12):
+        ear._window(np.zeros(512, "<i2"), -20)
+    loud = (np.sin(np.arange(512) / 9) * 2500).astype("<i2")
+    assert [ear._window(loud, -20) for _ in range(12)].count(True) == 1        # taken for him, once
+    ear.was_hers()
+    assert not any(ear._window(loud, -20) for _ in range(9))
+
+
 @pytest.mark.parametrize("said", ["mhm yeah okay", "yeah", "right got it", ""])
 def test_agreement_and_noise_do_not_stop_her(house, hears, no_fillers, spoken, said):
     async def go():
@@ -726,21 +826,23 @@ def test_can_you_hear_me_is_answered_at_once_and_only_once(house, hears, no_fill
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-@pytest.mark.parametrize("text,check,agrees,cuts", [
-    ("Can you hear me?", True, False, False), ("Hello? Alice? Are you there?", True, False, False),
-    ("Can you hear", False, False, False), ("Can you turn", False, False, True),
-    ("Hello Alice, what time is it?", False, False, True), ("Can you hear me better than before?", False, False, True),
-    ("Mhm.", False, True, False), ("Yeah, okay.", False, True, False), ("Got it, thanks.", False, True, False),
-    ("No problem.", False, True, False), ("Yeah but the garage", False, False, True),
-    ("Stop.", False, False, True), ("Wait.", False, False, True), ("No.", False, False, True),
-    ("Tomorrow.", False, False, False), ("", False, True, False),
+@pytest.mark.parametrize("text,check,agrees,cuts", [       # cuts: the first word; while she only thinks; two words
+    ("Can you hear me?", True, False, "word"), ("Hello? Alice? Are you there?", True, False, "word"),
+    ("Can you hear", False, False, "word"), ("Can you turn", False, False, "word quiet two"),
+    ("Hello Alice, what time is it?", False, False, "word quiet two"),
+    ("Can you hear me better than before?", False, False, "word quiet two"),
+    ("Mhm.", False, True, ""), ("Mm-hmm.", False, True, ""), ("Yeah, okay.", False, True, ""), ("Got it, thanks.", False, True, ""),
+    ("No problem.", False, True, ""), ("Yeah but the garage", False, False, "word quiet two"),
+    ("Stop.", False, False, "word quiet two"), ("Wait.", False, False, "word quiet two"), ("No.", False, False, "word quiet two"),
+    ("Tomorrow.", False, False, "word quiet"), ("", False, True, ""),
 ])
 def test_what_stops_her(text, check, agrees, cuts):
     src = (_CONSOLE_DIR.parents[1] / "web_components/alice_chat/src/turn-machine.js").as_uri()
     r = subprocess.run(["node", "--input-type=module"], text=True, capture_output=True, timeout=30, input=(
         f"const T = await import({json.dumps(src)}); const t = {json.dumps(text)};"
-        "console.log(JSON.stringify([T.tmChecksLine(t), T.tmAgrees(t), T.tmCutsIn(t)]))"))
-    assert json.loads(r.stdout) == [check, agrees, cuts], r.stderr
+        "console.log(JSON.stringify([T.tmChecksLine(t), T.tmAgrees(t), T.tmCutsIn(t), T.tmCutsIn(t, {quiet: true}),"
+        "T.tmCutsIn(t, {interrupt: 'words:2'}), T.tmCutsIn(t, {interrupt: 'voice'})]))"))
+    assert json.loads(r.stdout) == [check, agrees, "word" in cuts, "quiet" in cuts, "two" in cuts, "word" in cuts], r.stderr
 
 
 # -- hanging up --------------------------------------------------------------------

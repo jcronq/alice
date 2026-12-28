@@ -15,7 +15,9 @@
 //   floor:          "" (free) | <speaker id> | "alice"
 //
 // Events  ({type, at, ...})
-//   vad_start   {speaker?}                  speech onset (barge-in when Alice talks)
+//   vad_start   {speaker?, voice?}          speech onset (barge-in when Alice talks). ``voice``:
+//                                           it is one (true), or only a sound (false); left
+//                                           out where nobody can tell
 //   vad_end     {speaker?, speech_ms?}      end of a voiced run (last voiced frame = at)
 //   window_elapsed                          a timer the machine asked for fired
 //   unfinished_hint {unfinished}            the text so far trails off ("…kind of")
@@ -37,8 +39,9 @@
 //   check                         "can you hear me?": say yes, nothing else
 //   play                          the floor is free and a reply is queued: start read-aloud
 //   stop_tts {why}                stop playback now (barge-in / stop tap)
-//   duck / unduck                 lower read-aloud volume while a barge-in is
-//                                 tentative / restore it (the sound was noise)
+//   duck {silent} / unduck        lower read-aloud volume while a barge-in is
+//                                 tentative (``silent``: pause) / restore it (the sound was
+//                                 noise; after a pause, from the start of the sentence)
 //   end / resume                  mode ended (Undo window open) / Undo
 //   reply {key, verdict}          what to do with an arriving Alice message:
 //                                 speak | show (text only) | superseded (marked, never spoken)
@@ -47,11 +50,17 @@
 // is saying, not what he said. If he speaks again while an answer is thought up or
 // spoken, there is one answer, to all of it.
 //
+// What stops her is one setting, ``interrupt`` (TM_INTERRUPTS), and one place
+// decides it (tmCutsIn):
+//   "word"     his first word that isn't short agreement ("mhm, okay"), while he is
+//              still speaking (Jason, 2026-12-28). Two looks at the words in a row have
+//              to find one (TM_LOOKS): the first often takes half an "okay" for another
+//   "words:2"  two of them; "stop", "wait" and "no" at once (any number will do)
+//   "voice"    any voice: she pauses before a word is recognised, and goes on if
+//              nothing comes of it
 // A sound is only loudness (+ shape): kids, the TV, a dropped pan all pass the VAD.
-// So an onset never interrupts her by itself; the words do (tmCutsIn): "stop",
-// "wait", "no", or two words that aren't short agreement ("mhm, okay") and can't be
-// the beginning of "can you hear me?". Over her voice an onset opens ``st.tentative``:
-//   duck; words → cut + stop_tts; noise or agreement → unduck.
+// So with "word" an onset never stops her by itself. Over her voice it opens
+// ``st.tentative``: duck; words → cut + stop_tts; noise or agreement → unduck.
 // While she thinks there is nothing to duck: words → cut. If nothing is left of it
 // when he is done (the final transcript has no words, or only agreement) → go_on.
 // ``busy``, on any event: part of an answer is still to be said.
@@ -90,7 +99,8 @@ export const TM_PAUSE_MAX_MS = 8000;        // a longer gap isn't an intra-utter
 export const TM_INHERIT_MS = 5000;          // short clip after a confident one inherits it
 export const TM_UNDO_MS = 4000;             // "Conversation ended · Undo"
 export const TM_DEFAULT_SPEAKER = "you";    // the mic, before a clip names anyone
-export const TM_CONFIRM_WORDS = 2;          // words that confirm an interruption
+// What interrupts her ("words:N" for any N). An unknown value is the first.
+export const TM_INTERRUPTS = ["word", "words:2", "voice"];
 // A clip that came back with no words (a baby crying, a squeal, music) makes
 // the room "noisy" for this long: sound on the mic then neither holds the
 // floor, nor ducks Alice, nor keeps an interruption undecided. The next clip
@@ -113,6 +123,9 @@ export const TM_WORDLESS_QUIET_MS = 300;    // …or once the transcript is this
 // One of these on its own confirms too ("Stop." / "Wait!" / "Alice?").
 export const TM_STOP_WORDS = new Set(["stop", "wait", "alice", "hold", "pause", "quiet", "enough",
   "hush", "shush", "shh", "hey"]);
+// So many partial transcripts in a row must have cut her off (tmCutsIn). Measured on
+// simulated phone sound: 1 → 7 of 40 "okay / mhm" stopped her, 2 → 1 of 40, 0.1 s later.
+export const TM_LOOKS = 2;
 // Fillers, plus what STT makes of a crying baby / a squeal ("Uh uh", "Wah!").
 const TM_FILLERS = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", "mmm", "ah", "eh", "er",
   "erm", "oh", "huh", "wah", "waah", "wa", "aah", "ahh", "ow", "ooh", "oo", "aw", "eee"]);
@@ -120,11 +133,12 @@ const TM_FILLERS = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", 
 // ``wordEndMs`` (word mode): how long to wait after the last new word, given
 // the words so far. Left out, as in the console: always TM_WORD_END_MS.
 export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses = null, words = false,
-                        wordEndMs = null} = {}) {
+                        wordEndMs = null, interrupt = TM_INTERRUPTS[0]} = {}) {
   return {
     at, seq: 0, turnSeq: 0, ended: null,
     words: !!words,        // word mode: streamed partials decide the end of turn
     wordEndMs,
+    interrupt,             // what stops her (TM_INTERRUPTS); may be changed at any time
     busy: false,           // set by the caller: part of an answer is still to be said
     over: false,           // he is speaking over an answer, and it was cut
     windowDefaultMs,
@@ -261,13 +275,17 @@ const TM_AGREES = phrases(...TM_FILLERS, "yeah", "yes", "yep", "yup", "okay", "o
   "the", "a", "i", "you", "and", "so", "it", "but");
 export function tmAgrees(text) { return allFrom(wordsOf(text), TM_AGREES); }
 
-// Do his words so far cut her off? "Stop", "wait", "no" do at once; otherwise two
-// words that are neither agreement nor may turn out to be a check of the line.
+// Do his words so far cut her off? "Stop", "wait", "no" do at once; otherwise as
+// many words as ``interrupt`` asks for that aren't agreement. While there is no voice
+// of hers to stop (``quiet``), or when it takes several, not the beginning of a check
+// of the line either: that needn't end what she is thinking about.
 const TM_CUTS = new Set([...TM_STOP_WORDS, "no", "nope", "dont"].filter(w => w !== "hey" && w !== "alice"));
-export function tmCutsIn(text) {
+export function tmCutsIn(text, {interrupt = TM_INTERRUPTS[0], quiet = false} = {}) {
   if (tmAgrees(text)) return false;
   const words = wordsOf(text).filter(w => !TM_FILLERS.has(w));
-  return words.some(w => TM_CUTS.has(w)) || (words.length >= TM_CONFIRM_WORDS && !allFrom(words, TM_CHECKS, true));
+  if (words.some(w => TM_CUTS.has(w))) return true;
+  const need = Number((/^words:(\d+)$/.exec(interrupt) || [])[1]) || 1;
+  return words.length >= need && !((quiet || need > 1) && allFrom(words, TM_CHECKS, true));
 }
 
 // What the live bubble shows: final text where there is one, else the
@@ -332,8 +350,8 @@ export function tmFloor(st) {
   const noisy = tmNoisy(st);
   if (!noisy) for (const [id, sp] of Object.entries(st.speakers)) if (sp.state === "speaking") return id;
   const u = st.utt;
-  if (u && u.status === "open" && u.clips.length && (st.words ? hasWords(u) : (!noisy || tmUttText(u)))) {
-    return u.speaker || TM_DEFAULT_SPEAKER;   // pausing: still his (word mode: once a word was heard)
+  if (u && u.status === "open" && u.clips.length && (st.words ? hasWords(u) || st.over : (!noisy || tmUttText(u)))) {
+    return u.speaker || TM_DEFAULT_SPEAKER;   // pausing: still his (word mode: once a word was heard, or cut her off)
   }
   return "";
 }
@@ -476,10 +494,18 @@ function owesAnswer(st) {
   return st.busy || st.over || Object.values(st.turns).some(t => t.status === "inflight");
 }
 
+// Is it more than one look that says so? A final transcript is sure by itself.
+function lookedTwice(clips) { return clips.some(c => (c.pending ? c.cuts >= TM_LOOKS : c.text)); }
+
+// Do these words stop her voice? Her name alone does as well; what he wants he'll say then.
+function stopsHer(st, text) {
+  return tmCutsIn(text, {interrupt: st.interrupt}) || /^(?:hey|alice|hey alice)$/.test(plainWords(text));
+}
+
 // His words so far cut off what she is thinking or saying.
 function cutOff(st, fx) {
   const u = st.utt;
-  if (st.over || !u || u.status !== "open" || !owesAnswer(st) || !tmCutsIn(tmUttLiveText(u))) return;
+  if (st.over || !u || u.status !== "open" || !owesAnswer(st) || !lookedTwice(u.clips) || !tmCutsIn(tmUttLiveText(u), {interrupt: st.interrupt, quiet: true})) return;
   st.over = true;
   fx.push({do: "cut"});
 }
@@ -604,8 +630,7 @@ function resolveTentative(st, fx) {
   // Word mode: a stream's partial words confirm it as soon as they appear.
   const text = probes.map(c => ({start: c.start, t: (c.pending ? (st.words ? c.partial : "") : c.text) || ""}))
     .filter(x => x.t).sort((a, b) => a.start - b.start).map(x => x.t.trim()).join(" ");
-  // Her name alone stops her voice as well; what he wants he'll say then.
-  if (tmCutsIn(text) || /^(?:hey|alice|hey alice)$/.test(plainWords(text))) {
+  if (stopsHer(st, text) && lookedTwice(probes)) {
     st.tentative = null;
     if (st.alice.state === "speaking" || (st.alice.state === "reply_queued" && st.playing)) {
       if (!st.over && owesAnswer(st)) { st.over = true; fx.push({do: "cut"}); }
@@ -624,7 +649,8 @@ function resolveTentative(st, fx) {
   if (!noise && (probes.some(c => c.pending) || anySpeaking(st))) return;    // still listening
   if (tmChecksLine(text)) fx.push({do: "check"});
   // Noise, or a lone "yeah": forget it, Alice carries on. The clips get a
-  // clip-log outcome too.
+  // clip-log outcome too. It may go on, or come again: for a while only words count.
+  if (st.words && t.ducked) st.noiseAt = st.at;
   st.tentative = null;
   if (probes.length) fx.push({do: "clips_dropped", starts: probes.map(c => c.start), why: "backchannel"});
   fx.push({do: "unduck"});
@@ -676,9 +702,11 @@ export function tmStep(prev, ev) {
       // Barge-in, tentatively: an onset over Alice ducks her; only words
       // (clip_transcribed → tmConfirms) stop her. Noise restores her volume.
       const aliceTalking = st.alice.state === "speaking" || (st.alice.state === "reply_queued" && st.playing);
-      if (aliceTalking && !st.tentative) {
-        if (!tmNoisy(st)) fx.push({do: "duck"});
-        st.tentative = {start: at};
+      if (aliceTalking && (!st.tentative || (ev.voice && !st.tentative.ducked))) {
+        const ducked = ev.voice !== false && !tmNoisy(st);
+        if (ducked) fx.push({do: "duck", silent: st.interrupt === "voice"});
+        const open = openStreams(st.utt)[0];     // it may have begun as a mere sound
+        st.tentative = {start: st.tentative ? st.tentative.start : Math.min(at, open ? open.start : at), ducked};
       }
       let u = st.utt;
       let id = (u && u.speaker) || ev.speaker || TM_DEFAULT_SPEAKER;
@@ -709,6 +737,7 @@ export function tmStep(prev, ev) {
       if (!c || !c.pending) break;
       c.partial = String(ev.text || "").trim();
       c.tail = Number(ev.tail) || 0;
+      c.cuts = stopsHer(st, c.partial) ? (c.cuts || 0) + 1 : 0;
       if (ev.covered_at != null) c.covered = Math.max(c.covered || 0, ev.covered_at);
       const spans = (ev.spans || []).filter(x => Array.isArray(x) && x[1] != null);
       const prevLast = c.lastWord;
