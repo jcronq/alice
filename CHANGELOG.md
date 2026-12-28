@@ -29,6 +29,13 @@ take her out of group chats. Alice on Claude was not affected.
   a restart, answers requests that a restart cut off, and you can refine a job
   while she is still working on it. On Signal she no longer leaves a question
   hanging, and gives a thumbs up when there is nothing to add.
+- **Switch models without losing the thread.** Move Alice from Claude to a model
+  that runs through pi, or back, and she goes on with the real conversation
+  instead of a short recap. If the new model holds less, she keeps the newest
+  part and is told that older messages were left out. To bring one session over
+  by hand: `bin/session-import --help`.
+- **On Claude, a restart no longer costs her the conversation.** She looked for
+  it in the wrong place and started from the recap every time.
 - **She sees emoji reactions on Signal**, in groups and direct chats: who
   reacted, with what, and to which message. Most reactions don't set off a
   reply. Yours do in three cases: 👍 on a question she asked is a yes (for

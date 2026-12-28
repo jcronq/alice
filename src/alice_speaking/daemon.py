@@ -2193,15 +2193,21 @@ class SpeakingDaemon:
     def _persisted_session_exists(self, session_id: str) -> bool:
         """Does ``session.json``'s id still have a transcript to resume?
 
-        Claude Code keeps transcripts under the kernel cwd; pi keeps
-        them in its ``--session-dir`` (see :mod:`kernels.pi.kernel`).
+        Each harness has its own store, and brings over a session from
+        another one's on the next turn (:mod:`kernels.session_import`).
         """
         harness = self._model_config.speaking.harness
+        from kernels.session_import import can_resume
+
         if harness == "pi-mono":
             from kernels.pi.kernel import pi_session_exists
 
-            return pi_session_exists(session_id)
-        return session_state.sdk_session_exists(self._skills_cwd, session_id)
+            return pi_session_exists(session_id) or can_resume(
+                "pi", session_id, self._skills_cwd
+            )
+        return session_state.sdk_session_exists(
+            self._skills_cwd, session_id
+        ) or can_resume("claude-code", session_id, self._skills_cwd)
 
     def _recover_inbound_journal(self) -> None:
         """Startup: journal leftovers are requests the previous process
