@@ -32,6 +32,7 @@ from alice_speaking.internal.emergency import EmergencyEvent
 from alice_speaking.infra import own_commands
 from alice_speaking.internal.surfaces import SurfaceEvent, SurfaceWatcher
 from alice_speaking.tools import build as build_tools
+from alice_speaking.tools import calls as calls_tools
 from core.kernel import KernelResult, StreamDelta
 from status_site import chat_status, cli, server
 
@@ -474,8 +475,41 @@ def test_tools_only_when_calls_are_on(cfg):
     async def hang_up():
         return True
 
-    assert not {"call_person", "end_call"} & names(cfg)
-    assert {"call_person", "end_call"} <= names(cfg, place_call=place, hang_up=hang_up)
+    async def learn_voice(_stop):
+        return {}
+
+    tools = {"call_person", "end_call", "learn_voice"}
+    assert not tools & names(cfg)
+    assert tools <= names(cfg, place_call=place, hang_up=hang_up, learn_voice=learn_voice)
+
+
+@pytest.mark.parametrize("mode, stopped, asks", [("call", False, True), ("call", True, False),
+                                                 ("conversation", False, False), (None, False, False)])
+def test_a_voice_is_only_learned_in_a_turn_on_what_was_said_on_the_phone(folder, mode, stopped, asks):
+    async def go():
+        calls = make(folder)
+        if mode:
+            calls._answering = types.SimpleNamespace(mode=mode, at="12:00", stopped=asyncio.Event())
+            if stopped:
+                calls._answering.stopped.set()
+        async with Bridge(folder, {"ok": True, "state": "begins"}) as b:
+            return await calls.learn_voice(), b.asked
+
+    got, asked = asyncio.run(go())
+    assert got["ok"] is asks
+    assert asked == ([{"op": "learn_voice", "at": "12:00", "stop": False}] if asks else [])
+
+
+@pytest.mark.parametrize("got, told", [
+    ({"ok": True, "state": "begins"}, "being told right now"), ({"ok": True, "state": "listening", "heard_s": 7}, "7 of about 20"),
+    ({"ok": False, "error": "not_them"}, "Not learned"), ({"ok": False, "error": "unclear"}, "please learn my voice"),
+    ({"ok": False, "error": "not_enrolled"}, "Config, Voice"), ({}, "did not answer")])
+def test_what_she_is_told_about_learning(got, told):
+    async def answer(_stop):
+        return got
+
+    tool = calls_tools.build(place_call=None, hang_up=None, learn_voice=answer)[-1]
+    assert told in asyncio.run(tool.handler({}))["content"][0]["text"]
 
 
 @pytest.fixture

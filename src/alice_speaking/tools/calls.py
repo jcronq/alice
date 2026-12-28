@@ -17,8 +17,8 @@ LearnVoice = Callable[[bool], Awaitable[dict[str, Any]]]
 _LEARNING = {
     "begins": (
         "They are being told right now, by the phone itself, that you'll learn their voice from what "
-        "they say next. Don't repeat that. Ask them something easy, so that they talk. When it is done, "
-        "or didn't work, they are told that in the same way; don't say so yourself."
+        "they say next. Don't repeat that; say one easy thing, a question for example, so that they talk. When "
+        "it is done, or didn't work, they are told that in the same way; don't say so yourself."
     ),
     "listening": "You are at it already: {heard_s} of about 20 seconds heard. They will be told when it is done.",
     "stopped": "Stopped. Nothing was kept. Tell them so.",

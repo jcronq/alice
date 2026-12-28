@@ -20,7 +20,7 @@ import numpy as np
 from .. import stream_stt, vad, voice
 from .answer import Answer, Speech, heard, sentences
 from .audio import DUCK_GAIN, RATE, STT_RATE, CallAudio, to_stt
-from .duo import Duo
+from .duo import Duo, Line
 from .live import Draft
 from .names import her_name
 from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting
@@ -441,7 +441,7 @@ class Call:
                 if self._end_at is not None and _BYE.fullmatch(e["text"].strip()):
                     self._active_at = time.monotonic()     # and she hangs up
                 else:
-                    who = self._voices.who(e.get("tokens") or [], e["text"])
+                    who = self._voices.who(e.get("tokens") or [], e["text"], e["turn"])
                     if self.duo is not None:
                         self.duo.take(e["text"], e["turn"], who)
                     else:
@@ -551,9 +551,14 @@ class Call:
     def learn_voice(self, at: str, stop: bool) -> dict[str, Any]:
         """Alice wants to learn the voice that asked for it in the message from ``at``."""
         turn = self._ours.get(at)
-        if self.ended or turn is None or at in self._cut or turn != max(self._said_by, default=0):
-            return {"ok": False, "error": "not_now"}         # not the last thing said on this call
-        return self._voices.learn(stop=stop)
+        if self.ended or turn is None or at in self._cut:
+            return {"ok": False, "error": "not_now"}         # not said on this call, or they have gone on
+        return self._voices.learn(turn, stop=stop)
+
+    def _say_of_learning(self, text: str) -> Speech:
+        if self.duo is not None:
+            self.duo.lines.append(Line("quick", text))       # both of her have to know that it was said
+        return self.say(text)
 
     # ── her answer, as she writes it ──
 
@@ -820,7 +825,7 @@ class Call:
         while True:
             await asyncio.sleep(0.1)
             now = time.monotonic()
-            self._voices.mind(self.say)
+            self._voices.mind(self._say_of_learning)
             for a in self._answers.values():
                 if not a.settled and a.said:
                     self._settle(a, "said")

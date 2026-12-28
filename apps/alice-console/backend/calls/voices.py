@@ -60,6 +60,7 @@ CLEARLY = 0.05               # …this much more than like anybody else's
 LEARNED_LESS = 0.05
 MAX_VOICES = 8
 SOMEBODY = "Somebody"
+RECENT = 3                   # what they ask for has to be among the last messages
 
 
 @dataclass(eq=False)
@@ -178,7 +179,7 @@ class Voices:
         self._lock = threading.Lock()
         self._over = False
         self._caller = {c.lower() for c in caller}
-        self._asked: tuple[str, set[int | None]] = ("", set())    # the last message, and its voices
+        self._asked: dict[int, tuple[str, set[int | None]]] = {}    # the last messages, and their voices
         self._lesson: Lesson | None = None
 
     # ── from the sound ──
@@ -289,13 +290,15 @@ class Voices:
 
     # ── for a message ──
 
-    def who(self, tokens: list[dict[str, Any]], text: str) -> dict[str, str]:
+    def who(self, tokens: list[dict[str, Any]], text: str, turn: int = 0) -> dict[str, str]:
         """What to say about the voice(s) in a message made of the sentences
         with these voice tokens. Empty: nobody can tell, so it is somebody on
         the caller's phone."""
         said = [speaker.consume_token(t.get("token")) or {"speaker": "short"} for t in tokens]
         verdict = self._verdict(said, text)
-        self._asked = (text, {None if r.get("voice") is None else self._same(r["voice"]) for r in said})
+        self._asked[turn] = text, {r.get("voice") for r in said}
+        for old in sorted(self._asked)[:-RECENT]:
+            del self._asked[old]
         if verdict == "short":
             return {}
         self._new.update(dict.fromkeys(n for n in self._sure(verdict, text) if n not in self._met))
@@ -339,7 +342,7 @@ class Voices:
 
     # ── learning ──
 
-    def learn(self, *, stop: bool = False) -> dict[str, Any]:
+    def learn(self, turn: int, *, stop: bool = False) -> dict[str, Any]:
         """Alice wants to learn the voice that has just asked for it (or to stop doing
         so). Whether she may is decided here: only for the person whose phone this is,
         never for a voice that is somebody else's or that nobody knows, and never
@@ -356,15 +359,16 @@ class Voices:
                            if {k, str(p.get("display") or "").lower()} & self._caller), None)
             if person is None:
                 return {"ok": False, "error": "not_enrolled"}
-            text, voices = self._asked[0], self._asked[1] - {None}      # None: a sound too short to compare
+            text, asked = self._asked.get(turn, ("", set()))
+            voices = {self._same(k) for k in asked if k is not None}      # None: a sound too short to compare
             words = re.findall(r"\w+", text.lower())
             if len(words) < 3 or (voice.stt_lang() == "en" and not {"voice", "voiceprint"} & set(words)):
                 return {"ok": False, "error": "unclear"}
-            if len(voices) != 1 or (v := self._voices.get(self._same(*voices))) is None:
+            if len(voices) != 1 or (v := self._voices.get(*voices)) is None:
                 return {"ok": False, "error": "unclear"}
             if self._label(v, people)["speaker"] not in (person, "probably:" + person, "short"):
                 return {"ok": False, "error": "not_them"}
-            self._lesson = Lesson(person, self._same(*voices))
+            self._lesson = Lesson(person, *voices)
             return {"ok": True, "state": "begins"}
 
     def mind(self, say: Callable[[str], Any]) -> None:
