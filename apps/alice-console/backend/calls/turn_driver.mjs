@@ -9,10 +9,11 @@
 // timers: every request carries ``at`` (ms), and a timer the machine asked for
 // fires on the first request after it is due (audio comes every 20-40 ms).
 //
-//   {t: "start", at, interrupt}          first of all: what stops her (TM_INTERRUPTS)
-//   {t: "pcm", at, rate, b64, playing, busy, voice}   int16 mono that ended at ``at``;
+//   {t: "start", at, interrupt, wait}    first of all: what stops her (TM_INTERRUPTS), and how
+//        long after the last word a finished sentence ends their turn (ms)
+//   {t: "pcm", at, rate, b64, playing, busy, voice, talking}   int16 mono that ended at ``at``;
 //        ``busy``: part of an answer is still to be said; ``voice``: while she speaks, has a
-//        voice that isn't hers just begun (calls/ear.py)?
+//        voice that isn't hers just begun (calls/ear.py)? ``talking``: there is one
 //   {t: "partial", at, id, msg}          stream_stt's partial for stream ``id``
 //   {t: "final", at, id, res}            the final transcript of that stream; its voice_token comes
 //                                        back in the send's ``tokens`` and changes nothing here
@@ -35,17 +36,29 @@ const SRC = new URL("../../../../web_components/alice_chat/src/", import.meta.ur
 const H = await import(new URL("chat-helpers.js", SRC));
 const T = await import(new URL("turn-machine.js", SRC));
 
-// On the phone a pause of 2.5 s is long. A sentence that sounds finished ends
-// the turn sooner; one that trails off ("and then…") waits as in the console.
-// Too soon does little harm: what he adds is added, and nothing was said yet.
-export const CALL_WORD_END_MS = 1100;
-const wordEndMs = (text) => (H.awaitsMore(text) ? T.TM_WORD_END_MS : CALL_WORD_END_MS);
+// Their turn is over so long after the last word (``wait`` of the start request). Too
+// soon does little harm: what they add is joined, and their first word stops her. So
+// only a sentence that is plainly left open waits longer: one that ends in "uh", or in
+// a word no sentence ends with, whatever the recogniser puts after it.
+export const CALL_WAIT_MS = 800;
+export const CALL_OPEN_MS = 1500;
+export const CALL_HESITATES_MS = 2000;
+const NEVER_LAST = new Set(("and but or because cause if the a an i we my your our every of from " +
+  "i'm we're you're they're i'll we'll i'd gonna wanna").split(" "));
+const RARELY_LAST = new Set("to with for in on at so then like when while which that is are was can could would should will just maybe also".split(" "));
+export function wordEndMs(text, wait = CALL_WAIT_MS) {
+  const last = text.toLowerCase().replace(/[\u2019]/g, "'").match(/([a-z0-9'-]+)[^a-z0-9]*$/)?.[1] ?? "";
+  if (T.tmIsFiller(last)) return Math.max(wait, CALL_HESITATES_MS);
+  const ends = /[.?!]["')\]]*$/.test(text.trim()) && !/(?:\.\.|\u2026)["')\]]*$/.test(text.trim());
+  return NEVER_LAST.has(last) || (!ends && RARELY_LAST.has(last)) ? Math.max(wait, CALL_OPEN_MS) : wait;
+}
 
 // A voice gets its first word within about this long; a noise never does.
 export const ONSET_MS = 1200;
 
-// So much of a voice has gone by when it is known to be one.
+// So much of a voice has gone by when it is known to be one…
 const VOICE_MS = 130;
+const PAUSE_MS = 200;           // …and so much silence when it is known to be over (calls/ear.py)
 const VOICE_PREROLL_MS = 300;   // more would be her own words coming back
 
 const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply", "check", "cut", "go_on"]);
@@ -68,6 +81,7 @@ export class CallTurns {
     this.held = 0;            // samples since the last stream ended (pre-roll)
     this.quietUntil = 0;
     this.busy = false;
+    this.voiceSince = this.quietSince = null;   // they have been talking, or not, since
     this.passed = false;      // a sound over her voice that wasn't taken for his
     this.fx = [];
   }
@@ -76,7 +90,7 @@ export class CallTurns {
     this.fx = [];
     if (req.t === "draft") return {fx: [draft(req)]};
     if (!this.tm) this.tm = T.tmInit({at: req.at, words: true, windowDefaultMs: T.TM_WINDOW_CONV_MS,
-                                      wordEndMs, interrupt: req.interrupt});
+                                      wordEndMs: text => wordEndMs(text, req.wait), interrupt: req.interrupt});
     while (this.timers.length && Math.min(...this.timers) <= req.at) {
       const due = Math.min(...this.timers);
       this.timers = this.timers.filter(x => x !== due);
@@ -93,7 +107,7 @@ export class CallTurns {
   }
 
   _dispatch(ev) {
-    const {st, effects} = T.tmStep(this.tm, {...ev, busy: this.busy});
+    const {st, effects} = T.tmStep(this.tm, {...ev, busy: this.busy, voice_since: this.voiceSince, quiet_since: this.quietSince});
     this.tm = st;
     for (const e of effects) {
       if (e.do === "arm") this.timers.push(e.at);
@@ -115,8 +129,11 @@ export class CallTurns {
 
   _start() {}
 
-  _pcm({at, rate, b64, playing, busy, voice}) {
+  _pcm({at, rate, b64, playing, busy, voice, talking}) {
     this.busy = !!busy;
+    if (talking) this.quietSince = null;
+    else if (this.voiceSince != null) this.quietSince = at - PAUSE_MS;
+    this.voiceSince = talking ? this.voiceSince ?? at : null;
     const raw = Buffer.from(b64, "base64");
     const x = new Float32Array(raw.length >> 1);
     for (let i = 0; i < x.length; i++) x[i] = raw.readInt16LE(i * 2) / 32768;

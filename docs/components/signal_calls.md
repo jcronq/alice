@@ -286,10 +286,11 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 - She greets you as soon as you are connected. The greeting and the other short
   phrases are made into sound beforehand, when calls are switched on or her voice
   is changed. You can talk over all of it.
-- She takes her turn 1.1 seconds after your last word if the sentence sounds
-  finished, and after 2.5 seconds, as in the console, if it trails off ("and
-  then…"). Then come her thinking and about half a second to start speaking. She
-  speaks the first sentence while she is writing the next.
+- She takes her turn 0.8 seconds after your last word, after 1.5 if the sentence is
+  plainly left open ("I went to the shop and…") and after 2 if you end in "uh". How
+  long can be [set](#how-soon-she-takes-her-turn). Then come her thinking and about a
+  quarter of a second to start speaking. She speaks the first sentence while she is
+  writing the next.
 - If there is no answer 3.5 seconds after that, she says something short ("One
   moment."), and something else after 9 seconds; never while you are talking.
 - **She answers what you are saying, not what you said.** Speak while she is
@@ -388,6 +389,26 @@ she had said ahead is taken back from signal-call-tunnel by writing over it
 (`calls/audio.py`), so nothing is left to be played but what is on its way to the phone.
 In the browser it is loudness that opens the ears, after 0.3 s.
 
+## How soon she takes her turn
+
+```bash
+apps/alice-console/scripts/interrupt.sh aimax1 wait 400       # ms after your last word
+```
+
+It is `"call_wait_ms"` in the same `voice.json`, 200 to 3000, and counts from the next
+call. Without the quick one (below) it is never less than 800: each turn then is work the
+big one begins on. A sentence that is left open waits longer whatever is set.
+
+A pause is known by voice detection after 0.2 s. Then the recogniser hears the sentence
+through once more and the whole of it is transcribed, so that nothing is left to do
+when the turn is over. If you go on, that is thrown away. If your voice is there again when
+the time is up, but its words aren't yet, she waits for them, up to 1.5 s.
+
+Until 2026-12-28 the pause was 1.1 to 3 s where 1.1 was meant, for three reasons: a
+finished sentence that ends in "like", "for" or "is", or without a full stop, was taken for
+an open one; the last word was often heard a second time in the silence after it, as a new
+word, and the wait began again; and the end waited for the recogniser's next pass.
+
 ## A quick one in front (experimental, off by default)
 
 A second, quick model can hold the conversation while Alice herself stands behind it.
@@ -447,7 +468,7 @@ decides it exists once:
 
 Separate, because the two really differ: a phone's sound goes through a socket and
 Python has to play it, the browser plays by itself and gets the words as a draft on
-its live stream (`calls/live.py`). The phone waits 1.1 seconds after a finished
+its live stream (`calls/live.py`). The phone waits 0.8 seconds after a finished
 sentence, the browser 2.5. The phone greets, fills silence and hangs up. On an iPhone
 the browser can't make her voice quieter while it is unclear whether you are
 interrupting (with `"interrupt": "voice"` it can: she pauses). A list or table is rewritten for the ear by a model in the browser;

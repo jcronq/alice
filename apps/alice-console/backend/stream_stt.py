@@ -70,6 +70,7 @@ STABLE_FORCE_S = 1.5         # a word ended this long before the pass's end is c
 EAGER_STEP_S = 0.1
 EAGER_FOR_S = 2.0
 EAGER_MIN_SPEECH_S = 0.1
+AGAIN_S = 0.28               # the same word heard once more is timed at most this much later
 MASK_PAD_S = 0.2             # kept around each Silero speech segment
 # Less Silero speech than /transcribe's own gate (vad.MIN_SPEECH_S, 0.3 s) in
 # the window → no words, no model run. (0.15 let a breath through as a
@@ -82,6 +83,20 @@ router = APIRouter(prefix="/api/voice")
 
 def _norm(w: str) -> str:
     return "".join(ch for ch in w.lower() if ch.isalnum() or ch == "'")
+
+
+def _heard_again(committed: list[Any], lead: list[Any], fresh: list[Any]) -> int:
+    """How many of the ``fresh`` words are the last committed ones once more. With
+    silence after it, a word is often timed later than before, and then lies behind the
+    end of what is committed ("today. today."). If the ``lead``-in has the committed
+    word too, somebody really said it twice."""
+    if lead and _norm(lead[-1][0]) == _norm(committed[-1][0]):
+        return 0
+    for k in range(min(len(committed), len(fresh), 4), 0, -1):
+        if ([_norm(w[0]) for w in committed[-k:]] == [_norm(w[0]) for w in fresh[:k]]
+                and fresh[0][1] - committed[-k][1] < AGAIN_S):
+            return k
+    return 0
 
 
 class StreamSession:
@@ -102,9 +117,11 @@ class StreamSession:
         self.partial_n = 0              # samples covered by the last partial started
         self.looked_n = 0               # …or look (EAGER_STEP_S)
         self.eager = False
+        self.settle = False             # he has paused: hear it through now, without a second pass
         self.words: list[tuple[str, float, float]] = []      # committed + tail (what the bubble shows)
         self.committed: list[tuple[str, float, float]] = []  # agreed on; never changes
         self.tail: list[tuple[str, float, float]] = []       # the last pass's uncommitted words
+        self.heard = 0.0                # seconds: up to here there is nothing more to find
         self.seq = 0
         self.busy = False
         self.partial_ms: list[float] = []
@@ -130,6 +147,8 @@ class StreamSession:
     def due(self) -> bool:
         if self.busy or self.closed:
             return False
+        if self.settle:
+            return True
         eager = self.eager and self.n <= EAGER_FOR_S * RATE
         return (self.n - self.partial_n >= int(PARTIAL_STEP_S * RATE)
                 or eager and self.n - self.looked_n >= int(EAGER_STEP_S * RATE))
@@ -148,15 +167,19 @@ class StreamSession:
         turns into a word once ("Yeah.") is gone on the next pass and never
         committed.
 
-        In an ``eager`` stream the passes in between only look.
+        In an ``eager`` stream the passes in between only look. When it is to
+        ``settle``, silence has followed the last word, so the pass commits all.
         """
         np = self._np
         t0 = time.perf_counter()
         end = self.looked_n = self.n
-        look = end - self.partial_n < int(PARTIAL_STEP_S * RATE)
-        before = (self.partial_n, list(self.committed), self.tail, self.words)
+        settle, self.settle = self.settle, False
+        look = end - self.partial_n < int(PARTIAL_STEP_S * RATE) and not settle
+        before = (self.partial_n, list(self.committed), self.tail, self.words, self.heard)
         stable_ms = round(self.partial_n / RATE * 1000)   # audio every committed word has had two passes over
         self.partial_n = end
+        if settle:
+            stable_ms = round(end / RATE * 1000)
         x = self.audio()[:end]
         force = end / RATE - STABLE_FORCE_S
         k = 0                                 # an old tail word (the model fell behind) is kept, not lost
@@ -164,7 +187,7 @@ class StreamSession:
             k += 1
         self.committed += self.tail[:k]
         self.tail = self.tail[k:]
-        cend = self.committed[-1][2] if self.committed else 0.0
+        cend = max(self.heard, self.committed[-1][2] if self.committed else 0.0)
         w0 = max(0, end - int(WINDOW_S * RATE), int((cend - CONTEXT_S) * RATE))
         win = x[w0:]
         off = w0 / RATE
@@ -174,8 +197,9 @@ class StreamSession:
         new = [(max(a, lead), b) for a, b in segs if b > lead]
         fresh: list[tuple[str, float, float]] = []
         model_s = 0.0
-        if sum(b - a for a, b in new) >= (EAGER_MIN_SPEECH_S if self.eager and end <= EAGER_FOR_S * RATE
-                                          else MIN_PARTIAL_SPEECH_S):
+        # He has paused after some words: the last may be a short one ("…about it.").
+        brief = settle and bool(before[3]) or self.eager and end <= EAGER_FOR_S * RATE
+        if sum(b - a for a, b in new) >= (EAGER_MIN_SPEECH_S if brief else MIN_PARTIAL_SPEECH_S):
             # Start CONTEXT_S before the first new speech: after a long pause
             # the silence in between is never fed to the model.
             m0 = int(max(0.0, new[0][0] - CONTEXT_S) * RATE)
@@ -189,18 +213,26 @@ class StreamSession:
             # Words re-heard in the lead-in belong to the committed list.
             fresh = [(w, round(s + o, 3), round(e + o, 3)) for w, s, e in ws
                      if w and (s + e) / 2 + o > cend]
+            if self.committed:
+                again = _heard_again(self.committed, [x for x in ws if x[0]][:-len(fresh) or None], fresh)
+                if again:
+                    self.heard, fresh = fresh[again - 1][2], fresh[again:]
+        elif settle:
+            fresh = self.tail                 # nothing more to hear than the pass before did
         k = 0
         while k < min(len(self.tail), len(fresh)) and _norm(self.tail[k][0]) == _norm(fresh[k][0]):
             k += 1
-        while k < len(fresh) and fresh[k][2] <= force:
+        while k < len(fresh) and (settle or fresh[k][2] <= force):
             k += 1
         self.committed += fresh[:k]
         self.tail = fresh[k:]
+        if settle and segs:
+            self.heard = max(self.heard, off + segs[-1][1])
         words = self.words = self.committed + self.tail
         stable = len(self.committed)
         if look:
             words, stable = before[1] + fresh, len(before[1])
-            self.partial_n, self.committed, self.tail, self.words = before
+            self.partial_n, self.committed, self.tail, self.words, self.heard = before
         self.seq += 1
         ms = round((time.perf_counter() - t0) * 1000, 1)
         self.partial_ms.append(ms)
@@ -209,7 +241,7 @@ class StreamSession:
                 "words": [[w, s, e] for w, s, e in words],
                 "stable": stable, "stable_ms": stable_ms,
                 "audio_ms": round(end / RATE * 1000), "ms": ms,
-                "model_s": round(model_s, 2), "speech_s": speech_s}
+                "model_s": round(model_s, 2), "speech_s": speech_s, "settled": settle}
 
     def stats(self) -> dict[str, int]:
         out = {"partials": self.seq}
