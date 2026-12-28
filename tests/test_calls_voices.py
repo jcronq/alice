@@ -358,3 +358,60 @@ def test_the_last_words_have_their_name_too(house, enrolled):  # noqa: F811
 
     run(go())
     assert [w.get("speaker") for w in house.voices] == ["robin", "kate"]
+
+
+def test_a_sentence_with_pauses_counts_once(sounds):
+    """At each pause it is judged from its beginning again."""
+    v = voices.Voices("robin", "Robin")
+    x = sounds.say(GUEST, 0.1, 3.5)[0]
+    for secs in (1.5, 2.5, 3.5):
+        out = v.judge(x[:int(secs * 16000)], secs, sentence=1, heard=int(secs * 16000))
+    assert out["speaker"] == "short" and out["voice_s"] == 3.5         # 7.5 s would do for "unknown"
+    v.judge(x[:32000], 2.0, sentence=1, heard=32000)                   # an earlier one was slower: too late
+    assert [w.speech_s for w in v._voices.values()] == [3.5]
+    assert v.judge(*sounds.say(GUEST, 0.1, 1.5), sentence=2, heard=1)["speaker"] == "unknown"
+
+
+def test_heard_to_the_end_it_was_somebody_else(sounds):
+    """What the first half gave to a voice, its name too, is taken back; the rest stays."""
+    v = voices.Voices("robin", "Robin")
+    v.judge(*sounds.say(ROBIN_, 0.6, 5), sentence=1, heard=1)
+    [one] = v._voices.values()
+    was = one.sum.copy()
+    assert v.judge(*sounds.say(ROBIN_, 0.85, 6), sentence=2, heard=1)["speaker"] == "robin"
+    v.judge(*sounds.say(KATE_, 0.8, 2), sentence=3, heard=1)           # the next one has begun
+    assert v.judge(*sounds.say(KATE_, 0.8, 6), sentence=2, heard=2)["speaker"] == "kate"
+    assert np.allclose(one.sum, was, atol=1e-4) and one.speech_s == pytest.approx(5) and not one.name
+    assert sorted(w.speech_s for w in v._voices.values()) == pytest.approx([5, 8])
+
+
+def test_a_lesson_counts_a_sentence_once(sounds):
+    v = voices.Voices("robin", "Robin")
+    assert asks(v, sounds)["ok"]
+    begun(v)
+    for n in range(3):
+        for heard, secs in enumerate((2, 4, 6)):
+            v.judge(*sounds.say(ROBIN_, 0.6, secs), sentence=n, heard=heard)
+    assert v.learn(1)["heard_s"] == 18 and not speaker.phone_prints()
+    v.judge(*sounds.say(GUEST, 0.1, 6), sentence=2, heard=9)           # the last of them wasn't only Robin
+    assert v.learn(1)["heard_s"] == 12
+
+
+def test_on_a_call_a_sentence_with_a_pause_is_one(house, enrolled, monkeypatch):  # noqa: F811
+    asked = []
+    judge = voices.Voices.judge
+    monkeypatch.setattr(voices.Voices, "judge", lambda self, x, s, **kw: (asked.append(kw), judge(self, x, s, **kw))[1])
+
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            call = h.bridge.call
+            line.say(np.concatenate([tone(1.6, ROBINS), np.zeros(int(0.7 * 48000), "<i2"), tone(1.6, ROBINS)]))
+            await until(lambda: h.posts, 20)
+            [v] = call._voices._voices.values()
+            assert v.speech_s < 3.6
+
+    run(go())
+    assert len(asked) >= 2 and len({a["sentence"] for a in asked}) == 1
+    assert [a["heard"] for a in asked] == sorted(a["heard"] for a in asked)

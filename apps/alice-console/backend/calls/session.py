@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -574,12 +575,13 @@ class Call:
         return res
 
     async def _transcribe(self, s: stream_stt.StreamSession) -> "dict[str, Any] | None":
-        path = None
+        path, so_far = None, s.n
         try:
             with tempfile.NamedTemporaryFile(suffix=".wav", dir=_SHM, delete=False) as tmp:
                 path = Path(tmp.name)
                 tmp.write(voice.wav_bytes(s.audio(), STT_RATE))
-            res = await voice.transcribe_file(path, ".wav", path.stat().st_size, '{"mode": "call"}', self._voices.judge)
+            judge = functools.partial(self._voices.judge, sentence=s.id, heard=so_far)      # it may come again, longer
+            res = await voice.transcribe_file(path, ".wav", path.stat().st_size, '{"mode": "call"}', judge)
             # Lines by speaker stay as they were written: only then do they count as the recogniser's.
             if res.get("text") and (res.get("speaker") or {}).get("speaker") != "multiple":
                 res["text"] = her_name(res["text"])

@@ -22,7 +22,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import numpy as np
@@ -61,6 +61,7 @@ CLEARLY = 0.05               # …this much more than like anybody else's
 LEARNED_LESS = 0.14          # what was learned on the phone counts for this much less
 MAX_VOICES = 8
 SOMEBODY = "Somebody"
+SENTENCES = 4                # so many of the last ones can still be heard again
 RECENT = 3                   # what they ask for has to be among the last messages
 
 
@@ -76,9 +77,17 @@ class Voice:
     def print(self) -> Any:
         return speaker._unit(self.sum)
 
-    def add(self, emb: Any, speech_s: float) -> None:
-        self.sum = self.sum + emb * min(speech_s, 2 * PIECE_S)
-        self.speech_s += speech_s
+    def add(self, emb: Any, speech_s: float, sign: int = 1) -> None:
+        self.sum = self.sum + sign * emb * min(speech_s, 2 * PIECE_S)
+        self.speech_s += sign * speech_s
+
+
+@dataclass(eq=False)
+class Counted:
+    """What one sentence has added to the voices, as far as it was heard."""
+
+    heard: int                         # samples
+    added: list[tuple[int, Any, float, str]] = field(default_factory=list)    # voice, sound, seconds, its name before
 
 
 @dataclass(eq=False)
@@ -178,6 +187,7 @@ class Voices:
         self._voices: dict[int, Voice] = {}
         self._last = 0
         self._now: dict[int, int] = {}                 # a voice that turned out to be another → that one
+        self._counted: dict[Any, Counted] = {}         # the last sentences
         self._lock = threading.Lock()
         self._over = False
         self._caller = {c.lower() for c in caller}
@@ -186,9 +196,13 @@ class Voices:
 
     # ── from the sound ──
 
-    def judge(self, x: Any, speech_s: float) -> dict[str, Any] | None:
+    def judge(self, x: Any, speech_s: float, sentence: Any = None, heard: int = 0) -> dict[str, Any] | None:
         """Whose sentence is this (16 kHz, silence cut out)? In a thread of its own.
-        ``None``: nobody is enrolled, so there is nothing to compare with."""
+        ``None``: nobody is enrolled, so there is nothing to compare with.
+
+        With a pause in it a sentence comes several times, each time from its beginning:
+        ``sentence`` is the same then, and ``heard`` (samples) grows. It counts once, as
+        it was heard last."""
         people, emb = speaker.enrolled(), speaker.embedder()
         if not people or emb is None:
             return None
@@ -197,20 +211,50 @@ class Voices:
         if speech_s >= SHORTEST_S:
             found = parts(np.asarray(x, dtype="float32"), speech_s, emb)
             with self._lock:
-                if self._over:
+                if self._over or not self._again(sentence, heard):
                     return out
-                self._name(found, people, out)
+                self._name(found, people, out, sentence)
         out["ms"] = round((time.perf_counter() - t0) * 1000, 1)
         speaker._log_scores({"ts": time.time(), "kind": "identify", "phone": True, "decision": out["speaker"],
                              **{k: out[k] for k in ("speech_s", "scores", "alike", "voice_s", "ms") if k in out}})
         return out
 
-    def _name(self, found: list[Part], people: dict[str, Any], out: dict[str, Any]) -> None:
+    def _again(self, sentence: Any, heard: int) -> bool:
+        """Take back what this sentence has added so far. ``False``: more of it has
+        been counted already, and this was only slower."""
+        if sentence is None:
+            return True
+        before = self._counted.pop(sentence, None)
+        if before is not None and before.heard > heard:
+            self._counted[sentence] = before
+            return False
+        for key, emb, speech_s, name in reversed(before.added if before else []):
+            key = self._same(key)
+            if (v := self._voices.get(key)) is None:
+                continue
+            v.add(emb, speech_s, -1)
+            v.name = name
+            if v.speech_s < 0.01:              # it has said nothing else
+                del self._voices[key]
+        if self._lesson is not None and before is not None:
+            self._lesson.unhear(sentence)
+        self._counted[sentence] = Counted(heard)
+        for old in list(self._counted)[:-SENTENCES]:
+            del self._counted[old]
+        return True
+
+    def _add(self, key: int, p: Part, sentence: Any) -> None:
+        v = self._voices[key]
+        if sentence is not None:
+            self._counted[sentence].added.append((key, p.emb, p.speech_s, v.name))
+        v.add(p.emb, p.speech_s)
+
+    def _name(self, found: list[Part], people: dict[str, Any], out: dict[str, Any], sentence: Any) -> None:
         """Put the parts of a sentence down to the voices of this call, and name them."""
         labels: dict[int, dict[str, Any]] = {}
         segments = []
         for n, p in enumerate(found):
-            key = self._place(p, people, out)
+            key = self._place(p, people, out, sentence)
             label = self._label(self._voices.get(key), people)
             if p.perhaps and label["speaker"] == "short":
                 label = {"speaker": "probably:" + p.perhaps, "display": _display(people, p.perhaps)}
@@ -222,7 +266,7 @@ class Voices:
             [(key, label)] = labels.items()
             out.update(label)
             if self._lesson is not None and len(found) == 1 and key == self._same(self._lesson.voice):
-                self._lesson.hear(found[0].emb, found[0].speech_s)
+                self._lesson.hear(found[0].emb, found[0].speech_s, sentence)
             if key in self._voices:
                 v = self._voices[key]
                 out.update(voice=key, voice_s=round(v.speech_s, 2), scores=_scores(v.print, people))
@@ -230,7 +274,7 @@ class Voices:
             out["diar"] = {"segments": sorted(segments), "labels": {
                 k: {"display": SOMEBODY, **d} if d["speaker"] == "short" else d for k, d in labels.items()}}
 
-    def _place(self, p: Part, people: dict[str, Any], out: dict[str, Any]) -> int | None:
+    def _place(self, p: Part, people: dict[str, Any], out: dict[str, Any], sentence: Any) -> int | None:
         if p.emb is None:
             return None
         own = _scores(p.emb, people)
@@ -247,7 +291,7 @@ class Voices:
                     p.perhaps = v.name
                 break
             if p.speech_s >= COUNTS_S:
-                v.add(p.emb, p.speech_s)
+                self._add(k, p, sentence)
                 self._merge(k)
             return k
         if p.speech_s < COUNTS_S:
@@ -255,8 +299,8 @@ class Voices:
         if len(self._voices) == MAX_VOICES:
             del self._voices[min(self._voices, key=lambda k: self._voices[k].speech_s)]
         self._last += 1
-        self._voices[self._last] = v = Voice(np.zeros_like(p.emb))
-        v.add(p.emb, p.speech_s)
+        self._voices[self._last] = Voice(np.zeros_like(p.emb))
+        self._add(self._last, p, sentence)
         return self._last
 
     def _merge(self, k: int) -> None:
@@ -400,6 +444,7 @@ class Voices:
         with self._lock:
             self._over = True
             self._voices.clear()
+            self._counted.clear()
             if self._lesson is not None:
                 self._lesson.over()
                 self._lesson = None

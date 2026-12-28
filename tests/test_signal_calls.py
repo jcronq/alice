@@ -502,7 +502,7 @@ def test_a_voice_is_only_learned_in_a_turn_on_what_was_said_on_the_phone(folder,
 
 @pytest.mark.parametrize("got, told", [
     ({"ok": True, "state": "begins"}, "being told right now"), ({"ok": True, "state": "listening", "heard_s": 7}, "7 of about 20"),
-    ({"ok": False, "error": "not_them"}, "Not learned"), ({"ok": False, "error": "unclear"}, "please learn my voice"),
+    ({"ok": False, "error": "not_them"}, "Not learned"), ({"ok": False, "error": "unclear"}, "Please learn my voice"),
     ({"ok": False, "error": "not_enrolled"}, "Config, Voice"), ({}, "did not answer")])
 def test_what_she_is_told_about_learning(got, told):
     async def answer(_stop):
