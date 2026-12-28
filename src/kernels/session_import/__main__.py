@@ -26,7 +26,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="the directory the session belongs to; an id is only looked up there "
         "(default: the current one, or for a file the one it records)",
     )
-    parser.add_argument("--session-dir", help="where pi keeps its sessions (default: Alice's)")
+    parser.add_argument("--session-dir", help="where pi keeps its sessions (default: where the pi kernel does)")
     parser.add_argument(
         "--model", default="", help="provider/model it will go on with; decides how much history fits"
     )
