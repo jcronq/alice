@@ -25,6 +25,7 @@ class Turns:
         self._lock = asyncio.Lock()
         self.can_speak = True
         self.hearing = False
+        self.onset = False         # a sound just began; it may be the caller
         self.waiting = False       # a message of the caller's has no answer yet
 
     @classmethod
@@ -43,7 +44,8 @@ class Turns:
         if not line:
             raise RuntimeError("the turn driver stopped")
         out = json.loads(line)
-        self.can_speak, self.hearing, self.waiting = out["can_speak"], out["hearing"], out["waiting"]
+        self.can_speak, self.hearing = out["can_speak"], out["hearing"]
+        self.onset, self.waiting = out["onset"], out["waiting"]
         return out["fx"]
 
     async def pcm(self, pcm16: bytes, rate: int, playing: bool) -> list[dict[str, Any]]:

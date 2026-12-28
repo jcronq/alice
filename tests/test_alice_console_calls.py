@@ -37,6 +37,7 @@ try:
     audio = importlib.import_module("backend.calls.audio")
     bridge = importlib.import_module("backend.calls.bridge")
     session = importlib.import_module("backend.calls.session")
+    phrases = importlib.import_module("backend.calls.phrases")
     signal_cli_module = importlib.import_module("backend.calls.signal_cli")
 except ImportError as e:
     pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
@@ -118,6 +119,8 @@ class Signal:
     def __init__(self, folder: Path) -> None:
         self.folder, self.asked, self.lines, self.left_over = folder, [], {}, []
         self.answers = True                # does the person pick up when called?
+        self.relays = True                 # does it get a list of relay servers? Without, nothing connects
+        self.dead = 0                      # requests its connection to Signal still fails
         self._w = None
 
     async def open(self) -> "Signal":
@@ -140,11 +143,17 @@ class Signal:
             return self.left_over
         if method == "acceptCall":
             self.event(p["callId"], "CONNECTING")
-            asyncio.get_running_loop().call_later(0.05, self.event, p["callId"], "CONNECTED")
+            if self.relays:
+                asyncio.get_running_loop().call_later(0.05, self.event, p["callId"], "CONNECTED")
+        elif method == "listDevices":
+            if self.dead:
+                self.dead -= 1
+                return SignalRefuses("Failed to get linked devices")
+            return [{"id": 1}]
         elif method == "startCall":
             await self.line(900)
             self.event(900, "RINGING_OUTGOING", out=True)
-            if self.answers:
+            if self.answers and self.relays:
                 asyncio.get_running_loop().call_later(0.1, self.event, 900, "CONNECTED", True)
             return {"callId": 900, "state": "RINGING_OUTGOING"}
         elif method in ("hangupCall", "rejectCall"):
@@ -313,7 +322,7 @@ def test_talking_over_her_stops_her(house):
             line.say(tone(3.0))
             await until(lambda: not any(x > 300 for x in line.heard[-60:]) and len(line.heard) > 60, 8)
             await until(lambda: len(h.posts) == 2)            # and what they said then goes out too
-            assert not h.bridge.call._ready
+            assert not any(sp.kind == "answer" for sp in h.bridge.call._speech)
 
     run(go())
 
@@ -330,25 +339,397 @@ def test_a_noise_is_not_a_message(house):
     run(go())
 
 
-def test_a_long_wait_is_bridged_once_and_other_posts_stay_silent(house, monkeypatch):
-    monkeypatch.setattr(session, "HOLD_S", 0.6)
+def test_she_answers_the_phone(house, monkeypatch, caplog):
+    """A greeting made beforehand, half a second after connecting at most, however slow the voice is."""
+    caplog.set_level(logging.INFO)
+    make = voice.FakeTTS.synth
+    monkeypatch.setattr(voice.FakeTTS, "synth", lambda self, t, voice=None: (time.sleep(0.05), make(self, t, voice))[1])
+
+    async def go():
+        async with house as h:
+            hello = phrases.greeting("Sam")
+            assert "Sam" in hello
+            await until(lambda: h.bridge._phrases.sound(hello) is not None)
+            monkeypatch.setattr(voice.FakeTTS, "synth", lambda *_a: time.sleep(30))
+            line = await h.signal.ring(7, number=SAM)
+            await until(lambda: line.heard)
+            t = time.monotonic()
+            await until(lambda: line.loud, 2)
+            assert time.monotonic() - t < 0.6
+
+    run(go())
+    assert "greeting" in caplog.text and "CONNECTED after" in caplog.text
+
+
+def test_they_can_talk_over_the_greeting(house, monkeypatch):
+    monkeypatch.setattr(phrases, "greeting", lambda _n: "x" * 200)
+    monkeypatch.setattr(session, "greeting", lambda _n: "x" * 200)           # 1.5 s of beep
+
+    async def go():
+        async with house as h:
+            h.reply = ""
+            line = await h.signal.ring(7, number=ROBIN)
+            await until(lambda: line.loud)
+            line.say(tone(1.6))
+            await until(lambda: h.posts)
+            assert not any(sp.kind == "greeting" for sp in h.bridge.call._speech)
+
+    run(go())
+
+
+@pytest.fixture
+def spoken(monkeypatch):
+    """What really went out to the caller, and when."""
+    out = []
+    first = session.Call._first_sound
+    monkeypatch.setattr(session.Call, "_first_sound", lambda self, sp: (
+        None if sp.begun else out.append((time.monotonic(), sp.kind, sp.text)), first(self, sp))[1])
+    return out
+
+
+def kinds(spoken):
+    return [k for _, k, _ in spoken]
+
+
+def test_a_long_wait_is_never_silent(house, monkeypatch, spoken):
+    monkeypatch.setattr(session, "FILL_AFTER_S", (0.6, 2.0))
 
     async def go():
         async with house as h:
             h.reply = ""
             line = await h.signal.ring(7, number=ROBIN)
             await h.answered(line)
-            said = []
-            say = h.bridge.call.say
-            monkeypatch.setattr(h.bridge.call, "say", lambda t: (said.append(t), say(t)))
             line.say(tone(1.6))
             await until(lambda: h.posts)
-            await until(lambda: said == ["One moment."])
+            sent = time.monotonic()
             h.write(None, **{"from": "alice"}, kind="status", text="A job is finished.")
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(3.5)
+            assert kinds(spoken) == ["greeting", "filler", "filler"]          # and no third
+            (t1, _, one), (t2, _, two) = spoken[1:]
+            assert one in phrases.FILLERS[0] and two in phrases.FILLERS[1] and one != two
+            assert 0.5 < t1 - sent < 1.2 and 1.9 < t2 - sent < 2.8
             h.answer(None, "Here it is.")
-            await until(lambda: len(said) == 2)
-            assert said == ["One moment.", "Here it is."]
+            await until(lambda: len(spoken) == 4)
+            await asyncio.sleep(1.5)
+            assert spoken[3:] and spoken[3][1:] == ("answer", "Here it is.") and len(spoken) == 4
+
+    run(go())
+
+
+def test_no_filler_once_the_answer_is_there(house, monkeypatch, spoken):
+    monkeypatch.setattr(session, "FILL_AFTER_S", (0.3, 0.6))
+
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            line.say(tone(1.6))
+            await until(lambda: "answer" in kinds(spoken))
+            await asyncio.sleep(2)
+            assert kinds(spoken) == ["greeting", "answer"]
+
+    run(go())
+
+
+def test_a_filler_waits_until_they_stop_talking_and_is_not_used_up(house, monkeypatch, spoken):
+    """In the first real call the one there was fell due while he was talking, and was gone."""
+    monkeypatch.setattr(session, "FILL_AFTER_S", (1.0, 30))
+
+    async def go():
+        async with house as h:
+            h.reply = ""
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", "is the front door locked tonight")
+            line.say(tone(1.6))
+            await until(lambda: h.posts)
+            monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", "please also check the big garage window upstairs")
+            await asyncio.sleep(0.4)
+            line.say(tone(2.4))
+            began = time.monotonic()
+            await until(lambda: "filler" in kinds(spoken))
+            assert time.monotonic() - began > 2.4
+            assert len(h.posts) == 2
+
+    run(go())
+
+
+# -- a second sentence while she is thinking -------------------------------------
+
+
+async def ask_twice(h, monkeypatch, first, second):
+    """Two sentences, the second while she thinks about the first. Then the answer
+    to the first arrives, as in the first real call. Returns the line."""
+    h.reply = ""
+    line = await h.signal.ring(7, number=ROBIN)
+    await h.answered(line)
+    monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", first)
+    line.say(tone(1.6))
+    await until(lambda: h.posts)
+    h.first = h.at
+    monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", second)
+    line.say(tone(0.35 * len(second.split())))
+    return line
+
+
+def test_a_second_question_does_not_cost_the_first_answer(house, monkeypatch, spoken):
+    monkeypatch.setattr(session, "FILL_AFTER_S", (60, 60))
+
+    async def go():
+        async with house as h:
+            await ask_twice(h, monkeypatch, "is the front door locked", "what about the garage")
+            await until(lambda: len(h.posts) == 2)
+            assert h.posts[1][0] == "what about the garage"        # by itself: the first has its own turn
+            h.answer(None, "The front door is locked.", to=h.first)
+            await until(lambda: "answer" in kinds(spoken), 2)
+            h.answer(None, "The garage is open.")
+            await until(lambda: kinds(spoken).count("answer") == 2)
+            assert [t for _, k, t in spoken if k == "answer"] == ["The front door is locked.", "The garage is open."]
+            assert [m["turn"] for m in h.bridge.call.metrics] == [1, 2]
+
+    run(go())
+
+
+def test_one_answer_to_both(house, monkeypatch, spoken):
+    monkeypatch.setattr(session, "FILL_AFTER_S", (1.0, 1.5))
+
+    async def go():
+        async with house as h:
+            await ask_twice(h, monkeypatch, "is the front door locked", "what about the garage")
+            await until(lambda: len(h.posts) == 2)
+            h.answer(None, "Both are locked.", also_in_reply_to=[h.first])
+            await until(lambda: "answer" in kinds(spoken))
+            await asyncio.sleep(2.5)
+            assert kinds(spoken)[-1] == "answer" and not h.bridge.call._turns.waiting
+
+    run(go())
+
+
+def test_a_correction_does(house, monkeypatch, spoken, caplog):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(session, "FILL_AFTER_S", (60, 60))
+
+    async def go():
+        async with house as h:
+            await ask_twice(h, monkeypatch, "is the front door locked", "no wait I meant the garage")
+            await until(lambda: len(h.posts) == 2)
+            assert "is the front door locked" in h.posts[1][0]     # she sees what it corrects
+            h.answer(None, "The front door is locked.", to=h.first)
+            await asyncio.sleep(1)
+            h.answer(None, "The garage is open.")
+            await until(lambda: "answer" in kinds(spoken))
+            assert [t for _, k, t in spoken if k == "answer"] == ["The garage is open."]
+
+    run(go())
+    assert '"not_said": "overtaken"' in caplog.text
+
+
+def test_can_you_hear_me_is_answered_at_once_and_costs_nothing(house, monkeypatch, spoken):
+    monkeypatch.setattr(session, "FILL_AFTER_S", (60, 60))
+
+    async def go():
+        async with house as h:
+            await ask_twice(h, monkeypatch, "is the front door locked", "can you hear me")
+            await until(lambda: "filler" in kinds(spoken))
+            assert spoken[-1][2] in phrases.CHECKS and len(h.posts) == 1
+            h.answer(None, "The front door is locked.", to=h.first)
+            await until(lambda: "answer" in kinds(spoken))
+
+    run(go())
+
+
+def test_talking_over_a_filler_does_not_cost_the_answer(house, monkeypatch, spoken):
+    monkeypatch.setattr(session, "FILL_AFTER_S", (0.2, 60))
+    monkeypatch.setattr(phrases.Phrases, "pick", lambda self, _p: "y" * 200)
+
+    async def go():
+        async with house as h:
+            await ask_twice(h, monkeypatch, "is the front door locked", "")
+            await until(lambda: "filler" in kinds(spoken))
+            monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", "what about the garage")
+            h.signal.lines[7].say(tone(1.6))
+            h.answer(None, "The front door is locked.", to=h.first)
+            await until(lambda: "answer" in kinds(spoken))
+            assert spoken[-1][2] == "The front door is locked."
+
+    run(go())
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("text,check,changes", [
+    ("Can you hear me?", True, False), ("Hello? Alice? Are you there?", True, False), ("Hello?", True, False),
+    ("Hello Alice, what time is it?", False, False), ("Can you hear me better than before?", False, False),
+    ("Okay.", False, False), ("Wait.", False, True),
+    ("No, tomorrow.", False, True), ("Oh sorry, not that one.", False, True), ("in Oslo", False, True),
+    ("Actually, make it six.", False, True), ("Forget it.", False, True), ("I don't need it, never mind.", False, True),
+    ("What about the gym?", False, False), ("And in the barn?", False, False), ("Norway is nice.", False, False),
+])
+def test_what_changes_the_matter(text, check, changes):
+    src = (_CONSOLE_DIR.parents[1] / "web_components/alice_chat/src/turn-machine.js").as_uri()
+    r = subprocess.run(["node", "--input-type=module"], text=True, capture_output=True, timeout=30, input=(
+        f"const T = await import({json.dumps(src)}); const t = {json.dumps(text)};"
+        "console.log(JSON.stringify([T.tmChecksLine(t), T.tmChangesMatter(t)]))"))
+    assert json.loads(r.stdout) == [check, changes], r.stderr
+
+
+# -- from her answer to the first sound --------------------------------------------
+
+
+@pytest.mark.parametrize("text,pieces", [
+    ("It is running again. All good.", ["It is running again.", "All good."]),
+    ("The pump in the barn has been running again since about ten this morning, and it is warm in there, so all is well.",
+     ["The pump in the barn has been running again since about ten this morning,", "and it is warm in there, so all is well."]),
+    ("**Done:** it's at 20%.", None),
+])
+def test_speech_begins_with_a_short_piece_and_never_asks_a_model(monkeypatch, text, pieces):
+    monkeypatch.setattr(session.speakable, "_backend", lambda *_a: pytest.fail("asked a model"))
+    got = session.sentences(text)
+    assert got == pieces if pieces else ("*" not in " ".join(got) and "percent" in " ".join(got))
+
+
+def test_every_step_is_measured_and_no_word_is_logged(house, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+
+    async def go():
+        async with house as h:
+            h.reply = ""
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            line.say(tone(1.6))
+            await until(lambda: h.posts)
+            assert (await h.request(op="began", at=h.at))[0] == {"ok": True}
+            h.answer(None, "It is locked.")
+            await until(lambda: h.bridge.call.metrics)
+            [m] = h.bridge.call.metrics
+            steps = [f"{k}_ms" for k in ("pause", "words", "post", "wake", "think", "voice", "floor")]
+            assert set(steps) <= set(m) and abs(sum(m[k] for k in steps) - m["total_ms"]) <= 7
+
+    run(go())
+    assert "calls: times" in caplog.text and "voice test" not in caplog.text and "locked" not in caplog.text
+
+
+def test_she_is_told_at_once_that_something_was_said(house):
+    async def go():
+        async with house as h:
+            daemon = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            daemon.bind(str(h.folder / "wake.sock"))
+            daemon.setblocking(False)
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            line.say(tone(1.6))
+            await until(lambda: h.posts)
+            assert json.loads(await asyncio.wait_for(asyncio.get_running_loop().sock_recv(daemon, 999), 1)) == {"op": "wake"}
+            daemon.close()                                    # restarting: the call goes on without
+            line.say(tone(1.6))
+            await until(lambda: len(h.posts) == 2)
+
+    run(go())
+
+
+# -- a call that doesn't connect ---------------------------------------------------
+
+
+class Daemon:
+    """The daemon's end of wake.sock."""
+
+    def __init__(self, folder):
+        self.got = []
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.bind(str(folder / "wake.sock"))
+        self.sock.setblocking(False)
+
+    def told(self):
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                self.got.append(json.loads(self.sock.recv(999)))
+        return [m for m in self.got if m["op"] != "wake"]
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(session, "CONNECT_S", 0.5)
+    monkeypatch.setattr(bridge, "RING_BACK_S", 1.0)
+    monkeypatch.setattr(bridge, "LINE_CHECK_S", (0.0, 0.1, 0.1))
+
+
+def test_without_relay_servers_she_ends_the_call_and_rings_back(house, quick, spoken, caplog):
+    caplog.set_level(logging.INFO)
+
+    async def go():
+        async with house as h:
+            d = Daemon(h.folder)
+            h.signal.relays, h.signal.dead = False, 1         # the dead connection behind it
+            await h.signal.ring(7, number=ROBIN)
+            await until(lambda: h.signal.did("hangupCall") == [{"callId": 7}], 2)
+            h.signal.relays = True
+            await until(lambda: h.signal.did("startCall") == [{"recipient": [ROBIN]}])
+            assert len(h.signal.did("listDevices")) == 2      # she made sure of the connection first
+            await h.answered(h.signal.lines[900])
+            assert spoken[0][2] == phrases.ring_back("Robin")
+            h.signal.lines[900].say(tone(1.6))                # an ordinary call from here on
+            await until(lambda: h.posts)
+            h.signal.end(900, "remote_hangup")
+            await h.over()
+            await asyncio.sleep(1.5)
+            assert len(h.signal.did("startCall")) == 1 and d.told() == []
+
+    run(go())
+    assert "accepted after" in caplog.text and "didn't connect" in caplog.text
+
+
+@pytest.mark.parametrize("why", ["still no relays", "not picked up", "signal-cli stays cut off"])
+def test_if_calling_back_fails_too_she_writes_once(house, quick, why):
+    async def go():
+        async with house as h:
+            d = Daemon(h.folder)
+            h.signal.relays, h.signal.dead = False, 99 if why == "signal-cli stays cut off" else 0
+            await h.signal.ring(7, number=ROBIN)
+            await until(lambda: h.signal.did("hangupCall"))
+            if why == "not picked up":
+                h.signal.relays, h.signal.answers = True, False
+            await until(lambda: d.told())
+            await h.over()
+            # They try again and it fails again: no second ring, only the message.
+            h.signal.relays = False
+            await h.signal.ring(8, number=ROBIN)
+            await until(lambda: len(d.told()) == 2)
+            await asyncio.sleep(1.5)
+            assert d.told() == [{"op": "no_line", "person": "robin"}] * 2
+            assert len(h.signal.did("startCall")) == (0 if why == "signal-cli stays cut off" else 1)
+            assert h.bridge.call is None
+
+    run(go())
+
+
+def test_they_give_up_first(house, quick):
+    async def go():
+        async with house as h:
+            d = Daemon(h.folder)
+            h.signal.relays = False
+            await h.signal.ring(7, number=ROBIN)
+            await until(lambda: h.signal.did("acceptCall"))
+            h.signal.end(7, "remote_hangup")
+            await h.over()
+            await asyncio.sleep(1)
+            assert h.signal.did("startCall") == [] and d.told() == []
+
+    run(go())
+
+
+def test_they_call_again_while_she_rings_back(house, quick, monkeypatch):
+    monkeypatch.setattr(bridge, "RING_BACK_S", 5.0)
+
+    async def go():
+        async with house as h:
+            d = Daemon(h.folder)
+            h.signal.relays, h.signal.answers = False, False
+            await h.signal.ring(7, number=ROBIN)
+            await until(lambda: h.signal.did("startCall"))
+            h.signal.relays = True
+            line = await h.signal.ring(8, number=ROBIN)
+            await h.answered(line)                            # theirs goes through
+            assert {"callId": 900} in h.signal.did("hangupCall") and h.signal.did("rejectCall") == []
+            assert h.bridge.call.call_id == 8 and d.told() == []
 
     run(go())
 
@@ -376,8 +757,8 @@ def test_she_says_so_when_the_chat_is_down(house, monkeypatch):
 def said(monkeypatch):
     out = []
     say = session.Call.say
-    monkeypatch.setattr(session.Call, "say", lambda self, t: (out.append(t), say(self, t))[1])
-    monkeypatch.setattr(session, "HOLD_S", 60)
+    monkeypatch.setattr(session.Call, "say", lambda self, t, *a: (out.append(t), say(self, t, *a))[1])
+    monkeypatch.setattr(session, "FILL_AFTER_S", (60, 60))
     return out
 
 
@@ -544,7 +925,7 @@ def test_hanging_up_does_not_wait_for_ever_for_her_to_finish(house, monkeypatch)
         async with house as h:
             line = await h.signal.ring(7, number=ROBIN)
             await h.answered(line)
-            h.bridge.call._unsaid += 1                        # speech that never gets ready
+            h.bridge.call._speech.append(session.Speech("…"))  # speech that never gets ready
             h.bridge.call.end_soon()
             await h.over()
 

@@ -10,9 +10,11 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
+import time
 import types
 import urllib.request
 
@@ -24,7 +26,8 @@ from alice_speaking import daemon as daemon_module
 from alice_speaking.domain.principals import AddressBook, PrincipalChannel, PrincipalRecord
 from alice_speaking.internal.background_task import BackgroundTaskCompleteEvent
 from alice_speaking.internal.emergency import EmergencyEvent
-from alice_speaking.internal.surfaces import SurfaceEvent
+from alice_speaking.infra import own_commands
+from alice_speaking.internal.surfaces import SurfaceEvent, SurfaceWatcher
 from alice_speaking.tools import build as build_tools
 from status_site import chat_status, cli, server
 
@@ -615,8 +618,10 @@ def test_what_she_is_told_during_a_call(site, thread, name):
     [doc] = [p.read_text() for p in site.surface_dir.glob("*.md")]
     assert "voice_mode: call" in doc.split("\n---")[0].splitlines()
     assert f"Phone call: {name} is on a Signal call" in doc and "end_call" in doc
-    assert "answered in writing as usual" in doc
-    assert server.CHAT_VOICE_NOTE not in doc
+    assert "answer those in writing" in doc and "nothing private" in doc and "approves nothing" in doc
+    assert server.CHAT_VOICE_NOTE not in doc and "--attach" not in doc
+    assert f'`status-chat{f" --thread {thread}" if thread else ""} "<your answer>"`' in doc
+    assert len(server.chat_voice_note(name, "call")) < 850      # she reads it every time they say something
     assert server.read_chat(site, thread=thread)[-1]["client_id"] == "call-1"
 
 
@@ -764,3 +769,147 @@ fi
     assert "--driver docker-container" in create and "--name alice-call-tunnel" in create
     assert [d for d in did if d.startswith("buildx build --builder alice-call-tunnel ")]
     assert did[-1] == "buildx rm --force alice-call-tunnel"                    # nothing left over
+
+
+# -- a turn starts at once, once ----------------------------------------------
+
+
+@contextlib.asynccontextmanager
+async def looking_for_surfaces(calls, mind):
+    """The real watcher, and what it hands on."""
+    watcher = SurfaceWatcher(mind)
+    ctx = types.SimpleNamespace(_stop=asyncio.Event(), _queue=asyncio.Queue())
+    calls._on_message = watcher.wake
+    task = watcher.producer(ctx)
+    await asyncio.sleep(0.1)
+    try:
+        yield watcher, ctx._queue
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        calls.close()
+
+
+def say(folder, **msg):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        s.sendto(json.dumps(msg).encode(), str(folder / "wake.sock"))
+
+
+def test_what_is_said_on_the_phone_starts_a_turn_at_once_and_only_one(folder, tmp_path):
+    calls = make(folder)
+
+    async def go():
+        calls.listen()
+        assert (folder / "wake.sock").stat().st_mode & 0o777 == 0o600
+        async with looking_for_surfaces(calls, tmp_path) as (watcher, queue):
+            for i in range(3):
+                t = time.monotonic()
+                (watcher.surface_dir / f"m{i}.md").write_text("---\ntype: status-chat\n---\nhello")
+                for _ in range(4):                            # however often it is said
+                    say(folder, op="wake")
+                got = await asyncio.wait_for(queue.get(), 1)
+                assert got.path.name == f"m{i}.md" and time.monotonic() - t < 0.2
+            await asyncio.sleep(0.2)
+            assert queue.empty()
+
+    asyncio.run(go())
+
+
+def test_the_wake_socket_comes_and_goes_with_the_setting(folder):
+    speaking = settings(enabled=False)
+    calls = make(folder, speaking)
+
+    async def go():
+        calls.listen()
+        assert not folder.exists()                            # never had calls: no trace
+        speaking["calls"]["enabled"] = True
+        calls.write_policy()
+        for junk in (b"", b"[]", b"nonsense", b'{"op": 7}', b'{"op": "no_line", "person": ["x"]}'):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+                s.sendto(junk, str(folder / "wake.sock"))
+        await asyncio.sleep(0.1)
+        speaking["calls"]["enabled"] = False
+        calls.write_policy()
+        with pytest.raises(OSError):
+            say(folder, op="wake")
+
+    asyncio.run(go())
+
+
+def test_a_call_turn_says_when_it_begins_and_asks_for_the_answer_first(alice, folder):
+    prompts = []
+
+    async def go():
+        async with Bridge(folder, {"ok": True}) as b:
+            async def act():
+                await asyncio.sleep(0.1)
+
+            run = alice._run_turn
+
+            async def spy(prompt, **kw):
+                prompts.append(prompt)
+                return await run(prompt, **kw)
+
+            alice._run_turn = spy
+            front = "---\ntype: status-chat\nmessage_at: 2026-01-01T00:00:00+00:00\n{}---\nhello"
+            await run_surface(alice, "a.md", front.format("voice_mode: call\n"), act)
+            assert b.asked == [{"op": "began", "at": "2026-01-01T00:00:00+00:00"}]
+            await run_surface(alice, "b.md", front.format(""), act)
+            assert len(b.asked) == 1
+
+    asyncio.run(go())
+    call, typed = prompts
+    assert call.index("answer first") < call.index("resolve_surface") and "a.md" in call
+    assert "your own thought" not in call and "your own thought" in typed
+
+
+def test_a_call_that_never_connected_is_answered_in_writing_even_at_night(alice, folder, monkeypatch):
+    sent = []
+
+    async def outbound(channel, text, **kw):
+        sent.append((channel.transport, channel.address, text, kw))
+
+    alice._dispatch_outbound = outbound
+    alice.address_book = book()
+    calls = alice._calls
+    calls._on_no_line = alice._write_instead_of_calling
+
+    async def go():
+        calls.listen()
+        for who in ("partner", "friend", "nobody", OLIVE):    # only somebody who may call
+            say(folder, op="no_line", person=who)
+        await asyncio.sleep(0.2)
+        calls.close()
+
+    asyncio.run(go())
+    assert sent == [("signal", PAT, calls_module.NO_LINE_TEXT, {"bypass_quiet": True})]
+
+
+# -- the repository's own commands ----------------------------------------------
+
+
+@pytest.mark.parametrize("tools", ["empty", "missing", "the owner's own status-chat"])
+def test_her_own_commands_are_found_whatever_the_tools_folder_holds(tmp_path, tools):
+    theirs = tmp_path / "alice-tools" / "bin"
+    if tools != "missing":
+        theirs.mkdir(parents=True)
+    if tools.startswith("the owner"):
+        (theirs / "status-chat").write_text("#!/bin/sh\n")
+        (theirs / "status-chat").chmod(0o755)
+    env = {"PATH": f"/command:{theirs}:/usr/local/bin:/usr/bin:/bin"}
+    own_commands.add_to_path(env)
+    own_commands.add_to_path(env)
+    assert env["PATH"] == f"/command:{theirs}:{ROOT / 'bin'}:/usr/local/bin:/usr/bin:/bin"
+    found = subprocess.run(["bash", "-c", "command -v status-chat; command -v task"], env=env,
+                           capture_output=True, text=True).stdout.split()
+    assert found == [str((theirs if tools.startswith("the owner") else ROOT / "bin") / "status-chat"), str(ROOT / "bin" / "task")]
+
+
+def test_the_image_and_the_prompts_agree_on_where_they_are(site):
+    for f in ("Dockerfile", "docker-compose.yml"):
+        assert "/home/alice/alice-tools/bin:/home/alice/alice/bin:" in (ROOT / "sandbox" / f).read_text()
+    for text in (server.SPEAKING_FOOTER, server.CHAT_SPEAKING_FOOTER, server.CHAT_THREAD_SPEAKING_FOOTER):
+        assert "alice-tools" not in text
+    for name in ("status-chat", "status-reply"):
+        assert os.access(ROOT / "bin" / name, os.X_OK)

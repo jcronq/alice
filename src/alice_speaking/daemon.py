@@ -71,9 +71,10 @@ from . import worker_markers as worker_markers_module
 from . import worker_report as worker_report_module
 from .domain import principals as principals_module
 from .domain import session_state
-from .domain.principals import AddressBook
+from .domain.principals import AddressBook, PrincipalRecord
 from .domain.turn_log import TurnLog, new_turn
 from .infra import config as config_module
+from .infra import own_commands
 from .infra.config import Config
 from .infra.events import EventLogger
 from .infra.face_presence import FacePresence
@@ -355,6 +356,8 @@ class SpeakingDaemon:
             on_no_answer=lambda name: calls_module.drop_no_answer_surface(
                 cfg.mind_dir / "inner" / "surface", name
             ),
+            on_message=lambda: self._surface_watcher.wake(),
+            on_no_line=self._write_instead_of_calling,
         )
         self._calls.write_policy()
         calls_on = calls_module.enabled(cfg.speaking)
@@ -1124,6 +1127,22 @@ class SpeakingDaemon:
         self.events.emit("call_placed" if ok else "call_refused", person=person[:40], detail=detail)
         return ok, detail
 
+    def _write_instead_of_calling(self, who: PrincipalRecord) -> None:
+        """Their call didn't connect, nor did calling back. They are holding the
+        phone right now, so this goes out at night too, and without a turn."""
+
+        async def send() -> None:
+            try:
+                await self._dispatch_outbound(
+                    ChannelRef("signal", calls_module.signal_ids(who)[0], durable=True),
+                    calls_module.NO_LINE_TEXT,
+                    bypass_quiet=True,
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("couldn't tell %s that their call didn't connect", who.id)
+
+        self._no_line_task = asyncio.create_task(send(), name="call-no-line")
+
     def _others_may_hear(self) -> None:
         """A message from a room with other people in it joined the running
         turn: no private notes for the rest of it, nor for jobs it starts."""
@@ -1269,6 +1288,7 @@ class SpeakingDaemon:
             self._recover_mid_turn_inbox()
 
             ctx = _dispatch_module.DaemonContext(self)
+            self._calls.listen()
 
             # Startup phase: best-effort one-shot tasks that prime
             # ``ctx`` with mind-state (surface backlog, fitness
@@ -1497,6 +1517,7 @@ class SpeakingDaemon:
                         [t.get_name() for t in stragglers],
                     )
         finally:
+            self._calls.close()
             # Bounded transport teardown: any single stop() that
             # blocks in sync I/O could otherwise wedge shutdown
             # indefinitely. Per-call cap is small; the wall-clock
@@ -3513,6 +3534,7 @@ def _speaking_disabled(cfg: Config) -> bool:
 
 
 def main() -> None:
+    own_commands.add_to_path()
     asyncio.run(_amain())
 
 

@@ -18,7 +18,9 @@ caller ─ Signal ─ signal-cli ──(call events)──────┐
 The parts meet in one directory, `~/.local/state/alice/calls` on the host and
 `/state/calls` in the container: `signal-cli.sock`, a `call-<id>.sock` for each
 call's sound, `policy.json` (written by the daemon), `rings.json` (whom she has
-rung, and for what) and `bridge.sock` (where the daemon asks for a call). Only the owner of the files can open them.
+rung, and for what), `bridge.sock` (where the daemon asks for a call) and
+`wake.sock` (where the console tells the daemon that something was just said).
+Only the owner of the files can open them.
 
 ## Who may call
 
@@ -48,6 +50,26 @@ to the rest:
   emergency may, unless they didn't answer.
 
 If nobody answers she is told, and can write instead.
+
+## A call that doesn't connect
+
+Sound goes through Signal's relay servers, and signal-cli asks for their
+addresses once per call, over a connection that can be dead without its knowing
+(`Failed to get TURN server info, returning empty list` in its log). Then nothing
+can connect. The caller hears no voice, only their phone still calling, and
+nothing can be said to them: there is no path for sound.
+
+A good call is connected within a second of being accepted. So after 8 seconds
+the console ends it and calls back, once, saying why. Before it dials it sends a
+harmless request (`listDevices`) over the same connection, which shows whether
+that is dead and has it replaced. She does this before every call she makes. If
+calling back fails too, or their call fails again within three minutes, they get
+a short message on Signal instead, also at night. If they hang up first, or call
+again while she is dialling, she doesn't call back.
+
+What can't be done from here is to ask a second time for the same call; that
+needs a change in signal-cli (`CallManager.getTurnServers`: try again after a
+failure). Up to 0.14.11 it is the same as in 0.14.5, so updating doesn't help.
 
 ## Privacy
 
@@ -164,14 +186,24 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 
 ## Things to know
 
+- She greets you as soon as you are connected. The greeting and the other short
+  phrases are made into sound beforehand, when calls are switched on or her voice
+  is changed. You can talk over all of it.
 - She takes her turn 1.5 seconds after your last word if the sentence sounds
   finished, and after 2.5 seconds, as in the console, if it trails off ("and
-  then…"). Then come her thinking and about a second to start speaking.
+  then…"). Then come her thinking and about half a second to start speaking. She
+  speaks sentence by sentence, and a long first one in two parts.
+- If there is no answer 2.5 seconds after that, she says something short ("One
+  moment."), and something else after 9 seconds; never while you are talking.
+- What you say while she is thinking is a question of its own, and you hear both
+  answers. If it changes the matter ("no, tomorrow"), the first answer is left out.
+  "Can you hear me?" she answers at once by herself; it isn't sent as a message and
+  isn't in the chat.
 - A call lasts an hour at most (`"max_minutes"` next to `allow`). She says so about
   two minutes before. She also hangs up when nobody has said anything for five
   minutes, even if she still owes an answer; that one she then writes.
 - She does one thing at a time. If she is busy with something long when you
-  speak, you hear "One moment" once, and then have to wait.
+  speak, you have to wait.
 - signal-cli calls its call support experimental. It needs 0.14.5 or newer. If
   Alice is a *linked* device rather than having her own number, use 0.14.9 or
   newer: older ones give the wrong device number and the call fails.
@@ -179,6 +211,29 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
   version; if calls stop connecting after an app update, that is the first suspect.
 - If the console crashes during a call, the line stays silent until it is back up;
   it then ends the call.
+
+## How long each step takes
+
+The console's log has one line per answer, with times and never words:
+
+```
+calls: times {"turn": 1, "pause_ms": 1530, "words_ms": 210, "post_ms": 12, "wake_ms": 15, "think_ms": 4020, "voice_ms": 420, "floor_ms": 3, "total_ms": 6210}
+```
+
+| Step | From … to … |
+|---|---|
+| `pause` | their last word … their turn is over |
+| `words` | … the whole sentence is transcribed |
+| `post` | … it is in the chat |
+| `wake` | … Alice's turn begins |
+| `think` | … her answer is in the chat |
+| `voice` | … its first sentence is made into sound |
+| `floor` | … the first sound: nobody else is talking |
+
+`filler_after_ms` is there if she said something short meanwhile, and `not_said`
+if the answer was never heard: `overtaken` (they changed the matter) or
+`unanswered` (the call ended first). Other lines say how long after the first ring
+the call was accepted and connected, and when the greeting began.
 
 ## Licence
 

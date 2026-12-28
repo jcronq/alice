@@ -4,8 +4,8 @@
 #
 # Threads root: $STATUS_DIR, else $ALICE_MIND/inner/status, else
 # ~/alice-mind/inner/status. The Python implementation lives in
-# src/status_site/cli.py; alice-tools/bin/status-reply execs this wrapper so
-# Speaking's PATH entry keeps working.
+# src/status_site/cli.py; Speaking has this
+# directory on her PATH.
 
 set -u
 

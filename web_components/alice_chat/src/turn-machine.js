@@ -72,6 +72,14 @@
 // Effects: finalize {capture_start}         end of turn: re-transcribe the clip
 // The floor is his only once a word has been heard; VAD loudness never makes
 // him "speaking". A turn is capped at TM_STREAM_MAX_MS of stream.
+//
+// Phone calls (``tmInit({phone: true})``, with word mode). In the browser he
+// sees an answer that isn't read out; on the phone it would be lost. So what he
+// says while she is thinking is a turn of its own, and both answers are spoken:
+//   * unless it changes the matter (tmChangesMatter: "no, tomorrow"): then the
+//     answers to what came before are dropped ({do: "drop_before", turn});
+//   * and "hello? can you hear me?" (tmChecksLine) is no message at all while
+//     an answer is on its way: {do: "check"}, she says that she is there.
 
 export const TM_WINDOW_DEFAULT_MS = 1500;   // = the old CONV_MERGE_SILENCE_MS
 // Conversation mode's window before his own pauses are known: 1.5 s soft-sent
@@ -117,11 +125,12 @@ const TM_FILLERS = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", 
 // ``wordEndMs`` (word mode): how long to wait after the last new word, given
 // the words so far. Left out, as in the console: always TM_WORD_END_MS.
 export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses = null, words = false,
-                        wordEndMs = null} = {}) {
+                        wordEndMs = null, phone = false} = {}) {
   return {
     at, seq: 0, turnSeq: 0, ended: null,
     words: !!words,        // word mode: streamed partials decide the end of turn
     wordEndMs,
+    phone: !!phone,        // a call: see "Phone calls" above
     windowDefaultMs,
     speakers: {},          // id → {state, pauses: [ms]}
     utt: null,             // the utterance being heard / soft-sent
@@ -235,6 +244,34 @@ export function tmNewWords(prev, text) {
     .map(w => w.replace(/'/g, "")).filter(w => w && !TM_FILLERS.has(w));
   const have = new Set(words(prev));
   return words(text).filter(w => !have.has(w));
+}
+
+const plainWords = (t) => String(t || "").toLowerCase().replace(/[\u2019']/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+
+// Phone: only a check that she is still there ("Hello? Can you hear me?").
+const TM_CHECKS = new RegExp("^(?:(?:" + [
+  "hello", "hey", "hi", "alice", "um", "uh", "oh", "so", "okay", "ok", "well", "wait",
+  "(?:can|could|do) you(?: still)? hear me(?: now| okay| ok| at all)?",
+  "(?:are )?you(?: still)? (?:there|here|with me|listening)",
+  "(?:is )?(?:anybody|anyone|still) there",
+  "did you (?:hear|get) (?:me|that)",
+  "are we(?: still)? connected",
+].join("|") + ")(?: |$))+$");
+export function tmChecksLine(text) {
+  const t = plainWords(text);
+  return TM_CHECKS.test(t) && !/^(?:(?:um|uh|oh|so|okay|ok|well|wait) ?)+$/.test(t);
+}
+
+// Phone: does this, said while she is thinking, change what he asked before?
+// A correction does, and so does the rest of a sentence ("…in Oslo"). If in
+// doubt, yes costs little: both go out together and are answered together.
+const TM_CHANGES = new RegExp("^(?:(?:oh|um|uh|well|so|sorry|hey|alice|okay|ok) )*(?:" + [
+  "no", "nope", "not", "dont", "wait", "stop", "hold on", "actually", "instead", "rather", "never ?mind", "forget",
+  "cancel", "scratch", "i mean", "i meant", "make (?:it|that)", "but", "or", "than",
+  "in", "on", "at", "for", "to", "from", "with", "by", "of", "about", "until",
+].join("|") + ")\\b|\\b(?:instead|i meant|never ?mind|scratch that|forget (?:it|that|about)|cancel (?:it|that))\\b");
+export function tmChangesMatter(text) {
+  return TM_CHANGES.test(plainWords(text));
 }
 
 // What the live bubble shows: final text where there is one, else the
@@ -414,6 +451,7 @@ function softSend(st, fx) {
   }
   const who = tmUttSpeaker(u.clips);
   u.speaker = who.speaker === TM_DEFAULT_SPEAKER ? (u.speaker || TM_DEFAULT_SPEAKER) : who.speaker;
+  if (st.phone) { phoneSend(st, fx, who); return; }
   const prev = u.continues ? st.turns[u.continues] : null;
   const prevText = prev ? prev.text : "";
   // A "continuation" that adds no words (the resumed sound was noise, or a
@@ -441,6 +479,43 @@ function softSend(st, fx) {
            shown: text, label: tmLabel(who.speaker, who.confidence),
            speaker: who.speaker, confidence: who.confidence, tokens, continues: u.continues || 0,
            starts: u.clips.filter(c => !c.pending && c.text).map(c => c.start)});
+  bubble(st, fx);
+  maybePlay(st, fx);
+}
+
+// softSend on a phone call (see "Phone calls" at the top).
+function phoneSend(st, fx, who) {
+  const u = st.utt;
+  const prev = u.continues ? st.turns[u.continues] : null;
+  if (prev && u.resumeAt != null) u.clips = u.clips.filter(c => c.start >= u.resumeAt);   // the rest has been sent
+  const text = tmUttText(u);
+  if (prev && !tmNewWords(prev.text, text).length) { unsupersede(st, fx); return; }
+  const owed = !!prev || st.queued || Object.values(st.turns).some(t => t.status === "inflight");
+  if (owed && tmChecksLine(text)) {
+    fx.push({do: "check"});
+    if (prev) unsupersede(st, fx);
+    else { dropUtt(st, fx); maybePlay(st, fx); }
+    return;
+  }
+  const changes = owed && tmChangesMatter(text);
+  if (prev && !changes) prev.status = "inflight";
+  const turn = ++st.turnSeq;
+  if (changes) {
+    for (const t of Object.values(st.turns)) if (t.status === "inflight") t.status = "superseded";
+    st.queued = false;
+    fx.push({do: "drop_before", turn});
+  }
+  const continues = prev && changes ? u.continues : 0;
+  Object.assign(u, {status: "soft", turn, deadline: null, continues: 0, resumeAt: null});
+  st.turns[turn] = {status: "inflight", utt: u.id, text, continues, ingested: false};
+  st.alice = st.queued ? {state: "reply_queued", turn: st.replyTurn} : {state: "thinking", turn};
+  const probes = u.clips.filter(c => isWordlessStream(st, c));
+  if (probes.length && !st.tentative) {
+    st.tentative = {kind: "supersede", turn, start: Math.min(...probes.map(c => c.start)), pause: null};
+  }
+  fx.push({do: "send", turn, utt: u.id, text: continues ? continuationText(prev.text, text) : text, shown: text,
+           label: tmLabel(who.speaker, who.confidence), speaker: who.speaker, confidence: who.confidence,
+           tokens: [], continues, starts: u.clips.filter(c => !c.pending && c.text).map(c => c.start)});
   bubble(st, fx);
   maybePlay(st, fx);
 }
@@ -908,6 +983,8 @@ export function tmStep(prev, ev) {
       if (kind === "status") { fx.push({do: "reply", key: ev.key, verdict: "show"}); break; }
       const turn = ev.turn || tmReplyTurn(st);
       const t = st.turns[turn];
+      // Phone: one message of hers may answer several of his turns.
+      for (const n of ev.also || []) if (st.turns[n] && st.turns[n].status === "inflight") st.turns[n].status = "answered";
       const u0 = st.utt;
       if (t && t.status === "superseded" && u0 && u0.continues === turn && u0.status === "open") {
         // Her answer landed after he resumed but before the continuation
@@ -960,7 +1037,7 @@ export function tmStep(prev, ev) {
         }
       }
       // A reply to an older turn while a newer one is in flight: text only.
-      if (st.alice.state === "thinking" && st.alice.turn && st.alice.turn !== turn) {
+      if (!st.phone && st.alice.state === "thinking" && st.alice.turn && st.alice.turn !== turn) {
         fx.push({do: "reply", key: ev.key, verdict: "show", turn});
         break;
       }

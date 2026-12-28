@@ -4,8 +4,8 @@
 #
 # Asks log: $STATUS_DIR/asks.jsonl, else $ALICE_MIND/inner/status/asks.jsonl,
 # else ~/alice-mind/inner/status/asks.jsonl. The Python implementation lives
-# in src/status_site/cli.py (main_waiting_ask); alice-tools/bin/waiting-ask
-# execs this wrapper so Speaking's PATH entry keeps working.
+# in src/status_site/cli.py (main_waiting_ask); Speaking has this
+# directory on her PATH.
 
 set -u
 

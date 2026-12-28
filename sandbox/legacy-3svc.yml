@@ -33,7 +33,7 @@ x-worker-base: &worker-base
     SIGNAL_LOG_FILE: "/state/daemon/signal-daemon.log"
     STATE_DIR: "/state/worker"
     TZ: "${ALICE_TZ:-America/New_York}"
-    PATH: "/home/alice/alice-tools/bin:/home/alice/.local/bin:/usr/local/bin:/usr/bin:/bin"
+    PATH: "/home/alice/alice-tools/bin:/home/alice/alice/bin:/home/alice/.local/bin:/usr/local/bin:/usr/bin:/bin"
     # CLI transport socket — moved from container-local /tmp to the
     # host-shared /state mount so the viewer container (which also
     # bind-mounts the same host dir) can talk to it for the /context
