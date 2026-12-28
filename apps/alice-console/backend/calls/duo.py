@@ -235,15 +235,22 @@ class Duo:
 
         known = [self.page, *(l.text for l in self.lines if l.by == "big")]
         loop = asyncio.get_running_loop()
-        async with asyncio.timeout(FIRST_S) as limit:
-            async for s in quick.sentences(deltas()):
-                s = quick.check(s, known=known, busy=bool(self.owed))
-                marks |= s.marks
-                if s.text:
-                    times.setdefault("sentence_ms", ms())
-                    if s.text != quick.INSTEAD or quick.INSTEAD not in a.text:
-                        await a.feed(f"{s.text} ")
-                    limit.reschedule(loop.time() + GAP_S)
+        until = loop.time() + FIRST_S
+        said = quick.sentences(deltas())
+        while True:
+            try:                               # no asyncio.timeout: the console also runs on Python 3.10
+                s = await asyncio.wait_for(said.__anext__(), until - loop.time())
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:       # before 3.11 not the TimeoutError that _quick looks for
+                raise TimeoutError from None
+            s = quick.check(s, known=known, busy=bool(self.owed))
+            marks |= s.marks
+            if s.text:
+                times.setdefault("sentence_ms", ms())
+                if s.text != quick.INSTEAD or quick.INSTEAD not in a.text:
+                    await a.feed(f"{s.text} ")
+                until = loop.time() + GAP_S
         times["all_ms"] = ms()
 
     def _part(self, raw: str, turn: int) -> Any:
