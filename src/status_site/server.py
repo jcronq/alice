@@ -123,6 +123,7 @@ from status_site.history import (
     safe_slug,
     title_slug as _title_slug,
 )
+from status_site import call_quick as _call_quick
 from status_site import gh_links as _gh_links, public_links as _public_links, review_items as _review_items
 from status_site.sources import (
     bg_workers as _bg_workers,
@@ -396,14 +397,19 @@ def spoken_over_note(name: str, spoken_over: object, on_call: bool) -> str:
         out.append("(They said this just before, and you haven't answered it yet. Give one answer to all of it "
                    "as it stands now; what was said last counts:)")
         out += before
+    q = _call_quick.part(spoken_over) if on_call else {}
+    out.append(_call_quick.transcript(q, lambda who: chat_said_by({"from": name, "voice_mode": "call", "speaker": who}))
+               .rstrip("\n"))
     if spoken_over.get("stayed"):
         out.append("(You haven't hung up: this came before you had finished saying goodbye.)")
     if spoken_over.get("ended"):
         out.append("(The call is over by now. Answer in writing.)")
-    return "".join(f"{x}\n" for x in out)
+    return "".join(f"{x}\n" for x in out if x) + _call_quick.answered(q)
 
 
-def chat_voice_note(name: str, voice_mode: str | None) -> str:
+def chat_voice_note(name: str, voice_mode: str | None, spoken_over: object = None) -> str:
+    if voice_mode == "call" and _call_quick.part(spoken_over).get("answered"):
+        return _call_quick.NOTE.format(name=name)
     return CHAT_CALL_NOTE.format(name=name) if voice_mode == "call" else CHAT_VOICE_NOTE
 
 
@@ -1331,9 +1337,13 @@ def render_chat_surface(
         message_line += f"speaker: {speaker}\n"
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
-    voice_line = f"{chat_voice_note('Jason', voice_mode)}\n" if voice else ""
+    voice_line = f"{chat_voice_note('Jason', voice_mode, spoken_over)}\n" if voice else ""
     on_call = voice and voice_mode == "call"
     if on_call:
+        quick = _call_quick.part(spoken_over)
+        message_line += _call_quick.frontmatter(quick)
+        if quick.get("answered"):
+            speaker_new = []                   # the quick part has greeted them
         voice_line += f"{chat_call_speaker_note('Jason', speaker, speaker_new or [])}\n"
     elif voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
@@ -1417,9 +1427,13 @@ def render_thread_chat_surface(
         message_line += f"speaker: {speaker}\n"
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
-    voice_line = f"{chat_voice_note(name, voice_mode)}\n" if voice else ""
+    voice_line = f"{chat_voice_note(name, voice_mode, spoken_over)}\n" if voice else ""
     on_call = voice and voice_mode == "call"
     if on_call:
+        quick = _call_quick.part(spoken_over)
+        message_line += _call_quick.frontmatter(quick)
+        if quick.get("answered"):
+            speaker_new = []                   # the quick part has greeted them
         voice_line += f"{chat_call_speaker_note(name, speaker, speaker_new or [])}\n"
     elif voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
@@ -6647,7 +6661,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/chat/voice-modes":
             # The console asks before it takes a phone call: a server from
             # before calls would run the turn with private notes.
-            return self._json(200, {"voice_modes": list(CHAT_VOICE_MODES)}, head=head)
+            return self._json(200, {"voice_modes": list(CHAT_VOICE_MODES), "quick": True}, head=head)
         if path == "/api/chat":
             q = parse_qs(urlsplit(self.path).query)
             try:

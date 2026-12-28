@@ -37,6 +37,7 @@ ANSWER_NOTED_S = 5.0         # her daemon puts what was heard in the chat
 class Policy:
     people: dict[str, Caller]
     max_s: float
+    quick: str = ""                    # the model that answers at once while Alice thinks; "": nobody does
 
 
 def read_policy(path: Path) -> Policy | None:
@@ -48,7 +49,8 @@ def read_policy(path: Path) -> Policy | None:
         return Policy({p["id"]: Caller(id=str(p["id"]), name=str(p["name"]), thread=p.get("thread") or None,
                                        signal=tuple(str(s) for s in p["signal"] if s),
                                        path=PATHS[PATHS.index(p.get("path", "relay"))])
-                       for p in d["people"]}, max_s=60 * float(d.get("max_minutes") or 60))
+                       for p in d["people"]}, max_s=60 * float(d.get("max_minutes") or 60),
+                      quick=str(d.get("quick") or ""))
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
@@ -75,6 +77,7 @@ class Bridge:
         self._phrases = Phrases()
         self._preparing: asyncio.Task | None = None
         self._rang_back: dict[str, float] = {}
+        self._quick_ok = False                 # does the status page know about the quick one?
 
     # ── on and off ──
 
@@ -89,6 +92,7 @@ class Bridge:
                     await self._close("calls_switched_off")
                 elif self.call is not None and self.call.who.id not in self._policy.people:
                     self.call.over("no_longer_allowed")
+                await self._look_for_quick()
                 if self._policy is not None and (self._preparing is None or self._preparing.done()):
                     self._preparing = asyncio.create_task(
                         self._phrases.prepare([p.name for p in self._policy.people.values()]))
@@ -97,6 +101,18 @@ class Bridge:
             if self._preparing is not None:
                 self._preparing.cancel()
             await asyncio.shield(self._close("console_stopping"))
+
+    async def _look_for_quick(self) -> None:
+        """Her part of a turn is written by the status page. An older one would have
+        both of them answer."""
+        ok = False
+        if self._policy is not None and self._policy.quick and self._deps.quick_ready is not None:
+            with contextlib.suppress(Exception):
+                ok = await self._deps.quick_ready()
+            if ok != self._quick_ok:
+                log.info("calls: the quick one is %s", f"on ({self._policy.quick})" if ok
+                         else "off: the status page doesn't know her yet, restart it")
+        self._quick_ok = ok
 
     async def _open(self) -> None:
         self._listening = asyncio.create_task(self._signal.run())
@@ -187,7 +203,7 @@ class Bridge:
 
     def _new_call(self, who: Caller, **kw: Any) -> Call:
         return Call(who, self._deps, self._folder, self._signal, max_s=self._policy.max_s,
-                    phrases=self._phrases, tell=self.tell, **kw)
+                    phrases=self._phrases, tell=self.tell, quick=self._policy.quick if self._quick_ok else "", **kw)
 
     def _answer(self, cid: int, who: Caller) -> None:
         self._start(self._new_call(who, call_id=cid))
@@ -325,6 +341,11 @@ class Bridge:
                 await say(ok=self.call is not None)
             elif req.get("op") == "speak":
                 await self._speak(req, r, say)
+            elif req.get("op") == "direct":
+                if self.call is not None and self.call.duo is not None:
+                    await self.call.duo.direct(str(req.get("at") or ""), r, say)
+                else:
+                    await say(ok=False)
             elif req.get("op") == "call":
                 await self._call_out(str(req.get("to") or ""), str(req.get("opening") or ""), say)
             else:

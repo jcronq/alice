@@ -19,10 +19,12 @@ next to the daemon's state directory:
 Settings (``speaking.calls`` in ``alice.config.json``)::
 
     "calls": {"enabled": true, "allow": ["<principal id>", ...], "max_minutes": 60,
-              "path": {"<principal id>": "direct"}, "vpn": "Teleport"}
+              "path": {"<principal id>": "direct"}, "vpn": "Teleport",
+              "quick": true}
 
 People are listed by their id in ``principals.yaml``; a display name doesn't
-work, because people choose their own on Signal.
+work, because people choose their own on Signal. ``quick``: a quick model answers
+at once while she thinks (:mod:`.call_director`); ``true`` or a model's name.
 """
 
 from __future__ import annotations
@@ -38,7 +40,10 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from .call_answer import CallAnswer
+from core.config.model_aliases import resolve_model
+
+from .call_answer import CallAnswer, put_in_chat
+from .call_director import Direction, private_texts
 from .domain.principals import AddressBook, PrincipalRecord
 from .pipeline.quiet_hours import is_quiet_hours
 from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS
@@ -62,7 +67,10 @@ ANSWER_TIMEOUT_S = 90.0
 RETRY_AFTER_S = 600.0
 #: How long a request is remembered. Nothing repeats a turn after days.
 FORGET_AFTER_S = 30 * 86400.0
-MAX_MINUTES = 60.0#: Sent when somebody who wants direct calls only is on a network without a way.
+MAX_MINUTES = 60.0
+#: Who answers at once when ``quick`` is ``true``.
+QUICK_MODEL = "sonnet-latest"
+#: Sent when somebody who wants direct calls only is on a network without a way.
 NO_DIRECT_TEXT = "I couldn't get a direct connection to your phone. Switch on {vpn} and ring again."
 #: How the sound may go (signal-call-tunnel's path.rs).
 PATHS = ("relay", "direct_first", "direct")
@@ -106,6 +114,14 @@ def max_minutes(speaking: dict[str, Any]) -> float:
     m = settings(speaking).get("max_minutes", MAX_MINUTES)
     ok = isinstance(m, (int, float)) and not isinstance(m, bool) and m >= 1
     return float(m) if ok else MAX_MINUTES
+
+
+def quick_model(speaking: dict[str, Any]) -> str:
+    """Which model answers at once while she thinks; ``""``: none, she answers by herself."""
+    q = settings(speaking).get("quick")
+    if q is True:
+        q = QUICK_MODEL
+    return resolve_model(q.strip(), where="calls.quick") if isinstance(q, str) else ""
 
 
 def path_of(speaking: dict[str, Any], person: str) -> Any:
@@ -158,6 +174,8 @@ class Calls:
         on_no_answer: Callable[[str], None],
         on_message: Callable[[], None] = lambda: None,
         on_no_line: Callable[[PrincipalRecord, str], None] = lambda _who, _text: None,
+        chat_dir: Callable[[], Optional[pathlib.Path]] = lambda: None,
+        turn_log: Optional[pathlib.Path] = None,
     ) -> None:
         self._folder = folder
         self._speaking = speaking
@@ -166,6 +184,8 @@ class Calls:
         self._on_no_answer = on_no_answer
         self._on_message = on_message
         self._on_no_line = on_no_line
+        self._chat_dir = chat_dir
+        self._turn_log = turn_log
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._wake: Optional[socket.socket] = None
         self._expected: Optional[Turn] = None
@@ -193,6 +213,7 @@ class Calls:
         doc = {
             "enabled": on,
             "max_minutes": max_minutes(self._speaking),
+            **({"quick": quick} if (quick := quick_model(self._speaking) if on else "") else {}),
             "people": [
                 {
                     "id": r.id,
@@ -246,7 +267,7 @@ class Calls:
     def _read(self) -> None:
         assert self._wake is not None
         try:
-            msg = json.loads(self._wake.recv(4096))
+            msg = json.loads(self._wake.recv(1 << 16))
             op, person = msg["op"], msg.get("person")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return
@@ -257,8 +278,16 @@ class Calls:
             self._cut[at] = None
             for old in list(self._cut)[:-100]:
                 del self._cut[old]
-            if self._answering is not None and self._answering.at == at:
+            # ``waiting``: only if she hasn't begun on it yet.
+            if self._answering is not None and self._answering.at == at and not msg.get("waiting"):
                 self._answering.stopped.set()
+        elif op == "said":
+            # The quick one said this in her name.
+            who = next((r for r in allowed_people(self._speaking, self._book) if r.id == person), None)
+            if who is not None:
+                more = {k: True for k in ("cut", "owed") if msg.get(k)}
+                put_in_chat(_chat_log(self._chat_dir(), None if who.id == self._owner_id else who.id),
+                            str(msg.get("text") or ""), str(msg.get("id")), str(msg.get("at") or ""), by="quick", **more)
         elif op in ("no_line", "no_direct"):
             who = next((r for r in allowed_people(self._speaking, self._book) if r.id == person), None)
             if who is not None:
@@ -268,12 +297,15 @@ class Calls:
     # -- answering by voice ----------------------------------------------
 
     async def answer(
-        self, message_at: str, thread: Optional[str], chat_dir: Optional[pathlib.Path], mode: str = "call"
+        self, message_at: str, thread: Optional[str], chat_dir: Optional[pathlib.Path], mode: str = "call",
+        quick: str = "",
     ) -> CallAnswer:
-        """The turn on what was said at ``message_at`` begins: its answer."""
-        chat_log = chat_dir / (f".chat-{thread}.jsonl" if thread else ".chat.jsonl") if chat_dir else None
-        a = CallAnswer(bridge=self._folder / BRIDGE, chat_log=chat_log, at=message_at,
-                       thread=thread, mode=mode)
+        """The turn on what was said at ``message_at`` begins: its answer.
+        ``quick``: the quick one has ``answered`` already, or ``owed`` one."""
+        about = dict(bridge=self._folder / BRIDGE, chat_log=_chat_log(chat_dir, thread), at=message_at,
+                     thread=thread, mode=mode)
+        a = CallAnswer(**about) if not quick else Direction(
+            **about, owed=quick == "owed", private=private_texts(chat_dir, self._turn_log))
         self._answering = a
         await a.open()
         if a._task is not None:
@@ -487,6 +519,10 @@ class Calls:
                 writer.close()
         except (OSError, ValueError, asyncio.TimeoutError):
             return False
+
+
+def _chat_log(chat_dir: Optional[pathlib.Path], thread: Optional[str]) -> Optional[pathlib.Path]:
+    return chat_dir / (f".chat-{thread}.jsonl" if thread else ".chat.jsonl") if chat_dir else None
 
 
 def drop_no_answer_surface(surface_dir: pathlib.Path, name: str) -> None:
