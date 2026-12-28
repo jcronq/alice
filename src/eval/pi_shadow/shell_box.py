@@ -57,7 +57,9 @@ _SYSTEM_FILES = (
 )
 _LOADERS = ("/lib64/ld-linux-x86-64.so.2",)
 
-MORE_PROCESSES = 48
+#: Room also for what the user's other programs start meanwhile: they are counted, too,
+#: and a command that can't fork would tell the model something that isn't so.
+MORE_PROCESSES = 200
 DATA_BYTES, ADDRESS_BYTES, ALL_BYTES = 512 << 20, 2 << 30, 1 << 30
 MAX_READ = 50 << 20
 KEEP_HEAD, KEEP_TAIL = 64 << 10, 256 << 10
