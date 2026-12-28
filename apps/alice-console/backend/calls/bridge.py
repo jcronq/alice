@@ -14,6 +14,7 @@ import logging
 import os
 import socket
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -70,6 +71,7 @@ class Bridge:
         self._policy: Policy | None = None
         self.call: Call | None = None
         self._last: Call | None = None         # this one or the one before
+        self._before: deque[set[str]] = deque(maxlen=5)    # the times of what was said on the last calls
         self._seen: set[int] = set()
         self._signal = SignalCli(folder / "signal-cli.sock", self.on_event, self._tidy, self._lost)
         self._tasks: set[asyncio.Task] = set()
@@ -130,7 +132,7 @@ class Bridge:
         if self.call is not None:
             self.call.over(why)
         if self._tasks:                        # calls hang up through signal-cli, so before it goes
-            await asyncio.wait(self._tasks, timeout=6)
+            await asyncio.wait(self._tasks, timeout=10)
         if self._server is not None:
             self._server.close()
             self._server = None
@@ -250,6 +252,7 @@ class Bridge:
                 elif call.no_line:
                     await self._quietly("hangupCall", call.call_id)
             finally:
+                self._before.append(set(call._ours))
                 if self.call is call:
                     self.call = None
             if ready and call.no_line and self.call is None and self._listening is not None:
@@ -349,7 +352,9 @@ class Bridge:
             elif req.get("op") == "speak":
                 await self._speak(req, r, say)
             elif req.get("op") == "direct":
-                if self.call is not None and self.call.duo is not None:
+                if self._is_over(req):
+                    await say(ok=False, over=True)
+                elif self.call is not None and self.call.duo is not None:
                     await self.call.duo.direct(str(req.get("at") or ""), r, say)
                 else:
                     await say(ok=False)
@@ -362,6 +367,10 @@ class Bridge:
         finally:
             w.close()
 
+    def _is_over(self, req: dict[str, Any]) -> bool:
+        """Was that said on a call that is over?"""
+        return self.call is None or self.call.ended or any(str(req.get("at")) in b for b in self._before)
+
     async def _speak(self, req: dict[str, Any], r: asyncio.StreamReader, say: Any) -> None:
         """Alice's answer to the message from ``at``, word by word as she writes it:
         for the call, or (``mode`` "conversation") for the browser.
@@ -370,14 +379,15 @@ class Bridge:
         paragraph ends, or a tool is next), ``message`` (a new message of hers
         begins), ``again`` (this one is written once more), ``elsewhere`` (from
         here on it is no longer for the phone), ``end``, ``noted`` (it is in the
-        chat). It gets one: ``why`` it is over and what was ``heard``."""
+        chat). It gets one: ``why`` it is over and what was ``heard``. Not taken, and
+        ``over``: that call has ended, so there is nobody to speak to."""
         at, row_id = str(req.get("at") or ""), str(req.get("id") or "")
-        call = self.call if req.get("mode") != "conversation" else None
+        call = self.call if req.get("mode") != "conversation" and not self._is_over(req) else None
         if req.get("mode") == "conversation":
             a = self._deps.live(req.get("thread") or None, at, row_id)
         else:
             a = await call.answer(at, row_id) if call is not None else None
-        await say(ok=a is not None)
+        await say(ok=a is not None, **({"over": True} if a is None and req.get("mode") != "conversation" and self._is_over(req) else {}))
         if a is None:
             return
 

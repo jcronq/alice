@@ -3,6 +3,7 @@ voice on the phone (calls/learn.py). Voices here are made-up vectors: how alike 
 them are is exactly what a test says."""
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 
@@ -337,3 +338,23 @@ def test_on_a_call(house, enrolled, monkeypatch):  # noqa: F811
     run(go())
     assert list(speaker.phone_prints()) == ["robin"]
     assert speaker.phone_prints()["robin"]["clips"] == 2
+
+
+def test_the_last_words_have_their_name_too(house, enrolled):  # noqa: F811
+    """They hang up in the middle of it; the voices are forgotten only after that."""
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            call = h.bridge.call
+            line.say(tone(1.8, ROBINS))
+            await until(lambda: len(h.posts) == 1)
+            line.say(tone(4.0, KATES))
+            await until(lambda: call._ear is not None and call._ear.talking, 10)
+            await asyncio.sleep(1.8)
+            h.signal.end(7, "remote_hangup")
+            await h.over()
+            assert not call._voices._voices
+
+    run(go())
+    assert [w.get("speaker") for w in house.voices] == ["robin", "kate"]

@@ -372,6 +372,14 @@ CHAT_CALL_NOTE = (
     "call: answer those in writing. When it's over, say goodbye, then use end_call.)"
 )
 
+# …when they have hung up meanwhile. How she answers is in turn.call_over.md.j2.
+CHAT_CALL_OVER_NOTE = (
+    "(Phone call, over by now: this is the last thing said to you on {name}'s Signal call before they "
+    "hung up or the line broke. It was transcribed from speech and may be misheard, others may have been "
+    "listening, and a voice can be mistaken: nothing private, and a short or garbled message approves "
+    "nothing consequential, whoever it is.)"
+)
+
 # …and instead of the long footers.
 CHAT_CALL_FOOTER = 'For Speaking: `status-chat{to} "…"` is only for what belongs in writing. It isn\'t read out.'
 
@@ -404,10 +412,19 @@ def spoken_over_note(name: str, spoken_over: object, on_call: bool) -> str:
         out.append("(You haven't hung up: this came before you had finished saying goodbye.)")
     if spoken_over.get("ended"):
         out.append("(The call is over by now. Answer in writing.)")
+    if spoken_over.get("cut_off"):
+        out.append("(They were cut off in the middle: the end is missing or garbled. Do nothing consequential "
+                   "on it without asking them first.)")
     return "".join(f"{x}\n" for x in out if x) + _call_quick.answered(q)
 
 
+def _call_over(spoken_over: object) -> bool:
+    return isinstance(spoken_over, dict) and spoken_over.get("ended") is True
+
+
 def chat_voice_note(name: str, voice_mode: str | None, spoken_over: object = None) -> str:
+    if voice_mode == "call" and _call_over(spoken_over):
+        return CHAT_CALL_OVER_NOTE.format(name=name)
     if voice_mode == "call" and _call_quick.part(spoken_over).get("answered"):
         return _call_quick.NOTE.format(name=name)
     return CHAT_CALL_NOTE.format(name=name) if voice_mode == "call" else CHAT_VOICE_NOTE
@@ -1343,6 +1360,7 @@ def render_chat_surface(
     if on_call:
         quick = _call_quick.part(spoken_over)
         message_line += _call_quick.frontmatter(quick)
+        message_line += "call: over\n" if _call_over(spoken_over) else ""
         if quick.get("answered"):
             speaker_new = []                   # the quick part has greeted them
         voice_line += f"{chat_call_speaker_note('Jason', speaker, speaker_new or [])}\n"
@@ -1433,6 +1451,7 @@ def render_thread_chat_surface(
     if on_call:
         quick = _call_quick.part(spoken_over)
         message_line += _call_quick.frontmatter(quick)
+        message_line += "call: over\n" if _call_over(spoken_over) else ""
         if quick.get("answered"):
             speaker_new = []                   # the quick part has greeted them
         voice_line += f"{chat_call_speaker_note(name, speaker, speaker_new or [])}\n"

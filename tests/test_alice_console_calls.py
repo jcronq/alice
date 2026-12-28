@@ -846,7 +846,8 @@ def test_the_call_ends_in_the_middle(house, hears, no_fillers, spoken):
             await until(lambda: h.bridge.call._over_her)
             h.signal.end(7, "remote_hangup")
             await h.over()
-            assert h.posts[-1][0] == "is the door locked" and h.about[-1] == {"before": [], "ended": True}
+            assert h.posts[-1][0] == "and also the garage"
+            assert h.about[-1] == {"before": ["is the door locked"], "ended": True, "cut_off": True}
 
     run(go())
 
