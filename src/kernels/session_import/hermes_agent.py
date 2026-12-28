@@ -68,9 +68,14 @@ class HermesAgentReader:
 
     def read(self, source: Source) -> Conversation:
         with closing(_open(source.path)) as db:
-            latest = _latest(db, source.session_id)
+            latest, _, top = source.fingerprint.rsplit(":", 2)
             session = _session(db, latest) or {}
-            rows = _rows(db, "SELECT * FROM messages WHERE session_id = ? ORDER BY id", latest)
+            rows = _rows(
+                db,
+                "SELECT * FROM messages WHERE session_id = ? AND id <= ? ORDER BY id",
+                latest,
+                int(top) if top != "None" else 0,
+            )
         conv = Conversation(self.harness, source.session_id, str(session.get("cwd") or ""), [])
         model = str(session.get("model") or "")
         for row in rows:

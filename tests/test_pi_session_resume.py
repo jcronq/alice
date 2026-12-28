@@ -255,7 +255,7 @@ async def test_switch_from_claude_goes_on_with_its_session(fake_pi, tmp_path, mo
     assert pi_id != "claude-1" and pi_session_exists(pi_id)
     assert run["stdin"] == "now"
     assert session_state.read(tmp_path / "session.json").session_id == pi_id
-    assert len(runner._events.of_kind("pi_session_imported")) == 1
+    assert len(runner._events.of_kind("session_imported")) == 1
 
 
 @pytest.mark.asyncio
@@ -271,8 +271,20 @@ async def test_failed_import_falls_back_to_the_preamble(fake_pi, tmp_path, monke
     [run] = fake_pi()
     assert "--session" not in run["argv"]
     assert "earlier question" in run["stdin"] and run["stdin"].endswith("now")
-    assert runner._events.of_kind("pi_session_import_failed")
+    assert runner._events.of_kind("session_import_failed")
     assert runner._events.of_kind("pi_session_stale")
+
+
+def test_boot_check_finds_sessions_where_claude_code_keeps_them(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("ALICE_PI_SESSION_DIR", str(tmp_path / "sessions"))
+    garden(str(tmp_path)).save(tmp_path / "claude")
+    stub = types.SimpleNamespace(
+        _model_config=types.SimpleNamespace(speaking=BackendSpec(harness="claude-code")),
+        _skills_cwd=tmp_path,
+    )
+    assert SpeakingDaemon._persisted_session_exists(stub, "claude-1")
+    assert not SpeakingDaemon._persisted_session_exists(stub, "claude-2")
 
 
 def test_pi_rejection_text_counts_as_missing_session() -> None:

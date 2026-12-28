@@ -1,7 +1,8 @@
-"""Importing other harnesses' sessions into pi (:mod:`kernels.session_import`).
+"""Moving a conversation to pi, and the readers (:mod:`kernels.session_import`).
 
 Every conversation here is invented. The tests at the end drive the real pi
-against a fake model endpoint; they skip where pi 1.x is not installed.
+against a fake model endpoint; they skip where pi 1.x is not installed. For the
+other direction see ``test_session_import_claude.py``.
 """
 
 from __future__ import annotations
@@ -19,11 +20,12 @@ from core.events import CapturingEmitter
 from core.kernel import KernelSpec
 from kernels import session_import as si
 from kernels.pi.kernel import PiKernel
-from kernels.session_import.conversation import Image, Message, Text, ToolCall
+from kernels.session_import.conversation import Image
 from tests import pi_fake_openai
-from tests.session_import_fixtures import (
+from tests.session_import_fixtures import (  # noqa: F401
     PNG,
     ClaudeSession,
+    assert_valid_pi,
     call,
     codex_message,
     codex_rollout,
@@ -31,51 +33,21 @@ from tests.session_import_fixtures import (
     hermes_db,
     hermes_message,
     hermes_session,
+    home_fixture,
+    pi_rows,
+    said,
     text,
     thinking,
 )
 
 
-@pytest.fixture
-def home(tmp_path, monkeypatch):
-    """Empty stores for every harness, a working directory, a pi session dir."""
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi-agent"))
-    (tmp_path / "work").mkdir()
-    (tmp_path / "sessions").mkdir()
-    return tmp_path
-
-
 def read(home: pathlib.Path, sid: str, cwd: Any = None) -> Any:
-    reader, source = si._find(sid, str(cwd or home / "work"))
-    return reader.read(source)
+    source = si._find_any(sid, str(cwd or home / "work"), "")
+    return si.READERS[source.harness].read(source)
 
 
 def do_import(home: pathlib.Path, sid: str, **kw: Any) -> Any:
-    return si.import_session(sid, cwd=home / "work", session_dir=home / "sessions", **kw)
-
-
-def pi_rows(home: pathlib.Path, pi_id: str) -> list[dict]:
-    [path] = (home / "sessions").glob(f"*_{pi_id}.jsonl")
-    return [json.loads(line) for line in path.read_text().splitlines()]
-
-
-def said(messages: list[Message]) -> list[str]:
-    """``role: text`` per message; calls as ``name(args)``."""
-    out = []
-    for m in messages:
-        parts = []
-        for b in m.blocks:
-            if isinstance(b, Text):
-                parts.append(b.text)
-            elif isinstance(b, ToolCall):
-                parts.append(f"{b.name}({json.dumps(b.args)})")
-            else:
-                parts.append("<image>")
-        out.append(f"{m.role}: " + " | ".join(parts))
-    return out
+    return si.import_session(sid, to="pi", cwd=home / "work", **kw)
 
 
 def pi_said(rows: list[dict]) -> list[str]:
@@ -88,26 +60,6 @@ def pi_said(rows: list[dict]) -> list[str]:
             parts = [b.get("text") or b.get("name") or f"<{b['type']}>" for b in m["content"]]
             out.append(f"{m['role']}: " + " | ".join(parts))
     return out
-
-
-def assert_valid_pi(rows: list[dict]) -> None:
-    """One chain, unique ids, each call followed by its own result."""
-    assert rows[0]["type"] == "session" and rows[0]["version"] == 3
-    ids = [r["id"] for r in rows[1:]]
-    assert len(set(ids)) == len(ids)
-    assert [r["parentId"] for r in rows[1:]] == [None, *ids[:-1]]
-    waiting: list[tuple[str, str]] = []
-    for r in rows[1:]:
-        if r["type"] != "message":
-            continue
-        m = r["message"]
-        if m["role"] == "toolResult":
-            assert waiting.pop(0) == (m["toolCallId"], m["toolName"])
-        else:
-            assert not waiting
-            if m["role"] == "assistant":
-                waiting = [(b["id"], b["name"]) for b in m["content"] if b["type"] == "toolCall"]
-    assert not waiting
 
 
 # -- Claude Code -------------------------------------------------------------
@@ -180,7 +132,7 @@ def test_claude_keeps_what_was_said_during_a_turn(home) -> None:
     s.note(type="date", newDate="2026-12-01")
     s.save(home / "claude")
     conv = read(home, "claude-1")
-    pi_id = do_import(home, "claude-1").pi_session_id
+    pi_id = do_import(home, "claude-1").session_id
     rows = pi_rows(home, pi_id)
     assert_valid_pi(rows)
     assert pi_said(rows) == [
@@ -212,7 +164,7 @@ def test_half_written_last_line_is_skipped(home, damage) -> None:
     with path.open("ab") as fh:
         fh.write(damage)
     result = do_import(home, "claude-1")
-    assert (result.status, result.messages) == ("new", 9)
+    assert (result.status, result.messages) == ("copied", 9)
     assert result.left_out["unreadable_lines"] == 1
 
 
@@ -315,7 +267,7 @@ def test_hermes_reads_live_rows(home) -> None:
         "tool: a pea",
     ]
     assert conv.left_out == {"harness_notes": 1, "thinking_blocks": 1}
-    rows = pi_rows(home, do_import(home, "h1").pi_session_id)
+    rows = pi_rows(home, do_import(home, "h1").session_id)
     assert_valid_pi(rows)
     assert [s for s in pi_said(rows) if s.startswith("toolResult")] == ["toolResult: a bean", "toolResult: a pea"]
 
@@ -337,6 +289,12 @@ def test_hermes_follows_a_compaction_into_the_next_session(home) -> None:
 # -- who may be found --------------------------------------------------------
 
 
+def test_what_cannot_be_moved_to_says_so(home) -> None:
+    garden(str(home / "work")).save(home / "claude")
+    with pytest.raises(si.SessionImportError, match="Hermes Agent"):
+        si.import_session("claude-1", to="hermes-agent", cwd=home / "work")
+
+
 def test_an_id_is_only_found_for_its_own_directory(home) -> None:
     other = home / "other"
     other.mkdir()
@@ -348,9 +306,9 @@ def test_an_id_is_only_found_for_its_own_directory(home) -> None:
     hermes_session(db, "nowhere", None)
     for sid in ("claude-1", "codex-1", "h1", "chat", "nowhere", "unknown"):
         assert do_import(home, sid) is None
-        assert not si.can_import(sid, home / "work")
+        assert not si.can_resume("pi", sid, home / "work")
     for sid in ("claude-1", "codex-1", "h1"):
-        assert si.can_import(sid, other)
+        assert si.can_resume("pi", sid, other)
     assert list((home / "sessions").glob("*.jsonl")) == []
 
 
@@ -359,15 +317,15 @@ def test_directories_that_share_a_name_are_told_apart(home) -> None:
     (home / "a" / "b").mkdir(parents=True)
     (home / "a-b").mkdir()
     garden(str(home / "a" / "b")).save(home / "claude")
-    assert si.can_import("claude-1", home / "a" / "b")
-    assert not si.can_import("claude-1", home / "a-b")
+    assert si.can_resume("pi", "claude-1", home / "a" / "b")
+    assert not si.can_resume("pi", "claude-1", home / "a-b")
 
 
 @pytest.mark.parametrize("sid", ["../claude-1", "*", "", "a/b", ".."])
 def test_ids_that_are_paths_or_patterns_find_nothing(home, sid) -> None:
     garden(str(home / "work")).save(home / "claude")
     codex_rollout(home / "codex", str(home / "work"), [codex_message("user", "hi")])
-    assert not si.can_import(sid, home / "work")
+    assert not si.can_resume("pi", sid, home / "work")
 
 
 # -- the pi session ----------------------------------------------------------
@@ -378,17 +336,17 @@ def test_import_writes_a_private_session_and_leaves_the_source_alone(home) -> No
     before = (hashlib.sha256(source.read_bytes()).digest(), source.stat().st_mtime_ns)
     result = do_import(home, "claude-1")
     assert (hashlib.sha256(source.read_bytes()).digest(), source.stat().st_mtime_ns) == before
-    assert (result.harness, result.status, result.messages) == ("claude-code", "new", 9)
+    assert (result.source_harness, result.status, result.messages) == ("claude-code", "copied", 9)
     [path] = (home / "sessions").glob("*.jsonl")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    rows = pi_rows(home, result.pi_session_id)
+    rows = pi_rows(home, result.session_id)
     assert_valid_pi(rows)
-    assert result.pi_session_id != "claude-1"
+    assert result.session_id != "claude-1"
     assert "secret plan" not in path.read_text() and "signature" not in path.read_text()
     calls = [b for r in rows[1:] if r["message"]["role"] == "assistant" for b in r["message"]["content"] if b["type"] == "toolCall"]
     assert [(c["name"], c["arguments"]) for c in calls] == [
         ("read", {"path": "/plants/tomato.txt"}),
-        ("bash", {"command": "weigh beans", "timeout": 5.0}),
+        ("bash", {"command": "weigh beans", "timeout": 5}),
         ("mcp__alice__water_plants", {"bed": 2}),
     ]
 
@@ -400,7 +358,7 @@ def test_a_call_that_never_got_a_result_gets_a_stand_in(home) -> None:
     s.user("still there?")
     s.save(home / "claude")
     result = do_import(home, "claude-1")
-    rows = pi_rows(home, result.pi_session_id)
+    rows = pi_rows(home, result.session_id)
     assert_valid_pi(rows)
     assert result.left_out == {"calls_without_result": 1}
     assert rows[2]["message"]["content"][0]["arguments"] == {"path": "/f", "edits": [{"oldText": "a", "newText": "b"}]}
@@ -410,23 +368,26 @@ def test_a_call_that_never_got_a_result_gets_a_stand_in(home) -> None:
 def test_importing_twice_changes_nothing(home) -> None:
     garden(str(home / "work")).save(home / "claude")
     first = do_import(home, "claude-1")
-    before = pi_rows(home, first.pi_session_id)
+    before = pi_rows(home, first.session_id)
     second = do_import(home, "claude-1")
-    assert (second.pi_session_id, second.status) == (first.pi_session_id, "current")
-    assert pi_rows(home, first.pi_session_id) == before
+    assert (second.session_id, second.status) == (first.session_id, "current")
+    assert pi_rows(home, first.session_id) == before
 
 
 def test_source_grew_before_pi_went_on(home) -> None:
     s = garden(str(home / "work"))
     s.save(home / "claude")
     first = do_import(home, "claude-1")
+    before = pi_rows(home, first.session_id)
     s.user("and the peas?")
     s.save(home / "claude")
     second = do_import(home, "claude-1")
-    assert (second.pi_session_id, second.status, second.messages) == (first.pi_session_id, "rewritten", 10)
-    rows = pi_rows(home, first.pi_session_id)
+    assert (second.status, second.messages, second.diverged) == ("copied", 10, [])
+    rows = pi_rows(home, second.session_id)
     assert_valid_pi(rows)
     assert pi_said(rows)[-1] == "user: and the peas?"
+    assert pi_rows(home, first.session_id) == before
+    assert do_import(home, "claude-1").session_id == second.session_id
 
 
 def _pi_goes_on(home: pathlib.Path, pi_id: str, words: str) -> None:
@@ -438,49 +399,56 @@ def _pi_goes_on(home: pathlib.Path, pi_id: str, words: str) -> None:
         fh.write(json.dumps(entry) + "\n")
 
 
-def test_source_grew_after_pi_went_on(home) -> None:
+def test_source_and_copy_both_went_on(home) -> None:
     s = garden(str(home / "work"))
     s.save(home / "claude")
-    pi_id = do_import(home, "claude-1").pi_session_id
-    _pi_goes_on(home, pi_id, "said under pi")
+    pi_id = do_import(home, "claude-1").session_id
+    _pi_goes_on(home, pi_id, "said under pi")  # on 2 December, the later one
     s.user("said under Claude")
-    s.reply("m9", text("answered there"))
-    s.save(home / "claude")
-    second = do_import(home, "claude-1")
-    assert (second.status, second.messages) == ("continued", 2)
-    rows = pi_rows(home, pi_id)
-    assert_valid_pi(rows)
-    assert pi_said(rows)[-4:] == [
-        "assistant: Three kilos of beans, and bed two is watered.",
-        "user: said under pi",
-        "user: said under Claude",
-        "assistant: answered there",
-    ]
-    assert do_import(home, "claude-1").status == "current"
+    source = s.save(home / "claude")
+    before = source.read_bytes()
+    events = CapturingEmitter()
+    got = si.resume_in("pi", "claude-1", cwd=home / "work", model="", emit=events.emit)
+    assert got == pi_id
+    [diverged] = events.events
+    assert diverged["event"] == "session_diverged"
+    assert (diverged["continued"], diverged["kept"]) == (f"pi:{pi_id}", ["claude-code:claude-1"])
+    assert source.read_bytes() == before
+    # Said once, not before every turn.
+    assert si.resume_in("pi", pi_id, cwd=home / "work", model="", emit=events.emit) == pi_id
+    assert len(events.events) == 1
 
 
-def test_source_was_compacted_after_pi_went_on(home) -> None:
+def test_source_was_compacted_after_the_import(home) -> None:
     s = garden(str(home / "work"))
     s.save(home / "claude")
-    pi_id = do_import(home, "claude-1").pi_session_id
-    _pi_goes_on(home, pi_id, "said under pi")
+    do_import(home, "claude-1")
     s.compact("the gist")
     s.user("after the summary")
     s.save(home / "claude")
-    assert do_import(home, "claude-1").status == "continued"
-    rows = pi_rows(home, pi_id)
+    rows = pi_rows(home, do_import(home, "claude-1").session_id)
     assert_valid_pi(rows)
-    tail = pi_said(rows)[-3:]
-    assert tail[0] == "user: said under pi" and tail[1].endswith("the gist") and tail[2] == "user: after the summary"
+    assert pi_said(rows) == ["summary: the gist", "user: after the summary"]
 
 
 def test_source_that_is_gone_resumes_the_earlier_import(home) -> None:
     path = garden(str(home / "work")).save(home / "claude")
     first = do_import(home, "claude-1")
     path.unlink()
-    assert do_import(home, "claude-1").pi_session_id == first.pi_session_id
+    assert do_import(home, "claude-1").session_id == first.session_id
     (home / "other").mkdir()
-    assert si.import_session("claude-1", cwd=home / "other", session_dir=home / "sessions") is None
+    with pytest.raises(si.SessionImportError):
+        si.import_session("claude-1", to="pi", cwd=home / "other")
+
+
+def test_a_lost_record_costs_a_second_copy_and_nothing_else(home) -> None:
+    garden(str(home / "work")).save(home / "claude")
+    first = do_import(home, "claude-1")
+    (home / "sessions" / ".session-links").write_text('{"copy": ["pi", "x')
+    second = do_import(home, "claude-1")
+    assert second.session_id != first.session_id
+    assert pi_said(pi_rows(home, second.session_id)) == pi_said(pi_rows(home, first.session_id))
+    assert do_import(home, "claude-1").session_id == second.session_id
 
 
 # -- a smaller model ---------------------------------------------------------
@@ -503,7 +471,7 @@ def test_small_model_gets_the_summary_and_the_newest_whole_steps(home) -> None:
         s.reply(f"n{n}", text(f"answer {n}"))
     s.save(home / "claude")
     result = do_import(home, "claude-1", model=_small_model(home, 32_000))
-    rows = pi_rows(home, result.pi_session_id)
+    rows = pi_rows(home, result.session_id)
     assert_valid_pi(rows)
     lines = pi_said(rows)
     assert lines[0].startswith("summary: the gist\n\n[This conversation was carried over from Claude Code. ")
@@ -523,7 +491,7 @@ def test_cut_inside_a_long_turn_keeps_its_request(home) -> None:
         s.result(f"t{n}", f"result {n} " + "x" * 2000)
     s.save(home / "claude")
     result = do_import(home, "claude-1", model=_small_model(home, 32_000))
-    rows = pi_rows(home, result.pi_session_id)
+    rows = pi_rows(home, result.session_id)
     assert_valid_pi(rows)
     lines = pi_said(rows)
     assert lines[1] == "user: the one request"
@@ -538,7 +506,7 @@ def test_one_huge_result_is_shortened_not_dropped(home) -> None:
     s.result("t1", "begin " + "x" * 500_000 + " end")
     s.save(home / "claude")
     result = do_import(home, "claude-1", model=_small_model(home, 32_000))
-    rows = pi_rows(home, result.pi_session_id)
+    rows = pi_rows(home, result.session_id)
     assert_valid_pi(rows)
     assert result.left_out["shortened_steps"] == 1
     body = rows[-1]["message"]["content"][0]["text"]
@@ -551,14 +519,14 @@ def test_one_huge_result_is_shortened_not_dropped(home) -> None:
 def test_command_takes_a_path_and_prints_no_content(home) -> None:
     path = garden(str(home / "work")).save(home / "claude")
     root = pathlib.Path(__file__).parents[1]
-    argv = [root / "bin" / "pi-import-session", "--session-dir", home / "sessions"]
+    argv = [root / "bin" / "session-import", "pi"]
     done = subprocess.run([*argv, path], capture_output=True, text=True, check=True)
     result = json.loads(done.stdout)
-    assert (result["status"], result["messages"]) == ("new", 9)
+    assert (result["status"], result["messages"]) == ("copied", 9)
     assert "tomato" not in done.stdout + done.stderr
-    assert pi_rows(home, result["pi_session_id"])[0]["cwd"] == str(home / "work")
+    assert pi_rows(home, result["session_id"])[0]["cwd"] == str(home / "work")
     by_id = subprocess.run([*argv, "claude-1", "--cwd", home / "work"], capture_output=True, text=True, check=True)
-    assert json.loads(by_id.stdout)["status"] == "current"
+    assert json.loads(by_id.stdout)["source_session_id"] == "claude-1"
     assert subprocess.run([*argv, "claude-1", "--cwd", home], capture_output=True).returncode == 1
 
     db = hermes_db(home / "hermes")
@@ -580,12 +548,10 @@ def test_failed_import_reports_the_error_type_only(home, monkeypatch) -> None:
 
     monkeypatch.setattr(si.claude_code.ClaudeCodeReader, "read", broken)
     events = CapturingEmitter()
-    got = si.import_for_resume(
-        "claude-1", cwd=home / "work", session_dir=home / "sessions", model="", emit=events.emit
-    )
+    got = si.resume_in("pi", "claude-1", cwd=home / "work", model="", emit=events.emit)
     assert got is None
     [event] = events.events
-    assert (event["event"], event["error"], event["reason"]) == ("pi_session_import_failed", "ValueError", "")
+    assert (event["event"], event["error"], event["reason"]) == ("session_import_failed", "ValueError", "")
     assert list((home / "sessions").glob("*.jsonl")) == []
 
 
@@ -613,7 +579,7 @@ async def test_pi_goes_on_with_a_claude_session(home, monkeypatch) -> None:
         events = CapturingEmitter()
         first = await PiKernel(events).run("How many beds?", spec)
         assert (first.text, first.is_error) == ("Two.", False)
-        [imported] = events.of_kind("pi_session_imported")
+        [imported] = events.of_kind("session_imported")
         assert first.session_id == imported["session_id"]
         assert not events.of_kind("pi_resume_file_missing")
 
@@ -622,7 +588,7 @@ async def test_pi_goes_on_with_a_claude_session(home, monkeypatch) -> None:
         spec.resume = first.session_id
         second = await PiKernel(events).run("Sure?", spec)
         assert second.session_id == first.session_id
-        assert not events.of_kind("pi_session_imported")
+        assert not events.of_kind("session_imported")
 
     history = [_plain(m) for m in api.requests[0]["messages"] if m["role"] != "system"]
     earlier = [
@@ -674,6 +640,6 @@ async def test_a_broken_session_starts_fresh(home, monkeypatch) -> None:
         events = CapturingEmitter()
         result = await PiKernel(events).run("hi", spec)
     assert (result.text, result.is_error) == ("hello", False)
-    [failed] = events.of_kind("pi_session_import_failed")
+    [failed] = events.of_kind("session_import_failed")
     assert failed["error"] == "SessionImportError"
     assert events.of_kind("pi_resume_file_missing")

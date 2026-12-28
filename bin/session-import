@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# session-import — go on in one harness (pi, Claude Code) with a session of
+# another, by id or path (session-import --help). The kernels do the same by
+# themselves for an id they are to resume. See src/kernels/session_import.
+
+set -u
+
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)" || exit 2
+for PY in "$ROOT/.venv/bin/python3" /opt/alice-venv/bin/python; do
+    [ -x "$PY" ] && break
+done
+[ -x "$PY" ] || { echo "[session-import] no Alice Python environment found" >&2; exit 2; }
+export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+
+exec "$PY" -m kernels.session_import "$@"
