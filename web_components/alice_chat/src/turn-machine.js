@@ -607,6 +607,11 @@ function dropIfWordless(st, fx, c) {
   const quiet = c.vadEnd != null && c.covered != null && c.covered >= c.vadEnd + TM_WORDLESS_QUIET_MS;
   const long = st.at - c.start >= TM_WORDLESS_MAX_MS && c.covered != null;
   if (!quiet && !long) return false;
+  if (c.cuts) {                     // a single short word ("Why?") may never be committed: listen once more
+    c.finalizing = true;
+    fx.push({do: "finalize", capture_start: c.start});
+    return true;
+  }
   u.clips = u.clips.filter(x => x !== c);
   fx.push({do: "cancel_stream", capture_start: c.start, why: quiet ? "quiet" : "long"});
   if (st.tentative) { resolveTentative(st, fx); return true; }

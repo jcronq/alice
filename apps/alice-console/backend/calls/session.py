@@ -460,6 +460,8 @@ class Call:
                     self._fill(CHECKS)
             elif do == "cut":                      # they speak while she thinks or answers
                 self._over_her = True
+                if self._stream is not None:
+                    self._stream.eager = False
                 for turn in self._owed & self._words.keys():     # nothing heard yet: she needn't go on
                     self._stop(turn)
             elif do == "go_on":                    # it was nothing

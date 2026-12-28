@@ -164,6 +164,13 @@ SCENARIOS: dict[str, list[dict]] = {
         ("a_voice", "voice", True, ["", "tuesday", "tuesday"], False),
         ("a_voice_no_words", "voice", True, ["", ""], True),
     )},
+    "one_short_word": [
+        *REPLYING, {"type": "vad_start", "at": 6000},
+        *[{**P(t, [("why", 6100, 6300)], start=6000), "spans": [], "tail": 1} for t in (6400, 6500)],
+        {"type": "vad_end", "at": 6350}, {**P(6800, [("why", 6100, 6300)], start=6000), "spans": [], "tail": 1},
+        {"type": "clip_transcribed", "at": 7000, "capture_start": 6000, "text": "Why?", "speaker": "jason",
+         "confidence": "high", "token": "t9"}, {"type": "fire", "at": 9900},
+    ],
     "barge_breathing_restores": [
         *REPLYING, {"type": "vad_start", "at": 6000},
         P(6400, [], start=6000), {"type": "vad_end", "at": 6500}, P(6800, [], start=6000),
@@ -496,6 +503,12 @@ def test_what_stops_her_is_a_setting(out, name, duck, stopped_at):
     assert [e["silent"] for e in _fx(o, "duck")] == ([] if duck is None else [duck])
     assert [e["_at"] for e in _fx(o, "stop_tts")] == ([stopped_at] if stopped_at else [])
     assert bool(_fx(o, "unduck")) == name.startswith(("a_noise", "a_voice_no"))
+
+
+def test_one_short_word_is_heard_again_and_not_dropped(out):
+    o = out["one_short_word"]
+    assert [e["_at"] for e in _fx(o, "stop_tts")] == [6500] and _fx(o, "finalize")[-1]["_at"] == 6800
+    assert _fx(o, "send")[-1]["text"] == "Why?" and not _fx(o, "cancel_stream")
 
 
 def test_barge_breathing_restores(out):

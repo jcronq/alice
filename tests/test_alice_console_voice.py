@@ -483,7 +483,7 @@ def test_parakeet_fp32_uses_its_own_cache_dir(monkeypatch, tmp_path):
     fake.load_model = lambda name, path, **kw: seen.append((path, kw["quantization"]))
     monkeypatch.setitem(sys.modules, "onnx_asr", fake)
     from types import SimpleNamespace as NS
-    monkeypatch.setitem(sys.modules, "onnxruntime", NS(SessionOptions=lambda: NS()))
+    monkeypatch.setitem(sys.modules, "onnxruntime", NS(SessionOptions=lambda: NS(add_session_config_entry=lambda *_a: None)))
     monkeypatch.setattr(voice, "VOICE_DIR", tmp_path)
     stt = voice.ParakeetSTT()
     stt._open("int8")
