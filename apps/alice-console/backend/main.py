@@ -3558,7 +3558,7 @@ def _plain_mentions(text: str) -> str:
 def _podman_prompt(
     text: str, attachments: list[dict[str, Any]] | None, *, voice: bool = False,
     speaker: str | None = None, reply: dict[str, str] | None = None,
-    about: dict[str, str] | None = None,
+    about: dict[str, str] | None = None, spoken_over: dict[str, Any] | None = None,
 ) -> str:
     """Prompt for alice-client (sent on stdin): the text, plus — when attachments
     are present — their in-container paths (via CHAT_ATTACH_CONTAINER_DIR)
@@ -3567,7 +3567,8 @@ def _podman_prompt(
     reply = reply or {}
     notes = "\n".join(n for n in (about_note(about),
                                    reply_note(reply.get("reply_label"), reply.get("reply_quote")),
-                                   CHAT_VOICE_NOTE if voice else "", speaker_note(speaker)) if n)
+                                   CHAT_VOICE_NOTE if voice else "", speaker_note(speaker),
+                                   spoken_over_note(spoken_over)) if n)
     # The todo, the quoted reply and the file names may be anybody's words.
     notes = _plain_mentions(notes)
     prompt = f"{notes}\n{text}" if notes and text else text
@@ -4691,6 +4692,32 @@ def _voice_mode(raw: Any) -> str | None:
     return v if v in VOICE_MODES else None
 
 
+# Conversation mode: he spoke while she was thinking or answering. What of his
+# words is unanswered, and what he had heard of her answer ("" = nothing).
+_SPOKEN_OVER: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("spoken_over", default=None)
+
+
+def _spoken_over(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    before = raw.get("before")
+    heard = raw.get("heard")
+    return {"before": [str(x)[:8000] for x in (before if isinstance(before, list) else [])[:20]],
+            **({"heard": heard[-2000:]} if isinstance(heard, str) else {})}
+
+
+def spoken_over_note(d: dict[str, Any] | None) -> str:
+    """podman-exec prompt line (the status site writes its own into the surface)."""
+    out = []
+    if d and "heard" in d:
+        out.append(f'(He spoke while you were answering. All that was heard of your answer: "{d["heard"]}")'
+                   if d["heard"] else "(He spoke before anything of your answer was heard.)")
+    if d and d["before"]:
+        out.append("(He said this just before, and you haven't answered it yet. Give one answer to all of it: "
+                   + " / ".join(f'"{x}"' for x in d["before"]) + ")")
+    return "\n".join(out)
+
+
 # Conversation mode: one message stitched from several clips →
 # ``[{token, inherit?}]`` (speaker.chat_voice_multi). Same ContextVar trick.
 _VOICE_TOKENS: contextvars.ContextVar[list[dict[str, Any]]] = contextvars.ContextVar("voice_tokens", default=[])
@@ -4846,6 +4873,7 @@ async def _parse_chat_post(
     _ABOUT_REQ.set(_about_req(body.get("about")))
     _VOICE_MODE.set(_voice_mode(body.get("voice_mode")))
     _VOICE_TOKENS.set(_voice_tokens(body.get("voice_tokens")))
+    _SPOKEN_OVER.set(_spoken_over(body.get("spoken_over")))
     text = (body.get("text") or "").strip()
     reply_to = (body.get("reply_to") or "").strip() or None
     client_id = str(body.get("client_id") or "").strip()[:64] or None
@@ -5394,7 +5422,8 @@ async def _chat_post(
             user_row["about"] = about_row(about)
         _chat_podman_append(user_row)
         _start_podman_turn(_podman_prompt(text, attach_meta, voice=voice, speaker=speaker,
-                                          reply=rmeta, about=about), user_row["id"])
+                                          reply=rmeta, about=about, spoken_over=_SPOKEN_OVER.get()),
+                           user_row["id"])
         # Accepted: replies (and live drafts) arrive on /api/chat/stream
         # and GET /api/chat. Never hold this POST open for the turn.
         return JSONResponse(
@@ -5439,8 +5468,12 @@ async def _chat_post(
         payload["voice_clip"] = voice_clip
     if _VOICE_MODE.get():
         payload["voice_mode"] = _VOICE_MODE.get()
+    if _SPOKEN_OVER.get():
+        payload["spoken_over"] = _SPOKEN_OVER.get()
     try:
         r = await c.post("/api/chat", json=payload)
+        if _VOICE_MODE.get() == "conversation" and _CALLS is not None:
+            _CALLS.tell(op="wake")             # else she looks every few seconds
         return Response(
             content=r.content, status_code=r.status_code, media_type="application/json"
         )
@@ -5819,6 +5852,29 @@ async def chat_send_now(
     return JSONResponse({"ok": True, "requested": True}, status_code=202)
 
 
+@app.post("/api/chat/cut")
+async def chat_cut(request: Request, _s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
+    """Conversation mode: he speaks again, so Alice needn't go on with her answer to
+    his message ``client_id``. Body: ``{client_id, heard}``; ``heard`` is what he
+    has heard of it, and stays in the chat. ``stopped: false``: this host can't end
+    a turn (that needs the daemon's half of backend/calls), so the browser just
+    doesn't read out what still comes."""
+    body = await request.json()
+    cid = str(body.get("client_id") or "") if isinstance(body, dict) else ""
+    thread = _chat_thread(_s) or None
+    if not cid or CHAT_MODE != "statussite" or _CALLS is None:
+        return {"ok": True, "stopped": False}
+    rows = await asyncio.to_thread(_last_rows, _chat_log_of(thread))
+    at = next((str(r.get("at")) for r in reversed(rows)      # their own thread, and their own message
+               if r.get("client_id") == cid and r.get("from") != "alice"), None)
+    if at is None:
+        return {"ok": True, "stopped": False}
+    draft = _LIVE.get((thread, at))
+    if draft is not None:
+        draft.cut(str(body.get("heard") or "")[-8000:])
+    return {"ok": True, "stopped": _CALLS.tell(op="cut", at=at)}
+
+
 @app.post("/api/chat/react")
 async def chat_react(
     request: Request, _s: dict[str, Any] = Depends(require_session)
@@ -5985,7 +6041,7 @@ async def chat_stream(
                             yield _thread_frame_for_client(frame + b"\n\n", thread)
 
         return StreamingResponse(
-            _with_link(thread_gen(), _activity_feed(_s)),
+            _with_link(_with_drafts(thread_gen(), thread), _activity_feed(_s)),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
         )
@@ -6040,7 +6096,7 @@ async def chat_stream(
                             yield out
 
     return StreamingResponse(
-        _with_link(_with_status_trace(gen()) if CHAT_TRACE else gen(), _activity_feed(_s)),
+        _with_link(_with_drafts(_with_status_trace(gen()) if CHAT_TRACE else gen(), None), _activity_feed(_s)),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
@@ -6621,6 +6677,70 @@ app.on_event("startup")(_voice.start_warmup)
 # the other end. Does nothing until Alice's daemon says who may call.
 CALLS_DIR = Path(os.environ.get("ALICE_CONSOLE_CALLS_DIR") or HOME / ".local/state/alice/calls")
 _CALLS_TASK: asyncio.Task | None = None
+_CALLS: Any = None                             # the calls.bridge.Bridge: Alice's daemon at the other end
+# Answers that are being written for the browser's conversation mode.
+_LIVE: dict[tuple[str | None, str], Any] = {}
+_LIVE_HUBS: dict[str | None, _ChatHub] = {}
+
+
+def _chat_log_of(thread: str | None) -> Path:
+    return CHAT_STATUS_DIR / (f".chat-{thread}.jsonl" if thread else ".chat.jsonl")
+
+
+def _last_rows(path: Path, size: int = 1 << 18) -> list[dict[str, Any]]:
+    """The end of a chat log."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(max(0, fh.seek(0, 2) - size))
+            lines = fh.read().split(b"\n")
+    except OSError:
+        return []
+    rows = []
+    for line in lines:
+        with contextlib.suppress(ValueError):
+            rows.append(json.loads(line))
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def _live_hub(thread: str | None) -> _ChatHub:
+    return _LIVE_HUBS.setdefault(thread, _ChatHub())
+
+
+def _live_answer(thread: str | None, at: str, row_id: str) -> Any:
+    from .calls.live import Draft
+
+    draft = _LIVE[thread, at] = Draft(row_id, _live_hub(thread).publish)
+
+    def over(_f: Any) -> None:
+        _LIVE.pop((thread, at), None)
+        _live_hub(thread).drafts.clear()       # its row in the chat takes over
+
+    draft.result.add_done_callback(over)
+    return draft
+
+
+async def _with_drafts(upstream: Any, thread: str | None) -> Any:
+    """Status-site's stream (whole frames) plus what Alice is saying right now."""
+    q = _live_hub(thread).subscribe()
+    done = object()
+
+    async def pump() -> None:
+        try:
+            async for frame in upstream:
+                await q.put(frame)
+        except Exception:  # noqa: BLE001 — upstream dropped; client reconnects
+            pass
+        await q.put(done)
+
+    task = asyncio.create_task(pump())
+    try:
+        while (item := await q.get()) is not done:
+            yield _sse_frame(item) if isinstance(item, dict) else item
+    finally:
+        task.cancel()
+        _live_hub(thread).unsubscribe(q)
+        with contextlib.suppress(Exception):
+            await upstream.aclose()
 
 
 async def _calls_known() -> bool:
@@ -6643,7 +6763,7 @@ async def _post_call_message(text: str, thread: str | None, client_id: str, abou
 
 @app.on_event("startup")
 async def _start_calls() -> None:
-    global _CALLS_TASK
+    global _CALLS_TASK, _CALLS
     if CHAT_MODE != "statussite" or _voice.VOICE_BACKEND == "off":
         return
     try:
@@ -6652,10 +6772,8 @@ async def _start_calls() -> None:
     except ImportError as e:                    # a console without the voice stack
         log.info("calls: not available (%s)", e)
         return
-    bridge = Bridge(CALLS_DIR, Deps(
-        post=_post_call_message,
-        chat_log=lambda t: CHAT_STATUS_DIR / (f".chat-{t}.jsonl" if t else ".chat.jsonl"),
-        server_ready=_calls_known,
+    _CALLS = bridge = Bridge(CALLS_DIR, Deps(
+        post=_post_call_message, chat_log=_chat_log_of, server_ready=_calls_known, live=_live_answer,
     ))
     _PUSH.heard = bridge.heard
     _CALLS_TASK = asyncio.create_task(bridge.run())

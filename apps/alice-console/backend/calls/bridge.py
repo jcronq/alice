@@ -187,12 +187,12 @@ class Bridge:
 
     def _new_call(self, who: Caller, **kw: Any) -> Call:
         return Call(who, self._deps, self._folder, self._signal, max_s=self._policy.max_s,
-                    phrases=self._phrases, tell=self._tell, **kw)
+                    phrases=self._phrases, tell=self.tell, **kw)
 
     def _answer(self, cid: int, who: Caller) -> None:
         self._start(self._new_call(who, call_id=cid))
 
-    def _tell(self, **msg: Any) -> bool:
+    def tell(self, **msg: Any) -> bool:
         """A word to Alice's daemon. She may be restarting, or from before this:
         then she finds a new message by looking for it every few seconds."""
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
@@ -271,7 +271,7 @@ class Bridge:
         self._spawn(go())
 
     def _write_instead(self, who: Caller, op: str = "no_line") -> None:
-        if not self._tell(op=op, person=who.id):
+        if not self.tell(op=op, person=who.id):
             log.warning("calls: and there is nobody to write to %s", who.id)
 
     async def _line_is_up(self) -> bool:
@@ -324,7 +324,7 @@ class Bridge:
                     self.call.end_soon()
                 await say(ok=self.call is not None)
             elif req.get("op") == "speak":
-                await self._speak(str(req.get("at") or ""), str(req.get("id") or ""), r, say)
+                await self._speak(req, r, say)
             elif req.get("op") == "call":
                 await self._call_out(str(req.get("to") or ""), str(req.get("opening") or ""), say)
             else:
@@ -334,21 +334,29 @@ class Bridge:
         finally:
             w.close()
 
-    async def _speak(self, at: str, row_id: str, r: asyncio.StreamReader, say: Any) -> None:
-        """Alice's answer to the message from ``at``, word by word as she writes it.
+    async def _speak(self, req: dict[str, Any], r: asyncio.StreamReader, say: Any) -> None:
+        """Alice's answer to the message from ``at``, word by word as she writes it:
+        for the call, or (``mode`` "conversation") for the browser.
 
         Lines from her daemon: ``text`` (the next few letters), ``pause`` (a
         paragraph ends, or a tool is next), ``message`` (a new message of hers
         begins), ``again`` (this one is written once more), ``elsewhere`` (from
         here on it is no longer for the phone), ``end``, ``noted`` (it is in the
         chat). It gets one: ``why`` it is over and what was ``heard``."""
-        call = self.call
-        a = await call.answer(at, row_id) if call is not None else None
+        at, row_id = str(req.get("at") or ""), str(req.get("id") or "")
+        call = self.call if req.get("mode") != "conversation" else None
+        if req.get("mode") == "conversation":
+            a = self._deps.live(req.get("thread") or None, at, row_id)
+        else:
+            a = await call.answer(at, row_id) if call is not None else None
         await say(ok=a is not None)
         if a is None:
             return
 
         async def read() -> None:
+            async def over(failed: bool) -> None:
+                await (a.close() if call is None else call.written(a, failed=failed))
+
             failed = True                      # until she says she is done
             try:
                 while line := await r.readline():
@@ -360,7 +368,7 @@ class Bridge:
                         call.say(ELSEWHERE)
                     elif "end" in m:
                         failed = False
-                        await call.written(a, failed=bool(m.get("failed")))
+                        await over(bool(m.get("failed")))
                     elif "noted" in m:
                         a.noted.set()
                     else:
@@ -369,8 +377,8 @@ class Bridge:
                                 await getattr(a, what)()
             finally:
                 a.noted.set()
-                if failed and not call.ended:
-                    await call.written(a, failed=bool(a.text))
+                if failed and not (call is not None and call.ended):
+                    await over(bool(a.text))
 
         reading = asyncio.create_task(read())
         try:

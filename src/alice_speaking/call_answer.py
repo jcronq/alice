@@ -1,13 +1,15 @@
-"""Her answer on the phone: spoken while she is still writing it.
+"""Her answer in a conversation by voice: spoken while she is still writing it.
 
-On a call the answer is simply the text of the turn. This handler passes it on to
-the web console as it comes (``speak`` on ``bridge.sock``, see
-``apps/alice-console/backend/calls/bridge.py``), which says it sentence by
-sentence. When it has been said, or was cut off, the console tells how much the
-caller has heard, and that goes into their chat as one message.
+On a call, and in the console's conversation mode, the answer is simply the text
+of the turn. This handler passes it on to the web console as it comes (``speak``
+on ``bridge.sock``, see ``apps/alice-console/backend/calls/bridge.py``), and that
+or the browser says it sentence by sentence. When it has been said, or was cut
+off, the console tells how much was heard, and that goes into the chat as one
+message.
 
 Thinking never leaves this process. If the console can't take the answer (no call
-any more), all of it goes into the chat instead.
+any more, calls switched off), all of it goes into the chat instead, where the
+browser reads it from.
 """
 
 from __future__ import annotations
@@ -38,8 +40,9 @@ _ONLY_LOOKS = frozenset({
 
 
 class CallAnswer(NullHandler):
-    def __init__(self, *, bridge: pathlib.Path, chat_log: Optional[pathlib.Path], at: str) -> None:
-        self.at = at
+    def __init__(self, *, bridge: pathlib.Path, chat_log: Optional[pathlib.Path], at: str,
+                 thread: Optional[str] = None, mode: str = "call") -> None:
+        self.at, self.thread, self.mode = at, thread, mode
         #: The caller has said more, so this turn is to end.
         self.stopped = asyncio.Event()
         #: What the turn did, for the one that takes its place.
@@ -73,7 +76,7 @@ class CallAnswer(NullHandler):
         try:
             async with asyncio.timeout(OPEN_TIMEOUT_S):
                 self._r, self._w = await asyncio.open_unix_connection(str(self._bridge))
-                self._send(op="speak", at=self.at, id=self._id)
+                self._send(op="speak", at=self.at, id=self._id, mode=self.mode, thread=self.thread)
                 if json.loads(await self._r.readline()).get("ok") is not True:
                     self._hang_up()
         except (OSError, ValueError, AttributeError, TimeoutError):
@@ -104,7 +107,7 @@ class CallAnswer(NullHandler):
     def elsewhere(self) -> None:
         """Something typed has joined the turn. What she writes from here on may
         be about that, and others may be listening: it is only written."""
-        if not self._elsewhere:
+        if not self._elsewhere and self.mode == "call":
             self._elsewhere = True
             self._send(elsewhere=True)
 
@@ -201,7 +204,9 @@ class CallAnswer(NullHandler):
         if not text.strip() or self._chat_log is None:
             return
         row = {"id": self._id, "from": "alice", "at": now_iso(), "text": text.strip(),
-               "kind": "reply", "in_reply_to": self.at, **more}
+               "kind": "reply", "in_reply_to": self.at,
+               "turn_id": self._id, "reply_index": 0,       # the browser's draft of it becomes this row
+               **more}
         try:
             with self._chat_log.open("a") as fh:
                 fh.write(json.dumps(row) + "\n")

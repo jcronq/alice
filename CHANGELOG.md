@@ -69,6 +69,9 @@ take her out of group chats. Alice on Claude was not affected.
   your own number, Gmail, and a network connection for apps you write yourself.
 - **Signal shortcuts** such as `/status` and `/recall`. For now they only work
   in the author's own setup.
+- **In the console's conversation mode** she answers what you are saying: speak
+  again while she thinks or talks, and she stops and gives one answer to all of it.
+  "Mhm" and noises don't stop her.
 - **A web console with chat and voice, and a status page.** Both are in the
   code, but the installer does not set them up yet, and they take some skill
   with Linux to run. See `docs/user/optional-features.md`. If your console is

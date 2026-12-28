@@ -973,7 +973,7 @@ def test_her_words_are_passed_on_as_she_writes_them(phone, folder):
                 assert row["text"] == "Let me check. It is locked." and row["id"] == c.asked[-1]["id"]
                 assert (row["from"], row["kind"], row["in_reply_to"]) == ("alice", "reply", AT)
                 assert k.spec.stream_partial and "spoken while you write it" in k.prompt
-            assert "answered on the phone" in phone.handled()["a.md"]     # she needn't see to that
+            assert "answered by voice" in phone.handled()["a.md"]     # she needn't see to that
             assert "missed_reply" not in phone.events
 
     asyncio.run(go())
@@ -987,6 +987,36 @@ def test_a_typed_message_is_answered_as_always(phone, folder):
         async with Console(folder) as c:
             await phone(act, more="")
             assert c.asked == [] and phone.chat() == []
+
+    asyncio.run(go())
+
+
+def test_the_browsers_conversation_mode_gets_the_same(phone, alice, folder):
+    """The same words on the same socket, and the same way to end a turn."""
+    async def act(on, kernel):
+        await write(on, "a1", "It is ", "locked.")
+        alice._calls.typed_joined()                                # it is all the console's own chat here
+        await write(on, "a2", "Anything else?")
+
+    async def cut(on, kernel):
+        await on.on_stream_delta(delta("text", "a1:0", "The front door"))
+        say(folder, op="cut", at=AT)
+        await kernel.interrupted.wait()
+
+    async def go():
+        alice._calls.listen()
+        async with Console(folder) as c:
+            k = await phone(act, more="voice_mode: conversation\nchat_thread: partner\n")
+            assert (c.asked[0]["mode"], c.asked[0]["thread"]) == ("conversation", "partner")
+            assert c.text == "It is locked.Anything else?" and "on the line" not in k.prompt
+            [row] = phone.chat("partner")
+            assert row["text"] == "It is locked. Anything else?"
+            assert (row["turn_id"], row["reply_index"]) == (c.asked[0]["id"], 0)     # takes the draft's place
+            c.result = {"why": "cut", "heard": "The front …"}
+            c.cut.set()
+            await phone(cut, name="b.md", more="voice_mode: conversation\n")
+            assert phone.chat()[0]["text"] == "The front …" and "turn_interrupted" in phone.events
+        alice._calls.close()
 
     asyncio.run(go())
 
@@ -1166,6 +1196,7 @@ def test_what_she_is_told_when_they_spoke_over_her(site):
     doc = told({"before": [], "heard": "It is …", "stayed": True}, thread="partner")
     assert '"It is …"' in doc and "haven't hung up" in doc and "said this just before" not in doc
     assert "Answer in writing" in told({"before": [], "ended": True})
+    assert "It is …" in told({"before": [], "heard": "It is …"}, voice_mode="conversation")
     assert "It is …" not in told({"before": [], "heard": "It is …"}, input="", voice_mode=None)
     for junk in (None, [], "x", {"before": None, "heard": 3}):
         told(junk)

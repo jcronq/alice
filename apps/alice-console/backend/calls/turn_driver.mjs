@@ -59,6 +59,7 @@ export class CallTurns {
     this.seq = 0;
     this.held = 0;            // samples since the last stream ended (pre-roll)
     this.quietUntil = 0;
+    this.busy = false;
     this.fx = [];
   }
 
@@ -66,7 +67,7 @@ export class CallTurns {
     this.fx = [];
     if (req.t === "draft") return {fx: [draft(req)]};
     if (!this.tm) this.tm = T.tmInit({at: req.at, words: true, windowDefaultMs: T.TM_WINDOW_CONV_MS,
-                                      wordEndMs, phone: true});
+                                      wordEndMs});
     while (this.timers.length && Math.min(...this.timers) <= req.at) {
       const due = Math.min(...this.timers);
       this.timers = this.timers.filter(x => x !== due);
@@ -83,7 +84,7 @@ export class CallTurns {
   }
 
   _dispatch(ev) {
-    const {st, effects} = T.tmStep(this.tm, ev);
+    const {st, effects} = T.tmStep(this.tm, {...ev, busy: this.busy});
     this.tm = st;
     for (const e of effects) {
       if (e.do === "arm") this.timers.push(e.at);
@@ -104,7 +105,7 @@ export class CallTurns {
   }
 
   _pcm({at, rate, b64, playing, busy}) {
-    this.tm.busy = !!busy;
+    this.busy = !!busy;
     const raw = Buffer.from(b64, "base64");
     const x = new Float32Array(raw.length >> 1);
     for (let i = 0; i < x.length; i++) x[i] = raw.readInt16LE(i * 2) / 32768;
@@ -154,6 +155,7 @@ export class CallTurns {
 
   _reply({at, key, kind, turn}) {
     this._dispatch({type: "reply_arrived", at, key, kind, ...(turn ? {turn} : {})});
+    this.tm.queued = false;   // the session keeps its own queue; much of it has been said
   }
 
   _tts_started({at}) { this._dispatch({type: "tts_started", at}); }

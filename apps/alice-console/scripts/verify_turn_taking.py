@@ -16,19 +16,19 @@ an unprompted ``kind: status`` message. No live Alice / STT / TTS / GPU.
                   messages 6 s apart on 2026-12-20)
   capture_order   two clips 1 s apart, the head's STT lands 2 s after the
                   tail's → ONE message, head first
-  supersede       a 2.8 s pause (window fires, soft send), then he carries on
-                  while Alice is thinking → the stitched text goes out as a
-                  continuation; one visible bubble; the first turn's answer
-                  (it lands after the continuation went out) is shown, marked
-                  "not read aloud", never spoken; the continuation's answer is
-  reply_before_cont  the live 2026-12-20 bug: he carries on, his words confirm
-                  it, THEN her answer to the first turn lands, then he finishes
-                  → her answer is shown and spoken (not marked), both his
-                  messages stay visible, the second is a new turn
+  adds            a 2.8 s pause (window fires, sent), then he carries on while
+                  Alice is thinking → that turn is to end (POST /api/chat/cut),
+                  what he adds goes out with what is unanswered; the first
+                  turn's answer, if it comes all the same, is shown, marked
+                  "not read aloud", never spoken; the second one's is
+  reply_before_rest  he carries on, THEN her answer to the first turn lands, then
+                  he finishes → it is out of date: marked, not spoken; both his
+                  messages stay visible and get one answer
+  live_draft      the backend streams her answer: she speaks before it is
+                  finished, he cuts in, and she is told what he had heard
   baby_cry        7 s of sustained voiced sound over her reply that every clip
                   calls noise (a crying baby) → never stops her, at most one
                   duck, nothing sent (desktop + iPhone UA)
-  soft_send       his bubble is "still listening" until the reply arrives
   short_sent      a "too short to identify" clip is sent (no held bubble)
   unknown_sent    an unrecognized voice is sent, labelled
   inherit         a short clip 3 s after a confident one goes out with
@@ -43,7 +43,7 @@ an unprompted ``kind: status`` message. No live Alice / STT / TTS / GPU.
                   TV) → ducked, then restored; she keeps talking, nothing sent
   clatter         a loud broadband burst over her (dropped pan) → the VAD never
                   starts: no duck, no stop, nothing sent
-  noise_thinking  soft send, then a noise burst while Alice thinks → no supersede;
+  noise_thinking  sent, then a noise burst while Alice thinks → nothing is cut off;
                   her answer to the first turn is spoken
   echo_quiet      the same, but the burst is quiet like Alice's own voice leaking
                   past the canceller → no barge-in, nothing sent (desktop + iPhone UA)
@@ -80,7 +80,8 @@ IPHONE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit
              "(KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1")
 LONG_REPLY = " ".join(f"Sentence number {i} of a long spoken answer that keeps going for a while." for i in range(1, 9))
 ECHO_GAIN = 0.012     # ≈ -50 dBFS: her voice leaking past the canceller
-STATE = {"think": 30.0, "reply": "Okay.", "gen": 0}
+STATE = {"think": 30.0, "reply": "Okay.", "gen": 0, "draft": ""}
+CUTS: list[dict] = []
 
 # name: (bursts [(at, len, gain)], per-clip [(text, speaker|None, delay_s)], think_s, reply, iphone)
 CASES: dict[str, dict] = {
@@ -91,14 +92,14 @@ CASES: dict[str, dict] = {
     "capture_order": dict(bursts=[(1.0, 1.4, 1), (3.4, 1.2, 1)],
                           clips=[("Yes, it was. But when you get these um", None, 2.0),
                                  ("you realise it's late.", None, 0)]),
-    "supersede": dict(bursts=[(1.0, 1.4, 1), (5.3, 1.4, 1)], think=6.0,
+    "adds": dict(bursts=[(1.0, 1.4, 1), (5.3, 1.4, 1)], think=6.0,
                       clips=[("Tell me about the trip.", None, 0), ("Especially the hotel.", None, 0)]),
     "short_sent": dict(bursts=[(1.0, 0.8, 1)], clips=[("Yes please.", {"speaker": "short", "speech_s": 0.6}, 0)]),
     "unknown_sent": dict(bursts=[(1.0, 1.6, 1)],
                          clips=[("Turn off the lights.", {"speaker": "unknown", "score": 0.3}, 0)]),
     "inherit": dict(bursts=[(1.0, 2.4, 1), (6.6, 0.7, 1)], think=0.3,
                     clips=[("Can you add milk to the list?", {"speaker": "jason", "score": 0.8}, 0),
-                           ("Thanks.", {"speaker": "short", "speech_s": 0.5}, 0)]),
+                           ("Butter too.", {"speaker": "short", "speech_s": 0.5}, 0)]),
     "status_quiet": dict(bursts=[(1.0, 1.4, 1)], think=0.5, status_at=5.0,
                          clips=[("What's the weather?", None, 0)]),
     "barge_user": dict(bursts=[(1.0, 1.4, 1), (7.5, 1.6, 1)], think=0.5, reply=LONG_REPLY,
@@ -113,14 +114,16 @@ CASES: dict[str, dict] = {
                        clips=[("Read me something long.", None, 0), ("ECHO", None, 0)]),
     "squeal_gap": dict(bursts=[(1.0, 1.0, 1), (2.9, 0.6, 1, "squeal")],
                        clips=[("Yeah, uh", None, 0), ("Yeah, yeah, yeah.", None, 0)]),
-    "reply_before_cont": dict(bursts=[(1.0, 1.4, 1), (5.3, 4.0, 1)], think=3.6,
+    "live_draft": dict(bursts=[(1.0, 1.4, 1), (9.0, 1.6, 1)], think=1.0, draft=LONG_REPLY,
+                       clips=[("Read me something long.", None, 0), ("No, something shorter please.", None, 0)]),
+    "reply_before_rest": dict(bursts=[(1.0, 1.4, 1), (5.3, 4.0, 1)], think=3.6,
                               clips=[("Tell me about the trip.", None, 0), ("And especially", None, 0),
                                      ("the hotel please.", None, 0)]),
     "baby_cry": dict(bursts=[(1.0, 1.4, 1), (7.5, 7.0, 1)], think=0.5, reply=LONG_REPLY,
                      clips=[("Read me something long.", None, 0)] + [(None, None, 0)] * 10),
     "end_undo": dict(bursts=[], clips=[]),
 }
-IPHONE_TOO = {"barge_user", "barge_noise", "echo_quiet", "supersede", "reply_before_cont", "baby_cry"}
+IPHONE_TOO = {"barge_user", "barge_noise", "echo_quiet", "adds", "reply_before_rest", "baby_cry"}
 
 
 def make_wav(path: Path, bursts: list[tuple[float, float, float]], rate: int = 48000) -> None:
@@ -150,6 +153,9 @@ def make_wav(path: Path, bursts: list[tuple[float, float, float]], rate: int = 4
         w.setsampwidth(2)
         w.setframerate(rate)
         w.writeframes(bytes(frames))
+
+
+DRAFTS: list[dict] = []      # what the stream has to say, for whoever listens
 
 
 def fake_status_site(rows: list[dict], sends: list[dict]) -> FastAPI:
@@ -186,6 +192,13 @@ def fake_status_site(rows: list[dict], sends: list[dict]) -> FastAPI:
             if gen != STATE["gen"]:       # a previous case's turn: never leaks into the next
                 pending.clear()
                 return
+            if STATE["draft"] and len(sends) and not d.get("spoken_over"):
+                text = STATE["draft"]          # a quarter of a second per sentence, and never finished
+                for i in range(1, 9):
+                    DRAFTS.append({"type": "chat.draft", "turn_id": "live", "reply_index": 0,
+                                   "text": ". ".join(text.split(". ")[:i]) + ". "})
+                    await asyncio.sleep(0.25)
+                return
             first = d["text"].split("\n")[-1][:80]
             rows.append({"from": "alice", "at": now(), "kind": "reply", "in_reply_to": row["at"],
                          "text": STATE["reply"] if STATE["reply"] != "Okay." else f"Re: {first}"})
@@ -202,9 +215,12 @@ def fake_status_site(rows: list[dict], sends: list[dict]) -> FastAPI:
     async def events():
         async def gen():
             yield b'data: {"type":"snapshot"}\n\n'
+            n = len(DRAFTS)
             while True:
-                await asyncio.sleep(15)
-                yield b": keepalive\n\n"
+                await asyncio.sleep(0.05)
+                for ev in DRAFTS[n:]:
+                    yield f"data: {json.dumps(ev)}\n\n".encode()
+                n = len(DRAFTS)
         return StreamingResponse(gen(), media_type="text/event-stream")
 
     return app
@@ -239,7 +255,8 @@ INSTRUMENT = """
 async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> list[str]:
     tag = name + ("-iphone" if iphone else "")
     fails: list[str] = []
-    STATE.update(think=case.get("think", 30.0), reply=case.get("reply", "Okay."), gen=STATE["gen"] + 1)
+    CUTS.clear()
+    STATE.update(draft=case.get("draft", ""), think=case.get("think", 30.0), reply=case.get("reply", "Okay."), gen=STATE["gen"] + 1)
     rows.clear()    # else an earlier case's bubbles, rendered late, are counted as this one's
     browser = await p.chromium.launch(headless=True, args=[
         "--no-sandbox", "--disable-dev-shm-usage", "--autoplay-policy=no-user-gesture-required",
@@ -306,13 +323,18 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
     await page.route("**/api/voice/speak", on_speak)
     await page.route("**/api/voice/speakable", on_speak)
     await page.route("**/api/chat", on_chat)
+
+    async def on_cut(route):
+        CUTS.append(json.loads(route.request.post_data or "{}"))
+        await route.continue_()
+
+    await page.route("**/api/chat/cut", on_cut)
     await _login(page, base)
     chat = page.locator("alice-chat")
     conv = chat.locator(".voice-btn.conv")
     await conv.wait_for(state="visible", timeout=10000)
     n0 = len(sends)
     vis0 = await chat.locator(".chat-bubble.jason.voice:not(.superseded):not(.voice-live)").count()
-    soft_seen = False
     t0 = time.monotonic()
     await conv.click()
 
@@ -342,9 +364,6 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
             rows.append({"from": "alice", "at": datetime.now(timezone.utc).isoformat(), "kind": "status",
                          "text": "Worker milestone: the build finished."})
             status_posted = True
-        if not soft_seen and await chat.locator(".chat-bubble.jason.soft-sent").count():
-            soft_seen = True
-            await page.screenshot(path=str(out / f"turn-{tag}-soft.png"))
         await page.wait_for_timeout(100)
     await page.screenshot(path=str(out / f"turn-{tag}.png"))
     tm = await page.evaluate("window.__tm || []")
@@ -365,35 +384,31 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
         want(texts == [f"{clips[0][0]} {clips[1][0]}"], "a trailing-off clip must wait for the rest")
     elif name == "capture_order":
         want(texts == [f"{clips[0][0]} {clips[1][0]}"], "clips must be ordered by capture start")
-    elif name == "supersede":
-        want(len(texts) == 2 and texts[0] == clips[0][0], "want the first send, then a continuation")
-        if len(texts) == 2:
-            want(texts[1].startswith('(continues your previous message: "Tell me about the trip.")\n'),
-                 "the second send must be a continuation")
-            want(texts[1].endswith(f"{clips[0][0]} {clips[1][0]}"), "continuation carries the stitched text")
-        want(visible_voice == 1, f"want one visible bubble, got {visible_voice}")
-        want(any(tm_e.get("do") == "supersede" for tm_e in tm), "no supersede effect")
-        want("Re: Tell me about the trip." not in whole, f"the superseded turn's answer was spoken: {whole}")
-        want(any("Especially the hotel" in x for x in whole), f"the continuation's answer wasn't spoken: {whole}")
-        sup = chat.locator(".chat-bubble.alice.reply-superseded")
-        want(await sup.count() >= 1, "the superseded answer isn't marked")
-        if await sup.count():
-            want("Re: Tell me about the trip." in await sup.first.inner_text(),
-                 "the superseded answer's text isn't shown")
-        want(soft_seen, "his bubble never showed as still listening")
-    elif name == "reply_before_cont":
-        want(texts == [clips[0][0], f"{clips[1][0]} {clips[2][0]}"],
-             "want the first turn, then a NEW turn (not a continuation)")
-        want(any("Re: Tell me about the trip." in x for x in whole),
-             f"her answer to the first turn wasn't spoken: {whole}")
-        want(await chat.locator(".chat-bubble.alice.reply-superseded").count() == 0,
-             "an answer that landed before the continuation was marked superseded")
+    elif name in ("adds", "reply_before_rest"):
+        first, *rest = [c[0] for c in clips]
+        want(texts == [first, " ".join(rest)], "want what he said, then what he added, each once")
+        want(len(posts) == 2 and posts[1].get("spoken_over", {}).get("before") == [first],
+             f"she isn't told what is unanswered: {posts[-1].get('spoken_over')}")
+        want([c["client_id"] for c in CUTS] == [posts[0]["client_id"]], f"want the first turn ended, once: {CUTS}")
         want(visible_voice == 2, f"want both of his messages visible, got {visible_voice}")
-        want(any(e.get("do") == "unsupersede" for e in tm), "no unsupersede effect")
+        # (Its sound may have been fetched while he was still talking.)
+        want(sum(e.get("ev") == "tts_started" for e in tm) == 1, "want one answer spoken, to all of it")
+        want(any(f"Re: {' '.join(rest)}" in x for x in whole), f"the answer to all of it wasn't spoken: {whole}")
+        sup = chat.locator(".chat-bubble.alice.reply-superseded")
+        want(await sup.count() == 1 and f"Re: {first}" in await sup.first.inner_text(),
+             "the answer that came too late isn't shown and marked")
+    elif name == "live_draft":
+        want(texts == [c[0] for c in clips], "want both messages")
+        want(len(spoken) >= 2 and spoken[0].startswith("Sentence number 1"), "she didn't speak while it was written")
+        over = posts[-1].get("spoken_over", {})
+        want(over.get("before") == [] and over.get("heard", "").startswith("Sentence number 1")
+             and over["heard"].endswith(" …") and "number 8" not in over["heard"], f"what he heard: {over}")
+        want(CUTS and CUTS[-1]["heard"] == over.get("heard"), f"the turn wasn't ended with that: {CUTS}")
+        want(any("Re: No, something shorter" in x for x in whole), f"the new answer wasn't spoken: {whole}")
     elif name == "baby_cry":
         want(not any(e.get("do") == "stop_tts" for e in tm), "the crying stopped her")
         want(sum(1 for e in tm if e.get("do") == "duck") <= 1, "ducked more than once")
-        want(not any(e.get("do") == "supersede" for e in tm), "the crying superseded a turn")
+        want(not CUTS and not any(e.get("do") == "cut" for e in tm), "the crying cut a turn off")
         want(texts == [clips[0][0]], "the crying became a message")
         want(len(spoken) + len(whole) >= 3, f"she stopped reading: {len(spoken)} chunks")
     elif name == "squeal_gap":
@@ -434,7 +449,7 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
         want(not any(e.get("do") in ("duck", "stop_tts") for e in tm), "clatter ducked / stopped her")
         want(texts == [clips[0][0]], "clatter became a message")
     elif name == "noise_thinking":
-        want(not any(e.get("do") == "supersede" for e in tm), "noise superseded the turn")
+        want(not CUTS and not any(e.get("do") == "cut" for e in tm), "noise cut the turn off")
         want(texts == [clips[0][0]], "noise became a message")
         want(any("Re: Tell me about the trip." in x for x in whole), f"her answer wasn't spoken: {whole}")
     elif name == "echo_quiet":

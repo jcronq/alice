@@ -1361,8 +1361,7 @@ export const CONV_LABELS = {
   paused: "Tap here to keep talking",
   muted: "Muted",
 };
-// ``soft``: his message went out at the end of his pause, but it's still his
-// turn until Alice's reply starts arriving: carrying on adds to it.
+// ``soft``: nothing of her answer was heard yet, so carrying on adds to it.
 export function convLabel(state, {soft = false} = {}) {
   if (state === "thinking" && soft) return "Thinking · keep talking to add more";
   return CONV_LABELS[state] || "";

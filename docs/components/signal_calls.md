@@ -285,6 +285,32 @@ if the answer was never heard: `overtaken` (they said more) or
 `unanswered` (the call ended first). Other lines say how long after the first ring
 the call was accepted and connected, and when the greeting began.
 
+## Shared with the browser
+
+The console's conversation mode and a call are the same conversation, so what
+decides it exists once:
+
+| Shared | Where |
+|---|---|
+| Whose turn it is, what cuts her off, what is agreement, what goes out | `turn-machine.js` |
+| Hearing a voice; splitting a growing answer into sentences | `chat-helpers.js` |
+| Speech to text, her voice, clean-up for the ear | `voice.py`, `stream_stt.py`, `vad.py`, `speakable.py` |
+| Her answer as the text of the turn, passed on as it is written; ending a turn; what she is told about it | the daemon's `call_answer.py` and `calls.py`, `bridge.sock`, `wake.sock` |
+
+Separate, because the two really differ: a phone's sound goes through a socket and
+Python has to play it, the browser plays by itself and gets the words as a draft on
+its live stream (`calls/live.py`). The phone waits 1.1 seconds after a finished
+sentence, the browser 2.5. The phone greets, fills silence and hangs up. On an iPhone
+the browser can't make her voice quieter while it is unclear whether you are
+interrupting. A list or table is rewritten for the ear by a model in the browser;
+on the phone that would take too long.
+
+In the browser all of this needs calls to be switched on (the two sockets), not a
+call. Without them she still answers all you said at once, but her answer is spoken
+only when it is complete, and an old turn runs to its end unheard. A console that
+reaches her with `podman exec` can't end a turn either; her answers stream there, and
+the running turn takes in what you add at its next step.
+
 ## Licence
 
 signal-call-tunnel and Signal's RingRTC, which it is built from, are

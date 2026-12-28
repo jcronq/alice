@@ -1319,6 +1319,99 @@ def test_the_console_asks_before_every_message(monkeypatch, status, body, known)
     assert asked == [("GET", "/api/chat/voice-modes")] + ([("POST", "call")] if known else [])
 
 
+# -- the browser's conversation mode: the same words, the same way to stop ----------
+
+
+@pytest.fixture
+def console(monkeypatch, tmp_path):
+    pytest.importorskip("ruamel.yaml")
+    main = importlib.import_module("backend.main")
+    monkeypatch.setattr(main, "CHAT_STATUS_DIR", tmp_path)
+    monkeypatch.setattr(main, "CHAT_MODE", "statussite")
+    monkeypatch.setattr(main, "_LIVE", {})
+    monkeypatch.setattr(main, "_LIVE_HUBS", {})
+    return main
+
+
+async def stream(main, thread, got):
+    """What a browser that is open on this thread receives."""
+    async def upstream():
+        yield b": from the status page\n\n"
+        await asyncio.sleep(60)
+
+    async for frame in main._with_drafts(upstream(), thread):
+        got.append(json.loads(frame[6:]) if frame.startswith(b"data: ") else frame)
+
+
+def test_the_browser_sees_her_answer_grow(house, console):
+    async def go():
+        async with house as h:
+            h.bridge._deps = session.Deps(None, h.log, h._server_ready, live=console._live_answer)
+            his, hers = [], []
+            readers = [asyncio.create_task(stream(console, None, his)), asyncio.create_task(stream(console, "sam", hers))]
+            r, w = await asyncio.open_unix_connection(str(h.folder / "bridge.sock"))
+            v = Voice(r, w)
+            v.send(op="speak", at="T1", id="row-1", mode="conversation", thread="sam")
+            assert await v.got() == {"ok": True}
+            for m in ({"text": "It is "}, {"text": "locked."}, {"pause": True}, {"message": True}, {"text": "The gar"},
+                      {"again": True}, {"text": "The garage too."}, {"end": True}):
+                v.send(**m)
+            assert (await v.got())["why"] == "said"
+            v.send(noted=True)
+            await until(lambda: len(hers) == 5)
+            assert [e["text"] for e in hers[1:]] == ["It is ", "It is locked.", "It is locked. The gar",
+                                                     "It is locked. The garage too."]
+            assert {(e["type"], e["turn_id"], e["reply_index"]) for e in hers[1:]} == {("chat.draft", "row-1", 0)}
+            assert his == [b": from the status page\n\n"] and console._LIVE == {}      # nobody else's business
+            for t in readers:
+                t.cancel()
+
+    run(go())
+
+
+@pytest.mark.parametrize("heard", ["", "It is …"])
+def test_he_speaks_again_in_the_browser(console, monkeypatch, tmp_path, heard):
+    told = []
+    monkeypatch.setattr(console, "_CALLS", types.SimpleNamespace(tell=lambda **m: told.append(m) or True))
+    monkeypatch.setattr(console, "_chat_thread", lambda s: s["thread"])
+    (tmp_path / ".chat.jsonl").write_text(json.dumps({"from": "jason", "at": "T1", "client_id": "c1"}) + "\n")
+    (tmp_path / ".chat-sam.jsonl").write_text(json.dumps({"from": "sam", "at": "T2", "client_id": "c2"}) + "\n")
+
+    def cut(thread, **body):
+        async def json_():
+            return {"heard": heard, **body}
+
+        return console.chat_cut(types.SimpleNamespace(json=json_), {"thread": thread})
+
+    async def go():
+        got = []
+        reader = asyncio.create_task(stream(console, None, got))
+        draft = console._live_answer(None, "T1", "row-1")
+        assert await cut("sam", client_id="c1") == {"ok": True, "stopped": False}       # not Sam's message
+        assert told == [] and not draft.result.done()
+        assert await cut("", client_id="c1") == {"ok": True, "stopped": True}
+        assert told == [{"op": "cut", "at": "T1"}]
+        assert draft.result.result() == {"why": "cut", "heard": heard}
+        await draft.feed("too late")
+        await asyncio.sleep(0.05)
+        assert [e["type"] for e in got[1:]] == ([] if heard else ["chat.draft_cancel"])  # what he heard stays
+        monkeypatch.setattr(console, "CHAT_MODE", "podman-exec")
+        assert (await cut("", client_id="c1"))["stopped"] is False                       # can't end a turn there
+        reader.cancel()
+
+    run(go())
+
+
+@pytest.mark.parametrize("raw,note", [
+    (None, []), ("x", []), ({"before": 3}, []), ({"before": [], "heard": ""}, ["before anything"]),
+    ({"before": ["is it locked"], "heard": "It is …"}, ["It is …", "is it locked"]),
+])
+def test_what_he_spoke_over_reaches_her_without_a_status_page_too(console, raw, note):
+    text = console._podman_prompt("and the garage", None, voice=True, spoken_over=console._spoken_over(raw))
+    assert text.endswith("and the garage") and all(n in text for n in note)
+    assert bool(note) or "answer" not in text.split("\n")[-2]
+
+
 # -- how long a call lasts -----------------------------------------------------
 
 
