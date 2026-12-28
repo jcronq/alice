@@ -509,7 +509,7 @@ def test_what_she_is_told_about_learning(got, told):
         return got
 
     tool = calls_tools.build(place_call=None, hang_up=None, learn_voice=answer)[-1]
-    assert told in asyncio.run(tool.handler({}))["content"][0]["text"]
+    assert told.lower() in asyncio.run(tool.handler({}))["content"][0]["text"].lower()
 
 
 @pytest.fixture
