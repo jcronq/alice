@@ -262,6 +262,13 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
           s && !s.stale ? el("span", { class: "voice-tag voice-tag--current", text: "Enrolled" }) : null,
         ]),
         el("p", { class: "muted voice-meta", text: status }),
+        s && s.phone ? el("p", { class: "muted voice-meta speaker-phone" }, [
+          `Also learned on the phone, ${String(s.phone.enrolled_at || "").slice(0, 10)} · `,
+          `${Math.round(s.phone.speech_s || 0)} s, only used on calls `,
+          el("button", { class: "btn-link btn-danger speaker-phone-delete", type: "button",
+            text: "Delete", "aria-label": `Delete what was learned of ${display} on the phone`,
+            onclick: () => deletePhone(name, display) }),
+        ]) : null,
       ]);
       if (enrolling && enrolling.name === name) c.appendChild(enrollPanel());
       else {
@@ -384,6 +391,15 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
     const r = await fetch(`/api/voice/speakers/${encodeURIComponent(name)}`,
       { method: "DELETE", credentials: "same-origin" });
     if (r.ok) flash(true, `Deleted ${display}'s voice enrollment.`);
+    else flash(false, "Delete failed: " + r.status);
+    await loadSpeakers();
+  }
+
+  async function deletePhone(name, display) {
+    if (!window.confirm(`Delete what Alice learned of ${display}'s voice on the phone? The enrollment from the console stays.`)) return;
+    const r = await fetch(`/api/voice/speakers/${encodeURIComponent(name)}/phone`,
+      { method: "DELETE", credentials: "same-origin" });
+    if (r.ok) flash(true, `Deleted what was learned of ${display} on the phone.`);
     else flash(false, "Delete failed: " + r.status);
     await loadSpeakers();
   }

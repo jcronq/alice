@@ -139,7 +139,8 @@ breaks, the time limit or the console being stopped.
 - Nothing is recorded. The sound is never written to disk: the recogniser gets
   each sentence through a file in memory, deleted straight after. When the call is over,
   nothing of it is left once your last words are written down. Calls are kept
-  out of the console's clip log and don't train voice recognition.
+  out of the console's clip log and don't train voice recognition, except when somebody
+  asks her to learn their voice; then she keeps a voiceprint (below).
 - A phone can be on speaker. So during a call she behaves as in a shared voice
   session: no private notes, no note search, the public soul page, and no "yes"
   from a garbled sentence for anything important. Recognising a voice (below)
@@ -195,54 +196,76 @@ with each sentence who said it, and the chat shows the same name:
 
 | She is told | When | What she does with it |
 |---|---|---|
-| the name | a sure match (0.60 or more) | may use it; greets somebody who is new on this call |
-| probably the name | 0.48 to 0.60 | doesn't say it as if she knew |
-| a voice she doesn't know | below that | takes more care, doesn't guess |
-| somebody on Sam's phone | less than a second of speech, nobody enrolled, or not ready in time | the same; it is never taken for Sam |
+| the name | sure: what this voice has said so far on the call matches at 0.70 or more | may use it; greets somebody who is new on this call |
+| probably the name | 0.48 to 0.70 (from 0.52 once it has said 4 s, 0.56 after 10 s) | doesn't say it as if she knew |
+| a voice she doesn't know | 4 s of speech or more, and under 0.30 (0.36 after 10 s) | takes more care, doesn't guess |
+| somebody on Sam's phone | anything else: too little said, in between, nobody enrolled, or not ready in time | the same; it is never taken for Sam |
 
 Two people in one sentence become two lines, each with its name.
 
-It is the console's own voice recognition, with other limits because everybody
-scores lower over a phone (`speaker.PHONE`). It runs while the words are being
-transcribed and may take 0.1 s longer than they do; then the message goes out
-without a name. Calls teach it nothing: no sound and no voiceprint is kept, and
-voices nobody enrolled are not collected. The console's score file gets the numbers.
+**A voice is judged on the whole call, not sentence by sentence** (`calls/voices.py`). A
+short sentence over a phone sounds too little like a voiceprint made at the console.
+But everybody on a call speaks into the same phone, so two sentences of it are easy to
+compare. Sentences that are alike count as one voice, and its name is decided on all it
+has said. Somebody who takes over the phone starts from nothing.
+
+It runs while the words are being transcribed (about 0.05 s for 3 s of speech, 0.1 s for
+30 s) and may take 0.1 s longer than they do; then the message goes out without a name.
+The voices of a call are kept in memory until it is over. Calls teach it nothing, unless
+somebody asks (below), and voices nobody enrolled are not collected. The console's score
+file gets the numbers.
 
 ### How sure it is
 
-Measured with 28 computer voices enrolled as with the console's microphone and then
-heard through a simulated room, a phone's noise suppression and Opus as Signal sets
-it. Households of four, one person speaking:
+Measured on 108 made-up calls that the limits were not set on: households of four
+computer voices, 12 sentences of 1 to 10 s, a simulated room, a phone's noise
+suppression, Opus as Signal sets it. Each voice sounds different on the phone than at the
+console, as real ones do. "Before" is each sentence by itself. Share of the sentences:
 
-| Phone | 2.5 s of speech or more: right name / probably | 1.5 to 2.5 s | A guest given a name |
-|---|---|---|---|
-| at the ear | 100% / 0% | 97% / 3% | 4% |
-| on speaker, 1 m | 98% / 2% | 58% / 31% | 1% |
-| on speaker, 3 m | 56% / 30% | 11% / 38% | under 1% |
-| on speaker, 4 m, loud echo | 5% / 17% | 0% / 6% | 0% |
+| | Phone | right name | probably right | "unknown voice" | nothing said |
+|---|---|---|---|---|---|
+| **The owner**, before | at the ear | 51% | 25% | 23% | 0% |
+| now | | 64% | 22% | 0% | 15% |
+| before | on speaker, 1 m | 29% | 25% | 45% | 0% |
+| now | | 28% | 33% | 1% | 38% |
+| before | on speaker, 3 m | 16% | 21% | 63% | 0% |
+| now | | 6% | 31% | 4% | 58% |
 
+| Who else speaks (all three phones) | gets a name for sure: before / now | "probably": before / now |
+|---|---|---|
+| a guest | 0.2% / 0% | 2% / 2% |
+| the guest most like the owner | 1.7% / 0.5% | 10% / 9% |
+| a voice made two thirds of the owner's | 19% / 16% | 23% / 32% |
+| the last one, after the owner has spoken | 20% / 18% | 22% / 33% |
+
+- **A guest with somebody's name is worse than an owner who is only "probably".** So the
+  limits are as strict as it takes for a wrong name to be no more frequent than before.
+  That is why the right name isn't given more often either; what is gone is
+  "unknown voice".
 - One enrolled person was practically never taken for another.
-- Two people in one sentence were told apart 50 to 70% of the time at the ear, about
-  half the time at 1 m and a fifth at 3 m. Otherwise it is one name or none, so a
-  name doesn't prove that every word was that person's.
-- **Computer voices are easier to tell apart than relatives, and always sound the
-  same.** Real numbers will be worse, above all for guests of the same sex and for
-  children. Repeat it with `apps/alice-console/scripts/call_voice_eval.py`.
+- A close relative can still get the name. Computer voices say little about real
+  relatives or children. Repeat it with `apps/alice-console/scripts/call_voice_eval.py`.
 
 ### If it isn't sure often enough
 
-First put the phone nearer. An enrolment made over the phone also helps, but only
-for a phone across the room: at 3 m the right name went from 56% to 73% with an
-enrolment from 1 m and to 82% with one from 3 m. At the ear and at 1 m the
-console's enrolment is as good.
+First put the phone nearer. Then let her learn how you sound on the phone.
 
-Enrolling on a call **doesn't exist yet**. It should go like this: the person asks
-for it, or she offers it once; she says what is kept (a voiceprint, no sound) and
-asks that person, by name, for a yes of their own, which nobody else can give. They
-talk for about a minute, alone, with the phone where it usually is. The sentences
-have to match each other, as in the console. The result is averaged with their
-voiceprint from the console, if there is one, and she tells them where to delete it
-(Config → Voice).
+**Learning a voice on a call.** Say, on a call from your own phone: "Alice, please learn
+my voice." You have to be enrolled in the console first (Config → Voice), because that
+shows it is you. She says that she begins, then you talk for about 20 seconds, at least
+four sentences, with the phone where it usually is. She tells you what came of it.
+
+- She does it only when asked, never by herself, and only for the person whose phone it is.
+  A voice that is somebody else's, or that she doesn't know, is turned down. What she
+  hears has to match your voiceprint from the console, or nothing is kept.
+- She keeps a voiceprint (a row of numbers), no sound, next to the one from the
+  console, and uses it only on calls. If the call ends before you heard that it worked,
+  nothing is kept. "Stop" or "never mind" while she is learning: nothing either.
+- **To delete it**: console, Config → Voice, your name, "Also learned on the phone",
+  Delete. The one from the console stays. Deleting the person deletes both.
+- In the test the owner's sentences on another day then got the right name 40% of the time
+  instead of 31%, and "probably" 33% instead of 28%. Wrong names stayed under what they
+  were before.
 
 ## Switching it on
 
@@ -387,18 +410,36 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 The console's log has one line per answer, with times and never words:
 
 ```
-calls: times {"turn": 1, "pause_ms": 1130, "words_ms": 210, "post_ms": 12, "wake_ms": 15, "think_ms": 2620, "voice_ms": 320, "floor_ms": 3, "total_ms": 4310}
+calls: times {"turn": 1, "pause_ms": 1130, "words_ms": 210, "post_ms": 12, "wake_ms": 15, "think_ms": 2620, "voice_ms": 320, "floor_ms": 3, "quiet_ms": 40, "total_ms": 4350, "way_ms": 410, "way": "echo", "heard_ms": 4760}
 ```
 
 | Step | From … to … |
 |---|---|
-| `pause` | their last word … their turn is over |
+| `pause` | the end of their voice … their turn is over |
 | `words` | … the whole sentence is transcribed |
 | `post` | … it is in the chat |
 | `wake` | … Alice's turn begins |
 | `think` | … the first sentence of her answer is written |
 | `voice` | … it is made into sound |
 | `floor` | … the first sound: nobody else is talking |
+| `quiet` | … something can be heard in it: speech begins with a little silence |
+
+`total_ms` is what passes on this machine. The caller waits longer, because the sound
+is under way to them and back: `way_ms`, and `heard_ms` is both together. `way` says
+how that is known:
+
+- `echo`: measured, phones included. On speaker some of her voice comes back, and the
+  delay is the way. No sound is kept for it.
+- `network`: from WebRTC's numbers, if signal-call-tunnel passes them on. It leaves out
+  what the phone itself needs; with a Bluetooth headset or in a car that is a lot.
+- `least`: not known. 200 ms is what two of these programs need without any network
+  between them; at home it is little more. Over a mobile line or a VPN 350 ms are usual,
+  and 600 to 750 when the line stalls now and then, because both sides then hold
+  the sound back to play it evenly.
+
+`since_ms` is there if they said more before she could answer: the wait from the first
+of what they said that got no answer. `late_ms` means that what they said has
+waited so long for a busy console. When the call is over, a line `calls: way {…}` sums up.
 
 `filler_after_ms` is there if she said something short meanwhile, and `not_said`
 if the answer was never heard: `overtaken` (they said more) or
@@ -460,7 +501,7 @@ It is `"call_wait_ms"` in the same `voice.json`, 200 to 3000, and counts from th
 call. Without the quick one (below) it is never less than 800: each turn then is work the
 big one begins on. A sentence that is left open waits longer whatever is set.
 
-A pause is known by voice detection after 0.2 s. Then the recogniser hears the sentence
+A pause is known by voice detection after 0.16 s. Then the recogniser hears the sentence
 through once more and the whole of it is transcribed, so that nothing is left to do
 when the turn is over. If you go on, that is thrown away. If your voice is there again when
 the time is up, but its words aren't yet, she waits for them, up to 1.5 s.
@@ -492,6 +533,22 @@ the console's log says so. It uses the console's own Claude login (as reading al
 | Can | talk, promise to look into something, take a promise back, say goodbye and hang up | everything she can do on a call today |
 | Answers with | one or two sentences | nothing, or `<say>` (spoken), `<page>` (what the quick one goes by from now on), `<hint>` (for its next two answers) |
 
+**She begins before you have finished.** In every pause of 0.16 s or more the quick one is
+asked with the words heard so far, and the sound of her first two sentences is made. When
+your turn is over that answer is used, if nothing changed: the same words (capitals,
+commas and "uh" don't matter; whether it is a question does), what she knows is the same,
+and she would trust your voice at least as much as the one she took it for. Otherwise it is
+thrown away and she starts again, at most four times per turn. Until your turn is over
+nobody hears of it: it isn't in the chat, Alice isn't told, and nothing in it counts as a
+promise.
+
+**She may take her turn too soon.** Go on talking and she is quiet. In the first second
+of an answer any voice silences her, before a word is known, and she goes on if it was
+nothing. If less than a second of her answer had been heard, and not all of it, it never
+was: what you said before and after the pause becomes one message with one answer, and what
+she had begun to say isn't in the chat and promises nothing. If somebody else goes on,
+that is a message of its own.
+
 What code sees to, whatever the models write:
 
 - **One voice.** What Alice wants said waits until nobody is talking. If you speak over it
@@ -511,7 +568,9 @@ What code sees to, whatever the models write:
   minute. The console's log says so.
 
 The log has a line for each answer, without words:
-`calls: quick {"turn": 3, "word_ms": 540, "sentence_ms": 760, "all_ms": 840, "marks": ["ASK"]}`.
+`calls: quick {"turn": 3, "word_ms": 540, "sentence_ms": 760, "all_ms": 840, "ahead_ms": 410, "thrown": 1, "marks": ["ASK"]}`.
+`ahead_ms`: so long before your turn was over she had begun on this answer (left out if she
+hadn't). `thrown`: so many answers begun in the pauses before were for nothing.
 In the chat her rows carry `by: quick`.
 
 It costs more: every turn is answered twice.

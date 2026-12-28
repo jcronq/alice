@@ -74,8 +74,9 @@ class Turns:
         return say["items"], say["next"]
 
     async def pcm(self, pcm16: bytes, rate: int, playing: bool, busy: bool,
-                  voice: bool | None = None, talking: bool = False) -> list[dict[str, Any]]:
-        return await self.ask("pcm", rate=rate, playing=playing, busy=busy, voice=voice, talking=talking, b64=base64.b64encode(pcm16).decode())
+                  voice: bool | None = None, talking: bool = False, sure: bool = False) -> list[dict[str, Any]]:
+        return await self.ask("pcm", rate=rate, playing=playing, busy=busy, voice=voice, talking=talking, sure=sure,
+                              b64=base64.b64encode(pcm16).decode())
 
     async def close(self) -> None:
         if self._p.returncode is None:

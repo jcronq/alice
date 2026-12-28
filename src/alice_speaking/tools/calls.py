@@ -1,4 +1,4 @@
-"""``call_person`` and ``end_call``: Alice on the phone.
+"""``call_person``, ``end_call`` and ``learn_voice``: Alice on the phone.
 
 Only there when calls are switched on. The rules (who, when, how often) are in
 :mod:`alice_speaking.calls`; the console checks the list of people again.
@@ -12,13 +12,39 @@ from claude_agent_sdk import SdkMcpTool, tool
 
 PlaceCall = Callable[[str, str, bool], Awaitable[tuple[bool, str]]]
 HangUp = Callable[[], Awaitable[bool]]
+LearnVoice = Callable[[bool], Awaitable[dict[str, Any]]]
+
+_LEARNING = {
+    "begins": (
+        "They are being told right now, by the phone itself, that you'll learn their voice from what "
+        "they say next. Don't repeat that; say one easy thing, a question for example, so that they talk. When "
+        "it is done, or didn't work, they are told that in the same way; don't say so yourself."
+    ),
+    "listening": "You are at it already: {heard_s} of about 20 seconds heard. They will be told when it is done.",
+    "stopped": "Stopped. Nothing was kept. Tell them so.",
+}
+_NOT_LEARNING = {
+    "not_enrolled": (
+        "their voice isn't enrolled in the console yet, and that comes first, because it shows that it is "
+        "them. They can do it under Config, Voice"
+    ),
+    "unclear": (
+        "the request wasn't clear enough to be sure of it. If that is what they want, ask them to say, in one "
+        'sentence and on their own: "Please learn my voice."'
+    ),
+    "not_them": (
+        "that didn't sound like the person whose phone this is, and you only learn their voice. Others "
+        "can enroll in the console, under Config, Voice"
+    ),
+    "not_now": "that only works on a call, for somebody who has just asked for it",
+}
 
 
 def _ok(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}]}
 
 
-def build(*, place_call: PlaceCall, hang_up: HangUp) -> list[SdkMcpTool[Any]]:
+def build(*, place_call: PlaceCall, hang_up: HangUp, learn_voice: LearnVoice) -> list[SdkMcpTool[Any]]:
     @tool(
         name="call_person",
         description=(
@@ -77,7 +103,32 @@ def build(*, place_call: PlaceCall, hang_up: HangUp) -> list[SdkMcpTool[Any]]:
             return _ok("Hanging up as soon as you have finished speaking.")
         return _ok("There is no call to end.")
 
-    return [call_person, end_call]
+    @tool(
+        name="learn_voice",
+        description=(
+            "On a call from their own phone, learn how the person talking to you sounds over the "
+            "phone, so that you recognise them better on calls. Only when they have just asked for it "
+            'in so many words ("learn my voice"). Never because it would be '
+            "useful, never for somebody else, and not if you aren't sure that they said it: ask then. "
+            "It keeps a voiceprint, no sound, and lets nobody do more than before. `stop`: they have "
+            "changed their mind while you are learning."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {"stop": {"type": "boolean", "description": "Stop learning; nothing is kept."}},
+        },
+    )
+    async def learn_voice_(args: dict) -> dict:
+        stop = args.get("stop") is True
+        got = await learn_voice(stop)
+        if got.get("ok") is True and got.get("state") in _LEARNING:
+            return _ok(_LEARNING[got["state"]].format(heard_s=got.get("heard_s", 0)))
+        if stop:
+            return _ok("You aren't learning a voice at the moment, so there is nothing to stop. What was "
+                       "learned before can be deleted in the console, under Config, Voice.")
+        return _ok(f"Not learned: {_NOT_LEARNING.get(str(got.get('error')), 'the console did not answer')}.")
+
+    return [call_person, end_call, learn_voice_]
 
 
-__all__ = ["HangUp", "PlaceCall", "build"]
+__all__ = ["HangUp", "LearnVoice", "PlaceCall", "build"]

@@ -37,6 +37,7 @@ try:
     voice = importlib.import_module("backend.voice")
     speaker = importlib.import_module("backend.speaker")
     audio = importlib.import_module("backend.calls.audio")
+    delay = importlib.import_module("backend.calls.delay")
     bridge = importlib.import_module("backend.calls.bridge")
     session = importlib.import_module("backend.calls.session")
     answer = importlib.import_module("backend.calls.answer")
@@ -565,6 +566,8 @@ def test_what_they_add_while_she_thinks_is_answered_with_the_rest(house, hears, 
             await until(lambda: answers(spoken))
             await asyncio.sleep(0.5)
             assert answers(spoken) == ["All locked."]
+            [m] = h.bridge.call.metrics                                # they have waited since the first question
+            assert m["since_ms"] > m["heard_ms"] + 1000
             await more(h, hears, "thanks and good night")
             assert h.about[3] == {"before": []}                        # all of that was answered
 
@@ -687,8 +690,8 @@ def test_a_pause_is_known_at_once_and_a_crackle_does_not_end_it():
     for i in range(37):
         ear._window(loud if i > 8 else np.zeros(512, "<i2"), -120)
         out.append(ear.talking)
-    # Known as a voice in the third window. A gap in the middle of a word is none; 0.2 s is.
-    assert out == [False] * 11 + [True] * 18 + [False] * 7 + [True]
+    # Known as a voice in the third window. A gap in the middle of a word is none; 0.16 s is.
+    assert out == [False] * 11 + [True] * 16 + [False] * 9 + [True]
 
 
 @pytest.mark.parametrize("wait,takes", [(400, 0.8), (1300, 1.3)])       # alone, the big one waits 0.8 s at least
@@ -1121,6 +1124,51 @@ def test_speech_begins_with_a_short_piece_and_never_asks_a_model(monkeypatch, te
     assert got == pieces if pieces else ("*" not in " ".join(got) and "percent" in " ".join(got))
 
 
+def test_they_wait_from_the_end_of_their_voice_not_of_the_word():
+    x = np.concatenate([tone(1.0), tone(0.5) * 0]).astype("float32")[::3] / 32768        # 16 kHz
+    x += np.random.default_rng(1).normal(0, 1e-3, len(x)).astype("float32")
+    assert abs(delay.voice_end(x, 1.18) - 1.0) < 0.03        # as the recogniser times it
+    assert abs(delay.voice_end(x, 0.9) - 1.0) < 0.03
+    assert delay.voice_end(x[:16000], 1.0) == pytest.approx(1.0, abs=0.03)
+    noise = np.random.default_rng(1).normal(0, 0.1, 24000).astype("float32")
+    assert delay.voice_end(noise, 1.1) == pytest.approx(1.1, abs=0.03)       # never quiet: the word counts
+
+
+def test_the_way_is_known_from_her_echo():
+    """Her voice comes back quietly, 0.42 s later, under the caller's own; and with no
+    echo nothing is claimed."""
+    rng = np.random.default_rng(4)
+    n, part = 48000 * 24, audio.FRAME // audio.FRAMES
+
+    def talk(seed):
+        r = np.random.default_rng(seed)
+        syllables = np.repeat(r.uniform(0, 1, n // 7200 + 1) ** 2, 7200)[:n]
+        return np.convolve(r.normal(0, 1, n), np.ones(6) / 6, "same") * syllables * 6000
+
+    hers, his = talk(1), talk(2) * (np.arange(n) % (48000 * 8) > 48000 * 6)
+    hers[his != 0] = 0
+    for echo in (0.1, 0.0):
+        back = his * 0.5 + np.roll(hers, int(0.42 * 48000)) * echo + rng.normal(0, 20, n)
+        way = delay.Way()
+        for i in range(0, n - part, part):
+            if way.hear(back[i:i + part].astype("<i2"), hers[i:i + part].astype("<i2")):
+                way.learn()
+        assert (way.echo_ms is not None and abs(way.echo_ms - 420) <= 20) if echo else way.echo_ms is None
+    assert way.ms() == (delay.LEAST_MS, "least")
+
+
+def test_a_late_console_is_noticed(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(delay.time, "monotonic", lambda: now[0])
+    clock = delay.Clock()
+    for _ in range(50):
+        now[0] += 0.01
+        assert clock.due(480) == pytest.approx(now[0]) and clock.late < 0.001
+    now[0] += 0.3                                            # blocked, then all of it at once
+    clock.due(480)
+    assert clock.late == pytest.approx(0.29, abs=0.001)
+
+
 def test_every_step_is_measured_and_no_word_is_logged(house, monkeypatch, caplog):
     caplog.set_level(logging.DEBUG)
 
@@ -1134,8 +1182,11 @@ def test_every_step_is_measured_and_no_word_is_logged(house, monkeypatch, caplog
             await h.speaks("It is locked.")
             await until(lambda: h.bridge.call.metrics)
             [m] = h.bridge.call.metrics
-            steps = [f"{k}_ms" for k in ("pause", "words", "post", "wake", "think", "voice", "floor")]
-            assert set(steps) <= set(m) and abs(sum(m[k] for k in steps) - m["total_ms"]) <= 7
+            steps = [f"{k}_ms" for k in ("pause", "words", "post", "wake", "think", "voice", "floor", "quiet")]
+            assert set(steps) <= set(m) and abs(sum(m[k] for k in steps) - m["total_ms"]) <= 8
+            assert m["way"] == "least" and m["heard_ms"] == m["total_ms"] + m["way_ms"]
+            h.bridge.call.path_news("stats:rtt=90,buffer=60,jitter=5,lost=0.5")
+            assert h.bridge.call._way.ms() == (290, "network")
 
     run(go())
     assert "calls: times" in caplog.text and "voice test" not in caplog.text and "locked" not in caplog.text
@@ -2203,7 +2254,7 @@ def test_names_on_a_call(house, enrolled, tmp_path):
 
     run(go())
     assert house.voices == [{"speaker": "robin"}, {"speaker": "kate", "speaker_new": "kate"},
-                            {"speaker": "kate"}, {"speaker": "unknown"}]
+                            {"speaker": "kate"}, {}]          # too little to say that nobody knows them
     # Nothing learned, nobody collected, no sound.
     assert speaker.SPEAKERS_FILE.read_bytes() == enrolled
     assert not (tmp_path / "clips").exists() and not list(tmp_path.glob("**/*cluster*"))
@@ -2238,12 +2289,12 @@ def test_nobody_enrolled_means_nobody_is_compared(house, monkeypatch):
     assert house.voices == [{}]
 
 
-def hear(x, mode):
+def hear(x, mode, judge=None):
     """A sentence through the recogniser that calls and the browser share."""
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
         f.write(voice.wav_bytes(audio.to_stt(x).astype("float32") / 32768, 16000))
     t0 = time.monotonic()
-    out = asyncio.run(voice.transcribe_file(Path(f.name), ".wav", 1, json.dumps({"mode": mode})))
+    out = asyncio.run(voice.transcribe_file(Path(f.name), ".wav", 1, json.dumps({"mode": mode}), judge))
     return out, time.monotonic() - t0
 
 
@@ -2260,12 +2311,11 @@ def test_the_name_may_take_a_tenth_of_a_second_longer():
 def test_a_name_that_isnt_there_is_left_out(house, enrolled, sems, monkeypatch, how):
     wait_s = voice.CALL_NAME_WAIT_S if how == "broken" else 0.1
 
-    def identify(*_a, **_kw):
+    def judge(*_a):
         if how == "broken":
             raise RuntimeError("no model")
         time.sleep(1.0)
 
-    monkeypatch.setattr(speaker, "identify", identify)
     monkeypatch.setattr(voice, "CALL_NAME_WAIT_S", wait_s)
     t0 = time.monotonic()
     waited = []
@@ -2278,19 +2328,9 @@ def test_a_name_that_isnt_there_is_left_out(house, enrolled, sems, monkeypatch, 
         return out
 
     monkeypatch.setattr(voice.asyncio, "wait", wait)
-    out, _ = hear(tone(1.6, ROBINS), "call")
+    out, _ = hear(tone(1.6, ROBINS), "call", judge)
     assert out["text"] and max(waited) < 0.3 and time.monotonic() - t0 < 3
     assert session.Voices("robin").who([{"token": out["voice_token"]}], out["text"]) == {}
-
-
-@pytest.mark.parametrize("score,browser,phone", [
-    (0.95, "kate", "kate"), (0.61, "probably:kate", "kate"), (0.59, "probably:kate", "probably:kate"),
-    (0.49, "unknown", "probably:kate"), (0.4, "unknown", "unknown")])
-def test_one_recogniser_with_bars_for_each_kind_of_sound(house, enrolled, sems, monkeypatch, score, browser, phone):
-    monkeypatch.setattr(speaker, "score_all", lambda _e, people: {k: score if k == "kate" else 0.1 for k in people})
-    for mode, want in (("conv", browser), ("call", phone)):
-        out, _ = hear(tone(3.5, KATES), mode)
-        assert out["speaker"]["speaker"] == want, mode
 
 
 def test_who_spoke_when_a_message_has_several_sentences(house, enrolled):
@@ -2299,8 +2339,8 @@ def test_who_spoke_when_a_message_has_several_sentences(house, enrolled):
         return session.Voices("robin", "Robin").who(tokens, "hi").get("speaker")
 
     assert who("kate", "kate") == who("kate", "short") == "kate"
-    assert who("kate", "unknown") == "probably:kate"
-    assert who("kate", "robin") == "unknown"
+    assert who("kate", "probably:kate") == "probably:kate"
+    assert who("kate", "unknown") == who("kate", "robin") == "unknown"
     assert who("short") is None and who() is None
 
 

@@ -22,8 +22,10 @@ take her out of group chats. Alice on Claude was not affected.
 
 - **She knows who is speaking on a call.** If people have enrolled their voices in
   the console, she hears who on the phone said what, and the chat shows it. It works
-  well near the phone and less well across a room. It changes nothing about what she
-  may say on a call.
+  well near the phone and less well across a room. She goes by all that a voice has said
+  on the call, and speaks of an unknown voice only when she has heard enough of it. Say "learn
+  my voice" on a call and she learns how you sound on the phone; delete it under Config →
+  Voice. None of it changes what she may say on a call.
 - **She stops when you speak.** On a call and in conversation mode your first real word
   stops her, while you are still speaking. "Mhm" doesn't. A setting makes her stop at any
   voice instead, or only after two words (`docs/components/signal_calls.md`).
@@ -33,7 +35,8 @@ take her out of group chats. Alice on Claude was not affected.
   she calls. If you say nothing, she begins after two and a half seconds.
 - **Quicker answers on a call (experimental, off).** With `"quick": true` under
   `speaking.calls` a quick model answers at once, while Alice listens, looks things up and
-  corrects it. See `docs/components/signal_calls.md`.
+  corrects it. It begins on its answer while you pause, before it is clear that you have
+  finished. See `docs/components/signal_calls.md`.
 - **Minutes after a call.** About a minute after a phone call she writes you on Signal what
   was decided, found out and left open, if there was anything. `"minutes": false` under
   `speaking.calls` switches it off.

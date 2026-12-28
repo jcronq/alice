@@ -31,7 +31,7 @@ ECHO_PCT = 90                # …then this percentile
 ECHO_MEMORY = 150            # of so many windows (5 s)
 UNSURE = 10                  # windows: one is learned from only if no voice began so soon after
 OVER = 40                    # windows without a voice, and the caller has finished
-PAUSE_S = 0.2                # no voice for so long: they have paused
+PAUSE_S = 0.16               # no voice for so long: they have paused
 ECHO_LAG = (3, 16)           # windows from her sound being sent to its coming back: 0.1 to 0.5 s
 HERS_DB = -35.0              # quieter than that nothing of her comes back
 
@@ -75,6 +75,11 @@ class Ear:
             began |= self._window(to_stt(self._buf[:n]), hers)
             self._buf = self._buf[n:]
         return began
+
+    @property
+    def pausing(self) -> bool:
+        """Has the voice just stopped, and may it be a pause?"""
+        return self.talking and self._silent > 1
 
     def was_hers(self) -> None:
         """What began was nobody: learn from it."""

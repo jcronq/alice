@@ -188,6 +188,25 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
         if "embedding" in listing:
             fails.append("speaker listing leaks embeddings")
 
+        # Learned on a call as well (calls/learn.py): a line of its own, deleted on its own.
+        d = json.loads(store.read_text())
+        d["phone"] = {"katie": {**d["speakers"]["katie"], "speech_s": 24.0}}
+        store.write_text(json.dumps(d))
+        await page.reload()
+        await open_speakers(page)
+        line = page.locator('.speaker-card[data-speaker="katie"] .speaker-phone')
+        if "Also learned on the phone" not in await line.inner_text():
+            fails.append(f"phone voiceprint: {await line.inner_text()!r}")
+        await page.screenshot(path=str(out / "speakers-phone.png"), full_page=True)
+        await page.set_viewport_size(vlb.PHONE)
+        await page.screenshot(path=str(out / "speakers-phone-narrow.png"))
+        await page.set_viewport_size({"width": 1280, "height": 900})
+        await line.locator("button").click()
+        await line.wait_for(state="detached", timeout=5000)
+        d = json.loads(store.read_text())
+        if d["phone"] or "katie" not in d["speakers"]:
+            fails.append("deleting what was learned on the phone")
+
         await open_tab(page, 'chat')
         chat = page.locator("alice-chat")
         await chat.locator(".voice-btn.mic").wait_for(state="visible", timeout=10000)

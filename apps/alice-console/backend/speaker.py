@@ -27,8 +27,7 @@ Policy:
     unreliable, so the clip is not identified (PTT sends it tagged; the
     conversation mode treats it like an unknown voice)
   * best score ≥ THRESHOLD → that speaker, else "unknown"
-  * the same for Signal calls, with bars for phone sound (PHONE); nothing is
-    learned or collected there
+  * Signal calls are judged over the whole call instead (calls/voices.py)
 """
 from __future__ import annotations
 
@@ -45,7 +44,7 @@ import threading
 import time
 import wave
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Protocol
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -70,21 +69,6 @@ THRESHOLD = float(os.environ.get("ALICE_CONSOLE_SPEAKER_THRESHOLD", "0.62"))
 SHORT_CLIP_S = 2.5
 THRESHOLD_SHORT = round(THRESHOLD - 0.07, 3)   # 0.55 by default
 PROBABLE_MIN = 0.50
-
-
-class Bars(NamedTuple):
-    """How close a voice has to be, for one kind of sound."""
-
-    sure: float
-    sure_short: float          # clips under SHORT_CLIP_S
-    probable: float
-
-
-CONSOLE = Bars(THRESHOLD, THRESHOLD_SHORT, PROBABLE_MIN)
-# Signal calls: Opus and often a phone on speaker across a room. Everybody scores
-# lower there, strangers too. No lower bar for short sentences: an echo makes them
-# seem longer. From scripts/call_voice_eval.py; see docs/components/signal_calls.md.
-PHONE = Bars(0.60, 0.60, 0.48)
 MIN_SPEECH_S = 1.0          # identify only clips with at least this much speech
 ENROLL_MIN_SPEECH_S = 1.5   # per enrollment clip
 ENROLL_CLIPS = (3, 8)
@@ -289,8 +273,40 @@ def delete_speaker(name: str) -> bool:
         if name not in d["speakers"]:
             return False
         del d["speakers"][name]
+        d.get("phone", {}).pop(name, None)
         _write_600(SPEAKERS_FILE, json.dumps(d))
         return True
+
+
+# A second voiceprint, learned on a Signal call when somebody asked for it
+# (calls/learn.py). It is kept next to the first ("phone" in the same file), counts
+# only on calls, and is forgotten with the person or on its own.
+
+
+def phone_prints() -> dict[str, Any]:
+    mid = _model_id()
+    return {k: v for k, v in (load_store().get("phone") or {}).items() if v.get("model") == mid}
+
+
+def save_phone(name: str, emb, clips: int, speech_s: float) -> dict[str, Any] | None:
+    """→ the one it replaces, for ``restore_phone``."""
+    return restore_phone(name, {
+        "model": _model_id(), "clips": clips, "speech_s": round(speech_s, 1),
+        "enrolled_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "embedding": [round(float(v), 6) for v in emb]})
+
+
+def restore_phone(name: str, entry: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Put this phone voiceprint in the place of whatever is there (``None``: nothing)."""
+    with _store_lock:
+        d = load_store()
+        phone = d.setdefault("phone", {})
+        before = phone.pop(name, None)
+        if entry is not None and name in d["speakers"]:
+            phone[name] = entry
+        if entry is not None or before is not None:
+            _write_600(SPEAKERS_FILE, json.dumps(d))
+    return before
 
 
 # ─── identification ──────────────────────────────────────────────────────
@@ -303,23 +319,22 @@ def score_all(emb, people: dict[str, Any]) -> dict[str, float]:
             for k, v in people.items()}
 
 
-def threshold_for(speech_s: float, bars: Bars = CONSOLE) -> float:
+def threshold_for(speech_s: float) -> float:
     """The match bar for a clip with this much speech."""
-    return bars.sure_short if speech_s < SHORT_CLIP_S else bars.sure
+    return THRESHOLD_SHORT if speech_s < SHORT_CLIP_S else THRESHOLD
 
 
-def decide(scores: dict[str, float], speech_s: float, threshold: float | None = None,
-           bars: Bars = CONSOLE) -> str:
+def decide(scores: dict[str, float], speech_s: float, threshold: float | None = None) -> str:
     """→ enrolled name, "probably:<name>", "unknown", or "short"."""
     if speech_s < MIN_SPEECH_S:
         return "short"
     if not scores:
         return "unknown"
-    thr = threshold_for(speech_s, bars) if threshold is None else threshold
+    thr = threshold_for(speech_s) if threshold is None else threshold
     best = max(scores, key=scores.get)
     if scores[best] >= thr:
         return best
-    if threshold is None and scores[best] >= bars.probable:
+    if threshold is None and scores[best] >= PROBABLE_MIN:
         return "probably:" + best
     return "unknown"
 
@@ -334,7 +349,7 @@ def _log_scores(rec: dict[str, Any]) -> None:
         log.warning("speaker: score log failed: %s", e)
 
 
-def identify(x, speech_s: float | None = None, bars: Bars = CONSOLE) -> dict[str, Any] | None:
+def identify(x, speech_s: float | None = None) -> dict[str, Any] | None:
     """Embed a decoded clip and score it against everyone enrolled.
 
     The embedding (``emb``) is computed whenever there's enough speech, even
@@ -352,11 +367,10 @@ def identify(x, speech_s: float | None = None, bars: Bars = CONSOLE) -> dict[str
     emb = emb_.embed(x) if sp >= MIN_SPEECH_S else None
     scores = score_all(emb, people) if emb is not None and people else {}
     ms = round((time.perf_counter() - t0) * 1000, 1)
-    who = decide(scores, sp, bars=bars)
+    who = decide(scores, sp)
     if people:
         _log_scores({"ts": time.time(), "kind": "identify", "speech_s": sp, "scores": scores,
-                     "decision": who, "threshold": threshold_for(sp, bars), "ms": ms,
-                     **({"phone": True} if bars is PHONE else {})})
+                     "decision": who, "threshold": threshold_for(sp), "ms": ms})
     out: dict[str, Any] = {"speaker": who, "speech_s": sp, "ms": ms, "id_on": bool(people), "emb": emb}
     if who.startswith("probably:"):
         cand = who.split(":", 1)[1]
@@ -585,11 +599,12 @@ _SEM = asyncio.Semaphore(1)
 @router.get("")
 async def list_speakers() -> JSONResponse:
     mid = _model_id()
-    rows = []
+    rows, phone = [], phone_prints()
     for k, v in sorted(load_store()["speakers"].items()):
         rows.append({"name": k, "display": v.get("display") or k.capitalize(),
                      "clips": v.get("clips"), "enrolled_at": v.get("enrolled_at"),
-                     "stale": v.get("model") != mid})
+                     "stale": v.get("model") != mid,
+                     **({"phone": {k2: phone[k].get(k2) for k2 in ("enrolled_at", "speech_s")}} if k in phone else {})})
     return JSONResponse({
         "enabled": embedder() is not None, "speakers": rows, "defaults": list(DEFAULT_NAMES),
         "prompts": list(PROMPTS), "threshold": THRESHOLD, "min_speech_s": MIN_SPEECH_S,
@@ -683,4 +698,13 @@ async def forget(name: str) -> JSONResponse:
     if not await asyncio.to_thread(delete_speaker, name):
         raise HTTPException(status_code=404, detail="not enrolled")
     log.info("speaker: deleted %s", name)
+    return JSONResponse({"ok": True})
+
+
+@router.delete("/{name}/phone")
+async def forget_phone(name: str) -> JSONResponse:
+    name = _check_name(name)
+    if await asyncio.to_thread(restore_phone, name, None) is None:
+        raise HTTPException(status_code=404, detail="nothing learned on the phone")
+    log.info("speaker: deleted what was learned of %s on the phone", name)
     return JSONResponse({"ok": True})

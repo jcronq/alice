@@ -62,6 +62,12 @@ def wav_to_call(wav: bytes) -> np.ndarray:
     return np.clip(np.rint(x), -32768, 32767).astype("<i2")
 
 
+def without_lead(x: np.ndarray) -> np.ndarray:
+    """Without the silence a made sentence begins with (up to 0.1 s)."""
+    loud = np.abs(x.astype("int32"))
+    return x[max(0, int(np.argmax(loud > loud.max() * 0.02)) - RATE // 100):] if len(x) else x
+
+
 class CallAudio:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._r, self._w = reader, writer
@@ -158,6 +164,22 @@ class CallAudio:
         at = self._at()
         x = self._pcm[max(0, at - RATE // 32):at]
         return float(20 * np.log10(np.sqrt(np.mean((x / 32768.0) ** 2)) * self._gain + 1e-6)) if len(x) else -120.0
+
+    @property
+    def silence(self) -> float:
+        """Seconds until something can be heard in what she says."""
+        x = np.abs((self._pcm if self._pcm is not None else np.zeros(0))[:RATE].astype("float32"))
+        x = x[:len(x) // 480 * 480].reshape(-1, 480).mean(axis=1)      # 10 ms each
+        return int(np.argmax(x > 0.05 * x.max())) / 100 if len(x) else 0.0
+
+    def saying(self, until: float, n: int) -> np.ndarray:
+        """The ``n`` samples of hers that went out up to ``until`` (time.monotonic())."""
+        out = np.zeros(n, "<i2")
+        if self._pcm is not None:
+            at = int((until - self._start) * RATE)
+            x = self._pcm[max(0, at - n):max(0, at)]
+            out[:len(x)] = x
+        return out
 
     def _at(self) -> int:
         """How many samples of it have been heard."""

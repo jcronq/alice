@@ -342,16 +342,51 @@ def test_while_the_quick_one_answers(house, moment):
             d.signal.end(7, "remote_hangup")
             all_ = await docs(d)
             assert "Is the door locked?" in all_[0]
-            # She was told that it is answered. If it wasn't heard, she hears of that.
-            assert len(all_) == 1 + (moment in ("nothing was heard", "in the middle of it"))
-            if moment == "nothing was heard":
-                assert "They heard nothing of it" in all_[1] and "Yes, it is locked" in all_[1]
-            elif len(all_) > 1:
+            # She was told that it is answered. If they didn't hear all of it, she hears of that.
+            assert len(all_) == 1 + (moment == "in the middle of it")
+            if len(all_) > 1:
                 assert 'They heard: "Yes' in all_[1]
             assert [t for by, t in d.chat() if by == "sam"] == ["Is the door locked?"]
-            if moment == "she writes":
+            if moment in ("she writes", "nothing was heard"):      # then it isn't answered
                 assert "call: over" in all_[0] and "has answered this" not in all_[0]
                 assert "Phone call, over by now" in all_[0] and "with you now" not in all_[0]
+
+    run(go())
+
+
+def test_an_answer_still_in_the_making_is_thrown_away(house):
+    """They pause, she begins to write, and they hang up. Their words go out all the same."""
+    async def go():
+        async with Duo(house, [0.3, "ASK: DROP: I'm on it.", 5.0, "And more."]) as d:
+            d.call.duo.ahead("Lock the garage", {})
+            await until(lambda: d.call._ahead)
+            [draft] = d.call.duo.drafts
+            d.call.over("signal:remote_hangup")
+            await d.call._do([{"do": "send", "text": "Lock the garage", "turn": 1, "tokens": [], "open": False}])
+            [doc] = await docs(d)
+            assert "Lock the garage" in doc and "call: over" in doc and "has answered this" not in doc
+            assert d.chat() == [("sam", "Lock the garage")]
+            assert draft.task.cancelled() and not d.call.duo.drafts and not d.call._ahead and not d.call.duo.owed
+
+    run(go())
+
+
+@pytest.mark.parametrize("bye", [True, False])
+def test_they_hang_up_when_she_has_just_begun(house, bye):
+    """She was too soon, and what they said then is the end of the same message."""
+    async def go():
+        async with Duo(house, "ASK: " + "I will look into that for you right now. " * 3) as d:
+            await d.says_("Lock the garage")
+            await until(lambda: d.call._speaking and d.line.loud)
+            await asyncio.sleep(0.3)
+            d.call.over("signal:remote_hangup")
+            await d.call._do([{"do": "send", "text": "Bye." if bye else "and the shed.", "turn": 2, "tokens": [], "open": False}])
+            all_ = await docs(d)
+            if bye:
+                assert [t for by, t in d.chat() if by == "sam"] == ["Lock the garage", "Bye."]
+                assert "Lock the garage" in all_[0] and d.call.duo.owed
+            else:
+                assert d.chat() == [("sam", "Lock the garage and the shed.")] and len(all_) == 1 and not d.call.duo.owed
 
     run(go())
 
@@ -366,7 +401,7 @@ def test_two_sentences_then_a_goodbye_with_the_quick_one(house):
             for i, t in enumerate(("Then lock the garage.", "Okay, bye."), 2):
                 await d.call._do([{"do": "send", "text": t, "turn": i, "tokens": [], "open": False}])
             [doc] = await docs(d)
-            assert [t for by, t in d.chat()] == ["Is the door locked?", "Then lock the garage.", "Okay, bye."]
+            assert [t for by, t in d.chat()] == ["Is the door locked? Then lock the garage.", "Okay, bye."]
             assert doc.index("Is the door locked?") < doc.index("Then lock the garage.")
             assert doc.split("Attachments")[0].count("Then lock the garage.") == 1 and "Okay, bye." not in doc.split("Attachments")[0]
 
