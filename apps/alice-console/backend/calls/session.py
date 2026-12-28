@@ -384,7 +384,7 @@ class Call:
         async for part in self._audio.frames():
             parts.append(part)
             hers = self._speaking and not self._held
-            began = ear is not None and ear.hear(part, self._audio.level) and hers
+            began = ear is not None and ear.hear(part, self._audio.level)
             if ear is not None and self._stream is not None:
                 self._pause(self._stream, not ear.talking)
             if len(parts) < FRAMES and not began:
@@ -397,8 +397,9 @@ class Call:
             if self._stream is not None:
                 self._feed(frame)
             await self._do(await self._turns.pcm(
-                frame.tobytes(), RATE, hers, self._answering, began if ear is not None and hers else None,
-                ear is not None and ear.talking, hers and time.monotonic() - self._began_to < SURE_S))
+                frame.tobytes(), RATE, hers, self._answering,
+                began if ear is not None and hers else began or None,
+                ear is not None and ear.talking, hers and self._just_begun))
         await asyncio.sleep(0.3)               # Signal says why at about the same time
         self.over("audio_closed")
 
@@ -874,6 +875,11 @@ class Call:
         speaking over her, and not a whole answer that they may cut off."""
         ready = sum(len(x) for sp in self._speech if not sp.dropped for x in sp.sound)
         return ready > (0 if self._stream is not None and self._speaking else AHEAD_S * RATE)
+
+    @property
+    def _just_begun(self) -> bool:
+        return (self._now is not None and self._now.kind == "answer"
+                and time.monotonic() - self._began_to < SURE_S)
 
     @property
     def _sounding(self) -> bool:

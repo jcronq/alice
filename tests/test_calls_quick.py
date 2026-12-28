@@ -320,7 +320,7 @@ def test_what_she_began_is_used_only_for_the_same_words_and_voice(house, words, 
 
 @pytest.mark.parametrize("guess,who,ok", [
     ("", "sam", True), ("probably:sam", "sam", True), ("sam", "probably:sam", False), ("sam", "", False),
-    ("", "unknown", False), ("unknown", "sam", False), ("sam", "nina", False), ("", "multiple", False),
+    ("", "unknown", False), ("unknown", "sam", False), ("sam", "nina", False), ("", "multiple", False), ("", "unconfirmed:nina", False), ("", "probably:sam", True),
 ])
 def test_nobody_gets_what_was_written_for_somebody_she_trusts_more(guess, who, ok):
     assert quick.trusts({"speaker": guess} if guess else {}, {"speaker": who} if who else {}) == ok

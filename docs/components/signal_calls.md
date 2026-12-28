@@ -442,6 +442,22 @@ the console's log says so. It uses the console's own Claude login (as reading al
 | Can | talk, promise to look into something, take a promise back, say goodbye and hang up | everything she can do on a call today |
 | Answers with | one or two sentences | nothing, or `<say>` (spoken), `<page>` (what the quick one goes by from now on), `<hint>` (for its next two answers) |
 
+**She begins before you have finished.** In every pause of 0.16 s or more the quick one is
+asked with the words heard so far, and the sound of her first two sentences is made. When
+your turn is over that answer is used, if nothing changed: the same words (capitals,
+commas and "uh" don't matter; whether it is a question does), what she knows is the same,
+and she would trust your voice at least as much as the one she took it for. Otherwise it is
+thrown away and she starts again, at most four times per turn. Until your turn is over
+nobody hears of it: it isn't in the chat, Alice isn't told, and nothing in it counts as a
+promise.
+
+**She may take her turn too soon.** Go on talking and she is quiet. In the first second
+of an answer any voice silences her, before a word is known, and she goes on if it was
+nothing. If less than a second of her answer had been heard, and not all of it, it never
+was: what you said before and after the pause becomes one message with one answer, and what
+she had begun to say isn't in the chat and promises nothing. If somebody else goes on,
+that is a message of its own.
+
 What code sees to, whatever the models write:
 
 - **One voice.** What Alice wants said waits until nobody is talking. If you speak over it
@@ -460,7 +476,9 @@ What code sees to, whatever the models write:
   minute. The console's log says so.
 
 The log has a line for each answer, without words:
-`calls: quick {"turn": 3, "word_ms": 540, "sentence_ms": 760, "all_ms": 840, "marks": ["ASK"]}`.
+`calls: quick {"turn": 3, "word_ms": 540, "sentence_ms": 760, "all_ms": 840, "ahead_ms": 410, "thrown": 1, "marks": ["ASK"]}`.
+`ahead_ms`: so long before your turn was over she had begun on this answer (left out if she
+hadn't). `thrown`: so many answers begun in the pauses before were for nothing.
 In the chat her rows carry `by: quick`.
 
 It costs more: every turn is answered twice.

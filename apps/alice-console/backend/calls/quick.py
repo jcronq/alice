@@ -205,7 +205,8 @@ def trusts(guess: dict[str, str], who: dict[str, str]) -> bool:
     g, w = guess.get("speaker", ""), who.get("speaker", "")
     if guess.get("speaker_new", "") != who.get("speaker_new", ""):
         return False
-    return g == w or bool(w) and w not in ("unknown", "multiple", "short") and g in ("", f"probably:{w}")
+    known = w.removeprefix("probably:").isidentifier() and w not in ("unknown", "multiple", "short")
+    return g == w or known and g in ("", f"probably:{w}")
 
 
 def about(text: str) -> str:
