@@ -131,7 +131,9 @@ const TM_FILLERS = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", 
   "erm", "oh", "huh", "wah", "waah", "wa", "aah", "ahh", "ow", "ooh", "oo", "aw", "eee"]);
 
 // ``wordEndMs`` (word mode): how long to wait after the last new word, given
-// the words so far. Left out, as in the console: always TM_WORD_END_MS.
+// the words so far; then an "uh" at the end counts as well, up to TM_FILLER_MAX_MS
+// after the last word. Left out, as in the console: always TM_WORD_END_MS.
+export const TM_FILLER_MAX_MS = 4000;
 export function tmInit({at = 0, windowDefaultMs = TM_WINDOW_DEFAULT_MS, pauses = null, words = false,
                         wordEndMs = null, interrupt = TM_INTERRUPTS[0]} = {}) {
   return {
@@ -309,7 +311,9 @@ export function tmPartialEvent(msg, {start, t0}) {
     ? all.slice(Number(msg.stable) || 0).filter(w => Array.isArray(w) && !tmIsFiller(w[0])).length : 0;
   const spans = real.map(w => [t0 + Number(w[1]) * 1000, t0 + Number(w[2]) * 1000]);
   const last = real.length ? String(real[real.length - 1][0]).toLowerCase().replace(/[^a-z0-9']+/g, "") : "";
-  return {type: "partial", capture_start: start, text: String((msg && msg.text) || ""), spans, last, tail,
+  const end = words[words.length - 1];     // an "uh" there is no new word, but he isn't done
+  const filler_end = Array.isArray(end) && tmIsFiller(end[0]) ? t0 + Number(end[2]) * 1000 : null;
+  return {type: "partial", capture_start: start, text: String((msg && msg.text) || ""), spans, last, tail, filler_end,
           covered_at: t0 + (Number(msg && (msg.stable_ms != null ? msg.stable_ms : msg.audio_ms)) || 0)};
 }
 
@@ -441,7 +445,8 @@ function armWindow(st, fx) {
   const u = st.utt;
   if (!u || u.status !== "open" || u.lastEnd == null) return;
   const id = u.speaker || TM_DEFAULT_SPEAKER;
-  u.deadline = u.lastEnd + (st.words ? (st.wordEndMs ? st.wordEndMs(tmUttLiveText(u)) : TM_WORD_END_MS)
+  const end = st.wordEndMs ? Math.max(u.lastEnd, Math.min(u.fillerEnd || 0, u.lastEnd + TM_FILLER_MAX_MS)) : u.lastEnd;
+  u.deadline = end + (st.words ? (st.wordEndMs ? st.wordEndMs(tmUttLiveText(u)) : TM_WORD_END_MS)
     : tmWindowMs(st, id, {unfinished: !!u.unfinished}));
   if (st.words && u.streamStart != null) u.deadline = Math.min(u.deadline, u.streamStart + TM_STREAM_MAX_MS);
   fx.push({do: "arm", at: u.deadline});
@@ -766,6 +771,7 @@ export function tmStep(prev, ev) {
         // "…right now?"), which matters when the wait depends on them.
         if (moved || u.lastEnd == null || st.wordEndMs) {
           u.lastEnd = lastWordOf(u.clips);
+          u.fillerEnd = ev.filler_end ?? null;
           armWindow(st, fx);
         }
       }

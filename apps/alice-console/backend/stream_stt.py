@@ -102,6 +102,7 @@ class StreamSession:
         self.partial_n = 0              # samples covered by the last partial started
         self.looked_n = 0               # …or look (EAGER_STEP_S)
         self.eager = False
+        self.settle = False             # he has stopped: hear it through at once, and that is that
         self.words: list[tuple[str, float, float]] = []      # committed + tail (what the bubble shows)
         self.committed: list[tuple[str, float, float]] = []  # agreed on; never changes
         self.tail: list[tuple[str, float, float]] = []       # the last pass's uncommitted words
@@ -130,6 +131,8 @@ class StreamSession:
     def due(self) -> bool:
         if self.busy or self.closed:
             return False
+        if self.settle:
+            return True
         eager = self.eager and self.n <= EAGER_FOR_S * RATE
         return (self.n - self.partial_n >= int(PARTIAL_STEP_S * RATE)
                 or eager and self.n - self.looked_n >= int(EAGER_STEP_S * RATE))
@@ -148,15 +151,19 @@ class StreamSession:
         turns into a word once ("Yeah.") is gone on the next pass and never
         committed.
 
-        In an ``eager`` stream the passes in between only look.
+        In an ``eager`` stream the passes in between only look. When it is to
+        ``settle``, silence has followed the last word, so the pass commits all.
         """
         np = self._np
         t0 = time.perf_counter()
         end = self.looked_n = self.n
-        look = end - self.partial_n < int(PARTIAL_STEP_S * RATE)
+        settle, self.settle = self.settle, False
+        look = end - self.partial_n < int(PARTIAL_STEP_S * RATE) and not settle
         before = (self.partial_n, list(self.committed), self.tail, self.words)
         stable_ms = round(self.partial_n / RATE * 1000)   # audio every committed word has had two passes over
         self.partial_n = end
+        if settle:
+            stable_ms = round(end / RATE * 1000)
         x = self.audio()[:end]
         force = end / RATE - STABLE_FORCE_S
         k = 0                                 # an old tail word (the model fell behind) is kept, not lost
@@ -192,7 +199,7 @@ class StreamSession:
         k = 0
         while k < min(len(self.tail), len(fresh)) and _norm(self.tail[k][0]) == _norm(fresh[k][0]):
             k += 1
-        while k < len(fresh) and fresh[k][2] <= force:
+        while k < len(fresh) and (settle or fresh[k][2] <= force):
             k += 1
         self.committed += fresh[:k]
         self.tail = fresh[k:]

@@ -36,10 +36,20 @@ const H = await import(new URL("chat-helpers.js", SRC));
 const T = await import(new URL("turn-machine.js", SRC));
 
 // On the phone a pause of 2.5 s is long. A sentence that sounds finished ends
-// the turn sooner; one that trails off ("and then…") waits as in the console.
-// Too soon does little harm: what he adds is added, and nothing was said yet.
-export const CALL_WORD_END_MS = 1100;
-const wordEndMs = (text) => (H.awaitsMore(text) ? T.TM_WORD_END_MS : CALL_WORD_END_MS);
+// the turn sooner; one that trails off ("and then…") waits as in the console, and
+// longer after an "uh". Too soon does little harm: she begins to think, and what he
+// adds is added, as nothing was said yet.
+export const CALL_ASKED_MS = 600;
+export const CALL_SAID_MS = 800;
+export const CALL_HESITATES_MS = 3000;
+const LEFT_OPEN = new Set(("and so but then or because cause like if the a an to of can could would should will " +
+  "we i my your our also when while just maybe").split(" "));
+export function wordEndMs(text) {
+  const last = text.toLowerCase().replace(/'/g, "").match(/([a-z0-9-]+)[^a-z0-9]*$/)?.[1] ?? "";
+  if (T.tmIsFiller(last)) return CALL_HESITATES_MS;
+  if (/\?["')\]]*$/.test(text.trim()) && !LEFT_OPEN.has(last)) return CALL_ASKED_MS;      // "Where are you?"
+  return H.awaitsMore(text) ? T.TM_WORD_END_MS : CALL_SAID_MS;
+}
 
 // A voice gets its first word within about this long; a noise never does.
 export const ONSET_MS = 1200;

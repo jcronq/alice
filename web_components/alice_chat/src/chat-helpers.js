@@ -1222,8 +1222,8 @@ export function commonPrefixLen(a, b) {
 }
 const SENT_END = /([.!?…]+["')\]]*|\n+)(\s+|$)/g;
 // The first sentence decides how long he waits: a long one is begun with a part.
-const FIRST_PIECE = 70;
-const CLAUSE_END = /^[^]{25,}?[,;:]\s(?=[^]{15})/;
+const FIRST_PIECE = 45;
+const CLAUSE_END = /^[^]{12,}?[,;:]\s(?=[^]{15})/;
 // Sentence-sized pieces of ``rest`` → {pieces, used} (``used`` = chars consumed).
 function chunkSentences(rest, {final, first, maxChars, minFirst}) {
   const ends = [];

@@ -60,6 +60,7 @@ class Ear:
         self._unsure: deque[float] = deque(maxlen=100)
         self._echo = ECHO_DB
         self._run = 0
+        self._silent = 0                       # windows since a voice
         self._since: int | None = None         # windows since the caller's voice; None: they are quiet
 
     def hear(self, x: np.ndarray, hers: float) -> bool:
@@ -72,6 +73,11 @@ class Ear:
             began |= self._window(to_stt(self._buf[:n]), hers)
             self._buf = self._buf[n:]
         return began
+
+    @property
+    def silence_s(self) -> float:
+        """How long no voice but hers has been heard."""
+        return self._silent * WINDOW / STT_RATE
 
     def was_hers(self) -> None:
         """What began was nobody: learn from it."""
@@ -94,10 +100,12 @@ class Ear:
             self._unsure.append(db - her if db > room + 6 else ECHO_DB - 10)
         if p > VOICE and db > max(her + self._echo + self._margin, room + ROOM_DB, MIN_DB):
             self._run += 1
+            self._silent = 0
             if self._since is not None or self._run >= IN_A_ROW:
                 self._since = 0
             return self._run == IN_A_ROW
         self._run = 0
+        self._silent += 1
         if self._since is None:
             self._learn(max(0, len(self._unsure) - UNSURE))
         else:

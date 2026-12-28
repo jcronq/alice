@@ -17,7 +17,7 @@ import numpy as np
 
 from .. import speakable, voice
 
-FIRST_PIECE = 70             # characters
+FIRST_PIECE = 45             # characters
 _CLAUSE = re.compile(r"[,;:]\s")
 
 
@@ -28,7 +28,7 @@ def sentences(text: str) -> list[str]:
     making speech takes a fifth of the time it lasts."""
     out = (speakable.fallback_sentences if speakable.needs_rewrite(text) else speakable.split_sentences)(text)
     out = [s for s in (voice.speech_text(x) for x in out) if s]
-    if out and len(out[0]) > FIRST_PIECE and (m := _CLAUSE.search(out[0], 25, len(out[0]) - 15)):
+    if out and len(out[0]) > FIRST_PIECE and (m := _CLAUSE.search(out[0], 12, len(out[0]) - 15)):
         out[:1] = [out[0][:m.end()].rstrip(), out[0][m.end():].lstrip()]
     return out
 
