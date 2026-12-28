@@ -1765,8 +1765,19 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     )
     from prompts import load as load_prompt
 
+    # alice-console open-mic mode (status-site writes it into the
+    # chat surface's frontmatter) → lower thinking for this turn.
+    vm = (
+        _CHAT_VOICE_MODE.search(body.split("\n---", 1)[0])
+        if _is_chat_surface(body)
+        else None
+    )
+    voice_mode = vm.group(1) if vm else None
+    on_the_phone = voice_mode == "call"
+    if on_the_phone and getattr(ctx, "_calls", None) is not None:
+        ctx._calls.began(_chat_message_at(body))
     prompt = load_prompt(
-        "speaking.turn.surface",
+        "speaking.turn.call" if on_the_phone else "speaking.turn.surface",
         surface_id=path.name,
         body=_as_typed_in_console(ctx, body),
     )
@@ -1807,14 +1818,6 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         # Surface turns don't have a single inbound recipient; the
         # ``outbound_recipient`` is informational only. Quiet hours
         # apply here — Alice's own thoughts wait for morning.
-        # alice-console open-mic mode (status-site writes it into the
-        # chat surface's frontmatter) → lower thinking for this turn.
-        vm = (
-            _CHAT_VOICE_MODE.search(body.split("\n---", 1)[0])
-            if _is_chat_surface(body)
-            else None
-        )
-        voice_mode = vm.group(1) if vm else None
         # A Chat-tab message is looked up by what the person typed. Alice's
         # own thoughts already carry their context, so they get no lookup.
         # Nobody knows yet whom a thought will be told to, if anyone.

@@ -91,7 +91,7 @@ RUN chmod +x /usr/local/bin/entrypoint.sh \
 
 ENV HOME=/home/alice
 # User's personal sidecars (/home/alice/alice-tools/bin) shadow built-ins.
-ENV PATH=/home/alice/alice-tools/bin:/home/alice/.local/bin:/usr/local/bin:/usr/bin:/bin
+ENV PATH=/home/alice/alice-tools/bin:/home/alice/alice/bin:/home/alice/.local/bin:/usr/local/bin:/usr/bin:/bin
 ENV S6_KEEP_ENV=1
 
 WORKDIR /home/alice/alice-mind

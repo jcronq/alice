@@ -12,10 +12,13 @@ import contextlib
 import json
 import logging
 import os
+import socket
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .phrases import Phrases, ring_back
 from .session import Call, Caller, Deps
 from .signal_cli import SignalCli, SignalError
 
@@ -23,6 +26,10 @@ log = logging.getLogger("alice-console.calls")
 
 POLICY_EVERY_S = 5.0
 MAX_OPENING = 600
+RING_BACK_S = 45.0           # how long she tries to reach somebody whose call didn't connect
+RING_BACK_AGAIN_S = 180.0    # …and not again this soon after
+LINE_CHECK_S = (0.0, 0.5, 2.0)   # before she dials: is signal-cli's own connection alive? waits between tries
+LINE_CHECK_TIMEOUT_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -63,6 +70,9 @@ class Bridge:
         self._tasks: set[asyncio.Task] = set()
         self._listening: asyncio.Task | None = None
         self._server: asyncio.AbstractServer | None = None
+        self._phrases = Phrases()
+        self._preparing: asyncio.Task | None = None
+        self._rang_back: dict[str, float] = {}
 
     # ── on and off ──
 
@@ -77,8 +87,13 @@ class Bridge:
                     await self._close("calls_switched_off")
                 elif self.call is not None and self.call.who.id not in self._policy.people:
                     self.call.over("no_longer_allowed")
+                if self._policy is not None and (self._preparing is None or self._preparing.done()):
+                    self._preparing = asyncio.create_task(
+                        self._phrases.prepare([p.name for p in self._policy.people.values()]))
                 await asyncio.sleep(POLICY_EVERY_S)
         finally:
+            if self._preparing is not None:
+                self._preparing.cancel()
             await asyncio.shield(self._close("console_stopping"))
 
     async def _open(self) -> None:
@@ -135,6 +150,8 @@ class Bridge:
         if call is not None and call.outgoing and call.call_id is None and ev.get("isOutgoing"):
             call.call_id = cid                 # the call we just asked for
         mine = call is not None and call.call_id == cid
+        if mine:
+            call.step(f"{state}{f' ({r})' if (r := ev.get('reason')) else ''}")
         if state == "RINGING_INCOMING" and not ev.get("isOutgoing"):
             if cid not in self._seen:
                 self._seen.add(cid)
@@ -153,13 +170,34 @@ class Bridge:
         if who is None:
             log.warning("calls: turned away a call from someone not on the list (%s)", _tail(ev))
             self._spawn(self._quietly("rejectCall", cid))
+        elif self.call is not None and self.call.ring_back and self.call.who.id == who.id and not self.call.answered:
+            log.info("calls: %s calls again, so she needn't call back", who.id)
+            self.call.over("they_called_again")
+            self._answer(cid, who)
         elif self.call is not None:
             log.info("calls: %s called during another call: busy", who.id)
             self._spawn(self._quietly("rejectCall", cid))
         else:
             log.info("calls: %s is calling", who.id)
-            self._start(Call(who, self._deps, self._folder, self._signal, call_id=cid,
-                             max_s=self._policy.max_s))
+            self._answer(cid, who)
+
+    def _new_call(self, who: Caller, **kw: Any) -> Call:
+        return Call(who, self._deps, self._folder, self._signal, max_s=self._policy.max_s,
+                    phrases=self._phrases, tell=self._tell, **kw)
+
+    def _answer(self, cid: int, who: Caller) -> None:
+        self._start(self._new_call(who, call_id=cid))
+
+    def _tell(self, **msg: Any) -> bool:
+        """A word to Alice's daemon. She may be restarting, or from before this:
+        then she finds a new message by looking for it every few seconds."""
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.setblocking(False)
+            try:
+                s.sendto(json.dumps(msg).encode(), str(self._folder / "wake.sock"))
+                return True
+            except OSError:
+                return False
 
     async def _server_ready(self) -> bool:
         try:
@@ -186,8 +224,73 @@ class Bridge:
             finally:
                 if self.call is call:
                     self.call = None
+            if call.no_line and self.call is None and self._listening is not None:
+                self._line_failed(call.who)
 
         self._spawn(run())
+
+    # ── a call that didn't connect ──
+
+    def _line_failed(self, who: Caller) -> None:
+        """Signal gave us no way to reach them (its list of relay servers comes
+        from a connection that can be dead without signal-cli knowing, and it asks
+        only once per call). They have just asked to talk, so she calls back: once."""
+        if self._policy is None or who.id not in self._policy.people:
+            return
+        now = time.monotonic()
+        if now - self._rang_back.get(who.id, -RING_BACK_AGAIN_S) < RING_BACK_AGAIN_S:
+            log.warning("calls: %s's call didn't connect either; telling them in writing", who.id)
+            self._write_instead(who)
+            return
+        self._rang_back[who.id] = now
+        log.warning("calls: %s's call didn't connect; calling back", who.id)
+        call = self._new_call(who, opening=ring_back(who.name), answer_s=RING_BACK_S)
+        call.ring_back = True
+        self._start(call)
+
+        async def go() -> None:
+            if await self._dial(call) is None:
+                await call.decided()
+            if not call.answered and call.reason not in ("they_called_again", "console_stopping", "calls_switched_off"):
+                log.warning("calls: calling %s back failed (%s)", who.id, call.reason)
+                self._write_instead(who)
+
+        self._spawn(go())
+
+    def _write_instead(self, who: Caller) -> None:
+        if not self._tell(op="no_line", person=who.id):
+            log.warning("calls: and there is nobody to write to %s", who.id)
+
+    async def _line_is_up(self) -> bool:
+        """Any request over signal-cli's connection to Signal finds out whether
+        that is dead, and has it replaced. Better now than when the call needs it."""
+        for wait in LINE_CHECK_S:
+            await asyncio.sleep(wait)
+            try:
+                await asyncio.wait_for(self._signal.request("listDevices"), LINE_CHECK_TIMEOUT_S)
+                return True
+            except (SignalError, asyncio.TimeoutError):
+                log.info("calls: signal-cli's connection didn't answer")
+        return False
+
+    async def _dial(self, call: Call) -> str | None:
+        """Ring them. Returns what went wrong."""
+        if not await self._line_is_up():
+            call.over("failed")
+            return "unavailable"
+        if call.ended:                         # called off meanwhile
+            return "failed"
+        try:
+            got = await self._signal.request("startCall", recipient=[call.who.signal[0]])
+        except SignalError as e:
+            log.warning("calls: calling failed: %s", e)
+            call.over("failed")
+            return "failed"
+        if call.call_id is None and isinstance(got, dict):
+            call.call_id = got.get("callId")
+        if self.call is not call and call.call_id is not None:   # called off while it was dialling
+            await self._quietly("hangupCall", call.call_id)
+        return None
 
     def _spawn(self, coro: Any) -> None:
         t = asyncio.create_task(coro)
@@ -206,6 +309,10 @@ class Bridge:
             if req.get("op") == "hang_up":
                 if self.call is not None:
                     self.call.end_soon()
+                await say(ok=self.call is not None)
+            elif req.get("op") == "began":
+                if self.call is not None:
+                    self.call.began(str(req.get("at") or ""))
                 await say(ok=self.call is not None)
             elif req.get("op") == "call":
                 await self._call_out(str(req.get("to") or ""), str(req.get("opening") or ""), say)
@@ -228,20 +335,12 @@ class Bridge:
         if not ready or not self._signal.connected or self._policy is None:
             await say(ok=False, error="unavailable")
             return
-        call = Call(who, self._deps, self._folder, self._signal, opening=opening.strip()[:MAX_OPENING],
-                    max_s=self._policy.max_s)
+        call = self._new_call(who, opening=opening.strip()[:MAX_OPENING])
         self._start(call)                      # taken from here on: nobody else gets in between
         log.info("calls: calling %s", who.id)
-        try:
-            got = await self._signal.request("startCall", recipient=[who.signal[0]])
-            if call.call_id is None and isinstance(got, dict):
-                call.call_id = got.get("callId")
-        except SignalError as e:
-            log.warning("calls: calling failed: %s", e)
-            call.over("failed")
-            await say(ok=False, error="failed")
+        error = await self._dial(call)
+        if error is not None:
+            await say(ok=False, error=error)
             return
-        if self.call is not call and call.call_id is not None:   # called off while it was dialling
-            await self._quietly("hangupCall", call.call_id)
         await say(ok=True, status="ringing")
         await say(status="answered" if await call.decided() else "no_answer")

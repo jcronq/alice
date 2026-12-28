@@ -7,7 +7,11 @@ next to the daemon's state directory:
 * ``policy.json``: written here at start and when the settings change. Who may
   call, by the Signal numbers and account ids in the address book. The console
   goes by nothing else, and without this file there are no calls.
-* ``bridge.sock``: where the console takes requests to call or hang up.
+* ``bridge.sock``: where the console takes requests to call or hang up, and
+  hears that a turn on something said on the phone has begun.
+* ``wake.sock``: where the console says that something was just said on the
+  phone, so that nobody waits for the next look into ``inner/surface/``; and
+  that a call didn't connect, nor she calling back.
 * ``rings.json``: whom she has rung, when and for which request. Written before
   the phone rings, so neither a turn that runs twice nor a restart rings twice.
 
@@ -27,6 +31,7 @@ import logging
 import os
 import pathlib
 import re
+import socket
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
@@ -40,6 +45,12 @@ log = logging.getLogger(__name__)
 POLICY = "policy.json"
 BRIDGE = "bridge.sock"
 RINGS = "rings.json"
+WAKE = "wake.sock"
+#: Sent when somebody's call didn't connect and calling back didn't work either.
+NO_LINE_TEXT = (
+    "Your call didn't connect, and I couldn't reach you when I called back. "
+    "Write to me here, or try again in a minute."
+)
 #: The bridge answers once Signal has started ringing.
 RING_TIMEOUT_S = 40.0
 #: Signal gives up after a minute.
@@ -130,12 +141,18 @@ class Calls:
         book: AddressBook,
         owner_id: Optional[str],
         on_no_answer: Callable[[str], None],
+        on_message: Callable[[], None] = lambda: None,
+        on_no_line: Callable[[PrincipalRecord], None] = lambda _who: None,
     ) -> None:
         self._folder = folder
         self._speaking = speaking
         self._book = book
         self._owner_id = owner_id
         self._on_no_answer = on_no_answer
+        self._on_message = on_message
+        self._on_no_line = on_no_line
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._wake: Optional[socket.socket] = None
         self._expected: Optional[Turn] = None
         self._turn: Optional[Turn] = None
         #: Calls this process is waiting to see answered, by their time.
@@ -149,6 +166,7 @@ class Calls:
         calls gets no file and no directory."""
         path = self._folder / POLICY
         on = enabled(self._speaking)
+        self._open_or_close(on)
         if not on and not path.exists():
             return
         doc = {
@@ -169,6 +187,70 @@ class Calls:
             self._write(path, doc)
         except OSError:
             log.exception("calls: couldn't write %s", path)
+
+    # -- what the console has to say ----------------------------------------
+
+    def listen(self) -> None:
+        """Take the console's messages from now on, while calls are switched on."""
+        self._loop = asyncio.get_running_loop()
+        self._open_or_close(enabled(self._speaking))
+
+    def close(self) -> None:
+        self._open_or_close(False)
+
+    def _open_or_close(self, on: bool) -> None:
+        if self._loop is None or on == (self._wake is not None):
+            return
+        if not on:
+            self._loop.remove_reader(self._wake.fileno())
+            self._wake.close()
+            self._wake = None
+            return
+        path = self._folder / WAKE
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            self._folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path.unlink(missing_ok=True)
+            sock.setblocking(False)
+            sock.bind(str(path))
+            path.chmod(0o600)
+        except OSError:
+            sock.close()
+            log.exception("calls: no %s, so an answer on the phone takes a few seconds longer", path)
+            return
+        self._wake = sock
+        self._loop.add_reader(sock.fileno(), self._read)
+
+    def _read(self) -> None:
+        assert self._wake is not None
+        try:
+            msg = json.loads(self._wake.recv(4096))
+            op, person = msg["op"], msg.get("person")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return
+        if op == "wake":
+            self._on_message()
+        elif op == "no_line":
+            who = next((r for r in allowed_people(self._speaking, self._book) if r.id == person), None)
+            if who is not None:
+                self._on_no_line(who)
+
+    def began(self, message_at: str) -> None:
+        """A turn on something said on the phone begins: the console measures
+        how long each step takes. Nobody waits for this."""
+
+        async def tell() -> None:
+            try:
+                _, w = await asyncio.open_unix_connection(str(self._folder / BRIDGE))
+                w.write(json.dumps({"op": "began", "at": message_at}).encode() + b"\n")
+                await w.drain()
+                w.close()
+            except OSError:
+                pass
+
+        task = asyncio.create_task(tell())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def _write(self, path: pathlib.Path, doc: Any) -> None:
         self._folder.mkdir(parents=True, exist_ok=True, mode=0o700)

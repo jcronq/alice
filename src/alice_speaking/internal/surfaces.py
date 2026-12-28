@@ -19,6 +19,7 @@ those services.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
 import json
 import logging
@@ -135,6 +136,12 @@ class SurfaceWatcher:
             mind_dir / "inner" / "state" / "surface-intake-dedup.jsonl"
         )
         self._dispatched: set[str] = set()
+        self._look_now = asyncio.Event()
+
+    def wake(self) -> None:
+        """Look for new surfaces now instead of at the next poll. Only the
+        looking is brought forward: a file still gets one turn."""
+        self._look_now.set()
 
     @property
     def surface_dir(self) -> pathlib.Path:
@@ -207,7 +214,9 @@ class SurfaceWatcher:
                     await ctx._queue.put(SurfaceEvent(path=path))
             except OSError as exc:
                 log.warning("surface poll error: %s", exc)
-            await asyncio.sleep(POLL_SECONDS)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._look_now.wait(), POLL_SECONDS)
+            self._look_now.clear()
 
     def _suppress_as_duplicate(self, path: pathlib.Path) -> bool:
         """Auto-archive same-type-same-day duplicates of automated

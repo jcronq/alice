@@ -4,8 +4,8 @@
 #
 # Chat log: $STATUS_DIR/.chat.jsonl, else $ALICE_MIND/inner/status/.chat.jsonl,
 # else ~/alice-mind/inner/status/.chat.jsonl. The Python implementation lives
-# in src/status_site/cli.py; alice-tools/bin/status-chat execs this wrapper so
-# Speaking's PATH entry keeps working.
+# in src/status_site/cli.py; Speaking has this
+# directory on her PATH.
 
 set -u
 

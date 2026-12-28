@@ -67,7 +67,7 @@ services:
       SIGNAL_OUTBOUND_PROXY: "${SIGNAL_OUTBOUND_PROXY:-0}"
       STATE_DIR: "/state/worker"
       TZ: "${ALICE_TZ:-America/New_York}"
-      PATH: "/home/alice/alice-tools/bin:/home/alice/.local/bin:/usr/local/bin:/usr/bin:/bin"
+      PATH: "/home/alice/alice-tools/bin:/home/alice/alice/bin:/home/alice/.local/bin:/usr/local/bin:/usr/bin:/bin"
       # CLI transport socket — host-shared via /state so external tools
       # (and any future sidecar containers an override adds) can reach
       # the speaking daemon's local RPC. See legacy-3svc.yml for the

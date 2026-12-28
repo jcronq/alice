@@ -47,8 +47,8 @@ flight", "any work tracking X", or anything similar. The default
 
 ## Operations
 
-The CLI ships at `~/alice-tools/bin/task` (preferred path; check
-`bin/task` in the alice repo too) and exposes five subcommands:
+The CLI is `task` (on PATH; it is `bin/task` in the alice repo) and
+exposes five subcommands:
 
 ```
 task create --title TITLE [--tags T,T,...] [--actor speaking|thinking|jason]

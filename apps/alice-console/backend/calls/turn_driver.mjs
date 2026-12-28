@@ -13,11 +13,12 @@
 //   {t: "partial", at, id, msg}          stream_stt's partial for stream ``id``
 //   {t: "final", at, id, res}            the final transcript of that stream
 //   {t: "sent", at, turn}                the turn's message was taken in
-//   {t: "reply", at, key, kind, turn}    Alice wrote something
+//   {t: "reply", at, key, kind, turn, also}   Alice wrote something (``also``: older turns it answers too)
 //   {t: "tts_started", at} {t: "tts_ended", at, more}
 //
-// Answer: {fx: [...], can_speak, hearing, waiting}. ``fx``: the machine's own
-// send / stop_tts / duck / unduck / reply effects, plus
+// Answer: {fx: [...], can_speak, hearing, onset, waiting}. ``onset``: a sound has
+// just begun that may turn out to be the caller speaking. ``fx``: the machine's own
+// send / stop_tts / duck / unduck / reply / check / drop_before effects, plus
 //   {do: "stream_start", id, samples}    open a stream with the last ``samples``
 //                                        samples received, then all that follow
 //   {do: "stream_final", id} / {do: "stream_cancel", id}
@@ -33,7 +34,10 @@ const T = await import(new URL("turn-machine.js", SRC));
 export const CALL_WORD_END_MS = 1500;
 const wordEndMs = (text) => (H.awaitsMore(text) ? T.TM_WORD_END_MS : CALL_WORD_END_MS);
 
-const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply"]);
+// A voice gets its first word within about this long; a noise never does.
+export const ONSET_MS = 1200;
+
+const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply", "check", "drop_before"]);
 
 export class CallTurns {
   constructor() {
@@ -50,7 +54,8 @@ export class CallTurns {
 
   step(req) {
     this.fx = [];
-    if (!this.tm) this.tm = T.tmInit({at: req.at, words: true, windowDefaultMs: T.TM_WINDOW_CONV_MS, wordEndMs});
+    if (!this.tm) this.tm = T.tmInit({at: req.at, words: true, windowDefaultMs: T.TM_WINDOW_CONV_MS,
+                                      wordEndMs, phone: true});
     while (this.timers.length && Math.min(...this.timers) <= req.at) {
       const due = Math.min(...this.timers);
       this.timers = this.timers.filter(x => x !== due);
@@ -61,6 +66,7 @@ export class CallTurns {
       fx: this.fx,
       can_speak: T.tmCanSpeak(this.tm),
       hearing: T.tmHearing(this.tm),
+      onset: !!this.stream && req.at - this.stream.start < ONSET_MS,
       waiting: Object.values(this.tm.turns).some(t => t.status === "inflight"),
     };
   }
@@ -134,8 +140,8 @@ export class CallTurns {
 
   _sent({at, turn}) { this._dispatch({type: "turn_ingested", at, turn}); }
 
-  _reply({at, key, kind, turn}) {
-    this._dispatch({type: "reply_arrived", at, key, kind, ...(turn ? {turn} : {})});
+  _reply({at, key, kind, turn, also}) {
+    this._dispatch({type: "reply_arrived", at, key, kind, also, ...(turn ? {turn} : {})});
   }
 
   _tts_started({at}) { this._dispatch({type: "tts_started", at}); }

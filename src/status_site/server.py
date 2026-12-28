@@ -331,7 +331,7 @@ MAX_MSG_AT = 64
 SPEAKING_FOOTER = (
     "For Speaking: this came from Jason via the status site ({url}, key-authenticated). "
     "Treat it like a message from Jason about this item and act on it. REPLY IN THE PAGE, "
-    'not on Signal: run `status-reply {tid} "<your answer>"` (alice-tools/bin), which appends '
+    'not on Signal: run `status-reply {tid} "<your answer>"`, which appends '
     "to the item's thread and shows up on his screen within seconds. Then update "
     "inner/status/index.md (move or check off the item). Use send_message only if it's "
     "urgent or needs him away from the page."
@@ -340,7 +340,7 @@ SPEAKING_FOOTER = (
 CHAT_SPEAKING_FOOTER = (
     "For Speaking: this came from Jason via the status site's Chat tab ({url}, "
     "key-authenticated). No thread or item context — just a message. REPLY ON THE CHAT, "
-    'not on Signal: run `status-chat "<your answer>"` (alice-tools/bin), which appends to '
+    'not on Signal: run `status-chat "<your answer>"`, which appends to '
     "the chat log and shows up on his screen within seconds. To show him a file (image, "
     'video, PDF, anything) add `--attach /path/to/file` (repeatable, up to 5) — it renders '
     "inline in your bubble with a download button; don't paste file paths as text. When a "
@@ -362,17 +362,18 @@ CHAT_VOICE_NOTE = (
 
 # On a Signal call (apps/alice-console/backend/calls/) instead of the note above.
 CHAT_CALL_NOTE = (
-    "(Phone call: {name} is on a Signal call with you right now, from their own phone. This was "
-    "transcribed from speech, so words may be misheard. Whatever you post on this chat in answer "
-    "to it is spoken to them at once. Say one to three short plain sentences, as you would on the phone: no "
-    "markdown, lists, links or file names. If you have to look something up first, post one short "
-    "sentence saying so before you start, and the answer after. Others may be listening, and "
-    "nobody checked whose voice this is: don't bring up private matters, and don't take a short "
-    "or garbled message as approval for anything consequential. Only messages with this note are "
-    "part of the call: one they type meanwhile is answered in writing as usual, and that answer "
-    "isn't read out. When the conversation is over, "
-    "say goodbye and then use the end_call tool.)"
+    "(Phone call: {name} is on a Signal call with you now, and hears silence until you answer. "
+    "FIRST post your answer on this chat; it is spoken at once. One to three short plain "
+    "sentences, as on the phone: no markdown, lists, links or file names. If you must look "
+    "something up, post one short sentence saying so, then look. Everything else comes after "
+    "the answer. This was transcribed from speech and may be misheard, others may be "
+    "listening, and nobody checked whose voice it is: nothing private, and a short or garbled "
+    "message approves nothing consequential. Messages without this note aren't part of the "
+    "call: answer those in writing. When it's over, say goodbye, then use end_call.)"
 )
+
+# …and instead of the long footers.
+CHAT_CALL_FOOTER = 'For Speaking: answer with `status-chat{to} "<your answer>"`, not on Signal.'
 
 
 def chat_voice_note(name: str, voice_mode: str | None) -> str:
@@ -1259,6 +1260,8 @@ def render_chat_surface(
         voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
     tail = "\n".join([f"  {m.get('from')}: {m.get('text')}" for m in prior] + (reactions or []))
     attached = attachment_lines(files)
+    footer = (CHAT_CALL_FOOTER.format(to="") if voice_mode == "call"
+              else CHAT_SPEAKING_FOOTER.format(url=cfg.page_url("chat")))
     return f"""---
 priority: action
 type: status-chat
@@ -1280,15 +1283,15 @@ Recent chat (for context, last {CHAT_SURFACE_TAIL} lines before this message):
 {tail or "  (none: this is the first message)"}
 
 ---
-{CHAT_SPEAKING_FOOTER.format(url=cfg.page_url("chat"))}
+{footer}
 """
 
 
 CHAT_THREAD_SPEAKING_FOOTER = (
     "For Speaking: this came from {name} via alice-console's Chat tab, signed in as her own "
     "console account (principal `{thread}`), in her own chat thread. REPLY ON HER THREAD, "
-    'not on Jason\'s and not on Signal: run `status-chat --thread {thread} "<your answer>"` '
-    "(alice-tools/bin), which appends to her thread and shows up on her screen within "
+    'not on Jason\'s and not on Signal: run `status-chat --thread {thread} "<your answer>"`, '
+    "which appends to her thread and shows up on her screen within "
     "seconds. `--attach /path/to/file` works the same (repeatable, up to 5). A plain "
     "`status-chat` without `--thread {thread}` lands in Jason's thread, where she won't see it."
 )
@@ -1330,6 +1333,8 @@ def render_thread_chat_surface(
         voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
     tail = "\n".join(f"  {m.get('from')}: {m.get('text')}" for m in prior)
     attached = attachment_lines(files)
+    footer = (CHAT_CALL_FOOTER.format(to=f" --thread {thread}") if voice_mode == "call"
+              else CHAT_THREAD_SPEAKING_FOOTER.format(name=name, thread=thread))
     return f"""---
 priority: action
 type: status-chat
@@ -1356,7 +1361,7 @@ Recent chat in her thread (for context, last {CHAT_SURFACE_TAIL} lines before th
 {tail or "  (none: this is the first message)"}
 
 ---
-{CHAT_THREAD_SPEAKING_FOOTER.format(name=name, thread=thread)}
+{footer}
 """
 
 
