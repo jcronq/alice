@@ -58,6 +58,20 @@ if git diff --quiet \
     exit 0
 fi
 
+# A mind that was never pushed anywhere (what alice-init makes) has nothing to
+# pull, and the pull below would fail before anything is committed. Commit only
+# the soul pages there: Alice edits them unasked, so there must be a way back.
+# Not the rest: inner/state/ holds databases that are rebuilt all the time.
+branch="$(git symbolic-ref -q --short HEAD || true)"  # empty in the middle of a rebase
+if [[ -n "$branch" ]] && ! git config "branch.$branch.merge" >/dev/null; then
+    if [[ -n "$(git status --porcelain -- soul)" ]]; then
+        git add -A -- soul
+        git commit -q -m "auto: $(date -Iseconds) — soul pages" -- soul
+        echo "auto-push: no upstream; committed soul pages only"
+    fi
+    exit 0
+fi
+
 # Pull with rebase first so we don't race a manual push from elsewhere.
 # --autostash handles the uncommitted changes we're about to commit.
 git pull --rebase --autostash 2>&1 || {

@@ -148,3 +148,38 @@ def test_commit_and_push_failures_do_not_dedupe_together(tmp_path: Path) -> None
     recs = [json.loads(x) for x in log.read_text().splitlines()]
     assert [r["stage"] for r in recs] == ["commit", "push"]
     assert recs[1]["count"] == 2 and recs[1]["ahead"] == 3
+
+
+def test_mind_without_a_remote_keeps_a_history_of_the_soul_pages(tmp_path) -> None:
+    """What alice-init makes: a local repository, never pushed. The pull used
+    to fail there before anything was committed."""
+    repo = tmp_path / "mind"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "master")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    (repo / "note.md").write_text("one\n")
+    (repo / "soul").mkdir()
+    (repo / "soul/core.md").write_text("one\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "init")
+
+    (repo / "note.md").write_text("two\n")
+    _git(repo, "add", "note.md")  # staged by its owner: not ours to commit
+    (repo / "soul/core.md").write_text("two\n")
+    (repo / "soul/people").mkdir()
+    (repo / "soul/people/sam.md").write_text("hello\n")
+    for _ in range(2):
+        proc = _tick(repo)
+        assert proc.returncode == 0, proc.stderr
+    assert _git(repo, "rev-list", "--count", "HEAD").strip() == "2"
+    changed = _git(repo, "show", "--name-only", "--format=", "HEAD").split()
+    assert changed == ["soul/core.md", "soul/people/sam.md"]
+    assert _git(repo, "show", "HEAD~1:soul/core.md") == "one\n"
+    assert _git(repo, "status", "--porcelain").strip() == "M  note.md"
+
+    import shutil
+
+    shutil.rmtree(repo / "soul")
+    assert _tick(repo).returncode == 0
+    assert _git(repo, "rev-list", "--count", "HEAD").strip() == "3"
