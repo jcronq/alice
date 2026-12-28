@@ -21,8 +21,9 @@ from alice_speaking.call_director import Direction, without_private  # noqa: E40
 from core.kernel import StreamDelta  # noqa: E402
 from prompts import load as load_prompt  # noqa: E402
 from status_site import call_quick, server  # noqa: E402
-from tests.test_alice_console_calls import SAM, House, house, run, session, tone, until  # noqa: E402,F401
-from backend.calls import bridge, duo, quick  # noqa: E402
+from tests.test_alice_console_calls import (  # noqa: E402,F401
+    ROBINS, SAM, House, enrolled, house, run, session, speaker, tone, until)
+from backend.calls import bridge, duo, learn, quick  # noqa: E402
 
 
 class Duo:
@@ -124,6 +125,10 @@ class Duo:
             self.daemon.answered(a, "sam")
         return doc, a
 
+    def asked_lines(self) -> list[tuple[str, str]]:
+        """The call as the quick one was last shown it."""
+        return [(m["role"], part) for m in self.asked[-1][2] for part in m["content"].split("\n")]
+
     def chat(self) -> list[tuple[str, str]]:
         rows = [json.loads(x) for x in (self.status / ".chat-sam.jsonl").read_text().splitlines()]
         return [("sam" if r["from"] == "sam" else r.get("by", "big") + (" cut" if r.get("cut") else ""), r["text"])
@@ -216,6 +221,40 @@ def test_the_first_word_stops_either_of_them(house, monkeypatch, who, how):
             assert d.chat()[-1] == ("quick", "White.") and not d.call.duo._later
 
     run(go())
+
+
+def test_a_voice_is_learned_with_the_quick_one_in_front(house, enrolled, monkeypatch):  # noqa: F811
+    """The quick one hands it over. By the time the big one begins it, more has been said."""
+    speaker.save_speaker("sam", speaker.FakeEmbedder().embed(tone(2, ROBINS)[::3].astype("float32") / 32768), 5, 1.0)
+    speaker.delete_speaker("robin")
+    monkeypatch.setattr(learn, "ENOUGH_S", 3.0)
+    monkeypatch.setattr(learn, "ENOUGH", 2)
+
+    async def speak(d, words):
+        monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", words)
+        n = len(d.asked)
+        d.line.say(tone(2.0, ROBINS))
+        await until(lambda: len(d.asked) > n, 20)
+        await d.quiet()
+
+    async def go():
+        async with Duo(house, "ASK: I'll see to that.", "White.", "I see.", "Right.") as d:
+            assert (await d.daemon.learn_voice())["error"] == "not_now"      # she is in no turn on this call
+            await speak(d, "Alice please learn my voice")
+            _, turn = await d.big(end=False)
+            await speak(d, "and what colour is the shed")
+            assert await d.daemon.learn_voice() == {"ok": True, "state": "begins"}
+            d.daemon.answered(turn, "sam")
+            await until(lambda: d.call._voices._lesson._began, 20)
+            assert not speaker.phone_prints()
+            await speak(d, "well it is quite a long story")
+            assert learn.BEGINS in [text for _, text in d.asked_lines()]
+            await speak(d, "and that is how it ended")
+            await until(lambda: d.call._voices._lesson._said.begun, 20)
+            assert [l.text for l in d.call.duo.lines if l.text == learn.LEARNED]
+
+    run(go())
+    assert list(speaker.phone_prints()) == ["sam"]
 
 
 def test_interrupted_twice(house):
