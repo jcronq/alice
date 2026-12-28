@@ -26,7 +26,7 @@ import json
 import secrets
 import socket
 import time
-from typing import Any, AsyncIterator, Callable, Mapping
+from typing import Any, AsyncIterator, Callable, Mapping, Optional
 
 import httpx
 import uvicorn
@@ -38,6 +38,7 @@ from starlette.routing import Route
 from kernels.tool_bridge import _Server
 
 from .harness import ModelCall
+from .loops import LoopGuard
 
 #: pi's words for what it can't send (transform-messages.js, openai-completions.js).
 IMAGE = "(image omitted: model does not support images)"
@@ -231,6 +232,7 @@ class Gateway:
         max_tokens: int,
         is_turn: Callable[[set[str]], bool],
         results: Results,
+        guard: Optional[LoopGuard] = None,
     ) -> None:
         self._url = f"{url.rstrip('/')}/chat/completions"
         self._headers = {**headers, "authorization": f"Bearer {key}"}
@@ -241,6 +243,9 @@ class Gateway:
         #: Whether a request with these tools belongs to the turn.
         self._is_turn = is_turn
         self._results = results
+        self._guard = guard or LoopGuard()
+        #: Called when the model doesn't stop calling (:mod:`.loops`).
+        self.on_loop: Callable[[], None] = lambda: None
         self.token = secrets.token_urlsafe(32)
         self.url = ""
         self.requests: list[ModelCall] = []
@@ -320,6 +325,8 @@ class Gateway:
             if c["id"] in texts:
                 made_up = self._results.get(c["id"])
                 c["is_error"] = made_up[1] if made_up else failed[c["id"]]
+                if "result" not in c:
+                    self._guard.result(c["name"], c["args"], texts[c["id"]])
                 c["result"] = texts[c["id"]]
 
     async def _ask(self, body: dict[str, Any], call: ModelCall) -> AsyncIterator[dict[str, Any]]:
@@ -351,6 +358,9 @@ class Gateway:
         self.texts.append(reply.text)
         for c in reply.calls:
             self.tool_calls.append({"id": c["id"], "name": c["name"], "args": _args(c["json"])})
+        self._guard.reply(len(reply.calls))
+        if self._guard.over:
+            self.on_loop()
         for event in reply.end():
             yield event
 
