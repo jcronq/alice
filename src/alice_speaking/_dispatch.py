@@ -1644,6 +1644,8 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
 
 _CHAT_SURFACE_TYPE = re.compile(r"^type:\s*status-chat\s*$", re.M)
 _CHAT_VOICE_MODE = re.compile(r"^voice_mode:\s*([a-z]+)\s*$", re.M)
+#: On a call: the quick part of her has answered (``status_site/call_quick.py``).
+_CHAT_QUICK = re.compile(r"^quick:\s*(answered|owed)\s*$", re.M)
 
 
 def _voice_mode_kw(voice_mode: Optional[str]) -> dict:
@@ -1721,7 +1723,7 @@ def _about_surface(ctx: DaemonContext, turn_id: str, name: str, body: str) -> No
 
 def _answered_by_voice(ctx: DaemonContext, answer: CallAnswer) -> bool:
     """She has said something, or written it in the chat, or was interrupted."""
-    return bool(answer.text) or answer.stopped.is_set() or any(
+    return answer.answered or answer.stopped.is_set() or any(
         "status-chat" in str((c.get("input") or {}).get("command")) for c in _tool_calls_with_input_snapshot(ctx)
     )
 
@@ -1784,16 +1786,20 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     # A conversation by voice: her text is the answer, and what they add ends the turn.
     calls = getattr(ctx, "_calls", None) if voice_mode in ("call", "conversation") else None
     on_call: Optional[CallAnswer] = None
+    quick = ""
     if calls is not None:
         said_at, said_by = _chat_message_at(body), _chat_surface_thread(body)
         if calls.taken_over(said_at):
             ctx._surface_watcher.archive_unresolved(path, "they said more, and it is part of that")
             ctx.events.emit("surface_taken_over", turn_id=turn_id, surface_id=path.name)
             return
+        if voice_mode == "call" and (q := _CHAT_QUICK.search(body.split("\n---", 1)[0])):
+            quick = q.group(1)
         on_call = await calls.answer(said_at, said_by, getattr(ctx.turn_runner, "chat_status_dir", None),
-                                     mode=voice_mode)
+                                     mode=voice_mode, quick=quick)
     prompt = load_prompt(
-        "speaking.turn.call" if on_call is not None else "speaking.turn.surface",
+        "speaking.turn.surface" if on_call is None else "speaking.turn.direct" if quick else "speaking.turn.call",
+        owed=quick == "owed",
         surface_id=path.name,
         on_the_phone=voice_mode == "call",
         left_behind=calls.left_behind(said_by) if on_call is not None else "",

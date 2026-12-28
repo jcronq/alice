@@ -1,0 +1,588 @@
+"""Two Alices on one call: the quick one answers, the big one guides (calls/duo.py).
+
+Real sockets, the real turn machine, status page and daemon parts; the words of both are
+given. Everything said here is invented.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import time
+import types
+
+import pytest
+
+pytest.importorskip("numpy")
+
+from alice_speaking import call_director, calls as daemon_calls  # noqa: E402
+from alice_speaking.call_director import Direction, without_private  # noqa: E402
+from core.kernel import StreamDelta  # noqa: E402
+from prompts import load as load_prompt  # noqa: E402
+from status_site import call_quick, server  # noqa: E402
+from tests.test_alice_console_calls import SAM, House, house, run, session, tone, until  # noqa: E402,F401
+from backend.calls import bridge, duo, quick  # noqa: E402
+
+
+class Duo:
+    """A call with Sam, with both of them. ``says``: the quick one's answers, in order;
+    a number in one of them is a pause in seconds, an exception is raised."""
+
+    def __init__(self, h: House, *says, monkeypatch=None) -> None:
+        self.h, self.says, self.asked, self.docs = h, list(says), [], []
+        self.n = 0
+        self.ready = True
+
+    async def model(self, name, system, messages):
+        self.asked.append((name, system, messages))
+        what = self.says.pop(0) if self.says else "All right."
+        for part in what if isinstance(what, (list, tuple)) else [what]:
+            if isinstance(part, Exception):
+                raise part
+            if isinstance(part, float):
+                await asyncio.sleep(part)
+            else:
+                for word in part.split(" "):
+                    yield word + " "
+
+    async def __aenter__(self) -> "Duo":
+        h, folder = self.h, self.h.folder
+        self.status = folder / "status"
+        (self.status / "threads").mkdir(parents=True)
+        self.site = server.Config(status_dir=self.status, surface_dir=folder / "surface", upload_dir=folder / "up",
+                                  key="k", port=0, host="127.0.0.1", upload_dir_alias="/x", max_upload=1024)
+        sam = types.SimpleNamespace(
+            id="sam", display_name="Sam", allowed=True, acts_on_behalf_of=None,
+            channels=[types.SimpleNamespace(transport="signal", address=SAM, preferred=True)])
+        self.daemon = daemon_calls.Calls(
+            folder=folder, speaking={"calls": {"enabled": True, "allow": ["sam"], "quick": "some-model"}},
+            book=types.SimpleNamespace(all_principals=lambda: [sam]), owner_id=None,
+            on_no_answer=lambda _n: None, chat_dir=lambda: self.status)
+        self.daemon.write_policy()
+        self.daemon.listen()
+        self.signal = await _signal(folder)
+
+        async def yes():
+            return True
+
+        async def ready():
+            return self.ready
+
+        self.bridge = bridge.Bridge(folder, session.Deps(
+            post=self._post, chat_log=lambda _t: self.status / ".chat-sam.jsonl", server_ready=yes,
+            quick=self.model, quick_ready=ready, about_her=lambda: "PUBLIC PAGE"))
+        self._run = asyncio.create_task(self.bridge.run())
+        await until(lambda: self.signal.did("listCalls") and self.bridge._quick_ok == self.ready)
+        self.line = await self.signal.ring(7, number=SAM)
+        await until(lambda: self.line.loud)
+        await until(lambda: not self.line.loud)
+        self.call = self.bridge.call
+        return self
+
+    async def __aexit__(self, *_exc) -> None:
+        self._run.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._run
+        for t in (tasks := list(self.daemon._tasks)):
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.daemon.close()
+
+    async def _post(self, text, thread, client_id, about) -> None:
+        about = dict(about)
+        who = about.pop("who", {})
+        server.handle_chat(self.site, {"key": "k", "text": text, "client_id": client_id, "input": "voice",
+                                       "voice_mode": "call", "thread": thread, "spoken_over": about, **who})
+
+    async def says_(self, text, **who) -> None:
+        """Sam's phone: these words, all at once."""
+        self.n += 1
+        self.call._voices.who = lambda *_a: who
+        self.call._heard_until = self.call._cut_at = session.now_ms()
+        await self.call._do([{"do": "send", "text": text, "turn": self.n, "tokens": []}])
+
+    async def surface(self) -> str:
+        """What the big one is told next."""
+        def new():
+            return [p for p in sorted(self.site.surface_dir.glob("*.md"), key=lambda p: p.stat().st_mtime_ns)
+                    if p not in self.docs]
+        await until(lambda: self.site.surface_dir.exists() and new())
+        self.docs.append(new()[0])
+        return self.docs[-1].read_text()
+
+    async def big(self, *texts, end=True) -> tuple[str, Direction]:
+        """Her turn on it, in which she writes ``texts``."""
+        doc = await self.surface()
+        at = server.re.search(r"^message_at: (\S+)$", doc, server.re.M)[1]
+        kind = server.re.search(r"^quick: (\S+)$", doc, server.re.M)
+        a = await self.daemon.answer(at, "sam", self.status, quick=kind[1] if kind else "")
+        for i, t in enumerate(texts):
+            await a.on_stream_delta(StreamDelta(kind="text", key=f"m{i}:0", delta=t, name=None))
+            await a.on_text(t)
+        if end:
+            self.daemon.answered(a, "sam")
+        return doc, a
+
+    def chat(self) -> list[tuple[str, str]]:
+        rows = [json.loads(x) for x in (self.status / ".chat-sam.jsonl").read_text().splitlines()]
+        return [("sam" if r["from"] == "sam" else r.get("by", "big") + (" cut" if r.get("cut") else ""), r["text"])
+                for r in rows]
+
+    def spoken(self) -> list[str]:
+        return [l.heard for l in self.call.duo.lines if l.by != "them" and l.heard and l.turn]
+
+    async def quiet(self) -> None:
+        await until(lambda: not self.call.duo._writing and not self.call._busy and not self.call.duo._later
+                    and all(a.settled for a in self.call._answers.values()))
+        await asyncio.sleep(0.3)               # her daemon writes it down
+
+
+async def _signal(folder):
+    from tests.test_alice_console_calls import Signal
+
+    s = Signal(folder)
+    return await s.open()
+
+
+def test_the_quick_one_answers_and_the_big_one_hears_of_it(house):
+    async def go():
+        async with Duo(house, "Not bad. And you?") as d:
+            await d.says_("How are you?", speaker="sam")
+            doc, _ = await d.big("-")
+            await d.quiet()
+            assert d.chat() == [("sam", "How are you?"), ("quick", "Not bad. And you?")]
+            assert "quick: answered" in doc and 'The quick part has answered this: "Not bad. And you?"' in doc
+            assert "hears silence until you answer" not in doc
+            [(name, system, messages)] = d.asked
+            assert name == "some-model" and "PUBLIC PAGE" in system
+            assert messages[-1] == {"role": "user", "content": "[Sam] How are you?"} and messages[0]["role"] == "user"
+            assert d.call.metrics[0]["total_ms"] < 2500
+
+    run(go())
+
+
+def test_interrupted_and_everyone_knows_where(house):
+    async def go():
+        long = "There is quite a lot to say about that shed, more than you would think, honestly. " * 3
+        async with Duo(house, "ASK: " + long, "White.") as d:
+            await d.says_("Tell me about the shed.")
+            await d.big("-", end=False)
+            await until(lambda: d.call._speaking)
+            await asyncio.sleep(0.6)
+            await d.says_("Which colour?")
+            doc = await d.surface()
+            await d.quiet()
+            [first] = [t for by, t in d.chat() if by == "quick cut"]
+            assert first.endswith("…") and first in " ".join(first.split()) and len(first) < len(long)
+            assert [by for by, _ in d.chat()] == ["sam", "quick cut", "sam", "quick"]
+            assert "they cut you off there" in doc
+            assert "You were interrupted while saying this" in d.asked[1][1]
+            assert d.asked[1][2][-2]["content"].endswith("—")
+
+    run(go())
+
+
+@pytest.mark.parametrize("who", ["quick", "big"])
+@pytest.mark.parametrize("how", ["word", "voice"])
+def test_the_first_word_stops_either_of_them(house, monkeypatch, who, how):
+    """Spoken on the phone, over a quick answer and over a sentence of the big one."""
+    monkeypatch.setattr(session.voice, "interrupt", lambda: how)
+    long = "There is quite a lot to say about that shed, more than you would think, honestly. " * 3
+
+    async def speak(d, words, secs):
+        monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", words)
+        d.line.say(tone(secs))
+
+    async def go():
+        async with Duo(house, "Sure. " + (long if who == "quick" else ""), "White.") as d:
+            await speak(d, "tell me about the shed", 1.6)
+            await d.big(*([] if who == "quick" else [f"<say>{long}</say>"]))
+            await until(lambda: d.call._now is not None and "shed" in d.call._now.text and d.line.loud)
+            await asyncio.sleep(0.3)
+            # Agreement stops neither.
+            await speak(d, "mhm", 0.4)
+            await asyncio.sleep(2.0)
+            assert not d.call._over_her and len(d.asked) == 1
+            await until(lambda: d.line.loud)
+            await speak(d, "colour", 1.0)                      # one word
+            began = time.monotonic()
+            await until(lambda: not d.line.loud, 1.0)
+            assert time.monotonic() - began < 0.9              # he is still speaking
+            await until(lambda: len(d.asked) == 2)
+            assert "You were interrupted while saying this" in d.asked[1][1]
+            await d.quiet()
+            assert ("quick cut" if who == "quick" else "big cut") in [by for by, _ in d.chat()]
+            assert d.chat()[-1] == ("quick", "White.") and not d.call.duo._later
+
+    run(go())
+
+
+def test_interrupted_twice(house):
+    """The second time before the quick one has said a word: one answer, to both."""
+    async def go():
+        async with Duo(house, "ASK: " + "Let me have a good look at that. " * 6, [1.0, "White."],
+                       "The door is white.") as d:
+            await d.says_("What's the plan for the shed?")
+            _, a = await d.big(end=False)
+            await until(lambda: d.call._speaking)
+            await asyncio.sleep(0.4)
+            await d.says_("Wait, which colour?")
+            await asyncio.sleep(0.3)
+            await d.says_("For the door, I mean.")
+            assert not a.stopped.is_set()                      # she goes on looking into the first
+            doc = await d.surface()
+            await d.quiet()
+            assert "somebody on Sam's phone: Wait, which colour?" in doc and "For the door, I mean." in doc
+            assert [w for w in doc.split("\n") if w.startswith("quick:")] == ["quick: owed"]     # still the first
+            assert len(d.asked) == 3 and "Wait, which colour?" in d.asked[2][2][-1]["content"]
+            assert [t for by, t in d.chat() if by == "sam"] == [
+                "What's the plan for the shed?", "Wait, which colour?", "For the door, I mean."]
+            assert [by for by, _ in d.chat()][:2] == ["sam", "quick cut"] and d.chat()[-1] == ("quick", "The door is white.")
+            assert not list(set(d.site.surface_dir.glob("*.md")) - set(d.docs))      # nothing else to answer
+
+    run(go())
+
+
+@pytest.mark.parametrize("trouble", [RuntimeError("HTTP 429: rate limit"), 5.0, ""])
+def test_without_a_quick_answer_the_big_one_answers_as_ever(house, caplog, trouble):
+    caplog.set_level(logging.INFO)
+
+    async def go():
+        async with Duo(house, [trouble] if trouble else "", "Bye now.") as d:
+            t = time.monotonic()
+            await d.says_("Is the garage closed?")
+            doc, _ = await d.big("Yes, it is closed.")
+            assert (time.monotonic() - t < 2.8) and "\nquick:" not in doc
+            assert "hears silence until you answer" in doc and "quick part" not in doc
+            await d.quiet()
+            await until(lambda: d.chat() == [("sam", "Is the garage closed?"), ("big", "Yes, it is closed.")])
+            await d.says_("Thanks.")
+            await d.quiet()
+            assert [m["content"] for m in d.asked[1][2][-2:]] == ["Yes, it is closed.", "[somebody on Sam's phone] Thanks."]
+
+    run(go())
+    assert "so the big one does" in caplog.text and "garage" not in caplog.text
+
+
+def test_after_two_failures_she_rests(house):
+    async def go():
+        async with Duo(house, *[[RuntimeError("x")]] * 2) as d:
+            for i in range(3):
+                await d.says_(f"Question {i}?")
+                doc, _ = await d.big("Yes.")
+                await d.quiet()
+            assert len(d.asked) == 2
+
+    run(go())
+
+
+def test_what_was_promised_is_said_when_nobody_speaks(house):
+    async def go():
+        async with Duo(house, "ASK: Let me check.", "It is " + "very " * 40 + "nice out.") as d:
+            await d.says_("What did the disk cost?")
+            doc, a = await d.big(end=False)
+            assert "quick: owed" in doc and 'Promised, and they are waiting for it: "What did the disk cost?"' in doc
+            await d.says_("How is the weather?")
+            await until(lambda: len(d.asked) == 2 and d.call._speaking and d.call._now.turn == 2)
+            await a.on_text("I look it up. <say>The disk was 89 euros.</say>\n<page>Disk: 89 euros.</page>")
+            d.daemon.answered(a, "sam")
+            await until(lambda: d.call.duo.page == "Disk: 89 euros.")
+            assert d.call.duo._later                           # she waits for the end of the other
+            await d.quiet()
+            assert d.chat()[-2][1].startswith("It is very") and d.chat()[-1] == ("big", "The disk was 89 euros.")
+            assert not d.call.duo.owed and "Already being looked into" in d.asked[1][1]
+            await d.says_("Okay.")
+            await until(lambda: len(d.asked) == 3)
+            assert "Disk: 89 euros." in d.asked[2][1] and "Already being" not in d.asked[2][1]
+
+    run(go())
+
+
+def test_a_sentence_they_spoke_over_before_it_began_is_said_later(house):
+    async def go():
+        async with Duo(house, "Quarter past nine.", "Sure.") as d:
+            d.call._turns.can_speak = True
+            await d.says_("When is the dentist?")
+            await d.quiet()
+            say = d.call._may_say
+            d.call._may_say = lambda sp: sp.turn > 0 and say(sp)           # something is always in the way
+            await d.big("<say>Hang on, it is quarter to ten.</say>")
+            await until(lambda: d.call.duo._saying)
+            d.call._may_say = say
+            await d.says_("Good, and...")
+            await until(lambda: len(d.asked) == 2)
+            assert "right after your next answer" in d.asked[1][1] and "Hang on, it is" in d.asked[1][1]
+            await d.quiet()
+            assert d.chat()[-1] == ("big", "Hang on, it is quarter to ten.") and len(d.chat()) == 5
+
+    run(go())
+
+
+@pytest.mark.parametrize("begun", [True, False])
+def test_never_mind(house, begun):
+    async def go():
+        async with Duo(house, "ASK: Let me check.", "DROP: Okay.") as d:
+            await d.says_("What did the disk cost?")
+            doc, a = await d.big(end=False)
+            if not begun:                                       # she is done, and it waits
+                d.call._may_say = lambda sp: False
+                await a.on_text("<say>89 euros.</say>")
+                await until(lambda: d.call.duo._saying)
+            await d.says_("Never mind.")
+            await until(lambda: a.stopped.is_set())
+            d.call._may_say = lambda sp: True
+            d.daemon.answered(a, "sam")
+            doc, _ = await d.big("-")
+            await d.quiet()
+            assert "quick: answered" in doc and not d.call._owed
+            assert d.chat()[-1] == ("quick", "Okay.") and "89" not in str(d.chat())
+
+    run(go())
+
+
+def test_a_promise_never_ends_in_silence(house):
+    async def go():
+        async with Duo(house, "I'll look that up for you.", "ASK: One moment.") as d:
+            await d.says_("What did the disk cost?")            # no ASK:, but a promise
+            await d.big("-")
+            await until(lambda: any(sp.text == duo.NOTHING for sp in d.call._speech) or d.call._now)
+            await d.quiet()
+            await d.says_("And the plumber?")
+            await d.big("142 euros, in October.")               # she forgot how to say it
+            await d.quiet()
+            assert d.chat()[-1] == ("big", "142 euros, in October.")
+
+    run(go())
+
+
+@pytest.mark.parametrize("words,ends", [("Okay, talk to you later, bye!", True), ("What did she say?", False)])
+def test_hanging_up(house, words, ends):
+    async def go():
+        async with Duo(house, "ASK: I'm on it.", "BYE: Bye, Sam.") as d:
+            await d.says_("Text Nina that I'm late.")
+            _, a = await d.big(end=False)
+            await d.says_(words)
+            if ends:
+                await until(lambda: d.bridge.call is None)
+                await a.on_text("<say>Nina knows.</say>")       # and what was promised is in the chat
+                d.daemon.answered(a, "sam")
+                await until(lambda: ("big", "Nina knows.") in d.chat())
+                assert ("quick", "Bye, Sam.") in d.chat()
+            else:
+                await d.quiet()
+                assert d.call._end_at is None
+
+    run(go())
+
+
+def test_a_call_that_ends_while_she_thinks_is_told_all_the_same(house):
+    async def go():
+        async with Duo(house, [1.5, "Yes."]) as d:
+            await d.says_("Lock the door.")
+            await asyncio.sleep(0.2)
+            d.signal.end(7, "remote_hangup")
+            doc = await d.surface()
+            assert "Lock the door." in doc and "The call is over by now. Answer in writing." in doc
+
+    run(go())
+
+
+def test_something_in_the_chat_is_four_words(house):
+    async def go():
+        async with Duo(house) as d:
+            with (d.status / ".chat-sam.jsonl").open("a") as fh:
+                fh.write(json.dumps({"id": "x", "from": "alice", "at": "x", "kind": "status",
+                                     "text": "The clinic wrote about SECRET"}) + "\n")
+            await until(lambda: d.call.duo.in_chat)
+            await d.says_("Anything new?")
+            await until(lambda: d.asked)
+            _, system, messages = d.asked[0]
+            assert "\n\nSomething in the chat.\n" in system + "\n" and "SECRET" not in system + str(messages)
+
+    run(go())
+
+
+def test_a_hint_wears_off(house):
+    async def go():
+        async with Duo(house) as d:
+            await d.says_("One.")
+            await d.big("<hint>Ask about the shed.</hint>")
+            for i in range(3):
+                await d.quiet()
+                await d.says_("More.")
+                await until(lambda: len(d.asked) == i + 2)
+            assert ["Ask about the shed." in system for _, system, _ in d.asked] == [False, True, True, False]
+
+    run(go())
+
+
+def test_an_old_status_page_means_no_quick_one(house):
+    """It would have both of them answer."""
+    async def go():
+        d = Duo(house)
+        d.ready = False
+        async with d:
+            assert d.call.duo is None
+            await d.says_("Hello?")
+            assert "\nquick:" not in await d.surface()
+
+    run(go())
+
+
+# -- what code decides about her words --------------------------------------
+
+
+@pytest.mark.parametrize("text,known,busy,said,owed", [
+    ("I've turned it off.", [], False, quick.INSTEAD, True),
+    ("Done!", [], False, quick.INSTEAD, True),
+    ("Okay, I just sent it.", [], False, quick.INSTEAD, True),
+    ("I've turned it off.", ["I turned off the hall light."], False, "I've turned it off.", False),
+    ("I'll text her.", [], False, "I'll text her.", True),
+    ("I'll try to stop that order.", [], True, "I'll try to stop that order.", True),
+    ("Let me check.", [], False, "Let me check.", True),
+    ("Let me check.", [], True, "Let me check.", True),         # something new
+    ("I'm still looking into it.", [], True, "I'm still looking into it.", False),
+    ("On it.", [], False, "On it.", True),
+    ("I haven't sent anything.", [], False, "I haven't sent anything.", False),
+    ("I'd go for green.", [], False, "I'd go for green.", False),
+    ("I'll look forward to that.", [], False, "I'll look forward to that.", False),
+])
+def test_no_promise_without_a_hand_over(text, known, busy, said, owed):
+    s = quick.check(quick.Sentence(text), known=known, busy=busy)
+    assert (s.text, "ASK" in s.marks) == (said, owed)
+
+
+@pytest.mark.parametrize("raw,said,marks", [
+    ("ASK: On it. One moment.", ["On it.", "One moment."], {"ASK"}),
+    ("DROP: ASK: Fine. ", ["Fine."], {"DROP", "ASK"}),
+    ("Sure. ASK: I'm checking.", ["Sure.", "I'm checking."], {"ASK"}),
+    ("[Alice] Hello there!", ["Hello there!"], set()),
+    ("It costs 9.50 euros", ["It costs 9.50 euros"], set()),
+    ("BYE:", [""], {"BYE"}),
+])
+def test_marks_are_not_spoken(raw, said, marks):
+    async def go():
+        async def letters():
+            for c in raw:
+                yield c
+        got = [s async for s in quick.sentences(letters())]
+        assert [s.text for s in got] == said and set().union(*(s.marks for s in got)) == marks
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("who,label", [
+    ({}, "[somebody on Sam's phone]"), ({"speaker": "unknown"}, "[a voice you don't know]"),
+    ({"speaker": "probably:kate"}, "[probably Kate]"),
+    ({"speaker": "kate", "speaker_new": "kate"}, "[Kate; new on this call: greet Kate by name]"),
+])
+def test_she_is_told_whose_voice_it_is(who, label):
+    assert quick.label("Sam", who) == label
+
+
+# -- nothing private on the page --------------------------------------------
+
+
+@pytest.fixture
+def chats(tmp_path):
+    def write(name, *rows):
+        (tmp_path / name).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    write(".chat.jsonl", {"from": "jason", "at": "1", "text": "The clinic wants me back for another blood test."})
+    write(".chat-sam.jsonl",
+          {"from": "sam", "at": "2", "text": "is the shed going to be green or grey then", "voice_mode": "call"},
+          {"from": "alice", "at": "3", "in_reply_to": "2", "text": "The shed door is white and that is decided."})
+    write("turns.jsonl", {"inbound": "Keep the boathouse party for Nina a secret please", "outbound": None})
+    return call_director.private_texts(tmp_path, tmp_path / "turns.jsonl")
+
+
+def test_a_page_repeats_no_other_conversation(chats):
+    page = ("Shed: the door is white and that is decided.\n"
+            "- He said the clinic wants me back for another blood test. Dentist: Thursday 9:45.\n"
+            "- Plan: keep the boathouse party for Nina a secret.\n- Is the shed going to be green or grey then?")
+    assert without_private(page, chats()) == (
+        "Shed: the door is white and that is decided.\nDentist: Thursday 9:45.\n"
+        "- Is the shed going to be green or grey then?")
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_only_what_is_marked_leaves_her_turn(tmp_path, chats, typed):
+    """Her notes to herself never do, and no page once something typed has joined the turn."""
+    sent = []
+
+    async def go():
+        a = Direction(bridge=tmp_path / "none", chat_log=tmp_path / "log", at="9", owed=False, private=chats)
+        a._w = types.SimpleNamespace(write=lambda b: sent.append(json.loads(b)), close=lambda: None)
+        if typed:
+            a.elsewhere()
+        for d in ("I think SECRET. <sa", "y>Hello ", "there.</say> hm <page>Sam said: the clinic wants me back for "
+                  "another blood test.\nDentist: Thursday.</page>"):
+            await a.on_stream_delta(StreamDelta(kind="text", key="m:0", delta=d, name=None))
+        a.close()
+
+    asyncio.run(go())
+    assert "SECRET" not in str(sent) and "blood" not in str(sent)
+    if typed:
+        assert not any("say" in m or "page" in m for m in sent)
+        assert json.loads((tmp_path / "log").read_text())["text"] == "Hello there."
+    else:
+        assert [m["say"] for m in sent if "say" in m] == ["Hello there."]
+        assert [m["page"] for m in sent if "page" in m] == ["Dentist: Thursday."]
+
+
+def test_the_quick_one_reads_nothing_by_herself():
+    """All she sees goes through ``Known`` and the words of the call."""
+    known = quick.Known(name="Sam", about="ABOUT", page="PAGE", busy_with=["BUSY"], hint="HINT")
+    assert all(x in quick.prompt(known) for x in ("ABOUT", "PAGE", "BUSY", "HINT"))
+    source = (quick.__file__, duo.__file__)
+    for name in source:
+        text = open(name).read()
+        assert "open(" not in text and "read_text" not in text and "chat_log" not in text
+
+
+# -- the setting, and what the big one is told ----------------------------------
+
+
+@pytest.mark.parametrize("value,model", [
+    (True, "claude-sonnet-"), ("haiku-latest", "claude-haiku-"), ("some-model", "some-model"),
+    (False, ""), (None, ""), (3, ""),
+])
+def test_the_setting(tmp_path, value, model):
+    speaking = {"calls": {"enabled": True, "allow": [], **({} if value is None else {"quick": value})}}
+    assert daemon_calls.quick_model(speaking).startswith(model) and bool(daemon_calls.quick_model(speaking)) == bool(model)
+    daemon_calls.Calls(folder=tmp_path, speaking=speaking, book=types.SimpleNamespace(all_principals=lambda: []),
+                       owner_id=None, on_no_answer=lambda _n: None).write_policy()
+    assert ("quick" in json.loads((tmp_path / "policy.json").read_text())) == bool(model)
+    assert bridge.read_policy(tmp_path / "policy.json").quick.startswith(model)
+
+
+@pytest.mark.parametrize("quick_,queued,surfaces", [
+    ({"answered": True, "said": "Hi."}, False, 1), ({"hold": True}, False, 0), ({"answered": False}, True, 1),
+])
+def test_on_the_owners_own_phone(tmp_path, monkeypatch, quick_, queued, surfaces):
+    """Alice is busy with something else. What has been answered isn't shown as waiting."""
+    (tmp_path / "status" / "threads").mkdir(parents=True)
+    site = server.Config(status_dir=tmp_path / "status", surface_dir=tmp_path / "surface", upload_dir=tmp_path / "up",
+                         key="k", port=0, host="127.0.0.1", upload_dir_alias="/x", max_upload=1024)
+    monkeypatch.setattr(server._chat_status, "chat_turn_active", lambda _rows: True)
+    server.handle_chat(site, {"key": "k", "text": "hello", "input": "voice", "voice_mode": "call",
+                              "spoken_over": {"quick": quick_}})
+    [row] = [json.loads(x) for x in (tmp_path / "status" / ".chat.jsonl").read_text().splitlines()]
+    assert row.get("queued", False) is queued and len(list((tmp_path / "surface").glob("*.md"))) == surfaces
+
+
+def test_the_prompt_of_the_big_one():
+    owed, fine = (load_prompt("speaking.turn.direct", body="B", surface_id="s", left_behind="", owed=o) for o in (True, False))
+    assert "there has to be a `<say>`" in owed and "write only `-`" in fine
+    assert len(call_quick.NOTE) < 850
+
+
+def test_silence_is_an_answer_unless_the_turn_broke_off(tmp_path):
+    async def go():
+        for failed, said, answered in ((False, "", True), (True, "", False), (True, "<say>Hi.</say>", True)):
+            a = Direction(bridge=tmp_path / "none", chat_log=None, at="9", owed=False, private=lambda: set())
+            await a.on_stream_delta(StreamDelta(kind="text", key="m:0", delta=said, name=None))
+            a.close(failed=failed)
+            assert a.answered is answered
+
+    asyncio.run(go())
