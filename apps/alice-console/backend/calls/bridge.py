@@ -346,6 +346,9 @@ class Bridge:
                 if self.call is not None:
                     self.call.end_soon()
                 await say(ok=self.call is not None)
+            elif req.get("op") == "learn_voice":
+                await say(**(self.call.learn_voice(str(req.get("at") or ""), req.get("stop") is True)
+                             if self.call is not None else {"ok": False, "error": "not_now"}))
             elif req.get("op") == "speak":
                 await self._speak(req, r, say)
             elif req.get("op") == "direct":

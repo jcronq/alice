@@ -2254,7 +2254,7 @@ def test_names_on_a_call(house, enrolled, tmp_path):
 
     run(go())
     assert house.voices == [{"speaker": "robin"}, {"speaker": "kate", "speaker_new": "kate"},
-                            {"speaker": "kate"}, {"speaker": "unknown"}]
+                            {"speaker": "kate"}, {}]          # too little to say that nobody knows them
     # Nothing learned, nobody collected, no sound.
     assert speaker.SPEAKERS_FILE.read_bytes() == enrolled
     assert not (tmp_path / "clips").exists() and not list(tmp_path.glob("**/*cluster*"))
@@ -2289,12 +2289,12 @@ def test_nobody_enrolled_means_nobody_is_compared(house, monkeypatch):
     assert house.voices == [{}]
 
 
-def hear(x, mode):
+def hear(x, mode, judge=None):
     """A sentence through the recogniser that calls and the browser share."""
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
         f.write(voice.wav_bytes(audio.to_stt(x).astype("float32") / 32768, 16000))
     t0 = time.monotonic()
-    out = asyncio.run(voice.transcribe_file(Path(f.name), ".wav", 1, json.dumps({"mode": mode})))
+    out = asyncio.run(voice.transcribe_file(Path(f.name), ".wav", 1, json.dumps({"mode": mode}), judge))
     return out, time.monotonic() - t0
 
 
@@ -2311,12 +2311,11 @@ def test_the_name_may_take_a_tenth_of_a_second_longer():
 def test_a_name_that_isnt_there_is_left_out(house, enrolled, sems, monkeypatch, how):
     wait_s = voice.CALL_NAME_WAIT_S if how == "broken" else 0.1
 
-    def identify(*_a, **_kw):
+    def judge(*_a):
         if how == "broken":
             raise RuntimeError("no model")
         time.sleep(1.0)
 
-    monkeypatch.setattr(speaker, "identify", identify)
     monkeypatch.setattr(voice, "CALL_NAME_WAIT_S", wait_s)
     t0 = time.monotonic()
     waited = []
@@ -2329,19 +2328,9 @@ def test_a_name_that_isnt_there_is_left_out(house, enrolled, sems, monkeypatch, 
         return out
 
     monkeypatch.setattr(voice.asyncio, "wait", wait)
-    out, _ = hear(tone(1.6, ROBINS), "call")
+    out, _ = hear(tone(1.6, ROBINS), "call", judge)
     assert out["text"] and max(waited) < 0.3 and time.monotonic() - t0 < 3
     assert session.Voices("robin").who([{"token": out["voice_token"]}], out["text"]) == {}
-
-
-@pytest.mark.parametrize("score,browser,phone", [
-    (0.95, "kate", "kate"), (0.61, "probably:kate", "kate"), (0.59, "probably:kate", "probably:kate"),
-    (0.49, "unknown", "probably:kate"), (0.4, "unknown", "unknown")])
-def test_one_recogniser_with_bars_for_each_kind_of_sound(house, enrolled, sems, monkeypatch, score, browser, phone):
-    monkeypatch.setattr(speaker, "score_all", lambda _e, people: {k: score if k == "kate" else 0.1 for k in people})
-    for mode, want in (("conv", browser), ("call", phone)):
-        out, _ = hear(tone(3.5, KATES), mode)
-        assert out["speaker"]["speaker"] == want, mode
 
 
 def test_who_spoke_when_a_message_has_several_sentences(house, enrolled):
@@ -2350,8 +2339,8 @@ def test_who_spoke_when_a_message_has_several_sentences(house, enrolled):
         return session.Voices("robin", "Robin").who(tokens, "hi").get("speaker")
 
     assert who("kate", "kate") == who("kate", "short") == "kate"
-    assert who("kate", "unknown") == "probably:kate"
-    assert who("kate", "robin") == "unknown"
+    assert who("kate", "probably:kate") == "probably:kate"
+    assert who("kate", "unknown") == who("kate", "robin") == "unknown"
     assert who("short") is None and who() is None
 
 

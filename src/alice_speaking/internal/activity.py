@@ -392,6 +392,7 @@ _TOOL_PHRASES = {
     "list_workers": "Checking on background jobs",
     "call_person": "Making a phone call",
     "end_call": "Ending a phone call",
+    "learn_voice": "Learning a voice",
     "read_config": "Checking settings",
     "write_config": "Changing settings",
     "request_worker_reload": "Preparing a restart",

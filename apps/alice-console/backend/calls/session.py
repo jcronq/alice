@@ -21,7 +21,7 @@ from .. import stream_stt, vad, voice
 from .answer import Answer, Speech, heard, sentences
 from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt, without_lead
 from .delay import Clock, Way, voice_end
-from .duo import Duo
+from .duo import Duo, Line
 from .ear import Ear, without_hers
 from .journal import Talk
 from .live import Draft
@@ -373,6 +373,7 @@ class Call:
             await hung_up
         if self._socket is not None:
             self._socket.unlink(missing_ok=True)
+        self._voices.forget()
         self._ring.clear()
         self._speech.clear()
         for turn in list(self._times):
@@ -423,7 +424,7 @@ class Call:
 
     async def _said_last(self, text: str, turn: int, tokens: list[Any], open_: bool) -> None:
         """They said this and hung up."""
-        who, cut = self._voices.who(tokens, text), self._cut_off or open_
+        who, cut = self._voices.who(tokens, text, turn), self._cut_off or open_
         bye = is_goodbye(text, asked=self._asked)
         if self._first is not None and is_hello(text, self.who.name):
             self._spawn(self._note_hello(text, who), self._out)
@@ -578,7 +579,7 @@ class Call:
             with tempfile.NamedTemporaryFile(suffix=".wav", dir=_SHM, delete=False) as tmp:
                 path = Path(tmp.name)
                 tmp.write(voice.wav_bytes(s.audio(), STT_RATE))
-            res = await voice.transcribe_file(path, ".wav", path.stat().st_size, '{"mode": "call"}')
+            res = await voice.transcribe_file(path, ".wav", path.stat().st_size, '{"mode": "call"}', self._voices.judge)
             # Lines by speaker stay as they were written: only then do they count as the recogniser's.
             if res.get("text") and (res.get("speaker") or {}).get("speaker") != "multiple":
                 res["text"] = her_name(res["text"])
@@ -627,7 +628,7 @@ class Call:
                 elif self._first is not None and is_hello(e["text"], self.who.name):
                     await self._begin(e["text"])
                 else:
-                    who = self._voices.who(e.get("tokens") or [], e["text"])
+                    who = self._voices.who(e.get("tokens") or [], e["text"], e["turn"])
                     if self.duo is not None:
                         self.duo.take(e["text"], e["turn"], who)
                     else:
@@ -805,6 +806,18 @@ class Call:
             text = self._words.pop(turn)
             self._stopped.discard(turn)
             self._spawn(self._send(text, turn, self._unanswered(), self._said_by.get(turn, {})), self._out)
+
+    def learn_voice(self, at: str, stop: bool) -> dict[str, Any]:
+        """Alice wants to learn the voice that asked for it in the message from ``at``."""
+        turn = self._ours.get(at)
+        if self.ended or turn is None or at in self._cut:
+            return {"ok": False, "error": "not_now"}         # not said on this call, or they have gone on
+        return self._voices.learn(turn, stop=stop)
+
+    def _say_of_learning(self, text: str) -> Speech:
+        if self.duo is not None:
+            self.duo.lines.append(Line("quick", text))       # both of her have to know that it was said
+        return self.say(text)
 
     # ── her answer, as she writes it ──
 
@@ -1133,6 +1146,7 @@ class Call:
         while True:
             await asyncio.sleep(0.1)
             now = time.monotonic()
+            self._voices.mind(self._say_of_learning)
             for a in self._answers.values():
                 if not a.settled and a.said:
                     self._settle(a, "said")
