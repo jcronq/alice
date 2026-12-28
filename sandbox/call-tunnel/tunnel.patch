@@ -1915,15 +1915,16 @@ index 583ab4b..ebc4032 100644
                  }
              };
 diff --git a/signal-call-tunnel/src/main.rs b/signal-call-tunnel/src/main.rs
-index 7f59747..2a6454a 100644
+index 7f59747..447cb02 100644
 --- a/signal-call-tunnel/src/main.rs
 +++ b/signal-call-tunnel/src/main.rs
-@@ -1,9 +1,14 @@
+@@ -1,9 +1,15 @@
  mod config;
  mod control;
 +mod path;
 +mod pipe_audio;
  mod platform;
++mod stats;
  
 +use std::collections::VecDeque;
  use std::io::BufRead;
@@ -1933,14 +1934,15 @@ index 7f59747..2a6454a 100644
  use std::sync::mpsc;
  use std::time::Duration;
  
-@@ -14,14 +19,15 @@ use ringrtc::common::{CallConfig, CallId, CallMediaType, DataMode, DeviceId};
+@@ -14,14 +20,15 @@ use ringrtc::common::{CallConfig, CallId, CallMediaType, DataMode, DeviceId};
  use ringrtc::core::{call_manager::CallManager, signaling};
  use ringrtc::lite::http;
  use ringrtc::native::{NativeCallContext, NativePlatform, PeerId};
 -use ringrtc::virtual_audio::VirtualAudioDevicePair;
  use ringrtc::webrtc::{
-     media::{VideoFrame, VideoSink},
+-    media::{VideoFrame, VideoSink},
 -    peer_connection_factory::{AudioConfig, IceServer, PeerConnectionFactory},
++    media::{AudioEncoderConfig, VideoFrame, VideoSink},
 +    peer_connection_factory::{AudioBackend, AudioConfig, IceServer, PeerConnectionFactory},
  };
  
@@ -1951,7 +1953,22 @@ index 7f59747..2a6454a 100644
  use crate::platform::{
      PlatformEvent, TunnelGroupHandler, TunnelSignalingSender, TunnelStateHandler,
  };
-@@ -67,31 +73,28 @@ fn main() -> Result<()> {
+@@ -47,10 +54,11 @@ impl http::Delegate for NullHttpClient {
+     }
+ }
+ 
++/// How much sound goes into one packet.
++const PACKET_MS: i32 = 20;
++
+ fn main() -> Result<()> {
+-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+-        .format_timestamp_millis()
+-        .init();
++    stats::init_logger();
+ 
+     // Read config from the first line of stdin, keep stdin open for control messages
+     let stdin = std::io::stdin();
+@@ -67,40 +75,38 @@ fn main() -> Result<()> {
          config.call_id, config.is_outgoing
      );
  
@@ -2005,7 +2022,8 @@ index 7f59747..2a6454a 100644
  
      // Channel for platform events (signaling + state changes)
      let (event_sender, event_receiver) = mpsc::channel::<PlatformEvent>();
-@@ -99,8 +102,8 @@ fn main() -> Result<()> {
++    stats::tell(event_sender.clone());
+ 
      // Start control channel (stdin for commands, stdout for events)
      let control = start_control_channel(
          stdin_reader,
@@ -2016,7 +2034,7 @@ index 7f59747..2a6454a 100644
      )?;
  
      // Show WebRTC logs while debugging
-@@ -110,63 +113,35 @@ fn main() -> Result<()> {
+@@ -110,63 +116,35 @@ fn main() -> Result<()> {
      #[cfg(not(debug_assertions))]
      ringrtc::webrtc::logging::set_logger(log::LevelFilter::Warn);
  
@@ -2103,7 +2121,7 @@ index 7f59747..2a6454a 100644
      let platform = NativePlatform::new(
          pcf.clone(),
          signaling_sender,
-@@ -193,11 +168,37 @@ fn main() -> Result<()> {
+@@ -193,11 +171,37 @@ fn main() -> Result<()> {
          }
      });
  
@@ -2143,7 +2161,7 @@ index 7f59747..2a6454a 100644
              Err(mpsc::RecvTimeoutError::Disconnected) => {
                  info!("Control channel disconnected, exiting");
                  break;
-@@ -213,24 +214,41 @@ fn main() -> Result<()> {
+@@ -213,24 +217,41 @@ fn main() -> Result<()> {
                  let peer_id = PeerId::from(pid.as_str());
                  active_peer_id = peer_id.clone();
                  info!("Creating outgoing call: call_id={}, peer_id={}", cid, pid);
@@ -2193,7 +2211,7 @@ index 7f59747..2a6454a 100644
                  let call_id = CallId::from(cid);
                  info!("Proceeding with call: call_id={}", cid);
  
-@@ -267,8 +285,11 @@ fn main() -> Result<()> {
+@@ -267,8 +288,11 @@ fn main() -> Result<()> {
                          }
                      };
  
@@ -2206,7 +2224,19 @@ index 7f59747..2a6454a 100644
                      ice_server_list,
                      outgoing_audio_track,
                      outgoing_video_track,
-@@ -280,15 +301,7 @@ fn main() -> Result<()> {
+@@ -277,18 +301,19 @@ fn main() -> Result<()> {
+ 
+                 let call_config = CallConfig {
+                     data_mode: DataMode::Low,
++                    // RingRTC collects 60 ms of sound before it sends any. That is
++                    // 40 ms the caller waits for every answer, and three times as
++                    // much of a word gone when a packet is lost.
++                    audio_encoder_config: AudioEncoderConfig {
++                        initial_packet_size_ms: PACKET_MS,
++                        min_packet_size_ms: PACKET_MS,
++                        max_packet_size_ms: PACKET_MS,
++                        ..Default::default()
++                    },
                      ..Default::default()
                  };
  
@@ -2223,7 +2253,7 @@ index 7f59747..2a6454a 100644
              }
              ControlMessage::ReceivedOffer {
                  call_id: cid,
-@@ -306,6 +319,8 @@ fn main() -> Result<()> {
+@@ -306,6 +331,8 @@ fn main() -> Result<()> {
                      "Received offer: call_id={}, peer_id={}, sender_device={}",
                      cid, pid, sender_device_id
                  );
@@ -2232,7 +2262,7 @@ index 7f59747..2a6454a 100644
  
                  let offer = match signaling::Offer::new(CallMediaType::Audio, opaque) {
                      Ok(o) => o,
-@@ -324,13 +339,7 @@ fn main() -> Result<()> {
+@@ -324,13 +351,7 @@ fn main() -> Result<()> {
                      receiver_identity_key,
                  };
  
@@ -2247,7 +2277,7 @@ index 7f59747..2a6454a 100644
              }
              ControlMessage::ReceivedAnswer {
                  opaque,
-@@ -355,48 +364,48 @@ fn main() -> Result<()> {
+@@ -355,48 +376,48 @@ fn main() -> Result<()> {
                      receiver_identity_key,
                  };
  
@@ -2317,7 +2347,7 @@ index 7f59747..2a6454a 100644
                  // Give time for hangup to be sent
                  std::thread::sleep(Duration::from_millis(500));
                  break;
-@@ -404,6 +413,9 @@ fn main() -> Result<()> {
+@@ -404,6 +425,9 @@ fn main() -> Result<()> {
          }
      }
  
@@ -2902,3 +2932,121 @@ index f9e2503..592fcde 100644
          Ok(())
      }
  
+diff --git a/signal-call-tunnel/src/stats.rs b/signal-call-tunnel/src/stats.rs
+new file mode 100644
+index 0000000..95e4111
+--- /dev/null
++++ b/signal-call-tunnel/src/stats.rs
+@@ -0,0 +1,112 @@
++//! How long the sound is under way, as WebRTC sees it, for whoever follows the call.
++//!
++//! RingRTC writes its statistics to the log every ten seconds and gives them to
++//! nobody else in a 1:1 call. So the logger here also reads them, and passes on:
++//! `stats:rtt=91,buffer=63,jitter=8,lost=1.2` (ms, ms, ms, %). `buffer` is how long
++//! the other side's sound waits here to be played evenly.
++
++use std::sync::{Mutex, OnceLock, mpsc::Sender};
++
++use log::{LevelFilter, Log, Metadata, Record};
++
++use crate::platform::PlatformEvent;
++
++const CONNECTION: &str = "ringrtc_stats!,connection,0x";
++const RECEIVED: &str = "ringrtc_stats!,audio,recv,";
++
++static LISTENER: OnceLock<Sender<PlatformEvent>> = OnceLock::new();
++
++struct Logger {
++    to_log: env_logger::Logger,
++    rtt: Mutex<String>,
++}
++
++pub fn init_logger() {
++    let to_log =
++        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
++            .format_timestamp_millis()
++            .build();
++    let level = to_log.filter().max(LevelFilter::Info);
++    if log::set_boxed_logger(Box::new(Logger { to_log, rtt: Mutex::default() })).is_ok() {
++        log::set_max_level(level);
++    }
++}
++
++/// From now on they go to `listener`.
++pub fn tell(listener: Sender<PlatformEvent>) {
++    let _ = LISTENER.set(listener);
++}
++
++/// A field like `91ms` or `1.2%` without its unit.
++fn number(line: &str, field: usize) -> Option<String> {
++    let value = line.split(',').nth(field)?.trim_end_matches(['m', 's', '%']);
++    value.parse::<f64>().ok().filter(|v| v.is_finite()).map(|_| value.to_string())
++}
++
++fn rtt(line: &str) -> Option<String> {
++    line.starts_with(CONNECTION).then(|| number(line, 4)).flatten()
++}
++
++fn received(line: &str, rtt: &str) -> Option<String> {
++    let rest = line.strip_prefix(RECEIVED)?;
++    let (lost, jitter, buffer) = (number(rest, 2)?, number(rest, 4)?, number(rest, 6)?);
++    Some(format!("stats:rtt={rtt},buffer={buffer},jitter={jitter},lost={lost}"))
++}
++
++impl Log for Logger {
++    fn enabled(&self, metadata: &Metadata) -> bool {
++        self.to_log.enabled(metadata) || metadata.target().ends_with("stats_observer")
++    }
++
++    fn log(&self, record: &Record) {
++        if record.target().ends_with("stats_observer")
++            && let Some(listener) = LISTENER.get()
++        {
++            let line = record.args().to_string();
++            if let Ok(mut last) = self.rtt.lock() {
++                if let Some(now) = rtt(&line) {
++                    *last = now;
++                } else if !last.is_empty()
++                    && let Some(reason) = received(&line, &last)
++                {
++                    let _ = listener.send(PlatformEvent::StateChange {
++                        state: "Path".to_string(),
++                        reason: Some(reason),
++                    });
++                }
++            }
++        }
++        self.to_log.log(record);
++    }
++
++    fn flush(&self) {
++        self.to_log.flush();
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn reads_ringrtcs_lines() {
++        let c = "ringrtc_stats!,connection,0x49b96d,110089624743,91ms,300000bps,8,8,28,28,None,None,None";
++        assert_eq!(rtt(c).as_deref(), Some("91"));
++        let r = "ringrtc_stats!,audio,recv,2002,16.5,1.2%,31668.7bps,8ms,0.000,63ms,40ms,0,1.2%,0,7ms";
++        assert_eq!(received(r, "91").as_deref(), Some("stats:rtt=91,buffer=63,jitter=8,lost=1.2"));
++    }
++
++    #[test]
++    fn leaves_the_rest_alone() {
++        for line in [
++            "ringrtc_stats!,connection,call_id,timestamp_us,current_round_trip_time,x",
++            "ringrtc_stats!,audio,recv,ssrc,packets_per_second,packets_lost_pct,bitrate,jitter,audio_energy,jitter_buffer_delay",
++            "ringrtc_stats!,audio,send,1002,4.7,123.5,4643.1bps,0.0%,7ms,107ms,0.000",
++            "ringrtc_stats!,audio,recv,2002,NaN,NaN%,NaNbps,NaNms,0.000,NaNms",
++            "ringrtc_stats!,video,recv,2003,0.0,0.0%",
++        ] {
++            assert_eq!(rtt(line), None, "{line}");
++            assert_eq!(received(line, "91"), None, "{line}");
++        }
++    }
++}
