@@ -305,6 +305,7 @@ def house(monkeypatch, tmp_path):
         pytest.skip("node is not installed")
     monkeypatch.setattr(voice, "VOICE_BACKEND", "fake")
     monkeypatch.setattr(voice, "_ENGINES", {"stt": voice.FakeSTT(), "tts": voice.FakeTTS()})
+    monkeypatch.setattr(voice, "SETTINGS_FILE", tmp_path / "voice.json")
     monkeypatch.setattr(voice, "_STT_SEM", asyncio.Semaphore(1))
     monkeypatch.setattr(voice, "_TTS_SEM", asyncio.Semaphore(1))
     monkeypatch.setattr(vad, "_VAD", {})
@@ -676,6 +677,45 @@ def test_her_own_voice_coming_back_is_not_the_caller():
     for _ in range(40):
         assert not ear.hear(ms(32, 0.3 / 12), -13)
     assert [ear.hear(ms(32, 0.3), -13) for _ in range(5)].count(True) == 1
+
+
+def test_a_pause_is_known_at_once_and_a_crackle_does_not_end_it():
+    E = importlib.import_module("backend.calls.ear")
+    says = iter([0.0] * 9 + [0.9] * 10 + [0.0] * 3 + [0.9] + [0.0] * 6 + [0.0, 0.9, 0.9, 0.0, 0.0] + [0.9] * 3)
+    ear, loud, out = E.Ear(lambda _x: next(says)), (np.sin(np.arange(512) / 9) * 2500).astype("<i2"), []
+    for i in range(37):
+        ear._window(loud if i > 8 else np.zeros(512, "<i2"), -120)
+        out.append(ear.talking)
+    # Known as a voice in the third window. A gap in the middle of a word is none; 0.2 s is.
+    assert out == [False] * 11 + [True] * 18 + [False] * 7 + [True]
+
+
+@pytest.mark.parametrize("wait,takes", [(400, 0.8), (1300, 1.3)])       # alone, the big one waits 0.8 s at least
+def test_when_they_stop_nothing_is_left_to_do(house, monkeypatch, wait, takes):
+    """What was said is transcribed in the pause, not when it is over."""
+    (session.voice.SETTINGS_FILE).write_text(json.dumps({"call_wait_ms": wait}))
+    monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", "is the front door locked?")
+    began, whole = [], voice.transcribe_file
+
+    async def slow(*a):
+        began.append(time.monotonic())
+        await asyncio.sleep(0.15)
+        return await whole(*a)
+
+    monkeypatch.setattr(voice, "transcribe_file", slow)
+
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            line.say(tone(1.5))
+            t = time.monotonic() + 1.5
+            await until(lambda: h.posts)
+            took = time.monotonic() - t
+            assert takes - 0.35 < took < takes + 0.35, took        # the fake's last word ends a little earlier or later
+            assert len(began) == 1 and began[0] - t < 0.5, began[0] - t
+
+    run(go())
 
 
 def test_her_own_words_coming_back_are_not_his():
@@ -1611,7 +1651,7 @@ def test_hanging_up_does_not_wait_for_ever_for_her_to_finish(house, monkeypatch)
 # -- the wait before her turn ---------------------------------------------------
 
 
-def turn_end(partials, final):
+def turn_end(partials, final, wait=800):
     """One spoken utterance through the real driver, in 20 ms steps on an injected
     clock: a second of quiet, a second of speech, quiet. How long after the last word
     its turn ends, and is sent.
@@ -1627,6 +1667,7 @@ const run = (req) => { for (const e of t.step(req).fx) {
   if (e.do === "stream_final") { out.end = req.at - 2000; ended = req.at; }
   if (e.do === "send") out.sent = req.at - 2000;
 } };
+run({t: "start", at: 0, interrupt: "word", wait: %d});
 for (let at = 20; at <= 7000; at += 20) {
   const b = Buffer.alloc(N * 2);
   for (let i = 0; i < N; i++) {
@@ -1643,7 +1684,7 @@ for (let at = 20; at <= 7000; at += 20) {
   if (ended === at) run({t: "final", at, id, res: {text: final, speech_s: 1}});
 }
 console.log(JSON.stringify(out));
-""" % (json.dumps((Path(session.__file__).parent / "turn_driver.mjs").as_uri()), json.dumps([partials, final]))
+""" % (json.dumps((Path(session.__file__).parent / "turn_driver.mjs").as_uri()), json.dumps([partials, final]), wait)
     r = subprocess.run(["node", "--input-type=module"], input=script, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
@@ -1651,20 +1692,38 @@ console.log(JSON.stringify(out));
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 @pytest.mark.parametrize("partials,final,end,sent", [
-    # Sounds finished.
-    ([(400, "is the front door locked?")], "Is the front door locked?", 1100, 1100),
-    ([(400, "thanks alice, that is all.")], "Thanks Alice, that is all.", 1100, 1100),
-    # Trails off.
-    ([(400, "can you turn on the")], "Can you turn on the", 2500, 2500),
-    ([(400, "well um I think.")], "Well, um, I think.", 2500, 2500),
-    # It sounds finished only once the recogniser has heard the silence after it.
-    ([(400, "is the front door locked"), (1600, "is the front door locked?")], "Is the front door locked?", 1100, 1100),
+    # Sounds finished, whatever word it ends with.
+    ([(400, "is the front door locked?")], "Is the front door locked?", 800, 800),
+    ([(400, "what is it like?")], "What is it like?", 800, 800),
+    ([(400, "where is that?")], "Where is that?", 800, 800),
+    ([(400, "yeah uh another idea.")], "Yeah, uh, another idea.", 800, 800),
+    # The recogniser forgot the full stop, but nothing is left open.
+    ([(400, "is the front door locked")], "Is the front door locked", 800, 800),
+    # Trails off, also when it is given a full stop.
+    ([(400, "can you turn on the")], "Can you turn on the", 1500, 1500),
+    ([(400, "I went to the shop and.")], "I went to the shop and.", 1500, 1500),
+    ([(400, "I would like to")], "I would like to", 1500, 1500),
+    ([(400, "it is pretty uh")], "It is pretty, uh", 2000, 2000),
     # The whole sentence reads differently from what was heard while they spoke.
-    ([(400, "turn it off.")], "Turn it off and", 1100, 2500),
+    ([(400, "turn it off.")], "Turn it off and", 800, 1500),
 ])
 def test_how_long_she_waits_after_the_last_word(partials, final, end, sent):
     got = turn_end(partials, final)
     assert abs(got["end"] - end) <= 40 and abs(got["sent"] - sent) <= 40, got
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_wait_is_a_setting(tmp_path, monkeypatch):
+    done, left_open = ([(400, "is it open?")], "Is it open?"), ([(400, "is it the")], "Is it the")
+    # Before 600 ms the recogniser's own passes, every 400 ms here, are what takes the time.
+    assert abs(turn_end(*done, wait=400)["end"] - 400) <= 40 and abs(turn_end(*done, wait=1800)["end"] - 1800) <= 40
+    assert abs(turn_end(*left_open, wait=400)["end"] - 1500) <= 40 and abs(turn_end(*left_open, wait=1800)["end"] - 1800) <= 40
+    monkeypatch.setattr(session.voice, "SETTINGS_FILE", tmp_path / "voice.json")
+    for says, ms in ((None, 800), ("no json", 800), ('{"call_wait_ms": 400}', 400), ('{"call_wait_ms": 1}', 200),
+                     ('{"call_wait_ms": "x"}', 800), ('{"call_wait_ms": null}', 800), ("[]", 800)):
+        if says is not None:
+            (tmp_path / "voice.json").write_text(says)
+        assert session.voice.call_wait_ms() == ms, says
 
 
 def test_a_short_last_word_is_not_forgotten(tmp_path):
@@ -1684,8 +1743,8 @@ def test_a_short_last_word_is_not_forgotten(tmp_path):
         call._turns = types.SimpleNamespace(ask=ask)
         for sid, text, model_s in outs:
             await call._partial(types.SimpleNamespace(
-                id=sid, closed=False, busy=True, due=lambda: False,
-                partial=lambda text=text, model_s=model_s: {"text": text, "model_s": model_s}))
+                id=sid, closed=False, busy=True, due=lambda: False, words=[],
+                partial=lambda text=text, model_s=model_s: {"text": text, "model_s": model_s, "settled": False}))
 
     run(go())
     assert told == ["Thanks Alice, that is all."] * 3 + ["Thanks Alice, that is a", "Thanks"]
