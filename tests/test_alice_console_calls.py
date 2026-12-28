@@ -566,6 +566,8 @@ def test_what_they_add_while_she_thinks_is_answered_with_the_rest(house, hears, 
             await until(lambda: answers(spoken))
             await asyncio.sleep(0.5)
             assert answers(spoken) == ["All locked."]
+            [m] = h.bridge.call.metrics                                # they have waited since the first question
+            assert m["since_ms"] > m["heard_ms"] + 1000
             await more(h, hears, "thanks and good night")
             assert h.about[3] == {"before": []}                        # all of that was answered
 
@@ -847,7 +849,8 @@ def test_the_call_ends_in_the_middle(house, hears, no_fillers, spoken):
             await until(lambda: h.bridge.call._over_her)
             h.signal.end(7, "remote_hangup")
             await h.over()
-            assert h.posts[-1][0] == "is the door locked" and h.about[-1] == {"before": [], "ended": True}
+            assert h.posts[-1][0] == "and also the garage"
+            assert h.about[-1] == {"before": ["is the door locked"], "ended": True, "cut_off": True}
 
     run(go())
 
@@ -1199,7 +1202,8 @@ def test_she_is_told_at_once_that_something_was_said(house):
             await h.answered(line)
             line.say(tone(1.6))
             await until(lambda: h.posts)
-            assert json.loads(await asyncio.wait_for(asyncio.get_running_loop().sock_recv(daemon, 999), 1)) == {"op": "wake"}
+            for op in ("talk", "wake"):                       # somebody is on the phone; they said something
+                assert json.loads(await asyncio.wait_for(asyncio.get_running_loop().sock_recv(daemon, 999), 1)) == {"op": op}
             daemon.close()                                    # restarting: the call goes on without
             line.say(tone(1.6))
             await until(lambda: len(h.posts) == 2)
@@ -1223,7 +1227,7 @@ class Daemon:
         with contextlib.suppress(BlockingIOError):
             while True:
                 self.got.append(json.loads(self.sock.recv(999)))
-        return [m for m in self.got if m["op"] != "wake"]
+        return [m for m in self.got if m["op"] not in ("wake", "talk")]
 
 
 @pytest.fixture

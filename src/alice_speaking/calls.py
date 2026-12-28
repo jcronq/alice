@@ -15,16 +15,19 @@ next to the daemon's state directory:
   call didn't connect, nor she calling back.
 * ``rings.json``: whom she has rung, when and for which request. Written before
   the phone rings, so neither a turn that runs twice nor a restart rings twice.
+* ``talk-<id>.json`` and ``minutes.json``: calls that are over or going on, and the
+  minutes they need (:mod:`.call_minutes`).
 
 Settings (``speaking.calls`` in ``alice.config.json``)::
 
     "calls": {"enabled": true, "allow": ["<principal id>", ...], "max_minutes": 60,
               "path": {"<principal id>": "direct"}, "vpn": "Teleport",
-              "quick": true}
+              "quick": true, "minutes": true}
 
 People are listed by their id in ``principals.yaml``; a display name doesn't
 work, because people choose their own on Signal. ``quick``: a quick model answers
 at once while she thinks (:mod:`.call_director`); ``true`` or a model's name.
+``minutes``: she writes them what was said and decided, after the call.
 """
 
 from __future__ import annotations
@@ -44,6 +47,8 @@ from core.config.model_aliases import resolve_model
 
 from .call_answer import CallAnswer, put_in_chat
 from .call_director import Direction, private_texts
+from .call_minutes import CallMinutes
+from .call_over import Afterwards, drop_unheard
 from .domain.principals import AddressBook, PrincipalRecord
 from .pipeline.quiet_hours import is_quiet_hours
 from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS
@@ -176,6 +181,7 @@ class Calls:
         on_no_line: Callable[[PrincipalRecord, str], None] = lambda _who, _text: None,
         chat_dir: Callable[[], Optional[pathlib.Path]] = lambda: None,
         turn_log: Optional[pathlib.Path] = None,
+        surface_dir: Optional[pathlib.Path] = None,
     ) -> None:
         self._folder = folder
         self._speaking = speaking
@@ -186,6 +192,7 @@ class Calls:
         self._on_no_line = on_no_line
         self._chat_dir = chat_dir
         self._turn_log = turn_log
+        self._surface_dir = surface_dir
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._wake: Optional[socket.socket] = None
         self._expected: Optional[Turn] = None
@@ -199,6 +206,7 @@ class Calls:
         self._cut: dict[str, None] = {}
         #: By thread: what stopped turns have done.
         self._left: dict[Optional[str], list[tuple[list[str], list[str]]]] = {}
+        self.minutes = CallMinutes(self)
 
     # -- who may call ------------------------------------------------------
 
@@ -273,6 +281,8 @@ class Calls:
             return
         if op == "wake":
             self._on_message()
+        elif op == "talk":
+            self.minutes.look()
         elif op == "cut":
             at = str(msg.get("at") or "")
             self._cut[at] = None
@@ -288,6 +298,10 @@ class Calls:
                 more = {k: True for k in ("cut", "owed") if msg.get(k)}
                 put_in_chat(_chat_log(self._chat_dir(), None if who.id == self._owner_id else who.id),
                             str(msg.get("text") or ""), str(msg.get("id")), str(msg.get("at") or ""), by="quick", **more)
+        elif op == "unheard":
+            # …and they hung up on it.
+            self._drop_unheard(None if person == self._owner_id else person, str(msg.get("at") or ""),
+                               [(str(msg.get("text") or ""), str(msg.get("heard") or ""))])
         elif op in ("no_line", "no_direct"):
             who = next((r for r in allowed_people(self._speaking, self._book) if r.id == person), None)
             if who is not None:
@@ -298,22 +312,51 @@ class Calls:
 
     async def answer(
         self, message_at: str, thread: Optional[str], chat_dir: Optional[pathlib.Path], mode: str = "call",
-        quick: str = "",
+        quick: str = "", over: bool = False,
     ) -> CallAnswer:
         """The turn on what was said at ``message_at`` begins: its answer.
-        ``quick``: the quick one has ``answered`` already, or ``owed`` one."""
+        ``quick``: the quick one has ``answered`` already, or ``owed`` one. ``over``: they
+        have hung up. If they have and it isn't known here, the console says so."""
         about = dict(bridge=self._folder / BRIDGE, chat_log=_chat_log(chat_dir, thread), at=message_at,
                      thread=thread, mode=mode)
         a = CallAnswer(**about) if not quick else Direction(
             **about, owed=quick == "owed", private=private_texts(chat_dir, self._turn_log))
+        who = self._whose(thread) if mode == "call" else None
+        if not (over and who):
+            self._answering = a
+            await a.open()
+            if a.over and who:
+                a.close()
+        if (over or a.over) and who:
+            a = Afterwards(who=who, addresses=signal_ids(who), **about)
         self._answering = a
-        await a.open()
         if a._task is not None:
             self._tasks.add(a._task)
             a._task.add_done_callback(self._tasks.discard)
+            a._task.add_done_callback(lambda _t: self._follow_up(a, thread))
         if self.taken_over(message_at):        # just now
             a.stopped.set()
         return a
+
+    def _whose(self, thread: Optional[str]) -> Optional[PrincipalRecord]:
+        """Whose phone it was."""
+        return next((r for r in allowed_people(self._speaking, self._book) if r.id == (thread or self._owner_id)), None)
+
+    def _follow_up(self, a: CallAnswer, thread: Optional[str]) -> None:
+        """They hung up before they had heard all of it."""
+        if a.unheard:
+            self._drop_unheard(thread, a.at, a.unheard)
+
+    def _drop_unheard(self, thread: Optional[str], at: str, unheard: list[tuple[str, str]]) -> None:
+        who = self._whose(thread)
+        if who is not None and self._surface_dir is not None:
+            drop_unheard(self._surface_dir, at=at, thread=thread, name=spoken_name(who), unheard=unheard)
+            self._on_message()
+
+    def after_call(self, transport: str, address: str) -> Optional[Afterwards]:
+        """Is this the message to somebody who has just hung up?"""
+        a = self._answering
+        return a if isinstance(a, Afterwards) and a.is_theirs(transport, address) else None
 
     def taken_over(self, message_at: str) -> bool:
         """They have said more since; what they said then is part of that."""

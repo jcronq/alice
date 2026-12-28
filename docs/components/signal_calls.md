@@ -19,7 +19,8 @@ caller ─ Signal ─ signal-cli ──(call events)──────┐
 The parts meet in one directory, `~/.local/state/alice/calls` on the host and
 `/state/calls` in the container: `signal-cli.sock`, a `call-<id>.sock` for each
 call's sound, `policy.json` (written by the daemon), `rings.json` (whom she has
-rung, and for what), `bridge.sock` (where the daemon asks for a call and passes on
+rung, and for what), `talk-<id>.json` and `minutes.json` (calls whose minutes aren't
+written yet), `bridge.sock` (where the daemon asks for a call and passes on
 her answers) and `wake.sock` (where the console tells the daemon that something was
 just said, or that she can stop thinking about what was said before).
 Only the owner of the files can open them.
@@ -85,10 +86,59 @@ What can't be done from here is to ask a second time for the same call; that
 needs a change in signal-cli (`CallManager.getTurnServers`: try again after a
 failure). Up to 0.14.11 it is the same as in 0.14.5, so updating doesn't help.
 
+## Minutes after a call
+
+About a minute after a call she writes the person a short message on Signal: what was
+decided, what was found out, what she is doing, what is up to them, what stayed open. She
+writes it herself, in a turn of her normal session, so she knows what became of the things
+she promised. What she is still doing is named as such; she doesn't wait for it.
+
+- **Not after every call.** After a test, a hello or a wrong connection she sends nothing.
+  If nobody but her said anything, she isn't even asked.
+- **One message, to the person whose phone it was,** in their own Signal chat. Code sees to
+  that: in this turn `send_message` works once and for nobody else. A voice that wasn't
+  recognised is "somebody".
+- **Several calls in a row are one set.** If they ring again before the minutes are out, the
+  call goes first and the minutes come after it, for both. While anybody is on the phone no
+  minutes are begun, and minutes being written are broken off.
+- **At night too,** because they were on the phone a moment ago. If more than an hour has
+  passed, say after a breakdown, the usual quiet hours count. After twelve hours they are
+  dropped.
+- **A restart** of her daemon or the console neither loses them nor sends them twice. Only
+  if she is cut off in the very moment of sending, she can't know whether the message left,
+  and doesn't send it again. `minutes.json` holds times and names of calls, not what was said.
+- She gets what is in the chat about the call: what they said, and of her words what was
+  heard. "Can you hear me?" and the bare goodbye aren't in there.
+
+To switch it off: `"minutes": false` next to `allow`.
+
+## If you say something and hang up at once
+
+It counts. Hanging up ends your sentence just as a pause does, and so does a line that
+breaks, the time limit or the console being stopped.
+
+- What was heard so far is written down to the end, joined with what she hadn't answered yet,
+  and goes to her as the last message of the call, usually within a second. Your next call
+  waits for that, in the worst case for a few seconds.
+- She does what you asked, or finds it out, and **answers on Signal**, in your own chat. Also
+  at night, if the call was less than an hour ago. If there is nothing to say, she sends
+  nothing. The minutes come after that and leave out what she has written already.
+- If you hang up while she is speaking, or still busy with something you asked, she is told
+  how much of it you heard and decides whether the rest is worth a message.
+- If you were cut off in the middle of a sentence, she knows. She then asks before she does
+  anything that matters.
+- "Okay, bye" is in the chat and gets no answer, unless she had just asked you something:
+  then "yes, bye" is a yes.
+- A noise, a click or half a syllable is no message. A single short word that you begin only
+  as you hang up can get lost that way.
+- If writing it down takes more than three seconds, the words she had heard by then have to
+  do. If the status page is just being restarted, it is tried again for some seconds.
+
 ## Privacy
 
 - Nothing is recorded. The sound is never written to disk: the recogniser gets
-  each sentence through a file in memory, deleted straight after. Calls are kept
+  each sentence through a file in memory, deleted straight after. When the call is over,
+  nothing of it is left once your last words are written down. Calls are kept
   out of the console's clip log and don't train voice recognition.
 - A phone can be on speaker. So during a call she behaves as in a shared voice
   session: no private notes, no note search, the public soul page, and no "yes"
@@ -283,7 +333,7 @@ A container that is recreated later gets the new script by itself, as long as
 ### Changing settings, switching off
 
 Changes to `speaking.calls` count from her next turn: who may call, the quiet
-hours, how long a call may last. **The exception is `enabled`**: calling her works
+hours, how long a call may last, whether she writes minutes. **The exception is `enabled`**: calling her works
 at once, but her own tools for calling and hanging up are only there after her
 daemon has restarted (the `reload-requested` line above).
 
@@ -337,18 +387,36 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 The console's log has one line per answer, with times and never words:
 
 ```
-calls: times {"turn": 1, "pause_ms": 1130, "words_ms": 210, "post_ms": 12, "wake_ms": 15, "think_ms": 2620, "voice_ms": 320, "floor_ms": 3, "total_ms": 4310}
+calls: times {"turn": 1, "pause_ms": 1130, "words_ms": 210, "post_ms": 12, "wake_ms": 15, "think_ms": 2620, "voice_ms": 320, "floor_ms": 3, "quiet_ms": 40, "total_ms": 4350, "way_ms": 410, "way": "echo", "heard_ms": 4760}
 ```
 
 | Step | From … to … |
 |---|---|
-| `pause` | their last word … their turn is over |
+| `pause` | the end of their voice … their turn is over |
 | `words` | … the whole sentence is transcribed |
 | `post` | … it is in the chat |
 | `wake` | … Alice's turn begins |
 | `think` | … the first sentence of her answer is written |
 | `voice` | … it is made into sound |
 | `floor` | … the first sound: nobody else is talking |
+| `quiet` | … something can be heard in it: speech begins with a little silence |
+
+`total_ms` is what passes on this machine. The caller waits longer, because the sound
+is under way to them and back: `way_ms`, and `heard_ms` is both together. `way` says
+how that is known:
+
+- `echo`: measured, phones included. On speaker some of her voice comes back, and the
+  delay is the way. No sound is kept for it.
+- `network`: from WebRTC's numbers, if signal-call-tunnel passes them on. It leaves out
+  what the phone itself needs; with a Bluetooth headset or in a car that is a lot.
+- `least`: not known. 200 ms is what two of these programs need without any network
+  between them; at home it is little more. Over a mobile line or a VPN 350 ms are usual,
+  and 600 to 750 when the line stalls now and then, because both sides then hold
+  the sound back to play it evenly.
+
+`since_ms` is there if they said more before she could answer: the wait from the first
+of what they said that got no answer. `late_ms` means that what they said has
+waited so long for a busy console. When the call is over, a line `calls: way {…}` sums up.
 
 `filler_after_ms` is there if she said something short meanwhile, and `not_said`
 if the answer was never heard: `overtaken` (they said more) or
@@ -449,7 +517,8 @@ What code sees to, whatever the models write:
 - **No empty promises.** "I'll check" and the like hand the matter to Alice, and it stays
   open until she has said something about it. If she has nothing to say, you are told so.
   A claim that something is done is replaced by "I'm on it", unless Alice said it was.
-  "Never mind" ends her work on it. What she promised before you hung up, she writes.
+  "Never mind" ends her work on it. What she promised before you hung up, she
+  [writes](#if-you-say-something-and-hang-up-at-once).
 - **Nothing private on the page.** The quick one has no tools and reads no notes or chats.
   The page is written in a turn that runs without notes, like all of a call, and
   sentences that repeat six words in a row from another conversation are taken out of it.
@@ -506,6 +575,7 @@ have changed it further, they are entitled to your changes.
 
 `tests/test_alice_console_calls.py` (whole calls against stand-ins for Signal, in
 real time, and who is speaking), `tests/test_calls_quick.py` (the quick one and Alice behind it), `tests/test_signal_calls.py` (the daemon's rules, starting
-signal-cli), `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
+signal-cli), `tests/test_call_minutes.py` (the minutes), `tests/test_calls_last_words.py` and `tests/test_call_over.py` (hanging up),
+`sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
 other on one machine) and `path_test.py` there (which addresses leave, and which
 way the sound goes).

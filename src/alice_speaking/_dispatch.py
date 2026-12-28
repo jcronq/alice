@@ -35,6 +35,8 @@ from . import stage_run_client as stage_run_client_module
 from . import worker_markers as worker_markers_module
 from . import worker_report as worker_report_module
 from .call_answer import CallAnswer
+from .call_over import Afterwards
+from .calls import spoken_name
 from .domain.turn_log import new_turn
 from .internal import activity as activity_module
 from .pipeline.quiet_hours import is_quiet_hours
@@ -1646,6 +1648,8 @@ _CHAT_SURFACE_TYPE = re.compile(r"^type:\s*status-chat\s*$", re.M)
 _CHAT_VOICE_MODE = re.compile(r"^voice_mode:\s*([a-z]+)\s*$", re.M)
 #: On a call: the quick part of her has answered (``status_site/call_quick.py``).
 _CHAT_QUICK = re.compile(r"^quick:\s*(answered|owed)\s*$", re.M)
+#: They have hung up: she answers in writing (:mod:`.call_over`).
+_CHAT_CALL_OVER = re.compile(r"^call:\s*over\s*$", re.M)
 
 
 def _voice_mode_kw(voice_mode: Optional[str]) -> dict:
@@ -1796,10 +1800,14 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         if voice_mode == "call" and (q := _CHAT_QUICK.search(body.split("\n---", 1)[0])):
             quick = q.group(1)
         on_call = await calls.answer(said_at, said_by, getattr(ctx.turn_runner, "chat_status_dir", None),
-                                     mode=voice_mode, quick=quick)
+                                     mode=voice_mode, quick=quick,
+                                     over=_CHAT_CALL_OVER.search(body.split("\n---", 1)[0]) is not None)
+    hung_up = on_call if isinstance(on_call, Afterwards) else None
     prompt = load_prompt(
-        "speaking.turn.surface" if on_call is None else "speaking.turn.direct" if quick else "speaking.turn.call",
+        "speaking.turn.surface" if on_call is None else "speaking.turn.call_over" if hung_up
+        else "speaking.turn.direct" if quick else "speaking.turn.call",
         owed=quick == "owed",
+        **({"name": spoken_name(hung_up.who), "recipient": hung_up.who.id} if hung_up else {}),
         surface_id=path.name,
         on_the_phone=voice_mode == "call",
         left_behind=calls.left_behind(said_by) if on_call is not None else "",

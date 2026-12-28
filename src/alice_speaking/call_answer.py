@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import pathlib
+import re
 import time
 import uuid
 from typing import Any, Optional
@@ -59,6 +60,10 @@ class CallAnswer(NullHandler):
         self._blocks: dict[str, str] = {}   # its texts that haven't been confirmed
         self._tools: dict[str, str] = {}    # running tools that may change something
         self._elsewhere = False
+        #: That call has ended, so nobody is there to speak to (:mod:`.call_over`).
+        self.over = False
+        #: What they hung up on before they had heard all of it, and what they did hear.
+        self.unheard: list[tuple[str, str]] = []
         self._ended = asyncio.Event()
         self._task: Optional[asyncio.Task] = None
 
@@ -84,8 +89,13 @@ class CallAnswer(NullHandler):
             async with asyncio.timeout(OPEN_TIMEOUT_S):
                 self._r, self._w = await asyncio.open_unix_connection(str(self._bridge))
                 self._send(op=self.op, at=self.at, id=self._id, mode=self.mode, thread=self.thread)
-                if json.loads(await self._r.readline()).get("ok") is not True:
+                taken = json.loads(await self._r.readline())
+                if taken.get("ok") is not True:
+                    self.over = self.mode == "call" and taken.get("over") is True
                     self._hang_up()
+        except (FileNotFoundError, ConnectionRefusedError):
+            self.over = self.mode == "call"    # no console, no call
+            self._hang_up()
         except (OSError, ValueError, AttributeError, TimeoutError):
             self._hang_up()
         self._task = asyncio.create_task(self._see_it_through())
@@ -202,10 +212,16 @@ class CallAnswer(NullHandler):
             await self._ended.wait()
         if self._elsewhere or not (cut or self.stopped.is_set()):
             self._put_in_chat(self.text)
+            if result.get("why") == "over" and not self._elsewhere:
+                self._note_unheard(self.text, str(result.get("heard") or ""))
         else:
             self._put_in_chat(str(result.get("heard") or ""), cut=True)
         self._send(noted=True)
         self._hang_up()
+
+    def _note_unheard(self, text: str, heard: str) -> None:
+        if re.findall(r"\w+", text) != re.findall(r"\w+", heard):
+            self.unheard.append((text, heard))
 
     def _put_in_chat(self, text: str, **more: Any) -> None:
         # The browser's draft of it becomes this row.
