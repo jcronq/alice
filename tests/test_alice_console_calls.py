@@ -686,8 +686,8 @@ def test_a_pause_is_known_at_once_and_a_crackle_does_not_end_it():
     for i in range(37):
         ear._window(loud if i > 8 else np.zeros(512, "<i2"), -120)
         out.append(ear.talking)
-    # Known as a voice in the third window. A gap in the middle of a word is none; 0.2 s is.
-    assert out == [False] * 11 + [True] * 18 + [False] * 7 + [True]
+    # Known as a voice in the third window. A gap in the middle of a word is none; 0.16 s is.
+    assert out == [False] * 11 + [True] * 16 + [False] * 9 + [True]
 
 
 @pytest.mark.parametrize("wait,takes", [(400, 0.8), (1300, 1.3)])       # alone, the big one waits 0.8 s at least

@@ -131,6 +131,7 @@ class Draft:
         self.task = asyncio.create_task(self._write())
         self.task.add_done_callback(self._written)
         self._voice = asyncio.create_task(self._prepare())
+        duo.drafts.add(self)
 
     def answers(self, to: To) -> bool:
         """Is it an answer to this too?"""
@@ -142,15 +143,21 @@ class Draft:
     def failed(self) -> bool:
         return self.task.done() and not self.out
 
-    def cancel(self) -> None:
-        self.task.cancel()
+    def leave(self) -> None:
+        """Nobody wants the rest. It is written to the end all the same: a request that is
+        broken off takes its connection with it, and the next one would have to open a new one."""
         self._voice.cancel()
+
+    def cancel(self) -> None:
+        self.leave()
+        self.task.cancel()
 
     def _ms(self) -> int:
         return round((time.monotonic() - self.began) * 1000)
 
     def _written(self, task: asyncio.Task) -> None:
         self.news.set()
+        self._duo.drafts.discard(self)
         if not task.cancelled():
             task.exception()                   # looked at in Duo._write, or by nobody
 
@@ -213,6 +220,7 @@ class Duo:
         self._later: deque[Say] = deque()
         self._saying: Say | None = None
         self._writing = 0                      # quick answers that don't count yet
+        self.drafts: set[Draft] = set()        # being written
         self._draft: Draft | None = None       # begun in a pause; perhaps they go on
         self._begun = self._thrown = 0         # …so many for this turn, and so many for nothing
         self._keys = 0
@@ -226,7 +234,8 @@ class Duo:
         """``first``: what she says when the call begins."""
         self.lines.append(hello := Line("quick", first))
         hello.told = hello.news()              # nothing she has to hear of
-        self._call._spawn(quick.warm())
+        for _ in range(2):                     # one that is thrown away may still be under way
+            self._call._spawn(quick.warm())
         self._call._spawn(self._say_later())
 
     @property
@@ -253,7 +262,7 @@ class Duo:
     def _throw(self) -> None:
         if self._draft is not None:
             self._thrown += 1
-            self._draft.cancel()
+            self._draft.leave()
             self._draft = None
             self._call.forget_ahead()
 
@@ -359,7 +368,7 @@ class Duo:
             call._answers[turn] = a
         reply = Line("quick", turn=turn, answer=a, told=None)
         if line.joined:
-            draft.cancel()
+            draft.leave()
             a.settle("cut")
             return reply
         self.lines.insert(self.lines.index(line) + 1, reply)
@@ -367,7 +376,7 @@ class Duo:
         try:
             await asyncio.wait({write, a.result}, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            draft.cancel()
+            draft.leave()
             if not write.done():               # they speak, or the call is over
                 write.cancel()
             await asyncio.wait({write})
@@ -660,6 +669,8 @@ class Duo:
             s.over("over")
         self._later.clear()
         self._throw()
+        for d in list(self.drafts):
+            d.cancel()
         for l in [l for l in self.lines if l.by == "them" and not l.posted]:
             reply = next((x for x in self.lines if x.by == "quick" and x.turn == l.turn and x.heard), None)
             if reply is not None and "ASK" in reply.marks:       # she writes it

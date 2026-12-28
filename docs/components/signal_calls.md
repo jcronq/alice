@@ -399,7 +399,7 @@ It is `"call_wait_ms"` in the same `voice.json`, 200 to 3000, and counts from th
 call. Without the quick one (below) it is never less than 800: each turn then is work the
 big one begins on. A sentence that is left open waits longer whatever is set.
 
-A pause is known by voice detection after 0.2 s. Then the recogniser hears the sentence
+A pause is known by voice detection after 0.16 s. Then the recogniser hears the sentence
 through once more and the whole of it is transcribed, so that nothing is left to do
 when the turn is over. If you go on, that is thrown away. If your voice is there again when
 the time is up, but its words aren't yet, she waits for them, up to 1.5 s.

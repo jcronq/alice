@@ -62,6 +62,12 @@ def wav_to_call(wav: bytes) -> np.ndarray:
     return np.clip(np.rint(x), -32768, 32767).astype("<i2")
 
 
+def without_lead(x: np.ndarray) -> np.ndarray:
+    """Without the silence a made sentence begins with (up to 0.1 s)."""
+    loud = np.abs(x.astype("int32"))
+    return x[max(0, int(np.argmax(loud > loud.max() * 0.02)) - RATE // 100):] if len(x) else x
+
+
 class CallAudio:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._r, self._w = reader, writer

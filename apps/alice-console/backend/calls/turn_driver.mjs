@@ -61,7 +61,7 @@ export const ONSET_MS = 1200;
 
 // So much of a voice has gone by when it is known to be one…
 const VOICE_MS = 130;
-const PAUSE_MS = 200;           // …and so much silence when it is known to be over (calls/ear.py)
+const PAUSE_MS = 160;           // …and so much silence when it is known to be over (calls/ear.py)
 const VOICE_PREROLL_MS = 300;   // more would be her own words coming back
 
 const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply", "check", "cut", "go_on"]);

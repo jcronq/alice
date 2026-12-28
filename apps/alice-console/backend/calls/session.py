@@ -19,7 +19,7 @@ import numpy as np
 
 from .. import stream_stt, vad, voice
 from .answer import Answer, Speech, heard, sentences
-from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt
+from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt, without_lead
 from .duo import Duo
 from .ear import Ear, without_hers
 from .live import Draft
@@ -413,7 +413,8 @@ class Call:
         self._look(self._stream)
 
     def _look(self, s: stream_stt.StreamSession) -> None:
-        if s.due():
+        # Just before a pause is known, no pass is begun: the one that then matters would have to wait.
+        if s.due() and (s.settle or self._ear is None or not self._ear.pausing):
             s.busy = True
             self._spawn(self._partial(s))
 
@@ -776,6 +777,8 @@ class Call:
     def _add_sound(self, sp: Speech, pcm: np.ndarray) -> None:
         if not sp.ready_at:
             sp.ready_at = time.monotonic()
+            if not self._sounding:
+                pcm = without_lead(pcm)
             if sp.kind == "answer" and sp.turn in self._times:
                 self._times[sp.turn]["made"] = now_ms()
         sp.sound.append(pcm)
@@ -817,6 +820,10 @@ class Call:
         speaking over her, and not a whole answer that they may cut off."""
         ready = sum(len(x) for sp in self._speech if not sp.dropped for x in sp.sound)
         return ready > (0 if self._stream is not None and self._speaking else AHEAD_S * RATE)
+
+    @property
+    def _sounding(self) -> bool:
+        return self._speaking or any(x.sound for x in self._speech if not x.dropped)
 
     async def _woken(self) -> None:
         self._wake.clear()
