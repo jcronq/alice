@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 from typing import Iterable
 
 import numpy as np
@@ -34,6 +35,24 @@ def greeting(name: str) -> str:
 
 def ring_back(name: str) -> str:
     return f"Hi {name}. Your call didn't come through properly, so I'm calling you back."
+
+
+_HELLO = (r"hello|hallo|hi|hiya|hey|yo|howdy|yes|yeah|yep|yup|ok|okay|oh|um|uh|well|so|alice|good (?:morning|afternoon|evening)|"
+          r"(?:this is|its|it is) (?:me|he|she|@)|speaking|\w+ speaking|\w+ here|"
+          r"whats up|sup|who is (?:this|it|there)|whos (?:this|it|there|calling)|"
+          r"(?:is )?(?:anybody|anyone) there|(?:are )?you there|can you hear me")
+_NO_HELLO = {"no", "nope", "stop", "wait", "hold", "help", "bye", "goodbye", "later", "dont"}
+
+
+def is_hello(text: str, name: str = "") -> bool:
+    """Have they only picked up: "Hello?", "Hey Alice", their name? A single word
+    counts whatever it is: it may be a name, or a hello that was misheard."""
+    text = re.sub(r"(?i)\b(this is|it's|it is) [A-Z]\w+", lambda m: f"{m[1]} me" if m[0].split()[-1][0].isupper() else m[0], text)
+    words = " ".join(re.findall(r"\w+", re.sub(r"['’]", "", text.lower())))
+    if not words or words in _NO_HELLO:
+        return False
+    own = "|".join(map(re.escape, re.findall(r"\w+", name.lower()))) or "alice"
+    return " " not in words or re.fullmatch(rf"(?:(?:{_HELLO.replace('@', own)}|{own})(?: |$))+", words) is not None
 
 
 class Phrases:

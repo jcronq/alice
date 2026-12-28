@@ -29,7 +29,8 @@ class Duo:
     """A call with Sam, with both of them. ``says``: the quick one's answers, in order;
     a number in one of them is a pause in seconds, an exception is raised."""
 
-    def __init__(self, h: House, *says, monkeypatch=None) -> None:
+    def __init__(self, h: House, *says, opening="") -> None:
+        self.opening = opening                 # she has called, with this to say
         self.h, self.says, self.asked, self.docs = h, list(says), [], []
         self.n = 0
         self.ready = True
@@ -74,6 +75,12 @@ class Duo:
             quick=self.model, quick_ready=ready, about_her=lambda: "PUBLIC PAGE"))
         self._run = asyncio.create_task(self.bridge.run())
         await until(lambda: self.signal.did("listCalls") and self.bridge._quick_ok == self.ready)
+        if self.opening:
+            await h.request(op="call", to="sam", opening=self.opening)
+            self.line = self.signal.lines[900]
+            await until(lambda: len(self.line.heard) > 30)
+            self.call = self.bridge.call
+            return self
         self.line = await self.signal.ring(7, number=SAM)
         await until(lambda: self.line.loud)
         await until(lambda: not self.line.loud)
@@ -158,6 +165,45 @@ def test_the_quick_one_answers_and_the_big_one_hears_of_it(house):
             assert name == "some-model" and "PUBLIC PAGE" in system
             assert messages[-1] == {"role": "user", "content": "[Sam] How are you?"} and messages[0]["role"] == "user"
             assert d.call.metrics[0]["total_ms"] < 2500
+
+    run(go())
+
+
+OPENING = "Hello Sam, the shed is still open."
+
+
+def test_she_has_called_and_a_hello_gets_no_second_answer(house, monkeypatch):
+    async def go():
+        async with Duo(house, "White.", opening=OPENING) as d:
+            monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", "hello")
+            d.line.say(tone(0.5))
+            await until(lambda: d.call._answers and d.call._answers[0].settled)
+            await asyncio.sleep(1)
+            assert d.asked == [] and d.chat() == [("sam", "hello")]
+            assert not list(d.site.surface_dir.glob("*.md"))
+            d.n = 1
+            await d.says_("Which colour is it?")
+            doc = await d.surface()
+            assert "hello" in doc
+            await d.quiet()
+            [(_, system, messages)] = d.asked
+            assert [m["role"] for m in messages] == ["user", "assistant", "user"]
+            assert "hello" in messages[0]["content"] and messages[1]["content"] == OPENING
+            assert duo.OPENED not in system
+            assert d.chat() == [("sam", "hello"), ("sam", "Which colour is it?"), ("quick", "White.")]
+
+    run(go())
+
+
+def test_she_has_called_and_is_asked_something_at_once(house):
+    async def go():
+        async with Duo(house, "Yes, still.", opening=OPENING) as d:
+            await d.says_("Hey Alice, what about the shed?")
+            await d.quiet()
+            [(_, system, messages)] = d.asked
+            assert duo.OPENED in system and messages[-1]["content"].endswith("what about the shed?")
+            assert [a.text.strip() for a in d.call._answers.values()] == [OPENING, "Yes, still."]
+            assert [l.heard for l in d.call.duo.lines] == [OPENING, "Hey Alice, what about the shed?", "Yes, still."]
 
     run(go())
 
