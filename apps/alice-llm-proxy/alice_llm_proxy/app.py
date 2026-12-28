@@ -22,7 +22,7 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -38,7 +38,7 @@ from fastapi.responses import (
 )
 
 from . import viewer
-from .affinity import SlotPool, conversation_key, estimate_tokens
+from .affinity import Lease, SlotPool, conversation_key, estimate_tokens
 from .auth import SESSION_COOKIE, SESSION_TTL_S, ViewerAuth, bearer_ok
 from .config import Backend, Config, load_config
 from .store import META_COLUMNS, Store
@@ -80,12 +80,12 @@ def _err(
 
 @dataclass
 class InFlight:
-    """Live state for one request. `_key` never leaves the process."""
+    """Live state for one request. `lease` never leaves the process."""
 
     meta: dict[str, Any]
     phase: str = "queued"
     chunks: int = 0
-    _key: str | None = field(default=None, repr=False)
+    lease: Lease | None = field(default=None, repr=False)
 
 
 class SSEScanner:
@@ -212,6 +212,7 @@ class Proxy:
                     self._make_probe(b),
                     wait_s=cfg.affinity_wait_s,
                     poll_s=cfg.affinity_poll_s,
+                    name=b.name,
                 )
 
     def note_client(self, request: Request, endpoint: str, status: int) -> None:
@@ -248,6 +249,7 @@ class Proxy:
             if cached and time.monotonic() - cached[0] <= max_age:
                 return cached[1]
             out: list[dict[str, Any]] | None = None
+            pool = self.pools.get(b.name)
             try:
                 r = await self.client.get(f"{b.url}/slots", timeout=SLOTS_TIMEOUT_S)
                 if r.status_code == 200:
@@ -270,7 +272,14 @@ class Proxy:
                                 "n_decoded": nt.get("n_decoded"),
                             }
                         )
-            except Exception:
+                    if pool is not None:
+                        pool.backend_report([s["id_task"] for s in out])
+                elif r.status_code == 503 and pool is not None:
+                    pool.backend_down("backend is loading its model")
+            except httpx.ConnectError:
+                if pool is not None:
+                    pool.backend_down("backend unreachable")
+            except Exception:  # e.g. a slow answer during a long prefill
                 out = None
             self._slots_cache[b.name] = (time.monotonic(), out)
             return out
@@ -291,6 +300,9 @@ class Proxy:
 
     # ---------- request lifecycle ----------
     def _finish(self, fl: InFlight, **fields: Any) -> None:
+        """Close the request's books and free its slot. Safe to call twice."""
+        if fl.phase == "done":
+            return
         rid = fl.meta["request_id"]
         fields.setdefault("end_ts", time.time())
         fl.meta.update(fields)
@@ -300,12 +312,11 @@ class Proxy:
         except Exception as e:  # pragma: no cover
             log.warning("store update failed for %s: %r", rid, e)
         pool = self.pools.get(fl.meta.get("backend") or "")
-        slot = fl.meta.get("slot")
-        if pool is not None and isinstance(slot, int):
+        if pool is not None and fl.lease is not None:
             total = (fl.meta.get("prompt_tokens") or 0) + (
                 fl.meta.get("completion_tokens") or 0
             )
-            pool.release(slot, fl._key, total or None)
+            pool.release(fl.lease, total or None)
         self.inflight.pop(rid, None)
 
     async def handle(self, request: Request, endpoint: str) -> Response:
@@ -355,8 +366,31 @@ class Proxy:
             "request_bytes": len(raw),
         }
         fl = InFlight(meta=meta)
-        self.inflight[rid] = fl
         self.store.insert(meta)
+        self.inflight[rid] = fl
+        try:
+            return await self._forward(request, fl, endpoint, backend, raw, body)
+        except BaseException as e:
+            # Whatever happened (e.g. this task was cancelled): free the slot.
+            self._finish(
+                fl, status="error", error=f"proxy error: {type(e).__name__}"[:ERROR_MAX]
+            )
+            raise
+
+    async def _forward(
+        self,
+        request: Request,
+        fl: InFlight,
+        endpoint: str,
+        backend: Backend,
+        raw: bytes,
+        body: dict[str, Any],
+    ) -> Response:
+        meta = fl.meta
+        rid = meta["request_id"]
+        kind = PASSTHROUGH_ENDPOINTS[endpoint]
+        stream = bool(meta["stream"])
+        pool = self.pools.get(backend.name)
         try:
             await asyncio.to_thread(self.store.put_request_body, rid, raw)
         except Exception as e:  # pragma: no cover
@@ -364,7 +398,6 @@ class Proxy:
 
         try:
             # ---- slot affinity ----
-            pool = self.pools.get(backend.name)
             if pool is not None and kind in AFFINITY_ENDPOINTS:
                 if request.headers.get("x-alice-affinity", "").lower() == "off":
                     meta["affinity"] = "off"
@@ -372,13 +405,19 @@ class Proxy:
                     meta["affinity"] = "client"
                     meta["slot"] = body["id_slot"]
                 else:
-                    fl._key = conversation_key(str(alias), body)
-                    slot, decision = await self._race_disconnect(
-                        request, pool.acquire(fl._key, estimate_tokens(body))
-                    )
-                    body["id_slot"] = slot
-                    meta["slot"] = slot
-                    meta["affinity"] = decision
+                    key = conversation_key(str(meta["alias"]), body)
+                    est = estimate_tokens(body)
+
+                    async def take() -> Lease:
+                        # Stored in the same step as it is taken, so that
+                        # _finish frees it even if we're cancelled right now.
+                        fl.lease = await pool.acquire(key, est)
+                        return fl.lease
+
+                    lease = await self._race_disconnect(request, take())
+                    body["id_slot"] = lease.slot
+                    meta["slot"] = lease.slot
+                    meta["affinity"] = lease.decision
             if backend.model:
                 body["model"] = backend.model
             meta["dispatch_ts"] = time.time()
@@ -406,7 +445,9 @@ class Proxy:
             self._finish(
                 fl,
                 status="cancelled",
-                error="client disconnected before upstream response",
+                error="client disconnected before upstream response"
+                if meta.get("dispatch_ts")
+                else "client disconnected while waiting for a slot",
             )
             return Response(status_code=499)
         except httpx.HTTPError as e:
@@ -416,6 +457,8 @@ class Proxy:
                 http_status=502,
                 error=f"upstream unreachable: {type(e).__name__}"[:ERROR_MAX],
             )
+            if pool is not None and isinstance(e, httpx.ConnectError):
+                pool.backend_down("backend unreachable")
             return _err(
                 502,
                 f"backend {backend.name} unreachable: {type(e).__name__}",
@@ -435,6 +478,15 @@ class Proxy:
             return await self._finish_buffered(request, fl, upstream)
         return self._stream(fl, upstream)
 
+    def _note_broken_response(self, fl: InFlight, e: httpx.HTTPError) -> None:
+        """A connection that breaks off in mid-response means the server
+        died. (A timeout doesn't.)"""
+        pool = self.pools.get(fl.meta["backend"])
+        if pool is not None and isinstance(
+            e, (httpx.NetworkError, httpx.RemoteProtocolError)
+        ):
+            pool.reset("backend broke off a response")
+
     async def _finish_buffered(
         self, request: Request, fl: InFlight, upstream: httpx.Response
     ) -> Response:
@@ -453,6 +505,7 @@ class Proxy:
                 http_status=502,
                 error=f"upstream read failed: {type(e).__name__}",
             )
+            self._note_broken_response(fl, e)
             return _err(502, "upstream read failed", "upstream_error", rid)
         await upstream.aclose()
         fields: dict[str, Any] = {
@@ -500,6 +553,7 @@ class Proxy:
         async def gen():
             captured = bytearray()
             status, error = "ok", None
+            broken: httpx.HTTPError | None = None
             try:
                 async for chunk in upstream.aiter_raw():
                     captured += chunk
@@ -514,6 +568,7 @@ class Proxy:
                 raise
             except httpx.HTTPError as e:
                 status, error = "error", f"upstream stream broke: {type(e).__name__}"
+                broken = e
             finally:
                 with contextlib.suppress(BaseException):
                     await upstream.aclose()
@@ -529,14 +584,28 @@ class Proxy:
                 except Exception as e:  # pragma: no cover
                     log.warning("response body store failed for %s: %r", rid, e)
                 self._finish(fl, **fields)
+                if broken is not None:
+                    self._note_broken_response(fl, broken)
+
+        async def on_end() -> None:
+            # A client that left before the first chunk: gen() never ran.
+            self._finish(
+                fl,
+                status="cancelled",
+                http_status=upstream.status_code,
+                error="client disconnected",
+            )
+            with contextlib.suppress(Exception):
+                await upstream.aclose()
 
         headers = {
             "X-Request-ID": rid,
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
         }
-        return StreamingResponse(
+        return _GuardedStream(
             gen(),
+            on_end,
             status_code=upstream.status_code,
             media_type=upstream.headers.get("content-type", "text/event-stream"),
             headers=headers,
@@ -574,6 +643,9 @@ class Proxy:
     def _meta_out(self, row: dict[str, Any]) -> dict[str, Any]:
         out = {k: row.get(k) for k in META_COLUMNS}
         st, ft, et = out.get("start_ts"), out.get("first_token_ts"), out.get("end_ts")
+        # Time in the proxy (mostly waiting for a slot) before llama got it.
+        sent = out.get("dispatch_ts") or et
+        out["wait_s"] = round(sent - st, 3) if st and sent else None
         out["ttft_s"] = round(ft - st, 3) if st and ft else None
         out["duration_s"] = round(et - st, 3) if st and et else None
         out["viewer_url"] = self.viewer_url(out["request_id"])
@@ -645,6 +717,24 @@ class Proxy:
 
 class _Disconnected(Exception):
     pass
+
+
+class _GuardedStream(StreamingResponse):
+    """Always ends the generator, then calls `on_end`, however sending went.
+    A generator that was never started doesn't run its own `finally`."""
+
+    def __init__(self, gen: Any, on_end: Callable[[], Awaitable[None]], **kw: Any):
+        super().__init__(gen, **kw)
+        self._gen, self._on_end = gen, on_end
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                await self._gen.aclose()
+            finally:
+                await self._on_end()
 
 
 async def _wait_disconnect(request: Request) -> None:

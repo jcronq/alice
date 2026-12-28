@@ -64,11 +64,20 @@ prompt plus the first user message and sets `id_slot`:
   evict caches up to ~2× their own size, or anything ≤ 8k tokens.
 * `moved`: the sticky slot stayed busy for more than 3 s, so the request
   took another cheap free slot.
-* `evict`: only expensive slots were free, for about as long as
-  re-prefilling them would take (cached tokens / 700 tok/s, clamped to
-  5–120 s).
+* `evict`: only slots with expensive caches were free. After 3 s the
+  request takes the cheapest one that has sat idle for 3 s (so not between
+  two turns of a running conversation), after 10 s any free one. Clients
+  give up after about 30 s, so a free slot is never held back for longer.
 * `queued`: everything was busy for 120 s, so the request is queued in
   llama on the cheapest slot.
+
+The proxy forgets owners, cache sizes and running requests when the
+backend has restarted: it refuses connections, says it is loading its
+model, breaks off a response, or its task ids start again from the
+beginning. That logs one line (`slot state reset for swift: …`). A slot the
+server reports idle for 3 s without a break counts as free, whatever the
+proxy's own count says. `wait_s` in the metadata is the time a request spent
+in the proxy before llama got it.
 
 Send the `X-Alice-Affinity: off` header to let llama pick the slot (used
 by `scripts/measure_affinity.py` for the baseline). Because the proxy
