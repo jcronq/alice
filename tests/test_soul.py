@@ -688,13 +688,15 @@ def test_other_ways_to_name_a_page_and_other_files(alice, tmp_path):
 # -- what comes with a new mind --------------------------------------------
 
 
-def test_new_mind_has_them_on_with_a_start(monkeypatch):
+def test_new_mind_has_them_on_with_a_start(monkeypatch, tmp_path):
     from pathlib import Path
 
     from alice_speaking.infra import config
 
     scaffold = Path(__file__).resolve().parents[1] / "templates/mind-scaffold"
-    monkeypatch.setenv("ALICE_MIND_DIR", str(scaffold))
+    env_file = tmp_path / "alice.env"
+    env_file.write_text(f"ALICE_MIND_DIR={scaffold}\n")
+    monkeypatch.setenv("ALICE_CONFIG", str(env_file))
     assert soul.enabled(config.load())
     pages = soul.SoulPages(scaffold)
     assert pages.core() and pages.page_for(soul.PUBLIC).text
