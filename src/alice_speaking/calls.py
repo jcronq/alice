@@ -173,7 +173,7 @@ class Calls:
         #: Calls this process is waiting to see answered, by their time.
         self._following: set[float] = set()
         self._tasks: set[asyncio.Task] = set()
-        #: The answer she is giving on the phone.
+        #: The answer she is giving by voice, on the phone or in the console.
         self._answering: Optional[CallAnswer] = None
         #: Times of messages the caller has added something to before they were answered.
         self._cut: dict[str, None] = {}
@@ -265,12 +265,15 @@ class Calls:
                 vpn = str(settings(self._speaking).get("vpn") or "your VPN into the home network")
                 self._on_no_line(who, NO_LINE_TEXT if op == "no_line" else NO_DIRECT_TEXT.format(vpn=vpn))
 
-    # -- answering on the phone ----------------------------------------------
+    # -- answering by voice ----------------------------------------------
 
-    async def answer(self, message_at: str, thread: Optional[str], chat_dir: Optional[pathlib.Path]) -> CallAnswer:
+    async def answer(
+        self, message_at: str, thread: Optional[str], chat_dir: Optional[pathlib.Path], mode: str = "call"
+    ) -> CallAnswer:
         """The turn on what was said at ``message_at`` begins: its answer."""
         chat_log = chat_dir / (f".chat-{thread}.jsonl" if thread else ".chat.jsonl") if chat_dir else None
-        a = CallAnswer(bridge=self._folder / BRIDGE, chat_log=chat_log, at=message_at)
+        a = CallAnswer(bridge=self._folder / BRIDGE, chat_log=chat_log, at=message_at,
+                       thread=thread, mode=mode)
         self._answering = a
         await a.open()
         if a._task is not None:

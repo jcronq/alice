@@ -489,17 +489,19 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     - **Adaptive end of turn:** per speaker, ≈ p90 of his own pauses + 150 ms, clamped
       1.2–3.5 s, default 1.5 s until 4 pauses are known (kept in localStorage across sessions);
       a transcript that trails off (`awaitsMore`: "…kind of", "…is", "…and") waits ≥ 3 s.
-    - **Soft send:** when the window fires the message goes out, but his bubble stays dashed
-      "still listening…" and the bar says "Thinking · keep talking to add more" until Alice's
-      reply starts arriving. A pause never looks like a send.
-    - **Supersede:** if he carries on while Alice is still thinking, that turn is abandoned and
-      the stitched text goes out as `(continues your previous message: "…")\n<full text>` (one
-      bubble; the earlier one is hidden, in history too). There is **no daemon interrupt** (the
-      CLI wire has only message/context; status-site none), so the abandoned turn runs on: its
-      answer is shown collapsed ("Interrupted reply · tap to show") and never spoken, and its
-      side effects aren't undone. Replies name the message they answer (podman-exec
-      `in_reply_to_id`, status-site `in_reply_to`); without that, a reply belongs to the abandoned
-      turn until the continuation is ingested (its row is no longer `queued`).
+    - **She answers the present** (the same rules as on a Signal call): when his window ends the
+      message goes out, and until something of the answer is heard the bar says "Thinking · keep
+      talking to add more". If he speaks again while she thinks or answers, she is quiet and the
+      running turn is ended (`POST /api/chat/cut` → `wake.sock` → the daemon). His new words go
+      out by themselves with `spoken_over: {before, heard}`: what is unanswered and what he had
+      heard of her. An answer that comes all the same is shown, marked "Not read aloud", never
+      spoken. Agreement ("mhm, okay") and noise cut nothing off; words that turn out to be none
+      let her go on. Ending a turn needs the status-site chat and calls switched on; with
+      podman-exec the old turn takes his words in at its next step. Side effects aren't undone.
+    - **Live answer** (status-site chat, calls switched on): the text of a conversation turn is the
+      answer. The daemon passes it on as it is written, the console publishes it as `chat.draft`
+      on `/api/chat/stream` (`backend/calls/live.py`), and the finished row takes its place.
+      Shared with the phone, and what isn't: `docs/components/signal_calls.md`.
     - **Barge-in, every platform (iOS too):** the mic stays open while Alice talks
       (`getUserMedia` echoCancellation + noiseSuppression + autoGainControl on). While she plays
       the VAD needs +16 dB over the floor (and ≥ -42 dBFS) for ≥ 300 ms, so her own audio leaking
@@ -521,8 +523,8 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
       px in every mode state). Browser pass (fake mic/STT/TTS, desktop + iPhone UA):
       `python3 apps/alice-console/scripts/verify_turn_taking.py --out /tmp/turn-shots`.
     - **Stream invariant:** the page's open stream is always an open clip of the machine's
-      utterance. Any step that drops a still-streaming clip (a rejected probe, an unsuperseded
-      continuation) emits `cancel_stream`, and `_convPcmWords` closes a stream the machine no
+      utterance. Any step that drops a still-streaming clip (a rejected probe, a message
+      that was only agreement) emits `cancel_stream`, and `_convPcmWords` closes a stream the machine no
       longer tracks. Without that, every later word went into a stream nobody read and the
       mode went deaf after a send (live 2026-12-21). Fuzzed in `test_turn_machine_words.py`;
       browser pass: `python3 apps/alice-console/scripts/verify_conv_rearm.py --out /tmp/rearm-shots`.

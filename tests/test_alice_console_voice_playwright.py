@@ -100,7 +100,7 @@ TURN_SCRIPT = SCRIPT.parent / "verify_turn_taking.py"
 
 @pytest.mark.timeout(1200)  # some 20 spoken conversations in real time, ~8 min
 def test_conversation_turn_taking_in_browser(tmp_path):
-    """Adaptive end of turn, capture order, soft send + supersede, never-held clips,
+    """Adaptive end of turn, capture order, what he adds while she thinks, never-held clips,
     speaker inheritance, status posts silent, barge-in (user vs echo), End + Undo."""
     pytest.importorskip("numpy")
     r = subprocess.run([sys.executable, str(TURN_SCRIPT), "--out", str(tmp_path)],

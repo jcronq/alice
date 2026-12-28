@@ -369,7 +369,7 @@ SCENARIOS: dict[str, list[dict]] = {
     ],
     # …and a continuation left with no new words (its clip re-heard as noise)
     # is never sent: the supersede is undone and the earlier turn stands.
-    "continuation_without_new_words": [
+    "words_that_were_none": [
         {"type": "vad_start", "at": 0}, {"type": "vad_end", "at": 2000},
         {"type": "clip_transcribed", "at": 2200, "capture_start": 0, "text": "Tell me about the trip.",
          "speaker": "jason", "confidence": "high"},
@@ -520,10 +520,7 @@ out.windows = {
 };
 out.labels = [tm.tmLabel("jason", "high"), tm.tmLabel("jason", "low"), tm.tmLabel("unknown", "none"),
               tm.tmLabel("short", "none"), tm.tmLabel("you", "none")];
-out.newWords = [tm.tmNewWords("Tell me about the trip.", "Tell me about the trip."),
-                tm.tmNewWords("Tell me about the trip.", "Um, the trip. The hotel."),
-                tm.tmNewWords("Tell me about the trip.", "uh, um")];
-out.cont = tm.parseContinuation(tm.continuationText("Tell me about the trip.", "Tell me about the trip. Especially the hotel."));
+out.cont = tm.parseContinuation('(continues your previous message: "Tell me about the trip.")\nTell me about the trip. Especially the hotel.');
 console.log(JSON.stringify(out));
 """
 
@@ -612,37 +609,27 @@ def test_windows_adapt_and_clamp(out):
     assert w["p90"] == 1350                                 # p90 of the list = 1200 (+150)
 
 
-def test_soft_send_bubble_until_reply(out):
+def test_sent_then_answered(out):
     o = out["soft_then_commit"]
-    assert _fx(o, "bubble")[-1]["status"] == "soft"
-    assert o["snaps"][0]["alice"] == "thinking"
-    c = _fx(o, "commit")
-    assert len(c) == 1 and c[0]["_ev"] == "reply_arrived"
-    assert o["utt"] is None
+    assert len(_fx(o, "send")) == 1 and o["utt"] is None
+    assert o["snaps"][0]["alice"] == "thinking" and o["alice"] == "reply_queued"
 
 
-def test_resume_while_thinking_supersedes_and_continues(out):
+def test_what_he_adds_while_she_thinks_takes_the_place_of_the_turn(out):
     o = out["supersede"]
-    sup = _fx(o, "supersede")
-    assert len(sup) == 1 and sup[0]["turn"] == 1
-    assert sup[0]["_ev"] == "clip_transcribed"                 # on his words, not the onset
-    assert o["snaps"][0]["alice"] == "thinking" and "tentative:supersede" in o["snaps"][0]["dbg"]
-    sends = _fx(o, "send")
-    assert len(sends) == 2
-    assert sends[1]["continues"] == 1
-    assert sends[1]["text"] == ('(continues your previous message: "Tell me about the trip.")\n'
-                                "Tell me about the trip. Especially the hotel.")
-    assert sends[1]["shown"] == "Tell me about the trip. Especially the hotel."
+    cut = _fx(o, "cut")
+    assert len(cut) == 1 and cut[0]["_ev"] == "clip_transcribed"    # on his words, not the onset
+    assert o["snaps"][0]["alice"] == "thinking" and "over" not in o["snaps"][0]["dbg"]
+    assert [s["text"] for s in _fx(o, "send")] == ["Tell me about the trip.", "Especially the hotel."]
+    assert not _fx(o, "go_on")
     v = {e["key"]: e["verdict"] for e in _fx(o, "reply")}
     assert v == {"stale": "superseded", "stale2": "superseded", "real": "speak"}
-    # one bubble: the grown utterance kept its id through the supersede
-    assert len({e["utt"] for e in _fx(o, "bubble")}) == 1
     assert o["turns"]["1"]["status"] == "superseded"
 
 
 def test_resume_after_reply_is_a_new_turn(out):
     o = out["resume_after_reply_new_turn"]
-    assert not _fx(o, "supersede")
+    assert not _fx(o, "cut")
     assert len({e["utt"] for e in _fx(o, "bubble")}) == 2
 
 
@@ -699,29 +686,23 @@ def test_barge_undecided_when_she_ends(out):
 
 def test_noise_while_thinking_does_not_supersede(out):
     o = out["noise_while_thinking_keeps_turn"]
-    assert not _fx(o, "supersede")
+    assert not _fx(o, "cut")
     assert len(_fx(o, "send")) == 1
     assert o["snaps"][0]["alice"] == "thinking"
     assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"real": "speak"}
     assert o["turns"]["1"]["status"] == "answered"
 
 
-def test_resume_repeating_sent_words_keeps_turn(out):
+def test_asking_again_is_one_question(out):
     o = out["resume_repeats_sent_words"]
-    assert not _fx(o, "supersede") and len(_fx(o, "send")) == 1
-    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"real": "speak"}
+    assert len(_fx(o, "cut")) == 1 and len(_fx(o, "send")) == 2      # she gets both, and answers once
+    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"real": "superseded"}
 
 
-def test_continuation_without_new_words_is_not_sent(out):
-    o = out["continuation_without_new_words"]
-    assert len(_fx(o, "supersede")) == 1
-    assert len(_fx(o, "send")) == 1                           # never re-sent
-    un = _fx(o, "unsupersede")
-    assert len(un) == 1 and un[0]["turn"] == 1
-    assert o["snaps"][0]["alice"] == "thinking" and o["snaps"][0]["utt"] == "soft"
+def test_words_that_were_none_after_all_let_her_go_on(out):
+    o = out["words_that_were_none"]
+    assert len(_fx(o, "cut")) == 1 and len(_fx(o, "go_on")) == 1 and len(_fx(o, "send")) == 1
     assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"real": "speak"}
-    assert o["turns"]["1"]["status"] == "answered"
-    assert out["newWords"] == [[], ["hotel"], []]
 
 
 def test_noise_in_pause_does_not_hold_turn(out):
@@ -731,21 +712,17 @@ def test_noise_in_pause_does_not_hold_turn(out):
     assert len(s) == 1 and s[0]["text"] == "Tell me about the trip." and s[0]["_at"] == 5000
 
 
-def test_reply_beats_tentative_resume(out):
+def test_an_answer_that_lands_while_he_goes_on_is_not_spoken_over_him(out):
     o = out["reply_beats_tentative_resume"]
-    assert not _fx(o, "supersede")
-    assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"r1": "speak"}
     assert o["snaps"][0]["canSpeak"] is False                  # waits: his clip is undecided
-    sends = _fx(o, "send")
-    assert [s["text"] for s in sends] == ["Tell me about the trip.", "Especially the hotel."]
-    assert sends[1]["continues"] == 0
-    # never dropped: the reply waits for the floor, then plays after his send
-    assert _fx(o, "play")[-1]["_ev"] == "window_elapsed" and o["alice"] == "reply_queued"
+    assert [s["text"] for s in _fx(o, "send")] == ["Tell me about the trip.", "Especially the hotel."]
+    # …and is out of date once he has said more: one answer follows, to both.
+    assert o["alice"] == "thinking" and not _fx(o, "go_on")
 
 
 def test_reply_beats_tentative_noise_then_plays(out):
     o = out["reply_beats_tentative_noise"]
-    assert not _fx(o, "supersede") and len(_fx(o, "send")) == 1
+    assert not _fx(o, "cut") and len(_fx(o, "send")) == 1
     assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"r1": "speak"}
     assert _fx(o, "play")[0]["_ev"] == "clip_transcribed"      # floor freed by the noise verdict
 
@@ -792,28 +769,16 @@ def test_labels_and_continuation_round_trip(out):
 
 
 def test_live_hidden_replies_timeline(out):
-    """The 2026-12-20 live test: replies landing after he resumed but before
-    his continuation went out are shown AND spoken; only a reply that arrives
-    after the continuation was sent is superseded (still shown, marked)."""
+    """The 2026-12-20 live test: he goes on while she thinks, twice. Every message
+    goes out once, only the last answer is spoken, and it is never hidden."""
     o = out["live_hidden_replies"]
+    assert o["snaps"][1]["canSpeak"] is False                    # he is still talking
+    assert [s["text"] for s in _fx(o, "send")] == [
+        "All right, we're testing um the voice stuff now.", "So that took a really long time to show up. Well",
+        "Are you going to respond?"]
     v = {e["key"]: e["verdict"] for e in _fx(o, "reply")}
-    assert v == {"A1": "speak", "A2": "superseded", "A3": "speak"}
-    assert o["snaps"][0]["alice"] == "idle"                     # T1 superseded on his words
-    un = _fx(o, "unsupersede")
-    assert len(un) == 1 and un[0]["turn"] == 1                  # A1 revives T1: his bubble is back
-    assert o["snaps"][1]["canSpeak"] is False                    # he is still talking: A1 waits
-    sends = _fx(o, "send")
-    # T2 is a fresh turn with only what he said after resuming (not a continuation of answered T1)
-    assert sends[1]["continues"] == 0
-    assert sends[1]["text"] == "So that took a really long time to show up. Well"
-    # A1 plays as soon as he's done, then Alice is back to thinking about T2
-    assert _fx(o, "play")[0]["_ev"] == "window_elapsed" and _fx(o, "play")[0]["_at"] == 18700
-    assert o["snaps"][2]["alice"] == "reply_queued"
-    assert o["snaps"][3]["alice"] == "thinking" and "#2" in o["snaps"][3]["dbg"]
-    # T3 continues T2 (A2 arrived after it went out → superseded, A3 speaks)
-    assert sends[2]["continues"] == 2
-    assert [s["turn"] for s in _fx(o, "supersede")] == [1, 2]
-    assert o["turns"]["1"]["status"] == "answered" and o["turns"]["2"]["status"] == "superseded"
+    assert v["A2"] == "superseded" and v["A3"] == "speak"
+    assert [o["turns"][n]["status"] for n in "123"] == ["answered", "superseded", "answered"]
 
 
 def test_baby_crying_during_tts_never_stops_her(out):
@@ -831,7 +796,7 @@ def test_baby_crying_during_tts_never_stops_her(out):
 
 def test_baby_crying_while_thinking_keeps_turn_and_reply_speaks(out):
     o = out["baby_while_thinking"]
-    assert not _fx(o, "supersede")
+    assert not _fx(o, "cut")
     assert len(_fx(o, "send")) == 1
     assert {e["key"]: e["verdict"] for e in _fx(o, "reply")} == {"r1": "speak"}
     assert o["snaps"][0]["canSpeak"] is True                            # crying holds no floor

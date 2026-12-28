@@ -20,6 +20,7 @@ import numpy as np
 from .. import stream_stt, vad, voice
 from .answer import Answer, Speech, heard, sentences
 from .audio import DUCK_GAIN, RATE, STT_RATE, CallAudio, to_stt
+from .live import Draft
 from .names import her_name
 from .phrases import CHECKS, FILLERS, Phrases, greeting
 from .turns import Turns, now_ms
@@ -76,6 +77,8 @@ class Deps:
     #: does the server that ``post`` talks to know what a call is? One that
     #: doesn't would answer with private notes, on what may be a loudspeaker
     server_ready: Callable[[], Awaitable[bool]]
+    #: an answer for the browser's conversation mode begins: thread, message, id of the answer
+    live: Callable[["str | None", str, str], "Draft | None"] = lambda _thread, _at, _id: None
 
 
 async def new_rows(path: Path) -> AsyncIterator[dict[str, Any]]:

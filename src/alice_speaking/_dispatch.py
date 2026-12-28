@@ -1719,7 +1719,7 @@ def _about_surface(ctx: DaemonContext, turn_id: str, name: str, body: str) -> No
         _about(ctx, turn_id, f"surface:{name}")
 
 
-def _answered_on_the_phone(ctx: DaemonContext, answer: CallAnswer) -> bool:
+def _answered_by_voice(ctx: DaemonContext, answer: CallAnswer) -> bool:
     """She has said something, or written it in the chat, or was interrupted."""
     return bool(answer.text) or answer.stopped.is_set() or any(
         "status-chat" in str((c.get("input") or {}).get("command")) for c in _tool_calls_with_input_snapshot(ctx)
@@ -1781,7 +1781,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         else None
     )
     voice_mode = vm.group(1) if vm else None
-    calls = getattr(ctx, "_calls", None) if voice_mode == "call" else None
+    # A conversation by voice: her text is the answer, and what they add ends the turn.
+    calls = getattr(ctx, "_calls", None) if voice_mode in ("call", "conversation") else None
     on_call: Optional[CallAnswer] = None
     if calls is not None:
         said_at, said_by = _chat_message_at(body), _chat_surface_thread(body)
@@ -1789,10 +1790,12 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             ctx._surface_watcher.archive_unresolved(path, "they said more, and it is part of that")
             ctx.events.emit("surface_taken_over", turn_id=turn_id, surface_id=path.name)
             return
-        on_call = await calls.answer(said_at, said_by, getattr(ctx.turn_runner, "chat_status_dir", None))
+        on_call = await calls.answer(said_at, said_by, getattr(ctx.turn_runner, "chat_status_dir", None),
+                                     mode=voice_mode)
     prompt = load_prompt(
         "speaking.turn.call" if on_call is not None else "speaking.turn.surface",
         surface_id=path.name,
+        on_the_phone=voice_mode == "call",
         left_behind=calls.left_behind(said_by) if on_call is not None else "",
         body=_as_typed_in_console(ctx, body),
     )
@@ -1877,11 +1880,11 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             try:
                 # Errored / cancelled turns and reply_expected surfaces
                 # requeue (bounded) instead of silently archiving.
-                if on_call is not None and _answered_on_the_phone(ctx, on_call):
+                if on_call is not None and _answered_by_voice(ctx, on_call):
                     # The code sees to this, so that she needn't. And once she has
                     # begun to speak, doing it over would say it twice.
                     outcome = "archived"
-                    ctx._surface_watcher.archive_unresolved(path, "answered on the phone")
+                    ctx._surface_watcher.archive_unresolved(path, "answered by voice")
                 else:
                     outcome = ctx._surface_watcher.settle_unresolved(
                         path, errored=not turn_ok

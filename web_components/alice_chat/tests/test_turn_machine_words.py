@@ -134,7 +134,7 @@ SCENARIOS: dict[str, list[dict]] = {
         P(3700, [], start=3250), {"type": "vad_end", "at": 3900}, P(4300, [], start=3250),
         {"type": "reply_arrived", "at": 5000, "kind": "reply", "key": "r1"},
     ],
-    "words_while_thinking_supersede": [
+    "words_while_thinking": [
         *said(), {"type": "fire", "at": D},
         {"type": "clip_transcribed", "at": 3400, "capture_start": 0, "text": "Turn off.",
          "speaker": "jason", "confidence": "high", "token": "t1"},
@@ -185,7 +185,7 @@ SCENARIOS: dict[str, list[dict]] = {
     # no word ("Turn off."), so the turn is unsuperseded — while a breath has
     # already opened the next stream. That stream must be closed, or every
     # later word goes into it and nothing is heard again.
-    "unsupersede_closes_open_stream": [
+    "words_that_were_none": [
         *said(), {"type": "fire", "at": D},
         {"type": "clip_transcribed", "at": 3400, "capture_start": 0, "text": "Turn off.", "speaker": "jason",
          "confidence": "high"},
@@ -195,8 +195,8 @@ SCENARIOS: dict[str, list[dict]] = {
         *[P(t, [("off", 3700, 3800), ("now", 3850, 3950)], start=3600) for t in range(4400, 6401, 400)],
         {"type": "fire", "at": 6450},
         {"type": "vad_start", "at": 6600}, P(7000, [], start=6600),
-        {"type": "clip_transcribed", "at": 7100, "capture_start": 3600, "text": "Turn off.", "speaker": "short",
-         "confidence": "none", "clip": "c2"},
+        {"type": "clip_transcribed", "at": 7100, "capture_start": 3600, "text": "", "noise": True},
+        P(7400, [], start=6600), {"type": "vad_end", "at": 7000}, P(7800, [], start=6600),
     ],
     # A probe whose final pass is noise is rejected while the next stream
     # (more sound) is already open: that stream goes too, and is closed.
@@ -282,19 +282,18 @@ def _fx(o, kind):
     return [e for e in o["fx"] if e["do"] == kind]
 
 
-def test_unsupersede_closes_a_stream_it_drops(out):
-    o = out["unsupersede_closes_open_stream"]
-    assert len(_fx(o, "supersede")) == 1 and _fx(o, "unsupersede")[0]["drop"] is True
-    assert len(_fx(o, "send")) == 1                              # the earlier turn stands, nothing re-sent
-    assert [(e["capture_start"], e["why"]) for e in _fx(o, "cancel_stream")] == [(6600, "dropped")]
-    assert [(e["starts"], e["why"]) for e in _fx(o, "clips_dropped")] == [([3600], "no-new-words")]
-    assert o["utt"] == "soft" and o["alice"] == "thinking"
+def test_words_that_were_none_leave_no_stream_open(out):
+    o = out["words_that_were_none"]
+    assert len(_fx(o, "cut")) == 1 and len(_fx(o, "go_on")) == 1
+    assert len(_fx(o, "send")) == 1                              # the earlier turn stands
+    assert [e["capture_start"] for e in _fx(o, "cancel_stream")] == [6600]
+    assert o["utt"] is None and o["alice"] == "thinking"
 
 
-def test_rejected_probe_closes_the_stream_opened_after_it(out):
+def test_agreement_while_she_thinks_leaves_no_stream_open(out):
     o = out["rejected_probe_closes_open_stream"]
-    assert len(_fx(o, "send")) == 1 and not _fx(o, "supersede")
-    assert [(e["capture_start"], e["why"]) for e in _fx(o, "cancel_stream")] == [(4500, "dropped")]
+    assert len(_fx(o, "send")) == 1 and not _fx(o, "cut")
+    assert _fx(o, "finalize")[-1]["_at"] == 4400                 # decided as soon as he is quiet
 
 
 # Model of alice-chat's stream bookkeeping (_convPcmWords / _convFinalize /
@@ -437,7 +436,7 @@ def test_wordless_stream_never_opens_a_turn(out):
 
 def test_breathing_while_thinking_never_supersedes(out):
     o = out["breathing_while_thinking_never_supersedes"]
-    assert len(_fx(o, "send")) == 1 and not _fx(o, "supersede")
+    assert len(_fx(o, "send")) == 1 and not _fx(o, "cut")
     assert [e["_at"] for e in _fx(o, "cancel_stream")] == [5400]
     assert [r["verdict"] for r in _fx(o, "reply")] == ["speak"]
 
@@ -446,18 +445,18 @@ def test_breath_at_deadline_does_not_hold_the_send(out):
     o = out["breath_at_deadline_does_not_hold_send"]
     s = _fx(o, "send")
     assert len(s) == 1 and s[0]["_at"] == 3400
-    assert not _fx(o, "supersede")
+    assert not _fx(o, "cut")
     assert [e["_at"] for e in _fx(o, "cancel_stream")] == [4300]
     assert [r["verdict"] for r in _fx(o, "reply")] == ["speak"]
 
 
-def test_words_while_thinking_supersede_on_the_partial(out):
-    o = out["words_while_thinking_supersede"]
-    sup = _fx(o, "supersede")
-    assert len(sup) == 1 and sup[0]["_at"] == 4400              # two words confirmed it, no wait for STT
+def test_words_while_thinking_cut_on_the_partial(out):
+    o = out["words_while_thinking"]
+    cut = _fx(o, "cut")
+    assert len(cut) == 1 and cut[0]["_at"] == 4800              # three words ("and the" may be a cough), no wait for STT
     sends = _fx(o, "send")
-    assert len(sends) == 2 and sends[1]["continues"] == 1 and sends[1]["_at"] == 7400
-    assert sends[1]["text"].endswith("Turn off. And the fan.")
+    assert [s["text"] for s in sends] == ["Turn off.", "And the fan."] and sends[1]["_at"] == 7400
+    assert sends[1]["tokens"] == [{"token": "t2", "inherit": None}]
     assert [e["_at"] for e in _fx(o, "finalize")] == [D, 4700 + END]
 
 
