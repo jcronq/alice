@@ -808,7 +808,9 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> 
     stt_path = path
     x = vinfo = None
     x_raw = kept = None    # the untrimmed clip + what trim kept: laughter lives in the cut-outs
-    private = _clips.client_meta(meta).get("mode") == "counsel"
+    mode = _clips.client_meta(meta).get("mode")
+    # Counselor sessions and phone calls: nothing is kept, nothing is learned.
+    private = mode in ("counsel", "call")
     try:
         # Silero first (~20-30 ms): a squeal / laugh / TV clip never reaches
         # STT (Parakeet turns those into "Yeah, yeah."), and a squeal inside
@@ -850,6 +852,8 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> 
     async def _who() -> dict[str, Any] | None:
         # Speaker ID on the same (trimmed) clip, alongside STT. A failure here
         # never costs the transcript: the message just goes out unidentified.
+        if mode == "call":     # voiceprints are made with the console's microphones, not over a phone line
+            return None
         try:
             async with _speaker._SEM:
                 return await asyncio.to_thread(_identify_and_diarize, x, path,
@@ -863,7 +867,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> 
             text, ms, who = "", 0.0, None
         else:
             (text, ms), who = await asyncio.gather(_stt(), _who())
-        # Counselor sessions are private: no clip (audio or text) is kept.
+        # Private: no clip (audio or text) is kept.
         wav = path.read_bytes() if _clips_on() and not private else b""
     except HTTPException:
         raise
@@ -914,7 +918,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None) -> 
     out: dict[str, Any] = {"text": text, "bytes": n, "ms": ms}
     # Counselor mode: how each turn was said (prosody + optional GPU speech
     # emotion), one entry per line of ``text``. Never costs the transcript.
-    if x is not None and text and private:
+    if x is not None and text and mode == "counsel":
         try:
             out["affect"], marks = await _counsel_affect(x, who, text, raw=x_raw, kept=kept, words=words)
             text = out["text"] = _laugh_marks(text, marks, diarized=bool((who or {}).get("turns")))

@@ -1,0 +1,2519 @@
+diff --git a/signal-call-tunnel/Cargo.lock b/signal-call-tunnel/Cargo.lock
+index 15fa7e3..98c6849 100644
+--- a/signal-call-tunnel/Cargo.lock
++++ b/signal-call-tunnel/Cargo.lock
+@@ -8,7 +8,7 @@ version = "0.5.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
+ dependencies = [
+- "crypto-common",
++ "crypto-common 0.1.7",
+  "generic-array",
+ ]
+ 
+@@ -19,8 +19,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+ dependencies = [
+  "cfg-if",
+- "cipher",
+- "cpufeatures",
++ "cipher 0.4.4",
++ "cpufeatures 0.2.17",
++]
++
++[[package]]
++name = "aes"
++version = "0.9.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
++dependencies = [
++ "cipher 0.5.2",
++ "cpubits",
++ "cpufeatures 0.3.1",
+  "zeroize",
+ ]
+ 
+@@ -31,10 +42,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ae0784134ba9375416d469ec31e7c5f9fa94405049cf08c5ce5b4698be673e0d"
+ dependencies = [
+  "aead",
+- "aes",
+- "cipher",
+- "ctr",
+- "polyval",
++ "aes 0.8.4",
++ "cipher 0.4.4",
++ "ctr 0.9.2",
++ "polyval 0.6.2",
+  "subtle",
+  "zeroize",
+ ]
+@@ -121,7 +132,7 @@ checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
+ dependencies = [
+  "base64ct",
+  "blake2",
+- "cpufeatures",
++ "cpufeatures 0.2.17",
+  "password-hash",
+  "zeroize",
+ ]
+@@ -138,6 +149,12 @@ version = "0.22.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+ 
++[[package]]
++name = "base64"
++version = "0.23.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
++
+ [[package]]
+ name = "base64ct"
+ version = "1.8.3"
+@@ -153,6 +170,26 @@ dependencies = [
+  "serde",
+ ]
+ 
++[[package]]
++name = "bindgen"
++version = "0.72.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
++dependencies = [
++ "bitflags 2.11.0",
++ "cexpr",
++ "clang-sys",
++ "itertools 0.13.0",
++ "log",
++ "prettyplease",
++ "proc-macro2",
++ "quote",
++ "regex",
++ "rustc-hash",
++ "shlex",
++ "syn 2.0.116",
++]
++
+ [[package]]
+ name = "bitflags"
+ version = "1.3.2"
+@@ -171,7 +208,7 @@ version = "0.10.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+ dependencies = [
+- "digest",
++ "digest 0.10.7",
+ ]
+ 
+ [[package]]
+@@ -183,13 +220,23 @@ dependencies = [
+  "generic-array",
+ ]
+ 
++[[package]]
++name = "block-buffer"
++version = "0.12.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
++dependencies = [
++ "hybrid-array",
++ "zeroize",
++]
++
+ [[package]]
+ name = "block-padding"
+-version = "0.3.3"
++version = "0.4.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a8894febbff9f758034a5b8e12d87918f56dfc64a8e1fe757d65e29041538d93"
++checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
+ dependencies = [
+- "generic-array",
++ "hybrid-array",
+ ]
+ 
+ [[package]]
+@@ -206,11 +253,11 @@ checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
+ 
+ [[package]]
+ name = "cbc"
+-version = "0.1.2"
++version = "0.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6"
++checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
+ dependencies = [
+- "cipher",
++ "cipher 0.5.2",
+ ]
+ 
+ [[package]]
+@@ -224,10 +271,13 @@ dependencies = [
+ ]
+ 
+ [[package]]
+-name = "cesu8"
+-version = "1.1.0"
++name = "cexpr"
++version = "0.6.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6d43a04d8753f35258c91f8ec639f792891f748a1edbd759cf1dcea3382ad83c"
++checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
++dependencies = [
++ "nom",
++]
+ 
+ [[package]]
+ name = "cfg-if"
+@@ -235,6 +285,17 @@ version = "1.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
+ 
++[[package]]
++name = "chacha20"
++version = "0.10.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
++dependencies = [
++ "cfg-if",
++ "cpufeatures 0.3.1",
++ "rand_core 0.10.1",
++]
++
+ [[package]]
+ name = "chrono"
+ version = "0.4.43"
+@@ -253,11 +314,33 @@ version = "0.4.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
+ dependencies = [
+- "crypto-common",
+- "inout",
++ "crypto-common 0.1.7",
++ "inout 0.1.4",
++]
++
++[[package]]
++name = "cipher"
++version = "0.5.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
++dependencies = [
++ "block-buffer 0.12.1",
++ "crypto-common 0.2.2",
++ "inout 0.2.6",
+  "zeroize",
+ ]
+ 
++[[package]]
++name = "clang-sys"
++version = "1.9.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
++dependencies = [
++ "glob",
++ "libc",
++ "libloading",
++]
++
+ [[package]]
+ name = "cmake"
+ version = "0.1.57"
+@@ -267,6 +350,12 @@ dependencies = [
+  "cc",
+ ]
+ 
++[[package]]
++name = "cmov"
++version = "0.5.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
++
+ [[package]]
+ name = "colorchoice"
+ version = "1.0.4"
+@@ -283,6 +372,12 @@ dependencies = [
+  "memchr",
+ ]
+ 
++[[package]]
++name = "const-oid"
++version = "0.10.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
++
+ [[package]]
+ name = "const-str"
+ version = "1.1.0"
+@@ -297,15 +392,21 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
+ 
+ [[package]]
+ name = "core-models"
+-version = "0.0.5"
++version = "0.0.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "657f625ff361906f779745d08375ae3cc9fef87a35fba5f22874cf773010daf4"
++checksum = "ee3344d349528f449816cfa85e558c439bdca5a6d8a738cfb21e69f0b2b1952f"
+ dependencies = [
+  "hax-lib",
+  "pastey",
+- "rand 0.9.2",
++ "rand 0.10.4",
+ ]
+ 
++[[package]]
++name = "cpubits"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
++
+ [[package]]
+ name = "cpufeatures"
+ version = "0.2.17"
+@@ -315,6 +416,26 @@ dependencies = [
+  "libc",
+ ]
+ 
++[[package]]
++name = "cpufeatures"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
++dependencies = [
++ "libc",
++]
++
++[[package]]
++name = "crabgrind"
++version = "0.2.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cc7459e07732f6de74001fcf73a3fdfbb0f368e4fd8e2392f4a2206a065e6e95"
++dependencies = [
++ "bindgen",
++ "cc",
++ "pkg-config",
++]
++
+ [[package]]
+ name = "crossbeam-deque"
+ version = "0.8.6"
+@@ -351,29 +472,56 @@ dependencies = [
+  "typenum",
+ ]
+ 
++[[package]]
++name = "crypto-common"
++version = "0.2.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
++dependencies = [
++ "hybrid-array",
++]
++
+ [[package]]
+ name = "ctr"
+ version = "0.9.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
+ dependencies = [
+- "cipher",
++ "cipher 0.4.4",
++]
++
++[[package]]
++name = "ctr"
++version = "0.10.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
++dependencies = [
++ "cipher 0.5.2",
++]
++
++[[package]]
++name = "ctutils"
++version = "0.4.8"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f"
++dependencies = [
++ "cmov",
+ ]
+ 
+ [[package]]
+ name = "cubeb"
+-version = "0.34.0"
++version = "0.38.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "99aeb3c93cdecdcad9a4d22cb4496ddee52fd4c83cdb5e41d5cce3fe5102026d"
++checksum = "d6d91c16b292c8c5fec14285a32c07fe471cc0d87b582d066dcccfdff2b61dd5"
+ dependencies = [
+  "cubeb-core",
+ ]
+ 
+ [[package]]
+ name = "cubeb-core"
+-version = "0.34.0"
++version = "0.38.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "740c14febbf94c5321f50f4fd28a8fae7db38fd8e321ee497083e841c9f821b3"
++checksum = "7d1ae61351fb92da246f75ce1501e32a54d5e3f713a315f18e683b04c90b4dde"
+ dependencies = [
+  "bitflags 1.3.2",
+  "cc",
+@@ -382,9 +530,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "cubeb-sys"
+-version = "0.34.0"
++version = "0.38.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a361f8e991dbe3f01dac3e10713e19defe618beaf0844ed005272c2075fef547"
++checksum = "820cb70dc4e0fb2646c3bfcf254c3f46ff450db6bc29ddab59f048cf511c9c9f"
+ dependencies = [
+  "cmake",
+  "pkg-config",
+@@ -392,13 +540,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "curve25519-dalek"
+-version = "4.1.3"
+-source = "git+https://github.com/signalapp/curve25519-dalek?tag=signal-curve25519-4.1.3#7c6d34756355a3566a704da84dce7b1c039a6572"
++version = "5.0.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+ dependencies = [
+  "cfg-if",
+- "cpufeatures",
++ "cpufeatures 0.3.1",
+  "curve25519-dalek-derive",
+- "digest",
++ "digest 0.11.3",
+  "fiat-crypto",
+  "rustc_version",
+  "serde",
+@@ -409,11 +558,12 @@ dependencies = [
+ [[package]]
+ name = "curve25519-dalek-derive"
+ version = "0.1.1"
+-source = "git+https://github.com/signalapp/curve25519-dalek?tag=signal-curve25519-4.1.3#7c6d34756355a3566a704da84dce7b1c039a6572"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -437,7 +587,7 @@ dependencies = [
+  "proc-macro2",
+  "quote",
+  "strsim",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -448,7 +598,7 @@ checksum = "d38308df82d1080de0afee5d069fa14b0326a88c14f15c5ccda35b4a6c414c81"
+ dependencies = [
+  "darling_core",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -463,13 +613,13 @@ dependencies = [
+ 
+ [[package]]
+ name = "derive-where"
+-version = "1.6.0"
++version = "1.7.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ef941ded77d15ca19b40374869ac6000af1c9f2a4c0f3d4c70926287e6364a8f"
++checksum = "2e2b94854e8576378ccda7c8de8a66ed8b4e8acbd2c50ec3418ea6c8aaf4b567"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 3.0.10",
+ ]
+ 
+ [[package]]
+@@ -490,7 +640,7 @@ dependencies = [
+  "proc-macro2",
+  "quote",
+  "rustc_version",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -499,11 +649,23 @@ version = "0.10.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
+ dependencies = [
+- "block-buffer",
+- "crypto-common",
++ "block-buffer 0.10.4",
++ "crypto-common 0.1.7",
+  "subtle",
+ ]
+ 
++[[package]]
++name = "digest"
++version = "0.11.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
++dependencies = [
++ "block-buffer 0.12.1",
++ "const-oid",
++ "crypto-common 0.2.2",
++ "ctutils",
++]
++
+ [[package]]
+ name = "displaydoc"
+ version = "0.2.5"
+@@ -512,7 +674,7 @@ checksum = "97369cbbc041bc366949bc74d34658d6cda5621039731c6310521892a3a20ae0"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -574,9 +736,9 @@ checksum = "37909eebbb50d72f9059c3b6d82c0463f2ff062c9e95845c43a6c9c0355411be"
+ 
+ [[package]]
+ name = "fiat-crypto"
+-version = "0.2.9"
++version = "0.3.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
++checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
+ 
+ [[package]]
+ name = "find-msvc-tools"
+@@ -644,21 +806,27 @@ dependencies = [
+  "cfg-if",
+  "libc",
+  "r-efi",
++ "rand_core 0.10.1",
+  "wasip2",
+  "wasip3",
+ ]
+ 
+ [[package]]
+ name = "ghash"
+-version = "0.5.1"
++version = "0.6.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
++checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
+ dependencies = [
+- "opaque-debug",
+- "polyval",
++ "polyval 0.7.3",
+  "zeroize",
+ ]
+ 
++[[package]]
++name = "glob"
++version = "0.3.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
++
+ [[package]]
+ name = "hashbrown"
+ version = "0.12.3"
+@@ -682,9 +850,9 @@ checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
+ 
+ [[package]]
+ name = "hax-lib"
+-version = "0.3.6"
++version = "0.3.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "543f93241d32b3f00569201bfce9d7a93c92c6421b23c77864ac929dc947b9fc"
++checksum = "01a33cb227f97ee5c419064c31d7c55a7d895f28d8019ccdadc311cc036500c4"
+ dependencies = [
+  "hax-lib-macros",
+  "num-bigint",
+@@ -693,22 +861,22 @@ dependencies = [
+ 
+ [[package]]
+ name = "hax-lib-macros"
+-version = "0.3.6"
++version = "0.3.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f8755751e760b11021765bb04cb4a6c4e24742688d9f3aa14c2079638f537b0f"
++checksum = "28da835a5f153e9f3d0cc1f42ee605a1cfa9093c93348193793d60a1b0908b51"
+ dependencies = [
+  "hax-lib-macros-types",
+  "proc-macro-error2",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+ name = "hax-lib-macros-types"
+-version = "0.3.6"
++version = "0.3.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f177c9ae8ea456e2f71ff3c1ea47bf4464f772a05133fcbba56cd5ba169035a2"
++checksum = "eed327e9a28d6ee018a4a9ba842d4ee27e378c8a591d2beb6f42f32b24a02fcb"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -732,22 +900,28 @@ dependencies = [
+  "serde",
+ ]
+ 
++[[package]]
++name = "hex-literal"
++version = "1.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e712f64ec3850b98572bffac52e2c6f282b29fe6c5fa6d42334b30be438d95c1"
++
+ [[package]]
+ name = "hkdf"
+-version = "0.12.4"
++version = "0.13.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
++checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
+ dependencies = [
+  "hmac",
+ ]
+ 
+ [[package]]
+ name = "hmac"
+-version = "0.12.1"
++version = "0.13.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
++checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
+ dependencies = [
+- "digest",
++ "digest 0.11.3",
+ ]
+ 
+ [[package]]
+@@ -761,24 +935,35 @@ dependencies = [
+ 
+ [[package]]
+ name = "hpke-rs"
+-version = "0.5.1"
++version = "0.7.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7fcd4b22e7fc3318a1674085f943a35794023ecfe8b24a1691d1d1e016f869c8"
++checksum = "812de62ab573b876c6c40d7553bae9402ae3bad95b64af06f964388eecb9b7b1"
+ dependencies = [
+  "hpke-rs-crypto",
+  "libcrux-sha3",
+  "log",
+- "rand_core 0.9.5",
++ "subtle",
+  "zeroize",
+ ]
+ 
+ [[package]]
+ name = "hpke-rs-crypto"
+-version = "0.4.0"
++version = "0.7.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2dd92b7d7f0deaae59c152e01c01f5280ea92dfac82090e5c025879b32df9193"
++checksum = "d2c461da2e0c9c93d875b597f0c78214fb0d2d5c57834b2ef2a2fa057fa20e24"
+ dependencies = [
+- "rand_core 0.9.5",
++ "rand 0.10.4",
++ "zeroize",
++]
++
++[[package]]
++name = "hybrid-array"
++version = "0.4.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3944cf8cf766b40e2a1a333ee5e9b563f854d5fa49d6a8ca2764e97c6eddb214"
++dependencies = [
++ "typenum",
++ "zeroize",
+ ]
+ 
+ [[package]]
+@@ -846,16 +1031,34 @@ version = "0.1.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
+ dependencies = [
+- "block-padding",
+  "generic-array",
+ ]
+ 
++[[package]]
++name = "inout"
++version = "0.2.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
++dependencies = [
++ "block-padding",
++ "hybrid-array",
++]
++
+ [[package]]
+ name = "is_terminal_polyfill"
+ version = "1.70.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
+ 
++[[package]]
++name = "itertools"
++version = "0.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
++dependencies = [
++ "either",
++]
++
+ [[package]]
+ name = "itertools"
+ version = "0.14.0"
+@@ -892,30 +1095,57 @@ checksum = "f7946b4325269738f270bb55b3c19ab5c5040525f83fd625259422a9d25d9be5"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+ name = "jni"
+-version = "0.21.1"
++version = "0.22.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1a87aa2bb7d2af34197c04845522473242e1aa17c12f4935d5856491a7fb8c97"
++checksum = "5efd9a482cf3a427f00d6b35f14332adc7902ce91efb778580e180ff90fa3498"
+ dependencies = [
+- "cesu8",
+  "cfg-if",
+  "combine",
++ "jni-macros",
+  "jni-sys",
+  "log",
+- "thiserror 1.0.69",
++ "simd_cesu8",
++ "thiserror 2.0.18",
+  "walkdir",
+- "windows-sys 0.45.0",
++ "windows-link 0.2.1",
++]
++
++[[package]]
++name = "jni-macros"
++version = "0.22.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a00109accc170f0bdb141fed3e393c565b6f5e072365c3bd58f5b062591560a3"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "rustc_version",
++ "simd_cesu8",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+ name = "jni-sys"
+-version = "0.3.0"
++version = "0.4.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8eaf4bc02d17cbdd7ff4c7438cafcdf7fb9a4613313ad11b4f8fefe7d3fa0130"
++checksum = "c6377a88cb3910bee9b0fa88d4f42e1d2da8e79915598f65fb0c7ee14c878af2"
++dependencies = [
++ "jni-sys-macros",
++]
++
++[[package]]
++name = "jni-sys-macros"
++version = "0.4.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "38c0b942f458fe50cdac086d2f946512305e5631e720728f2a61aabcd47a6264"
++dependencies = [
++ "quote",
++ "syn 2.0.116",
++]
+ 
+ [[package]]
+ name = "js-sys"
+@@ -927,12 +1157,6 @@ dependencies = [
+  "wasm-bindgen",
+ ]
+ 
+-[[package]]
+-name = "lazy_static"
+-version = "1.5.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
+-
+ [[package]]
+ name = "leb128fmt"
+ version = "0.1.0"
+@@ -947,9 +1171,9 @@ checksum = "6800badb6cb2082ffd7b6a67e6125bb39f18782f793520caee8cb8846be06112"
+ 
+ [[package]]
+ name = "libcrux-intrinsics"
+-version = "0.0.5"
++version = "0.0.8"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0aa4779454e853d1de200cd12f19a8185aac47d99a5ec404cea3295c943d48f1"
++checksum = "98a0c574d4eb81d0814bc2b91e4a433d7e0b35851b1d62eb5dd95c064f1f76d0"
+ dependencies = [
+  "core-models",
+  "hax-lib",
+@@ -966,18 +1190,19 @@ dependencies = [
+ 
+ [[package]]
+ name = "libcrux-secrets"
+-version = "0.0.5"
++version = "0.0.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1ce650f3041b44ba40d4263852347d007cd2cd9d1cc856a6f6c8b2e10c3fd40b"
++checksum = "79054fc9037cb70d6a546cf094cea7d7df06af5e49d230ba24103d27ccc886f1"
+ dependencies = [
++ "crabgrind",
+  "hax-lib",
+ ]
+ 
+ [[package]]
+ name = "libcrux-sha3"
+-version = "0.0.6"
++version = "0.0.10"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e3dabce2795479bd7294f853f7966a678cadf7a26d3d29f61cf15f5123e7ba4f"
++checksum = "c09f5c39afae0528e1f70a3c1e3c6ee649ec1f19dda26fc9b6ea91108fb879ef"
+ dependencies = [
+  "hax-lib",
+  "libcrux-intrinsics",
+@@ -987,33 +1212,46 @@ dependencies = [
+ 
+ [[package]]
+ name = "libcrux-traits"
+-version = "0.0.5"
++version = "0.0.8"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "695ff2fb97627e4d57315a2fdfbfe50df1c80c6ef7d91ba34216169bd6f41c00"
++checksum = "3fa7a21e8c2e8baa8b40f0b176740f2ca4baadd79d1b00e48d6b1e363c42085a"
+ dependencies = [
+  "libcrux-secrets",
+- "rand 0.9.2",
++ "rand 0.10.4",
++]
++
++[[package]]
++name = "libloading"
++version = "0.8.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
++dependencies = [
++ "cfg-if",
++ "windows-link 0.2.1",
+ ]
+ 
+ [[package]]
+ name = "libsignal-account-keys"
+ version = "0.1.0"
+-source = "git+https://github.com/signalapp/libsignal?tag=v0.87.1#f08390b0e2f67d5faf47bb9d1a3db191314db93c"
++source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
+ dependencies = [
+  "argon2",
+  "derive_more",
+  "displaydoc",
+  "hkdf",
++ "hmac",
+  "libsignal-core",
+  "partial-default",
++ "password-hash",
+  "protobuf 3.7.2",
+  "protobuf-codegen",
+- "rand 0.9.2",
++ "rand 0.9.5",
+  "rand_core 0.9.5",
+  "serde",
+  "sha2",
+  "signal-crypto",
+  "static_assertions",
++ "subtle",
+  "thiserror 2.0.18",
+  "zerocopy",
+ ]
+@@ -1021,13 +1259,14 @@ dependencies = [
+ [[package]]
+ name = "libsignal-core"
+ version = "0.1.0"
+-source = "git+https://github.com/signalapp/libsignal?tag=v0.87.1#f08390b0e2f67d5faf47bb9d1a3db191314db93c"
++source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
+ dependencies = [
+  "curve25519-dalek",
+  "derive_more",
+  "displaydoc",
++ "libsignal-debug",
+  "log",
+- "rand 0.9.2",
++ "rand 0.9.5",
+  "sha2",
+  "subtle",
+  "thiserror 2.0.18",
+@@ -1036,6 +1275,14 @@ dependencies = [
+  "zerocopy",
+ ]
+ 
++[[package]]
++name = "libsignal-debug"
++version = "0.99.1"
++source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
++dependencies = [
++ "cfg-if",
++]
++
+ [[package]]
+ name = "linux-raw-sys"
+ version = "0.4.15"
+@@ -1060,9 +1307,15 @@ version = "2.8.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
+ 
++[[package]]
++name = "minimal-lexical"
++version = "0.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
++
+ [[package]]
+ name = "mrp"
+-version = "2.65.1"
++version = "2.76.0"
+ dependencies = [
+  "anyhow",
+  "log",
+@@ -1075,6 +1328,16 @@ version = "0.10.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
+ 
++[[package]]
++name = "nom"
++version = "7.1.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
++dependencies = [
++ "memchr",
++ "minimal-lexical",
++]
++
+ [[package]]
+ name = "ntapi"
+ version = "0.4.3"
+@@ -1137,7 +1400,7 @@ dependencies = [
+  "proc-macro-crate",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -1194,7 +1457,7 @@ checksum = "7459127d7a18cb202d418e4b7df1103ffd6d82a106e9b2091c250624c2ace70d"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -1234,7 +1497,7 @@ checksum = "7edddbd0b52d732b21ad9a5fab5c704c14cd949e5e9a1ec5929a24fded1b904c"
+ [[package]]
+ name = "poksho"
+ version = "0.7.0"
+-source = "git+https://github.com/signalapp/libsignal?tag=v0.87.1#f08390b0e2f67d5faf47bb9d1a3db191314db93c"
++source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
+ dependencies = [
+  "curve25519-dalek",
+  "hmac",
+@@ -1248,9 +1511,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25"
+ dependencies = [
+  "cfg-if",
+- "cpufeatures",
++ "cpufeatures 0.2.17",
+  "opaque-debug",
+- "universal-hash",
++ "universal-hash 0.5.1",
++]
++
++[[package]]
++name = "polyval"
++version = "0.7.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
++dependencies = [
++ "cpubits",
++ "cpufeatures 0.3.1",
++ "universal-hash 0.6.1",
++ "zeroize",
+ ]
+ 
+ [[package]]
+@@ -1290,7 +1565,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+ dependencies = [
+  "proc-macro2",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -1321,7 +1596,7 @@ dependencies = [
+  "proc-macro-error-attr2",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -1350,7 +1625,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "343d3bd7056eda839b03204e68deff7d1b13aba7af2b2fd16890697274262ee7"
+ dependencies = [
+  "heck",
+- "itertools",
++ "itertools 0.14.0",
+  "log",
+  "multimap",
+  "petgraph",
+@@ -1360,7 +1635,7 @@ dependencies = [
+  "pulldown-cmark",
+  "pulldown-cmark-to-cmark",
+  "regex",
+- "syn",
++ "syn 2.0.116",
+  "tempfile",
+ ]
+ 
+@@ -1371,10 +1646,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "27c6023962132f4b30eb4c172c91ce92d933da334c59c23cddee82358ddafb0b"
+ dependencies = [
+  "anyhow",
+- "itertools",
++ "itertools 0.14.0",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -1388,7 +1663,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "protobuf"
+-version = "2.65.1"
++version = "2.76.0"
+ dependencies = [
+  "prost-build",
+  "tonic-prost-build",
+@@ -1482,33 +1757,23 @@ checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
+ 
+ [[package]]
+ name = "rand"
+-version = "0.8.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "34af8d1a0e25924bc5b7c43c079c942339d8f0a8b57c39049bef581b46327404"
+-dependencies = [
+- "libc",
+- "rand_chacha 0.3.1",
+- "rand_core 0.6.4",
+-]
+-
+-[[package]]
+-name = "rand"
+-version = "0.9.2"
++version = "0.9.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6db2770f06117d490610c7488547d543617b21bfa07796d7a12f6f1bd53850d1"
++checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
+ dependencies = [
+- "rand_chacha 0.9.0",
++ "rand_chacha",
+  "rand_core 0.9.5",
+ ]
+ 
+ [[package]]
+-name = "rand_chacha"
+-version = "0.3.1"
++name = "rand"
++version = "0.10.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e6c10a63a0fa32252be49d21e7709d4d4baf8d231c2dbce1eaa8141b9b127d88"
++checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+ dependencies = [
+- "ppv-lite86",
+- "rand_core 0.6.4",
++ "chacha20",
++ "getrandom 0.4.1",
++ "rand_core 0.10.1",
+ ]
+ 
+ [[package]]
+@@ -1539,6 +1804,12 @@ dependencies = [
+  "getrandom 0.3.4",
+ ]
+ 
++[[package]]
++name = "rand_core"
++version = "0.10.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
++
+ [[package]]
+ name = "rayon"
+ version = "1.11.0"
+@@ -1576,7 +1847,7 @@ checksum = "b7186006dcb21920990093f30e3dea63b7d6e977bf1256be20c3563a5db070da"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -1598,7 +1869,7 @@ dependencies = [
+  "proc-macro2",
+  "quote",
+  "regex-automata",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -1620,30 +1891,29 @@ checksum = "a96887878f22d7bad8a3b6dc5b7440e0ada9a245242924394987b21cf2210a4c"
+ 
+ [[package]]
+ name = "ringrtc"
+-version = "2.65.1"
++version = "2.76.0"
+ dependencies = [
+- "aes",
++ "aes 0.9.4",
+  "aes-gcm-siv",
+  "anyhow",
+- "base64",
++ "base64 0.23.1",
+  "bincode",
+  "bytes",
+- "ctr",
++ "ctr 0.10.1",
+  "cubeb",
+  "cubeb-core",
+  "hex",
++ "hex-literal",
+  "hkdf",
+  "hmac",
+  "jni",
+- "lazy_static",
+  "libc",
+  "log",
+  "mrp",
+  "num_enum",
+  "prost",
+- "protobuf 2.65.1",
+- "rand 0.8.5",
+- "regex",
++ "protobuf 2.76.0",
++ "rand 0.10.4",
+  "regex-aot",
+  "regex-automata",
+  "serde",
+@@ -1662,6 +1932,12 @@ dependencies = [
+  "zkgroup",
+ ]
+ 
++[[package]]
++name = "rustc-hash"
++version = "2.1.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
++
+ [[package]]
+ name = "rustc_version"
+ version = "0.4.1"
+@@ -1769,7 +2045,7 @@ checksum = "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -1791,7 +2067,7 @@ version = "3.16.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4fa237f2807440d238e0364a218270b98f767a00d3dada77b1c53ae88940e2e7"
+ dependencies = [
+- "base64",
++ "base64 0.22.1",
+  "chrono",
+  "hex",
+  "indexmap 1.9.3",
+@@ -1813,29 +2089,29 @@ dependencies = [
+  "darling",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+ name = "sha1"
+-version = "0.10.6"
++version = "0.11.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba"
++checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+ dependencies = [
+  "cfg-if",
+- "cpufeatures",
+- "digest",
++ "cpufeatures 0.3.1",
++ "digest 0.11.3",
+ ]
+ 
+ [[package]]
+ name = "sha2"
+-version = "0.10.9"
++version = "0.11.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
++checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+ dependencies = [
+  "cfg-if",
+- "cpufeatures",
+- "digest",
++ "cpufeatures 0.3.1",
++ "digest 0.11.3",
+ ]
+ 
+ [[package]]
+@@ -1849,22 +2125,23 @@ name = "signal-call-tunnel"
+ version = "0.1.0"
+ dependencies = [
+  "anyhow",
+- "base64",
++ "base64 0.22.1",
+  "env_logger",
+  "log",
+  "ringrtc",
+  "serde",
+  "serde_json",
++ "signal-hook",
+ ]
+ 
+ [[package]]
+ name = "signal-crypto"
+ version = "0.1.0"
+-source = "git+https://github.com/signalapp/libsignal?tag=v0.87.1#f08390b0e2f67d5faf47bb9d1a3db191314db93c"
++source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
+ dependencies = [
+- "aes",
++ "aes 0.9.4",
+  "cbc",
+- "ctr",
++ "ctr 0.10.1",
+  "derive_more",
+  "displaydoc",
+  "ghash",
+@@ -1873,19 +2150,57 @@ dependencies = [
+  "hpke-rs",
+  "hpke-rs-crypto",
+  "libsignal-core",
+- "rand_chacha 0.9.0",
++ "libsignal-debug",
++ "rand_chacha",
+  "rand_core 0.9.5",
+  "sha1",
+  "sha2",
+  "subtle",
+  "thiserror 2.0.18",
++ "zeroize",
++]
++
++[[package]]
++name = "signal-hook"
++version = "0.3.18"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
++dependencies = [
++ "libc",
++ "signal-hook-registry",
+ ]
+ 
++[[package]]
++name = "signal-hook-registry"
++version = "1.4.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
++dependencies = [
++ "errno",
++ "libc",
++]
++
++[[package]]
++name = "simd_cesu8"
++version = "1.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "11031e251abf8611c80f460e19dbdeb54a66db918e49c65a7065b46ac7aec520"
++dependencies = [
++ "rustc_version",
++ "simdutf8",
++]
++
++[[package]]
++name = "simdutf8"
++version = "0.1.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
++
+ [[package]]
+ name = "sketches-ddsketch"
+-version = "0.3.0"
++version = "0.4.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c1e9a774a6c28142ac54bb25d25562e6bcf957493a184f15ad4eebccb23e410a"
++checksum = "e53e2f8d4e9c692f23a90208fad6a64862f413e286d533f1f649f160e2d5caee"
+ 
+ [[package]]
+ name = "static_assertions"
+@@ -1901,23 +2216,23 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+ 
+ [[package]]
+ name = "strum"
+-version = "0.27.2"
++version = "0.28.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "af23d6f6c1a224baef9d3f61e287d2761385a5b88fdab4eb4c6f11aeb54c4bcf"
++checksum = "9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd"
+ dependencies = [
+  "strum_macros",
+ ]
+ 
+ [[package]]
+ name = "strum_macros"
+-version = "0.27.2"
++version = "0.28.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7695ce3845ea4b33927c055a39dc438a45b059f7c1b3d91d38d10355fb8cbca7"
++checksum = "ab85eea0270ee17587ed4156089e10b9e6880ee688791d45a905f5b1ca36f664"
+ dependencies = [
+  "heck",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -1937,6 +2252,17 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "syn"
++version = "3.0.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "unicode-ident",
++]
++
+ [[package]]
+ name = "sysinfo"
+ version = "0.37.2"
+@@ -1990,7 +2316,7 @@ checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -2001,7 +2327,7 @@ checksum = "ebc4ee7f67670e9b64d05fa4253e753e016c6c95ff35b89b7941d6b856dec1d5"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -2074,7 +2400,7 @@ dependencies = [
+  "prettyplease",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -2088,7 +2414,7 @@ dependencies = [
+  "prost-build",
+  "prost-types",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+  "tempfile",
+  "tonic-build",
+ ]
+@@ -2123,10 +2449,20 @@ version = "0.5.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
+ dependencies = [
+- "crypto-common",
++ "crypto-common 0.1.7",
+  "subtle",
+ ]
+ 
++[[package]]
++name = "universal-hash"
++version = "0.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
++dependencies = [
++ "crypto-common 0.2.2",
++ "ctutils",
++]
++
+ [[package]]
+ name = "utf8parse"
+ version = "0.2.2"
+@@ -2216,7 +2552,7 @@ dependencies = [
+  "bumpalo",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+  "wasm-bindgen-shared",
+ ]
+ 
+@@ -2405,7 +2741,7 @@ checksum = "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -2416,7 +2752,7 @@ checksum = "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+@@ -2487,22 +2823,13 @@ dependencies = [
+  "windows-link 0.2.1",
+ ]
+ 
+-[[package]]
+-name = "windows-sys"
+-version = "0.45.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "75283be5efb2831d37ea142365f009c02ec203cd29a3ebecbc093d52315b66d0"
+-dependencies = [
+- "windows-targets 0.42.2",
+-]
+-
+ [[package]]
+ name = "windows-sys"
+ version = "0.59.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
+ dependencies = [
+- "windows-targets 0.52.6",
++ "windows-targets",
+ ]
+ 
+ [[package]]
+@@ -2514,35 +2841,20 @@ dependencies = [
+  "windows-link 0.2.1",
+ ]
+ 
+-[[package]]
+-name = "windows-targets"
+-version = "0.42.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8e5180c00cd44c9b1c88adb3693291f1cd93605ded80c250a75d472756b4d071"
+-dependencies = [
+- "windows_aarch64_gnullvm 0.42.2",
+- "windows_aarch64_msvc 0.42.2",
+- "windows_i686_gnu 0.42.2",
+- "windows_i686_msvc 0.42.2",
+- "windows_x86_64_gnu 0.42.2",
+- "windows_x86_64_gnullvm 0.42.2",
+- "windows_x86_64_msvc 0.42.2",
+-]
+-
+ [[package]]
+ name = "windows-targets"
+ version = "0.52.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973"
+ dependencies = [
+- "windows_aarch64_gnullvm 0.52.6",
+- "windows_aarch64_msvc 0.52.6",
+- "windows_i686_gnu 0.52.6",
++ "windows_aarch64_gnullvm",
++ "windows_aarch64_msvc",
++ "windows_i686_gnu",
+  "windows_i686_gnullvm",
+- "windows_i686_msvc 0.52.6",
+- "windows_x86_64_gnu 0.52.6",
+- "windows_x86_64_gnullvm 0.52.6",
+- "windows_x86_64_msvc 0.52.6",
++ "windows_i686_msvc",
++ "windows_x86_64_gnu",
++ "windows_x86_64_gnullvm",
++ "windows_x86_64_msvc",
+ ]
+ 
+ [[package]]
+@@ -2563,36 +2875,18 @@ dependencies = [
+  "windows-link 0.2.1",
+ ]
+ 
+-[[package]]
+-name = "windows_aarch64_gnullvm"
+-version = "0.42.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "597a5118570b68bc08d8d59125332c54f1ba9d9adeedeef5b99b02ba2b0698f8"
+-
+ [[package]]
+ name = "windows_aarch64_gnullvm"
+ version = "0.52.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3"
+ 
+-[[package]]
+-name = "windows_aarch64_msvc"
+-version = "0.42.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e08e8864a60f06ef0d0ff4ba04124db8b0fb3be5776a5cd47641e942e58c4d43"
+-
+ [[package]]
+ name = "windows_aarch64_msvc"
+ version = "0.52.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469"
+ 
+-[[package]]
+-name = "windows_i686_gnu"
+-version = "0.42.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c61d927d8da41da96a81f029489353e68739737d3beca43145c8afec9a31a84f"
+-
+ [[package]]
+ name = "windows_i686_gnu"
+ version = "0.52.6"
+@@ -2605,48 +2899,24 @@ version = "0.52.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66"
+ 
+-[[package]]
+-name = "windows_i686_msvc"
+-version = "0.42.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "44d840b6ec649f480a41c8d80f9c65108b92d89345dd94027bfe06ac444d1060"
+-
+ [[package]]
+ name = "windows_i686_msvc"
+ version = "0.52.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66"
+ 
+-[[package]]
+-name = "windows_x86_64_gnu"
+-version = "0.42.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8de912b8b8feb55c064867cf047dda097f92d51efad5b491dfb98f6bbb70cb36"
+-
+ [[package]]
+ name = "windows_x86_64_gnu"
+ version = "0.52.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78"
+ 
+-[[package]]
+-name = "windows_x86_64_gnullvm"
+-version = "0.42.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "26d41b46a36d453748aedef1486d5c7a85db22e56aff34643984ea85514e94a3"
+-
+ [[package]]
+ name = "windows_x86_64_gnullvm"
+ version = "0.52.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
+ 
+-[[package]]
+-name = "windows_x86_64_msvc"
+-version = "0.42.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9aec5da331524158c6d1a4ac0ab1541149c0b9505fde06423b02f5ef0106b9f0"
+-
+ [[package]]
+ name = "windows_x86_64_msvc"
+ version = "0.52.6"
+@@ -2692,7 +2962,7 @@ dependencies = [
+  "heck",
+  "indexmap 2.13.0",
+  "prettyplease",
+- "syn",
++ "syn 2.0.116",
+  "wasm-metadata",
+  "wit-bindgen-core",
+  "wit-component",
+@@ -2708,7 +2978,7 @@ dependencies = [
+  "prettyplease",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+  "wit-bindgen-core",
+  "wit-bindgen-rust",
+ ]
+@@ -2752,13 +3022,12 @@ dependencies = [
+ 
+ [[package]]
+ name = "x25519-dalek"
+-version = "2.0.1"
++version = "3.0.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c7e468321c81fb07fa7f4c636c3972b9100f0346e5b6a9f2bd0603a52f7ed277"
++checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
+ dependencies = [
+  "curve25519-dalek",
+- "rand_core 0.6.4",
+- "serde",
++ "rand_core 0.10.1",
+  "zeroize",
+ ]
+ 
+@@ -2779,33 +3048,33 @@ checksum = "4122cd3169e94605190e77839c9a40d40ed048d305bfdc146e7df40ab0f3e517"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+ name = "zeroize"
+-version = "1.8.2"
++version = "1.9.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b97154e67e32c85465826e8bcc1c59429aaaf107c1e4a9e53c8d8ccd5eff88d0"
++checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+ dependencies = [
+  "zeroize_derive",
+ ]
+ 
+ [[package]]
+ name = "zeroize_derive"
+-version = "1.4.3"
++version = "1.5.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "85a5b4158499876c763cb03bc4e49185d3cccbabb15b33c627f7884f43db852e"
++checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.116",
+ ]
+ 
+ [[package]]
+ name = "zkcredential"
+ version = "0.1.0"
+-source = "git+https://github.com/signalapp/libsignal?tag=v0.87.1#f08390b0e2f67d5faf47bb9d1a3db191314db93c"
++source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
+ dependencies = [
+  "cfg-if",
+  "curve25519-dalek",
+@@ -2823,9 +3092,9 @@ dependencies = [
+ [[package]]
+ name = "zkgroup"
+ version = "0.9.0"
+-source = "git+https://github.com/signalapp/libsignal?tag=v0.87.1#f08390b0e2f67d5faf47bb9d1a3db191314db93c"
++source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
+ dependencies = [
+- "aes",
++ "aes 0.9.4",
+  "aes-gcm-siv",
+  "bincode",
+  "const-str",
+@@ -2839,7 +3108,7 @@ dependencies = [
+  "libsignal-core",
+  "partial-default",
+  "poksho",
+- "rand 0.9.2",
++ "rand 0.9.5",
+  "rayon",
+  "serde",
+  "sha2",
+@@ -2855,3 +3124,8 @@ name = "zmij"
+ version = "1.0.21"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
++
++[[patch.unused]]
++name = "curve25519-dalek"
++version = "4.1.3"
++source = "git+https://github.com/signalapp/curve25519-dalek?tag=signal-curve25519-4.1.3#7c6d34756355a3566a704da84dce7b1c039a6572"
+diff --git a/signal-call-tunnel/Cargo.toml b/signal-call-tunnel/Cargo.toml
+index b45c96d..ecddb00 100644
+--- a/signal-call-tunnel/Cargo.toml
++++ b/signal-call-tunnel/Cargo.toml
+@@ -2,15 +2,17 @@
+ name = "signal-call-tunnel"
+ version = "0.1.0"
+ edition = "2024"
++license = "AGPL-3.0-only"
+ 
+ [dependencies]
+-ringrtc = { path = "../third-party/ringrtc/src/rust", features = ["prebuilt_webrtc", "virtual_audio"] }
++ringrtc = { path = "../third-party/ringrtc/src/rust", features = ["prebuilt_webrtc"] }
+ serde = { version = "1", features = ["derive"] }
+ serde_json = "1"
+ log = "0.4"
+ env_logger = "0.11"
+ base64 = "0.22"
+ anyhow = "1"
++signal-hook = "0.3"
+ 
+ [patch.crates-io]
+ # Use Signal's fork of curve25519-dalek for zkgroup compatibility (matches ringrtc workspace).
+diff --git a/signal-call-tunnel/build.rs b/signal-call-tunnel/build.rs
+deleted file mode 100644
+index f153efd..0000000
+--- a/signal-call-tunnel/build.rs
++++ /dev/null
+@@ -1,66 +0,0 @@
+-use std::path::Path;
+-use std::process::Command;
+-
+-fn main() {
+-    // Apply the VPIO-disable patch to ringrtc if it hasn't been applied yet.
+-    // This is a build-time patch: cargo re-runs build.rs when the patch file
+-    // or the target source file changes.
+-    let ringrtc_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../third-party/ringrtc");
+-    let patch_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("patches/ringrtc-disable-vpio.patch");
+-
+-    let adm_file = ringrtc_dir.join("src/rust/src/webrtc/audio_device_module.rs");
+-
+-    println!("cargo::rerun-if-changed={}", patch_file.display());
+-    println!("cargo::rerun-if-changed={}", adm_file.display());
+-
+-    if !patch_file.exists() {
+-        return;
+-    }
+-
+-    // Check if the patch is already applied by looking for the marker function.
+-    if let Ok(content) = std::fs::read_to_string(&adm_file) {
+-        if content.contains("RINGRTC_NO_VOICE_PROCESSING") {
+-            // Already applied
+-            return;
+-        }
+-    }
+-
+-    // Canonicalize paths so git apply works regardless of how cargo sets cwd.
+-    // Run from within the ringrtc directory to avoid parent-repo submodule issues.
+-    let ringrtc_canonical = match ringrtc_dir.canonicalize() {
+-        Ok(p) => p,
+-        Err(e) => {
+-            eprintln!("cargo:warning=Cannot resolve ringrtc path: {e}");
+-            return;
+-        }
+-    };
+-    let patch_canonical = match patch_file.canonicalize() {
+-        Ok(p) => p,
+-        Err(e) => {
+-            eprintln!("cargo:warning=Cannot resolve patch path: {e}");
+-            return;
+-        }
+-    };
+-
+-    let status = Command::new("git")
+-        .arg("apply")
+-        .arg(&patch_canonical)
+-        .current_dir(&ringrtc_canonical)
+-        .status();
+-
+-    match status {
+-        Ok(s) if s.success() => {
+-            eprintln!("cargo:warning=Applied ringrtc VPIO-disable patch for virtual audio support");
+-        }
+-        Ok(s) => {
+-            eprintln!(
+-                "cargo:warning=Failed to apply ringrtc patch (exit {}); \
+-                 VPIO may hang with virtual audio devices",
+-                s
+-            );
+-        }
+-        Err(e) => {
+-            eprintln!("cargo:warning=Could not run git apply: {e}");
+-        }
+-    }
+-}
+diff --git a/signal-call-tunnel/patches/ringrtc-disable-vpio.patch b/signal-call-tunnel/patches/ringrtc-disable-vpio.patch
+deleted file mode 100644
+index 46a46ce..0000000
+--- a/signal-call-tunnel/patches/ringrtc-disable-vpio.patch
++++ /dev/null
+@@ -1,41 +0,0 @@
+-diff --git a/src/rust/src/webrtc/audio_device_module.rs b/src/rust/src/webrtc/audio_device_module.rs
+-index 5e3a6ecf..a9b76c12 100644
+---- a/src/rust/src/webrtc/audio_device_module.rs
+-+++ b/src/rust/src/webrtc/audio_device_module.rs
+-@@ -265,6 +265,18 @@ impl Worker {
+-         }
+-     }
+-
+-+    /// Returns the stream preferences for cubeb audio streams.
+-+    ///
+-+    /// When `RINGRTC_NO_VOICE_PROCESSING` is set, returns `StreamPrefs::NONE`
+-+    /// to skip macOS VoiceProcessingIO which hangs with virtual audio drivers.
+-+    fn stream_prefs() -> StreamPrefs {
+-+        if std::env::var("RINGRTC_NO_VOICE_PROCESSING").is_ok() {
+-+            StreamPrefs::NONE
+-+        } else {
+-+            StreamPrefs::VOICE
+-+        }
+-+    }
+-+
+-     fn init_playout(&mut self) -> anyhow::Result<()> {
+-         let out_device = if let Some(device) = self.playout_device {
+-             device
+-@@ -276,7 +288,7 @@ impl Worker {
+-             .rate(SAMPLE_FREQUENCY)
+-             .channels(2)
+-             .layout(cubeb::ChannelLayout::STEREO)
+--            .prefs(StreamPrefs::VOICE)
+-+            .prefs(Self::stream_prefs())
+-             .take();
+-         let mut builder = cubeb::StreamBuilder::<OutFrame>::new();
+-         let transport = Arc::clone(&self.audio_transport);
+-@@ -411,7 +423,7 @@ impl Worker {
+-             .rate(SAMPLE_FREQUENCY)
+-             .channels(NUM_CHANNELS)
+-             .layout(cubeb::ChannelLayout::MONO)
+--            .prefs(StreamPrefs::VOICE)
+-+            .prefs(Self::stream_prefs())
+-             .take();
+-
+-         let mut builder = cubeb::StreamBuilder::<Frame>::new();
+diff --git a/signal-call-tunnel/src/config.rs b/signal-call-tunnel/src/config.rs
+index 0f1d574..ddd0b6d 100644
+--- a/signal-call-tunnel/src/config.rs
++++ b/signal-call-tunnel/src/config.rs
+@@ -5,8 +5,6 @@ pub struct Config {
+     pub call_id: u64,
+     pub is_outgoing: bool,
+     pub local_device_id: u32,
+-    pub input_device_name: Option<String>,
+-    pub output_device_name: Option<String>,
+ }
+ 
+ #[cfg(test)]
+@@ -24,8 +22,6 @@ mod tests {
+         assert_eq!(config.call_id, 12345678);
+         assert!(config.is_outgoing);
+         assert_eq!(config.local_device_id, 1);
+-        assert!(config.input_device_name.is_none());
+-        assert!(config.output_device_name.is_none());
+     }
+ 
+     #[test]
+@@ -41,8 +37,6 @@ mod tests {
+         assert_eq!(config.call_id, 99);
+         assert!(!config.is_outgoing);
+         assert_eq!(config.local_device_id, 2);
+-        assert_eq!(config.input_device_name.as_deref(), Some("signal_input"));
+-        assert_eq!(config.output_device_name.as_deref(), Some("signal_output"));
+     }
+ 
+     #[test]
+diff --git a/signal-call-tunnel/src/control.rs b/signal-call-tunnel/src/control.rs
+index 583ab4b..ebc4032 100644
+--- a/signal-call-tunnel/src/control.rs
++++ b/signal-call-tunnel/src/control.rs
+@@ -29,7 +29,7 @@ pub enum ControlMessage {
+         sender_identity_key: Vec<u8>,
+         receiver_identity_key: Vec<u8>,
+     },
+-    ReceivedIce { candidates: Vec<Vec<u8>> },
++    ReceivedIce { candidates: Vec<Vec<u8>>, sender_device_id: u32 },
+     Accept,
+     Hangup,
+ }
+@@ -115,7 +115,8 @@ pub fn parse_message(line: &str) -> Result<ControlMessage> {
+             } else {
+                 Vec::new()
+             };
+-            Ok(ControlMessage::ReceivedIce { candidates })
++            let sender_device_id = v["senderDeviceId"].as_u64().unwrap_or(1) as u32;
++            Ok(ControlMessage::ReceivedIce { candidates, sender_device_id })
+         }
+         "accept" => Ok(ControlMessage::Accept),
+         "hangup" => Ok(ControlMessage::Hangup),
+@@ -292,10 +293,11 @@ mod tests {
+     #[test]
+     fn parse_received_ice() {
+         // Two base64-encoded candidates
+-        let json = r#"{"type":"receivedIce","candidates":["AQID","BAUG"]}"#;
++        let json = r#"{"type":"receivedIce","senderDeviceId":3,"candidates":["AQID","BAUG"]}"#;
+         let msg = parse_message(json).unwrap();
+         match msg {
+-            ControlMessage::ReceivedIce { candidates } => {
++            ControlMessage::ReceivedIce { candidates, sender_device_id } => {
++                assert_eq!(sender_device_id, 3);
+                 assert_eq!(candidates.len(), 2);
+                 assert_eq!(candidates[0], vec![1, 2, 3]);
+                 assert_eq!(candidates[1], vec![4, 5, 6]);
+@@ -308,7 +310,8 @@ mod tests {
+     fn parse_received_ice_empty() {
+         let msg = parse_message(r#"{"type":"receivedIce","candidates":[]}"#).unwrap();
+         match msg {
+-            ControlMessage::ReceivedIce { candidates } => {
++            ControlMessage::ReceivedIce { candidates, sender_device_id } => {
++                assert_eq!(sender_device_id, 1);
+                 assert!(candidates.is_empty());
+             }
+             _ => panic!("expected ReceivedIce, got {:?}", msg),
+@@ -402,7 +405,8 @@ pub fn start_control_channel(
+             let msg = match parse_message(&line) {
+                 Ok(m) => m,
+                 Err(e) => {
+-                    warn!("Failed to parse control message: {} (line: {})", e, line);
++                    // Not the line itself: it can hold relay credentials.
++                    warn!("Failed to parse control message: {}", e);
+                     continue;
+                 }
+             };
+diff --git a/signal-call-tunnel/src/main.rs b/signal-call-tunnel/src/main.rs
+index 7f59747..9d3ab7c 100644
+--- a/signal-call-tunnel/src/main.rs
++++ b/signal-call-tunnel/src/main.rs
+@@ -1,9 +1,12 @@
+ mod config;
+ mod control;
++mod pipe_audio;
+ mod platform;
+ 
+ use std::io::BufRead;
+ use std::io::BufReader;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::mpsc;
+ use std::time::Duration;
+ 
+@@ -14,14 +17,14 @@ use ringrtc::common::{CallConfig, CallId, CallMediaType, DataMode, DeviceId};
+ use ringrtc::core::{call_manager::CallManager, signaling};
+ use ringrtc::lite::http;
+ use ringrtc::native::{NativeCallContext, NativePlatform, PeerId};
+-use ringrtc::virtual_audio::VirtualAudioDevicePair;
+ use ringrtc::webrtc::{
+     media::{VideoFrame, VideoSink},
+-    peer_connection_factory::{AudioConfig, IceServer, PeerConnectionFactory},
++    peer_connection_factory::{AudioBackend, AudioConfig, IceServer, PeerConnectionFactory},
+ };
+ 
+ use crate::config::Config;
+ use crate::control::{ControlMessage, start_control_channel};
++use crate::pipe_audio::PipeAudioDevice;
+ use crate::platform::{
+     PlatformEvent, TunnelGroupHandler, TunnelSignalingSender, TunnelStateHandler,
+ };
+@@ -67,31 +70,28 @@ fn main() -> Result<()> {
+         config.call_id, config.is_outgoing
+     );
+ 
+-    // Create virtual audio devices (signal-call-tunnel owns their lifecycle).
+-    // On macOS, BlackHole drivers must be pre-installed with matching names (requires
+-    // root), so we default to fixed names.  On Linux, PulseAudio virtual sinks are
+-    // created dynamically, so per-call unique names avoid collisions.
+-    let input_name = config.input_device_name.clone().unwrap_or_else(|| {
+-        if cfg!(target_os = "macos") {
+-            "signal_input".to_string()
+-        } else {
+-            format!("signal_input_{}", config.call_id)
+-        }
+-    });
+-    let output_name = config.output_device_name.clone().unwrap_or_else(|| {
+-        if cfg!(target_os = "macos") {
+-            "signal_output".to_string()
+-        } else {
+-            format!("signal_output_{}", config.call_id)
+-        }
+-    });
+-
+-    let virtual_audio = VirtualAudioDevicePair::new(&input_name, &output_name)?;
+-    info!(
+-        "Virtual audio devices: input={}, output={}",
+-        virtual_audio.input_source(),
+-        virtual_audio.output_sink()
+-    );
++    // Audio goes over a Unix socket (pipe_audio.rs), so this needs no sound card,
++    // no PulseAudio, and leaves no devices behind. Bound now, so that it exists
++    // by the time the parent hears its path.
++    let socket_path = pipe_audio::socket_path(config.call_id);
++    let audio_name = format!("unix:{}", socket_path.display());
++    let audio_config = AudioConfig {
++        // What we send is generated speech and what we receive is never played
++        // near a microphone: echo cancelling and the like only do harm.
++        high_pass_filter_enabled: false,
++        aec_enabled: false,
++        ns_enabled: false,
++        agc_enabled: false,
++        audio_backend: AudioBackend::Custom(Arc::new(
++            PipeAudioDevice::new(socket_path).context("failed to open the audio socket")?,
++        )),
++    };
++
++    // signal-cli ends a call with SIGTERM right after its hangup message: leave
++    // the loop below instead of dying, so the hangup goes out and the socket is
++    // removed.
++    let terminate = Arc::new(AtomicBool::new(false));
++    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&terminate))?;
+ 
+     // Channel for platform events (signaling + state changes)
+     let (event_sender, event_receiver) = mpsc::channel::<PlatformEvent>();
+@@ -99,8 +99,8 @@ fn main() -> Result<()> {
+     // Start control channel (stdin for commands, stdout for events)
+     let control = start_control_channel(
+         stdin_reader,
+-        virtual_audio.input_source(),
+-        virtual_audio.output_sink(),
++        &audio_name,
++        &audio_name,
+     )?;
+ 
+     // Show WebRTC logs while debugging
+@@ -110,53 +110,9 @@ fn main() -> Result<()> {
+     #[cfg(not(debug_assertions))]
+     ringrtc::webrtc::logging::set_logger(log::LevelFilter::Warn);
+ 
+-    // Disable macOS VPIO (VoiceProcessingIO) for cubeb audio streams.
+-    // VPIO creates an aggregate device that hangs with BlackHole virtual audio
+-    // drivers.  Voice processing (AEC/AGC/NS) is unnecessary for virtual audio.
+-    // Safety: called before any threads are spawned, single-threaded at this point.
+-    unsafe { std::env::set_var("RINGRTC_NO_VOICE_PROCESSING", "1") };
+-
+-    let audio_config = AudioConfig::default();
+-    let mut pcf = PeerConnectionFactory::new(&audio_config, false, "", None)?;
+-
+-    // Wait for cubeb to enumerate the virtual devices
+-    loop {
+-        std::thread::sleep(Duration::from_millis(100));
+-        if pcf
+-            .get_audio_playout_devices()
+-            .is_ok_and(|d| !d.is_empty())
+-            && pcf
+-                .get_audio_recording_devices()
+-                .is_ok_and(|d| !d.is_empty())
+-        {
+-            break;
+-        }
+-    }
+-
+-    // Select virtual devices by name.
+-    //
+-    // We can't use set_audio_*_device_by_id() because the ADM matches on the
+-    // cubeb unique_id (e.g. "signal_input2ch_UID"), not the friendly name we
+-    // know ("signal_input").  Instead, enumerate and find the index by name.
+-    let input_name = virtual_audio.input_source();
+-    let recording_devices = pcf.get_audio_recording_devices()?;
+-    let recording_index = recording_devices
+-        .iter()
+-        .position(|d| d.name == input_name)
+-        .ok_or_else(|| anyhow::anyhow!("recording device '{}' not found", input_name))?
+-        as u16;
+-    pcf.set_audio_recording_device(recording_index)?;
+-    info!("Selected recording device: index={}, name={}", recording_index, input_name);
+-
+-    let output_name = virtual_audio.output_sink();
+-    let playout_devices = pcf.get_audio_playout_devices()?;
+-    let playout_index = playout_devices
+-        .iter()
+-        .position(|d| d.name == output_name)
+-        .ok_or_else(|| anyhow::anyhow!("playout device '{}' not found", output_name))?
+-        as u16;
+-    pcf.set_audio_playout_device(playout_index)?;
+-    info!("Selected playout device: index={}, name={}", playout_index, output_name);
++    let pcf = PeerConnectionFactory::new(&audio_config, false, "", None)?;
++    // The factory holds the audio device now; let it go when the factory does.
++    drop(audio_config);
+ 
+     // Create platform with our trait implementations
+     let signaling_sender = Box::new(TunnelSignalingSender {
+@@ -197,7 +153,13 @@ fn main() -> Result<()> {
+     loop {
+         let msg = match control.msg_receiver.recv_timeout(Duration::from_millis(100)) {
+             Ok(msg) => msg,
+-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
++            Err(mpsc::RecvTimeoutError::Timeout) => {
++                if terminate.load(Ordering::Relaxed) {
++                    info!("Received SIGTERM, exiting");
++                    break;
++                }
++                continue;
++            }
+             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                 info!("Control channel disconnected, exiting");
+                 break;
+@@ -213,18 +175,14 @@ fn main() -> Result<()> {
+                 let peer_id = PeerId::from(pid.as_str());
+                 active_peer_id = peer_id.clone();
+                 info!("Creating outgoing call: call_id={}, peer_id={}", cid, pid);
+-                if let Err(e) = call_manager.create_outgoing_call(
++                // RingRTC >= 2.7x reports CallManager failures through the
++                // state handler (Ended + reason), not a Result.
++                call_manager.create_outgoing_call(
+                     peer_id,
+                     call_id,
+                     CallMediaType::Audio,
+                     local_device_id,
+-                ) {
+-                    error!("Failed to create outgoing call: {}", e);
+-                    control.writer.send_line(&format!(
+-                        r#"{{"type":"error","message":"failed to create outgoing call: {}"}}"#,
+-                        e
+-                    ));
+-                }
++                );
+             }
+             ControlMessage::Proceed {
+                 call_id: cid,
+@@ -267,8 +225,13 @@ fn main() -> Result<()> {
+                         }
+                     };
+ 
++                // signal-cli sends this as soon as a call comes in, before anybody
++                // has looked at who is calling, and connecting directly tells the
++                // other side our IP address. So go through Signal's relays, like
++                // the apps do for people you don't know.
++                let direct = std::env::var("SIGNAL_CALL_TUNNEL_DIRECT").is_ok_and(|v| v == "1");
+                 let call_context = NativeCallContext::new(
+-                    hide_ip,
++                    hide_ip || !direct,
+                     ice_server_list,
+                     outgoing_audio_track,
+                     outgoing_video_track,
+@@ -280,15 +243,7 @@ fn main() -> Result<()> {
+                     ..Default::default()
+                 };
+ 
+-                if let Err(e) =
+-                    call_manager.proceed(call_id, call_context, call_config, None)
+-                {
+-                    error!("Failed to proceed: {}", e);
+-                    control.writer.send_line(&format!(
+-                        r#"{{"type":"error","message":"failed to proceed: {}"}}"#,
+-                        e
+-                    ));
+-                }
++                call_manager.proceed(call_id, call_context, call_config, None);
+             }
+             ControlMessage::ReceivedOffer {
+                 call_id: cid,
+@@ -324,13 +279,7 @@ fn main() -> Result<()> {
+                     receiver_identity_key,
+                 };
+ 
+-                if let Err(e) = call_manager.received_offer(
+-                    peer_id,
+-                    call_id,
+-                    received,
+-                ) {
+-                    error!("Failed to process received offer: {}", e);
+-                }
++                call_manager.received_offer(peer_id, call_id, received);
+             }
+             ControlMessage::ReceivedAnswer {
+                 opaque,
+@@ -355,15 +304,9 @@ fn main() -> Result<()> {
+                     receiver_identity_key,
+                 };
+ 
+-                if let Err(e) = call_manager.received_answer(
+-                    active_peer_id.clone(),
+-                    call_id,
+-                    received,
+-                ) {
+-                    error!("Failed to process received answer: {}", e);
+-                }
++                call_manager.received_answer(active_peer_id.clone(), call_id, received);
+             }
+-            ControlMessage::ReceivedIce { candidates } => {
++            ControlMessage::ReceivedIce { candidates, sender_device_id } => {
+                 debug!("Received {} ICE candidates", candidates.len());
+ 
+                 let ice_candidates: Vec<signaling::IceCandidate> = candidates
+@@ -375,28 +318,18 @@ fn main() -> Result<()> {
+                     ice: signaling::Ice {
+                         candidates: ice_candidates,
+                     },
+-                    sender_device_id: 1 as DeviceId,
++                    sender_device_id: sender_device_id as DeviceId,
+                 };
+ 
+-                if let Err(e) = call_manager.received_ice(
+-                    active_peer_id.clone(),
+-                    call_id,
+-                    received,
+-                ) {
+-                    error!("Failed to process received ICE: {}", e);
+-                }
++                call_manager.received_ice(active_peer_id.clone(), call_id, received);
+             }
+             ControlMessage::Accept => {
+                 info!("Accepting call");
+-                if let Err(e) = call_manager.accept_call(call_id) {
+-                    error!("Failed to accept call: {}", e);
+-                }
++                call_manager.accept_call(call_id);
+             }
+             ControlMessage::Hangup => {
+                 info!("Hanging up");
+-                if let Err(e) = call_manager.hangup() {
+-                    error!("Failed to hangup: {}", e);
+-                }
++                call_manager.hangup();
+                 // Give time for hangup to be sent
+                 std::thread::sleep(Duration::from_millis(500));
+                 break;
+@@ -404,6 +337,9 @@ fn main() -> Result<()> {
+         }
+     }
+ 
++    // The audio thread must be gone before the process is, and threads of
++    // WebRTC's own may outlive main: remove the socket here, whatever they do.
++    let _ = std::fs::remove_file(pipe_audio::socket_path(config.call_id));
+     info!("signal-call-tunnel exiting");
+     Ok(())
+ }
+diff --git a/signal-call-tunnel/src/pipe_audio.rs b/signal-call-tunnel/src/pipe_audio.rs
+new file mode 100644
+index 0000000..bf120f3
+--- /dev/null
++++ b/signal-call-tunnel/src/pipe_audio.rs
+@@ -0,0 +1,295 @@
++//! A pipe-backed [`CustomAudioDevice`] for ringrtc.
++//!
++//! Instead of driving a real host audio device, this device exchanges raw PCM
++//! with an external process over a Unix domain stream socket. It implements
++//! ringrtc's [`CustomAudioDevice`] extension point, so all socket and buffering
++//! logic lives here in the tunnel crate rather than inside ringrtc.
++//!
++//! ## Stream contract
++//!
++//! A single bidirectional Unix `SOCK_STREAM` socket carries both directions of
++//! 48 kHz, mono, signed 16-bit little-endian PCM in 10 ms windows:
++//!
++//! * **Playout** (audio *received* from the remote peer): pulled from WebRTC via
++//!   [`AudioTransport::pull_playout`] and **written** to the peer socket.
++//! * **Recording** (audio *sent* to the remote peer): **read** from the peer
++//!   socket and handed to WebRTC via [`AudioTransport::push_recording`].
++//!
++//! This device is the socket *listener*; the external process connects to it.
++//! Before a peer connects (or after it disconnects), playout is buffered/dropped
++//! and recording is padded with silence so WebRTC keeps running.
++
++use std::{
++    io::{ErrorKind, Read, Write},
++    os::unix::fs::PermissionsExt,
++    os::unix::net::{UnixListener, UnixStream},
++    path::PathBuf,
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    },
++    thread,
++    time::{Duration, Instant},
++};
++
++use log::{error, info, warn};
++use ringrtc::webrtc::audio_device_module::{
++    AudioControl, AudioControlEvent, AudioTransport, CustomAudioDevice,
++};
++
++/// PCM sample rate exchanged over the pipe.
++const SAMPLE_FREQUENCY: u32 = 48_000;
++/// Number of channels exchanged over the pipe.
++const NUM_CHANNELS: u32 = 1;
++/// Length of each PCM window exchanged, in milliseconds.
++const WINDOW_MS: u64 = 10;
++/// Samples per 10 ms window (WebRTC always works in 10 ms windows).
++const WEBRTC_WINDOW: usize = SAMPLE_FREQUENCY as usize / 100;
++/// Bytes per PCM sample (signed 16-bit).
++const BYTES_PER_SAMPLE: usize = std::mem::size_of::<i16>();
++/// Reported playout delay (ms). The pipe has no hardware buffer, so this is a
++/// small fixed value that keeps WebRTC's timing math sane.
++const PIPE_PLAYOUT_DELAY_MS: u16 = WINDOW_MS as u16;
++
++/// Received audio waiting for the peer: old audio is worthless, so little.
++const MAX_PLAYOUT_MS: usize = 80;
++/// Audio to send that the peer wrote ahead of time. A peer that shares its
++/// machine with speech models can't write on a 10 ms beat, so it writes ahead.
++const MAX_CAPTURE_MS: usize = 500;
++
++/// Where the audio socket of a call lives: `SIGNAL_CALL_TUNNEL_DIR` or `/tmp`.
++pub fn socket_path(call_id: u64) -> PathBuf {
++    let dir = std::env::var_os("SIGNAL_CALL_TUNNEL_DIR").unwrap_or_else(|| "/tmp".into());
++    PathBuf::from(dir).join(format!("call-{call_id}.sock"))
++}
++
++/// A pipe-backed audio device. Binds its listening socket at construction so
++/// failures surface before the call starts and so the socket exists by the time
++/// the parent reports its path to the remote peer.
++pub struct PipeAudioDevice {
++    socket_path: PathBuf,
++    listener: UnixListener,
++}
++
++impl PipeAudioDevice {
++    /// Bind a Unix stream socket at `socket_path` (replacing any stale file).
++    pub fn new(socket_path: PathBuf) -> std::io::Result<Self> {
++        let _ = std::fs::remove_file(&socket_path);
++        let listener = UnixListener::bind(&socket_path)?;
++        // Only this user may listen in.
++        std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))?;
++        listener.set_nonblocking(true)?;
++        info!("pipe audio: listening on {}", socket_path.display());
++        Ok(Self {
++            socket_path,
++            listener,
++        })
++    }
++}
++
++impl Drop for PipeAudioDevice {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_file(&self.socket_path);
++    }
++}
++
++impl CustomAudioDevice for PipeAudioDevice {
++    fn playout_delay_ms(&self) -> u16 {
++        PIPE_PLAYOUT_DELAY_MS
++    }
++
++    fn run(&self, transport: AudioTransport, control: AudioControl) {
++        let playing = Arc::new(AtomicBool::new(false));
++        let recording = Arc::new(AtomicBool::new(false));
++        let send_to_webrtc = Arc::new(AtomicBool::new(true));
++        let terminate = Arc::new(AtomicBool::new(false));
++
++        // Translate control events into shared state on a dedicated thread so
++        // the clock loop below can run on a fixed cadence without blocking.
++        let control_thread = {
++            let playing = playing.clone();
++            let recording = recording.clone();
++            let send_to_webrtc = send_to_webrtc.clone();
++            let terminate = terminate.clone();
++            thread::spawn(move || {
++                while let Some(event) = control.recv() {
++                    match event {
++                        AudioControlEvent::StartPlayout => playing.store(true, Ordering::SeqCst),
++                        AudioControlEvent::StopPlayout => playing.store(false, Ordering::SeqCst),
++                        AudioControlEvent::StartRecording {
++                            send_to_webrtc: send,
++                        } => {
++                            send_to_webrtc.store(send, Ordering::SeqCst);
++                            recording.store(true, Ordering::SeqCst);
++                        }
++                        AudioControlEvent::StopRecording => {
++                            recording.store(false, Ordering::SeqCst)
++                        }
++                        AudioControlEvent::Terminate => break,
++                        _ => {}
++                    }
++                }
++                // Either we saw Terminate or the channel closed; both mean stop.
++                terminate.store(true, Ordering::SeqCst);
++            })
++        };
++
++        self.clock_loop(&transport, &playing, &recording, &send_to_webrtc, &terminate);
++
++        if let Err(e) = control_thread.join() {
++            error!("pipe audio: control thread join failed: {:?}", e);
++        }
++    }
++}
++
++impl PipeAudioDevice {
++    /// Run the realtime 10 ms PCM exchange until `terminate` is set.
++    fn clock_loop(
++        &self,
++        transport: &AudioTransport,
++        playing: &AtomicBool,
++        recording: &AtomicBool,
++        send_to_webrtc: &AtomicBool,
++        terminate: &AtomicBool,
++    ) {
++        let tick = Duration::from_millis(WINDOW_MS);
++        let bytes_per_window = WEBRTC_WINDOW * BYTES_PER_SAMPLE;
++        let max_playout = bytes_per_window * MAX_PLAYOUT_MS / WINDOW_MS as usize;
++        let max_capture = bytes_per_window * MAX_CAPTURE_MS / WINDOW_MS as usize;
++
++        let mut stream: Option<UnixStream> = None;
++        let mut playout_buf: Vec<u8> = Vec::with_capacity(max_playout);
++        let mut capture_buf: Vec<u8> = Vec::with_capacity(max_capture);
++        let mut next_tick = Instant::now();
++
++        while !terminate.load(Ordering::SeqCst) {
++            next_tick += tick;
++
++            if stream.is_none() {
++                match self.listener.accept() {
++                    Ok((peer, _addr)) => {
++                        if let Err(e) = peer.set_nonblocking(true) {
++                            warn!("pipe audio: failed to set peer non-blocking: {}", e);
++                        }
++                        info!("pipe audio: peer connected");
++                        playout_buf.clear();
++                        capture_buf.clear();
++                        stream = Some(peer);
++                    }
++                    Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
++                    Err(e) => warn!("pipe audio: accept failed: {}", e),
++                }
++            }
++
++            // Playout: pull 10 ms from WebRTC and queue it for the peer.
++            if playing.load(Ordering::SeqCst) {
++                let play = transport.pull_playout(WEBRTC_WINDOW, NUM_CHANNELS, SAMPLE_FREQUENCY);
++                if stream.is_some() {
++                    for sample in &play {
++                        playout_buf.extend_from_slice(&sample.to_le_bytes());
++                    }
++                    cap_buffer(&mut playout_buf, max_playout);
++                }
++            }
++            if let Some(peer) = stream.as_mut()
++                && !playout_buf.is_empty()
++                && let Err(e) = drain_playout(peer, &mut playout_buf)
++            {
++                warn!("pipe audio: playout write failed, dropping peer: {}", e);
++                stream = None;
++            }
++
++            // Recording: read whatever the peer sent, then deliver one window
++            // (padding silence) to WebRTC.
++            if let Some(peer) = stream.as_mut()
++                && let Err(e) = fill_capture(peer, &mut capture_buf, max_capture)
++            {
++                if e.kind() == ErrorKind::UnexpectedEof {
++                    info!("pipe audio: peer disconnected");
++                } else {
++                    warn!("pipe audio: capture read failed: {}", e);
++                }
++                stream = None;
++            }
++            if recording.load(Ordering::SeqCst) && send_to_webrtc.load(Ordering::SeqCst) {
++                let samples = take_window(&mut capture_buf);
++                transport.push_recording(
++                    samples,
++                    NUM_CHANNELS,
++                    SAMPLE_FREQUENCY,
++                    Duration::from_millis(u64::from(PIPE_PLAYOUT_DELAY_MS)),
++                );
++            }
++
++            let now = Instant::now();
++            if next_tick > now {
++                thread::sleep(next_tick - now);
++            } else {
++                // We fell behind; reset to avoid a runaway catch-up loop.
++                next_tick = now;
++            }
++        }
++    }
++}
++
++/// Drop whole samples from the front of `buf` so it never exceeds `max`.
++fn cap_buffer(buf: &mut Vec<u8>, max: usize) {
++    if buf.len() > max {
++        let mut overflow = buf.len() - max;
++        overflow -= overflow % BYTES_PER_SAMPLE;
++        buf.drain(..overflow);
++    }
++}
++
++/// Write as much of `buf` as the non-blocking socket accepts, preserving sample
++/// alignment by only removing fully written bytes.
++fn drain_playout(stream: &mut UnixStream, buf: &mut Vec<u8>) -> std::io::Result<()> {
++    let mut written = 0;
++    while written < buf.len() {
++        match stream.write(&buf[written..]) {
++            Ok(0) => break,
++            Ok(n) => written += n,
++            Err(ref e) if e.kind() == ErrorKind::WouldBlock => break,
++            Err(e) => {
++                buf.drain(..written);
++                return Err(e);
++            }
++        }
++    }
++    buf.drain(..written);
++    Ok(())
++}
++
++/// Drain all currently available bytes from the non-blocking socket into `buf`.
++///
++/// Returns [`ErrorKind::UnexpectedEof`] when the peer has closed the connection.
++fn fill_capture(stream: &mut UnixStream, buf: &mut Vec<u8>, max: usize) -> std::io::Result<()> {
++    let mut tmp = [0u8; 4096];
++    loop {
++        match stream.read(&mut tmp) {
++            Ok(0) => {
++                return Err(std::io::Error::from(ErrorKind::UnexpectedEof));
++            }
++            Ok(n) => {
++                buf.extend_from_slice(&tmp[..n]);
++                cap_buffer(buf, max);
++            }
++            Err(ref e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
++            Err(e) => return Err(e),
++        }
++    }
++}
++
++/// Remove and return one `WEBRTC_WINDOW`-sample window from `buf`, padding the
++/// tail with silence when fewer than a full window of samples is buffered.
++fn take_window(buf: &mut Vec<u8>) -> Vec<i16> {
++    let mut samples = vec![0i16; WEBRTC_WINDOW];
++    let available_samples = (buf.len() / BYTES_PER_SAMPLE).min(WEBRTC_WINDOW);
++    for (i, sample) in samples.iter_mut().enumerate().take(available_samples) {
++        let lo = buf[i * BYTES_PER_SAMPLE];
++        let hi = buf[i * BYTES_PER_SAMPLE + 1];
++        *sample = i16::from_le_bytes([lo, hi]);
++    }
++    buf.drain(..available_samples * BYTES_PER_SAMPLE);
++    samples
++}

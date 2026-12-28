@@ -317,7 +317,7 @@ def test_console_voice_says_something_before_searching(alice, tmp_path):
     assert "send a few words first" in alice.prompts[0]
 
 
-@pytest.mark.parametrize("mode", ["table", "counselor"])
+@pytest.mark.parametrize("mode", ["table", "counselor", "call"])
 def test_shared_voice_session(alice, tmp_path, mode):
     console(alice, tmp_path, voice=True, voice_mode=mode)
     assert refused(alice)
@@ -365,6 +365,7 @@ def test_message_joining_a_running_cli_turn(alice, voice_mode, ok):
     [
         ("input: voice\nspeaker: olive\nvoice_mode: conversation", False),
         ("voice_mode: table", True),
+        ("voice_mode: call", True),
         ("speaker: multiple", True),
         ("speaker: unconfirmed:sam", True),
         (None, True),

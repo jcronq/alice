@@ -60,6 +60,7 @@ from core.kernel import KernelSpec, make_kernel
 from claude_agent_sdk import HookMatcher
 from . import _dispatch as _dispatch_module
 from . import auto_fix as auto_fix_module
+from . import calls as calls_module
 from . import cron_hook as cron_hook_module
 from . import factory as factory_module
 from . import signal_group as signal_group_module
@@ -342,6 +343,21 @@ class SpeakingDaemon:
         # tracker below.
         # ``self._personae`` already resolved earlier — pass it into
         # the tool builder so descriptions reflect the agent's name.
+        # Signal voice calls: who may call goes to the console now and on every
+        # change of settings. The tools are only there when calls are on.
+        self._calls = calls_module.Calls(
+            folder=cfg.state_dir.parent / "calls",
+            speaking=cfg.speaking,
+            book=self.address_book,
+            owner_id=signal_group_module.owner_principal_id(
+                self.address_book, self._personae.user.name
+            ),
+            on_no_answer=lambda name: calls_module.drop_no_answer_surface(
+                cfg.mind_dir / "inner" / "surface", name
+            ),
+        )
+        self._calls.write_policy()
+        calls_on = calls_module.enabled(cfg.speaking)
         self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = (
             tools_module.build(
                 cfg,
@@ -358,6 +374,8 @@ class SpeakingDaemon:
                 ),
                 current_acl=lambda: self._current_group_acl,
                 may_see_notes=self._may_see_notes,
+                place_call=self._place_call if calls_on else None,
+                hang_up=self._calls.hang_up if calls_on else None,
             )
         )
 
@@ -1041,6 +1059,9 @@ class SpeakingDaemon:
         if not silent:
             prompt = _with_unseen_group_context(self, prompt)
         self._turn_reacted_ts = None
+        calls = getattr(self, "_calls", None)
+        if calls is not None:
+            calls.new_turn()
         # A live (non-silent) kernel run is what a Send-now chat correction
         # may be injected into — any turn kind, incl. a background-task
         # completion with no channel; never compaction / idle flush.
@@ -1091,6 +1112,25 @@ class SpeakingDaemon:
         """Whether everyone who will read this turn's reply may see private
         notes. No turn, no permission; a group never has it."""
         return self._turn_may_search and self._current_group_acl is None
+
+    async def _place_call(self, person: str, opening: str, urgent: bool) -> tuple[bool, str]:
+        """``call_person``: ring somebody, if this turn may."""
+        channel = self._current_reply_channel
+        emergency = self._current_turn_kind == "emergency"
+        why_not = self._calls.refusal(
+            in_group=self._current_group_acl is not None,
+            channel=None if emergency else channel,
+        )
+        if why_not:
+            return False, why_not
+        ok, detail = await self._calls.place(
+            person,
+            opening,
+            urgent=urgent or emergency,
+            asked=not emergency and (channel is not None or self._current_turn_is_status_chat),
+        )
+        self.events.emit("call_placed" if ok else "call_refused", person=person[:40], detail=detail)
+        return ok, detail
 
     def _others_may_hear(self) -> None:
         """A message from a room with other people in it joined the running
@@ -1643,6 +1683,8 @@ class SpeakingDaemon:
             changed_keys.append("signal_dispatch")
         if old_groups != new_cfg.signal_groups:
             changed_keys.append("signal_groups")
+        if "calls" in changes and getattr(self, "_calls", None) is not None:
+            self._calls.write_policy()
         log.info(
             "config reloaded (changes: %s)", changed_keys or "none observed"
         )

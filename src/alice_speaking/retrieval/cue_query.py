@@ -18,7 +18,7 @@ who will read the reply may see them:
   come from the sender.
 
 Group chats, other people, peer agents, and console voice with more than
-one person talking get no lookup.
+one person talking and phone calls get no lookup.
 
 The ``search_notes`` tool follows the same decision, turn by turn: no
 ``CueQuery``, no search. It also refuses a voice nobody enrolled
@@ -39,8 +39,10 @@ log = logging.getLogger(__name__)
 #: Transports only the owner can reach (their own socket or token), so
 #: there is no address-book entry to check.
 OWNER_ONLY_TRANSPORTS = frozenset({"ws", "viewer-chat"})
-#: Console open-mic modes with other people talking.
-_SHARED_VOICE_MODES = frozenset({"table", "counselor"})
+#: Voice modes in which others may be talking or listening. A Signal call
+#: (``call``) comes from the person's own phone, but it may be on speaker, and
+#: nobody has checked the voice.
+SHARED_VOICE_MODES = frozenset({"table", "counselor", "call"})
 #: A chat row is written just before its surface, so it is near the end.
 _CHAT_TAIL_ROWS = 200
 #: Alice's previous reply still explains the new message for this long.
@@ -179,7 +181,7 @@ def chat_messages(
 
 def others_in_room(messages: Iterable[dict], voice_mode: Optional[str]) -> bool:
     """True when a console message was spoken with other people there."""
-    return voice_mode in _SHARED_VOICE_MODES or any(
+    return voice_mode in SHARED_VOICE_MODES or any(
         row.get("speaker") == "multiple" for row in messages
     )
 

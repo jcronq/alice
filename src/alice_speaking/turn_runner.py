@@ -144,14 +144,15 @@ def thinking_for_voice_mode(voice_mode: Optional[str]) -> ThinkingLevel:
     are spoken back-and-forth, so time-to-first-word matters more than
     deliberation:
 
-    * ``"conversation"`` / ``"table"`` → ``"off"`` (no extended thinking)
+    * ``"conversation"`` / ``"table"`` / ``"call"`` (a Signal call) → ``"off"``
+      (no extended thinking)
     * ``"counselor"`` → ``"low"``
 
     Anything else — ``None`` (typed chat, push-to-talk, Signal, every
     other transport) or an unknown value — keeps
     :data:`DEFAULT_TURN_THINKING`. Hard-coded on purpose: no config knob.
     """
-    if voice_mode in ("conversation", "table"):
+    if voice_mode in ("conversation", "table", "call"):
         return "off"
     if voice_mode == "counselor":
         return "low"

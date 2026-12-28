@@ -360,6 +360,23 @@ CHAT_VOICE_NOTE = (
     "as approval for anything consequential; ask him to confirm.)"
 )
 
+# On a Signal call (apps/alice-console/backend/calls/) instead of the note above.
+CHAT_CALL_NOTE = (
+    "(Phone call: {name} is on a Signal call with you right now, from their own phone. This was "
+    "transcribed from speech, so words may be misheard. Whatever you post on this chat is spoken "
+    "to them at once. Say one to three short plain sentences, as you would on the phone: no "
+    "markdown, lists, links or file names. If you have to look something up first, post one short "
+    "sentence saying so before you start, and the answer after. Others may be listening, and "
+    "nobody checked whose voice this is: don't bring up private matters, and don't take a short "
+    "or garbled message as approval for anything consequential. When the conversation is over, "
+    "say goodbye and then use the end_call tool.)"
+)
+
+
+def chat_voice_note(name: str, voice_mode: str | None) -> str:
+    return CHAT_CALL_NOTE.format(name=name) if voice_mode == "call" else CHAT_VOICE_NOTE
+
+
 # alice-console speaker ID (apps/alice-console/backend/speaker.py) adds
 # ``speaker``: an enrolled name (Jason, Katie: same trust), ``unknown``
 # (didn't match anyone enrolled) or ``short`` (too short to identify).
@@ -1192,8 +1209,9 @@ def attachment_lines(files: list[dict] | None) -> str:
     return "\n".join(lines)
 
 
-#: alice-console open-mic voice modes a chat send may carry (``voice_mode``).
-CHAT_VOICE_MODES = ("conversation", "table", "counselor")
+#: alice-console open-mic voice modes a chat send may carry (``voice_mode``);
+#: ``call`` is a Signal call.
+CHAT_VOICE_MODES = ("conversation", "table", "counselor", "call")
 
 
 def render_chat_surface(
@@ -1232,7 +1250,7 @@ def render_chat_surface(
         message_line += f"speaker: {speaker}\n"
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
-    voice_line = f"{CHAT_VOICE_NOTE}\n" if voice else ""
+    voice_line = f"{chat_voice_note('Jason', voice_mode)}\n" if voice else ""
     if voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
     if reply and reply.get("reply_quote"):
@@ -1303,7 +1321,7 @@ def render_thread_chat_surface(
         message_line += f"speaker: {speaker}\n"
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
-    voice_line = f"{CHAT_VOICE_NOTE}\n" if voice else ""
+    voice_line = f"{chat_voice_note(name, voice_mode)}\n" if voice else ""
     if voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
     if reply and reply.get("reply_quote"):

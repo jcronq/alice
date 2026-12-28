@@ -1,0 +1,55 @@
+"""The turn driver (turn_driver.mjs) as a child process.
+
+One request, one answer, in order. The child holds no secrets and touches
+nothing; if it dies, the call ends.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+SCRIPT = Path(__file__).with_name("turn_driver.mjs")
+
+
+def now_ms() -> float:
+    return time.monotonic() * 1000
+
+
+class Turns:
+    def __init__(self, proc: asyncio.subprocess.Process) -> None:
+        self._p = proc
+        self._lock = asyncio.Lock()
+        self.can_speak = True
+        self.hearing = False
+        self.waiting = False       # a message of the caller's has no answer yet
+
+    @classmethod
+    async def start(cls) -> "Turns":
+        return cls(await asyncio.create_subprocess_exec(
+            "node", str(SCRIPT), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            limit=1 << 22))
+
+    async def ask(self, t: str, **req: Any) -> list[dict[str, Any]]:
+        """Send one event; the effects to carry out."""
+        async with self._lock:
+            req = {"t": t, "at": now_ms(), **req}
+            self._p.stdin.write(json.dumps(req).encode() + b"\n")
+            await self._p.stdin.drain()
+            line = await self._p.stdout.readline()
+        if not line:
+            raise RuntimeError("the turn driver stopped")
+        out = json.loads(line)
+        self.can_speak, self.hearing, self.waiting = out["can_speak"], out["hearing"], out["waiting"]
+        return out["fx"]
+
+    async def pcm(self, pcm16: bytes, rate: int, playing: bool) -> list[dict[str, Any]]:
+        return await self.ask("pcm", rate=rate, playing=playing, b64=base64.b64encode(pcm16).decode())
+
+    async def close(self) -> None:
+        if self._p.returncode is None:
+            self._p.kill()
+        await self._p.wait()

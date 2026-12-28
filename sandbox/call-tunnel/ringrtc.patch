@@ -1,0 +1,291 @@
+diff --git a/src/rust/src/bin/call_sim-cli/main.rs b/src/rust/src/bin/call_sim-cli/main.rs
+index 2aa772f..67250bd 100644
+--- a/src/rust/src/bin/call_sim-cli/main.rs
++++ b/src/rust/src/bin/call_sim-cli/main.rs
+@@ -318,6 +318,7 @@ fn main() -> Result<()> {
+             aec_enabled: args.aec,
+             ns_enabled: args.ns,
+             agc_enabled: args.agc,
++            ..Default::default()
+         },
+         audio_encoder_config: AudioEncoderConfig {
+             initial_packet_size_ms: args
+diff --git a/src/rust/src/webrtc/audio_device_module.rs b/src/rust/src/webrtc/audio_device_module.rs
+index 2078d4f..39dba88 100644
+--- a/src/rust/src/webrtc/audio_device_module.rs
++++ b/src/rust/src/webrtc/audio_device_module.rs
+@@ -34,7 +34,7 @@ use crate::{
+     webrtc,
+     webrtc::{
+         audio_device_module_utils::{DeviceCollectionWrapper, do_cubeb_redactions},
+-        peer_connection_factory::{AudioDevice, AudioDeviceList, AudioDeviceObserver},
++        peer_connection_factory::{AudioBackend, AudioDevice, AudioDeviceList, AudioDeviceObserver},
+     },
+ };
+ 
+@@ -1286,6 +1286,154 @@ impl Drop for LogDisableGuard {
+     }
+ }
+ 
++/// A safe handle to WebRTC's audio transport, handed to a [`CustomAudioDevice`].
++///
++/// It is only given out while the module runs: the module joins the device's
++/// thread before it goes away, so the C++ side behind it is alive.
++#[derive(Clone)]
++pub struct AudioTransport {
++    opaque_callback_data: Arc<Mutex<Option<usize>>>,
++}
++
++impl AudioTransport {
++    fn callback(&self) -> Option<usize> {
++        self.opaque_callback_data.lock().ok().and_then(|g| *g)
++    }
++
++    /// Pull up to `samples` frames of audio received from the remote peer.
++    /// Shorter than asked (even empty) when WebRTC has nothing to play.
++    pub fn pull_playout(&self, samples: usize, channels: u32, samples_per_sec: u32) -> Vec<i16> {
++        match self.callback() {
++            Some(cb) => Worker::need_more_play_data(cb, samples, channels, samples_per_sec).data,
++            None => Vec::new(),
++        }
++    }
++
++    /// Hand audio to send to the remote peer to WebRTC.
++    pub fn push_recording(
++        &self,
++        samples: Vec<i16>,
++        channels: u32,
++        samples_per_sec: u32,
++        total_delay: Duration,
++    ) {
++        if let Some(cb) = self.callback() {
++            Worker::recorded_data_is_available(
++                cb,
++                samples,
++                channels,
++                samples_per_sec,
++                total_delay,
++                0,
++                0,
++                false,
++                None,
++            );
++        }
++    }
++}
++
++/// Lifecycle transitions delivered to a [`CustomAudioDevice`] by WebRTC.
++#[non_exhaustive]
++#[derive(Clone, Copy, Debug)]
++pub enum AudioControlEvent {
++    StartPlayout,
++    StopPlayout,
++    /// When `send_to_webrtc` is false the engine is warming up and captured
++    /// audio is to be discarded.
++    StartRecording { send_to_webrtc: bool },
++    StopRecording,
++    /// The module is shutting down; `run` must return promptly.
++    Terminate,
++}
++
++/// How a [`CustomAudioDevice`] hears about lifecycle transitions.
++pub struct AudioControl {
++    receiver: mpsc::Receiver<AudioControlEvent>,
++}
++
++impl AudioControl {
++    /// The next event, waiting for it. `None` means the same as `Terminate`.
++    pub fn recv(&self) -> Option<AudioControlEvent> {
++        self.receiver.recv().ok()
++    }
++}
++
++/// An audio backend that exchanges PCM with WebRTC in place of cubeb.
++pub trait CustomAudioDevice: Send + Sync {
++    /// Fixed playout delay (ms) reported to WebRTC's timing logic.
++    fn playout_delay_ms(&self) -> u16 {
++        10
++    }
++
++    /// Run the audio loop until `control` yields `Terminate` or `None`.
++    fn run(&self, transport: AudioTransport, control: AudioControl);
++}
++
++/// The module-side worker for a [`CustomAudioDevice`]: the same contract as
++/// [`Worker::spawn`], with all audio I/O delegated to `device`.
++fn spawn_custom_worker(
++    device: Arc<dyn CustomAudioDevice>,
++    started_signal: mpsc::Sender<Option<String>>,
++    receiver: mpsc::Receiver<Event>,
++    playout_delay_sender: mpsc::Sender<anyhow::Result<u16>>,
++) -> JoinHandle<()> {
++    thread::spawn(move || {
++        let playout_delay_ms = device.playout_delay_ms();
++        let opaque_callback_data = Arc::new(Mutex::new(None));
++        let (control_sender, control_receiver) = mpsc::channel();
++        let driver = {
++            let transport = AudioTransport {
++                opaque_callback_data: opaque_callback_data.clone(),
++            };
++            let control = AudioControl {
++                receiver: control_receiver,
++            };
++            thread::spawn(move || device.run(transport, control))
++        };
++
++        if let Err(e) = started_signal.send(Some("custom".to_string())) {
++            error!("custom ADM: failed to signal start: {}", e);
++        }
++
++        for event in receiver {
++            let control = match event {
++                Event::SetCallbackIndirect(data) => {
++                    if let Ok(mut guard) = opaque_callback_data.lock() {
++                        *guard = Some(data);
++                    }
++                    continue;
++                }
++                Event::PlayoutDelay => {
++                    if let Err(e) = playout_delay_sender.send(Ok(playout_delay_ms)) {
++                        warn!("custom ADM: failed to send playout delay: {}", e);
++                    }
++                    continue;
++                }
++                Event::StartPlayout => AudioControlEvent::StartPlayout,
++                Event::StopPlayout => AudioControlEvent::StopPlayout,
++                Event::StartRecording => AudioControlEvent::StartRecording {
++                    send_to_webrtc: true,
++                },
++                Event::WarmupRecording(_) => AudioControlEvent::StartRecording {
++                    send_to_webrtc: false,
++                },
++                Event::StopRecording => AudioControlEvent::StopRecording,
++                Event::Terminate => break,
++                // The rest is about choosing among cubeb devices.
++                _ => continue,
++            };
++            let _ = control_sender.send(control);
++        }
++
++        let _ = control_sender.send(AudioControlEvent::Terminate);
++        drop(control_sender);
++        if let Err(e) = driver.join() {
++            error!("custom ADM: device thread join failed: {:?}", e);
++        }
++    })
++}
++
+ fn log_c_str(s: &CStr) {
+     if PAUSE_LOGGING.load(Ordering::SeqCst) {
+         return;
+@@ -1304,7 +1452,7 @@ fn log_c_str(s: &CStr) {
+ }
+ 
+ impl AudioDeviceModule {
+-    pub fn new() -> anyhow::Result<Self> {
++    pub fn new(backend: AudioBackend) -> anyhow::Result<Self> {
+         if !log_enabled()
+             && let Err(e) = set_logging(LogLevel::Normal, Some(log_c_str))
+         {
+@@ -1316,14 +1464,19 @@ impl AudioDeviceModule {
+         let (sender, receiver) = mpsc::channel();
+         let (started_sender, started_receiver) = mpsc::channel();
+         let (playout_delay_sender, playout_delay_receiver) = mpsc::channel();
+-        let cubeb_worker = Worker::spawn(
+-            started_sender,
+-            receiver,
+-            sender.clone(),
+-            playout_delay_sender,
+-            input_device_names.clone(),
+-            output_device_names.clone(),
+-        );
++        let cubeb_worker = match backend {
++            AudioBackend::Cubeb => Worker::spawn(
++                started_sender,
++                receiver,
++                sender.clone(),
++                playout_delay_sender,
++                input_device_names.clone(),
++                output_device_names.clone(),
++            ),
++            AudioBackend::Custom(device) => {
++                spawn_custom_worker(device, started_sender, receiver, playout_delay_sender)
++            }
++        };
+ 
+         // Ensure the thread started correctly
+ 
+@@ -1823,7 +1976,7 @@ mod audio_device_module_tests {
+             Some(|cstr| println!("{:?}", cstr)),
+         )
+         .expect("failed to set logging");
+-        let mut adm = AudioDeviceModule::new().unwrap();
++        let mut adm = AudioDeviceModule::new(AudioBackend::Cubeb).unwrap();
+         assert_eq!(adm.init(0), 0);
+ 
+         assert_eq!(adm.backend_name(), expected_backend.to_string());
+diff --git a/src/rust/src/webrtc/peer_connection_factory.rs b/src/rust/src/webrtc/peer_connection_factory.rs
+index 4f386b5..f10ca43 100644
+--- a/src/rust/src/webrtc/peer_connection_factory.rs
++++ b/src/rust/src/webrtc/peer_connection_factory.rs
+@@ -16,7 +16,7 @@ use anyhow::anyhow;
+ pub use pcf::{RffiPeerConnectionFactoryInterface, RffiPeerConnectionFactoryOwner};
+ 
+ #[cfg(feature = "native")]
+-use crate::webrtc::audio_device_module::AudioDeviceModule;
++use crate::webrtc::audio_device_module::{AudioDeviceModule, CustomAudioDevice};
+ #[cfg(feature = "native")]
+ use crate::webrtc::audio_device_module_callbacks::{AUDIO_DEVICE_CBS_PTR, decrement_adm_ref_count};
+ #[cfg(not(feature = "sim"))]
+@@ -217,12 +217,34 @@ pub struct RffiAudioConfigWrapper {
+     adm: Option<Arc<Mutex<AudioDeviceModule>>>,
+ }
+ 
++/// Which audio device a [`PeerConnectionFactory`] uses.
++#[derive(Clone, Default)]
++pub enum AudioBackend {
++    /// A real local device, through cubeb.
++    #[default]
++    Cubeb,
++    /// A caller-supplied device; use each one for a single factory.
++    #[cfg(feature = "native")]
++    Custom(Arc<dyn CustomAudioDevice>),
++}
++
++impl std::fmt::Debug for AudioBackend {
++    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
++        match self {
++            AudioBackend::Cubeb => write!(f, "Cubeb"),
++            #[cfg(feature = "native")]
++            AudioBackend::Custom(_) => write!(f, "Custom(..)"),
++        }
++    }
++}
++
+ #[derive(Clone, Debug)]
+ pub struct AudioConfig {
+     pub high_pass_filter_enabled: bool,
+     pub aec_enabled: bool,
+     pub ns_enabled: bool,
+     pub agc_enabled: bool,
++    pub audio_backend: AudioBackend,
+ }
+ 
+ impl Default for AudioConfig {
+@@ -232,6 +254,7 @@ impl Default for AudioConfig {
+             aec_enabled: true,
+             ns_enabled: true,
+             agc_enabled: true,
++            audio_backend: AudioBackend::default(),
+         }
+     }
+ }
+@@ -271,7 +294,7 @@ impl AudioConfig {
+         mut audio_device_observer: Option<Box<dyn AudioDeviceObserver>>,
+     ) -> Result<RffiAudioConfigWrapper> {
+         #[cfg(feature = "native")]
+-        let (adm_borrowed, adm_arc) = match AudioDeviceModule::new() {
++        let (adm_borrowed, adm_arc) = match AudioDeviceModule::new(self.audio_backend.clone()) {
+             Ok(mut adm) => {
+                 if let Some(observer) = audio_device_observer.take() {
+                     adm.register_audio_device_callback(observer)?;
