@@ -27,6 +27,8 @@ from kernels.tool_bridge import HARNESS_SERVER
 PI_READS = frozenset({"read", "grep", "find", "ls"})
 PI_ACTS = frozenset({"bash", "edit", "write"})
 REAL_TOOLS = frozenset({"mcp__alice__search_notes"})
+#: Claude Code's own tools that only look, and which argument says where.
+CLAUDE_READS = {"Read": "file_path", "Grep": "path", "Glob": "path"}
 
 SEND = "mcp__alice__send_message"
 REACT = "mcp__alice__react"
@@ -196,17 +198,86 @@ class Policy:
             found = "\n".join(str(c.get("text", "")) for c in result.get("content", ()))
             self.calls.append(Call(name, args, "real", found))
             return result
-        call = as_claude(name, args)
+        call = self._call(name, args)
         for other, given, is_error in self._speaking:
             if same_call(call, other, self._sender):
                 self.calls.append(Call(name, args, "replayed", given))
                 return _error(given) if is_error else _text(given)
-        text = neutral(call)
+        text = self._neutral(call)
         self.calls.append(Call(name, args, "simulated", text))
         return _text(text)
+
+    def _call(self, name: str, args: dict[str, Any]) -> ToolCall:
+        return as_claude(name, args)
+
+    def _neutral(self, call: ToolCall) -> str:
+        return neutral(call)
 
     def counts(self) -> dict[str, int]:
         return dict(Counter(c.how for c in self.calls))
 
     def rows(self) -> list[dict[str, Any]]:
         return [asdict(c) for c in self.calls]
+
+
+class ClaudePolicy(Policy):
+    """The same for Claude Code. It runs its tools itself, so whatever may not
+    run is refused there, by its hook (:meth:`decide`), and the result the model
+    is to see is kept in ``results``; :mod:`.gateway` puts it in.
+
+    Claude Code has no tools to search with any more, its model is told to use
+    Bash, which is made up here as it is for pi. pi does have some that would
+    really run, but its model searches with bash as well."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        #: By call id: text, and whether it is an error.
+        self.results: dict[str, tuple[str, bool]] = {}
+
+    async def decide(self, name: str, args: Any, call_id: str) -> bool:
+        """Whether Claude Code may go on with the call. For Alice's tools that
+        means that :meth:`answer` is asked next."""
+        args = dict(args) if isinstance(args, dict) else {}
+        reason = self._refuse(name, args)
+        if reason:
+            self.calls.append(Call(name, args, "denied", reason, call_id))
+            self.results[call_id] = (reason, True)
+            return False
+        if name in CLAUDE_READS:
+            where = args.get(CLAUDE_READS[name])
+            self.calls.append(Call(name, args, "real", "", call_id, self._changed(where)))
+            return True
+        if name == "Skill":  # the text of a skill; what it says to do comes as calls
+            self.calls.append(Call(name, args, "real", "", call_id))
+            return True
+        if name.startswith("mcp__alice__"):
+            return True
+        result = await self.answer(name, args)
+        self.results[call_id] = (result["content"][0]["text"], bool(result.get("isError")))
+        return False
+
+    def _refuse(self, name: str, args: dict[str, Any]) -> Optional[str]:
+        if name not in self.offered:
+            return f"Tool {name} not found"
+        if self._closed:
+            return "No tools now. Answer from the conversation."
+        if name not in CLAUDE_READS:
+            return None
+        places = [args.get(CLAUDE_READS[name])]
+        if name == "Glob" and str(args.get("pattern") or "").startswith(("/", "~")):
+            places.append(re.split(r"[*?\[{]", args["pattern"])[0])
+        return None if all(readable(p, self._cwd) for p in places) else "Not readable."
+
+    def _call(self, name: str, args: dict[str, Any]) -> ToolCall:
+        return ToolCall("", name, args)
+
+    def _neutral(self, call: ToolCall) -> str:
+        """In Claude Code's words where it has its own."""
+        path = call.args.get("file_path")
+        if call.name == "Edit":
+            return f"The file {path} has been updated successfully."
+        if call.name == "Write":
+            return f"File created successfully at: {path}"
+        if call.name == "Bash" and not call.args.get("run_in_background"):
+            return "(Bash completed with no output)"
+        return neutral(call)

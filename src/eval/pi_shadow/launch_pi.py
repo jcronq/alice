@@ -3,6 +3,7 @@
 ``SHADOW_PI_LIMITS`` names a JSON file with ``command`` and the lists for
 :func:`confine.confine`. The bridge's port is only known per run, so it comes
 from the bridge's own variable. Any error ends in "not started".
+:mod:`.claude` starts Claude Code with it as well.
 """
 
 import json

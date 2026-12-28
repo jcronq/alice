@@ -30,12 +30,13 @@ from kernels.pi.steer import PiSteerInbox
 from kernels.session_import import session_dir
 from kernels.session_import.source import Source, file_fingerprint
 
+from . import claude
 from . import history as history_module
 from .confine import confine
 from .events import FOLLOW_UP, Compaction, Job, Turn
 from .harness import Condensed, ShadowPiKernel, Tap, alice_server
-from .home import Home, Setup
-from .policy import Policy
+from .home import Home, Setup, SetupError
+from .policy import ClaudePolicy, Policy
 from .starts import SUMMARY, NoStart, as_if_condensed, session_from
 
 #: The first long read of a big session takes many minutes, and the model sends
@@ -179,9 +180,9 @@ def remove_sessions() -> None:
 
 
 def policy_for(
-    setup: Setup, speaking: Any = (), *, closed: bool = False, as_of: float = 0.0
+    setup: Setup, speaking: Any = (), *, closed: bool = False, as_of: float = 0.0, kind: type[Policy] = Policy
 ) -> Policy:
-    return Policy(
+    return kind(
         cwd=str(setup.cwd),
         speaking=speaking,
         sender=(setup.owner, setup.owner_name, *setup.addresses),
@@ -189,6 +190,27 @@ def policy_for(
         closed=closed,
         as_of=as_of,
     )
+
+
+async def run_claude(
+    turn: Turn, home: Home, setup: Setup, *, newest: Optional[int] = None, variant: str = claude.VARIANT
+) -> dict[str, Any]:
+    """The same turn for Claude Code with pi's model (:mod:`.claude`)."""
+    began = time.time()
+    place = locate(turn, turn.marker, home.sessions)
+    speaking = history_module.speaking_turn(place)
+    past = history_module.history_before(place, newest=newest)
+    policy = policy_for(setup, speaking.calls, as_of=turn.started, kind=ClaudePolicy)
+    assert isinstance(policy, ClaudePolicy)
+    try:
+        answer = await claude.ask(
+            place.prompt, setup, home, policy, past=past, version=history_module.claude_code_version(place),
+            voice_mode=turn.voice_mode, follow_ups=speaking.follow_ups,
+        )
+    finally:
+        shutil.rmtree(claude.config_dir(home), ignore_errors=True)  # the session is in there
+    error, how = answer.pop("error"), answer.pop("follow_ups")
+    return {**_record(turn, setup, place, speaking, past, how, error, began, variant), "claude_code": answer}
 
 
 async def run(
@@ -226,47 +248,15 @@ async def run(
     if as_it_was:
         home.prints.write_text(json.dumps({"session": turn.session_id, "prints": prints}))
     tap = asked.tap
+    record = _record(turn, setup, place, speaking, past, asked.follow_ups, asked.error, began, variant)
+    record["history"] |= {
+        "same_as_last": history_module.same_beginning(before, prints) if before else None,
+        "last_had": len(before) or None,
+    }
     return {
-        "turn_id": turn.turn_id,
-        "variant": variant,
-        "outcome": "error" if asked.error else "ran",
-        "error": asked.error,
-        "channel": turn.channel,
-        "voice_mode": turn.voice_mode,
-        "at": turn.started,
-        "ran_at": began,
-        "waited_s": round(began - turn.ended, 1) if turn.ended else None,
-        "session_id": turn.session_id,
-        "versions": setup.versions,
-        "start": turn.start,
+        **record,
         "summary": summary,
-        # A follow-up in a turn that was not his has a turn of its own.
-        "alone": turn.marker == FOLLOW_UP,
-        "follow_ups": [
-            {"messages": history_module.follow_up_count(said), "after_reply": n, "how": how}
-            for (n, said), how in zip(speaking.follow_ups, asked.follow_ups)
-        ],
         "prompt": prompt,
-        "history": {
-            "tokens_estimated": past.tokens,
-            "messages": past.messages,
-            "cut_tokens": past.cut_tokens,
-            "cut_messages": past.cut_messages,
-            "left_out": past.left_out,
-            "same_as_last": history_module.same_beginning(before, prints) if before else None,
-            "last_had": len(before) or None,
-            "needed_from_cut": history_module.needed_from_cut(past, place.prompt, speaking),
-        },
-        "speaking": {
-            "text": speaking.text,
-            "calls": [
-                {"name": c.name, "args": c.args, "result": r, "is_error": e}
-                for c, r, e in speaking.calls
-            ],
-            "joined_messages": sum(history_module.follow_up_count(t) for _, t in speaking.follow_ups),
-            "seconds": round(turn.ended - turn.started, 1) if turn.ended else None,
-            "error": turn.error,
-        },
         "pi": {
             "text": asked.text,
             "texts": tap.texts if tap else [],
@@ -280,6 +270,60 @@ async def run(
             "events": asked.events,
             "prepare_s": round(prepared - began, 1),
             "seconds": asked.seconds,
+        },
+    }
+
+
+def _record(
+    turn: Turn,
+    setup: Setup,
+    place: history_module.Place,
+    speaking: history_module.SpeakingTurn,
+    past: history_module.History,
+    follow_ups: Sequence[str],
+    error: str,
+    began: float,
+    variant: str,
+) -> dict[str, Any]:
+    """What is the same whoever answered."""
+    return {
+        "turn_id": turn.turn_id,
+        "variant": variant,
+        "outcome": "error" if error else "ran",
+        "error": error,
+        "channel": turn.channel,
+        "voice_mode": turn.voice_mode,
+        "at": turn.started,
+        "ran_at": began,
+        "waited_s": round(began - turn.ended, 1) if turn.ended else None,
+        "session_id": turn.session_id,
+        "versions": setup.versions,
+        "start": turn.start,
+        # A follow-up in a turn that was not his has a turn of its own.
+        "alone": turn.marker == FOLLOW_UP,
+        "follow_ups": [
+            {"messages": history_module.follow_up_count(said), "after_reply": n, "how": how}
+            for (n, said), how in zip(speaking.follow_ups, follow_ups)
+        ],
+        "prompt": place.prompt,
+        "history": {
+            "tokens_estimated": past.tokens,
+            "messages": past.messages,
+            "cut_tokens": past.cut_tokens,
+            "cut_messages": past.cut_messages,
+            "left_out": past.left_out,
+            "needed_from_cut": history_module.needed_from_cut(past, place.prompt, speaking),
+        },
+        "speaking": {
+            "text": speaking.text,
+            "calls": [
+                {"name": c.name, "args": c.args, "result": r, "is_error": e}
+                for c, r, e in speaking.calls
+            ],
+            "joined_messages": sum(history_module.follow_up_count(t) for _, t in speaking.follow_ups),
+            "seconds": round(turn.ended - turn.started, 1) if turn.ended else None,
+            "usage": history_module.speaking_usage(place),
+            "error": turn.error,
         },
     }
 
@@ -343,9 +387,10 @@ def main(job_path: str) -> int:
 
             record = asyncio.run(condense.run(turn, home, setup))
         else:
-            record = asyncio.run(run(turn, home, setup, newest=job.get("newest"), variant=variant))
+            go = run_claude if job.get("harness") == claude.VARIANT else run
+            record = asyncio.run(go(turn, home, setup, newest=job.get("newest"), variant=variant))
     except Exception as exc:  # noqa: BLE001
-        reason = str(exc) if isinstance(exc, (NoTurn, NoStart)) else type(exc).__name__
+        reason = str(exc) if isinstance(exc, (NoTurn, NoStart, SetupError)) else type(exc).__name__
         record = {
             "turn_id": turn.turn_id,
             "variant": variant,

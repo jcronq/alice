@@ -15,7 +15,7 @@ from .policy import REACT, SEND, as_claude
 _HOUSEKEEPING = {"ToolSearch", "TodoWrite", "mcp__alice__resolve_surface"}
 _LOOKS = {"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "mcp__alice__search_notes"}
 _CALL_IN_TEXT = re.compile(r"<tool_call|<function=|<\|tool|^\s*\{\s*\"name\"\s*:", re.M)
-_BAD_ARGS = re.compile(r"validation failed|invalid arguments|unexpected token|not valid json", re.I)
+_BAD_ARGS = re.compile(r"validation failed|InputValidationError|invalid arguments|unexpected token|not valid json", re.I)
 LOOP = 3
 
 
@@ -35,10 +35,17 @@ def _message(calls: Iterable[tuple[str, dict[str, Any]]], channel: str) -> str:
     return "\n".join(parts)
 
 
+def answer_of(record: dict[str, Any]) -> dict[str, Any]:
+    """What pi did, or Claude Code with pi's model. Empty if it did not run."""
+    return record.get("pi") or record.get("claude_code") or {}
+
+
 def measure(record: dict[str, Any]) -> dict[str, Any]:
     """One turn that ran, in numbers."""
-    channel, pi, real = record["channel"], record["pi"], record["speaking"]
-    ours = [(c.name, c.args) for c in (as_claude(c["name"], c["args"]) for c in pi["calls"])]
+    channel, pi, real = record["channel"], answer_of(record), record["speaking"]
+    ours = [(c["name"], c["args"]) for c in pi["calls"]]
+    if "pi" in record:
+        ours = [(c.name, c.args) for c in (as_claude(name, args) for name, args in ours)]
     theirs = [(c["name"], c["args"]) for c in real["calls"]]
     offered = set(pi["offered"])
     seen = Counter(repr((c["name"], c["args"])) for c in pi["calls"])
@@ -136,7 +143,7 @@ def _middle(rows: list[dict[str, Any]], key: str) -> str:
 def report(records: Iterable[dict[str, Any]], *, variant: Optional[str] = "") -> str:
     records = [r for r in records if variant is None or r.get("variant", "") == variant]
     outcomes = Counter(r["outcome"] for r in records)
-    done = [r for r in records if "pi" in r]
+    done = [r for r in records if answer_of(r)]
     lines = [f"turns: {len(records)}  " + "  ".join(f"{k} {v}" for k, v in outcomes.most_common())]
     reasons = Counter(str(r["error"]).split(":")[0][:60] for r in records if r.get("error"))
     lines += [f"  failed: {n} x {reason}" for reason, n in reasons.most_common(5)]

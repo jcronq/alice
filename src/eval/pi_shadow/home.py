@@ -51,6 +51,7 @@ class Home:
         self.prints = base / "last-history.json"
         self.log = base / "runner.log"
         self.lock = base / "lock"
+        self.batch = base / "batch.json"  # only while a batch runs (:mod:`.batch`)
         # Claude Code's name for the directory Speaking runs in.
         self.sessions = sessions or (
             pathlib.Path.home() / ".claude" / "projects" / "-state-worker-alice-skills-speaking"

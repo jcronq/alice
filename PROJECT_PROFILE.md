@@ -208,4 +208,6 @@ in this repo: it is public.
   with `bin/alice-shadow`. Records are private and stay in `/state/shadow/`.
   When Speaking condenses her session, pi does too (`condense`, `condensed`);
   after a restart it does what it missed, and `status` counts every message.
+  `batch` gives the turns pi has had to Claude Code with pi's model as well, so
+  that harness and model can be told apart; `compare` then shows all three.
 - Speaking's own operating manual — top-level `CLAUDE.md`

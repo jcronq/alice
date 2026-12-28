@@ -19,6 +19,10 @@ session again.
 ``summaries``   summaries in numbers
 ``runner``      follows the daemon, queue, when to stop
 ``compare``     the numbers
+``claude``      the third arm: Claude Code as Speaking runs it, with pi's model
+``gateway``     the model for it, by the way pi has
+``batch``       that arm for all turns pi has had
+``arms``        the three answers in numbers, and side by side
 ==============  ==========================================================
 
 By hand: ``bin/alice-shadow``. The records are private; no command prints them.
