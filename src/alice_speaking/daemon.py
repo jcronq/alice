@@ -361,6 +361,7 @@ class SpeakingDaemon:
             on_no_line=self._write_instead_of_calling,
             chat_dir=lambda: self.turn_runner.chat_status_dir,
             turn_log=cfg.turn_log_path,
+            surface_dir=cfg.mind_dir / "inner" / "surface",
         )
         self._calls.write_policy()
         calls_on = calls_module.enabled(cfg.speaking)
@@ -3283,6 +3284,10 @@ class SpeakingDaemon:
             in ("signal", "discord", "gmail", "cli", "a2a", "viewer-chat", "modern-mud")
             or bool(attachments)
         )
+        # To somebody who has just hung up: they are awake, and it is nowhere else.
+        calls = getattr(self, "_calls", None)
+        after_call = calls.after_call(channel.transport, channel.address) if calls is not None else None
+        bypass_quiet = bypass_quiet or (after_call is not None and after_call.awake)
 
         # Presence-aware suppression (slice-presence-aware-notifs).
         # Status-chat surfaces drop an in-app chat message regardless
@@ -3295,6 +3300,7 @@ class SpeakingDaemon:
         # "send normally." See docs/designs/slice-presence-aware-notifs.md.
         if (
             not emergency
+            and after_call is None
             and channel.transport == "signal"
             and self._current_turn_is_status_chat
         ):
@@ -3353,6 +3359,8 @@ class SpeakingDaemon:
                 emergency=emergency,
                 bypass_quiet=bypass_quiet,
             )
+        if after_call is not None:
+            after_call.sent = True
         self._turn_last_outbound = text
         self._turn_did_send = True
         # Drain-stopper for mid-turn injection. Once the user-visible

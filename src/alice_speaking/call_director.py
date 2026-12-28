@@ -102,9 +102,12 @@ class Direction(CallAnswer):
                 self._put_in_chat(str(m.get("heard") or ""), id=m["id"], cut=True)
             elif m.get("why") != "dropped":
                 self._put_in_chat(text, id=m["id"])
+                if m.get("why") == "over":
+                    self._note_unheard(text, str(m.get("heard") or ""))
         await self._ended.wait()
         for row_id, text in self._says.items():
             self._put_in_chat(text, id=row_id)
+            self._note_unheard(text, "")
         self._hang_up()
 
     async def _next_line(self) -> Optional[bytes]:

@@ -112,10 +112,33 @@ she promised. What she is still doing is named as such; she doesn't wait for it.
 
 To switch it off: `"minutes": false` next to `allow`.
 
+## If you say something and hang up at once
+
+It counts. Hanging up ends your sentence just as a pause does, and so does a line that
+breaks, the time limit or the console being stopped.
+
+- What was heard so far is written down to the end, joined with what she hadn't answered yet,
+  and goes to her as the last message of the call, usually within a second. Your next call
+  waits for that, in the worst case for a few seconds.
+- She does what you asked, or finds it out, and **answers on Signal**, in your own chat. Also
+  at night, if the call was less than an hour ago. If there is nothing to say, she sends
+  nothing. The minutes come after that and leave out what she has written already.
+- If you hang up while she is speaking, or still busy with something you asked, she is told
+  how much of it you heard and decides whether the rest is worth a message.
+- If you were cut off in the middle of a sentence, she knows. She then asks before she does
+  anything that matters.
+- "Okay, bye" is in the chat and gets no answer, unless she had just asked you something:
+  then "yes, bye" is a yes.
+- A noise, a click or half a syllable is no message. A single short word that you begin only
+  as you hang up can get lost that way.
+- If writing it down takes more than three seconds, the words she had heard by then have to
+  do. If the status page is just being restarted, it is tried again for some seconds.
+
 ## Privacy
 
 - Nothing is recorded. The sound is never written to disk: the recogniser gets
-  each sentence through a file in memory, deleted straight after. Calls are kept
+  each sentence through a file in memory, deleted straight after. When the call is over,
+  nothing of it is left once your last words are written down. Calls are kept
   out of the console's clip log and don't train voice recognition.
 - A phone can be on speaker. So during a call she behaves as in a shared voice
   session: no private notes, no note search, the public soul page, and no "yes"
@@ -476,7 +499,8 @@ What code sees to, whatever the models write:
 - **No empty promises.** "I'll check" and the like hand the matter to Alice, and it stays
   open until she has said something about it. If she has nothing to say, you are told so.
   A claim that something is done is replaced by "I'm on it", unless Alice said it was.
-  "Never mind" ends her work on it. What she promised before you hung up, she writes.
+  "Never mind" ends her work on it. What she promised before you hung up, she
+  [writes](#if-you-say-something-and-hang-up-at-once).
 - **Nothing private on the page.** The quick one has no tools and reads no notes or chats.
   The page is written in a turn that runs without notes, like all of a call, and
   sentences that repeat six words in a row from another conversation are taken out of it.
@@ -533,6 +557,7 @@ have changed it further, they are entitled to your changes.
 
 `tests/test_alice_console_calls.py` (whole calls against stand-ins for Signal, in
 real time, and who is speaking), `tests/test_calls_quick.py` (the quick one and Alice behind it), `tests/test_signal_calls.py` (the daemon's rules, starting
-signal-cli), `tests/test_call_minutes.py` (the minutes), `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
+signal-cli), `tests/test_call_minutes.py` (the minutes), `tests/test_calls_last_words.py` and `tests/test_call_over.py` (hanging up),
+`sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
 other on one machine) and `path_test.py` there (which addresses leave, and which
 way the sound goes).
