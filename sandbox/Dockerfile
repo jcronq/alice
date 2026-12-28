@@ -47,8 +47,8 @@ FROM debian:trixie-slim AS base
 #
 # Layer order in base is least-churning → most-churning so warm rebuilds touch
 # only the top layers: base → OS deps → signal-cli → node globals → python venv
-# → s6 overlay → user/dirs → app scripts.  Per-stage layers (s6 tree, env,
-# healthcheck, expose) come after the shared base.
+# → s6 overlay → user/dirs → worker tools → app scripts.  Per-stage layers
+# (s6 tree, env, healthcheck, expose) come after the shared base.
 
 ARG USER_ID=1000
 ARG GROUP_ID=1000
@@ -66,7 +66,7 @@ ENV NODE_MAJOR=24
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg git openssh-client jq less xz-utils \
         ripgrep fd-find tini procps util-linux python3 python3-venv python3-pip \
-        inotify-tools logrotate poppler-utils \
+        inotify-tools logrotate poppler-utils python3-yaml libatomic1 \
     && install -d /etc/apt/keyrings \
     && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
     && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" > /etc/apt/sources.list.d/nodesource.list \
@@ -157,6 +157,20 @@ RUN groupadd -o -g ${GROUP_ID} alice \
                 /home/alice/.local/share/signal-cli \
                 /state/worker /state/daemon \
     && chown -R alice:alice /home/alice /state
+
+# What Alice's workers use to test code and to look at the pages they build.
+# These were installed by hand in the running container, so every recreate lost
+# them. System python3, not the alice venv: workers call plain `pytest`,
+# `ruff`, `uv` and `playwright`. (python3-yaml above is for the mind's autopush
+# repair scripts, which also run on the system python3, and libatomic1 for the
+# Node that Playwright brings along.) The browser goes to alice's own cache,
+# where Playwright looks for it. About 1.3 GB.
+RUN pip3 install --break-system-packages --no-cache-dir \
+        'pytest>=9.0.3' 'pytest-asyncio>=1.3.0' 'pytest-timeout>=2.4' 'pytest-xdist>=3.8' \
+        'ruff>=0.6' uv playwright \
+    && playwright install-deps chromium \
+    && rm -rf /var/lib/apt/lists/* \
+    && HOME=/home/alice runuser -u alice -- playwright install chromium
 
 # Entrypoint + gitconfig. entrypoint.sh remains the worker entrypoint — its
 # work (host-claude / host-codex auth dance + sidecar install.sh) is still
