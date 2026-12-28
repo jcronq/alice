@@ -328,7 +328,10 @@ def test_a_whole_turn_has_no_effect_and_is_recorded(shadow) -> None:
     # Speaking sent to "self" in this turn as well.
     assert how == {**{n: "simulated" for n in ACTING}, SEND: "replayed", "read": "real", "grep": "real", "find": "real"}
     results = {c["name"]: c["result"] for c in record["pi"]["calls"] if c["args"].get("path") != "/proc/self/environ"}
-    assert results["read"] == "old" and "keep.txt" in results["grep"] and "keep.txt" in results["find"]
+    assert results["read"] == "old"
+    for name, program in (("grep", "/usr/bin/rg"), ("find", "/usr/bin/fdfind")):
+        if os.path.exists(program):  # pi doesn't bring them along
+            assert "keep.txt" in results[name]
     assert server.tool_results(1).count("Not readable.") == 1
 
     # The model got the conversation up to this message, then the message.
