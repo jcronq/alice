@@ -462,6 +462,7 @@ def test_no_calls_with_an_older_status_page(house, ready, caplog):
     (404, {"error": "not found"}, False),                     # from before calls
 ])
 def test_the_console_asks_before_every_message(monkeypatch, status, body, known):
+    pytest.importorskip("ruamel.yaml")         # the console's own deps: CI has them in its console job
     main = importlib.import_module("backend.main")
     asked = []
 
