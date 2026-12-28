@@ -1,4 +1,4 @@
-"""Which turns are shadowed: the ones Jason started himself, alone with Alice.
+"""Which turns are shadowed: the ones the owner started himself, in private.
 
 Read from the speaking daemon's event log, which names the sender of every turn.
 Everything else is let pass: groups, other people, surfaces, finished jobs,

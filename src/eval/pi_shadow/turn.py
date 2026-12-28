@@ -66,6 +66,7 @@ async def run(
     policy = Policy(
         cwd=str(setup.cwd),
         speaking=speaking.calls,
+        sender=(setup.owner, setup.owner_name, *setup.addresses),
         lookups={"mcp__alice__search_notes": _search_notes(setup)},
     )
     events = CapturingEmitter()

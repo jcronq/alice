@@ -18,7 +18,7 @@ import os
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass
-from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
+from typing import Any, Awaitable, Callable, Collection, Mapping, Optional, Sequence
 
 from kernels.session_import.conversation import ToolCall
 from kernels.session_import.tools import from_pi
@@ -92,13 +92,14 @@ def _words(value: Any) -> str:
     return " ".join(str(value or "").split())
 
 
-def same_call(a: ToolCall, b: ToolCall) -> bool:
-    """The same call, or one whose result would be the same. When unsure: no."""
+def same_call(a: ToolCall, b: ToolCall, sender: Collection[str] = ()) -> bool:
+    """The same call, or one whose result would be the same. When unsure: no.
+    ``sender``: the names of whoever wrote the message, who is "self" as well."""
     if a.name != b.name:
         return False
     if a.name == SEND:
         # The answer only says that it went out, and where.
-        here = {"self", "reply", "jason", ""}
+        here = {"self", "reply", "", *(s.lower() for s in sender)}
         to = [_words(c.args.get("recipient")).lower() for c in (a, b)]
         return to[0] == to[1] or set(to) <= here
     if a.name == "Bash":
@@ -132,12 +133,14 @@ class Policy:
         cwd: str,
         offered: Sequence[str] = (),
         speaking: Sequence[tuple[ToolCall, str, bool]] = (),
+        sender: Collection[str] = (),
         lookups: Optional[Mapping[str, Lookup]] = None,
     ) -> None:
         #: The tools this run declares; nothing else is let through.
         self.offered = frozenset(offered)
         self._cwd = cwd
         self._speaking = list(speaking)
+        self._sender = sender
         self._lookups = {k: v for k, v in (lookups or {}).items() if k in REAL_TOOLS}
         #: pi's bash, edit and write have been replaced by ours.
         self.stand_ins_ready = False
@@ -179,7 +182,7 @@ class Policy:
             return result
         call = as_claude(name, args)
         for other, given, is_error in self._speaking:
-            if same_call(call, other):
+            if same_call(call, other, self._sender):
                 self.calls.append(Call(name, args, "replayed", given))
                 return _error(given) if is_error else _text(given)
         text = neutral(call)

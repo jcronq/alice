@@ -245,6 +245,8 @@ def test_speakings_result_is_given_for_the_same_call() -> None:
     assert _answer(policy, "bash", {"command": "ls shed"}) == "(no output)"
     assert _answer(policy, SEND, {"recipient": "robin", "message": "x"}) != "sent to sam"
     assert [c.how for c in policy.calls] == ["replayed", "simulated", "simulated"]
+    to_self, by_name = (ToolCall("", SEND, {"recipient": r, "message": r}) for r in ("self", "Sam"))
+    assert same_call(to_self, by_name, sender=["Sam"]) and not same_call(to_self, by_name)
     assert not same_call(ToolCall("", "Edit", {"file_path": "a"}), ToolCall("", "Edit", {"file_path": "b"}))
 
 

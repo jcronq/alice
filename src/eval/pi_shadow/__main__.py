@@ -43,7 +43,7 @@ def replay(home: Home, turn_id: str, newest: int | None, variant: str) -> int:
     setup = prepare(home)
     turn = find(EVENT_LOG, setup.reader(), turn_id)
     if turn is None:
-        print("no such turn of the owner's in the event log", file=sys.stderr)
+        print("the event log has no such turn, or it was not a private one", file=sys.stderr)
         return 1
     child = runner.launch(home, turn, newest=newest, variant=variant)
     try:
