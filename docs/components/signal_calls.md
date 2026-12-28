@@ -557,7 +557,7 @@ have changed it further, they are entitled to your changes.
 
 `tests/test_alice_console_calls.py` (whole calls against stand-ins for Signal, in
 real time, and who is speaking), `tests/test_calls_quick.py` (the quick one and Alice behind it), `tests/test_signal_calls.py` (the daemon's rules, starting
-signal-cli), `tests/test_call_minutes.py` (the minutes), `tests/test_calls_last_words.py` (hanging up),
+signal-cli), `tests/test_call_minutes.py` (the minutes), `tests/test_calls_last_words.py` and `tests/test_call_over.py` (hanging up),
 `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
 other on one machine) and `path_test.py` there (which addresses leave, and which
 way the sound goes).
