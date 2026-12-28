@@ -44,20 +44,21 @@ SHORTEST_S = 0.6             # less speech than this is compared with nothing
 COUNTS_S = 1.0               # …and less than this teaches nothing about a voice
 # The same voice as earlier on this call? The more was said, by the voice so far and
 # in this sentence, the more alike they have to be.
-ALIKE_NEW = 0.45             # the voice has said less than KNOWN_S
-ALIKE = ((2.0, 0.48), (3.5, 0.51), (999.0, 0.57))    # (this sentence shorter than, how alike)
+ALIKE_NEW = 0.48             # the voice has said less than KNOWN_S
+ALIKE = ((2.0, 0.54), (3.5, 0.57), (999.0, 0.63))    # (this sentence shorter than, how alike)
 KNOWN_S = 5.0
 ALIKE_PERHAPS = 0.40         # not enough to count as that voice, enough for "probably"
 SAME_SENTENCE = 0.30         # two speakers in one sentence, or two halves of it
 ONE_VOICE = 0.66             # two voices of this call turn out to be the same
 # Compared with the voiceprints, on all that a voice has said: averaging makes
-# everybody's score go up, a guest's too.
-SURE = ((4.0, 0.60), (9999.0, 0.63))
-STILL = 0.48                 # …and this is enough to go on being sure
+# everybody's score go up, a guest's too. So SURE is as high as it has to be for a
+# guest to get somebody's name no more often than when each sentence was judged alone.
+SURE = 0.70
+STILL = 0.56                 # …and this is enough to go on being sure
 PROBABLE = ((4.0, 0.48), (10.0, 0.52), (9999.0, 0.56))        # (said less than, how close)
 UNKNOWN = ((4.0, -1.0), (10.0, 0.30), (9999.0, 0.36))         # further away than this
 CLEARLY = 0.05               # …this much more than like anybody else's
-LEARNED_LESS = 0.05
+LEARNED_LESS = 0.14          # what was learned on the phone counts for this much less
 MAX_VOICES = 8
 SOMEBODY = "Somebody"
 RECENT = 3                   # what they ask for has to be among the last messages
@@ -238,7 +239,7 @@ class Voices:
             out["alike"] = round(like[0][0], 3)
         for score, k in like:
             v = self._voices[k]
-            if v.name and best != v.name and own[best] >= _bar(SURE, p.speech_s):
+            if v.name and best != v.name and own[best] >= SURE:
                 continue               # it is like that voice, but more like somebody else's
             if score < (_bar(ALIKE, p.speech_s) if v.speech_s >= KNOWN_S else ALIKE_NEW):
                 if score >= ALIKE_PERHAPS and v.name in people:
@@ -274,7 +275,7 @@ class Voices:
         best = max(scores, key=scores.get)
         if v.name in people and scores[v.name] >= STILL and scores[best] - scores[v.name] < CLEARLY:
             best = v.name              # once named, always named, unless that is clearly wrong
-        elif scores[best] >= _bar(SURE, v.speech_s) and all(scores[best] - x >= CLEARLY for k, x in scores.items() if k != best):
+        elif scores[best] >= SURE and all(scores[best] - x >= CLEARLY for k, x in scores.items() if k != best):
             v.name = best
         else:
             v.name = ""

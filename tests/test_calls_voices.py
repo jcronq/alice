@@ -67,7 +67,7 @@ def verdicts(v, *said):
 def test_what_somebody_says_adds_up(sounds):
     """None of these sentences would do by itself."""
     v = voices.Voices("robin", "Robin")
-    got = verdicts(v, *(sounds.say(ROBIN_, by, 2.0, own=0.6) for by in (0.55, 0.4, 0.5, 0.6, 0.55, 0.5)))
+    got = verdicts(v, *(sounds.say(ROBIN_, by, 2.0, own=0.6) for by in (0.65, 0.5, 0.6, 0.65, 0.6, 0.6)))
     assert got[0] == "probably:robin" and got[-1] == "robin" and "unknown" not in got
 
 
@@ -99,7 +99,7 @@ def test_a_voice_that_is_nearly_the_same_is_only_probably(sounds):
 
 @pytest.mark.parametrize("secs, by, want", [
     (1.5, 0.1, "short"), (3.0, 0.2, "short"), (5.0, 0.1, "unknown"), (5.0, 0.4, "short"), (12.0, 0.4, "short"),
-    (3.0, 0.5, "probably:robin"), (3.0, 0.61, "robin")])
+    (3.0, 0.5, "probably:robin"), (3.0, 0.69, "probably:robin"), (3.0, 0.71, "robin")])
 def test_a_voice_nobody_knows_takes_enough_speech_to_say(sounds, secs, by, want):
     assert verdicts(voices.Voices("robin"), sounds.say(ROBIN_, by, secs)) == [want]
 
@@ -137,7 +137,7 @@ def message(v, *said, text="and that is that", turn=1):
 
 def test_a_message_of_two_people_has_nobodys_name(sounds):
     v = voices.Voices("robin", "Robin")
-    assert message(v, sounds.say(ROBIN_, 0.55, 3), sounds.say(ROBIN_, 0.65, 3), sounds.say(ROBIN_, 0.65, 3)) == "robin"
+    assert message(v, sounds.say(ROBIN_, 0.55, 3), sounds.say(ROBIN_, 0.7, 3), sounds.say(ROBIN_, 0.7, 3)) == "robin"
     assert message(v, sounds.say(ROBIN_, 0.7, 3), sounds.say(GUEST, 0.1, 2)) is None
     assert message(v, sounds.say(ROBIN_, 0.7, 3), sounds.say(GUEST, 0.1, 5)) == "unknown"
     assert message(v, sounds.say(ROBIN_, 0.7, 3), sounds.say(KATE_, 0.7, 3)) == "unknown"
