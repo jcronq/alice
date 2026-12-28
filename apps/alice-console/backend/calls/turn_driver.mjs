@@ -19,6 +19,7 @@
 //   {t: "sent", at, turn}                the turn's message was taken in
 //   {t: "reply", at, key, kind, turn}    Alice's answer to that turn is complete
 //   {t: "tts_started", at} {t: "tts_ended", at, more}
+//   {t: "forget", at}                    what they have said so far was only a hello
 //   {t: "draft", at, text, from, final}  what can be said of a message that is still
 //        being written? One effect: {do: "say", items: [text], next}
 //
@@ -185,6 +186,12 @@ export class CallTurns {
   _reply({at, key, kind, turn}) {
     this._dispatch({type: "reply_arrived", at, key, kind, ...(turn ? {turn} : {})});
     this.tm.queued = false;   // the session keeps its own queue; much of it has been said
+  }
+
+  _forget() {
+    if (this.stream) this._close(this.stream.start, "stream_cancel");
+    this.tm = {...this.tm, utt: null, turns: {}, alice: {state: "idle", turn: 0}};
+    this.held = 0;            // the next stream doesn't hear it again
   }
 
   _tts_started({at}) { this._dispatch({type: "tts_started", at}); }

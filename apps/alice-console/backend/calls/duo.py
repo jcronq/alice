@@ -47,6 +47,8 @@ POLL_S = 0.05
 NOTED_S = 0.5
 AT_S = 2.0                   # how long the chat may take to show a message
 NOTHING = "Sorry, I couldn't find anything out about that."
+OPENED = ("What they said first they said before they had heard why you call. You say that first and your answer "
+          "right after it, in one breath: no greeting, nothing said twice, and only a few words if it is answered already.")
 BROKEN = "Sorry, something is broken on my side, so I can't look into that right now."
 
 
@@ -127,11 +129,22 @@ class Duo:
         self._failed, self._rest_until = 0, 0.0
 
     def start(self, first: str) -> None:
-        """``first``: what she says when the call begins."""
-        self.lines.append(hello := Line("quick", first))
-        hello.told = hello.news()              # nothing she has to hear of
+        """``first``: what she says when the call begins. Empty: they speak first (``opened``)."""
+        if first:
+            self.lines.append(hello := Line("quick", first))
+            hello.told = hello.news()          # nothing she has to hear of
         self._call._spawn(quick.warm())
         self._call._spawn(self._say_later())
+
+    def opened(self, a: Answer, hello: str, asked: bool) -> None:
+        """She has called and says why now, after their ``hello``. ``asked``: they have
+        already said something that gets an answer of its own."""
+        line = Line("quick", answer=a)
+        line.told = line.news()
+        self._in_chat.add(a.id)                # as when they call: what she begins with isn't
+        self.lines[:0] = [*([Line("them", hello, posted=True)] if hello else []), line]
+        if asked:
+            self._hint, self._hint_at = OPENED, time.monotonic()
 
     @property
     def turns(self) -> set[int]:
