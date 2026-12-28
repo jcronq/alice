@@ -180,6 +180,34 @@ def speaking_turn(place: Place) -> SpeakingTurn:
     return SpeakingTurn(text, calls, follow_ups)
 
 
+def claude_code_version(place: Place) -> str:
+    """The release that wrote the turn's prompt."""
+    with place.path.open("rb") as fh:
+        fh.seek(place.start)
+        return str(json.loads(fh.readline()).get("version") or "")
+
+
+def speaking_usage(place: Place) -> dict[str, int]:
+    """Tokens of Speaking's turn, by Claude Code's own record. A reply is stored
+    in several rows, each with the usage of the whole."""
+    replies: dict[str, dict[str, Any]] = {}
+    with place.path.open("rb") as fh:
+        fh.seek(place.start)
+        for line in fh.read(place.end - place.start).splitlines():
+            if b'"assistant"' not in line:
+                continue
+            row = json.loads(line)
+            message = row.get("message") or {}
+            if row.get("type") == "assistant" and not row.get("isSidechain") and message.get("usage"):
+                replies[str(message.get("id"))] = message["usage"]
+    fields = {"read": ("input_tokens", "cache_creation_input_tokens"),
+              "cached": ("cache_read_input_tokens",), "written": ("output_tokens",)}
+    out = {k: sum(int(u.get(f) or 0) for u in replies.values() for f in names) for k, names in fields.items()}
+    first = next(iter(replies.values()), {})
+    prompt = sum(int(first.get(f) or 0) for f in (*fields["read"], *fields["cached"]))
+    return {**out, "requests": len(replies), "first_prompt": prompt, "first_cached": int(first.get("cache_read_input_tokens") or 0)}
+
+
 def history_before(
     place: Place, *, limit: int = MAX_HISTORY_TOKENS, newest: Optional[int] = None
 ) -> History:

@@ -46,7 +46,7 @@ MIN_MEMORY_GB = 4.0
 MIN_DISK_GB = 10.0
 RECENT, MAX_FAILED = 10, 5
 STOPPED = "the shadow was stopped"
-_KILL_AFTER_S = 2 * 3600
+KILL_AFTER_S = 2 * 3600
 _KILL_CONDENSING_AFTER_S = 5 * 3600
 
 
@@ -135,7 +135,7 @@ class Runner:
         elif time.time() - self.model_seen > MODEL_AWAY_S and not self._model_there():
             self.stop_reason = f"the model has been away for {MODEL_AWAY_S // 60} minutes"
         elif self.child is not None and time.time() - self.child_since > (
-            _KILL_CONDENSING_AFTER_S if isinstance(self.current, Compaction) else _KILL_AFTER_S
+            _KILL_CONDENSING_AFTER_S if isinstance(self.current, Compaction) else KILL_AFTER_S
         ):
             self.stop_reason = "a turn did not end"
 
@@ -309,7 +309,8 @@ def is_running(home: Home) -> bool:
 
 def start(home: Home) -> str:
     if is_running(home):
-        return "already running"
+        return "a batch is running; stop it first" if home.batch.exists() else "already running"
+    home.batch.unlink(missing_ok=True)  # of one that was killed
     setup = prepare(home)
     if not model_there(setup.model_url):
         return "not started: the model doesn't answer"
@@ -335,7 +336,8 @@ def start(home: Home) -> str:
 def stop(home: Home) -> str:
     if not is_running(home):
         return "not running"
-    os.kill(json.loads(home.state.read_text())["pid"], signal.SIGTERM)
+    pid_file = home.batch if home.batch.exists() else home.state
+    os.kill(json.loads(pid_file.read_text())["pid"], signal.SIGTERM)
     for _ in range(100):
         if not is_running(home):
             return "stopped"

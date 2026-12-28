@@ -2,7 +2,7 @@
 
 Each entry of ``script`` answers one model request, in order: a dict
 ``{"text": ...}``, ``{"tools": [(name, args), ...]}`` or
-``{"status": 429, "error": {...}}``. A callable gets the request body and
+``{"status": 429, "error": {...}}``. ``thinking`` goes in front. A callable gets the request body and
 returns such a dict. Requests are kept in ``requests``.
 """
 
@@ -76,7 +76,8 @@ class FakeOpenAI:
                 }
             ) + "\n\n"
 
-        out = [chunk({"role": "assistant", "content": step.get("text") or ""})]
+        out = [chunk({"role": "assistant", "reasoning_content": step["thinking"]})] if step.get("thinking") else []
+        out.append(chunk({"role": "assistant", "content": step.get("text") or ""}))
         calls = step.get("tools") or []
         for i, (name, args) in enumerate(calls):
             out.append(

@@ -9,8 +9,8 @@ import time
 from dataclasses import replace
 from typing import Any, Optional
 
-from . import condense, runner
-from .compare import latest, measure, report, tally
+from . import arms, batch, claude, condense, runner
+from .compare import answer_of, latest, measure, report, tally
 from .events import Job, find, find_compaction, read_since
 from .home import EVENT_LOG, Home, Setup, SetupError, prepare
 from .starts import PI_OWN, PI_PROMPT, SUMMARY
@@ -32,6 +32,9 @@ def messages(home: Home, since: float) -> str:
 
 def status(home: Home) -> str:
     running = runner.is_running(home)
+    if running and home.batch.exists():
+        b = json.loads(home.batch.read_text())
+        return f"a batch is running for {(time.time() - b['began']) / 60:.0f} min: turn {b['number']} of {b['of']}"
     try:
         state = json.loads(home.state.read_text())
     except (OSError, ValueError):
@@ -54,7 +57,7 @@ def status(home: Home) -> str:
 
 
 def replay(
-    home: Home, turn_id: str, newest: Optional[int], variant: str, from_summary: bool = False
+    home: Home, turn_id: str, newest: Optional[int], variant: str, from_summary: bool = False, harness: str = "pi"
 ) -> int:
     """One past turn, now. Prints its numbers."""
     if runner.is_running(home):
@@ -67,7 +70,14 @@ def replay(
         return 1
     if from_summary:
         turn, variant = replace(turn, start=SUMMARY), variant or "from-summary"
-    record = _run(home, turn, newest=newest, variant=variant or "replay")
+    if harness == claude.VARIANT:
+        if from_summary:
+            print("--from-summary is for pi only", file=sys.stderr)
+            return 1
+        claude.freeze(home, setup)
+        # Part of a history is not the third arm of anything.
+        variant = variant or (f"{harness}-newest" if newest else harness)
+    record = _run(home, turn, newest=newest, variant=variant or "replay", harness=harness)
     if record is None:
         return 1
     _print(record)
@@ -117,10 +127,10 @@ def _run(home: Home, job: Job, **options: Any) -> Optional[dict[str, Any]]:
 
 def _print(record: dict[str, Any]) -> None:
     print(record["outcome"], record["error"])
-    if "pi" in record:
+    if answer := answer_of(record):
         shown = {k: v for k, v in record["history"].items() if k != "needed_from_cut"}
         print(json.dumps({**measure(record), "history": shown}, indent=1))
-        for r in record["pi"]["requests"]:
+        for r in answer["requests"]:
             first = r["first"] - r["started"] if r["first"] else -1
             total = r["ended"] - r["started"] if r["ended"] else -1
             print(f"request: first token {first:.1f} s, all {total:.1f} s, {r['usage']} {r['stop']}")
@@ -147,6 +157,13 @@ def main() -> int:
         "--from-summary", action="store_true",
         help="pi condenses the session first and answers from that: how much is imitation of Speaking?",
     )
+    again.add_argument(
+        "--harness", choices=("pi", claude.VARIANT), default="pi",
+        help="claude-code: Claude Code as Speaking runs it, with pi's model",
+    )
+    many = sub.add_parser("batch", help="Claude Code with pi's model on all turns pi has had; goes on where it was stopped")
+    many.add_argument("--last", type=int, help="only the last N of those that are left")
+    many.add_argument("--list", action="store_true", help="only say how many are left")
     past = sub.add_parser("condense", help="run one past time Speaking condensed her session")
     past.add_argument("turn_id", help="compact-…, or last")
     past.add_argument("--again", action="store_true", help="also when its summaries are there already")
@@ -160,7 +177,14 @@ def main() -> int:
         if args.command == "serve":
             return runner.serve(home)
         if args.command == "replay":
-            return replay(home, args.turn_id, args.newest, args.variant, args.from_summary)
+            return replay(home, args.turn_id, args.newest, args.variant, args.from_summary, args.harness)
+        if args.command == "batch":
+            if args.list:
+                todo = batch.left(list(home.records()))
+                print(f"{len(todo)} turns in {len({r['session_id'] for r in todo})} sessions; "
+                      f"pi took {sum(r['pi']['seconds'] for r in todo) / 60:.0f} min for them")
+                return 0
+            return batch.run(home, last=args.last)
         if args.command == "condense":
             return replay_condensing(home, args.turn_id, again=args.again)
         if args.command == "condensed":
@@ -176,13 +200,15 @@ def main() -> int:
             records = records[-args.last :] if args.last else records
             if args.json:
                 for r in records:
-                    numbers = measure(r) if "pi" in r else {}
+                    numbers = measure(r) if answer_of(r) else {}
                     print(json.dumps({"turn_id": r["turn_id"], "outcome": r["outcome"], **numbers}))
             else:
                 live = [r["at"] for r in records if r["ran_at"] - r["at"] < 86400]
                 if live and not args.variant:
                     print(f"since the first of these, {messages(home, min(live))}")
                 print(report(records, variant=None))
+                if not args.variant and (three := arms.report(home.records())):
+                    print(f"\n{three}\n  to read: {arms.write_side_by_side(home, home.records())}")
     except SetupError as exc:
         print(f"not started: {exc}", file=sys.stderr)
         return 1
