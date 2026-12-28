@@ -59,15 +59,21 @@ and Docker with about 6 GB of memory free for a few minutes.
 2. In `~/.config/alice/alice.env`: `SIGNAL_CALLS=1`
 3. In `config/alice.config.json` in her mind, under `speaking`:
    `"calls": {"enabled": true, "allow": ["<id>", "<id>"]}`
-4. Recreate her container: `bin/alice-down --rm && bin/alice-up`. A plain restart
-   is not enough: signal-cli needs another start option.
+4. Recreate her container, and only hers, from the directory of the code:
+
+   ```bash
+   ALICE_ROOT=$PWD bash -c '. bin/_alice-env.sh; cd sandbox; docker compose up -d --no-build --no-deps alice'
+   ```
+
+   A plain restart is not enough: signal-cli needs another start option. She first
+   finishes what she is doing.
 5. Restart the status page and the console, if they are older than this feature.
 
 The console's log then says `calls: on, for …` and `calls: listening for calls`.
 
 To switch it off, set `enabled` to `false`. It counts from her next turn; a call
-that is going on is ended. To remove it, also take out `SIGNAL_CALLS`, recreate
-the container, and run `bin/alice-call-tunnel --remove`.
+that is going on is ended. To remove it, also take out `SIGNAL_CALLS`, repeat
+step 4, and run `bin/alice-call-tunnel --remove`.
 
 ## Things to know
 
