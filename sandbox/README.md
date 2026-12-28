@@ -81,6 +81,9 @@ alice-deploy       # build, stop gracefully, replace, check health
 
 To move to a newer release, use `alice-update` instead.
 
+A replaced container loses what was written only inside it. To save something
+first, add `config/before-replace.local`; see `docs/user/updating.md`.
+
 ## Debugging
 
 - `docker logs alice` — s6 + service startup output

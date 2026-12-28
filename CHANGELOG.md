@@ -23,6 +23,10 @@ take her out of group chats. Alice on Claude was not affected.
 - **Safe updates.** `alice-update` shows what changed, asks, backs up, updates,
   and goes back to the old version by itself if the new one is not healthy.
   `alice-update --rollback` undoes the last update.
+- **Your own steps before Alice's container is replaced.** If you keep things
+  that exist only inside it, a script of yours can save them first and stop the
+  replacement when that fails. Another can run afterwards. Nothing changes if
+  you don't add them; see `docs/user/updating.md`.
 - **Model notes.** A page in the console with every AI model you have tried and
   which one suits which job. Alice's workers fill it in as they test models.
 - **Conversations hold together better.** She picks up where she left off after

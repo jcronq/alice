@@ -15,6 +15,9 @@ What an update does, in order:
   4. switches the code, carrying your settings over;
   5. starts her and checks that she stays up.
 
+If you have a config/before-replace.local, it runs between steps 1 and 2 and
+can call the update off; config/after-replace.local runs at the end.
+
 If any step fails, the code, the image and every file the update changed are
 put back and the old version is started again.
 
@@ -516,11 +519,51 @@ def migrate_command(tool: Path, install: Install, *extra) -> list:
             "--env-file", install.env_file, *extra]
 
 
-def undo(install: Install, rec: Record) -> None:
-    """Put back code, files and image. Safe to run again if interrupted."""
+# The owner's own steps around replacing the container. bin/_alice-replace-hook
+# does the work and explains them. Its copy in the record is used, because the
+# checkout may be on a version that doesn't have it.
+
+
+def has_hook(install: Install, when: str) -> bool:
+    return os.path.lexists(install.root / "config" / f"{when}-replace.local")
+
+
+def run_hook(install: Install, rec: Record, when: str) -> None:
+    if not has_hook(install, when):
+        return
+    name = f"config/{when}-replace.local"
+    say(f"Running your {name}. Progress: tail -f {rec.dir}/update.log")
+    out = rec.run([rec.dir / "tools" / "_alice-replace-hook", when, install.root],
+                  f"Your {name}", ALICE_CONTAINER=CONTAINER)
+    for line in out.splitlines():
+        say(f"      {line}")
+
+
+def hooks_are_ours() -> dict[str, str]:
+    """Tells alice-deploy to leave the hooks to us. Only for the container
+    there is now, which the before hook has passed for."""
+    return {"ALICE_REPLACE_HOOKS_CALLER": container_id() or "none"}
+
+
+def after_replace(install: Install, rec: Record) -> bool:
+    try:
+        run_hook(install, rec, "after")
+    except Stop as exc:
+        say(f"\n{exc}")
+        return False
+    return True
+
+
+def undo(install: Install, rec: Record) -> bool:
+    """Put back code, files and image. Safe to run again if interrupted.
+    False if everything is back but the owner's after-replace hook failed.
+
+    Does not run the before hook. cmd_rollback does; after a failed update the
+    container is a new one that never worked, or the old one, which stays."""
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, signal.SIG_IGN)
     d = rec.data
+    replaced = False
     rec.set(status="rolling-back")
     if container_state() in ("running", "restarting"):
         # Not the usual 30-minute grace: this version may be the broken one.
@@ -550,11 +593,13 @@ def undo(install: Install, rec: Record) -> None:
         rec.run([rec.dir / "tools" / "alice-deploy", "--rollback"],
                 "Starting the previous version",
                 ALICE_DEPLOY_ROOT=str(install.root),
-                ALICE_ROLLBACK_IMAGE=d["old_image"], **health_env())
+                ALICE_ROLLBACK_IMAGE=d["old_image"], **hooks_are_ours(), **health_env())
+        replaced = True
     else:
         rec.run(["docker", "rm", CONTAINER], "Removing the new container")
     install.clear_work_dir()
     rec.set(status="rolled-back")
+    return after_replace(install, rec) if replaced else True
 
 
 def health_env() -> dict[str, str]:
@@ -684,6 +729,8 @@ def cmd_update(install: Install, args) -> int:
                 raise Stop(f"The migration check failed:\n{out.stderr}")
         say("Dry run. An update would:")
         say(f"  - build version {dotted(target)} while Alice keeps running")
+        if has_hook(install, "before"):
+            say("  - run your config/before-replace.local, and stop here if it fails")
         say(f"  - stop her, and back up {install.mind} ({need:.1f} GB) and "
             f"{install.env_file.parent} to {install.backups}")
         say(f"  - switch {install.root} from {install.version_text()} to {dotted(target)}")
@@ -694,6 +741,8 @@ def cmd_update(install: Install, args) -> int:
         for line in out.stdout.splitlines():
             say(f"  - {line.lstrip('- ')}")
         say("  - start her again, and go back to the old version if she is not healthy")
+        if has_hook(install, "after"):
+            say("  - run your config/after-replace.local")
         say("\nNothing was changed.")
         return 0
 
@@ -731,7 +780,7 @@ def cmd_update(install: Install, args) -> int:
         extract(install, commit, staging)
         tools = directory / "tools"
         tools.mkdir()
-        for name in ("alice-migrate", "alice-deploy"):
+        for name in ("alice-migrate", "alice-deploy", "_alice-replace-hook"):
             shutil.copy2(staging / "bin" / name, tools / name)
         # A linked worktree shares its .git with others: leave its history be.
         replace = rewritten and (install.root / ".git").is_dir() \
@@ -741,6 +790,7 @@ def cmd_update(install: Install, args) -> int:
             shutil.rmtree(work / "fresh", ignore_errors=True)
             install.fresh_history(tag, work / "fresh")
         rec.run([staging / "bin/alice-deploy", "--build-only", "--image", next_image], "The build")
+        run_hook(install, rec, "before")
     except BaseException:
         # Nothing live has been touched, so there is nothing to undo.
         rec.set(status="cancelled")
@@ -784,7 +834,7 @@ def cmd_update(install: Install, args) -> int:
         say("[5/5] Starting Alice and checking on her")
         rec.set(status="starting")
         rec.run([install.root / "bin/alice-deploy", "--image", next_image], "Starting the new version",
-                ALICE_ROLLBACK_IMAGE=old_image, **health_env())
+                ALICE_ROLLBACK_IMAGE=old_image, **hooks_are_ours(), **health_env())
     except BaseException as exc:  # including Ctrl-C and a dropped connection
         say(f"\nThe update failed. {exc or type(exc).__name__}\n\nPutting everything back ...")
         try:
@@ -808,7 +858,7 @@ def cmd_update(install: Install, args) -> int:
     if todo:
         say("\nWhat you have to do:\n" + todo)
     say(f"\nBackup: {directory}\nTo go back: alice-update --rollback")
-    return 0
+    return 0 if after_replace(install, rec) else 1
 
 
 def cmd_rollback(install: Install, args) -> int:
@@ -840,7 +890,11 @@ def cmd_rollback(install: Install, args) -> int:
     say(f"This goes back from {d['new_version']} to {d['old_version']}.")
     say("Notes and conversations since the update are kept. Files the update changed go "
         "back, unless you have edited them since.")
+    # Going back replaces the container, unless the update never got that far.
+    replaces = container_id() not in ("", d["old_container"])
     if args.dry_run:
+        if replaces and has_hook(install, "before"):
+            say("Your config/before-replace.local would run first.")
         say("\nDry run: nothing was changed.")
         return 0
     if not args.yes:
@@ -849,10 +903,12 @@ def cmd_rollback(install: Install, args) -> int:
         if input("Go back now? [y/N] ").strip().lower() not in ("y", "yes"):
             say("Nothing was changed.")
             return 0
-    undo(install, rec)
+    if replaces:
+        run_hook(install, rec, "before")
+    hook_ok = undo(install, rec)
     shutil.rmtree(rec.dir / "release", ignore_errors=True)
     say(f"\nDone. Alice is back on {install.version_text()}.")
-    return 0
+    return 0 if hook_ok else 1
 
 
 @contextlib.contextmanager

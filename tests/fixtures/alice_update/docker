@@ -6,6 +6,7 @@ to $FAKE_DOCKER/calls. Files in $FAKE_DOCKER switch on failures:
   bad-image        containers of images built from now on never become healthy
   has-cozylobe     the running container has the cozylobe plugin
   hang-build       `compose build` waits until the file disappears
+  ps-fails         `docker ps` gets no answer
 """
 import json, os, pathlib, sys, time
 
@@ -41,7 +42,10 @@ if args[0] == "info":
     if "-f" in args:
         print(base)
 elif args[0] == "ps":
-    pass
+    if (base / "ps-fails").exists():
+        sys.exit(1)
+    if c and "name=^alice$" in args:
+        print(c["id"])
 elif args[0] == "logs":
     print("fake container logs")
 elif args[:2] == ["image", "inspect"]:
@@ -98,6 +102,9 @@ elif args[0] == "compose":
         save()
     elif rest[0] == "stop":
         c["status"] = "exited"
+        save()
+    elif rest[0] == "down":
+        state["container"] = None
         save()
     elif rest[0] != "pull":
         sys.exit(f"fake docker: compose {rest}")

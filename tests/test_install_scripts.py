@@ -20,7 +20,7 @@ def box(tmp_path: Path):
     root = tmp_path / "alice"
     for name in ("bin", "config", "sandbox"):
         shutil.copytree(REPO / name, root / name, ignore=shutil.ignore_patterns(
-            "__pycache__", "*.local.yaml", "docker-compose.override.yml"))
+            "__pycache__", "*.local.yaml", "*.local", "docker-compose.override.yml"))
     (tmp_path / "docker").mkdir()
     env = {"HOME": str(tmp_path), "PATH": f"{FAKE_DOCKER}:{os.environ['PATH']}",
            "FAKE_DOCKER": str(tmp_path / "docker"), "ALICE_UP_TIMEOUT": "5"}

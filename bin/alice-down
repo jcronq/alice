@@ -15,6 +15,8 @@ ALICE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ALICE_ROOT/sandbox"
 
 if [ "${1:-}" = "--rm" ]; then
+    # Removing the container deletes what exists only inside it.
+    "$ALICE_ROOT/bin/_alice-replace-hook" before "$ALICE_ROOT"
     docker compose down
 else
     docker compose stop

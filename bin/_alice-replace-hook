@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Run the owner's own steps around replacing Alice's container.
+#
+#   _alice-replace-hook [--dry-run] before|after [CHECKOUT]
+#
+# A replaced container loses everything that was written only inside it.
+# Owners who keep something there can add, on the host:
+#
+#   config/before-replace.local   runs before an existing container is
+#                                 recreated or removed. If it fails, the
+#                                 container stays.
+#   config/after-replace.local    runs once a new container is up and checked.
+#                                 If it fails, that is reported (exit 3) and
+#                                 nothing is rolled back.
+#
+# Without those files this does nothing. See docs/user/updating.md.
+#
+# Everything here that can recreate or remove the container calls this:
+# alice-deploy, alice-up, alice-down --rm and alice-update. A new command that
+# can do so must too.
+#
+# Environment:
+#   ALICE_CONTAINER            the container (default alice)
+#   ALICE_SKIP_BEFORE_REPLACE  1 = go on without the before hook
+#   ALICE_REPLACE_HOOKS_CALLER for alice-update, which calls alice-deploy after
+#       it has stopped the container: "I run both hooks". Holds the id of the
+#       container the before hook has passed for; any other one is checked again.
+set -uo pipefail
+
+DRY_RUN=0
+if [ "${1:-}" = "--dry-run" ]; then DRY_RUN=1; shift; fi
+WHEN="${1:-}"
+case "$WHEN" in
+    before|after) ;;
+    *) echo "usage: _alice-replace-hook [--dry-run] before|after [CHECKOUT]" >&2; exit 2 ;;
+esac
+ALICE_ROOT="$(cd "${2:-$(dirname "$0")/..}" && pwd)" || exit 2
+export ALICE_ROOT
+export ALICE_CONTAINER="${ALICE_CONTAINER:-alice}"
+NAME="config/$WHEN-replace.local"
+HOOK="$ALICE_ROOT/$NAME"
+
+[ -e "$HOOK" ] || [ -L "$HOOK" ] || exit 0
+
+if [ "$DRY_RUN" = 1 ]; then
+    echo "[dry-run] $HOOK"
+    exit 0
+fi
+
+refuse() {
+    cat >&2 <<TEXT
+
+REFUSED: $1
+The container '$ALICE_CONTAINER' was not replaced or removed.
+To go on without $NAME, and lose whatever it protects,
+set ALICE_SKIP_BEFORE_REPLACE=1.
+TEXT
+    exit 1
+}
+
+complain() {
+    cat >&2 <<TEXT
+
+!!! ATTENTION: $1
+!!! The new container '$ALICE_CONTAINER' is running and nothing was rolled back,
+!!! but the steps in $NAME are not done.
+TEXT
+    exit 3
+}
+
+if [ "$WHEN" = before ]; then
+    if [ "${ALICE_SKIP_BEFORE_REPLACE:-0}" = 1 ]; then
+        echo "WARNING: skipping $NAME (ALICE_SKIP_BEFORE_REPLACE=1)" >&2
+        exit 0
+    fi
+    # Any existing container counts: a stopped one still holds its files.
+    # `ps`, not `inspect`: it tells "no such container" from "no answer".
+    id="$(docker ps -aq --no-trunc --filter "name=^${ALICE_CONTAINER}\$")" \
+        || refuse "could not ask docker whether there is a container to protect."
+    [ -n "$id" ] || exit 0
+    [ "${ALICE_REPLACE_HOOKS_CALLER:-}" != "$id" ] || exit 0
+    [ -x "$HOOK" ] || refuse "$NAME is there but cannot be executed (chmod +x)."
+else
+    [ -z "${ALICE_REPLACE_HOOKS_CALLER:-}" ] || exit 0
+    [ -x "$HOOK" ] || complain "$NAME is there but cannot be executed (chmod +x)."
+fi
+
+echo "Running $NAME ..."
+cd "$ALICE_ROOT" || exit 2
+code=0
+"$HOOK" || code=$?
+[ "$code" = 0 ] && exit 0
+if [ "$WHEN" = before ]; then
+    refuse "$NAME failed (exit $code)."
+fi
+complain "$NAME failed (exit $code)."
