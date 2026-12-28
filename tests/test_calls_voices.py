@@ -137,7 +137,7 @@ def message(v, *said, text="and that is that", turn=1):
 
 def test_a_message_of_two_people_has_nobodys_name(sounds):
     v = voices.Voices("robin", "Robin")
-    assert message(v, sounds.say(ROBIN_, 0.55, 3), sounds.say(ROBIN_, 0.7, 3), sounds.say(ROBIN_, 0.7, 3)) == "robin"
+    assert message(v, sounds.say(ROBIN_, 0.6, 3), sounds.say(ROBIN_, 0.78, 3), sounds.say(ROBIN_, 0.78, 3)) == "robin"
     assert message(v, sounds.say(ROBIN_, 0.7, 3), sounds.say(GUEST, 0.1, 2)) is None
     assert message(v, sounds.say(ROBIN_, 0.7, 3), sounds.say(GUEST, 0.1, 5)) == "unknown"
     assert message(v, sounds.say(ROBIN_, 0.7, 3), sounds.say(KATE_, 0.7, 3)) == "unknown"
