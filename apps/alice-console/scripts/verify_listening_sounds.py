@@ -3,7 +3,7 @@
 console, fakes only: a fake microphone, STT, TTS and status site, over the streaming socket.
 
 He says something short, she answers; then he tells a story with a pause in it, and she answers
-again. The same conversation five times:
+again. The same conversation six times:
 
   off    the setting isn't there → nothing is loaded, no sound is made
   on     a hum in the pause, a "hm" or a breath before an answer, all through the page's
@@ -11,6 +11,8 @@ again. The same conversation five times:
   news   the second thing said is good news → "oh" before the answer
   ask    …is the same news with a request → no "oh", the "hm" as ever
   other  the second thing said is in somebody else's voice → no sound after that
+  short  voice ID only ever says "probably him", and the story pauses after three and a half
+         seconds, on "…I was fiddling on" → a hum there too
 
     python3 apps/alice-console/scripts/verify_listening_sounds.py --out /tmp/listening-shots
 """
@@ -33,6 +35,7 @@ STORY = "we drove up to the lake with the kids and then we went"
 SECOND = {"news": "We found the cat, she was in the attic.", "ask": "We found the cat, so please take the poster down."}
 # A short question; then six seconds, a pause of 1.1 s, and the rest.
 BURSTS = [(1.0, 1.6, 1), (11.0, 6.0, 1), (18.1, 1.2, 1)]
+SHORT = [(1.0, 1.6, 1), (11.0, 3.5, 1), (15.6, 1.2, 1)]
 WAV_S = 34.0
 
 WATCH = """
@@ -47,7 +50,7 @@ AudioBufferSourceNode.prototype.start = function (...a) {
 """
 
 
-async def talk(p, base: str, out: Path, name: str, wav: Path, rows: list, sends: list, other: bool) -> dict:
+async def talk(p, base: str, out: Path, name: str, wav: Path, rows: list, sends: list) -> dict:
     rows.clear()
     sends.clear()
     vtt.STATE.update(draft="", think=1.6, gen=vtt.STATE["gen"] + 1,
@@ -72,12 +75,12 @@ async def talk(p, base: str, out: Path, name: str, wav: Path, rows: list, sends:
         def from_server(msg):
             d = json.loads(msg)
             if d.get("type") == "partial" and d.get("text"):
-                d["text"] += " and"                    # he plainly goes on
+                d["text"] += " and I was fiddling on" if name == "short" else " and"      # he plainly goes on
             if d.get("type") == "final" and d["result"].get("text"):
                 finals["n"] += 1
                 if finals["n"] > 1 and name in SECOND:
                     d["result"]["text"] = SECOND[name]
-                who = "katie" if other and finals["n"] > 1 else "jason"
+                who = "probably:jason" if name == "short" else "katie" if name == "other" and finals["n"] > 1 else "jason"
                 d["result"] |= {"speaker": {"speaker": who, "score": .8}, "voice_token": f"tok-{finals['n']}"}
             ws.send(json.dumps(d))
         server.on_message(from_server)
@@ -103,7 +106,7 @@ async def talk(p, base: str, out: Path, name: str, wav: Path, rows: list, sends:
 
 def judge(r: dict[str, dict]) -> list[str]:
     fails = []
-    off, on, other = r["off"], r["on"], r["other"]
+    off, other = r["off"], r["other"]
 
     def need(ok: bool, what: str) -> None:
         if not ok:
@@ -117,15 +120,17 @@ def judge(r: dict[str, dict]) -> list[str]:
         need(not any(e.get("do") == "stop_tts" for e in x["tm"]), f"{n}: she was interrupted")
     need(not off["sounds"] and off["made"] is None and not any(".js" in u or ".wav" in u for u in off["loaded"]),
          f"off: {off['sounds']} {off['loaded']}")
-    kinds = [m["kind"] for m in on["made"] or []]
-    need(kinds.count("mm-hm") == 1, f"on: no hum in the pause: {kinds} ({on['why']})")
-    need(set(kinds) & {"hm", "breath"} != set(), f"on: nothing before an answer: {kinds}")
-    need(len(on["sounds"]) == len(kinds), f"on: made {kinds}, played {on['sounds']}")
-    need(on["sent"] == off["sent"], f"on: sent something else: {on['sent']} / {off['sent']}")
-    need(on["bubbles"] == off["bubbles"], f"on: other bubbles: {on['bubbles']} / {off['bubbles']}")
-    sends = [e["t"] for e in on["tm"] if e.get("do") == "send"]
-    hums = [m["at"] for m in on["made"] or [] if m["kind"] == "mm-hm"]
-    need(bool(hums) and len(sends) == 2 and sends[0] < hums[0] < sends[1] - 2500, f"on: hum at {hums}, sent at {sends}")
+    for n in ("on", "short"):
+        on = r[n]
+        kinds = [m["kind"] for m in on["made"] or []]
+        need(kinds.count("mm-hm") == 1, f"{n}: no hum in the pause: {kinds} ({on['why']})")
+        need(set(kinds) & {"hm", "breath"} != set(), f"{n}: nothing before an answer: {kinds}")
+        need(len(on["sounds"]) == len(kinds), f"{n}: made {kinds}, played {on['sounds']}")
+        need(on["sent"] == off["sent"], f"{n}: sent something else: {on['sent']} / {off['sent']}")
+        need(on["bubbles"] == off["bubbles"], f"{n}: other bubbles: {on['bubbles']} / {off['bubbles']}")
+        sends = [e["t"] for e in on["tm"] if e.get("do") == "send"]
+        hums = [m["at"] for m in on["made"] or [] if m["kind"] == "mm-hm"]
+        need(bool(hums) and len(sends) == 2 and sends[0] < hums[0] < sends[1] - 2500, f"{n}: hum at {hums}, sent at {sends}")
     for n, kind, never in (("news", "oh", "hm"), ("ask", "hm", "oh")):
         x = r[n]
         made = [m["kind"] for m in x["made"] or []]
@@ -150,11 +155,12 @@ def main() -> int:
     ports = {"status": vlb.free_port(), "llama": vlb.free_port()}
     assert vlb.serve(vtt.fake_status_site(rows, sends), ports["status"])
     with tempfile.TemporaryDirectory() as td:
-        root, bindir, wav = Path(td) / "console", Path(td) / "bin", Path(td) / "mic.wav"
+        root, bindir, wav, short = (Path(td) / x for x in ("console", "bin", "mic.wav", "short.wav"))
         root.mkdir()
         bindir.mkdir()
         vtt.PERIOD_S = WAV_S
         vtt.make_wav(wav, BURSTS)
+        vtt.make_wav(short, SHORT)
         proc, base = vlb.start_console(root, "statussite", ports, bindir)
         settings = root / "home/.config/alice-console/voice.json"
 
@@ -163,10 +169,10 @@ def main() -> int:
 
             r = {}
             async with async_playwright() as p:
-                for name in ("off", "on", "news", "ask", "other"):
+                for name in ("off", "on", "news", "ask", "other", "short"):
                     if name != "off":
                         settings.write_text(json.dumps({"tts_voice": MADE["voice"], "listening_sounds": {"for": ["jason"]}}))
-                    r[name] = await talk(p, base, out, name, wav, rows, sends, name == "other")
+                    r[name] = await talk(p, base, out, name, short if name == "short" else wav, rows, sends)
                     print(name, json.dumps({k: r[name][k] for k in ("sent", "made", "off", "why")}))
             return r
         try:

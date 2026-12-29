@@ -27,18 +27,24 @@ with another voice or language there are none; the script says so.
 ## When she makes one
 
 While he talks, all of this has to be true: the pause has lasted half a second and the room is
-still; he has been talking for 4 seconds and 8 words; the recogniser has caught up with him, and
-the last word is one hardly any sentence ends on ("and", "because", "I", "the", "is"). At most
-one in 15 seconds and four sounds a minute, never the same file twice running.
+still; he has been talking for 1.5 seconds and 4 words; the recogniser has caught up with him, and
+the last word is one hardly any sentence ends on ("and", "because", "I", "the", "is", "we've"), or
+"on", "about" and the like after a verb such as "reading". After a whole sentence of plain telling
+there is an "mm", never an "mm-hm": he may be done or not, and an "mm" is right either way. If he
+was done, no "hm" comes on top of it. At most one in 10 seconds and four a
+minute, never the same file twice running. A "hm" or a breath before her last answer doesn't
+count against them.
 
 After his message has gone out: a "hm" if there is no answer 0.6 seconds later, not twice in a
-row. When her answer is being made into sound, half of the time a breath. Nothing waits for
-either; the breath fades as soon as the answer is there.
+row. When her answer is being made into sound, half of the time a breath. Neither if there were
+four sounds of any kind in the last minute. Nothing waits for either; the breath fades as soon
+as the answer is there.
 
-Never: before voice ID is sure it is the person it is on for; once anybody else is heard, for the
-rest of that conversation (after an unrecognised voice, until it is sure again); before she has
-said something in this conversation, because the echo canceller must have heard her; while a
-clip without words shows that the room is noisy.
+Never: before voice ID has named the person it is on for (at the start "probably" is enough, it is
+his own console; voice ID speaks when a message ends, so there are none in the first one); once
+anybody else is heard, for the rest of that conversation (after an unrecognised voice, until it is
+sure of him); before she has said something in this conversation, because the echo canceller must
+have heard her; while a clip without words shows that the room is noisy.
 
 Only the browser's conversation mode has the sounds: the console hands them out for the modes
 named in `MODES` (`listening.py`) and for nothing else. Signal calls, private or not, text
@@ -123,14 +129,15 @@ recogniser and this module, on a virtual clock (`listening_replay.mjs`). Rules a
 chosen on 329 turns; the placing below is from 154 others (50 minutes, 28 speakers). The guard
 against the echo was refined once more on these 154, so for it they are not unseen.
 
-| in 50 min of long turns | these rules | a hum in every pause of 0.4 s (first 25 min) |
-|---|---|---|
-| hums | 21, one in 2.4 min | 167, 6.8 a minute |
-| began while he was speaking | 1 (5 %) | 21 (13 %) |
-| touched his speech at some point | 6 (29 %) | 80 (48 %) |
-| came at what was the end of his turn | 2 (10 %) | 24 (14 %) |
+| in 50 min of long turns | these rules | the first ones (4 s, 8 words, 15 s apart) | a hum in every pause of 0.4 s (first 25 min) |
+|---|---|---|---|
+| hums | 53, 1.1 a minute | 21, 0.4 a minute | 167, 6.8 a minute |
+| began while he was speaking | 3 (6 %) | 1 (5 %) | 21 (13 %) |
+| touched his speech at some point | 25 (47 %) | 4 (19 %) | 80 (48 %) |
+| came at what was the end of his turn | 3 (6 %) | 2 (10 %) | 24 (14 %) |
 
-Both of those two were unfinished sentences ("…that can be in the") that he never went on with.
+Half of the hums still sound when he goes on: after an unfinished sentence people soon do. Two of
+the three at an end were unfinished sentences ("…that can be in the") that he never went on with.
 Of 138 "hm" after a message, 11 met him speaking again, in meetings where others answer.
 
 Against the same turns without sounds, earbuds (no echo), 154 turns: every message word for word
@@ -149,7 +156,23 @@ With an echo in the microphone, 78 turns, 3,282 words. Her speech is taken to co
 The last row is the yardstick: the recogniser changes its mind about unclear words for next to
 nothing, more often than for her hums. The interruptions are his own words over her answers.
 
-Not measured: a real iPhone, real AirPods, a real loudspeaker in a real room, his voice.
+The table is from the first rules (4 s, 8 words). Now at -50 dBFS, the same 78 turns with 27 hums:
+7 with another transcript, 5 whose end moved (in 2 of them the number of messages changed), no hum
+in his text, no interruption more. In one of them the echo hid a word of his and the message went
+out 2.6 s early, before he had gone on.
+
+**In short talk with her** the words help little. In 92 messages of one person who talks to her
+(12 minutes) there were 109 pauses of half a second; after 40 he went on. In 33 of those 40 the
+recogniser had written a full stop, as it had in 61 of the 69 where he was done. So nothing in the words
+tells the two apart, and these rules made 2 hums there, one of them at an end; the first ones none.
+A hum after a full stop as well came to about 39 in the 12 minutes, 21 of them at the end of his message.
+She makes them all the same, as an "mm": people do that before they answer, too. The tables above
+are without them. To tell the two apart needs another sign than words, such as the melody of the voice.
+
+People hum after "um" half as often as after another unfinished sentence, so she doesn't. A last word
+that could end a sentence, without a full stop, was the end in half of his pauses.
+
+Not measured: a real iPhone, real AirPods, a real loudspeaker in a real room.
 
 ## Where the sounds come from
 
