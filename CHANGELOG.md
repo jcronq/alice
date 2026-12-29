@@ -36,7 +36,7 @@ take her out of group chats. Alice on Claude was not affected.
 - **Quicker answers on a call (experimental, off).** With `"quick": true` under
   `speaking.calls` a quick model answers at once, while Alice listens, looks things up and
   corrects it. It begins on its answer while you pause, before it is clear that you have
-  finished. See `docs/components/signal_calls.md`.
+  finished. When several people are there and talk among themselves, it stays silent. See `docs/components/signal_calls.md`.
 - **Minutes after a call.** About a minute after a phone call she writes you on Signal what
   was decided, found out and left open, if there was anything. `"minutes": false` under
   `speaking.calls` switches it off.

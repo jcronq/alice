@@ -16,6 +16,8 @@ os.environ.setdefault("ALICE_MODEL_ALIAS_OFFLINE", "1")
 os.environ.setdefault("ALICE_BUG_FIX_REPO", "jcronq/modern-mud")
 os.environ.setdefault("ALICE_TRUSTED_AUTHORS", "jcronq")
 os.environ.setdefault("ALICE_BUG_FIX_TRUSTED_REPORTERS", "cronqj")
+# A console started by a test must not attend to this machine's real phone calls.
+os.environ.pop("ALICE_CONSOLE_CALLS_DIR", None)
 
 from alice_speaking.infra.config import Config, SPEAKING_DEFAULTS
 from alice_speaking.domain.principals import (
@@ -34,6 +36,23 @@ def _isolate_status_dir(tmp_path_factory, monkeypatch):
     ``~/alice-mind/inner/status/threads``.
     """
     monkeypatch.setenv("STATUS_DIR", str(tmp_path_factory.mktemp("status-dir-isolation")))
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_live_calls_folder(monkeypatch):
+    """The daemon's half of a phone call may not open this machine's real folder:
+    it would replace ``wake.sock`` and rewrite ``policy.json`` under a running Alice."""
+    from alice_speaking import calls
+
+    live = {pathlib.Path("/state/calls"), pathlib.Path.home() / ".local/state/alice/calls"}
+    init = calls.Calls.__init__
+
+    def checked(self, *, folder, **kw):
+        assert pathlib.Path(folder).resolve() not in {p.resolve() for p in live}, "a test on the live calls folder"
+        init(self, folder=folder, **kw)
+
+    monkeypatch.setattr(calls.Calls, "__init__", checked)
     yield
 
 

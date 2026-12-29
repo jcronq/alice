@@ -25,6 +25,12 @@ her answers) and `wake.sock` (where the console tells the daemon that something 
 just said, or that she can stop thinking about what was said before).
 Only the owner of the files can open them.
 
+The console's systemd unit names that directory (`ALICE_CONSOLE_CALLS_DIR`). There is no
+default, so a console started by hand or by a test takes no calls and touches nothing there.
+Whoever attends to the calls holds a lock on `console.lock`; a second console stays out and
+says so in its log. Every five seconds the console looks whether `bridge.sock` is still the
+one it made, and makes it again if it was deleted or replaced.
+
 ## Who may call
 
 Only people listed in `speaking.calls.allow`, by their id in
@@ -549,10 +555,19 @@ was: what you said before and after the pause becomes one message with one answe
 she had begun to say isn't in the chat and promises nothing. If somebody else goes on,
 that is a message of its own.
 
+**She can stay silent in company.** When several people are there and are plainly talking to
+each other, the quick one says nothing. Alice still hears it, is told so, and can speak up if
+somebody was waiting for an answer after all. Whether several people are there is judged by
+their voices in the last ten messages: two at once, two known people, or a known one and twice
+a stranger. Otherwise, and whenever "Alice" is said, the quick one isn't told that she may be
+silent, so a call with one person goes as before. If nobody has enrolled a voice in the
+console, nobody can tell, and she answers everything.
+
 What code sees to, whatever the models write:
 
 - **One voice.** What Alice wants said waits until nobody is talking. If you speak over it
-  before a word was heard, it comes after the next answer.
+  before a word was heard, it comes after the next answer. It is said once: what the quick one
+  had in an answer already is left out, and cut off, it doesn't begin again by itself.
 - **No empty promises.** "I'll check" and the like hand the matter to Alice, and it stays
   open until she has said something about it. If she has nothing to say, you are told so.
   A claim that something is done is replaced by "I'm on it", unless Alice said it was.

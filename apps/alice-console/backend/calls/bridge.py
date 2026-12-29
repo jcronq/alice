@@ -4,15 +4,20 @@ Alice's daemon decides who (``speaking.calls`` and the address book) and writes
 it to ``policy.json``; this only ever compares Signal's own identity of a caller
 with that list. No list, a broken one or ``enabled: false`` means no calls:
 signal-cli then isn't even asked to report them.
+
+One console attends to a calls folder (``console.lock``). A second one would hang up the
+calls of the first and take its socket away.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
 import json
 import logging
 import os
 import socket
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -77,6 +82,9 @@ class Bridge:
         self._tasks: set[asyncio.Task] = set()
         self._listening: asyncio.Task | None = None
         self._server: asyncio.AbstractServer | None = None
+        self._socket_id: tuple[int, ...] | None = None     # which file is the server's own
+        self._lock: int | None = None          # we attend to this folder
+        self._refused = False
         self._phrases = Phrases()
         self._preparing: asyncio.Task | None = None
         self._rang_back: dict[str, float] = {}
@@ -95,6 +103,8 @@ class Bridge:
                     await self._close("calls_switched_off")
                 elif self.call is not None and self.call.who.id not in self._policy.people:
                     self.call.over("no_longer_allowed")
+                if self._listening is not None:
+                    await self._keep_socket()
                 await self._look_for_quick()
                 if self._policy is not None and (self._preparing is None or self._preparing.done()):
                     self._preparing = asyncio.create_task(
@@ -120,13 +130,61 @@ class Bridge:
         self._quick_ok = ok
 
     async def _open(self) -> None:
+        if not self._claim():
+            return
         close_left_over(self._folder)
         self._listening = asyncio.create_task(self._signal.run())
-        path = self._folder / "bridge.sock"
-        path.unlink(missing_ok=True)
-        self._server = await asyncio.start_unix_server(self._serve, str(path))
-        os.chmod(path, 0o600)
+        await self._keep_socket()
         log.info("calls: on, for %s", ", ".join(sorted(self._policy.people)) or "nobody")
+
+    def _claim(self) -> bool:
+        """Is there no other console that attends to this folder? The system takes the
+        lock back when a process ends, however it ends."""
+        try:
+            fd = os.open(self._folder / "console.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as e:
+            log.warning("calls: no console.lock (%s), so no calls yet", type(e).__name__)
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            if not self._refused:
+                log.warning("calls: another console attends to %s, so this one takes no calls", self._folder)
+            self._refused = True
+            return False
+        self._lock, self._refused = fd, False
+        return True
+
+    def _file(self) -> tuple[int, ...] | None:
+        """Which file is at bridge.sock now? The number of a deleted one is soon used again,
+        so that alone doesn't tell."""
+        try:
+            st = os.lstat(self._folder / "bridge.sock")
+            return st.st_dev, st.st_ino, st.st_mtime_ns
+        except OSError:
+            return None
+
+    async def _keep_socket(self) -> None:
+        """Without bridge.sock Alice can't be heard on a call, and nobody would notice: so
+        look whether it is there and ours, and make it again if not. What is connected stays."""
+        there = self._file()
+        if self._server is not None:
+            if there is not None and there == self._socket_id:
+                return
+            log.warning("calls: bridge.sock %s; making it again", "was replaced" if there else "has vanished")
+            self._server.close()
+            self._server = self._socket_id = None
+        path = self._folder / "bridge.sock"
+        try:
+            path.unlink(missing_ok=True)
+            # From 3.13 on asyncio deletes the file itself, going by its number only.
+            self._server = await asyncio.start_unix_server(
+                self._serve, str(path), **({"cleanup_socket": False} if sys.version_info >= (3, 13) else {}))
+            os.chmod(path, 0o600)
+            self._socket_id = self._file()
+        except OSError as e:                   # the next look tries again
+            log.warning("calls: no bridge.sock (%s)", type(e).__name__)
 
     async def _close(self, why: str) -> None:
         if self.call is not None:
@@ -135,14 +193,18 @@ class Bridge:
             await asyncio.wait(self._tasks, timeout=10)
         if self._server is not None:
             self._server.close()
-            self._server = None
-            (self._folder / "bridge.sock").unlink(missing_ok=True)
+            if self._socket_id is not None and self._file() == self._socket_id:     # another's stays
+                (self._folder / "bridge.sock").unlink(missing_ok=True)
+            self._server = self._socket_id = None
         if self._listening is not None:
             self._listening.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._listening
             self._listening = None
             log.info("calls: off (%s)", why)
+        if self._lock is not None:
+            os.close(self._lock)
+            self._lock = None
 
     # ── signal-cli ──
 
