@@ -515,6 +515,8 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
       onset) and becomes his next message. The mic is never cut because she's talking.
     - **Never talks over him:** read-aloud never starts while he's speaking or inside his
       end-of-turn window; it waits for the floor.
+    - **Written is written:** what `status-chat` posts in a turn that is answered by voice gets
+      `kind: status, written: true` and is never read aloud.
     - **Only replies speak:** chat rows carry `kind: reply|status` (podman-exec: every Alice row
       is a reply; status-site `status-chat` stamps `reply` + `in_reply_to` while a chat turn is
       open, else `status`). Status posts, worker milestones, and a superseded turn's answer are
