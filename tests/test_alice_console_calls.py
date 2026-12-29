@@ -248,7 +248,7 @@ class House:
 
     def answer(self, thread, text, to=None, **more) -> dict:
         """Alice's answer to what was last said on the phone, or ``to`` that time."""
-        return self.write(thread, **{"from": "alice"}, kind="reply", text=text, in_reply_to=to or self.at, **more)
+        return self.write(thread, **{"from": "alice", "kind": "reply"} | more, text=text, in_reply_to=to or self.at)
 
     async def _server_ready(self) -> bool:
         if isinstance(self.ready, Exception):
@@ -1003,6 +1003,23 @@ def test_what_she_writes_besides_is_not_read_out(house, hears, no_fillers, spoke
             await asyncio.sleep(1.5)
             # …unless it is all there is.
             assert answers(spoken) == (["Five Mill Lane"] if written else ["I sent you the address."])
+
+    run(go())
+
+
+@pytest.mark.parametrize("says", [True, False])
+def test_what_is_only_for_the_eyes_is_never_read_out(house, hears, no_fillers, spoken, says):
+    """status-chat marks what she posts in a turn that she answers by voice."""
+    async def go():
+        async with house as h:
+            await ask(h, hears, "where was that")
+            v = await h.speaks(*(["You have it in writing."] if says else []), end=False)
+            h.answer(None, "sam@example.org", kind="status", written=True)
+            await asyncio.sleep(0.5)
+            v.send(end=True)
+            await until(lambda: answers(spoken))
+            await asyncio.sleep(1)
+            assert answers(spoken) == (["You have it in writing."] if says else [session.ELSEWHERE])
 
     run(go())
 

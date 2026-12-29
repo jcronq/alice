@@ -782,6 +782,38 @@ def test_an_answer_on_somebody_elses_thread_names_the_message(alice, site, post,
     assert "in_reply_to" not in post("--thread", "partner", "Hello")
 
 
+@pytest.mark.parametrize("thread", [None, "partner"])
+@pytest.mark.parametrize("console", [True, False])
+def test_what_she_posts_while_she_speaks_is_only_written(alice, site, post, folder, thread, console):
+    """An address belongs in the chat and not in his ear. Without the console nobody speaks
+    for her, and then it is an answer like any other."""
+    server.handle_chat(site, {"key": "k", "text": "what is her address", "input": "voice", "voice_mode": "conversation",
+                              **({"thread": thread} if thread else {})})
+    [f] = site.surface_dir.glob("*.md")
+    doc = f.read_text()
+    f.unlink()
+    alice.turn_runner._chat_status_dir = site.status_dir
+
+    got = []
+
+    async def turn_(*_a, **_kw):
+        got.append(post(*(["--thread", thread] if thread else []), "anna@example.org"))
+        return ""
+
+    async def go():
+        alice.turn_runner.run_turn = turn_
+        path = alice._surface_watcher.surface_dir / "x-status-chat.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(doc)
+        async with (Console(folder, {"why": "said", "heard": ""}) if console else contextlib.AsyncExitStack()):
+            await dispatch.handle_surface(alice, SurfaceEvent(path))
+            await asyncio.gather(*alice._calls._tasks)
+
+    asyncio.run(go())
+    [row] = got
+    assert row["in_reply_to"] and (row["kind"], row.get("written")) == (("status", True) if console else ("reply", None))
+
+
 def test_an_answer_names_a_message_that_joined_the_turn(site, post):
     def begin(tid, at):
         w = chat_status.ChatStatusWriter(site.status_dir, tid)
@@ -1088,6 +1120,16 @@ def test_behind_the_quick_one_she_guides(phone, folder):
             assert "c.md" not in phone.handled()
             await phone(lambda on, _k: write(on, "a1", "Hi."), name="d.md", more="voice_mode: conversation\nquick: owed\n")
             assert c.asked[-1]["op"] == "speak"                    # only on the phone
+
+    asyncio.run(go())
+
+
+def test_staying_silent_is_shown_and_handled(phone, folder):
+    async def go():
+        async with Console(folder):
+            await phone(lambda on, _k: write(on, "a1", "…"), more="voice_mode: conversation\n")
+            assert [r["text"] for r in phone.chat()] == ["…"] and "answered by voice" in phone.handled()["a.md"]
+            assert "missed_reply" not in phone.events
 
     asyncio.run(go())
 

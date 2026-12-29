@@ -108,8 +108,33 @@ def needs_rewrite(text: str) -> bool:
 _SENT = re.compile(r"(?<=[.!?…])[\"')\]]*\s+|\n+")
 
 
+# What nobody wants spelled out, whatever wrote it. It stands in the chat.
+_MAIL = re.compile(r"(?:mailto:)?[\w.+%-]+@[\w-]+(?:\.[\w-]+)+", re.I)
+_LINK = re.compile(r"(?:https?://|www\.)[^\s)\]>\"']*[^\s)\]>\"'.,!?;:]|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/[^\s)\]>\"']*[^\s)\]>\"'.,!?;:]", re.I)
+_CODE = re.compile(r"\b[\w-]*?(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|\d{13,}|[a-z0-9]{7,})[\w-]*", re.I)
+_TURNS = re.compile(r"(?<=\d)(?=[a-z])|(?<=[a-z])(?=\d)", re.I)
+
+
+def _code(m: "re.Match[str]") -> str:
+    """An id or a key changes between letters and digits all the time; "1080p", "WH1000XM5" and
+    "30-year-old" don't. A phone number is something one may want to hear."""
+    s = m.group()
+    part = max(re.split(r"[-_]", s), key=lambda p: len(_TURNS.findall(p)))
+    turns = len(_TURNS.findall(part))
+    if turns >= 4 or turns > 1 and re.fullmatch(r"[0-9a-f]{7,}", part) or re.search(r"\d{13}", s) or re.fullmatch(r"(?:[0-9a-f]+-){4}[0-9a-f]+", s, re.I):
+        return "the code in the chat"
+    return s
+
+
+def for_ears(text: str) -> str:
+    """The same with addresses, links and codes named instead of read out."""
+    t = _MAIL.sub("the address in the chat", text)
+    t = _LINK.sub("the link in the chat", t)
+    return _CODE.sub(_code, t)
+
+
 def split_sentences(text: str, min_first: int = MIN_FIRST) -> list[str]:
-    parts = [p.strip() for p in _SENT.split(text or "") if p and p.strip()]
+    parts = [p.strip() for p in _SENT.split(text or "") if p and re.search(r"\w", p)]
     out: list[str] = []
     for p in parts:
         if out and len(out) == 1 and len(out[0]) < min_first:
