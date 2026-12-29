@@ -29,7 +29,9 @@ with another voice or language there are none; the script says so.
 While he talks, all of this has to be true: the pause has lasted half a second and the room is
 still; he has been talking for 1.5 seconds and 4 words; the recogniser has caught up with him, and
 the last word is one hardly any sentence ends on ("and", "because", "I", "the", "is", "we've"), or
-"on", "about" and the like after a verb such as "reading". At most one in 10 seconds and four a
+"on", "about" and the like after a verb such as "reading". After a whole sentence of plain telling
+there is an "mm", never an "mm-hm": he may be done or not, and an "mm" is right either way. If he
+was done, no "hm" comes on top of it. At most one in 10 seconds and four a
 minute, never the same file twice running. A "hm" or a breath before her last answer doesn't
 count against them.
 
@@ -163,8 +165,9 @@ out 2.6 s early, before he had gone on.
 (12 minutes) there were 109 pauses of half a second; after 40 he went on. In 33 of those 40 the
 recogniser had written a full stop, as it had in 61 of the 69 where he was done. So nothing in the words
 tells the two apart, and these rules made 2 hums there, one of them at an end; the first ones none.
-A hum after a full stop as well would have come at the end of his message about every second time.
-More than that needs another sign than words, such as the melody of the voice.
+A hum after a full stop as well came to about 39 in the 12 minutes, 21 of them at the end of his message.
+She makes them all the same, as an "mm": people do that before they answer, too. The tables above
+are without them. To tell the two apart needs another sign than words, such as the melody of the voice.
 
 People hum after "um" half as often as after another unfinished sentence, so she doesn't. A last word
 that could end a sentence, without a full stop, was the end in half of his pauses.

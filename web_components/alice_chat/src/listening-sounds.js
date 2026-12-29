@@ -37,6 +37,7 @@ export const LS_ANY_GAP_MS = 1500;        // between any two sounds
 export const LS_PER_MINUTE = 4;           // hums while he talks; and nothing before an answer if there were so many of any kind
 export const LS_THINK_MS = [600, 2500];   // "hm": so long after his message went out, if there is no answer yet
 export const LS_OH_GAP_MS = 5 * 60000;    // between two "oh": more often it is a habit, not surprise
+export const LS_JUST_MS = 3000;           // no "hm" for a message that ended with an "mm" of hers
 export const LS_WARM_MS = 2000;           // the echo canceller needs to have heard her this long
 export const LS_TAIL_MS = 350;            // the room, after a sound
 export const LS_SAD_MS = 10 * 60000;
@@ -63,7 +64,7 @@ export function lsGoesOn(text) {
 }
 
 const re = (words) => new RegExp(`\\b(?:${words.trim().split(/\s*\n\s*|\s*\|\s*/).join("|")})\\b`, "i");
-const SAD = re(`die[ds]? | dying | dead | death | funeral | passed away | cancer | tumou?r | stroke | hospital | surgery
+const SAD = re(`die[ds]? | buried | burial | dying | dead | death | funeral | passed away | cancer | tumou?r | stroke | hospital | surgery
   emergency | accident | miscarr\\w* | suicid\\w* | kill(?:ed|ing)? | depress\\w* | cry(?:ing)? | cried | grie[fv]\\w*
   miss (?:him|her|them|you) | scared | afraid | terrif\\w* | anxi\\w* | panic\\w* | lonely | hopeless | worthless
   hurt(?:s|ing)? | heartbroken | divorc\\w* | broke up | laid off | got fired | lost (?:my|our|his|her|the) | ashamed
@@ -191,6 +192,7 @@ export function lsDecide(v) {
   if (v.turn === "over") {
     const t = v.now - v.overAt;
     if (sad) return no("sad");
+    if (last && last.kind === "mm" && v.overAt - last.at < LS_JUST_MS) return no("just made one");
     if (v.hmLast || t < LS_THINK_MS[0] || t > LS_THINK_MS[1] || v.pauseMs < LS_THINK_MS[0]) return no("thinking");
     // An "oh" only ever takes the place of a "hm", so nothing else comes sooner or later for it.
     const oh = !v.played.some(p => p.kind === "oh" && v.now - p.at < LS_OH_GAP_MS) && lsGoodNews(v.said);
@@ -201,9 +203,11 @@ export function lsDecide(v) {
   if (v.speechMs < LS_SPEECH_MS || v.words < LS_WORDS) return no("he has only begun");
   if (v.played.some(p => v.now - p.at < LS_GAP_MS && inHisTalk(p))) return no("too soon");
   if (!v.complete) return no("last words not known yet");
-  if (!lsGoesOn(v.text)) return no("may be finished");
   const tone = sad ? "sad" : lsTone(v.text);
   if (tone === "sad") return no("sad");
+  // After a whole sentence he may be done, or not: nobody can tell from the words. An "mm" is right
+  // either way, as people make one there before they answer. Only for plain telling, never the "mm-hm".
+  if (!lsGoesOn(v.text)) return tone === "plain" && /[a-z0-9]\.["')]*$/i.test(v.text.trim()) ? {kind: "mm"} : no("may be finished");
   return {kind: tone === "plain" ? "mm-hm" : "mm"};
 }
 

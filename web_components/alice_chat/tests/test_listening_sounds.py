@@ -88,13 +88,22 @@ def test_in_doubt_nothing(change):
 
 
 @pytest.mark.parametrize("text", [
-    "We drove up to the lake with the kids on Saturday.", "Can you hear me?", "we drove up to the lake with the kids",
-    "at the end of the day,", "it was a really long day so", "that was it or", "I told him that", "And.", "",
-    "can you turn it on", "I was wondering what's going on", "she is moving in", "yes I would", "so that is what I was fussing about.",
+    "Can you hear me?", "Turn on the light.", "I think that was his fault.", "we drove up to the lake with the kids",
+    "at the end of the day,", "it was a really long day so", "that was it or", "I told him that", "",
+    "can you turn it on", "I was wondering what's going on", "she is moving in", "yes I would",
     "so that is what I was fussing about", "after lunch we finally logged in",
 ])
 def test_not_where_he_may_be_finished(text):
     assert node(f"out(say({{text: {json.dumps(text)}}}));") == "- may be finished"
+
+
+def test_after_a_whole_sentence_only_an_mm():
+    """He may go on or not. If that was all, the "mm" was the sound before her answer: no "hm" as well."""
+    assert node("""const whole = "We drove up to the lake with the kids on Saturday.";
+        const over = {turn: 'over', overAt: 99300, pauseMs: 1400};
+        out([say({text: whole}), say({text: "We buried my father on Saturday."}), say(over),
+             say({...over, played: [{at: 97500, kind: 'mm'}]}), say({...over, played: [{at: 95000, kind: 'mm'}]})]);""") \
+        == ["mm", "- sad", "hm", "- just made one", "hm"]
 
 
 @pytest.mark.parametrize("text,kind", [
