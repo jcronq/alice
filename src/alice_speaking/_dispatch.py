@@ -1814,9 +1814,15 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     if calls is not None:
         said_at, said_by = _chat_message_at(body), _chat_surface_thread(body)
         if calls.taken_over(said_at):
-            ctx._surface_watcher.archive_unresolved(path, "they said more, and it is part of that")
-            ctx.events.emit("surface_taken_over", turn_id=turn_id, surface_id=path.name)
-            return
+            # On a call the last words always come (calls/session.py). A browser may just be closed.
+            lost = calls.lost(path, said_at, said_by) if voice_mode == "conversation" else False
+            if lost is None:
+                return                         # it stays where it is, and is looked at again
+            if not lost:
+                ctx._surface_watcher.archive_unresolved(path, "they said more, and it is part of that")
+                ctx.events.emit("surface_taken_over", turn_id=turn_id, surface_id=path.name)
+                return
+            ctx.events.emit("surface_answered_after_all", turn_id=turn_id, surface_id=path.name)
         if voice_mode == "call" and (q := _CHAT_QUICK.search(body.split("\n---", 1)[0])):
             quick = q.group(1)
         on_call = await calls.answer(said_at, said_by, getattr(ctx.turn_runner, "chat_status_dir", None),
@@ -1927,7 +1933,9 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             try:
                 # Errored / cancelled turns and reply_expected surfaces
                 # requeue (bounded) instead of silently archiving.
-                if on_call is not None and _answered_by_voice(ctx, on_call):
+                if on_call is not None and voice_mode == "conversation" and turn_ok and on_call.stopped.is_set():
+                    outcome = "waiting"        # for what they are saying: ``calls.lost`` decides
+                elif on_call is not None and _answered_by_voice(ctx, on_call):
                     # The code sees to this, so that she needn't. And once she has
                     # begun to speak, doing it over would say it twice.
                     outcome = "archived"

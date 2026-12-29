@@ -48,6 +48,7 @@ from core.config.model_aliases import resolve_model
 
 from . import text_talk
 from .call_answer import CallAnswer, put_in_chat
+from .call_carried import STILL_TALKING_S, is_carried
 from .call_director import Direction, private_texts
 from .call_minutes import CallMinutes
 from .call_over import Afterwards, drop_unheard
@@ -207,8 +208,9 @@ class Calls:
         self._tasks: set[asyncio.Task] = set()
         #: The answer she is giving by voice, on the phone or in the console.
         self._answering: Optional[CallAnswer] = None
-        #: Times of messages the caller has added something to before they were answered.
-        self._cut: dict[str, None] = {}
+        #: Messages the caller has added something to before they were answered, by their time;
+        #: and when that was heard here.
+        self._cut: dict[str, float] = {}
         #: By thread: what stopped turns have done.
         self._left: dict[Optional[str], list[tuple[list[str], list[str]]]] = {}
         self.minutes = CallMinutes(self)
@@ -292,7 +294,7 @@ class Calls:
             self.minutes.look()
         elif op == "cut":
             at = str(msg.get("at") or "")
-            self._cut[at] = None
+            self._cut[at] = time.monotonic()
             for old in list(self._cut)[:-100]:
                 del self._cut[old]
             # ``waiting``: only if she hasn't begun on it yet.
@@ -403,6 +405,16 @@ class Calls:
     def taken_over(self, message_at: str) -> bool:
         """They have said more since; what they said then is part of that."""
         return message_at in self._cut
+
+    def lost(self, surface: pathlib.Path, message_at: str, thread: Optional[str]) -> Optional[bool]:
+        """In the console: they were heard to say more, but did it ever come? ``True``: no, so this
+        message needs its answer after all, and isn't ``taken_over`` any more. ``None``: it still may."""
+        if is_carried(surface, surface.parent / ".handled", _chat_log(self._chat_dir(), thread), message_at):
+            return False
+        if time.monotonic() - self._cut.get(message_at, 0.0) < STILL_TALKING_S:
+            return None
+        self._cut.pop(message_at, None)
+        return True
 
     def typed_joined(self) -> None:
         """Something typed in the console joins the running turn."""

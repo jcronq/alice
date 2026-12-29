@@ -329,7 +329,7 @@ def _hook_self(acl):
     dispatched: list = []
     events: list = []
 
-    async def _dispatch_subagent(desc, prompt):
+    async def _dispatch_subagent(desc, prompt, **_kw):
         dispatched.append(desc)
         return "bg-1"
 

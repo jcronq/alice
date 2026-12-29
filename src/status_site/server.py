@@ -126,6 +126,7 @@ from status_site.history import (
 from status_site import call_quick as _call_quick
 from status_site import gh_links as _gh_links, public_links as _public_links, review_items as _review_items
 from status_site.sources import (
+    asked as _asked,
     bg_workers as _bg_workers,
     done_today as _done_today,
     known_issues as _known_issues,
@@ -3720,7 +3721,14 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
         tasks: list[dict] = []
         # Speaking's in-process bg workers (inner/state/workers.json) —
         # not SM tasks, so ``running_now`` never sees them.
-        workers = _bg_workers.running(_bg_workers.read())
+        jobs = _bg_workers.read()
+        workers = _bg_workers.running(jobs)
+        # A task whose only agent is one of those workers is the same job.
+        handles = {w["handle"] for w in workers}
+        running["rows"] = [
+            r for r in running["rows"]
+            if not r["agents"] or any(a.get("handle") not in handles for a in r["agents"])
+        ]
         prs, designs, review_failed = _open_reviews(owner)
         n = (len(running["rows"]) + len(inflight_pipeline) + len(surfaces)
              + len(tasks) + len(workers) + len(prs) + len(designs))
@@ -3737,6 +3745,7 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
             "surfaces": surfaces,
             "tasks": tasks,
             "workers": workers,
+            "asked": _asked.collect(_tasks_dir(), jobs, now=now),
             "prs": prs,
             "designs": designs,
             "review_failed": review_failed,

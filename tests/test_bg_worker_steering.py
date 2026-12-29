@@ -410,7 +410,7 @@ def test_pi_subkernel_gets_steer_inbox(daemon, monkeypatch, tmp_path):
 
 
 def test_pretooluse_deny_reason_mentions_steer_worker():
-    async def stub_dispatch(description, prompt):
+    async def stub_dispatch(description, prompt, **_kw):
         return "bg-0123456789ab"
 
     class _Stub:
@@ -684,3 +684,42 @@ def test_workers_json_write_failure_never_blocks_dispatch(daemon, monkeypatch, t
 
     completion = asyncio.run(go())
     assert completion.result_text == "done" and not completion.is_error
+
+
+@pytest.mark.parametrize("how,status", [("done", "done"), ("crash", "rejected"), ("cancel", "rejected")])
+def test_the_registered_task_ends_with_the_job(daemon, monkeypatch, tmp_path, how, status):
+    from alice_forge.task_store import JOB_TAG, TaskStore
+    from alice_speaking import daemon as daemon_module
+    from alice_speaking.internal.worker_state import WorkerStateFile
+
+    daemon._worker_state = WorkerStateFile(tmp_path / "workers.json")
+    log = tmp_path / "start.jsonl"
+    monkeypatch.setattr(daemon_module.dispatch_row_module, "DISPATCH_LOG", log)
+    monkeypatch.setattr(daemon_module, "SUBAGENT_STOP_LOG", str(tmp_path / "stop.jsonl"))
+    monkeypatch.setattr(daemon.cfg, "mind_dir", tmp_path / "mind")
+    store = TaskStore(tmp_path / "mind" / "inner" / "tasks")
+    tid = store.create(title="Fix the lights", tags=[JOB_TAG]).id
+    store.update(tid, status="selected")
+    store.update(tid, status="building")
+
+    async def go():
+        daemon._queue = asyncio.Queue()
+        gate = asyncio.Event()
+        kernel = _FakeClaudeKernel(gate)
+        if how == "crash":
+            async def boom(*a, **k):
+                raise RuntimeError("no")
+            kernel.run = boom
+        _install_kernel(monkeypatch, kernel)
+        handle = await daemon._dispatch_subagent("Fix the lights", "p", tool_use_id="toolu_1")
+        with log.open("a") as f:  # what the PreToolUse hook writes
+            f.write(json.dumps({"ts": 1, "task_id": tid, "tool_call_id": "toolu_1"}) + "\n")
+        assert store.load(tid).status == "building"
+        task = daemon._subagent_tasks[handle]
+        if how != "crash":
+            await kernel.started.wait()
+        task.cancel() if how == "cancel" else gate.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(go())
+    assert store.load(tid).status == status

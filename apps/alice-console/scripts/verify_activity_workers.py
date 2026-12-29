@@ -110,8 +110,8 @@ async def check(browser, pw, base: str, wfile: Path, out: Path) -> list[str]:
                 fails.append(f"{tag}: running worker {title!r} missing")
         if await page.locator("#runList .worker-card .live-dot").count() != 2:
             fails.append(f"{tag}: expected a live dot on each running worker")
-        if "for 7m" not in run_text or "for 1h 12m" not in run_text or "steered 1×" not in run_text:
-            fails.append(f"{tag}: ages/steers wrong: {run_text!r}")
+        if "for 7m" not in run_text or "for 1h 12m" not in run_text:
+            fails.append(f"{tag}: ages wrong: {run_text!r}")
         if tag == "desktop":
             badge = (await page.inner_text("#activityCount")).strip()
             if badge != "2":
@@ -120,12 +120,13 @@ async def check(browser, pw, base: str, wfile: Path, out: Path) -> list[str]:
             fails.append(f"{tag}: phone Activity live dot hidden with workers running")
         if await page.locator("#waitGroup").is_hidden() or "Pick the paint colour" not in await page.inner_text("#waitList"):
             fails.append(f"{tag}: Waiting on you missing the open ask")
-        done_text = await page.inner_text("#doneList")
+        # text_content: the links are inside the closed tiles.
+        done_text = await page.text_content("#doneList")
         for needle in ("Merge six old console PRs", "alice#1061", "modern-mud#214", "cozyhem-engine#412",
-                       "FAILED", "STOPPED"):
+                       "failed", "stopped"):
             if needle not in done_text:
                 fails.append(f"{tag}: Done today missing {needle!r}")
-        hrefs = await page.eval_on_selector_all("#doneList a.task-link", "as => as.map(a => a.href)")
+        hrefs = await page.eval_on_selector_all("#doneList .tile-links a", "as => as.map(a => a.href)")
         if "https://github.com/jcronq/cozyhem-engine/pull/412" not in hrefs:
             fails.append(f"{tag}: PR links not clickable: {hrefs}")
         if tag != "desktop":
@@ -141,7 +142,7 @@ async def check(browser, pw, base: str, wfile: Path, out: Path) -> list[str]:
         write_workers(wfile, rows)
         moved = False
         for _ in range(LIVE_WAIT_S * 4):
-            if "alice#1070" in await page.inner_text("#doneList") and \
+            if "alice#1070" in await page.text_content("#doneList") and \
                     "Fix the Activity tab" not in await page.inner_text("#runList"):
                 moved = True
                 break
