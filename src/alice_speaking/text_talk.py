@@ -368,11 +368,12 @@ class TextTalks:
         op, running = m.get("op"), talk.running
         if op == "turn":
             before = talk.pending
-            known = talk.given | {l["i"] for l in (before or {}).get("lines", ())}
-            for l in m["lines"]:
-                if l["i"] not in known and l["by"] in ("them", "quick"):
-                    talk.heard(l["by"], str(l["text"]))
-                    self._remember(l["text"])
+            known = talk.given | {row["i"] for row in (before or {}).get("lines", ())}
+            for row in m["lines"]:
+                if row["i"] not in known:
+                    self._remember(row["text"])
+                    if row["by"] in ("them", "quick"):
+                        talk.heard(row["by"], str(row["text"]))
             talk.messages = max(talk.messages, talk.earlier + int(m.get("messages") or 0))
             talk.pending, talk.tries = m, 0
             if running is not None and running.kind in ("numbers", "aside") and m["kind"] == "said":
@@ -416,12 +417,12 @@ class TextTalks:
         turn, talk.pending = talk.pending, None
         if turn is None:
             return
-        lines = [l for l in turn["lines"] if l["i"] not in talk.given]
+        lines = [row for row in turn["lines"] if row["i"] not in talk.given]
         owed = [str(words) for i, words in turn["owed"] if i not in talk.done]
         if self._may(talk.who.id) is None or (turn["kind"] in ("said", "over") and not lines and not owed):
             talk.send(done=turn["n"], ok=True)
             return
-        a = TextAnswer(talk, turn, bool(owed) and not talk.over, {l["i"] for l in lines}, self._calls.private.keep)
+        a = TextAnswer(talk, turn, bool(owed) and not talk.over, {row["i"] for row in lines}, self._calls.private.keep)
         talk.given |= a.lines
         talk.running = a
         error = ""
@@ -452,13 +453,13 @@ class TextTalks:
         from .calls import signal_ids, spoken_name
 
         calls, name, address = self._calls, spoken_name(talk.who), signal_ids(talk.who)[0]
-        his = "\n".join(str(l["text"]) for l in lines if l["by"] == "them")
-        for l in lines:
-            calls.private.keep(l["text"], theirs=l["by"] in ("them", "aside"))
+        his = "\n".join(str(row["text"]) for row in lines if row["by"] == "them")
+        for row in lines:
+            calls.private.keep(row["text"], theirs=row["by"] in ("them", "aside"))
         thread = f"text:{talk.conversation}"
         prompt = load_prompt(
             "speaking.turn.text", name=name, recipient=talk.who.id, place=talk.place, kind=turn["kind"], over=talk.over,
-            transcript="\n".join(_line(l, name) for l in lines), owed=owed, unanswered=any(l.get("unanswered") for l in lines),
+            transcript="\n".join(_line(row, name) for row in lines), owed=owed, unanswered=any(row.get("unanswered") for row in lines),
             numbers=", ".join(f"{n} {v} ({t})" for n, v, t in turn["numbers"]), page=turn["page"],
             wants_page=bool(quick_model(self._speaking)) and not talk.over, left_behind=calls.left_behind(thread))
         # Looked up as in their direct chat. Nothing was written yet: she may search all the same.
@@ -501,13 +502,13 @@ class TextTalks:
         return _REFUSED if not self._words.keys().isdisjoint(_runs(text)) else ""
 
 
-def _line(l: dict[str, Any], name: str) -> str:
-    text = str(l["text"])
-    if l["by"] == "them":
-        return f"  {name}: {text}" + ("  [the quick part had no answer]" if l.get("unanswered") else "")
-    if l["by"] == "aside":
+def _line(row: dict[str, Any], name: str) -> str:
+    text = str(row["text"])
+    if row["by"] == "them":
+        return f"  {name}: {text}" + ("  [the quick part had no answer]" if row.get("unanswered") else "")
+    if row["by"] == "aside":
         return f"  (from the app, for you to know: {text})"
-    if l["by"] == "big":
+    if row["by"] == "big":
         return f'  (you wanted to say this, and it wasn\'t shown any more: "{text}")'
-    return (f"  you (quick part): {text}" + (f"  [{name} wrote on before the rest of it]" if l.get("cut") else "")
-            + ("  [promised]" if l.get("owed") else ""))
+    return (f"  you (quick part): {text}" + (f"  [{name} wrote on before the rest of it]" if row.get("cut") else "")
+            + ("  [promised]" if row.get("owed") else ""))

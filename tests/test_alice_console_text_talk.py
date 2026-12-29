@@ -224,7 +224,7 @@ def test_she_answers_sentence_by_sentence_and_the_big_one_hears_of_it(folder):
             assert a.says(to=1) == ["Hey you.", "Long day, but a good one."]
             assert [m["op"] for m in a.got] == ["opened", "says", "says", "done"]
             t = await h.daemon.turn()
-            assert [(l["by"], l["text"]) for l in t["lines"]] == [
+            assert [(row["by"], row["text"]) for row in t["lines"]] == [
                 ("them", "Hi! The marzipan is here"), ("quick", "Hey you. Long day, but a good one.")]
             assert t["owed"] == [] and h.daemon.hellos[0]["place"] == "on the terrace"
             name, system, messages = h.asked[0]
@@ -278,7 +278,7 @@ def test_two_quick_messages_are_one(folder):
             await asyncio.sleep(0.4)
             assert a.says() == ["Yes to both."] and [m["to"] for m in a.ops("done")] == [2]
             assert h.asked[-1][2] == [{"role": "user", "content": "Tea?\nAnd cake?"}]
-            assert [l["text"] for l in (await h.daemon.turn())["lines"]] == ["Tea?\nAnd cake?", "Yes to both."]
+            assert [row["text"] for row in (await h.daemon.turn())["lines"]] == ["Tea?\nAnd cake?", "Yes to both."]
 
     run(go())
 
@@ -295,8 +295,8 @@ def test_what_he_saw_was_said_and_the_rest_is_dropped(folder):
             assert a.says() == ["First one.", "Sure."]
             assert [m.get("cut") for m in a.ops("done")] == [True, None]
             assert [m["content"] for m in h.asked[-1][2]] == ["Tell me", "First one.—", "Wait, what?"]
-            quick = [l for l in (await h.daemon.turn())["lines"] if l["by"] == "quick"]
-            assert [(l["text"], l.get("cut")) for l in quick] == [("First one.", True), ("Sure.", None)]
+            quick = [row for row in (await h.daemon.turn())["lines"] if row["by"] == "quick"]
+            assert [(row["text"], row.get("cut")) for row in quick] == [("First one.", True), ("Sure.", None)]
 
     run(go())
 
@@ -693,7 +693,7 @@ def test_her_daemon_restarts_in_the_middle(folder):
             h.daemon.got.clear()
             await h.daemon.start()
             t = await h.daemon.turn()                    # all she wasn't done with, once more
-            assert [l["text"] for l in t["lines"]] == ["When is the dentist?", "Let me look.", "hello?", "Mhm."]
+            assert [row["text"] for row in t["lines"]] == ["When is the dentist?", "Let me look.", "hello?", "Mhm."]
             assert [w for _, w in t["owed"]] == ["When is the dentist?"] and h.daemon.hellos[-1]["messages"] == 2
             h.daemon.tell(n=t["n"], say="Thursday.")
             await until(lambda: a.says(later=True) == ["Thursday."])
@@ -735,7 +735,7 @@ def test_the_console_restarts(folder):
                 a.say("again")
                 await a.done()
                 assert [m["content"] for m in h.asked[-1][2]] == ["hey", "All right.", "again"]
-                assert [l["text"] for l in (await h.daemon.turn())["lines"]] == ["again", "All right."]
+                assert [row["text"] for row in (await h.daemon.turn())["lines"]] == ["again", "All right."]
 
     run(go())
 
@@ -769,7 +769,7 @@ def test_when_it_is_over_nothing_more_comes(folder, how):
             h.daemon.tell(n=t["n"], say="Thursday.")
             h.daemon.tell(n=t["n"], page="marzipan")
             last = await h.daemon.turn("over")           # she still gets the last words
-            assert [l["text"] for l in last["lines"]][-2:] == ["and?", "One."] and last["owed"] == []
+            assert [row["text"] for row in last["lines"]][-2:] == ["and?", "One."] and last["owed"] == []
             h.daemon.tell(done=last["n"], ok=True)
             await until(lambda: h.daemon.got[-1]["op"] == "end")
             assert "Two." not in a.says() and "Thursday." not in a.says() and not one.page and not one.lines

@@ -117,7 +117,7 @@ class Whole(House):
 
     def log(self):
         with contextlib.suppress(FileNotFoundError):
-            return [json.loads(l) for l in self.alice.cfg.turn_log_path.read_text().splitlines()]
+            return [json.loads(row) for row in self.alice.cfg.turn_log_path.read_text().splitlines()]
         return []
 
 
