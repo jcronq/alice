@@ -389,6 +389,12 @@ async def run_podman(base: str, out: Path, wav: Path, conv_dir: Path, chat_log: 
                                    " return !a._speakingNow && !a._working; })()"):
                 break
             await page.wait_for_timeout(100)
+        # Eight hours, as the server says; "never" sets no timer at all.
+        idle = await page.evaluate("""(() => { const a = document.querySelector('alice-chat'), was = a._convIdleMs;
+            a._convIdleMs = 0; a._convArmIdle(); const none = a._conv.idle; a._convIdleMs = was; a._convArmIdle();
+            return [was, none === a._conv.idle]; })()""")
+        if idle != [8 * 3600000, False]:
+            fails.append(f"idle limit: {idle}")
         await page.evaluate("document.querySelector('alice-chat')._convIdleMs = 1500")
         await page.evaluate("document.querySelector('alice-chat')._convArmIdle()")
         try:
@@ -402,7 +408,7 @@ async def run_podman(base: str, out: Path, wav: Path, conv_dir: Path, chat_log: 
             fails.append(f"idle exit status wrong: {st!r}")
         if await page.evaluate("!!document.querySelector('alice-chat')._mic"):
             fails.append("mic still open after conversation ended")
-        await page.evaluate("document.querySelector('alice-chat')._convIdleMs = 120000")
+        await page.evaluate("document.querySelector('alice-chat')._convIdleMs = 28800000")
         await conv.click()
         await _wait_state(page, chat, "listening", 8)
         await page.evaluate("""(() => {
