@@ -9,7 +9,7 @@ everybody by default.
 apps/alice-console/scripts/listening-sounds.sh aimax1                    # for whom is it on?
 apps/alice-console/scripts/listening-sounds.sh aimax1 on jason           # for him, in his own console
 apps/alice-console/scripts/listening-sounds.sh aimax1 without mm-2 hm-3  # never these
-apps/alice-console/scripts/listening-sounds.sh aimax1 without oh-1 oh-2 oh-3   # no "oh"; a "hm" as before
+apps/alice-console/scripts/listening-sounds.sh aimax1 without oh-{1..7}   # no "oh"; a "hm" as before
 apps/alice-console/scripts/listening-sounds.sh aimax1 off
 ```
 
@@ -21,7 +21,7 @@ with another voice or language there are none; the script says so.
 |---|---|
 | `web_components/alice_chat/src/listening-sounds.js` | when, and why not; plays them; loaded only where it is on |
 | `apps/alice-console/backend/listening.py` | for whom, and the files |
-| `apps/alice-console/assets/listening/` | 19 short files, made once by `scripts/make_listening_sounds.py`; `sources.json` names the recording behind each |
+| `apps/alice-console/assets/listening/` | 49 short files, made once by `scripts/make_listening_sounds.py`; `sources.json` names the recording behind each |
 | `apps/alice-console/scripts/listening_replay.mjs` | measures it on recorded speech |
 
 ## When she makes one
@@ -190,6 +190,21 @@ noise for the breaths. The person they were for heard "the most disinterested so
   (public domain) and reader 92 of [Hi-Fi TTS](https://www.openslr.org/109/) (Bakhturina et al.,
   CC BY 4.0). Cleaned of the room, cut, and made shorter, to just under
   0.3 s: the longer ones dragged for the person they are for. No converter.
+
+**The second batch** (mm-hm-6 to 10, mm-5 to 9, hm-4 to 8, every "oh" from oh-4 on, breath-5 to 7)
+is there so that a long talk doesn't repeat itself. The same recordings and the same steps, but
+none of it went through the converter: an "oh" gets the average spectrum of her own "oh" instead.
+Two kinds of "oh" are new, `oh.surprised` and `oh.soft` (something went wrong). They are not in
+`USED`, so nothing plays them yet.
+
+| middle values | first 19 | second batch |
+|---|---|---|
+| "mm-hm": rating (below); pitch range | 1.15; 6.4 | 1.11; 6.5 |
+| "mm": rating | 0.91 | 0.93 |
+| "hm": rating | 1.10 | 1.05 |
+| "oh": rating | 1.29 | 1.12; surprised 1.05, soft 0.89 |
+
+115 real "oh" have a middle rating of 0.93. A soft one is meant to be calm, so its mark says little.
 
 What was changed in each is in `sources.json`; the authors of the recordings don't endorse it.
 

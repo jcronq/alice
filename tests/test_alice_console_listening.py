@@ -87,9 +87,10 @@ def test_the_script_can_leave_out_every_oh(get, tmp_path):
     ssh.chmod(0o755)
     settings.parent.mkdir(parents=True)
     settings.write_text(json.dumps(ON))
-    r = subprocess.run([_ROOT / "apps/alice-console/scripts/listening-sounds.sh", "aimax1", "without", "oh-1", "oh-2", "oh-3"],
+    ohs = [s["id"] for s in MADE["sounds"] if s["kind"] == "oh"]
+    r = subprocess.run([_ROOT / "apps/alice-console/scripts/listening-sounds.sh", "aimax1", "without", *ohs],
                        env={"HOME": str(tmp_path), "PATH": f"{ssh.parent}:{os.environ['PATH']}"}, capture_output=True, text=True)
-    assert r.returncode == 0 and "left out: oh-1, oh-2, oh-3" in r.stdout, r.stdout + r.stderr
+    assert r.returncode == 0 and f"left out: {', '.join(ohs)}" in r.stdout, r.stdout + r.stderr
     kinds = {s["kind"] for s in get(json.loads(settings.read_text())).json()["sounds"]}
     assert kinds == {"mm-hm", "mm", "hm", "breath"}
 

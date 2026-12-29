@@ -10,7 +10,8 @@ only its colour becomes hers. ``sources.json``, next to the sounds, names every 
 place in it, its licence and what was done to it. Two ways, for hums:
 
   - by hand: pitch moved to her height (Praat's overlap-add, so the melody and the throat stay
-    the person's), then a filter that gives it the average spectrum of her own closed-lips "m";
+    the person's), then a filter that gives it the average spectrum of her own closed-lips "m",
+    or of her own "oh";
   - "convert": first through Seed-VC, a voice converter that keeps the melody, with her voice as
     the example. It is GPL-3.0 and not part of this repo: clone github.com/Plachtaa/seed-vc and
     install its requirements, and say where with --seed-vc. The same filter comes after, but not
@@ -54,6 +55,7 @@ REFERENCES = {
               "leave it lying there in the rain.",
 }
 CLOSED = ("hˈʌmmmm.", "mˈʌmmm mˈAmmm.", "ɪt sˈimmmz fˈImmm.", "ðə hˈOmmm ɪz wˈɔɹmmm.", "kˈʌmmm hˈOmmm.", "tˈImmm.")
+OPEN = ("ˈoʊ.", "ˈoʊ!", "ˈoʊ?")
 
 
 def level(x: np.ndarray) -> float:
@@ -148,6 +150,7 @@ class Her:
         self.level = level(self.say("I looked at the calendar, and tomorrow morning is free.", False, .9))
         self.colour = np.mean([colour(m) for m in (self.closed(self.say(p, True, .8)) for p in CLOSED)
                                if len(m) > .07 * RATE], axis=0)
+        self.open = np.mean([colour(active(self.say(p, True, .85), 40)) for p in OPEN], axis=0)
 
     def say(self, what: str, phonemes: bool, speed: float) -> np.ndarray:
         x, _ = self._k.create(what, voice=VOICE, speed=speed, is_phonemes=phonemes, lang="en-us")
@@ -267,7 +270,7 @@ def main() -> None:
     files = []
     for s in sources:
         x, sr = clips[s["id"]]
-        path = out / f"{s['id']}.wav"
+        path, oh = out / f"{s['id']}.wav", s["kind"].split(".")[0] == "oh"
         if s["kind"] == "breath":
             import librosa
 
@@ -289,11 +292,11 @@ def main() -> None:
                 x = np.pad(x, int(.03 * RATE))
                 if s["longer"] != 1:
                     x = melody_moved(x, 1, s["longer"])
-                x = x if s["kind"] == "oh" else coloured(x, her.colour, .8)
+                x = x if oh else coloured(x, her.colour, .8)
             else:
                 x = at_rate(quieter_room(np.pad(x, int(.03 * sr)), 128, .08, 1.6, 1), sr)
-                x = coloured(melody_moved(x, up, s["longer"]), her.colour, 1.0)
-            x = fade(active(no_rumble(x, 110), 30), .012, .09 if s["kind"] == "oh" else .05)
+                x = coloured(melody_moved(x, up, s["longer"]), her.open if oh else her.colour, 1.0)
+            x = fade(active(no_rumble(x, 110), 30), .012, .09 if oh else .05)
         if x is not None:
             x = x * 10 ** ((her.level + LEVEL_DB + (BREATH_DB if s["kind"] == "breath" else 0) - level(x)) / 20)
             with wave.open(str(path), "wb") as w:
