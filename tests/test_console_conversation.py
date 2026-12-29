@@ -305,3 +305,37 @@ def test_listening_sounds(house, enrolled, monkeypatch, where, on, voice_, are):
             assert bool(played) is are and all(x < 0.7 for x in played)
 
     run(go())
+
+
+def test_something_else_takes_the_sound(house, hears, no_fillers):
+    """She waits meanwhile and then goes on; and an empty room costs next to nothing."""
+    async def go():
+        house.reply = " ".join(["This is one of many long sentences that she has to say today."] * 5)
+        async with Desk(house) as d:
+            c = await d.client()
+            hears("how was your day")
+            c.say(words("how was your day")[::3].tobytes())
+            await until(lambda: c.loud)
+            c.mark()
+            await c.tell(type="interrupted", on=True)
+            await until(lambda: "stop" in c.first and not c.loud)
+            await asyncio.sleep(1.5)
+            assert not c.loud and len(d.h.posts) == 1 and not c.why
+            await c.tell(type="interrupted", on=False)
+            await until(lambda: c.loud)
+            await until(lambda: c.states[-1] == "listening", 40)
+            talk = d.talk()
+            waiting = talk.sound._waiting
+            talk.sound.muted = False
+            talk.sound.still(1000)
+            assert talk.sound._waiting == waiting + 32000
+            for nonsense in (None, -5, 1e9, "x"):
+                talk.sound.still(nonsense)
+            assert talk.sound._waiting <= waiting + 32000
+            await c.tell(type="echo", on=False)
+            await until(lambda: talk.sound.echoes)
+            talk._active_at -= 9 * 3600                          # hours of quiet
+            await asyncio.sleep(0.3)
+            assert not c.why
+
+    run(go())

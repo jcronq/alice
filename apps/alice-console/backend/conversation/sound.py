@@ -22,6 +22,7 @@ OUT_RATE = 24000
 RESUME_S = 20.0
 STARVED_S = 0.5              # no sound for so long: the network stalls, and it counts as silence
 MOST_S = 15.0                # so much sound waits for this process
+STILL_MS = 5000              # at most, in one frame
 WAITING = 40                 # pieces for a client that doesn't take them
 
 
@@ -33,7 +34,7 @@ class _Line:
 
     async def drain(self) -> None:
         a = self._a
-        while not a.closed and (not a.there.is_set() or len(a.out) > WAITING):
+        while not a.closed and (not a.there.is_set() or a.interrupted or len(a.out) > WAITING):
             await asyncio.sleep(0.02)
         if a.closed:
             raise ConnectionError
@@ -54,6 +55,7 @@ class ClientAudio(CallAudio):
         self.line = 0                          # which connection it is
         self.closed = False
         self.muted = False
+        self.interrupted = False               # the client's system has given the sound to somebody else
         self.echoes = False                    # the client can't cancel her echo: deaf while she speaks
         self._odd = np.zeros(0, "<i2")
 
@@ -80,6 +82,17 @@ class ClientAudio(CallAudio):
         self._in.append(pcm[:len(pcm) // 2 * 2])
         self._waiting += len(self._in[-1])
         self._came.set()
+
+    def still(self, ms: Any) -> None:
+        """An empty room: the client sends how long instead of the sound."""
+        if isinstance(ms, (int, float)) and 0 < ms <= STILL_MS:
+            self.feed(bytes(int(ms * STT_RATE / 1000) * 2))
+
+    def interrupt(self, on: bool) -> None:
+        """A phone call, an alarm, a message read aloud: she waits, and goes on when it is over."""
+        self.interrupted = on
+        if on:
+            self.take_back()
 
     # ── what they say ──
 
@@ -147,7 +160,7 @@ class ClientAudio(CallAudio):
         """Nothing waits for silence here (CallAudio does this to a tunnel's buffer)."""
 
     def _write(self, x: np.ndarray) -> None:
-        if self.closed or not self.there.is_set() or not len(x):
+        if self.closed or self.interrupted or not self.there.is_set() or not len(x):
             return
         x = np.concatenate([self._odd, x.astype("<i2")])
         n = len(x) // 2 * 2

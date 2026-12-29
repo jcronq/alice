@@ -74,7 +74,7 @@ def build_router(session: Callable[..., dict[str, Any]], thread_of: Callable[[di
             if talk is None:
                 return await no("unavailable")
             line = talk.sound.attach()
-        talk.sound.echoes = hello.get("echo") == "none"
+        talk.sound.echoes, talk.sound.muted, talk.sound.interrupted = hello.get("echo") == "none", False, False
         await _carry(ws, talk, line)
 
     return router
@@ -122,6 +122,12 @@ async def _carry(ws: WebSocket, talk: Conversation, line: int) -> None:
                 talk.wake()
             elif kind == "mute":
                 sound.muted = d.get("on") is True
+            elif kind == "still":
+                sound.still(d.get("ms"))
+            elif kind == "interrupted":
+                sound.interrupt(d.get("on") is True)
+            elif kind == "echo":
+                sound.echoes = d.get("on") is False
 
     jobs = [asyncio.create_task(write()), asyncio.create_task(read())]
     try:
