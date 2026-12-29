@@ -2,7 +2,7 @@
 
 A quick conversation held somewhere else (the phone app): his messages reach the page only
 through the history, sometimes after the first words of an answer; he interrupts; some of her
-turns are silent ("…"). The history goes through the console's own sort, with a ``datetime`` as
+turns are silent ("…", which stay visible: he wants to see that she heard it). The history goes through the console's own sort, with a ``datetime`` as
 strict as in Python 3.10. All of it local and made up.
 """
 from __future__ import annotations
@@ -56,7 +56,7 @@ class World:
 
     @property
     def visible(self) -> list[str]:
-        return [r["text"] for r in self.rows if r["text"] != "…"]
+        return [r["text"] for r in self.rows]
 
 
 @pytest.fixture
