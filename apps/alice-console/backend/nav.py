@@ -657,6 +657,7 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
         except SnapshotUnavailable:
             return None
     r.about_item = about_item  # type: ignore[attr-defined]
+    r.snapshot = snapshot         # type: ignore[attr-defined]  # what she is working on, for calls
     r.snapshot_cache = cache   # type: ignore[attr-defined]  # tests preload a snapshot
 
     @r.get("/pages")

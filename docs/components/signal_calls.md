@@ -602,7 +602,7 @@ the console's log says so. It uses the console's own Claude login (as reading al
 
 | | The quick one | Alice behind it |
 |---|---|---|
-| Sees | rules, the public soul page (in private mode, yours), the page for this call, the call so far, who is speaking | her session, every turn, what was said in her name and how much of it was heard |
+| Sees | rules, how she works, the public soul page, the page for this call, the call so far, who is speaking; on a [private call](#private-calls) your own soul page, [what you two said last](#what-the-quick-one-knows-from-before) and her running jobs | her session, every turn, what was said in her name and how much of it was heard |
 | Can | talk, promise to look into something, take a promise back, say goodbye and hang up | everything she can do on a call today |
 | Answers with | one or two sentences | nothing, or `<say>` (spoken), `<page>` (what the quick one goes by from now on), `<hint>` (for its next two answers) |
 
@@ -646,9 +646,32 @@ What code sees to, whatever the models write:
   sentences that repeat six words in a row from another conversation are taken out of it.
   Retelling in other words isn't caught by that; there she has only her instructions. If
   something else is in the chat, the quick one is told "Something in the chat", no more.
-- **If it fails** (no first sentence within two seconds, an error, a rate limit), Alice
-  answers that turn herself, as without it. After two failures in a row it is left out for a
-  minute. The console's log says so.
+- **If it fails** (no first sentence within three seconds, an error, a rate limit), Alice
+  answers that turn herself, as without it. After two failures in a row it is left out for ten
+  seconds. The console's log says so. It was two seconds and a minute until a call on Dec 29: two answers came a little
+  late, and then every new sentence of his cut off the slow Alice before she had an answer, for half a minute.
+
+### What the quick one knows from before
+
+On a private call she has the last messages between you and Alice in front of her from the first word, word for word: the chat in
+the console, direct messages on Signal, earlier calls, in one order and with the time, up to 6,000 characters of the last 24
+hours (`calls/tail.py`). Not groups, not other people's messages, not her "…" turns. And the names of the jobs that are running. No model
+writes this and nothing keeps a summary. It is read again every 15 seconds. For what is older she asks the slow part, and says so.
+
+When the call is careful she has none of it, from the next answer on. What everybody may know she always has: how she works, what "thinking" and the "…"
+are. "Ask thinking" hands over to the slow part. What she doesn't understand she asks once, and then finds out.
+
+Direct messages count from the daemon's first turn after this came out, because older ones aren't marked as direct or group.
+
+Measured on invented messages (6 to 8 requests each, time until the first word, half of them under):
+
+| | nothing | 3,000 | 6,000 | 12,000 characters |
+|---|---|---|---|---|
+| Sonnet 5.6 | 0.77 s | 1.15 s | 1.07 to 1.39 s, at most 2.0 | 1.17 s |
+| Haiku 5.5 | 0.52 s | | 0.65 s, at most 0.67 | |
+
+So the length matters little, and the model much: Sonnet thinks before it speaks, and that can't be switched off. `"quick": "haiku-latest"` is the faster choice;
+how well it holds a conversation hasn't been compared.
 
 The log has a line for each answer, without words:
 `calls: quick {"turn": 3, "word_ms": 540, "sentence_ms": 760, "all_ms": 840, "ahead_ms": 410, "thrown": 1, "thrown_for": {"went_on": 1}, "marks": ["ASK"]}`.
