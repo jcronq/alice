@@ -1414,3 +1414,8 @@ def test_the_image_and_the_prompts_agree_on_where_they_are(site):
         assert "alice-tools" not in text
     for name in ("status-chat", "status-reply"):
         assert os.access(ROOT / "bin" / name, os.X_OK)
+
+
+def test_she_knows_that_it_is_the_console_and_not_the_phone():
+    assert "conversation mode" in server.spoken_over_note("Jason", {"place": "console"}, True)
+    assert server.spoken_over_note("Jason", {}, True) == server.spoken_over_note("Jason", {"place": "console"}, False) == ""
