@@ -10,12 +10,13 @@ only its colour becomes hers. ``sources.json``, next to the sounds, names every 
 place in it, its licence and what was done to it. Two ways, for hums:
 
   - by hand: pitch moved to her height (Praat's overlap-add, so the melody and the throat stay
-    the person's), then a filter that gives it the average spectrum of her own closed-lips "m",
-    or of her own "oh";
+    the person's), then a filter that gives it the average spectrum of her own closed-lips "m";
   - "convert": first through Seed-VC, a voice converter that keeps the melody, with her voice as
     the example. It is GPL-3.0 and not part of this repo: clone github.com/Plachtaa/seed-vc and
     install its requirements, and say where with --seed-vc. The same filter comes after, but not
-    for an "oh", which has open lips.
+    for an "oh", which has open lips. Every "oh" goes this way: fitted to an average spectrum,
+    even that of her own "oh", it turned into an "mm". lips() measures that, and the script stops
+    at an "oh" that isn't open.
 
 A breath is only cleaned of the room, cut, and made a little shorter. Every file is
 mono, 24 kHz, and equally loud: LEVEL_DB under her normal speech, a breath BREATH_DB below that.
@@ -55,7 +56,7 @@ REFERENCES = {
               "leave it lying there in the rain.",
 }
 CLOSED = ("hˈʌmmmm.", "mˈʌmmm mˈAmmm.", "ɪt sˈimmmz fˈImmm.", "ðə hˈOmmm ɪz wˈɔɹmmm.", "kˈʌmmm hˈOmmm.", "tˈImmm.")
-OPEN = ("ˈoʊ.", "ˈoʊ!", "ˈoʊ?")
+OPEN_DB = (1.5, -3.0, 1.0, -5.5)   # see lips()
 
 
 def level(x: np.ndarray) -> float:
@@ -69,6 +70,32 @@ def fade(x: np.ndarray, a: float, b: float) -> np.ndarray:
     x[:n] *= np.sin(np.linspace(0, np.pi / 2, n)) ** 2
     x[len(x) - m:] *= np.cos(np.linspace(0, np.pi / 2, m)) ** 2
     return x
+
+
+def lips(x: np.ndarray) -> tuple[float, ...]:
+    """How open the mouth is in the middle 60 % of the voiced part, at RATE. Energy over that of
+    80-350 Hz, in dB: 350-700 Hz; 700-1400 Hz; both, in the most closed moments. Last, 700-1400 Hz
+    over all below it: a voice over 330 Hz has nothing under 350, and any "mm" would pass."""
+    n, f = int(.04 * RATE), np.fft.rfftfreq(8192, 1 / RATE)
+    s = np.lib.stride_tricks.sliding_window_view(x, n)[::RATE // 200] * np.hanning(n)
+    p = np.abs(np.fft.rfft(s, 8192, axis=1)) ** 2
+    e = p.sum(1)
+    own = np.fft.irfft(p, axis=1)[:, RATE // 600:RATE // 110].max(1) / (e / 4096 + 1e-12)     # does it repeat?
+    on = np.flatnonzero((own > .3) & (e > e.max() * .03))
+    if len(on) < 5:
+        return (-99.,) * 4
+    cut = round((on[-1] - on[0]) * .2)
+    p = p[on[0] + cut:on[-1] - cut + 1]
+    low, mid, high = (p[:, (f >= a) & (f < b)].sum(1) + 1e-12 for a, b in ((80, 350), (350, 700), (700, 1400)))
+    return tuple(float(10 * np.log10(v)) for v in (
+        mid.sum() / low.sum(), high.sum() / low.sum(), np.quantile((mid + high) / low, .15),
+        high.sum() / (low + mid).sum()))
+
+
+def is_open(x: np.ndarray) -> bool:
+    """An "oh", not an "mm". The limits lie under the three approved "oh"; of 345 real mm and hm none passes,
+    nor any of 90 moved up to 380 Hz."""
+    return all(a > b for a, b in zip(lips(x), OPEN_DB))
 
 
 def at_rate(x: np.ndarray, sr: int, to: int = RATE) -> np.ndarray:
@@ -150,7 +177,6 @@ class Her:
         self.level = level(self.say("I looked at the calendar, and tomorrow morning is free.", False, .9))
         self.colour = np.mean([colour(m) for m in (self.closed(self.say(p, True, .8)) for p in CLOSED)
                                if len(m) > .07 * RATE], axis=0)
-        self.open = np.mean([colour(active(self.say(p, True, .85), 40)) for p in OPEN], axis=0)
 
     def say(self, what: str, phonemes: bool, speed: float) -> np.ndarray:
         x, _ = self._k.create(what, voice=VOICE, speed=speed, is_phonemes=phonemes, lang="en-us")
@@ -271,6 +297,8 @@ def main() -> None:
     for s in sources:
         x, sr = clips[s["id"]]
         path, oh = out / f"{s['id']}.wav", s["kind"].split(".")[0] == "oh"
+        if oh and "convert" not in s:
+            raise SystemExit(f"{s['id']}: an 'oh' needs the converter, see above")
         if s["kind"] == "breath":
             import librosa
 
@@ -295,8 +323,10 @@ def main() -> None:
                 x = x if oh else coloured(x, her.colour, .8)
             else:
                 x = at_rate(quieter_room(np.pad(x, int(.03 * sr)), 128, .08, 1.6, 1), sr)
-                x = coloured(melody_moved(x, up, s["longer"]), her.open if oh else her.colour, 1.0)
+                x = coloured(melody_moved(x, up, s["longer"]), her.colour, 1.0)
             x = fade(active(no_rumble(x, 110), 30), .012, .09 if oh else .05)
+            if oh and not is_open(x):
+                raise SystemExit(f"{s['id']} sounds like an 'mm': {np.round(lips(x), 1)} dB, wanted over {OPEN_DB}")
         if x is not None:
             x = x * 10 ** ((her.level + LEVEL_DB + (BREATH_DB if s["kind"] == "breath" else 0) - level(x)) / 20)
             with wave.open(str(path), "wb") as w:

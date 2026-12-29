@@ -9,7 +9,7 @@ everybody by default.
 apps/alice-console/scripts/listening-sounds.sh aimax1                    # for whom is it on?
 apps/alice-console/scripts/listening-sounds.sh aimax1 on jason           # for him, in his own console
 apps/alice-console/scripts/listening-sounds.sh aimax1 without mm-2 hm-3  # never these
-apps/alice-console/scripts/listening-sounds.sh aimax1 without oh-{1..7}   # no "oh"; a "hm" as before
+apps/alice-console/scripts/listening-sounds.sh aimax1 without oh-{1..3} oh-{8..11}   # no "oh"; a "hm" as before
 apps/alice-console/scripts/listening-sounds.sh aimax1 off
 ```
 
@@ -21,7 +21,7 @@ with another voice or language there are none; the script says so.
 |---|---|
 | `web_components/alice_chat/src/listening-sounds.js` | when, and why not; plays them; loaded only where it is on |
 | `apps/alice-console/backend/listening.py` | for whom, and the files |
-| `apps/alice-console/assets/listening/` | 49 short files, made once by `scripts/make_listening_sounds.py`; `sources.json` names the recording behind each |
+| `apps/alice-console/assets/listening/` | 48 short files, made once by `scripts/make_listening_sounds.py`; `sources.json` names the recording behind each |
 | `apps/alice-console/scripts/listening_replay.mjs` | measures it on recorded speech |
 
 ## When she makes one
@@ -183,28 +183,45 @@ noise for the breaths. The person they were for heard "the most disinterested so
 - **Hums and "oh"**: women in the [AMI meetings](https://groups.inf.ed.ac.uk/ami/corpus/), The AMI
   Consortium, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). 3,402 were measured
   and ranked from flat to lively; the melody is the one that person made. Pitch is moved to
-  her height and the average spectrum fitted to her own closed-lips "m". Five of the hums and the
-  three "oh" went through the voice converter
+  her height and, for the hums, the average spectrum fitted to her own closed-lips "m". Five of
+  the hums and every "oh" went through the voice converter
   [Seed-VC](https://github.com/Plachtaa/seed-vc) first (GPL-3.0, used as a tool, not included).
 - **Breaths**: women reading aloud, from [LJ Speech](https://keithito.com/LJ-Speech-Dataset/)
   (public domain) and reader 92 of [Hi-Fi TTS](https://www.openslr.org/109/) (Bakhturina et al.,
   CC BY 4.0). Cleaned of the room, cut, and made shorter, to just under
   0.3 s: the longer ones dragged for the person they are for. No converter.
 
-**The second batch** (mm-hm-6 to 10, mm-5 to 9, hm-4 to 8, every "oh" from oh-4 on, breath-5 to 7)
-is there so that a long talk doesn't repeat itself. The same recordings and the same steps, but
-none of it went through the converter: an "oh" gets the average spectrum of her own "oh" instead.
-Two kinds of "oh" are new, `oh.surprised` and `oh.soft` (something went wrong). They are not in
-`USED`, so nothing plays them yet.
+**The second batch** (mm-hm-6 to 10, mm-5 to 9, hm-4 to 8, breath-5 to 7, every "oh" from oh-8 on)
+is there so that a long talk doesn't repeat itself. The same recordings and the same steps; of
+these only the "oh" went through the converter. Two kinds of "oh" are new, `oh.surprised` and
+`oh.soft` (something went wrong). They are not in `USED`, so nothing plays them yet.
 
 | middle values | first 19 | second batch |
 |---|---|---|
 | "mm-hm": rating (below); pitch range | 1.15; 6.4 | 1.11; 6.5 |
 | "mm": rating | 0.91 | 0.93 |
 | "hm": rating | 1.10 | 1.05 |
-| "oh": rating | 1.29 | 1.12; surprised 1.05, soft 0.89 |
+| "oh": rating | 1.29 | 1.23; surprised 1.15, soft 0.93 |
 
 115 real "oh" have a middle rating of 0.93. A soft one is meant to be calm, so its mark says little.
+
+**"Oh" with closed lips.** The numbers oh-4 to 7, oh-soft-1 to 4 and oh-surprised-1 to 4 are gone:
+to the person they were for, most were an "mm". They had been fitted to the average spectrum of her
+own "oh" instead of being converted. Whisper large-v3, asked how much likelier "oh" is than "mm"
+(it tells 117 real "oh" from 254 real "mm" in 99 % of pairs), heard an "oh" in all twelve recordings
+and in eight of the sounds, nearly always less clearly; three or four recordings were mumbles as well. So every "oh" goes through
+the converter now, and `lips()` in the make script measures the middle of the voice: an "oh" below
+the limits stops the script and fails a test. The limits were set on the files in this table.
+
+| | 350-700 Hz over 80-350 | 700-1400 Hz over 80-350 | Whisper: "oh" over "mm" |
+|---|---|---|---|
+| oh-1 to 3, approved | 4.4 to 6.5 dB | 0.8 to 6.8 dB | 10.0 to 10.8 |
+| the twelve that are gone | -6.7 to 6.0 | -8.8 to 4.0 | -6.2 to 8.2 |
+| the eleven now | 1.6 to 6.2 | 1.9 to 8.9 | 9.7 to 11.6 |
+| her "mm" and "hm" | -13.4 to -4.3 | -16.7 to -12.7 | -8.4 to -3.9 |
+
+All twelve fail the check, as do 345 real "mm" and "hm", 90 of them also when moved up to 380 Hz. It
+is strict: of 117 real "oh", 8 pass. It says that the mouth is open, not that it sounds right.
 
 What was changed in each is in `sources.json`; the authors of the recordings don't endorse it.
 

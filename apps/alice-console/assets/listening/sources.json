@@ -1,5 +1,5 @@
 {
- "about": "Where each listening sound comes from, and what scripts/make_listening_sounds.py did to it: cut from start to end (seconds in the clip), moved to her pitch, given the colour of her voice (her closed lips, or her own \"oh\"); 'convert' means through Seed-VC first; 'longer' is how much it was stretched. The people below don't endorse this.",
+ "about": "Where each listening sound comes from, and what scripts/make_listening_sounds.py did to it: cut from start to end (seconds in the clip), moved to her pitch, given the colour of her closed lips; 'convert' means through Seed-VC first, and for an \"oh\" nothing after it; 'longer' is how much it was stretched. The people below don't endorse this.",
  "licences": {
   "ami": {
    "name": "AMI Meeting Corpus, headset microphones",
@@ -426,19 +426,7 @@
    }
   },
   {
-   "id": "oh-4",
-   "kind": "oh",
-   "corpus": "ami",
-   "shard": "train-00004-of-00042",
-   "clip": "AMI_EN2006b_H02_FEE088_0206269_0206394",
-   "speaker": "FEE088",
-   "start": 0,
-   "end": 0.655,
-   "speaker_hz": 178.2,
-   "longer": 0.9
-  },
-  {
-   "id": "oh-5",
+   "id": "oh-8",
    "kind": "oh",
    "corpus": "ami",
    "shard": "train-00017-of-00042",
@@ -447,34 +435,66 @@
    "start": 0,
    "end": 0.45,
    "speaker_hz": 142.5,
-   "longer": 1
+   "longer": 1,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.0,
+    "seed": 3
+   }
   },
   {
-   "id": "oh-6",
+   "id": "oh-9",
    "kind": "oh",
    "corpus": "ami",
-   "shard": "train-00002-of-00042",
-   "clip": "AMI_EN2004a_H01_FEE078_0057799_0058247",
-   "speaker": "FEE078",
-   "start": 0,
-   "end": 0.385,
-   "speaker_hz": 214.9,
-   "longer": 1.1
-  },
-  {
-   "id": "oh-7",
-   "kind": "oh",
-   "corpus": "ami",
-   "shard": "test-00000-of-00004",
-   "clip": "AMI_EN2002a_H02_FEO072_0181628_0181674",
+   "shard": "test-00001-of-00004",
+   "clip": "AMI_EN2002c_H01_FEO072_0106681_0106726",
    "speaker": "FEO072",
-   "start": 0,
-   "end": 0.397,
+   "start": 0.015,
+   "end": 0.45,
    "speaker_hz": 201.8,
-   "longer": 1.2
+   "longer": 1.05,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.7,
+    "seed": 1
+   }
   },
   {
-   "id": "oh-surprised-1",
+   "id": "oh-10",
+   "kind": "oh",
+   "corpus": "ami",
+   "shard": "train-00015-of-00042",
+   "clip": "AMI_ES2013c_H00_FEE049_0227091_0227226",
+   "speaker": "FEE049",
+   "start": 0.013,
+   "end": 0.369,
+   "speaker_hz": 193.4,
+   "longer": 1.2,
+   "convert": {
+    "reference": "no-way",
+    "cfg": 0.7,
+    "seed": 1
+   }
+  },
+  {
+   "id": "oh-11",
+   "kind": "oh",
+   "corpus": "ami",
+   "shard": "train-00018-of-00042",
+   "clip": "AMI_ES2016c_H03_FEE064_0184959_0185027",
+   "speaker": "FEE064",
+   "start": 0,
+   "end": 0.68,
+   "speaker_hz": 167.6,
+   "longer": 0.92,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.7,
+    "seed": 1
+   }
+  },
+  {
+   "id": "oh-surprised-5",
    "kind": "oh.surprised",
    "corpus": "ami",
    "shard": "train-00017-of-00042",
@@ -483,22 +503,32 @@
    "start": 0.017,
    "end": 0.3,
    "speaker_hz": 142.5,
-   "longer": 1.2
+   "longer": 1.1,
+   "convert": {
+    "reference": "really",
+    "cfg": 0.7,
+    "seed": 1
+   }
   },
   {
-   "id": "oh-surprised-2",
+   "id": "oh-surprised-6",
    "kind": "oh.surprised",
    "corpus": "ami",
-   "shard": "train-00002-of-00042",
-   "clip": "AMI_EN2004a_H00_FEE080_0290966_0290995",
-   "speaker": "FEE080",
-   "start": 0,
-   "end": 0.29,
-   "speaker_hz": 193.5,
-   "longer": 1.1
+   "shard": "train-00017-of-00042",
+   "clip": "AMI_ES2015c_H00_FEE057_0111541_0111572",
+   "speaker": "FEE057",
+   "start": 0.013,
+   "end": 0.31,
+   "speaker_hz": 142.5,
+   "longer": 1.1,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.7,
+    "seed": 2
+   }
   },
   {
-   "id": "oh-surprised-3",
+   "id": "oh-surprised-7",
    "kind": "oh.surprised",
    "corpus": "ami",
    "shard": "train-00005-of-00042",
@@ -507,67 +537,80 @@
    "start": 0.002,
    "end": 0.322,
    "speaker_hz": 172.0,
-   "longer": 1.1
+   "longer": 1.1,
+   "convert": {
+    "reference": "no-way",
+    "cfg": 0.7,
+    "seed": 1
+   }
   },
   {
-   "id": "oh-surprised-4",
-   "kind": "oh.surprised",
-   "corpus": "ami",
-   "shard": "train-00007-of-00042",
-   "clip": "AMI_ES2002c_H01_FEE005_0191056_0191632",
-   "speaker": "FEE005",
-   "start": 0.07,
-   "end": 0.282,
-   "speaker_hz": 207.0,
-   "longer": 1.3
-  },
-  {
-   "id": "oh-soft-1",
-   "kind": "oh.soft",
-   "corpus": "ami",
-   "shard": "train-00005-of-00042",
-   "clip": "AMI_EN2009c_H01_FEE083_0071428_0071548",
-   "speaker": "FEE083",
-   "start": 0.059,
-   "end": 0.487,
-   "speaker_hz": 172.0,
-   "longer": 1
-  },
-  {
-   "id": "oh-soft-2",
-   "kind": "oh.soft",
-   "corpus": "ami",
-   "shard": "train-00017-of-00042",
-   "clip": "AMI_ES2015c_H00_FEE057_0213284_0213436",
-   "speaker": "FEE057",
-   "start": 0,
-   "end": 0.355,
-   "speaker_hz": 142.5,
-   "longer": 1.2
-  },
-  {
-   "id": "oh-soft-3",
-   "kind": "oh.soft",
-   "corpus": "ami",
-   "shard": "train-00010-of-00042",
-   "clip": "AMI_ES2007a_H03_FEE028_0033367_0033414",
-   "speaker": "FEE028",
-   "start": 0,
-   "end": 0.47,
-   "speaker_hz": 186.1,
-   "longer": 1
-  },
-  {
-   "id": "oh-soft-4",
+   "id": "oh-soft-5",
    "kind": "oh.soft",
    "corpus": "ami",
    "shard": "validation-00000-of-00005",
-   "clip": "AMI_ES2011c_H00_FEE041_0106132_0106308",
-   "speaker": "FEE041",
-   "start": 0.152,
-   "end": 0.592,
-   "speaker_hz": 164.0,
-   "longer": 1
+   "clip": "AMI_ES2011c_H02_FEE043_0106158_0106219",
+   "speaker": "FEE043",
+   "start": 0,
+   "end": 0.61,
+   "speaker_hz": 181.6,
+   "longer": 1,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.0,
+    "seed": 3
+   }
+  },
+  {
+   "id": "oh-soft-6",
+   "kind": "oh.soft",
+   "corpus": "ami",
+   "shard": "test-00001-of-00004",
+   "clip": "AMI_EN2002c_H01_FEO072_0192590_0192624",
+   "speaker": "FEO072",
+   "start": 0,
+   "end": 0.34,
+   "speaker_hz": 201.8,
+   "longer": 1.3,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.7,
+    "seed": 2
+   }
+  },
+  {
+   "id": "oh-soft-7",
+   "kind": "oh.soft",
+   "corpus": "ami",
+   "shard": "test-00000-of-00004",
+   "clip": "AMI_EN2002c_H01_FEO072_0106524_0106641",
+   "speaker": "FEO072",
+   "start": 0,
+   "end": 0.469,
+   "speaker_hz": 201.8,
+   "longer": 1.2,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.0,
+    "seed": 2
+   }
+  },
+  {
+   "id": "oh-soft-8",
+   "kind": "oh.soft",
+   "corpus": "ami",
+   "shard": "validation-00002-of-00005",
+   "clip": "AMI_ES2011b_H01_FEE042_0151849_0151882",
+   "speaker": "FEE042",
+   "start": 0,
+   "end": 0.33,
+   "speaker_hz": 197.5,
+   "longer": 1.25,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.0,
+    "seed": 3
+   }
   },
   {
    "id": "breath-1",

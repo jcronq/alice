@@ -107,6 +107,24 @@ def test_the_files(get):
     assert all(kinds.count(k) >= 3 for k in listening.USED)
 
 
+def test_an_oh_has_open_lips(monkeypatch):
+    """The first "oh-4" and later were "mm" to the person they are for."""
+    np = pytest.importorskip("numpy")
+    monkeypatch.syspath_prepend(str(_ROOT / "apps/alice-console/scripts"))
+    make = importlib.import_module("make_listening_sounds")
+    for s in MADE["sounds"]:
+        if s["kind"] == "breath":
+            continue
+        with wave.open(str(listening.FOLDER / f"{s['id']}.wav")) as w:
+            x = np.frombuffer(w.readframes(w.getnframes()), "<i2") / 32768
+        oh = s["kind"].split(".")[0] == "oh"
+        assert make.is_open(x) == oh, (s["id"], make.lips(x))
+        if oh:      # the same with the mouth shut: what is over 400 Hz, 20 dB down
+            f = np.fft.rfft(x)
+            f[np.fft.rfftfreq(len(x), 1 / make.RATE) > 400] /= 10
+            assert not make.is_open(np.fft.irfft(f, len(x))), s["id"]
+
+
 def test_only_conversation_mode_knows_of_them():
     """Calls (private or not), text conversations, table and fireside mode have no way to them."""
     backend = _ROOT / "apps/alice-console/backend"
