@@ -598,6 +598,15 @@ def test_she_stops_at_once_and_knows_what_was_heard(house, hears, no_fillers, sp
     run(go())
 
 
+def stopping(monkeypatch, call, line):
+    """Whenever she is stopped from now on: how many seconds of what they say from now on the
+    console had heard by then. On a busy machine that sound comes late, so a clock wouldn't tell."""
+    out, n, stop = [], len(line.heard) / 100, audio.CallAudio.stop      # 10 ms each, there and back
+    monkeypatch.setattr(audio.CallAudio, "stop", lambda self: (
+        out.append(call._clock._n / audio.RATE - n), stop(self))[1])
+    return out
+
+
 @pytest.mark.parametrize("how", ["word", "words:2", "voice"])
 def test_what_stops_her_can_be_switched(house, hears, no_fillers, spoken, monkeypatch, tmp_path, how):
     monkeypatch.setattr(voice, "SETTINGS_FILE", tmp_path / "voice.json")
@@ -606,19 +615,21 @@ def test_what_stops_her_can_be_switched(house, hears, no_fillers, spoken, monkey
     async def go():
         async with house as h:
             line = await ask(h, hears, "tell me about the garden")
-            await h.speaks(" ".join(LONG))
-            await until(lambda: len(answers(spoken)) == 2)
-            await asyncio.sleep(0.1)
+            await h.speaks(" ".join(LONG * 2))
+            # In the first second any voice silences her, whatever the setting.
+            await until(lambda: len(answers(spoken)) == 2 and not h.bridge.call._just_begun)
             hears("tuesday")
+            stops, n = stopping(monkeypatch, h.bridge.call, line), len(line.heard)
             line.say(tone(1.2))
-            n, t = len(line.heard), time.monotonic()
-            await until(lambda: not line.loud, 2 if how != "words:2" else 4)
-            took = time.monotonic() - t
-            if how == "voice":
-                assert took < 0.45                                     # before any word
+            await until(lambda: stops)
+            least, most = {"voice": (0, 0.45), "word": (0.3, 2), "words:2": (0.6, 4)}[how]      # a word takes 0.3 s
+            assert least <= stops[0] < most
+            await until(lambda: not line.loud)
             if how != "words:2":
                 await until(lambda: len(h.posts) == 2)
-                assert max(line.heard[n + 200:n + 220]) < 300          # and stays quiet
+                n = max(n + 200, len(line.heard) + 10)
+                await until(lambda: len(line.heard) >= n + 20)
+                assert max(line.heard[n:n + 20]) < 300                 # and stays quiet
 
     run(go())
 
@@ -2001,7 +2012,7 @@ def test_talking_over_the_opening_she_knows_how_much_was_heard(house, hears, no_
     async def go():
         async with house as h:
             line = await she_calls(h)
-            await until(lambda: spoken)
+            await until(lambda: sum(x > 300 for x in line.heard) > 30)     # 0.3 s: a few words of it
             hears("not now I am driving")
             line.say(words("not now I am driving"))
             await until(lambda: h.posts)
@@ -2089,6 +2100,28 @@ def test_calls_left_over_from_a_crash_are_ended(house):
                 await until(lambda: not (h.folder / "call-5.sock").exists())
         finally:
             Signal.open = real
+
+    run(go())
+
+
+def test_a_call_that_begins_while_the_console_tidies_up_keeps_its_sound(house, caplog, monkeypatch):
+    """Its socket is there before anybody has heard that it rings."""
+    caplog.set_level(logging.INFO)
+    real = Signal._answer
+
+    async def just_then(self, method, p):
+        if method == "listCalls":
+            await self.line(7)
+        return await real(self, method, p)
+
+    monkeypatch.setattr(Signal, "_answer", just_then)
+
+    async def go():
+        async with house as h:
+            await until(lambda: "listening for calls" in caplog.text)      # it has tidied up
+            h.signal.event(7, "RINGING_INCOMING", number=ROBIN)
+            h.signal.path_news(7, "RINGING_INCOMING", number=ROBIN)
+            await h.answered(h.signal.lines[7])
 
     run(go())
 

@@ -217,12 +217,14 @@ class Bridge:
     async def _tidy(self) -> None:
         """Just connected: end calls nobody is attending to (left over from a
         console that crashed) and remove their sockets."""
+        # Looked for first: one that is made from now on belongs to a call that is just beginning.
+        old = list(self._folder.glob("call-*.sock"))
         for c in await self._signal.request("listCalls") or []:
             if self.call is None or c.get("callId") != self.call.call_id:
                 log.info("calls: ending a call left over from before")
                 await self._quietly("hangupCall", c.get("callId"))
         if self.call is None:
-            for p in self._folder.glob("call-*.sock"):
+            for p in old:
                 p.unlink(missing_ok=True)
 
     def _lost(self) -> None:
