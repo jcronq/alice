@@ -148,7 +148,7 @@ class CallAnswer(NullHandler):
     def elsewhere(self) -> None:
         """Something typed has joined the turn. What she writes from here on may
         be about that, and others may be listening: it is only written."""
-        if not self._elsewhere and self.mode == "call":
+        if not self._elsewhere and self.mode in ("call", "room"):
             self._elsewhere = True
             self._send(elsewhere=True)
 

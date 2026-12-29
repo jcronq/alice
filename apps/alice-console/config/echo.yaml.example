@@ -1,0 +1,14 @@
+# Old Echos that run echo-dot-assist and talk to Alice (backend/echo,
+# docs/components/echo_speakers.md). Copy to ~/.config/alice-console/echo.yaml.
+# Host-only: it says which rooms there are, so never commit the real one.
+# Read again within five seconds after a change. A mistake in it switches everything off.
+enabled: false
+echos:
+  - room: kitchen             # she is told, and may say it
+    address: 192.168.1.50     # an address of the home network, not a name; give it a fixed lease
+    # port: 16700
+    # name: Echo Dot 2 00aa11 # as the Echo calls itself; another one there is left alone
+people: []                    # ids from principals.yaml, enrolled in Config → Voice: what they say is
+                              # a normal message to her. Everybody else can only chat.
+guest_model: ""               # the quick model that chats with voices she doesn't know; "": nobody does
+follow_up_seconds: 6          # after an answer she listens so long without the wake word; 0: she doesn't

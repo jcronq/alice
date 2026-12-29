@@ -1808,7 +1808,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     )
     voice_mode = vm.group(1) if vm else None
     # A conversation by voice: her text is the answer, and what they add ends the turn.
-    calls = getattr(ctx, "_calls", None) if voice_mode in ("call", "conversation") else None
+    calls = getattr(ctx, "_calls", None) if voice_mode in ("call", "conversation", "room") else None
     on_call: Optional[CallAnswer] = None
     quick = ""
     if calls is not None:

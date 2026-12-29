@@ -224,7 +224,7 @@ def test_chat_surface_looks_up_only_the_message(turn, tmp_path):
     assert turn.contexts == ["EARLIER CHAT about the garden"]
 
 
-@pytest.mark.parametrize("mode", ["fireside", "table", "call", "unheardof"])
+@pytest.mark.parametrize("mode", ["fireside", "table", "call", "room", "unheardof"])
 def test_chat_with_others_in_the_room_gets_no_lookup(turn, tmp_path, monkeypatch, mode):
     monkeypatch.setattr("status_site.server.CHAT_VOICE_MODES", (mode,))  # whatever version wrote it
     event = _chat_surface(tmp_path, turn, voice=True, voice_mode=mode)
@@ -251,7 +251,7 @@ def test_other_persons_chat_thread_needs_permission(turn, tmp_path):
 def test_only_a_conversation_is_alone_with_her():
     """A mode this version doesn't know (another version's, an old record's)
     counts as one with others there."""
-    for mode in ("fireside", "table", "call", "unheardof"):
+    for mode in ("fireside", "table", "call", "room", "unheardof"):
         assert cue_query.is_shared_mode(mode), mode
     for mode in (None, "", "conversation"):
         assert not cue_query.is_shared_mode(mode), mode
@@ -327,7 +327,7 @@ def test_agent_acting_for_the_owner_gets_a_lookup(turn):
 
 def test_open_mic_voice_over_the_cli_gets_no_lookup(turn):
     kw = dict(transport="cli", native_id="1000", text=MESSAGE)
-    for mode in ("conversation", "table", "fireside", "call"):
+    for mode in ("conversation", "table", "fireside", "call", "room"):
         assert cue_query.for_message(turn.ctx, **kw, voice_mode=mode) is None
 
 

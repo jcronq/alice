@@ -464,7 +464,7 @@ class Bridge:
 
     async def _speak(self, req: dict[str, Any], r: asyncio.StreamReader, say: Any) -> None:
         """Alice's answer to the message from ``at``, word by word as she writes it:
-        for the call, or (``mode`` "conversation") for the browser.
+        for the call, or (``mode`` "conversation") for the browser, or ("room") for an Echo.
 
         Lines from her daemon: ``text`` (the next few letters), ``pause`` (a
         paragraph ends, or a tool is next), ``message`` (a new message of hers
@@ -473,12 +473,16 @@ class Bridge:
         chat). It gets one: ``why`` it is over and what was ``heard``. Not taken, and
         ``over``: that call has ended, so there is nobody to speak to."""
         at, row_id = str(req.get("at") or ""), str(req.get("id") or "")
-        call = self.call if req.get("mode") != "conversation" and not self._is_over(req) else None
-        if req.get("mode") == "conversation":
+        mode = req.get("mode")
+        if mode == "room":
+            call = await self._deps.room(req.get("thread") or None, at) if self._deps.room is not None else None
+        else:
+            call = self.call if mode != "conversation" and not self._is_over(req) else None
+        if mode == "conversation":
             a = self._deps.live(req.get("thread") or None, at, row_id)
         else:
             a = await call.answer(at, row_id) if call is not None else None
-        await say(ok=a is not None, **({"over": True} if a is None and req.get("mode") != "conversation" and self._is_over(req) else {}),
+        await say(ok=a is not None, **({"over": True} if a is None and mode not in ("conversation", "room") and self._is_over(req) else {}),
                   **(call.for_her(a.turn, a.private) if a is not None and call is not None else {}))
         if a is None:
             return
@@ -512,7 +516,10 @@ class Bridge:
 
         reading = asyncio.create_task(read())
         try:
-            await say(**await a.result)
+            result = await a.result
+            if mode == "room" and result["why"] == "over":     # nobody hangs up on her there: it is in the chat
+                result = {**result, "why": "said"}
+            await say(**result)
             await asyncio.wait({reading}, timeout=ANSWER_NOTED_S)
         finally:
             reading.cancel()

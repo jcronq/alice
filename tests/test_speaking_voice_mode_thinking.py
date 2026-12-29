@@ -36,6 +36,7 @@ from kernels.anthropic.kernel import AnthropicKernel, _thinking_to_sdk_dict
         ("table", "off"),
         ("fireside", "low"),
         ("call", "off"),
+        ("room", "off"),
         (None, "medium"),
         ("", "medium"),
         ("ptt", "medium"),

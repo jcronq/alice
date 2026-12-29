@@ -157,6 +157,7 @@ def thinking_for_voice_mode(voice_mode: Optional[str]) -> ThinkingLevel:
 
     * ``"conversation"`` / ``"table"`` / ``"call"`` (a Signal call) → ``"off"``
       (no extended thinking)
+    * ``"room"`` (an old smart speaker that others may hear) → ``"off"``
     * ``"text"`` (a text conversation, :mod:`.text_talk`) → ``"off"`` too: somebody waits
     * ``"fireside"`` → ``"low"``
 
@@ -164,7 +165,7 @@ def thinking_for_voice_mode(voice_mode: Optional[str]) -> ThinkingLevel:
     other transport) or an unknown value — keeps
     :data:`DEFAULT_TURN_THINKING`. Hard-coded on purpose: no config knob.
     """
-    if voice_mode in ("conversation", "table", "call", "text"):
+    if voice_mode in ("conversation", "table", "call", "room", "text"):
         return "off"
     if voice_mode == "fireside":
         return "low"

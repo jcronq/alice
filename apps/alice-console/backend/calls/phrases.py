@@ -89,9 +89,9 @@ class Phrases:
             wav = await asyncio.to_thread(voice.engines()[1].synth, sentence)
         return await asyncio.to_thread(wav_to_call, wav)
 
-    async def prepare(self, names: Iterable[str]) -> None:
-        """Have everything ready for calls with these people."""
-        want = [*(p for ps in (*FILLERS, CHECKS, (NEUTRAL,)) for p in ps),
+    async def prepare(self, names: Iterable[str], more: Iterable[str] = ()) -> None:
+        """Have everything ready for calls with these people, and what else is said often."""
+        want = [*(p for ps in (*FILLERS, CHECKS, (NEUTRAL,), more) for p in ps),
                 *(f(n) for n in sorted(set(names)) for f in (greeting, ring_back))]
         now = voice.current_voice()
         for text in want:
