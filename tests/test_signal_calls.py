@@ -1124,11 +1124,11 @@ def test_behind_the_quick_one_she_guides(phone, folder):
     asyncio.run(go())
 
 
-def test_staying_silent_is_handled_and_leaves_no_message(phone, folder):
+def test_staying_silent_is_shown_and_handled(phone, folder):
     async def go():
         async with Console(folder):
             await phone(lambda on, _k: write(on, "a1", "…"), more="voice_mode: conversation\n")
-            assert phone.chat() == [] and "answered by voice" in phone.handled()["a.md"]
+            assert [r["text"] for r in phone.chat()] == ["…"] and "answered by voice" in phone.handled()["a.md"]
             assert "missed_reply" not in phone.events
 
     asyncio.run(go())

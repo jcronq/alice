@@ -3979,9 +3979,12 @@ def _status_trace_finished(t: dict[str, Any], now: float | None = None) -> bool:
 
 
 def _parse_iso_ts(s: Any) -> float | None:
+    """The console runs on Python 3.10, whose ``fromisoformat`` takes neither ``Z`` nor an
+    offset without a colon. His messages are stamped ``-0500``, Alice's ``-05:00``."""
+    text = re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", re.sub(r"Z$", "+00:00", str(s)))
     try:
-        return datetime.fromisoformat(str(s)).timestamp()
-    except ValueError:
+        return datetime.fromisoformat(text).timestamp()
+    except (ValueError, OverflowError):
         return None
 
 
@@ -4884,27 +4887,25 @@ async def _parse_chat_post(
             str(body.get("voice_token") or "")[:64] or None)
 
 
-def _chat_sort_key(row: dict[str, Any]) -> tuple[float, int]:
-    """Parse ``at`` for sort order; fall back to end-of-list on garbage."""
+def _chat_ts(row: dict[str, Any]) -> float | None:
     at = row.get("at")
-    if isinstance(at, (int, float)):
-        return (float(at), 0)
-    if isinstance(at, str):
-        try:
-            return (datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp(), 0)
-        except Exception:
-            pass
-    return (float("inf"), 0)
+    return float(at) if isinstance(at, (int, float)) else _parse_iso_ts(at)
 
 
 def _sort_messages_chrono(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Chronological (oldest-first). status-site already emits in order,
     but an upstream pagination tweak that reversed the slice would
     silently reorder the thread — cheap belt-and-braces so the UI's
-    append-only render stays correct."""
-    out = list(msgs or [])
-    out.sort(key=_chat_sort_key)
-    return out
+    append-only render stays correct. A row without a readable time stays
+    behind the one it followed: moving all of them to the end once put
+    everything he had said below everything she had."""
+    out, last = [], float("-inf")
+    for m in msgs or []:
+        ts = _chat_ts(m)
+        last = last if ts is None else ts
+        out.append((last, m))
+    out.sort(key=lambda x: x[0])
+    return [m for _, m in out]
 
 
 # status-site returns attachment ``url`` fields like ``/chat-upload/<date>/<file>``,
