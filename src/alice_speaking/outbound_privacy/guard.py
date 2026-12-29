@@ -167,7 +167,12 @@ class PrivacyGuard:
                 f"; among others: {', '.join(names)}" if names else ""))
         record = self._record(channel)
         if record is None:
-            return _Reader(DIRECT, f"{channel.transport}:{channel.address}", "one person outside the household")
+            # An address like "a2a:895839f7-…" tells the owner nothing. Whom the running
+            # turn answers has a name, also when they aren't in the address book.
+            name = getattr(self._d, "_current_principal_display_name", None)
+            answers = channel == getattr(self._d, "_current_reply_channel", None)
+            label = name if name and answers else f"{channel.transport}:{channel.address}"
+            return _Reader(DIRECT, label, "one person outside the household")
         scope = HOUSEHOLD if record.id in self._owners() else DIRECT
         return _Reader(scope, record.display_name, record.display_name, record.id, record.display_name)
 
