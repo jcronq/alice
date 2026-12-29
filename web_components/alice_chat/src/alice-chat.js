@@ -5085,10 +5085,10 @@ export class AliceChatElement extends HTMLElement {
       if (e.button !== undefined && e.button !== 0) return;
       e.preventDefault();
       try { mic.setPointerCapture(e.pointerId); } catch {}
-      this._micPress();
+      this._micPress(e.timeStamp);
     });
-    mic.addEventListener("pointerup", (e) => { e.preventDefault(); this._micRelease(); });
-    mic.addEventListener("pointercancel", () => this._micRelease());
+    mic.addEventListener("pointerup", (e) => { e.preventDefault(); this._micRelease(e.timeStamp); });
+    mic.addEventListener("pointercancel", (e) => this._micRelease(e.timeStamp));
     mic.addEventListener("contextmenu", (e) => e.preventDefault());
     // Keyboard (Enter / Space): click with detail 0 = tap semantics.
     mic.addEventListener("click", (e) => {
@@ -5289,7 +5289,9 @@ export class AliceChatElement extends HTMLElement {
     mic.idle = setTimeout(() => { if (this._mic === mic && !this._rec && !this._conv && !this._listen) this._releaseMic(); }, MIC_WARM_MS);
   }
 
-  _micPress() {
+  // ``at``: when the finger landed, by the event's own clock. Starting a cold mic can hold up the
+  // page for longer than PTT_HOLD_MS, and a tap handled that late is still a tap.
+  _micPress(at = 0) {
     if (this._voiceBusy) return;
     // Push-to-talk takes over from conversation mode.
     if (this._conv) this._convStop("ptt");
@@ -5302,7 +5304,7 @@ export class AliceChatElement extends HTMLElement {
     if (why) { this._showComposerError(why); return; }
     this._stopSpeaking();       // barge-in
     this._unlockAudio();
-    const rec = {t0: Date.now(), latched: false, wantStop: false, mic: null, chunks: []};
+    const rec = {t0: at, latched: false, wantStop: false, mic: null, chunks: []};
     this._rec = rec;
     const attach = (mic) => {
       if (this._rec !== rec) return;
@@ -5334,10 +5336,10 @@ export class AliceChatElement extends HTMLElement {
     });
   }
 
-  _micRelease() {
+  _micRelease(at) {
     const rec = this._rec;
     if (!rec || rec.latched || rec.stopping) return;
-    if (pttReleaseAction(Date.now() - rec.t0) === "latch") {
+    if (pttReleaseAction(at - rec.t0) === "latch") {
       rec.latched = true;
       this._paintMic();
       return;

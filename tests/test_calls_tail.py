@@ -1,7 +1,6 @@
 """What the quick one knows of what was said before the call. Everything said here is invented."""
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 from datetime import datetime, timezone
