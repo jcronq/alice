@@ -317,7 +317,7 @@ def test_console_voice_says_something_before_searching(alice, tmp_path):
     assert "send a few words first" in alice.prompts[0]
 
 
-@pytest.mark.parametrize("mode", ["table", "fireside", "call", "unheardof"])
+@pytest.mark.parametrize("mode", ["table", "fireside", "call", "room", "unheardof"])
 def test_shared_voice_session(alice, tmp_path, monkeypatch, mode):
     monkeypatch.setattr("status_site.server.CHAT_VOICE_MODES", (mode,))  # whatever version wrote it
     console(alice, tmp_path, voice=True, voice_mode=mode)

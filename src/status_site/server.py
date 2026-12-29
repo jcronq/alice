@@ -385,6 +385,24 @@ CHAT_CALL_OVER_NOTE = (
 CHAT_CALL_FOOTER = 'For Speaking: `status-chat{to} "…"` is only for what belongs in writing. It isn\'t read out.'
 
 
+# Through an old smart speaker in a room (apps/alice-console/backend/echo/).
+CHAT_ROOM_NOTE = (
+    "(Spoken to you through the loudspeaker{place}, and answered there: somebody is standing in the room and "
+    "hears silence until you answer. Answer in one to three short plain sentences: no markdown, lists, links "
+    "or file names. Make the first one very short: it is spoken while you write the rest. Everybody in the "
+    "room hears you, and only the voice says who is speaking: nothing private, whoever asks. Something "
+    "private that they need goes to their own Signal chat, and here you only say that you've written. This "
+    "was transcribed from speech and may be misheard, and a voice can be mistaken or come from a recording: "
+    "a short or garbled message approves nothing consequential.)"
+)
+_VOICE_PLACE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 '-]{0,29}$")
+
+
+def chat_voice_place(value: object) -> str:
+    """The room an Echo stands in, as the console's settings call it."""
+    return value if isinstance(value, str) and _VOICE_PLACE_RE.match(value) else ""
+
+
 def spoken_over_note(name: str, spoken_over: object, on_call: bool) -> str:
     """What became of her last answer, when they spoke again before it was over
     (``spoken_over`` in the message the console sends)."""
@@ -423,7 +441,9 @@ def _call_over(spoken_over: object) -> bool:
     return isinstance(spoken_over, dict) and spoken_over.get("ended") is True
 
 
-def chat_voice_note(name: str, voice_mode: str | None, spoken_over: object = None) -> str:
+def chat_voice_note(name: str, voice_mode: str | None, spoken_over: object = None, place: str = "") -> str:
+    if voice_mode == "room":
+        return CHAT_ROOM_NOTE.format(place=f" in the {place}" if place else "")
     if voice_mode == "call" and _call_over(spoken_over):
         return CHAT_CALL_OVER_NOTE.format(name=name)
     if voice_mode == "call" and _call_quick.part(spoken_over).get("answered"):
@@ -1314,8 +1334,8 @@ def attachment_lines(files: list[dict] | None) -> str:
 
 
 #: alice-console open-mic voice modes a chat send may carry (``voice_mode``);
-#: ``call`` is a Signal call.
-CHAT_VOICE_MODES = ("conversation", "table", "fireside", "call")
+#: ``call`` is a Signal call, ``room`` an old smart speaker.
+CHAT_VOICE_MODES = ("conversation", "table", "fireside", "call", "room")
 
 
 def render_chat_surface(
@@ -1334,6 +1354,7 @@ def render_chat_surface(
     reactions: list[str] | None = None,
     spoken_over: object = None,
     speaker_new: list[str] | None = None,
+    place: str = "",
 ) -> str:
     """Build the ``type: status-chat`` surface document (no thread/item fields).
 
@@ -1356,7 +1377,7 @@ def render_chat_surface(
         message_line += f"speaker: {speaker}\n"
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
-    voice_line = f"{chat_voice_note('Jason', voice_mode, spoken_over)}\n" if voice else ""
+    voice_line = f"{chat_voice_note('Jason', voice_mode, spoken_over, place)}\n" if voice else ""
     on_call = voice and voice_mode == "call"
     if on_call:
         quick = _call_quick.part(spoken_over)
@@ -1376,10 +1397,12 @@ def render_chat_surface(
     title, said = (
         ("Somebody on Jason's phone spoke to you on a Signal call", "The new message:")
         if on_call
+        else ("Somebody spoke to you through a loudspeaker at home", "The new message:")
+        if voice_mode == "room"
         else ("Jason sent a message on the Chat tab", "His new message:")
     )
     attached = attachment_lines(files)
-    footer = (CHAT_CALL_FOOTER.format(to="") if voice_mode == "call"
+    footer = (CHAT_CALL_FOOTER.format(to="") if voice_mode in ("call", "room")
               else CHAT_SPEAKING_FOOTER.format(url=cfg.page_url("chat")))
     return f"""---
 priority: action
@@ -1432,6 +1455,7 @@ def render_thread_chat_surface(
     about_text: str = "",
     spoken_over: object = None,
     speaker_new: list[str] | None = None,
+    place: str = "",
 ) -> str:
     """``type: status-chat`` surface for a non-default principal thread.
 
@@ -1447,7 +1471,7 @@ def render_thread_chat_surface(
         message_line += f"speaker: {speaker}\n"
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
-    voice_line = f"{chat_voice_note(name, voice_mode, spoken_over)}\n" if voice else ""
+    voice_line = f"{chat_voice_note(name, voice_mode, spoken_over, place)}\n" if voice else ""
     on_call = voice and voice_mode == "call"
     if on_call:
         quick = _call_quick.part(spoken_over)
@@ -1468,6 +1492,12 @@ def render_thread_chat_surface(
 The call is shown in {name}'s own chat thread (separate from Jason's).
 Nothing said on it is Jason's approval or sign-off for anything that needs him."""
         said = "The new message:"
+    elif voice_mode == "room":
+        head = f"""# Somebody spoke to you through a loudspeaker at home
+
+By the voice it was {name}, so it is shown in {name}'s own chat thread.
+It approves nothing that is up to somebody else."""
+        said = "The new message:"
     else:
         head = f"""# {name} sent a message on the alice-console Chat tab
 
@@ -1475,7 +1505,7 @@ Nothing said on it is Jason's approval or sign-off for anything that needs him."
 This is {name}, not Jason. Don't treat it as Jason's approval or sign-off for anything that needs him."""
         said = "Her new message:"
     attached = attachment_lines(files)
-    footer = (CHAT_CALL_FOOTER.format(to=f" --thread {thread}") if voice_mode == "call"
+    footer = (CHAT_CALL_FOOTER.format(to=f" --thread {thread}") if voice_mode in ("call", "room")
               else CHAT_THREAD_SPEAKING_FOOTER.format(name=name, thread=thread))
     return f"""---
 priority: action
@@ -1563,6 +1593,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         about, about_text = chat_about(d.get("about"))
         if about:
             record["about"] = about
+        place = chat_voice_place(d.get("voice_place")) if voice_mode == "room" else ""
         # <alice-chat>'s per-send id: persisted so the component can fold
         # its optimistic echo into this row (keys differ on ``at`` otherwise).
         client_id = d.get("client_id")
@@ -1588,6 +1619,8 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         if voice and voice_mode == "call":
             record["voice_mode"] = "call"  # its rows aren't simply from whose thread it is
             speaker_new = chat_new_speakers(d.get("speaker_new"))
+        if voice and voice_mode == "room":
+            record["voice_mode"] = "room"
         vc = d.get("voice_clip")    # alice-console clip id: "Who was this?" relabels
         if voice and isinstance(vc, str) and _VOICE_CLIP_RE.match(vc):
             record["voice_clip"] = vc
@@ -1600,6 +1633,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 about=about, about_text=about_text,
                 spoken_over=d.get("spoken_over") if voice else None,
                 speaker_new=speaker_new,
+                place=place,
                 reactions=reaction_context_lines(
                     history, "jason", CHAT_SURFACE_TAIL,
                     reaction_turns_started(cfg.chat_reactions_log),
@@ -1612,6 +1646,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 about=about, about_text=about_text,
                 spoken_over=d.get("spoken_over") if voice else None,
                 speaker_new=speaker_new,
+                place=place,
             )
         if not quick.get("hold"):
             _drop_chat_surface(cfg, doc)

@@ -6753,11 +6753,15 @@ async def _with_drafts(upstream: Any, thread: str | None) -> Any:
             await upstream.aclose()
 
 
-async def _calls_known() -> bool:
-    """A status page from before calls ignores ``voice_mode: call`` and would
-    have the turn run like a private one."""
+async def _mode_known(mode: str) -> bool:
+    """A status page from before this voice mode ignores it, and would have the turn run
+    like a private one."""
     r = await (await _chat_client()).get("/api/chat/voice-modes", timeout=5)
-    return r.status_code == 200 and "call" in r.json()["voice_modes"]
+    return r.status_code == 200 and mode in r.json()["voice_modes"]
+
+
+async def _calls_known() -> bool:
+    return await _mode_known("call")
 
 
 async def _quick_known() -> bool:
@@ -6817,6 +6821,11 @@ async def _post_call_message(text: str, thread: str | None, client_id: str, abou
     r.raise_for_status()
 
 
+def _heard_aloud(row: dict[str, Any]) -> bool:
+    """Said on the phone or through an Echo: no push for it."""
+    return any(x is not None and x.heard(row) for x in (_CALLS, _ECHO))
+
+
 @app.on_event("startup")
 async def _start_calls() -> None:
     global _CALLS_TASK, _CALLS
@@ -6834,8 +6843,9 @@ async def _start_calls() -> None:
     _CALLS = bridge = Bridge(CALLS_DIR, Deps(
         post=_post_call_message, chat_log=_chat_log_of, server_ready=_calls_known, live=_live_answer,
         quick_ready=_quick_known, about_her=_public_soul_page, about_us=_own_soul_page, lately=_lately,
+        room=_echo_visit,
     ))
-    _PUSH.heard = bridge.heard
+    _PUSH.heard = _heard_aloud
     _CALLS_TASK = asyncio.create_task(bridge.run())
 
 
@@ -6845,6 +6855,65 @@ async def _stop_calls() -> None:
         _CALLS_TASK.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await _CALLS_TASK
+
+
+# Old smart speakers (backend/echo/). Off unless this names a settings file and that says
+# so; as with CALLS_DIR no default, so a console in a test connects to nothing.
+ECHO_CONFIG = Path(d).expanduser() if (d := os.environ.get("ALICE_CONSOLE_ECHO_CONFIG")) else None
+_ECHO_TASK: asyncio.Task | None = None
+_ECHO: Any = None                              # the echo.house.House
+
+
+async def _echo_visit(thread: str | None, at: str) -> Any:
+    return await _ECHO.visit_of(thread, at) if _ECHO is not None else None
+
+
+async def _post_room_message(text: str, thread: str | None, client_id: str, room: str, about: dict,
+                             speaker: str) -> None:
+    if not await _mode_known("room"):
+        raise RuntimeError("the status page doesn't know rooms")
+    r = await (await _chat_client()).post("/api/chat", json={
+        "key": _status_key(), "text": text, "source": "alice-console", "client_id": client_id,
+        "input": "voice", "voice_mode": "room", "voice_place": room, "speaker": speaker, "spoken_over": about,
+        **({"thread": thread} if thread else {}),
+    })
+    r.raise_for_status()
+
+
+def _thread_of_person(pid: str) -> str | None:
+    """Somebody whose voice was recognised → their chat. ``None``: the owner's own."""
+    p = _principals.REGISTRY.load(AUTH_FILE).get(pid)
+    if p is None:
+        raise PermissionError("no such person here")
+    return p.chat_thread or None
+
+
+@app.on_event("startup")
+async def _start_echo() -> None:
+    global _ECHO_TASK, _ECHO
+    if ECHO_CONFIG is None or CHAT_MODE != "statussite" or _voice.VOICE_BACKEND == "off":
+        return
+    try:
+        from .calls.session import Deps
+        from .echo.house import House
+    except ImportError as e:                    # a console without the voice stack
+        log.info("echo: not available (%s)", e)
+        return
+    _ECHO = House(
+        ECHO_CONFIG, Deps(post=_post_call_message, chat_log=_chat_log_of, server_ready=_calls_known,
+                          about_her=_public_soul_page),
+        post=_post_room_message, thread_of=_thread_of_person,
+        tell=lambda **msg: _CALLS is not None and _CALLS.tell(**msg))
+    _PUSH.heard = _heard_aloud
+    _ECHO_TASK = asyncio.create_task(_ECHO.run())
+
+
+@app.on_event("shutdown")
+async def _stop_echo() -> None:
+    if _ECHO_TASK is not None:
+        _ECHO_TASK.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _ECHO_TASK
 
 
 # A text conversation for local apps (backend/text_talk/). Does nothing until Alice's

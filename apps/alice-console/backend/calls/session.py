@@ -99,6 +99,8 @@ class Deps:
     #: does the server that ``post`` talks to know what a call is? One that
     #: doesn't would answer with private notes, on what may be a loudspeaker
     server_ready: Callable[[], Awaitable[bool]]
+    #: thread, message → the conversation at an Echo in which that was said (backend/echo)
+    room: "Callable[[str | None, str], Awaitable[Call | None]] | None" = None
     #: an answer for the browser's conversation mode begins: thread, message, id of the answer
     live: Callable[["str | None", str, str], "Draft | None"] = lambda _thread, _at, _id: None
     #: the quick one (calls/duo.py): model, instructions, the call so far → her words
@@ -333,7 +335,7 @@ class Call:
                 self.go_private()
             self._audio = await CallAudio.connect(self._audio_path(self._connected.result()))
             self._listening = self._spawn(self._listen(), self._ears)
-            self._spawn(self._read_chat(), self._ears)
+            self._spawn(self._read_chat(self.who.thread), self._ears)
             for part in (self._speak(), self._mind()):
                 self._spawn(part)
             if self.duo is not None:
@@ -689,8 +691,7 @@ class Call:
             with tempfile.NamedTemporaryFile(suffix=".wav", dir=_SHM, delete=False) as tmp:
                 path = Path(tmp.name)
                 tmp.write(voice.wav_bytes(s.audio(), STT_RATE))
-            judge = functools.partial(self._voices.judge, sentence=s.id, heard=so_far)      # it may come again, longer
-            res = await voice.transcribe_file(path, ".wav", path.stat().st_size, '{"mode": "call"}', judge)
+            res = await self._recognise(path, s.id, so_far)
             # Lines by speaker stay as they were written: only then do they count as the recogniser's.
             if res.get("text") and (res.get("speaker") or {}).get("speaker") != "multiple":
                 res["text"] = her_name(res["text"])
@@ -702,6 +703,11 @@ class Call:
             if path is not None:
                 for x in (path, path.with_name(f"{path.stem}-speech.wav")):
                     x.unlink(missing_ok=True)
+
+    async def _recognise(self, path: Path, sentence: str, heard: int) -> dict[str, Any]:
+        """The words, and whose voice it is. The same sentence may come again, longer."""
+        judge = functools.partial(self._voices.judge, sentence=sentence, heard=heard)
+        return await voice.transcribe_file(path, ".wav", path.stat().st_size, '{"mode": "call"}', judge)
 
     async def _do(self, effects: list[dict[str, Any]]) -> None:
         """Carry out what the turn machine decided."""
@@ -982,8 +988,8 @@ class Call:
             self.said.add(a.id)
         a.settle(why)
 
-    async def _read_chat(self) -> None:
-        async for row in new_rows(self._deps.chat_log(self.who.thread)):
+    async def _read_chat(self, thread: "str | None") -> None:
+        async for row in new_rows(self._deps.chat_log(thread)):
             at = str(row.get("at"))
             if row.get("from") != "alice":
                 turn = self._turn_of.get(str(row.get("client_id") or ""))

@@ -429,6 +429,13 @@ bubble in place for a normal one, so there's never a second bubble.
 until Alice's daemon says who may call; needs `node` on the host and the `statussite`
 backend, so aimax1 only. [How it works](../../docs/components/signal_calls.md).
 
+## Old Echos as her ears and voice
+
+`backend/echo/`: the same conversation with an Echo that runs echo-dot-assist, over Wyoming. Off
+until `~/.config/alice-console/echo.yaml` says `enabled: true`. `scripts/echo_sim.py` is a simulated
+Echo, `scripts/echo_try.py` tries a real or simulated one without touching the console that runs.
+[How it works, and what is weak](../../docs/components/echo_speakers.md).
+
 ## Voice mode (push-to-talk + spoken replies)
 
 The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat voice-url="/api/voice">`.

@@ -484,7 +484,7 @@ def test_tools_only_when_calls_are_on(cfg):
 
 
 @pytest.mark.parametrize("mode, stopped, asks", [("call", False, True), ("call", True, False),
-                                                 ("conversation", False, False), (None, False, False)])
+                                                 ("conversation", False, False), ("room", False, False), (None, False, False)])
 def test_a_voice_is_only_learned_in_a_turn_on_what_was_said_on_the_phone(folder, mode, stopped, asks):
     async def go():
         calls = make(folder)
@@ -1172,6 +1172,23 @@ def test_the_browsers_conversation_mode_gets_the_same(phone, alice, folder):
             await phone(cut, name="b.md", more="voice_mode: conversation\n")
             assert phone.chat()[0]["text"] == "The front …" and "turn_interrupted" in phone.events
         alice._calls.close()
+
+    asyncio.run(go())
+
+
+def test_through_an_echo_she_answers_the_same_way(phone, alice, folder):
+    """An old smart speaker (apps/alice-console/backend/echo): others hear it."""
+    async def act(on, kernel):
+        await write(on, "a1", "The lights are off.")
+        alice._calls.typed_joined()                                # from here on it may be about something private
+        await write(on, "a2", "Your test results came.")
+
+    async def go():
+        async with Console(folder) as c:
+            k = await phone(act, more="voice_mode: room\n")
+            assert c.asked[0]["mode"] == "room" and c.text == "The lights are off."
+            assert "waiting and listening" in k.prompt and "on the line" not in k.prompt
+            assert phone.chat()[0]["text"] == "The lights are off. Your test results came."
 
     asyncio.run(go())
 

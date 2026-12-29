@@ -69,6 +69,8 @@ def without_lead(x: np.ndarray) -> np.ndarray:
 
 
 class CallAudio:
+    lead_s = LEAD_S
+
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._r, self._w = reader, writer
         self._stop = asyncio.Event()
@@ -107,7 +109,7 @@ class CallAudio:
                 else:
                     if self._start + self.sent / RATE < now - 0.01 and not first:
                         self._start = now - self.sent / RATE     # held up: go on from here, don't rush
-                    upto = min(len(pcm), int((now - self._start + LEAD_S) * RATE))
+                    upto = min(len(pcm), int((now - self._start + self.lead_s) * RATE))
                     if upto > self.sent:
                         self._write(self._louder(pcm[self.sent:upto]))
                         self.sent = upto
