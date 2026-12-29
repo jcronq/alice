@@ -20,7 +20,8 @@ websockets = pytest.importorskip("websockets")
 uvicorn = pytest.importorskip("uvicorn")
 
 from tests.test_alice_console_calls import (  # noqa: E402,F401
-    KATES, ROBIN, ROBINS, House, enrolled, house, run, session, tone, until, voice)
+    KATES, ROBIN, ROBINS, House, enrolled, hears, house, no_fillers, run, session, tone, until, voice,
+    words)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apps" / "alice-console" / "scripts"))
 from backend import listening  # noqa: E402
@@ -142,25 +143,30 @@ def test_it_is_for_whom_it_is_switched_on(house):
     run(go())
 
 
-def test_talking_over_her_and_tapping_stop(house):
+def test_talking_over_her_and_tapping_stop(house, hears, no_fillers):
     async def go():
         house.reply = " ".join(["This is one of many long sentences that she has to say today."] * 12)
         async with Desk(house) as d:
             c = await d.client()
-            c.say(mic(1.6))
+
+            def say(text):
+                hears(text)
+                c.say(words(text)[::3].tobytes())
+
+            say("how was your day")
             await until(lambda: c.loud)
-            await asyncio.sleep(0.5)           # together with her first sound, loudness alone takes it for her echo
+            await asyncio.sleep(0.5)
             c.mark()
-            c.say(mic(3.0))
-            await until(lambda: "stop" in c.first, 8)
-            await until(lambda: len(d.h.posts) >= 2 and d.talk()._speaking and c.loud)
-            n = len(d.h.posts)
+            say("no wait what about the garage")
+            await until(lambda: "stop" in c.first, 4)
+            await until(lambda: len(d.h.posts) == 2 and d.talk()._speaking and c.loud)
+            assert d.h.about[1]["heard"].endswith("…")
             await c.tell(type="stop")
             await asyncio.sleep(0.4)
             assert not c.loud
             await until(lambda: c.states[-1] == "listening")
             await asyncio.sleep(1)
-            assert not c.loud and len(d.h.posts) == n
+            assert not c.loud and len(d.h.posts) == 2
 
     run(go())
 
