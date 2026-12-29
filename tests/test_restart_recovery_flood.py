@@ -106,6 +106,8 @@ async def test_background_task_completion_turn_retires_mid_turn_records(
     stub = _MidTurnDaemon(tmp_path / "store")
     channel = ChannelRef(transport="signal", address="+1435", durable=True)
     follow_up = _signal_event("also dim the lights", time.time())
+    requeued: list[Any] = []
+    stub.signal_transport = types.SimpleNamespace(requeue=requeued.extend)
 
     async def _run_turn(prompt: str, **kw: Any) -> None:
         assert stub.divert_to_mid_turn(channel, "also dim the lights", follow_up)
@@ -125,7 +127,10 @@ async def test_background_task_completion_turn_retires_mid_turn_records(
     )
     await dispatch_mod.handle_background_task_complete(stub, event)
     assert stub._mid_turn_store.load_all() == []
-    assert stub._queue.items == [follow_up]  # undelivered → next turn
+    # Undelivered → next turn, on Signal's own queue: the dispatcher's
+    # has no handler for it.
+    assert requeued == [follow_up]
+    assert stub._queue.items == []
     assert stub._current_reply_channel is None
 
 
