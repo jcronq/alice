@@ -15,6 +15,8 @@ Environment=ALICE_CONSOLE_PORT=8089
 Environment=ALICE_CONSOLE_HOME_PROXY_PORT=8088
 # Signal calls. Only here, so that no console started by hand gets at them.
 Environment=ALICE_CONSOLE_CALLS_DIR=%h/.local/state/alice/calls
+# The same for text conversations with local apps.
+Environment=ALICE_CONSOLE_TEXT_DIR=%h/.local/state/alice/text
 EnvironmentFile=-%h/.config/alice-console/console.env
 WorkingDirectory=@ROOT@/apps/alice-console
 # backend/serve.py = uvicorn on two listeners: 0.0.0.0:$ALICE_CONSOLE_PORT

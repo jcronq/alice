@@ -45,6 +45,10 @@ take her out of group chats. Alice on Claude was not affected.
   call she may. It ends with the call, when you text "earbuds out", or as soon as she hears
   a voice that isn't yours. List who may under `"private"` in `speaking.calls`; they have to be
   enrolled under Config → Voice. See `docs/components/signal_calls.md`.
+- **A text conversation for local apps (off).** A program on the same machine can hold a live
+  conversation in writing between you and Alice, with answers within about a second, while she
+  stands behind them as on a call. Switch it on under `speaking.text_talk`; see
+  `docs/components/text_talk.md`.
 - **No more apology after "call me".** When you ask on Signal to be called and she rings you, that
   counts as her answer.
 - **Safe updates.** `alice-update` shows what changed, asks, backs up, updates,

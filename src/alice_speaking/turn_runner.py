@@ -156,13 +156,14 @@ def thinking_for_voice_mode(voice_mode: Optional[str]) -> ThinkingLevel:
 
     * ``"conversation"`` / ``"table"`` / ``"call"`` (a Signal call) → ``"off"``
       (no extended thinking)
+    * ``"text"`` (a text conversation, :mod:`.text_talk`) → ``"off"`` too: somebody waits
     * ``"counselor"`` → ``"low"``
 
     Anything else — ``None`` (typed chat, push-to-talk, Signal, every
     other transport) or an unknown value — keeps
     :data:`DEFAULT_TURN_THINKING`. Hard-coded on purpose: no config knob.
     """
-    if voice_mode in ("conversation", "table", "call"):
+    if voice_mode in ("conversation", "table", "call", "text"):
         return "off"
     if voice_mode == "counselor":
         return "low"
@@ -487,7 +488,8 @@ class TurnRunner:
 
     @property
     def _private(self) -> bool:
-        """The turn is for somebody alone on the phone: no words of it in logs or status."""
+        """The turn is for somebody alone with her, on the phone or in a text conversation: no
+        words of it in logs or status."""
         return getattr(getattr(self, "_on_call", None), "private", False)
 
     @property
@@ -1223,7 +1225,7 @@ class TurnRunner:
                     cue_ctx.text + "\n\n" + (self._pending_preamble or "")
                 )
         if cue_query and not cue_query.stranger and not silent:
-            prompt = self._with_search_note(prompt, voice=voice_mode is not None)
+            prompt = self._with_search_note(prompt, voice=voice_mode not in (None, "text"))
         final_prompt = self.compose_prompt(
             self._with_soul_page(prompt, audience, silent=silent)
         )

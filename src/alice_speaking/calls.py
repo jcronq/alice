@@ -46,11 +46,12 @@ from typing import Any, Callable, Optional
 
 from core.config.model_aliases import resolve_model
 
+from . import text_talk
 from .call_answer import CallAnswer, put_in_chat
 from .call_director import Direction, private_texts
 from .call_minutes import CallMinutes
 from .call_over import Afterwards, drop_unheard
-from .call_private import Private, is_on_the_phone, people as private_people
+from .call_private import JOB, Private, is_on_the_phone, people as private_people
 from .domain.principals import AddressBook, PrincipalRecord
 from .pipeline.quiet_hours import is_quiet_hours
 from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS
@@ -299,7 +300,7 @@ class Calls:
                 self._answering.stopped.set()
         elif op == "careful":
             # Private mode has ended in the middle of a turn: no notes for the rest of it.
-            if self._answering is not None:
+            if self._answering is not None and self._answering.mode == "call":
                 self._answering.private_over = True
         elif op == "said":
             # The quick one said this in her name.
@@ -354,9 +355,19 @@ class Calls:
             a.stopped.set()
         return a
 
+    def answering(self, a: CallAnswer) -> None:
+        """The running turn's answer is this one: a text conversation's (:mod:`.text_talk`)."""
+        self._answering = a
+
+    @property
+    def private_job(self) -> str:
+        """What a job is called that is started in a private turn."""
+        return JOB if self._answering is None or self._answering.mode != text_talk.KIND else text_talk.JOB
+
     @property
     def private_turn(self) -> bool:
-        """Is this turn, or was it when it began, one for somebody who is alone on the phone?"""
+        """Is this turn, or was it when it began, one for somebody who is alone with her, on the
+        phone or in writing?"""
         return self._answering is not None and self._answering.private
 
     @property

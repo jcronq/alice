@@ -60,14 +60,15 @@ from core.kernel import KernelSpec, make_kernel
 from claude_agent_sdk import HookMatcher
 from . import _dispatch as _dispatch_module
 from . import auto_fix as auto_fix_module
-from . import call_private as call_private_module
 from . import calls as calls_module
 from .call_answer import CallAnswer
 from . import cron_hook as cron_hook_module
 from . import factory as factory_module
 from . import signal_group as signal_group_module
+from . import signal_outbound as signal_outbound_module
 from . import silent_ack as silent_ack_module
 from . import stage_run_client as stage_run_client_module
+from . import text_talk as text_talk_module
 from . import tools as tools_module
 from . import worker_markers as worker_markers_module
 from . import worker_report as worker_report_module
@@ -209,7 +210,8 @@ def _conversation_only(daemon: Any) -> bool:
 
 
 def _private_call(daemon: Any) -> bool:
-    """True during a turn for somebody who is alone on the phone (:mod:`.call_private`)."""
+    """True during a turn for somebody who is alone with her, on the phone
+    (:mod:`.call_private`) or in a text conversation (:mod:`.text_talk`)."""
     calls = getattr(daemon, "_calls", None)
     return calls is not None and calls.private_turn is True
 
@@ -371,6 +373,16 @@ class SpeakingDaemon:
             surface_dir=cfg.mind_dir / "inner" / "surface",
         )
         self._calls.write_policy()
+        # Text conversations with programs on this machine, in the same way.
+        self._text_talks = text_talk_module.TextTalks(
+            folder=cfg.state_dir.parent / "text",
+            speaking=cfg.speaking,
+            book=self.address_book,
+            calls=self._calls,
+            turn_log=cfg.turn_log_path,
+            outbound=signal_outbound_module.DEFAULT_LOG_PATH,
+        )
+        self._text_talks.write_policy()
         calls_on = calls_module.enabled(cfg.speaking)
         self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = (
             tools_module.build(
@@ -810,6 +822,7 @@ class SpeakingDaemon:
             idle_flush_source=self._idle_flush_source,
         )
         self._registry.register_internal(self._calls.minutes)
+        self._registry.register_internal(self._text_talks)
         # Phase 6a of plan 01: outbound dispatch + quiet-queue
         # routing + canonical send-event emission live in
         # :class:`OutboxRouter`. Daemon's ``_send_message`` becomes
@@ -1728,6 +1741,8 @@ class SpeakingDaemon:
             changed_keys.append("signal_groups")
         if "calls" in changes and getattr(self, "_calls", None) is not None:
             self._calls.write_policy()
+        if "text_talk" in changes and getattr(self, "_text_talks", None) is not None:
+            self._text_talks.write_policy()
         log.info(
             "config reloaded (changes: %s)", changed_keys or "none observed"
         )
@@ -2381,6 +2396,8 @@ class SpeakingDaemon:
         )
         if not refusal and _private_call(self):
             refusal = self._calls.private.refuse(tool_name, input_data.get("tool_input"))
+        if not refusal and getattr(self, "_text_talks", None) is not None:
+            refusal = self._text_talks.refuse(tool_name, input_data.get("tool_input"))
         if refusal:
             return {
                 "hookSpecificOutput": {
@@ -2466,7 +2483,7 @@ class SpeakingDaemon:
         audience = getattr(self, "_turn_audience", None)
         if _private_call(self):
             # Its end is a turn of its own, when the call may long be careful or over.
-            description, may_look_up, may_search = call_private_module.JOB, False, False
+            description, may_look_up, may_search = self._calls.private_job, False, False
             audience = soul_module.PUBLIC if audience is not None else None
         asked_by = getattr(getattr(self, "_calls", None), "asker", None)
         principal = self._current_principal_display_name or "?"
@@ -2697,7 +2714,7 @@ class SpeakingDaemon:
         audience = getattr(self, "_turn_audience", None)
         if _private_call(self):
             # Its end is a turn of its own, when the call may long be careful or over.
-            description, may_look_up, may_search = call_private_module.JOB, False, False
+            description, may_look_up, may_search = self._calls.private_job, False, False
             audience = soul_module.PUBLIC if audience is not None else None
         asked_by = getattr(getattr(self, "_calls", None), "asker", None)
         principal = self._current_principal_display_name or "?"
@@ -3317,7 +3334,7 @@ class SpeakingDaemon:
             channel.transport in ("cli", "a2a", "viewer-chat", "modern-mud")
             or emergency
             or self._current_turn_kind
-            in ("signal", "discord", "gmail", "cli", "a2a", "viewer-chat", "modern-mud")
+            in ("signal", "discord", "gmail", "cli", "a2a", "viewer-chat", "modern-mud", text_talk_module.KIND)
             or bool(attachments)
         )
         # To somebody who has just hung up: they are awake, and it is nowhere else.

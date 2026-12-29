@@ -18,6 +18,7 @@ os.environ.setdefault("ALICE_TRUSTED_AUTHORS", "jcronq")
 os.environ.setdefault("ALICE_BUG_FIX_TRUSTED_REPORTERS", "cronqj")
 # A console started by a test must not attend to this machine's real phone calls.
 os.environ.pop("ALICE_CONSOLE_CALLS_DIR", None)
+os.environ.pop("ALICE_CONSOLE_TEXT_DIR", None)
 
 from alice_speaking.infra.config import Config, SPEAKING_DEFAULTS
 from alice_speaking.domain.principals import (
@@ -53,6 +54,22 @@ def _no_live_calls_folder(monkeypatch):
         init(self, folder=folder, **kw)
 
     monkeypatch.setattr(calls.Calls, "__init__", checked)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_live_text_folder(monkeypatch):
+    """The same for text conversations, and her real messages are never read."""
+    from alice_speaking import signal_outbound, text_talk
+
+    live = {pathlib.Path("/state/text"), pathlib.Path.home() / ".local/state/alice/text"}
+    init = text_talk.TextTalks.__init__
+
+    def checked(self, *, folder, outbound=None, **kw):
+        assert pathlib.Path(folder).resolve() not in {p.resolve() for p in live}, "a test on the live text folder"
+        init(self, folder=folder, outbound=None if outbound == signal_outbound.DEFAULT_LOG_PATH else outbound, **kw)
+
+    monkeypatch.setattr(text_talk.TextTalks, "__init__", checked)
     yield
 
 

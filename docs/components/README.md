@@ -7,6 +7,7 @@ Per-package documentation. One file per top-level package under `src/alice_*`. T
 - `alice_speaking.md` — the Speaking hemisphere (user-facing daemon, turn handling, MCP tooling).
 - `alice_thinking.md` — the Thinking hemisphere (background reasoning, vault grooming, wake loop).
 - `signal_calls.md` — voice calls on Signal: how they work, switching them on, licence.
+- `text_talk.md` — a text conversation for local apps: protocol, settings, what stays private.
 - `sm.md` — the idea state machine.
 - `status_site` — Jason's status page + per-item threads; design doc at [`../designs/status-site.md`](../designs/status-site.md).
 - `watchers.md` — repository / event watchers that surface work to Thinking and Speaking.

@@ -36,6 +36,7 @@ READ_BYTES = 1 << 19         # of each log, from the end
 
 class Direction(CallAnswer):
     op = "direct"
+    max_page = MAX_PAGE
 
     def __init__(self, *, owed: bool, private: Callable[[], set[str]], **about: Any) -> None:
         super().__init__(**about)
@@ -71,7 +72,7 @@ class Direction(CallAnswer):
             if clean.split() != what.split():
                 log.warning("calls: part of a %s repeated another conversation and was left out", kind)
             if clean or kind == "page":
-                self._send(**{kind: clean[:MAX_PAGE]})
+                self._send(**{kind: clean[:self.max_page]})
 
     def _speak(self, text: str) -> None:
         if not self.private and not (text := self.clean(text)):

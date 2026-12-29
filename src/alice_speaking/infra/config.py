@@ -169,6 +169,16 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
             "timezone": "America/New_York",
         },
     },
+    # Text conversations for programs on this machine, quick answers included. Off
+    # until there is a socket (in a folder of its own, best under /run/user/<uid>)
+    # and somebody listed by principal id. ``numbers``: the names an app may send,
+    # and the change that wakes her. See docs/components/text_talk.md.
+    "text_talk": {
+        "socket": "",
+        "allow": [],
+        "quick": True,
+        "numbers": {},
+    },
     # Soul pages: short texts in the mind (``soul/``) about who Alice is and
     # how she is with whoever she is talking to, which she keeps up herself.
     # Hot-reloadable. New minds switch it on in their alice.config.json; off

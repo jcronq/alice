@@ -186,16 +186,20 @@ class Private:
 
     def refuse(self, tool: str, given: Any) -> str:
         """Why this tool call may not go ahead in a private turn, or ""."""
-        if not self._calls.private_turn or not isinstance(given, dict):
+        if not self._calls.private_turn:
             return ""
-        name = tool.rsplit("__", 1)[-1]
-        if name in _NOTES:
-            text = " ".join(str(v) for v in _texts(given))
-        elif name == "Bash" and _WRITES.search(str(given.get("command"))):
-            text = str(given["command"])
-        else:
-            return ""
+        text = noted_text(tool, given)
         return _REFUSED if (self._hers.keys() - self._theirs.keys()) & set(_runs(text)) else ""
+
+
+def noted_text(tool: str, given: Any) -> str:
+    """What this tool call would write into a note, a file or the console; "" if it doesn't."""
+    if not isinstance(given, dict):
+        return ""
+    name = tool.rsplit("__", 1)[-1]
+    if name in _NOTES:
+        return " ".join(str(v) for v in _texts(given))
+    return str(given["command"]) if name == "Bash" and _WRITES.search(str(given.get("command"))) else ""
 
 
 def _texts(given: Any) -> Iterable[str]:
