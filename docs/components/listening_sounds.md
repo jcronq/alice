@@ -61,7 +61,38 @@ only the breath before an answer. Lists miss things: "I've had it with him" pass
 
 ## Measured
 
-NUMBERS
+Real speech from the AMI meetings (CC BY 4.0) through the real voice detection, turn machine,
+recogniser and this module, on a virtual clock (`listening_replay.mjs`). Rules and guards were
+chosen on 329 turns; the placing below is from 154 others (50 minutes, 28 speakers). The guard
+against the echo was refined once more on these 154, so for it they are not unseen.
+
+| in 50 min of long turns | these rules | a hum in every pause of 0.4 s (first 25 min) |
+|---|---|---|
+| hums | 21, one in 2.4 min | 167, 6.8 a minute |
+| began while he was speaking | 1 (5 %) | 21 (13 %) |
+| touched his speech at some point | 6 (29 %) | 80 (48 %) |
+| came at what was the end of his turn | 2 (10 %) | 24 (14 %) |
+
+Both of those two were unfinished sentences ("…that can be in the") that he never went on with.
+Of 138 "hm" after a message, 11 met him speaking again, in meetings where others answer.
+
+Against the same turns without sounds, earbuds (no echo), 154 turns: every message word for word
+the same, sent at the same moment, no interruption more or fewer.
+
+With an echo in the microphone, 78 turns, 3,282 words. Her speech is taken to come back at about
+-50 dBFS after the browser's echo cancelling, so a hum at -60.
+
+| echo of a hum | turns with another transcript | turns whose end moved | hums of hers in his text | interruptions |
+|---|---|---|---|---|
+| -60 dBFS | 5 | 4 | 0 | 0 |
+| -50 dBFS | 7 | 1 | 0 | +2 |
+| -40 dBFS | 6 | 5 | 0 | -1 |
+| no sounds, but an inaudible hiss (-70 dBFS) | 41 | 18 | - | -2 |
+
+The last row is the yardstick: the recogniser changes its mind about unclear words for next to
+nothing, more often than for her hums. The interruptions are his own words over her answers.
+
+Not measured: a real iPhone, real AirPods, a real loudspeaker in a real room, his voice.
 
 ## What people do
 
