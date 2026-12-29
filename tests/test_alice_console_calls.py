@@ -2369,3 +2369,110 @@ def test_words_nobody_answered_yet_keep_their_voice_and_the_greeting(house, enro
     run(go())
     assert house.voices == [{"speaker": "kate", "speaker_new": "kate"}, {"speaker": "robin", "speaker_new": "kate"}]
     assert house.about[1]["before_by"] == ["kate"]
+
+
+# -- the folder belongs to one console ---------------------------------------
+
+
+@pytest.mark.parametrize("how", ["deleted", "replaced"])
+def test_a_lost_socket_is_made_again(house, caplog, how):
+    """Something else has deleted bridge.sock, or put its own there."""
+    path = house.folder / "bridge.sock"
+
+    async def go():
+        async with house as h:
+            await until(path.exists)
+            mine = h.bridge._socket_id
+            path.unlink()
+            if how == "replaced":
+                other = socket.socket(socket.AF_UNIX)
+                other.bind(str(path))
+            await until(lambda: h.bridge._socket_id not in (None, mine))
+            assert (await h.request(op="hang_up"))[0] == {"ok": False}
+            assert len(h.signal.did("subscribeCallEvents")) == 1      # nothing else began anew
+        assert not path.exists()
+
+    run(go())
+    assert "making it again" in caplog.text
+
+
+def test_a_call_goes_on_while_the_socket_is_made_again(house):
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            (h.folder / "bridge.sock").unlink()
+            await until((h.folder / "bridge.sock").exists)
+            assert h.bridge.call is not None and not h.bridge.call.ended
+            assert (await h.request(op="hang_up"))[0] == {"ok": True}
+            await h.over()
+
+    run(go())
+
+
+def test_a_console_that_stops_leaves_the_socket_of_another(house, monkeypatch):
+    path = house.folder / "bridge.sock"
+
+    async def go():
+        async with house as h:
+            await until(path.exists)
+            monkeypatch.setattr(h.bridge, "_keep_socket", lambda: asyncio.sleep(0))     # stopped before it could look
+            path.unlink()
+            other = socket.socket(socket.AF_UNIX)
+            other.bind(str(path))
+        assert path.exists()
+        other.close()
+
+    run(go())
+
+
+def test_a_second_console_keeps_out(house, caplog):
+    """It neither takes the socket nor hangs up what the first one is saying."""
+    path = house.folder / "bridge.sock"
+
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            h.signal.left_over = [{"callId": 7}]
+            mine = h.bridge._file()
+            second = bridge.Bridge(h.folder, h.bridge._deps)
+            job = asyncio.create_task(second.run())
+            await asyncio.sleep(0.5)
+            assert second._listening is None and h.bridge._file() == mine and not h.signal.did("hangupCall")
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+            assert h.bridge._file() == mine and not h.bridge.call.ended
+        third = bridge.Bridge(house.folder, house.bridge._deps)      # the first has gone: now it may
+        third._policy = bridge.read_policy(house.folder / "policy.json")
+        assert third._claim()
+        await third._close("test")
+
+    run(go())
+    assert caplog.text.count("another console attends") == 1
+
+
+def test_a_console_started_by_a_test_stays_away_from_the_real_calls(tmp_path):
+    """The console's app as other tests start it, with calls switched on in its home."""
+    pytest.importorskip("fastapi")
+    home = Path(tempfile.mkdtemp(prefix="home-", dir="/tmp"))
+    try:
+        folder = home / ".local/state/alice/calls"
+        folder.mkdir(parents=True)
+        (folder / "policy.json").write_text(json.dumps(POLICY))
+        with socket.socket(socket.AF_UNIX) as real:
+            real.bind(str(folder / "bridge.sock"))
+            before = sorted((p.name, p.stat().st_mtime_ns) for p in folder.iterdir())
+            env = {k: v for k, v in os.environ.items() if k != "ALICE_CONSOLE_CALLS_DIR"}
+            code = ("import time\nfrom fastapi.testclient import TestClient\nfrom backend import main\n"
+                    "with TestClient(main.app):\n    time.sleep(0.5)\nassert main._CALLS is None")
+            subprocess.run([sys.executable, "-c", code], cwd=_CONSOLE_DIR, check=True, timeout=60,
+                           env={**env, "HOME": str(home), "ALICE_CONSOLE_VOICE": "fake"})
+            assert sorted((p.name, p.stat().st_mtime_ns) for p in folder.iterdir()) == before
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_the_service_names_the_calls_folder():
+    unit = (_CONSOLE_DIR / "systemd/alice-console.service").read_text()
+    assert "Environment=ALICE_CONSOLE_CALLS_DIR=%h/.local/state/alice/calls\n" in unit

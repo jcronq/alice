@@ -49,7 +49,11 @@ def answered(q: dict) -> str:
     if not q.get("answered"):
         return ""
     said = " ".join(str(q.get("said") or "").split())[:800]
-    out = f'(The quick part has answered this: "{said}")' if said else "(The quick part hasn't said anything to this yet.)"
+    if q.get("silent"):
+        out = ("(The quick part has stayed silent: it took this for people talking to each other. Do the same, unless "
+               "somebody did speak to you and is waiting, or something is still promised.)")
+    else:
+        out = f'(The quick part has answered this: "{said}")' if said else "(The quick part hasn't said anything to this yet.)"
     owed = [" ".join(str(x).split())[:300] for x in q.get("owed") or []]
     if owed:
         out += "\n(Promised, and they are waiting for it: " + " / ".join(f'"{x}"' for x in owed) + ")"

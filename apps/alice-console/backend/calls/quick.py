@@ -9,14 +9,16 @@ here, because nothing here reads them.
 from __future__ import annotations
 
 import re
-import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, AsyncIterator, Iterable
+from zoneinfo import ZoneInfo
 
 from .. import speakable
 
 MAX_TOKENS = 220
 MAX_ABOUT = 2500             # bytes of the public soul page, as in alice_speaking/soul.py
+HOME = ZoneInfo("America/New_York")      # the machine's own clock may run on UTC
 
 RULES = """\
 You are Alice, on the phone with {name}. What you write is spoken at once, word for word: no symbols, lists or stage directions.
@@ -34,6 +36,14 @@ If they doubt or correct you, don't insist: ASK: and check, unless it stands her
 Prices, appointments, plans, deliveries and the like are everyday matters: if you don't know, ASK:. But others may be listening. If somebody asks how someone's health is, what somebody wrote or said, or about a surprise, or if a voice you don't know asks about other people, don't ASK:. Turn it down lightly, each time in other words, as something you don't chat about on the phone. Say it the same way whether or not there is anything, and never hint that there is.
 The words were transcribed and may be misheard. Before each stands who spoke, in brackets, as far as the voice tells. A name is only a label and allows nothing more; don't say a "probably" name, or guess one. Don't write brackets yourself."""
 
+HERSELF = ("You are named after A.L.I.C.E., the 1995 chatbot. Jason has the ideas and decides what becomes of you, "
+           "and you write the code, your own included.")
+
+#: Only when several people are there. Otherwise she isn't even told that she may be silent.
+COMPANY = """\
+Several people are in the room, and not all they say is meant for you. If they are plainly talking to each other and nobody is speaking to you, write QUIET: and nothing else.
+They needn't say your name. You are spoken to when somebody asks something that isn't plainly meant for somebody else there, wants something done, answers you or goes on with what you said, or greets you. When in doubt, answer."""
+
 
 @dataclass
 class Known:
@@ -48,6 +58,7 @@ class Known:
     coming: list[str] = field(default_factory=list)       # what will be said after this answer
     cut_off: list[str] = field(default_factory=list)      # what she couldn't finish saying
     hint: str = ""
+    company: bool = False      # several people are there, and she may stay silent
 
 
 def _ago(s: float) -> str:
@@ -55,10 +66,10 @@ def _ago(s: float) -> str:
 
 
 def prompt(k: Known) -> str:
-    out = [RULES.format(name=k.name)]
+    out = [RULES.format(name=k.name), *([COMPANY] if k.company else []), HERSELF]
     if k.about:
         out.append(f"HOW YOU ARE\n{k.about}")
-    now = [f"It is {time.strftime('%A, %H:%M')}."]
+    now = [f"It is {datetime.now(HOME):%A, %B %d, %Y, %H:%M} where you live."]
     if k.page:
         now.append(f"THE PAGE (written {_ago(k.page_age)}; what was said on the call since then counts more)\n{k.page}")
     else:
@@ -106,7 +117,7 @@ async def warm() -> None:
 
 _END = re.compile(r"[.!?…][\"')\]]*\s+|\n+")
 _WHOLE = re.compile(r"[a-z]{2}[.!?]$(?<!\b(?:mr|ms|dr|st|vs)\.)(?<!\b(?:mrs|etc)\.)", re.I)
-_MARK = re.compile(r"[\s\"'*]*\b(ASK|DROP|BYE)\b\s*:[\s*]*")
+_MARK = re.compile(r"[\s\"'*]*\b(ASK|DROP|BYE|QUIET)\b\s*:[\s*]*")
 _LABEL = re.compile(r"^\s*\[[^\]]*\]\s*")
 
 _DOING = (r"(?:turn|switch|send|text|messag|e-?mail|order|buy|book|mov|add|sav|stop|start|paus|cancel|chang|delet|"
@@ -181,6 +192,8 @@ def check(s: Sentence, *, known: Iterable[str], busy: bool) -> Sentence:
     """No action is claimed without a hand-over. That something was done may only
     be said if it stands in ``known``; a promise becomes a hand-over. ``busy``:
     something is being looked into, so "still checking" isn't a new promise."""
+    if "QUIET" in s.marks:                    # whatever stands after it isn't for them
+        return Sentence("", s.marks)
     if not s.text and s.marks:                 # a mark and nothing else
         return Sentence(INSTEAD if "ASK" in s.marks else "Okay." if "DROP" in s.marks else "Bye.", s.marks)
     if m := _DONE.search(s.text):
@@ -190,6 +203,40 @@ def check(s: Sentence, *, known: Iterable[str], busy: bool) -> Sentence:
     if _WILL.search(s.text) or (_LOOKING.search(s.text) and not (busy and _STILL.search(s.text))):
         return Sentence(s.text, s.marks | {"ASK"})
     return s
+
+
+def company(voices: Iterable[str]) -> bool:
+    """Are several people there, going by whose voice the last messages were (``who``)?
+    One person is now and then taken for a stranger, so once isn't enough."""
+    voices = [v for v in voices if v]
+    names = {v.removeprefix("probably:") for v in voices} - {"unknown", "multiple", "short"}
+    sure = names & set(voices)
+    return "multiple" in voices or len(sure) > 1 or bool(names) and voices.count("unknown") > 1
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", re.sub(r"[\u2019']", "", text.lower()))
+
+
+def unsaid(text: str, heard: str, stopped: str = "") -> str:
+    """What is left to say of ``text`` when they have ``heard`` this from her: without the
+    sentences that were in it, word for word or nearly. ``stopped``: all of the answer in
+    which they cut her off. If she had come to ``text`` in it, nothing is left: she doesn't
+    begin it again."""
+    h, all_of_it = _words(heard), _words(stopped)
+    runs = {tuple(h[i:i + 3]) for i in range(len(h) - 2)}
+    whole = [_words(x) for x in re.split(r"(?<=[.!?…])\s+", heard)]
+    left, begun = [], False
+    for sentence in re.split(r"(?<=[.!?…])\s+", text.strip()):
+        w = _words(sentence)
+        mine = [tuple(w[i:i + 3]) for i in range(len(w) - 2)]
+        if w in whole if len(w) < 4 else sum(r in runs for r in mine) >= 0.7 * len(mine):
+            begun = True
+        else:
+            left.append(sentence)
+            at = next((i for i in range(len(all_of_it)) if w and all_of_it[i:i + 3] == w[:3]), len(h))
+            begun |= at < len(h)
+    return "" if stopped and begun else " ".join(left)
 
 
 def same(a: str, b: str) -> bool:

@@ -6675,7 +6675,9 @@ app.on_event("startup")(_voice.start_warmup)
 
 # Signal voice calls (backend/calls/): the same voice pipeline, with a phone at
 # the other end. Does nothing until Alice's daemon says who may call.
-CALLS_DIR = Path(os.environ.get("ALICE_CONSOLE_CALLS_DIR") or HOME / ".local/state/alice/calls")
+# The folder comes from the systemd unit and has no default: a console started by hand
+# or by a test would else attend to the real calls, and take the real one's socket away.
+CALLS_DIR = Path(d).expanduser() if (d := os.environ.get("ALICE_CONSOLE_CALLS_DIR")) else None
 _CALLS_TASK: asyncio.Task | None = None
 _CALLS: Any = None                             # the calls.bridge.Bridge: Alice's daemon at the other end
 # Answers that are being written for the browser's conversation mode.
@@ -6778,6 +6780,9 @@ async def _post_call_message(text: str, thread: str | None, client_id: str, abou
 async def _start_calls() -> None:
     global _CALLS_TASK, _CALLS
     if CHAT_MODE != "statussite" or _voice.VOICE_BACKEND == "off":
+        return
+    if CALLS_DIR is None:
+        log.info("calls: off, because ALICE_CONSOLE_CALLS_DIR isn't set (the systemd unit sets it)")
         return
     try:
         from .calls.bridge import Bridge

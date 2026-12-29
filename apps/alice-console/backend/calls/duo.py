@@ -17,6 +17,10 @@ What this file decides, so that no prompt has to:
   the same words, for the same voice, with the same knowledge.
 * She may take her turn too soon. If they go on before a second of her answer was heard,
   it never was: no word of it in the chat, no promise, and their words become one message.
+* What the big one wants said is said once. If the quick one had it in an answer already, it
+  isn't said again, and once a sound of it was heard, it never begins anew by itself.
+* When several people are there (going by their voices) she may stay silent (``QUIET:``).
+  With one person she can't: then she isn't told of it, and the big one answers.
 * No first sentence after two seconds, or an error: the big one answers, as on a call
   without the quick one.
 """
@@ -25,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections import deque
@@ -51,6 +56,7 @@ REST_S = 60.0
 HINT_TURNS, HINT_S = 2, 60.0
 MAX_LINES = 80               # of the call so far, for the quick one
 MAX_PAGE = 1500              # characters
+COMPANY_LINES = 10           # of theirs: so many voices are looked at to know who is there
 POLL_S = 0.05
 NOTED_S = 0.5
 AT_S = 2.0                   # how long the chat may take to show a message
@@ -93,6 +99,11 @@ class Line:
     def broken_off(self) -> bool:
         """They spoke, or are just speaking, before she had finished."""
         return self.cut or self.answer is not None and not self.answer.settled and not self.answer.said
+
+    @property
+    def sounded(self) -> bool:
+        """Something of it was heard, if only half a word."""
+        return self.answer is not None and any(sp.begun for sp in self.answer.parts)
 
     @property
     def said(self) -> str:
@@ -200,6 +211,7 @@ class Say:
     text: str
     id: str
     turns: set[int]
+    after: int = 0                             # their last turn when it came: it can't be in answers up to there
     dropped: bool = False                      # they don't want to know any more
     done: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
@@ -413,7 +425,8 @@ class Duo:
                 write.cancel()
             await asyncio.wait({write})
         error = None if write.cancelled() else write.exception()
-        if not a.settled and not a.text.strip():
+        silent = "QUIET" in reply.marks
+        if not a.settled and not a.text.strip() and not silent:
             self._failed += 1
             if self._failed >= FAILURES:
                 self._failed, self._rest_until = 0, time.monotonic() + REST_S
@@ -428,6 +441,9 @@ class Duo:
         log.info("calls: quick %s", json.dumps({"turn": turn, **draft.times, **times, "marks": sorted(reply.marks),
                                                 **({"broke_off": type(error).__name__} if error else {})}))
         if not a.settled:
+            if silent:                         # nothing is said, and nobody waits for anything
+                self.lines.remove(reply)
+                call._times.pop(turn, None)
             await call.written(a)
         return reply
 
@@ -445,8 +461,18 @@ class Duo:
             if n == len(draft.out):
                 await draft.task               # raises what went wrong
                 return
-            s = quick.check(draft.out[n], known=known, busy=bool(self.owed))
+            s = draft.out[n]
             n += 1
+            if "QUIET" in s.marks:
+                if a.text.strip():             # she has said something: that was it
+                    return
+                if draft.to.known.company:
+                    marks.add("QUIET")
+                    return
+                s = quick.Sentence(s.text, s.marks - {"QUIET"})      # nobody else is there
+                if not s.text and not s.marks:
+                    continue
+            s = quick.check(s, known=known, busy=bool(self.owed))
             marks |= s.marks
             if s.text:
                 if s.text != quick.INSTEAD or quick.INSTEAD not in a.text:
@@ -489,16 +515,23 @@ class Duo:
         hint = self._hint if now - self._hint_at <= HINT_S and since_hint <= HINT_TURNS else ""
         last = lines[-MAX_LINES:]
         since = max((i for i, l in enumerate(last[:-1]) if l.by == "them"), default=0)
-        begun = {l.text for l in lines if l.by == "big" and l.broken_off and l.said}      # cut off for good
+        begun = {l.text for l in lines if l.by == "big" and l.broken_off and l.sounded}      # cut off for good
         coming = [s.text for s in ([self._saying] if self._saying else []) + list(self._later)
                   if s.text.strip() not in begun]
         known = quick.Known(
             name=call.who.name, about=self._about, page=self.page, page_age=now - self._page_at,
             in_chat=self.in_chat, busy_with=list(self.owed.values()), coming=coming,
-            cut_off=[l.text for l in last[since:] if l.broken_off and l.said and l.text not in coming], hint=hint)
+            cut_off=[l.text for l in last[since:] if l.broken_off and (l.said or l.by == "big" and l.sounded)
+                     and l.text not in coming], hint=hint, company=self._may_be_silent(lines))
         return To(known, [
             ("user", f"{quick.label(call.who.name, l.who)} {l.words}") if l.by == "them"
             else ("assistant", l.said) for l in last], last[-1])
+
+    @staticmethod
+    def _may_be_silent(lines: list[Line]) -> bool:
+        """Several people are there, and the last words don't have her name in them."""
+        theirs = [l.who.get("speaker", "") for l in lines if l.by == "them"][-COMPANY_LINES:]
+        return quick.company(theirs) and not re.search(r"\balice\b", lines[-1].words, re.I)
 
     # ── what the big one is told ──
 
@@ -510,6 +543,7 @@ class Duo:
         self._waiting[line.turn] = {"told": told, "turns": {line.turn, *self._skip, *self._waiting}}
         return {
             "answered": reply is not None, "said": reply.heard if reply else "",
+            **({"silent": True} if reply is not None and "QUIET" in reply.marks and not reply.text else {}),
             "lines": [n for _, n in news],
             "owed": list(self.owed.values()),
             "page": bool(self.page) or self._call.ended,
@@ -631,7 +665,8 @@ class Duo:
             while line := await r.readline():
                 m = json.loads(line)
                 if "say" in m:
-                    s = Say(str(m["say"]), str(m.get("id") or uuid.uuid4().hex), set(turns))
+                    s = Say(str(m["say"]), str(m.get("id") or uuid.uuid4().hex), set(turns),
+                            after=max(call._answers, default=0))
                     reports.add(asyncio.create_task(report(s)))
                     if call.ended or turns <= self._dropped:
                         s.over("over" if call.ended else "dropped")
@@ -671,13 +706,28 @@ class Duo:
         t = call._turns
         return not (self._writing or call._busy or call._over_her or t.hearing or t.onset) and t.can_speak
 
+    def _still_to_say(self, s: Say) -> bool:
+        """The quick one reads what is coming, so that she doesn't say it herself. Sometimes
+        she does. Then only what is left of it is said, if anything."""
+        for turn, a in self._call._answers.items():
+            if turn > s.after and a.parts:
+                cut = a.settled and a.result.result()["why"] == "cut"
+                s.text = quick.unsaid(s.text, a.heard(), a.text if cut else "")
+        if not s.text:
+            log.info("calls: something to be said was in an answer already")
+            s.over("dropped")                  # in the chat it stands there, too
+        return bool(s.text)
+
     async def _say_later(self) -> None:
         call = self._call
         while True:
             await asyncio.sleep(POLL_S)
             if not self._later or not self._floor_is_free():
                 continue
-            s = self._saying = self._later.popleft()
+            s = self._later.popleft()
+            if not self._still_to_say(s):
+                continue
+            self._saying = s
             self._keys -= 1
             key = self._keys                   # no turn of theirs: she speaks up by herself
             a = Answer(key, s.id, call._turns.split, lambda raw, key=key: call.say(raw, "answer", key))
@@ -691,7 +741,7 @@ class Duo:
             why = (await asyncio.shield(a.result))["why"]
             await asyncio.sleep(POLL_S)        # as in _noted
             self._saying = None
-            if why == "cut" and not a.heard():
+            if why == "cut" and not line.sounded:
                 self.lines.remove(line)
                 if s.dropped:
                     s.over("dropped")
@@ -710,7 +760,7 @@ class Duo:
 
     async def finish(self) -> None:
         """Everything that was said gets to the big one and into the chat."""
-        for s in [*self._later, *([self._saying] if self._saying else [])]:
+        for s in [*(s for s in self._later if self._still_to_say(s)), *([self._saying] if self._saying else [])]:
             s.over("over", next((l.answer.heard() for l in self.lines if l.answer is not None and l.answer.id == s.id), ""))
         self._later.clear()
         left = [l for l in self.lines if l.by == "them" and not l.posted]

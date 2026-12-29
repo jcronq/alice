@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime
 import json
 import logging
 import time
@@ -522,6 +523,179 @@ def test_after_two_failures_she_rests(house):
             assert len(d.asked) == 2
 
     run(go())
+
+
+SHED = "The shed was painted in May. It took two tins of green, and one of them is still in the garage."
+
+
+def test_what_the_quick_one_has_said_already_is_not_said_again(house):
+    """It waits while they talk; the quick one reads it as something to come, and says it herself."""
+    async def go():
+        async with Duo(house, "ASK: Let me check.", "Yes, it was sunny. " + SHED, "Sure.") as d:
+            await d.says_("When was the shed painted?")
+            _, a = await d.big(end=False)
+            await d.quiet()
+            free = d.call.duo._floor_is_free
+            d.call.duo._floor_is_free = lambda: False           # they are talking
+            await a.on_text(f"<say>{SHED}</say>")
+            d.daemon.answered(a, "sam")
+            await until(lambda: d.call.duo._later)
+            await d.says_("Was the weather good?")
+            await until(lambda: len(d.asked) == 2 and d.call._speaking)
+            assert SHED in d.asked[1][1]                        # so that is how she knows it
+            d.call.duo._floor_is_free = free
+            await d.quiet()
+            await asyncio.sleep(0.5)
+            assert " ".join(t for _, t in d.chat()).count("two tins") == 1 and not d.call.duo._later
+            assert " ".join(d.spoken()).count("two tins") == 1
+            await d.says_("Good.")
+            await d.quiet()
+            assert "You will say this yourself" not in d.asked[2][1]
+
+    run(go())
+
+
+@pytest.mark.parametrize("sounded", [True, False])
+def test_cut_off_it_does_not_begin_again_by_itself(house, sounded):
+    """Not even if it was stopped within the first word. Only if there was no sound of it."""
+    async def go():
+        async with Duo(house, "ASK: Let me check.", "Sure.") as d:
+            await d.says_("When was the shed painted?")
+            await d.quiet()
+            if not sounded:
+                d.call._may_say = lambda sp: sp.turn > 0
+            await d.big(f"<say>{SHED}</say>")
+            await until(lambda: d.call.duo._saying and (d.call._now is not None or not sounded))
+            await until(lambda: not sounded or d.call._now.begun)
+            d.call.__dict__.pop("_may_say", None)
+            await d.says_("Wait, something else.")
+            await d.quiet()
+            await asyncio.sleep(0.5)
+            whole = [t for by, t in d.chat() if by == "big"]
+            assert whole == ([] if sounded else [SHED])
+            assert ("You were interrupted while saying this" in d.asked[1][1]) == sounded
+            assert ("You will say this yourself" in d.asked[1][1]) != sounded
+
+    run(go())
+
+
+@pytest.mark.parametrize("heard,stopped,left", [
+    ("It was sunny. " + SHED, "", ""),
+    ("Yes, the shed was painted in May.", "", "It took two tins of green, and one of them is still in the garage."),
+    ("It was sunny.", "", SHED),
+    ("It was …", "It was sunny. " + SHED, SHED), ("", SHED, SHED),       # she hadn't come to it
+    ("It was sunny. The …", "It was sunny. " + SHED, ""),                # they stopped her in it
+    ("The shed was painted in May. It took …", SHED, ""),
+])
+def test_what_is_left_to_say(heard, stopped, left):
+    assert quick.unsaid(SHED, heard, stopped) == left
+
+
+def test_a_short_answer_is_not_taken_for_said():
+    assert quick.unsaid("It's closed.", "Yes, I think the shop is closed on Sundays.") == "It's closed."
+    assert quick.unsaid("It's closed.", "Right. It's closed.") == ""
+
+
+# -- company ----------------------------------------------------------------
+
+
+async def _party(d):
+    """Sam and Nina are both there, and have both been answered."""
+    for who in ("sam", "nina"):
+        await d.says_("Hello there.", speaker=who)
+        await d.quiet()
+
+
+def test_they_talk_to_each_other_and_she_is_silent(house, caplog):
+    caplog.set_level(logging.INFO)
+
+    async def go():
+        async with Duo(house, "Hi.", "Hi Nina.", "QUIET:", "QUIET: They are talking about supper.", "Half past six.") as d:
+            await _party(d)
+            n = len(d.call._speech)
+            for words, who in (("Did you bring the salad?", "sam"), ("It is in the car, love.", "nina")):
+                await d.says_(words, speaker=who)
+                await d.quiet()
+            await asyncio.sleep(session.FILL_AFTER_S[0] + 0.5)  # and no "one moment" either
+            assert len(d.call._speech) <= n and not d.call._owed and not d.call._speaking
+            assert [t for by, t in d.chat() if by != "sam"] == ["Hi.", "Hi Nina."]
+            assert not d.call.duo._failed and not d.call.duo.plain
+            # Her name isn't needed.
+            await d.says_("What time is it?", speaker="nina")
+            await d.quiet()
+            assert d.chat()[-1] == ("quick", "Half past six.")
+            assert "It is in the car, love." in str(d.asked[-1][2])
+            docs = [p.read_text() for p in d.site.surface_dir.glob("*.md")]
+            assert sum("has stayed silent" in x for x in docs) == 2 and all("quick: " in x for x in docs)
+
+    run(go())
+    assert '"marks": ["QUIET"]' in caplog.text and "one does" not in caplog.text
+
+
+def test_the_big_one_can_speak_up_when_somebody_was_waiting(house):
+    async def go():
+        async with Duo(house, "Hi.", "Hi Nina.", "QUIET:") as d:
+            await _party(d)
+            for _ in range(len(list(d.site.surface_dir.glob("*.md")))):
+                await d.surface()
+            await d.says_("Is the oven still on?", speaker="nina")
+            doc, _ = await d.big("<say>The oven is off.</say>")
+            assert "has stayed silent" in doc
+            await until(lambda: d.chat()[-1] == ("big", "The oven is off."))
+
+    run(go())
+
+
+@pytest.mark.parametrize("who", [{}, {"speaker": "sam"}, {"speaker": "unknown"}])
+def test_with_one_person_there_is_no_silence(house, who):
+    """She isn't told of it, and should she do it all the same, the big one answers."""
+    async def go():
+        async with Duo(house, "Fine.", "White.", "QUIET:") as d:
+            for words in ("How are you?", "Which colour?"):
+                await d.says_(words, **who)
+                await d.big("-")
+                await d.quiet()
+            await d.says_("And the door?", **who)
+            await d.big("The door is green.")
+            await until(lambda: d.chat()[-1] == ("big", "The door is green."))
+            assert all("QUIET" not in system for _, system, _ in d.asked)
+            assert [t for by, t in d.chat() if by == "quick"] == ["Fine.", "White."]
+
+    run(go())
+
+
+def test_with_her_name_in_it_she_always_answers(house):
+    async def go():
+        async with Duo(house, "Hi.", "Hi Nina.", "Green.") as d:
+            await _party(d)
+            await d.says_("Which colour was it, Alice?", speaker="nina")
+            await d.quiet()
+            assert "QUIET" in d.asked[1][1] and "QUIET" not in d.asked[2][1] and d.chat()[-1] == ("quick", "Green.")
+
+    run(go())
+
+
+@pytest.mark.parametrize("voices,several", [
+    ([], False), (["", "", ""], False), (["sam", "", "sam"], False), (["unknown"] * 5, False),
+    (["sam", "unknown", "sam"], False),                         # Sam, not recognised once
+    (["sam", "probably:sam"], False), (["sam", "probably:nina"], False),
+    (["multiple"], True), (["sam", "nina"], True), (["unknown", "probably:sam", "unknown"], True),
+])
+def test_who_is_there(voices, several):
+    assert quick.company(voices) is several
+
+
+def test_she_knows_the_time_at_home_and_who_she_is(monkeypatch):
+    class Clock(quick.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2027, 1, 4, 1, 30, tzinfo=datetime.timezone.utc).astimezone(tz)
+
+    monkeypatch.setenv("TZ", "UTC")
+    monkeypatch.setattr(quick, "datetime", Clock)
+    text = quick.prompt(quick.Known(name="Sam"))
+    assert "It is Sunday, January 03, 2027, 20:30 where you live." in text
+    assert "named after A.L.I.C.E., the 1995 chatbot" in text and "Jason has the ideas" in text
 
 
 def test_what_was_promised_is_said_when_nobody_speaks(house):
