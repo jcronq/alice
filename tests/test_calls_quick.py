@@ -419,6 +419,84 @@ def test_somebody_else_who_goes_on_says_something_of_his_own(house):
     run(go())
 
 
+FIRST, MORE = "please order the paint now", "and also the big brushes"
+
+
+@pytest.mark.parametrize("gap", [0.3, 0.8, 1.3, None])
+def test_he_goes_on_before_she_is_heard(house, monkeypatch, caplog, gap):
+    """Spoken on the phone. Her answer needs 1.4 s, her turn begins 0.7 s after his voice. If he
+    goes on before her first sound, nothing is left of what she had begun."""
+    caplog.set_level(logging.INFO)
+    session.voice.SETTINGS_FILE.write_text(json.dumps({"call_wait_ms": 700}))
+
+    async def go():
+        async with Duo(house) as d:
+            asked = []
+
+            async def model(_name, _system, messages):
+                last = messages[-1]["content"]
+                asked.append((time.monotonic(), last))
+                await asyncio.sleep(1.4)
+                yield "White. " if "brushes" in last else "ASK: Green. "
+
+            object.__setattr__(d.call._deps, "quick", model)
+            monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", FIRST)
+            d.line.say(tone(1.5))
+            stops = time.monotonic() + 1.5
+            await until(lambda: asked and asked[-1][0] > stops)
+            assert asked[-1][0] - stops < 0.6                   # long before her turn
+            if gap is None:
+                await until(lambda: d.line.loud)
+                assert time.monotonic() - stops < 2.6           # not 0.7 + 1.4 and the sound on top
+                await until(lambda: (d.status / ".chat-sam.jsonl").exists() and len(d.chat()) == 2)
+                assert [by for by, _ in d.chat()] == ["sam", "quick"] and len(d.call.duo.owed) == 1
+                assert len(list(d.site.surface_dir.glob("*.md"))) == 1
+                return
+            await asyncio.sleep(max(0.0, stops + gap - time.monotonic()))
+            assert not d.line.loud and not (d.status / ".chat-sam.jsonl").exists()
+            monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", f"{FIRST} {MORE}" if gap < 0.7 else MORE)
+            d.line.say(tone(1.5))
+            loud = []
+            while time.monotonic() < stops + gap + 1.5:         # nothing of it is heard while he speaks
+                loud.append(d.line.loud)
+                await asyncio.sleep(0.02)
+            assert not any(loud)
+            await until(lambda: (d.status / ".chat-sam.jsonl").exists() and len(d.chat()) > 1)
+            await d.quiet()
+            assert [by for by, _ in d.chat()] == ["sam", "quick"] and d.chat()[1][1] == "White."
+            assert "paint" in d.chat()[0][1] and "brushes" in d.chat()[0][1]
+            assert not d.call.duo.owed and not d.call._owed and "Green" not in str([l.text for l in d.call.duo.lines])
+            assert len(list(d.site.surface_dir.glob("*.md"))) == 1 and "Green" not in await d.surface()
+
+    run(go())
+    assert '"begun_ms"' in caplog.text and "Green" not in caplog.text
+
+
+def test_why_a_beginning_was_for_nothing_is_in_the_log(house, caplog):
+    caplog.set_level(logging.INFO)
+
+    async def go():
+        async with Duo(house) as d:
+            pause(d, "What about", speaker="sam")
+            pause(d, "What about the shed", speaker="sam")
+            pause(d, "What about the shelf", speaker="sam")
+            await d.says_("What about the shelf", speaker="unknown")
+            await d.quiet()
+
+    run(go())
+    assert '"thrown": 3, "thrown_for": {"went_on": 1, "words": 1, "voice": 1}' in caplog.text
+
+
+def test_the_guess_before_the_voice_is_known_is_never_too_sure():
+    """Else the answer begun in the pause is thrown away when this sentence is less clear."""
+    v = bridge.Call.__init__.__globals__["Voices"]("sam", "Sam")
+    for last, guess in (("sam", "probably:sam"), ("probably:sam", "probably:sam"), ("unknown", "unknown")):
+        v._guess = {"speaker": last}
+        assert v.guess(brief=False) == {"speaker": guess} and v.guess(brief=True) == {}
+    assert all(quick.trusts({"speaker": "probably:sam"}, {"speaker": w}) for w in ("sam", "probably:sam"))
+    assert not quick.trusts({"speaker": "probably:sam"}, {"speaker": "unknown"})
+
+
 def test_the_call_ends_in_a_pause(house):
     async def go():
         async with Duo(house, [0.1, "ASK: On it."]) as d:

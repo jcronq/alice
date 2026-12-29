@@ -47,7 +47,7 @@ log = logging.getLogger("alice-console.calls")
 
 FIRST_S = 2.0                # her first sentence has to be there by then
 STILL_S = 0.7                # …or so long after they finished, if she began before that
-MAX_AHEAD = 4                # so often she begins to answer in the pauses of one turn
+MAX_AHEAD = 8                # so often she begins to answer in the pauses of one turn
 SOUNDS_AHEAD = 2             # sentences
 SAID_S = 1.0                 # so much of an answer has to be heard, or all of it, before it counts
 GAP_S = 3.0                  # …and each one after it this soon after the last
@@ -149,11 +149,14 @@ class Draft:
         self._voice = asyncio.create_task(self._prepare())
         duo.drafts.add(self)
 
-    def answers(self, to: To) -> bool:
-        """Is it an answer to this too?"""
+    def misses(self, to: To) -> str:
+        """Why it is no answer to this. Empty: it is one."""
         mine = self.to
-        return (mine.known == to.known and mine.said[:-1] == to.said[:-1]
-                and quick.same(mine.last.words, to.last.words) and quick.trusts(mine.last.who, to.last.who))
+        if not quick.same(mine.last.words, to.last.words):
+            return "went_on" if quick.begins(mine.last.words, to.last.words) else "words"
+        if not quick.trusts(mine.last.who, to.last.who):
+            return "voice"
+        return "" if mine.known == to.known and mine.said[:-1] == to.said[:-1] else "news"
 
     @property
     def failed(self) -> bool:
@@ -239,7 +242,8 @@ class Duo:
         self._writing = 0                      # quick answers that don't count yet
         self.drafts: set[Draft] = set()        # being written
         self._draft: Draft | None = None       # begun in a pause; perhaps they go on
-        self._begun = self._thrown = 0         # …so many for this turn, and so many for nothing
+        self._begun = 0                        # …so many for this turn
+        self._thrown: dict[str, int] = {}      # …and so many for nothing: why
         self._keys = 0
         self._spoke_at = 0.0                   # when the big one last had something said
         self._posted_at = 0.0
@@ -280,16 +284,17 @@ class Duo:
             return
         line, gone = self._joined(Line("them", text, who=who))
         to = self._to([*(l for l in self.lines if l not in gone), line])
-        if self._draft is not None and self._draft.answers(to):
-            return
-        self._throw()
+        if self._draft is not None:
+            if not (why := self._draft.misses(to)):
+                return
+            self._throw(why)
         if self._begun < MAX_AHEAD:
             self._begun += 1
             self._draft = Draft(self, to)
 
-    def _throw(self) -> None:
+    def _throw(self, why: str = "over") -> None:
         if self._draft is not None:
-            self._thrown += 1
+            self._thrown[why] = self._thrown.get(why, 0) + 1
             self._draft.leave()
             self._draft = None
             self._call.forget_ahead()
@@ -323,12 +328,14 @@ class Duo:
             self.lines.remove(l)
         self.lines.append(line)
         call._taken(line.words, turn, who)
-        if self._draft is not None and (self._draft.failed or not self._draft.answers(self._to(self.lines))):
-            self._throw()
-        times: dict[str, Any] = {"thrown": self._thrown} if self._thrown else {}
+        if self._draft is not None and (why := "failed" if self._draft.failed else self._draft.misses(self._to(self.lines))):
+            self._throw(why)
+        times: dict[str, Any] = {"thrown": sum(self._thrown.values()), "thrown_for": self._thrown} if self._thrown else {}
+        if self._begun >= MAX_AHEAD:
+            times["capped"] = True
         if (draft := self._draft) is not None:
             times["ahead_ms"] = draft.ms()
-        self._draft, self._thrown, self._begun = None, 0, self._begun if gone else 0
+        self._draft, self._thrown, self._begun = None, {}, self._begun if gone else 0
         self._writing += 1
         call._spawn(self._turn(line, draft, times))
 
@@ -415,6 +422,8 @@ class Duo:
             return reply
         if draft is None:
             draft = Draft(self, self._to(self.lines[:self.lines.index(line) + 1]))
+        if (t := call._times.get(turn)) is not None:
+            t["begun"] = draft.began * 1000
         self.lines.insert(self.lines.index(line) + 1, reply)
         write = asyncio.create_task(self._write(a, draft, reply.marks))
         try:

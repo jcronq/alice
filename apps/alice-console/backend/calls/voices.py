@@ -356,9 +356,13 @@ class Voices:
         return {} if verdict in (None, "", "short") else self._told(verdict, {**self._new, **self._unmet(verdict, text)})
 
     def guess(self, *, brief: bool) -> dict[str, str]:
-        """…and before there is one: the same voice as last time. Of a ``brief`` word
-        nobody can tell."""
-        return {} if brief else self._guess
+        """…and before there is one: probably the same voice as last time. Never more than
+        that: what is written for a voice she is sure of can't be said to one she isn't.
+        Of a ``brief`` word nobody can tell."""
+        v = self._guess.get("speaker", "")
+        if brief or not v:
+            return {}
+        return {"speaker": v if ":" in v or v in ("unknown", "multiple") else "probably:" + v}
 
     @staticmethod
     def _told(verdict: str, new: dict[str, None]) -> dict[str, str]:
