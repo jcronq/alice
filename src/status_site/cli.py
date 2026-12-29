@@ -223,6 +223,11 @@ def store_chat_attachments(paths: list[str], root: Path) -> list[dict]:
     return out
 
 
+#: What she posts in a turn whose answer she speaks: addresses, links, files. Only a
+#: ``reply`` is ever read aloud.
+WRITTEN = {"kind": "status", "written": True}
+
+
 def _chat_post_kind(d: Path) -> dict:
     """``kind: "reply"`` (+ ``in_reply_to`` = the Jason message's ``at``) when
     Speaking's own turn posts while a chat turn is open, else ``kind:
@@ -246,7 +251,8 @@ def _chat_post_kind(d: Path) -> dict:
                 msg_at = next((r.get("msg_at") or r.get("message_at") for r in reversed(rows)
                                if r.get("kind") == "read" and str(r.get("turn_id")) == tid), None)
                 joined = [a for a in cs.joined_messages(rows, tid) if a != msg_at]
-                return {"kind": "reply", **({"in_reply_to": msg_at} if msg_at else {}),
+                by_voice = any(r.get("kind") == "by_voice" and str(r.get("turn_id")) == tid for r in rows)
+                return {**(WRITTEN if by_voice else {"kind": "reply"}), **({"in_reply_to": msg_at} if msg_at else {}),
                         **({"also_in_reply_to": joined} if joined else {})}
     except Exception:  # noqa: BLE001 — tagging must never block a post
         pass
@@ -320,6 +326,8 @@ def main_chat(argv: list[str] | None = None) -> int:
 
             if msg_at := cs.thread_turn(d, thread):
                 record["in_reply_to"] = msg_at
+            if cs.thread_by_voice(d, thread):
+                record |= WRITTEN
         log = d / f".chat-{thread}.jsonl"
     else:
         record.update({"kind": "status"} if force_status else _chat_post_kind(d))

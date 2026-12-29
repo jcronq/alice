@@ -240,6 +240,7 @@ class Duo(Pair):
         self._spoke_at = 0.0                   # when the big one last had something said
         self._posted_at = 0.0
         self._notes: set[asyncio.Task] = set()
+        self._wrote: set[int] = set()          # turns with something in the chat
         self._in_chat: set[str] = set()        # her answers that are there, or on their way
 
     def start(self, first: str) -> None:
@@ -620,6 +621,11 @@ class Duo(Pair):
         self._skip -= w["turns"]
         return w["turns"]
 
+    def wrote(self, turn: int) -> None:
+        """The big one has put something in the chat in her turn on this."""
+        self.in_chat = True
+        self._wrote.add(turn)
+
     def answers(self, a: Answer) -> None:
         """She answers by herself, as without the quick one."""
         self.began(a.turn)
@@ -719,7 +725,7 @@ class Duo(Pair):
         asked = max((l.since for l in self.lines if l.by == "them" and l.turn in promised), default=0.0)
         if promised and not said and self._spoke_at < asked and not self._call.ended:
             log.warning("calls: the big one said nothing about something that was promised")
-            self._call.say(instead)
+            self._call.say(ELSEWHERE if turns & self._wrote else instead)
 
     def _floor_is_free(self) -> bool:
         call = self._call
