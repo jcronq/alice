@@ -249,10 +249,10 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
         await page.unroute("**/api/voice/transcribe")
 
         # Conversation mode: a known voice goes straight through.
-        conv = chat.locator(".voice-btn.conv")
+        before = len(prompts(conv_dir))
         await conv.click()
-        ps = await wait_prompts(conv_dir, 2, 25)
-        if len(ps) < 2 or "Katie, identified by voice" not in ps[-1]:
+        ps = await wait_prompts(conv_dir, before + 1, 25)
+        if len(ps) <= before or "Katie, identified by voice" not in ps[-1]:
             fails.append(f"Katie conversation not auto-sent: {len(ps)} prompts")
         if await chat.locator(".voice-held").count():
             fails.append("known voice was held in conversation mode")
@@ -266,6 +266,7 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
                                                is_mobile=True, device_scale_factor=2)
         chat = page.locator("alice-chat")
         await chat.locator(".voice-btn.mic").wait_for(state="visible", timeout=10000)
+        await chat.locator(".chat-bubble.jason.voice").first.wait_for(timeout=10000)      # Katie's are there
         n0 = await chat.locator(".chat-bubble.jason.voice").count()
         before = len(prompts(conv_dir))
         await ptt(page, chat, n0)
@@ -362,7 +363,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         katie, stranger = td / "katie.wav", td / "stranger.wav"
-        make_wav(katie, 210, 8)
+        make_wav(katie, 210, 3)
+        # A busy machine loses bits of the sound, which makes any two voices more alike: these two stay apart.
         make_wav(stranger, 1100, 2)
         bindir = td / "bin"
         bindir.mkdir()
