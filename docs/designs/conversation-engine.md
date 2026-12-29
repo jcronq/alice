@@ -99,14 +99,31 @@ three things: the last minute of his side in memory; a trigger list instead of t
 quick one, begun before he asks. About 0.6 s is the floor (0.25 to know that he has stopped, the first token, the sound). It must hear
 only his side, and the other one can't know, so it needs its own decision.
 
-## A background job in the middle of a talk
+## The slow part, from the first second (next step, not built)
 
-She has one session, so a finished job's turn makes everybody wait. On Dec 29 one ran for ten minutes and five spoken messages got no answer.
-With the quick one somebody answers, but nothing is looked up until the turn ends. What it would take in the daemon:
+She has one session, and everything stands in one queue: conversations, messages, finished jobs. Two measurements, Dec 29:
 
-- *Hold back:* a job's turn doesn't begin while somebody is talking with her, and begins two quiet minutes after. Small, but a talk that is
-  left on needs "waiting" to count as quiet, and results come later.
-- *Break off:* interrupt a job's turn that is running and run it again later. The interrupt exists for conversations; a job's turn, though, merges, deploys and sends, and twice is worse than late.
-- *Better:* such turns hand long work to a worker instead of waiting for it inside the turn. A rule for her, no code.
+| | in the page, 13:03 | on a call, 15:11 |
+|---|---|---|
+| she was busy with | a finished job: a turn of ten minutes with tests and a deploy | a finished job that came in 11 s into the call, then somebody's Signal message |
+| his first words reached her | at once | 17 s after connecting (what he said before was one message with it) |
+| she began on them | never: 108 s later they were filed away (PR 1192) | 13 s after that |
+| her first `<say>` | never | 54 s after connecting, 37 s after his first words |
+| later | | eight turns in 25 s, each cut off by his next sentence |
 
-Not built: the first needs the engine to say when somebody is talking, and helps only turns that haven't begun; the second isn't safe.
+**Proposal: a conversation gets a slow session of its own.** Beside the usual one, begun when the line opens and before anything is said.
+
+1. *It knows what she knows.* It begins with the same summary and recent turns with which a restarted daemon begins today, and the same soul page, notes and tools.
+   Kept warm: one spare session waits, already loaded, so that nobody waits for the loading.
+2. *It never queues.* Finished jobs, thoughts and written messages stay with the usual session and run at the same time. Today `_turn_lock` lets one turn run
+   at a time, and much hangs on that: whose turn it is, what may be looked up, where an answer goes. All that has to belong to a turn instead of to the daemon. That is the real work.
+3. *It hears every line at once*, as an addition to its running turn and not as a new turn that ends the last one. So eight sentences in a row don't cost eight beginnings.
+   Its `<say>` can come at any time; the queue for the voice (`calls/duo.py`) already orders that.
+4. *No contradictions, nothing twice.* What changes something in the world (a message, a job, a device) goes through one list both can see, with a key for what is asked; who comes
+   second sees that it is done. What was said and done in the conversation is told to the usual session when it ends, and in short at once if it is something the other is working on. The usual session doesn't answer that person elsewhere while they talk.
+
+**A smaller step first, if that takes too long:** a job's turn or a thought doesn't begin while a line is open and somebody has spoken in the last two minutes, unless it is urgent; and sentences that come while she is at work
+are added to the running turn. On the 15:11 call the first would have brought her first words to about 20 s instead of 54, by adding up the times above. It doesn't help when a long turn is already running, as at 13:03.
+
+Both change the daemon and need a restart. Interrupting a job's turn that is running isn't safe: such turns merge, deploy and send, and doing that twice is worse than late.
+And in any case: such a turn should hand long work to a worker instead of waiting for it.
