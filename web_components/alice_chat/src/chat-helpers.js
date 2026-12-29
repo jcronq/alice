@@ -1202,7 +1202,7 @@ export function readAloudLabel(playing) {
 }
 
 export function ttsSource(text) {
-  let t = stripCounselDirectives(text).replace(/```[\s\S]*?```/g, "\n(code omitted)\n");
+  let t = stripFiresideDirectives(text).replace(/```[\s\S]*?```/g, "\n(code omitted)\n");
   const open = t.indexOf("```");          // unclosed fence: nothing from it on
   if (open !== -1) t = t.slice(0, open);
   return t
@@ -1533,47 +1533,63 @@ export function fmtClock(iso) {
   return new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 }
 
-// ── counselor mode (a couples counselor in the room; silent by default) ──
-// The decider (backend/counselor.py) runs on a rolling window, never per
-// fragment: after COUNSEL_MIN_NEW_LINES fresh lines (debounced), or after a
+// ── fireside mode (Alice sits in on a talk between people; silent by default) ──
+// The decider (backend/fireside.py) runs on a rolling window, never per
+// fragment: after FIRESIDE_MIN_NEW_LINES fresh lines (debounced), or after a
 // long quiet. The server owns the cooldown / back-off; the client adds a
 // floor so it can't fire twice in a row on its own.
-export const COUNSEL_MIN_NEW_LINES = 2;
-export const COUNSEL_DECIDE_DEBOUNCE_MS = 2500;
-export const COUNSEL_QUIET_CHECK_MS = 80000;   // a silence this long → ask the decider once
-export const COUNSEL_CLIENT_FLOOR_MS = 20000;  // never two auto turns closer than this
-export const COUNSEL_DECIDE_LINES = 24;        // lines posted to the decider
-export const COUNSEL_WINDOW_LINES = 30;        // lines since Alice last spoke, sent with a turn
-export const COUNSEL_CLOSE_LINES = 120;        // the closing pass sees up to this much
-export const COUNSEL_LOUD_DB = 6;              // a clip this much louder than the session median
-export const COUNSEL_OPEN_KEY = "alice-chat:counsel-open";
+export const FIRESIDE_MIN_NEW_LINES = 2;
+export const FIRESIDE_DECIDE_DEBOUNCE_MS = 2500;
+export const FIRESIDE_QUIET_CHECK_MS = 80000;   // a silence this long → ask the decider once
+export const FIRESIDE_CLIENT_FLOOR_MS = 20000;  // never two auto turns closer than this
+export const FIRESIDE_DECIDE_LINES = 24;        // lines posted to the decider
+export const FIRESIDE_WINDOW_LINES = 30;        // lines since Alice last spoke, sent with a turn
+export const FIRESIDE_CLOSE_LINES = 120;        // the closing pass sees up to this much
+export const FIRESIDE_LOUD_DB = 6;              // a clip this much louder than the talk's median
+export const FIRESIDE_OPEN_KEY = "alice-chat:fireside-open";
+
+// The open-talk records in ``storage``: any "alice-chat:<mode>-open" that
+// holds a message id, so a talk left open by another version of this page is
+// still offered for discarding.
+export function openTalks(storage) {
+  const out = [];
+  for (let i = 0; storage && i < storage.length; i++) {
+    const k = storage.key(i);
+    if (!/^alice-chat:[a-z]+-open$/.test(k)) continue;
+    try {
+      const rec = JSON.parse(storage.getItem(k));
+      if (rec.client_id) out.push({...rec, key: k});
+    } catch {}
+  }
+  return out;
+}
 
 // Spoken TO Alice ("Alice, …", "hey Alice", "…, Alice?"), not about her.
-// Same rule as counselor.py's _ALICE.
-const COUNSEL_ALICE_RE = /^\W*(?:(?:hey|hi|ok|okay|so|um|uh)\W+)?alice\b|\balice\s*[,?!]|,\s*alice\b/i;
-export function counselAddressed(text) {
-  return COUNSEL_ALICE_RE.test(String(text || ""));
+// Same rule as fireside.py's _ALICE.
+const FIRESIDE_ALICE_RE = /^\W*(?:(?:hey|hi|ok|okay|so|um|uh)\W+)?alice\b|\balice\s*[,?!]|,\s*alice\b/i;
+export function firesideAddressed(text) {
+  return FIRESIDE_ALICE_RE.test(String(text || ""));
 }
 
-// Speaking can set the counselor session's mode with a hidden marker in her
-// reply ("[[counsel:solo]]" / "[[counsel:couple]]"). Never displayed or
+// Speaking can set the fireside talk's mode with a hidden marker in her
+// reply ("[[fireside:solo]]" / "[[fireside:group]]"). Never displayed or
 // spoken; a half-streamed marker at the end is hidden too.
-const COUNSEL_DIRECTIVE_RE = /\s*\[\[counsel:(solo|couple)\]\]/gi;
-const COUNSEL_DIRECTIVE_TAIL_RE = /\s*\[(?:\[(?:c(?:o(?:u(?:n(?:s(?:e(?:l(?::[a-z]{0,6}\]?)?)?)?)?)?)?)?)?)?$/i;
-export function stripCounselDirectives(text) {
+const FIRESIDE_DIRECTIVE_RE = /\s*\[\[fireside:(solo|group)\]\]/gi;
+const FIRESIDE_DIRECTIVE_TAIL_RE = /\s*\[(?:\[(?:f(?:i(?:r(?:e(?:s(?:i(?:d(?:e(?::[a-z]{0,5}\]?)?)?)?)?)?)?)?)?)?)?$/i;
+export function stripFiresideDirectives(text) {
   const t = String(text || "");
   if (!t.includes("[")) return t;
-  return t.replace(COUNSEL_DIRECTIVE_RE, "").replace(COUNSEL_DIRECTIVE_TAIL_RE, "");
+  return t.replace(FIRESIDE_DIRECTIVE_RE, "").replace(FIRESIDE_DIRECTIVE_TAIL_RE, "");
 }
-export function counselDirective(text) {
+export function firesideDirective(text) {
   let mode = "";
-  for (const m of String(text || "").matchAll(COUNSEL_DIRECTIVE_RE)) mode = m[1].toLowerCase();
+  for (const m of String(text || "").matchAll(FIRESIDE_DIRECTIVE_RE)) mode = m[1].toLowerCase();
   return mode;
 }
 
-// Whole-session talk per voice label ({label: {n, ms}}): the decider's
+// The whole talk per voice label ({label: {n, ms}}): the decider's
 // roster (who is really here; short unrecognized clips are background).
-export function counselVoices(lines) {
+export function firesideVoices(lines) {
   const out = {};
   for (const l of lines || []) {
     if (l.echo) continue;
@@ -1586,14 +1602,14 @@ export function counselVoices(lines) {
   return out;
 }
 
-// Partners with at least one line in ``lines`` (sheet order).
-export function counselHeard(lines, partners) {
-  const v = counselVoices(lines);
+// The people with at least one line in ``lines`` (sheet order).
+export function firesideHeard(lines, names) {
+  const v = firesideVoices(lines);
   const said = new Set(Object.keys(v).filter(n => v[n].n > 0).map(n => n.toLowerCase()));
-  return (partners || []).filter(p => said.has(String(p).toLowerCase()));
+  return (names || []).filter(p => said.has(String(p).toLowerCase()));
 }
 
-export const COUNSEL_BACKGROUND = "Other voice (possibly a child)";
+export const FIRESIDE_BACKGROUND = "Other voice (possibly a child)";
 
 // One clip's speech time split over its lines by word share (talk time).
 export function splitClipMs(lines, clipMs) {
@@ -1607,18 +1623,18 @@ export function baseSpeaker(sp) {
   return String(sp || "").replace(/\(.*?\)/g, "").trim().replace(/\?$/, "").trim();
 }
 
-// Talk time per partner over lines: {name: {ms, share}}, total ms.
-export function counselTalk(lines, partners) {
+// Talk time per person over lines: {name: {ms, share}}, total ms.
+export function firesideTalk(lines, names) {
   const per = {};
-  for (const p of partners || []) per[p] = 0;
+  for (const p of names || []) per[p] = 0;
   for (const l of lines || []) {
     const n = baseSpeaker(l.speaker).toLowerCase();
-    const key = (partners || []).find(p => p.toLowerCase() === n);
+    const key = (names || []).find(p => p.toLowerCase() === n);
     if (key) per[key] += Number(l.ms) || 0;
   }
   const total = Object.values(per).reduce((a, b) => a + b, 0);
   const out = {};
-  for (const p of partners || []) out[p] = {ms: per[p], share: total ? per[p] / total : 0};
+  for (const p of names || []) out[p] = {ms: per[p], share: total ? per[p] / total : 0};
   return {per: out, total};
 }
 
@@ -1627,18 +1643,18 @@ function fmtDur(ms) {
   return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s` : `${s}s`;
 }
 
-export function counselTalkText(lines, partners) {
-  const t = counselTalk(lines, partners);
+export function firesideTalkText(lines, names) {
+  const t = firesideTalk(lines, names);
   if (!t.total) return "";
-  return (partners || []).map(p => `${p} ${fmtDur(t.per[p].ms)} (${Math.round(t.per[p].share * 100)}%)`).join(", ");
+  return (names || []).map(p => `${p} ${fmtDur(t.per[p].ms)} (${Math.round(t.per[p].share * 100)}%)`).join(", ");
 }
 
-export const COUNSEL_ACTIONS = {
+export const FIRESIDE_ACTIONS = {
   open: "opening",
-  reflect: "reflect",
-  deescalate: "de-escalate",
-  rebalance: "rebalance",
-  checkin: "check-in",
+  reflect: "what she heard",
+  deescalate: "slowing down",
+  rebalance: "hearing everyone",
+  checkin: "checking in",
   close: "wrapping up",
   respond: "asked by name",
   manual: "asked",
@@ -1646,13 +1662,13 @@ export const COUNSEL_ACTIONS = {
   closing: "closing",
   save: "save summary",
 };
-export const COUNSEL_HEADER_RE = /^\[counsel: ([a-z]{3,12})(?: · ([^\]\n]{1,80}))?\]\n/;
+export const FIRESIDE_HEADER_RE = /^\[fireside: ([a-z]{3,12})(?: · ([^\]\n]{1,80}))?\]\n/;
 
-function counselMove(action, {a, b, reason, quiet, dominant}) {
+function firesideMove(action, {a, b, reason, quiet, dominant}) {
   const why = reason ? ` (The decider's reason: ${reason}.)` : "";
   switch (action) {
     case "open":
-      return `Open the session: welcome ${a} and ${b}, set two or three ground rules in a sentence `
+      return `Open the talk: welcome ${a} and ${b}, set two or three ground rules in a sentence `
         + "(one person at a time; speak for yourself; you'll mostly listen and only step in now and then), "
         + "and ask what each of them wants to talk about today.";
     case "reflect":
@@ -1662,150 +1678,151 @@ function counselMove(action, {a, b, reason, quiet, dominant}) {
       return "Slow things down: gently name that it's getting heated (no blame, no verdict on who's right), "
         + `suggest a breath or a short pause, and invite one of them to say what they need, one at a time.${why}`;
     case "rebalance":
-      return `Rebalance: warmly invite ${quiet || "the quieter partner"} to share their side, without `
+      return `Rebalance: warmly invite ${quiet || "the quieter one"} to share their side, without `
         + `criticising ${dominant || "the other"} for talking.${why}`;
     case "checkin":
       return "It's been quiet for a while. Check in softly: how are they each doing, and do they want to "
         + "stay on this or move on?";
     case "close":
       return "They sound like they're wrapping up. Ask if they'd like to close with a short summary; "
-        + "don't end the session yourself.";
+        + "don't end the talk yourself.";
     case "respond":
-      return "One of them spoke to you by name: answer what they asked, as their counselor (still brief, "
+      return "One of them spoke to you by name: answer what they asked (still brief, "
         + "still neutral).";
     case "manual":
-      return "Someone tapped Ask: offer one helpful counselor move for where the conversation is now.";
+      return "Someone tapped Ask: say one helpful thing for where the conversation is now.";
     case "safety":
-      return "SAFETY: the window may describe abuse, threats, danger or self-harm. Do NOT do a joint "
-        + "counselling move or ask them to work it out together. Gently pause the conversation, say that "
+      return "SAFETY: the window may describe abuse, threats, danger or self-harm. Do NOT say anything "
+        + "aimed at both of them together or ask them to work it out together. Gently pause the conversation, say that "
         + "safety comes first, and offer individual support: each can talk to someone privately (US: call "
         + "or text 988 for a crisis; National Domestic Violence Hotline 1-800-799-7233, or text START to "
         + "88788; 911 if anyone is in immediate danger). Don't diagnose or assign blame." + why;
     case "closing":
-      return "Close the session (they tapped Wrap up). In 3-5 short spoken sentences: what each of them "
+      return "Close the talk (they tapped Wrap up). In 3-5 short spoken sentences: what each of them "
         + "said they need, any agreements they made, and one gentle suggested next step. Then thank them. "
         + "If they made no agreements, say so kindly; don't invent any.";
     case "save":
-      return `${a} and ${b} explicitly asked to save a summary of this session. Save ONE short note: what `
+      return `${a} and ${b} explicitly asked to save a summary of this talk. Save ONE short note: what `
         + "each needs, the agreements, the next step. No transcript, no quotes, nothing else. Then confirm "
         + "in one sentence.";
     default:
-      return "Offer one brief counselor move.";
+      return "Say one brief, helpful thing.";
   }
 }
 
-// The message Speaking gets for one counselor turn. Line 1 is a marker the
+// The message Speaking gets for one fireside turn. Line 1 is a marker the
 // chat UI reads; line 2 frames the turn; then talk-time stats + decider
 // reason; then the transcript window ("Name: words" lines).
 // Laughter isn't speech: STT drops it, and pitch / emotion models read it as
 // distress. The console marks it ("(laughs)" in the transcript, "laughed
 // (…)" in the voice line) and this tells Alice how to weigh it.
-const COUNSEL_LAUGH_NOTE = "Laughter is an important cue: \"(laughs)\" in the transcript and "
+const FIRESIDE_LAUGH_NOTE = "Laughter is an important cue: \"(laughs)\" in the transcript and "
   + "\"laughed\" in the voice line mark where someone laughed. A laugh can be warmth or amusement, relief, "
   + "nervousness or softening something painful, politeness, or sarcasm; the kind given is a machine "
   + "guess, so read it from what was being said. Laughing together is connection. You may gently "
   + "notice a laugh that doesn't seem to match the words, and never treat laughter as anger or distress. ";
 
-const COUNSEL_MARKER_NOTE = "If it becomes clear it's just one person with you, or that a second "
-  + "partner has joined, end your reply with [[counsel:solo]] or [[counsel:couple]] (hidden from "
-  + "them, never read aloud) and the session switches. ";
+const FIRESIDE_MARKER_NOTE = "If it becomes clear it's just one person with you, or that a second "
+  + "person has joined, end your reply with [[fireside:solo]] or [[fireside:group]] (hidden from "
+  + "them, never read aloud) and the talk switches. ";
 
-export function counselMessage({action = "manual", reason = "", partners = [], lines = [],
+export function firesideMessage({action = "manual", reason = "", names = [], lines = [],
                                 sessionLines = [], quiet = "", dominant = "", voice = "",
-                                mode = "couple", background = []}) {
-  const [a = "the first partner", b = "the second partner"] = partners;
-  const label = COUNSEL_ACTIONS[action] || COUNSEL_ACTIONS.manual;
+                                mode = "group", background = []}) {
+  const [a = "the first person", b = "the second person"] = names;
+  const label = FIRESIDE_ACTIONS[action] || FIRESIDE_ACTIONS.manual;
   const r = String(reason || "").replace(/[\]\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
   const bg = new Set((background || []).map(x => String(x).toLowerCase()));
   lines = (lines || []).map(l => bg.has(baseSpeaker(l.speaker).toLowerCase())
-    ? {...l, speaker: COUNSEL_BACKGROUND} : l);
+    ? {...l, speaker: FIRESIDE_BACKGROUND} : l);
   sessionLines = (sessionLines || []).filter(l => !bg.has(baseSpeaker(l.speaker).toLowerCase()));
   // Opening before anyone's been heard ("auto": the sheet named two, but
   // who's actually in the room is unknown): greet whoever's here.
-  if (action === "open" && mode !== "couple" && mode !== "solo" && partners.length > 1) {
-    return counselSoloMessage({action, r, a: "whoever is here", lines, sessionLines, voice, unsure: partners});
+  if (action === "open" && mode !== "group" && mode !== "solo" && names.length > 1) {
+    return firesideSoloMessage({action, r, a: "whoever is here", lines, sessionLines, voice, unsure: names});
   }
-  // Closing / save follow the session as it actually went: only one partner
+  // Closing / save follow the talk as it actually went: only one person
   // ever heard → 1:1 framing for them, whatever the sheet said.
   if (mode !== "solo" && (action === "closing" || action === "save")) {
-    const heard = counselHeard(sessionLines.length ? sessionLines : lines, partners);
-    if (heard.length === 1) return counselSoloMessage({action, r, a: heard[0], lines, sessionLines, voice});
+    const heard = firesideHeard(sessionLines.length ? sessionLines : lines, names);
+    if (heard.length === 1) return firesideSoloMessage({action, r, a: heard[0], lines, sessionLines, voice});
   }
-  if (mode === "solo") return counselSoloMessage({action, r, a, lines, sessionLines, voice});
-  const note = `(Counselor mode: you're sitting with ${a} and ${b} as a couples counselor while they talk `
-    + "to each other. Be warm and neutral; never take sides. Speak to both of them by name. 1-3 short "
-    + "sentences, spoken aloud (no lists, no markdown). Ask rather than prescribe. The transcript is from "
+  if (mode === "solo") return firesideSoloMessage({action, r, a, lines, sessionLines, voice});
+  const note = `(Fireside mode: you're sitting in with ${a} and ${b} while they talk to each other: `
+    + "mostly listen, and say something when it helps. Call it a talk, nothing more formal. Be warm "
+    + "and neutral; never take sides. Speak to both of them by name. 1-3 short sentences, spoken aloud (no lists, no markdown). Ask rather than prescribe. The transcript is from "
     + "speech: words may be misheard and speaker labels come from voice ID and can be wrong. PRIVATE "
-    + "SESSION: do not write anything from it to memory, notes, the vault, tasks or any log, and don't "
+    + "TALK: do not write anything from it to memory, notes, the vault, tasks or any log, and don't "
     + "mention it elsewhere, unless they explicitly ask you to save. If anything suggests abuse, threats, "
-    + "danger or self-harm, stop joint counselling: pause gently and offer individual resources. "
+    + "danger or self-harm, stop helping them talk it out together: pause gently and offer individual resources. "
     + "Voice cues (energy, pitch, pace, emotion) are rough machine estimates: let them guide your tone "
     + "and you may gently name what you notice (\"it feels like things are heating up\"), but never "
-    + "recite the numbers or label anyone's emotions for them. " + COUNSEL_LAUGH_NOTE
-    + `Lines labelled "${COUNSEL_BACKGROUND}" are someone else in the room, not a partner. `
-    + COUNSEL_MARKER_NOTE
-    + counselMove(action, {a, b, reason: r, quiet, dominant}) + ")";
+    + "recite the numbers or label anyone's emotions for them. " + FIRESIDE_LAUGH_NOTE
+    + `Lines labelled "${FIRESIDE_BACKGROUND}" are someone else in the room, not part of the talk. `
+    + FIRESIDE_MARKER_NOTE
+    + firesideMove(action, {a, b, reason: r, quiet, dominant}) + ")";
   const stats = [];
-  const sess = counselTalkText(sessionLines, partners);
-  if (sess) stats.push(`Talk time this session: ${sess}.`);
-  const recent = counselTalkText(lines.filter(l => l.fresh !== false), partners);
+  const sess = firesideTalkText(sessionLines, names);
+  if (sess) stats.push(`Talk time so far: ${sess}.`);
+  const recent = firesideTalkText(lines.filter(l => l.fresh !== false), names);
   if (recent && lines.length) stats.push(`Since you last spoke: ${recent}.`);
   const vtxt = String(voice || "").replace(/[\n()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 360);
   if (vtxt) stats.push(`Voice, vs each person's own usual: ${vtxt}.`);
   if (r) stats.push(`Why now: ${r}.`);
   const body = (lines || []).map(l => `${l.speaker || "Speaker"}: ${String(l.text || "").replace(/\s*\n\s*/g, " ")}`);
-  return `[counsel: ${action}${r ? " · " + r : ""}]\n${note}\n`
+  return `[fireside: ${action}${r ? " · " + r : ""}]\n${note}\n`
     + (stats.length ? `(${stats.join(" ")})\n` : "") + body.join("\n");
 }
 
-// 1:1 framing: one person with Alice as their therapist; she answers each
+// 1:1 framing: one person talking with Alice; she answers each
 // finished thought (the console decides when they've finished).
-function counselSoloMessage({action, r, a, lines, sessionLines, voice, unsure = null}) {
-  const who = a === "the first partner" ? "them" : a;
+function firesideSoloMessage({action, r, a, lines, sessionLines, voice, unsure = null}) {
+  const who = a === "the first person" ? "them" : a;
   const move = {
     open: unsure
-      ? "Open the session: warmly welcome whoever is here without naming anyone, say in a sentence that "
+      ? "Open the talk: warmly welcome whoever is here without naming anyone, say in a sentence that "
         + "you'll mostly listen and they can take their time (if it's both of them, add two ground rules: "
         + "one person at a time, speak for yourself), and ask what they'd like to talk about today."
-      : `Open the session: welcome ${who}, say in a sentence that you'll listen and they can take `
+      : `Open the talk: welcome ${who}, say in a sentence that you'll listen and they can take `
         + "their time, and ask what they'd like to talk about today.",
-    closing: `Close the session (they tapped Wrap up). In 3-5 short spoken sentences: what ${who} said `
+    closing: `Close the talk (they tapped Wrap up). In 3-5 short spoken sentences: what ${who} said `
       + "they need, anything they decided, and one gentle suggested next step. Then thank them.",
-    save: `${who} explicitly asked to save a summary of this session. Save ONE short note: what they `
+    save: `${who} explicitly asked to save a summary of this talk. Save ONE short note: what they `
       + "need, anything they decided, the next step. No transcript, no quotes. Then confirm in one sentence.",
-    safety: counselMove("safety", {a, b: a, reason: r}),
+    safety: firesideMove("safety", {a, b: a, reason: r}),
   }[action] || `${who} just finished a thought: reflect briefly what you heard (a feeling or need), `
     + "then ask one open question. Don't rush to fix it.";
   const note = (unsure
-    ? `(Counselor mode: you're opening a counseling session. The setup named ${unsure.join(" and ")}, but `
+    ? `(Fireside mode: you're opening a talk. The setup named ${unsure.join(" and ")}, but `
       + "you haven't heard anyone yet: don't assume they're both here, it may be just one of them. If it's "
-      + "both, you're their couples counselor and never take sides; if it's one, their therapist. Warm, curious, "
-    : `(Counselor mode, 1:1: you're sitting with ${who} as their therapist. Warm, curious, `)
+      + "both, sit in while they talk to each other and never take sides; if it's one, listen to them. Call it a "
+      + "talk, nothing more formal. Warm, curious, "
+    : `(Fireside mode, 1:1: you're sitting with ${who}, listening. Call it a talk, nothing more formal. Warm, curious, `)
     + "non-judgmental. 1-3 short sentences, spoken aloud (no lists, no markdown). Reflect and ask; "
-    + "don't prescribe. The transcript is from speech: words may be misheard. PRIVATE SESSION: do not "
+    + "don't prescribe. The transcript is from speech: words may be misheard. PRIVATE TALK: do not "
     + "write anything from it to memory, notes, the vault, tasks or any log, and don't mention it "
     + "elsewhere, unless they explicitly ask you to save. If anything suggests abuse, danger or "
     + "self-harm, pause gently and offer resources (US: call or text 988). Voice cues (energy, pitch, "
     + "pace, emotion) are rough machine estimates: let them guide your tone; never recite the numbers. "
-    + COUNSEL_LAUGH_NOTE + `Lines labelled "${COUNSEL_BACKGROUND}" are someone else in the room (often a child), not part `
-    + "of the session. " + COUNSEL_MARKER_NOTE + move + ")";
+    + FIRESIDE_LAUGH_NOTE + `Lines labelled "${FIRESIDE_BACKGROUND}" are someone else in the room (often a child), not part `
+    + "of the talk. " + FIRESIDE_MARKER_NOTE + move + ")";
   const stats = [];
-  const sess = counselTalkText(sessionLines, [a]);
-  if (sess) stats.push(`Talk time this session: ${sess}.`);
+  const sess = firesideTalkText(sessionLines, [a]);
+  if (sess) stats.push(`Talk time so far: ${sess}.`);
   const vtxt = String(voice || "").replace(/[\n()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 360);
   if (vtxt) stats.push(`Voice, vs their own usual: ${vtxt}.`);
   if (r) stats.push(`Why now: ${r}.`);
   const body = (lines || []).map(l => `${l.speaker || "Speaker"}: ${String(l.text || "").replace(/\s*\n\s*/g, " ")}`);
-  return `[counsel: ${action}${r ? " · " + r : ""}]\n${note}\n`
+  return `[fireside: ${action}${r ? " · " + r : ""}]\n${note}\n`
     + (stats.length ? `(${stats.join(" ")})\n` : "") + body.join("\n");
 }
 
-export function parseCounselMessage(text) {
+export function parseFiresideMessage(text) {
   const t = String(text || "");
-  const m = t.match(COUNSEL_HEADER_RE);
+  const m = t.match(FIRESIDE_HEADER_RE);
   if (!m) return null;
   let rest = t.slice(m[0].length);
-  for (const pre of ["(Counselor mode", "(Talk time", "(Since you", "(Voice", "(Why now"]) {
+  for (const pre of ["(Fireside mode", "(Talk time", "(Since you", "(Voice", "(Why now"]) {
     if (rest.startsWith(pre)) {
       const nl = rest.indexOf("\n");
       rest = nl === -1 ? "" : rest.slice(nl + 1);
@@ -1815,13 +1832,13 @@ export function parseCounselMessage(text) {
     const mm = s.match(LINE_LABEL_RE);
     return mm ? {speaker: mm[1].trim(), text: mm[2].trim()} : {speaker: "", text: s};
   });
-  return {action: m[1], label: COUNSEL_ACTIONS[m[1]] || m[1], reason: (m[2] || "").trim(), lines};
+  return {action: m[1], label: FIRESIDE_ACTIONS[m[1]] || m[1], reason: (m[2] || "").trim(), lines};
 }
 
-// Lines posted to the decider: the newest COUNSEL_DECIDE_LINES, each with
+// Lines posted to the decider: the newest FIRESIDE_DECIDE_LINES, each with
 // ``fresh`` (heard since Alice last spoke). Echo (Alice's own voice picked
 // up by the mic) never reaches it.
-export function counselDecideLines(lines, sentUpto, max = COUNSEL_DECIDE_LINES) {
+export function firesideDecideLines(lines, sentUpto, max = FIRESIDE_DECIDE_LINES) {
   const out = [];
   (lines || []).forEach((l, i) => {
     if (l.echo) return;
@@ -1833,13 +1850,13 @@ export function counselDecideLines(lines, sentUpto, max = COUNSEL_DECIDE_LINES) 
 
 // Earlier utterances' affect (everything before the posted window): what
 // the decider builds each speaker's own baseline from.
-export function counselHistory(lines, windowLen, max = 200) {
+export function firesideHistory(lines, windowLen, max = 200) {
   const heard = (lines || []).filter(l => !l.echo);
   return heard.slice(0, Math.max(0, heard.length - windowLen))
     .filter(l => l.affect).slice(-max).map(l => ({speaker: l.speaker, affect: l.affect}));
 }
 
-// Median of a list (the session's clip-loudness baseline).
+// Median of a list (the talk's clip-loudness baseline).
 export function median(xs) {
   const a = (xs || []).filter(Number.isFinite).slice().sort((x, y) => x - y);
   if (!a.length) return null;
@@ -1847,33 +1864,33 @@ export function median(xs) {
   return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
 }
 
-// Discard rewinds Alice's context to just before the session's first
+// Discard rewinds Alice's context to just before the talk's first
 // message (turn boundaries only), so anything else she got meanwhile
 // (Signal, tasks, other chats) goes too. From the rewind preview: how many
 // of those, and the confirm text. null preview (couldn't check) → count
 // unknown, still warned.
-export function counselDiscardImpact(preview) {
+export function firesideDiscardImpact(preview) {
   const plan = (preview && preview.plan) || null;
   const raw = plan ? Number(plan.other_channel_turns_dropped) : NaN;
   const others = Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : null;
   if (others === 0) return {others, confirm: false, text: ""};
   const what = others == null
-    ? "Any other messages Alice received during the session (Signal, tasks…)"
+    ? "Any other messages Alice received during the talk (Signal, tasks…)"
     : (others === 1 ? "1 other message" : others + " other messages")
-      + " Alice received during the session (Signal, tasks…)";
+      + " Alice received during the talk (Signal, tasks…)";
   return {
     others, confirm: true,
     text: what + (others === 1 ? " is" : " are") + " also dropped from her context. "
-      + "Discard can only cut her memory back to where the session started; "
+      + "Discard can only cut her memory back to where the talk started; "
       + "it can't keep what came in between.",
   };
 }
 
-// The reload offer for a session left open (tab closed without choosing).
-// ``st`` is the COUNSEL_OPEN_KEY record; ``now`` ms.
-export function counselRecoverText(st, now = Date.now()) {
-  const who = (st && Array.isArray(st.partners) && st.partners.length)
-    ? st.partners.slice(0, 2).join(" & ") : "";
+// The reload offer for a talk left open (tab closed without choosing).
+// ``st`` is the FIRESIDE_OPEN_KEY record; ``now`` ms.
+export function firesideRecoverText(st, now = Date.now()) {
+  const who = (st && Array.isArray(st.names) && st.names.length)
+    ? st.names.slice(0, 2).join(" & ") : "";
   let when = "";
   const at = Number(st && st.at);
   if (Number.isFinite(at) && at > 0) {
@@ -1881,7 +1898,7 @@ export function counselRecoverText(st, now = Date.now()) {
     when = min < 1 ? "just now" : min < 60 ? min + " min ago"
       : min < 60 * 48 ? Math.round(min / 60) + " h ago" : Math.round(min / 1440) + " days ago";
   }
-  const head = "Unfinished counselor session" + (who ? " (" + who + ")" : "");
+  const head = "Unfinished talk" + (who ? " (" + who + ")" : "");
   const body = "It was " + (when ? "started " + when + " and " : "")
     + "never saved or discarded, so it's still in this chat and in Alice's context. "
     + "For privacy, discarding it is recommended.";

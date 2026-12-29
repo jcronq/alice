@@ -230,7 +230,7 @@ def test_safe_descriptions(raw, shown):
         "Check Katie's calendar", "Reply to katie", "Ask Mike about Plex", "Check Mike-related todos",
         "Look up what Jase is carrying", "Carol laptop setup", "Find Dr Smith's number",
         # sensitive topics and message text
-        "Summarize the counseling session", "Check the bank balance", "Read the API token",
+        "Book the therapist", "Find marriage papers", "Check the tinsel order", "Check the bank balance", "Read the API token",
         "Find the last message", "Check what she said", "Plan the birthday dinner",
         "Fix the group behaviour", 'Send "see you at six"',
     ],
@@ -354,7 +354,9 @@ def test_console_chat_is_the_owner(daemon):
 
 @pytest.mark.parametrize("front", [
     "chat_thread: katie\nprincipal: katie\n",
-    "input: voice\nvoice_mode: counselor\n",
+    "input: voice\nvoice_mode: fireside\n",
+    "input: voice\nspeaker: jason\nvoice_mode: fireside\n",
+    "input: voice\nspeaker: jason\nvoice_mode: unheardof\n",
     "input: voice\nspeaker: jason\nvoice_mode: table\n",
     "input: voice\nspeaker: katie\n",
     "input: voice\nspeaker: probably:katie\n",

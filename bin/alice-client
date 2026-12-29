@@ -149,7 +149,7 @@ def send_message(
     if _trace_wanted():
         msg["trace"] = True
     # ``ALICE_CLI_VOICE_MODE``: alice-console's open-mic voice mode
-    # (conversation / table / counselor) for this message's turn; the
+    # (conversation / table / fireside) for this message's turn; the
     # daemon lowers its thinking level. Env, like ALICE_CLI_TRACE.
     voice_mode = os.environ.get("ALICE_CLI_VOICE_MODE", "").strip()
     if voice_mode:

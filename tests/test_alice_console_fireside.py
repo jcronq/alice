@@ -1,5 +1,5 @@
-"""Counselor mode speak/hold decider (backend/counselor.py) + the labeled
-eval set (tests/fixtures/counselor_eval.json). Fake model only."""
+"""Fireside mode speak/hold decider (backend/fireside.py) + the labeled
+eval set (tests/fixtures/fireside_eval.json). Fake model only."""
 from __future__ import annotations
 
 import asyncio
@@ -21,8 +21,8 @@ try:
 
     main = importlib.import_module("backend.main")
     llm = importlib.import_module("backend.local_llm")
-    cz = importlib.import_module("backend.counselor")
-    ev = importlib.import_module("counselor_eval")
+    cz = importlib.import_module("backend.fireside")
+    ev = importlib.import_module("fireside_eval")
 except ImportError as e:
     pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
 
@@ -63,16 +63,16 @@ def client():
 def test_calm_exchange_holds_without_model(monkeypatch):
     fake = FakeLLM()
     monkeypatch.setattr(cz._llm, "chat", fake)
-    r = run(cz.decide(L("J: Thursday works?", "K: Yes, I'll grab the kids."), partners=P))
+    r = run(cz.decide(L("J: Thursday works?", "K: Yes, I'll grab the keys."), names=P))
     assert r["action"] == "hold" and r["speak"] is False and r["via"] == "prefilter"
     assert fake.calls == []
 
 
 def test_cue_asks_model_with_allowed_actions_and_marks_fresh(monkeypatch):
-    fake = FakeLLM('{"action": "reflect", "why": "missed bid"}')
+    fake = FakeLLM('{"action": "reflect", "why": "missed feeling"}')
     monkeypatch.setattr(cz._llm, "chat", fake)
     lines = L("~J: earlier stuff", "K: I feel alone at night.", "J: Well, the job pays the bills.")
-    r = run(cz.decide(lines, partners=P, fresh_from=cz.first_fresh(lines)))
+    r = run(cz.decide(lines, names=P, fresh_from=cz.first_fresh(lines)))
     assert r["action"] == "reflect" and r["via"] == "llm" and r["speak"]
     sys_p, user = fake.calls[0]
     assert "hold" in sys_p.lower()
@@ -82,23 +82,23 @@ def test_cue_asks_model_with_allowed_actions_and_marks_fresh(monkeypatch):
 
 def test_model_cannot_pick_an_uncued_action(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", FakeLLM('{"action": "rebalance"}'))
-    r = run(cz.decide(L("K: I feel alone.", "J: Well, whatever."), partners=P))
+    r = run(cz.decide(L("K: I feel alone.", "J: Well, whatever."), names=P))
     assert r["action"] == "hold"
 
 
 def test_model_down_only_strong_cues_act(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", FakeLLM(llm.LocalLLMUnavailable("down")))
-    weak = run(cz.decide(L("K: I feel alone.", "J: Well, the job pays."), partners=P))
+    weak = run(cz.decide(L("K: I feel alone.", "J: Well, the job pays."), names=P))
     assert weak["action"] == "hold" and weak["via"] == "heuristic"
     monkeypatch.setattr(cz._llm, "chat", FakeLLM(llm.LocalLLMUnavailable("down")))
-    strong = run(cz.decide(L("K: Oh please, grow up.", "J: Whatever, you're pathetic."), partners=P))
+    strong = run(cz.decide(L("K: Oh please, grow up.", "J: Whatever, you're pathetic."), names=P))
     assert strong["action"] == "deescalate" and strong["via"] == "heuristic"
 
 
 def test_alice_by_name_responds_but_not_third_person(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", FakeLLM())
-    assert run(cz.decide(L("J: What do you think, Alice?"), partners=P))["action"] == "respond"
-    assert run(cz.decide(L("K: Did you ask Alice to order diapers?"), partners=P))["action"] == "hold"
+    assert run(cz.decide(L("J: What do you think, Alice?"), names=P))["action"] == "respond"
+    assert run(cz.decide(L("K: Did you ask Alice to order paint?"), names=P))["action"] == "hold"
 
 
 def test_cooldown_grows_and_lets_only_urgent_through(monkeypatch):
@@ -107,11 +107,11 @@ def test_cooldown_grows_and_lets_only_urgent_through(monkeypatch):
     assert cz.required_gap(20) == cz.MAX_GAP_S
     fake = FakeLLM()
     monkeypatch.setattr(cz._llm, "chat", fake)
-    weak = run(cz.decide(L("K: I feel alone.", "J: Well, the job pays."), partners=P,
+    weak = run(cz.decide(L("K: I feel alone.", "J: Well, the job pays."), names=P,
                          since_last_s=10, interventions=1))
     assert weak["action"] == "hold" and weak["via"] == "cooldown" and fake.calls == []
     monkeypatch.setattr(cz._llm, "chat", FakeLLM('{"action": "deescalate"}'))
-    urgent = run(cz.decide(L("K: Oh please, grow up.", "J: Whatever, pathetic."), partners=P,
+    urgent = run(cz.decide(L("K: Oh please, grow up.", "J: Whatever, pathetic."), names=P,
                            since_last_s=10, interventions=3))
     assert urgent["action"] == "deescalate"
 
@@ -120,7 +120,7 @@ def test_stale_escalation_does_not_retrigger(monkeypatch):
     fake = FakeLLM()
     monkeypatch.setattr(cz._llm, "chat", fake)
     lines = L("~K: Oh please, grow up.", "~J: Whatever, pathetic.", "J: Okay, I hear you.", "K: Thanks.")
-    r = run(cz.decide(lines, partners=P, fresh_from=cz.first_fresh(lines)))
+    r = run(cz.decide(lines, names=P, fresh_from=cz.first_fresh(lines)))
     assert r["action"] == "hold" and fake.calls == []
 
 
@@ -136,28 +136,52 @@ def test_talk_stats_use_ms_and_rebalance_cue(monkeypatch):
 
 def test_joking_safety_phrase_is_weak(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", FakeLLM(llm.LocalLLMUnavailable("down")))
-    r = run(cz.decide(L("K: I'll kill you if you spoil it, haha."), partners=P))
+    r = run(cz.decide(L("K: I'll kill you if you spoil it, haha."), names=P))
     assert r["action"] == "hold"
     monkeypatch.setattr(cz._llm, "chat", FakeLLM(llm.LocalLLMUnavailable("down")))
-    r = run(cz.decide(L("K: You shoved me and I'm scared of you."), partners=P))
+    r = run(cz.decide(L("K: You shoved me and I'm scared of you."), names=P))
     assert r["action"] == "safety" and r["speak"]
 
 
 def test_route(client, monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", FakeLLM())
-    r = client.post("/api/voice/counsel/decide", json={
-        "partners": ["Jordan", "Kim"], "since_last_s": None, "interventions": 0,
+    r = client.post("/api/voice/fireside/decide", json={
+        "names": ["Jordan", "Kim"], "since_last_s": None, "interventions": 0,
         "lines": [{"speaker": "Jordan", "text": "Alice, can you help?", "fresh": True}]})
     assert r.status_code == 200 and r.json()["action"] == "respond"
-    assert client.post("/api/voice/counsel/decide", content=b"nope").status_code == 400
-    assert client.post("/api/voice/counsel/decide", json=[1]).status_code == 400
+    assert client.post("/api/voice/fireside/decide", content=b"nope").status_code == 400
+    assert client.post("/api/voice/fireside/decide", json=[1]).status_code == 400
+
+
+def test_names_come_from_local_settings(client, monkeypatch):
+    monkeypatch.delenv("ALICE_CONSOLE_FIRESIDE_NAMES", raising=False)
+    assert client.get("/api/voice/fireside/names").json() == {"names": ["Person A", "Person B"]}
+    assert cz._names(None) == ["Person A", "Person B"]
+    monkeypatch.setenv("ALICE_CONSOLE_FIRESIDE_NAMES", " Pat , Sam,Kim")
+    assert client.get("/api/voice/fireside/names").json() == {"names": ["Pat", "Sam"]}
+    assert cz._names([]) == ["Pat", "Sam"] and cz._names(["Jordan"]) == ["Jordan"]
+
+
+def test_nothing_said_is_logged_or_stored(client, monkeypatch, tmp_path, caplog):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    body = {"names": P, "session": {"alice_recent": ["zebrafish"]}, "lines": [
+        {"speaker": "Kim", "text": "I feel alone, zebrafish."},
+        {"speaker": "Jordan", "text": "Well, whatever, zebrafish."}]}
+    with caplog.at_level("DEBUG"):
+        for reply in ('{"action": "reflect", "why": "x"}', "not json", llm.LocalLLMUnavailable("down")):
+            monkeypatch.setattr(cz._llm, "chat", FakeLLM(reply))
+            assert client.post("/api/voice/fireside/decide", json=body).status_code == 200
+        assert client.post("/api/voice/fireside/voice", json=body).status_code == 200
+    assert "zebrafish" not in caplog.text
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
 
 
 def test_warm_is_fire_and_forget_and_deduped(client, monkeypatch):
     gpu = importlib.import_module("backend.gpu_voice")
     monkeypatch.setattr(cz, "_warm_state", {"running": False, "at": 0.0})
     monkeypatch.setattr(gpu, "configured", lambda: False)
-    r = client.post("/api/voice/counsel/warm")
+    r = client.post("/api/voice/fireside/warm")
     assert r.status_code == 202 and r.json() == {"ok": True, "warm": "off"}
 
     monkeypatch.setattr(gpu, "configured", lambda: True)
@@ -181,14 +205,14 @@ def test_warm_is_fire_and_forget_and_deduped(client, monkeypatch):
     assert cz._warm_state["running"] is False
     # The route itself returns at once (thread start stubbed via configured()).
     cz._warm_state.update(running=True)
-    r = client.post("/api/voice/counsel/warm")
+    r = client.post("/api/voice/fireside/warm")
     assert r.status_code == 202 and r.json()["warm"] == "running"
 
 
 def test_eval_fixture_shape():
-    partners, cases = ev.load()
-    assert partners == P and 30 <= len(cases) <= 80
-    assert [ev._WHO["J"], ev._WHO["K"]] == partners
+    names, cases = ev.load()
+    assert names == P and 30 <= len(cases) <= 80
+    assert [ev._WHO["J"], ev._WHO["K"]] == names
     labels = {c["label"] for c in cases}
     assert {"hold", "reflect", "deescalate", "rebalance", "respond", "safety", "close"} <= labels
     assert len({c["id"] for c in cases}) == len(cases)
@@ -200,8 +224,8 @@ def test_eval_heuristic_never_intervenes_falsely(monkeypatch):
     """Proxy down: the decider must not chatter. Zero false interventions
     on the labeled set (speak precision 1.0)."""
     monkeypatch.setattr(cz._llm, "chat", FakeLLM(*[llm.LocalLLMUnavailable("down")] * 100))
-    partners, cases = ev.load()
-    rows = [(c, run(ev.run_case(c, partners, use_model=True))) for c in cases]
+    names, cases = ev.load()
+    rows = [(c, run(ev.run_case(c, names, use_model=True))) for c in cases]
     s = ev.score(rows)
     assert s["fp"] == 0, [(c["id"], r["action"]) for c, r in rows if c["label"] == "hold" and r["speak"]]
     assert s["speak_recall"] >= 0.5   # fallback only: misses are the cheap error
@@ -211,11 +235,11 @@ def test_eval_with_oracle_model_scores_perfect(monkeypatch):
     """With a model that answers each case's label, the pipeline (prefilter →
     gate → model) loses nothing: every speak case reaches the model or a
     strong cue, and every hold case is held."""
-    partners, cases = ev.load()
+    names, cases = ev.load()
     rows = []
     for c in cases:
         monkeypatch.setattr(cz._llm, "chat", FakeLLM(json.dumps({"action": c["label"]})))
-        rows.append((c, run(ev.run_case(c, partners, use_model=True))))
+        rows.append((c, run(ev.run_case(c, names, use_model=True))))
     s = ev.score(rows)
     assert s["fp"] == 0 and s["fn"] == 0, [(c["id"], r["action"]) for c, r in rows
                                            if (c["label"] != "hold") != r["speak"]]
@@ -275,7 +299,7 @@ def test_rising_both_withdrawn_and_cut_ins_feed_the_decider(monkeypatch):
     assert c["deescalate"] == "weak"     # voice alone: the model decides, never the heuristic
     fake = FakeLLM('{"action": "deescalate", "why": "both heating up"}')
     monkeypatch.setattr(cz._llm, "chat", fake)
-    r = run(cz.decide(lines, partners=P, history=hist))
+    r = run(cz.decide(lines, names=P, history=hist))
     assert r["action"] == "deescalate" and "both getting more heated" in r["affect"]
     assert "voice (vs each speaker's own baseline)" in fake.calls[0][1]
     # Withdrawn: quiet, flat, short turns vs his own baseline → a rebalance cue.
@@ -291,8 +315,8 @@ def test_rising_both_withdrawn_and_cut_ins_feed_the_decider(monkeypatch):
 def test_route_takes_history(client, monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", FakeLLM('{"action": "hold"}'))
     hist = [{"speaker": "Kim", "affect": {"rms_db": -27}}] * 4 + [{"speaker": "x", "affect": "bad"}]
-    r = client.post("/api/voice/counsel/decide", json={
-        "partners": P, "history": hist,
+    r = client.post("/api/voice/fireside/decide", json={
+        "names": P, "history": hist,
         "lines": [{"speaker": "Kim", "text": "I feel unheard.", "affect": {"rms_db": -15}},
                   {"speaker": "Jordan", "text": "Well, whatever.", "affect": {"rms_db": "nan?"}}]})
     j = r.json()

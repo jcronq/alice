@@ -96,7 +96,8 @@ def test_the_owners_own_turns_count() -> None:
         _console("speaker: unknown\n"),
         _console("speaker: multiple\n"),
         _console("voice_mode: table\n"),
-        _console("voice_mode: counselor\n"),
+        _console("voice_mode: fireside\n"),
+        _console("voice_mode: unheardof\n"),  # an old record
         {**_console(), "body": "---\ntype: insight\n---\nhello"},
         {"event": "background_task_dispatch", "ts": 1, "turn_id": "t1"},
     ],

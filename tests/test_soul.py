@@ -265,8 +265,9 @@ def test_voice_on_the_owners_console(alice, tmp_path, speaker, page):
     assert console(alice, tmp_path, {"speaker": speaker}, voice=True) == {page}
 
 
-@pytest.mark.parametrize("mode", ["table", "counselor", "call"])
-def test_shared_voice_modes(alice, tmp_path, mode):
+@pytest.mark.parametrize("mode", ["table", "fireside", "call", "unheardof"])
+def test_shared_voice_modes(alice, tmp_path, monkeypatch, mode):
+    monkeypatch.setattr("status_site.server.CHAT_VOICE_MODES", (mode,))  # whatever version wrote it
     row = {"speaker": "olive"}
     assert console(alice, tmp_path, row, voice=True, voice_mode=mode) == {PUBLIC}
 
@@ -279,7 +280,7 @@ def test_a_known_voice_on_a_call_changes_nothing(alice, tmp_path, speaker, threa
     assert console(alice, tmp_path, row, voice=True, voice_mode="call", speaker=speaker, **kw) == {PUBLIC}
 
 
-@pytest.mark.parametrize("mode", ["conversation", "table", "counselor", "call"])
+@pytest.mark.parametrize("mode", ["conversation", "table", "fireside", "call"])
 def test_open_mic_over_the_cli(alice, mode):
     got = soul.for_message(
         alice.ctx, transport="cli", native_id="1000", voice_mode=mode

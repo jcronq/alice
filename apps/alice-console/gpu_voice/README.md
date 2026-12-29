@@ -2,7 +2,7 @@
 
 Splits a 2-speaker clip into two stems on a GPU (overlap separation in
 diarization), and scores arousal / valence / dominance per segment for
-counselor mode's affect stage (`backend/affect.py`). Kokoro (CPU, in the console) stays the TTS
+fireside mode's affect stage (`backend/affect.py`). Kokoro (CPU, in the console) stays the TTS
 voice; this service has no TTS.
 
 | | |

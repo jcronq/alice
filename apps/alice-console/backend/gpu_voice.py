@@ -2,8 +2,8 @@
 separation service on the grandparents' 3070 box, reached over WireGuard.
 
     separate(wav_bytes) → [stem_a_wav, stem_b_wav]   (8 kHz mono WAVs)
-    emotion(wav, segs)  → [{a, v, d} | None] per segment (counselor affect)
-    laughter(wav)       → [{s, e, p, kind}] laugh spans (counselor affect)
+    emotion(wav, segs)  → [{a, v, d} | None] per segment (fireside affect)
+    laughter(wav)       → [{s, e, p, kind}] laugh spans (fireside affect)
     health()            → the service's /health plus ``rtt_ms``
 
 For a later diarization worker; nothing in STT calls this. Every failure
