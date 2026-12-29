@@ -18,9 +18,9 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 import numpy as np
 
-from .. import stream_stt, vad, voice
+from .. import listening, stream_stt, vad, voice
 from .answer import Answer, Speech, heard, sentences
-from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt, without_lead
+from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt, wav_to_call, without_lead
 from .delay import Clock, Way, voice_end
 from .duo import Duo, Line
 from .ear import Ear, without_hers
@@ -305,7 +305,7 @@ class Call:
 
     async def run(self) -> None:
         try:
-            self._turns = await Turns.start(self._interrupt, self._wait_ms)
+            await self._start_turns()
             self._spawn(self._prepare())
             # Ready by the time they can hear it.
             first = self._opening or greeting(self.who.name)
@@ -349,6 +349,15 @@ class Call:
         finally:
             # "signal:…": Signal ended it, so there is nothing left to hang up.
             await asyncio.shield(self._clean_up(hang_up=not self.reason.startswith("signal:")))
+
+    async def _start_turns(self) -> None:
+        self._turns = await Turns.start(self._interrupt, self._wait_ms, self._listening_sounds())
+
+    def _listening_sounds(self) -> "dict[str, Any] | None":
+        """Her "mm-hm" while they talk, for whom it is switched on."""
+        me = self._voices.owner()
+        sounds = listening.sounds_for(me)
+        return {"people": [me], "sounds": sounds} if sounds else None
 
     async def _check_path(self) -> bool:
         if self.outgoing and self.who.path == "direct":        # nothing to ask before it is dialled
@@ -689,8 +698,7 @@ class Call:
             with tempfile.NamedTemporaryFile(suffix=".wav", dir=_SHM, delete=False) as tmp:
                 path = Path(tmp.name)
                 tmp.write(voice.wav_bytes(s.audio(), STT_RATE))
-            judge = functools.partial(self._voices.judge, sentence=s.id, heard=so_far)      # it may come again, longer
-            res = await voice.transcribe_file(path, ".wav", path.stat().st_size, '{"mode": "call"}', judge)
+            res = await self._recognise(path, s.id, so_far)
             # Lines by speaker stay as they were written: only then do they count as the recogniser's.
             if res.get("text") and (res.get("speaker") or {}).get("speaker") != "multiple":
                 res["text"] = her_name(res["text"])
@@ -702,6 +710,11 @@ class Call:
             if path is not None:
                 for x in (path, path.with_name(f"{path.stem}-speech.wav")):
                     x.unlink(missing_ok=True)
+
+    async def _recognise(self, path: Path, sentence: str, heard: int) -> dict[str, Any]:
+        """The words, and whose voice it is. The same sentence may come again, longer."""
+        judge = functools.partial(self._voices.judge, sentence=sentence, heard=heard)
+        return await voice.transcribe_file(path, ".wav", path.stat().st_size, '{"mode": "call"}', judge)
 
     async def _do(self, effects: list[dict[str, Any]]) -> None:
         """Carry out what the turn machine decided."""
@@ -740,6 +753,8 @@ class Call:
                     await self._begin(e["text"])
                 else:
                     who = self._voices.who(e.get("tokens") or [], e["text"], e["turn"])
+                    if self._turns.sounds:         # they are for one person only
+                        await self._turns.ask("who", speaker=who.get("speaker", "short"))
                     self._who_is_there(e["text"], who)
                     self._words_said = True
                     if self.duo is not None:
@@ -762,6 +777,10 @@ class Call:
                 quick = self.duo.turns if self.duo is not None else set()
                 for turn in self._owed & self._words.keys() - quick:     # nothing heard yet: she needn't go on
                     self._stop(turn)
+            elif do == "sound":
+                self._spawn(self._aside(e["id"]))
+            elif do == "sound_stop":
+                self._audio.aside_over()
             elif do == "go_on":                    # it was nothing
                 self._over_her = False
                 self._go_on()
@@ -779,6 +798,10 @@ class Call:
                 if self._echoed and self._ear is not None:
                     self._ear.was_hers()
         self._wake.set()
+
+    async def _aside(self, sound: str) -> None:
+        pcm = await asyncio.to_thread(lambda: wav_to_call((listening.FOLDER / f"{sound}.wav").read_bytes()))
+        await self._audio.aside(pcm)
 
     # ── she has called, and they speak first ──
 
@@ -1052,7 +1075,13 @@ class Call:
     def say(self, text: str, kind: str = "notice", turn: int = 0) -> Speech:
         sp = Speech(text, kind, turn)
         self._speech.append(sp)
-        return self._make(sp)
+        self._make(sp)
+        if kind == "answer" and not sp.sound and self._turns is not None and self._turns.sounds and not self._speaking:
+            self._spawn(self._soon())
+        return sp
+
+    async def _soon(self) -> None:
+        await self._do(await self._turns.ask("soon"))
 
     def _make(self, sp: Speech) -> Speech:
         sound = self._phrases.sound(sp.text)
@@ -1298,6 +1327,10 @@ class Call:
                     self._fill(FILLERS[self._filled])
                     self._filled += 1
             elif now - self._active_at > IDLE_S and not busy:
-                self.say("I'm not done with that yet. I'll write you the answer and hang up now."
-                         if self._turns.waiting else "I'll hang up now. Call me again any time.")
-                self.end_soon()
+                self._idle()
+
+    def _idle(self) -> None:
+        """Nobody has said anything for a long time."""
+        self.say("I'm not done with that yet. I'll write you the answer and hang up now."
+                 if self._turns.waiting else "I'll hang up now. Call me again any time.")
+        self.end_soon()

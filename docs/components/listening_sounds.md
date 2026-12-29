@@ -46,9 +46,11 @@ anybody else is heard, for the rest of that conversation (after an unrecognised 
 sure of him); before she has said something in this conversation, because the echo canceller must
 have heard her; while a clip without words shows that the room is noisy.
 
-Only the browser's conversation mode has the sounds: the console hands them out for the modes
-named in `MODES` (`listening.py`) and for nothing else. Signal calls, private or not, text
-conversations, table and fireside mode have none, nor would a mode added later. Nor does
+Conversation mode has them, in the browser and by [the engine on the server](conversation.md), which runs
+this same file (`calls/turn_driver.mjs`) and puts the sound into what the client plays. Their own Signal calls
+have them too, private or not; calls with other people don't. How a phone's
+echo cancelling takes the sounds hasn't been measured. Text conversations, table and fireside mode have none, nor
+would a mode added later. Nor does
 conversation mode while it has to do without the word stream, because the guard against the echo
 needs it.
 

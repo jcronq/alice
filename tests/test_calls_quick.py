@@ -726,7 +726,7 @@ def test_they_talk_to_each_other_and_she_is_silent(house, caplog):
                 await d.quiet()
             await asyncio.sleep(session.FILL_AFTER_S[0] + 0.5)  # and no "one moment" either
             assert len(d.call._speech) <= n and not d.call._owed and not d.call._speaking
-            assert [t for by, t in d.chat() if by != "sam"] == ["Hi.", "Hi Nina."]
+            assert [t for by, t in d.chat() if by != "sam"] == ["Hi.", "Hi Nina.", "…", "…"]
             assert not d.call.duo._failed and not d.call.duo.plain
             # Her name isn't needed.
             await d.says_("What time is it?", speaker="nina")

@@ -28,17 +28,21 @@ class Turns:
         self.can_speak = True
         self.hearing = False
         self.onset = False         # a sound just began; it may be the caller
+        self.sounds = False        # she makes listening sounds
         self.waiting = False       # a message of the caller's has no answer yet
         self.missed: list[dict[str, Any]] = []     # effects for somebody who was cancelled while asking
 
     @classmethod
-    async def start(cls, interrupt: str = "word", wait_ms: int = voice.WAIT_MS) -> "Turns":
+    async def start(cls, interrupt: str = "word", wait_ms: int = voice.WAIT_MS,
+                    sounds: "dict[str, Any] | None" = None) -> "Turns":
         """``interrupt``: what stops her (TM_INTERRUPTS in turn-machine.js). ``wait_ms``:
-        their turn is over so long after the last word, if the sentence isn't left open."""
+        their turn is over so long after the last word, if the sentence isn't left open.
+        ``sounds``: her listening sounds, and for whom."""
         t = cls(await asyncio.create_subprocess_exec(
             "node", str(SCRIPT), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             limit=1 << 22))
-        await t.ask("start", interrupt=interrupt, wait=wait_ms)
+        t.sounds = bool(sounds)
+        await t.ask("start", interrupt=interrupt, wait=wait_ms, **({"sounds": sounds} if sounds else {}))
         return t
 
     async def ask(self, t: str, **req: Any) -> list[dict[str, Any]]:

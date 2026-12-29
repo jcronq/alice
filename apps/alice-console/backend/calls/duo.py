@@ -642,7 +642,7 @@ class Duo(Pair):
 
     async def _noted(self, l: Line) -> None:
         await asyncio.sleep(POLL_S)            # the sound has just been stopped; how far did it get?
-        text = l.written(l.heard)
+        text = l.written(l.heard) or ("…" if "QUIET" in l.marks else "")      # she heard it, and stayed silent
         if not text or l.answer.id in self._in_chat:
             return
         self._in_chat.add(l.answer.id)
