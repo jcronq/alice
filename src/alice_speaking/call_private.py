@@ -1,12 +1,12 @@
-"""Private mode on a call, the daemon's part: he has earbuds in and is alone.
+"""Private mode on a call, the daemon's part: only he hears her.
 
-Every call is careful, as if a stranger were listening. Somebody whom
-``speaking.calls.private`` lists can text "earbuds in" from their own direct Signal chat,
-before a call or during one, and for that one call she may say private things. Code decides
-that here, on the message as signal-cli delivered it (:meth:`Private.texted`), and tells the
-console, which knows whether a call is private and ends it
-(``apps/alice-console/backend/calls/private.py``). Each of her turns asks the console when it
-begins. Without a clear yes it is careful.
+Calls with somebody whom ``speaking.calls.private`` lists are private from the first word,
+until he says that somebody else is there; all other calls are careful, as if a stranger were
+listening. The console knows which it is and hears what he says about it
+(``apps/alice-console/backend/calls/private.py``). He can also text it from his own direct Signal
+chat, "not private" or "private", before a call or during one. Code decides here whether a
+message is that (:meth:`Private.texted`), as signal-cli delivered it, and tells the console.
+Each of her turns asks the console when it begins. Without a clear yes it is careful.
 
 A private turn (``CallAnswer.private``) sees what one in the direct chat sees. What was
 private about it must not be found anywhere a careful call leaves nothing private:
@@ -49,13 +49,17 @@ OFF_TRIES = 3
 OFF_WAIT_S = 1.0
 
 _BUDS = r"(?:my )?(?:ear ?buds?|ear ?phones|head ?phones|air ?pods)(?: are)?"
-_ON = re.compile(rf"\s*{_BUDS} in\s*[.!]*\s*", re.I)
-_OFF = re.compile(rf"\W*{_BUDS} (?:out|off)\W*", re.I)
+_ON = re.compile(rf"\s*(?:{_BUDS} in|(?:it'?s |we'?re )?private(?: mode)?(?: again| now| on)?)\s*[.!]*\s*", re.I)
+_OFF = re.compile(rf"\W*(?:{_BUDS} (?:out|off)|(?:(?:it'?s|we'?re|this is|it|this) )?(?:not|isn'?t) private(?: any ?more| now| right now)?"
+                  r"|private(?: mode)? off)\W*", re.I)
+#: These are ordinary words as well, so they count only while he is on the phone.
+_ALONE = re.compile(r"\s*(?:(?:it'?s )?just (?:us|me)|(?:i'?m|we'?re) alone|(?:he|she|they)(?:'s|'re)? gone|nobody'?s here)"
+                    r"(?: again| now)?\s*[.!]*\s*", re.I)
+_COMPANY = re.compile(r"\W*(?:(?:somebody|someone)(?:'?s| is)(?: here| with me| listening| in the room)|(?:i'?m|we'?re) not alone|not alone"
+                      r"|you'?re on speaker)(?: now| any ?more)?\W*", re.I)
 
 _NOT_ON = {
     "late": "That text came in too late to count, so I'm staying careful on the phone. Text it again.",
-    "voice": "I couldn't tell your voice from somebody else's, so I'm staying careful on the phone. "
-             "Enroll your voice in the console first, under Config, Voice.",
 }
 _NOT_ON_ELSE = "That didn't work, so I'm staying careful on the phone. Text it again in a minute."
 _NOT_OFF = "I couldn't switch that off. If we're on the phone, better hang up."
@@ -76,9 +80,12 @@ _REFUSED = (
 )
 
 
-def switch(text: str) -> Optional[bool]:
-    """Is this message "earbuds in" (True) or "earbuds out" (False), and nothing else?"""
-    return True if _ON.fullmatch(text or "") else False if _OFF.fullmatch(text or "") else None
+def switch(text: str, *, on_the_phone: bool = False) -> Optional[bool]:
+    """Is this message "private" (True) or "not private" (False), and nothing else?"""
+    text = (text or "").replace("’", "'")
+    if _ON.fullmatch(text) or on_the_phone and _ALONE.fullmatch(text):
+        return True
+    return False if _OFF.fullmatch(text) or on_the_phone and _COMPANY.fullmatch(text) else None
 
 
 def people(speaking: dict[str, Any]) -> frozenset[str]:
@@ -128,7 +135,10 @@ class Private:
         """Does this message switch private mode on (True) or off (False)? ``None``: it is a
         message like any other. On only if it is exactly that, written by that person: no
         reply to something, no attachment, not what Alice's own account has sent."""
-        on = switch(getattr(env, "body", ""))
+        body = getattr(env, "body", "")
+        on = switch(body)
+        if on is None and switch(body, on_the_phone=True) is not None and self._calls.talking_to(env.source):
+            on = switch(body, on_the_phone=True)
         if (on is None or getattr(env, "group_id", None) is not None or getattr(env, "reaction", None) is not None
                 or self._who(env.source) is None):
             return None

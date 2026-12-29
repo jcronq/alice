@@ -29,7 +29,6 @@ import numpy as np
 
 from .. import diarize, speaker, voice
 from .learn import Lesson
-from .private import surely_not
 
 log = logging.getLogger("alice-console.calls")
 
@@ -64,7 +63,6 @@ MAX_VOICES = 8
 SOMEBODY = "Somebody"
 SENTENCES = 4                # so many of the last ones can still be heard again
 RECENT = 3                   # what they ask for has to be among the last messages
-HANGS_S = 10.0               # looking at a sentence takes longer than this: it won't come any more
 
 
 @dataclass(eq=False)
@@ -195,8 +193,6 @@ class Voices:
         self._caller = {c.lower() for c in caller}
         self._asked: dict[int, tuple[str, set[int | None]]] = {}    # the last messages, and their voices
         self._lesson: Lesson | None = None
-        self._alarm = ""                               # private mode has to end: why
-        self._looking: dict[int, float] = {}           # sentences being looked at, since when
 
     # ── is it only the person whose phone this is? ──
 
@@ -209,41 +205,9 @@ class Voices:
     def _enrolled_as(self, people: dict[str, Any]) -> str | None:
         return next((k for k, p in people.items() if {k, str(p.get("display") or "").lower()} & self._caller), None)
 
-    def alarm(self) -> str:
-        """Since this was last asked: was a voice heard that is surely not theirs
-        ("another voice"), several ("several voices"), or could nobody tell ("unknown")? A
-        sentence counts as soon as it was looked at, also if its message has long gone out."""
-        with self._lock:
-            why, self._alarm = self._alarm, ""
-            if any(time.monotonic() - t > HANGS_S for t in self._looking.values()):
-                why = why or "unknown"
-            return why
-
-    def _notice(self, out: dict[str, Any] | None) -> None:
-        if out is None or not (me := self.owner()):
-            self._alarm = "unknown"
-        elif len((out.get("diar") or {}).get("labels") or ()) > 1:
-            self._alarm = "several voices"
-        elif surely_not(out["speaker"], me):
-            self._alarm = "another voice"
-
     # ── from the sound ──
 
     def judge(self, x: Any, speech_s: float, sentence: Any = None, heard: int = 0) -> dict[str, Any] | None:
-        """:meth:`_judge`, and what follows from it for private mode."""
-        me = threading.get_ident()
-        with self._lock:
-            self._looking[me] = time.monotonic()
-        out = None                                     # if it fails, nobody can tell
-        try:
-            out = self._judge(x, speech_s, sentence, heard)
-        finally:
-            with self._lock:
-                self._looking.pop(me, None)
-                self._notice(out)
-        return out
-
-    def _judge(self, x: Any, speech_s: float, sentence: Any = None, heard: int = 0) -> dict[str, Any] | None:
         """Whose sentence is this (16 kHz, silence cut out)? In a thread of its own.
         ``None``: nobody is enrolled, so there is nothing to compare with.
 

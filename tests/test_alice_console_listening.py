@@ -106,17 +106,14 @@ def test_the_files(get):
     assert all(kinds.count(k) >= 3 for k in listening.USED)
 
 
-def test_only_conversation_mode_knows_of_them():
-    """Calls (private or not), text conversations, table and fireside mode have no way to them."""
-    backend = _ROOT / "apps/alice-console/backend"
-    for f in [*backend.glob("calls/*"), *backend.glob("text_talk/*"), backend / "fireside.py", backend / "stream_stt.py", backend / "voice.py"]:
-        if f.is_file():
-            assert "listening-sounds" not in f.read_text() and "listening_sounds" not in f.read_text(), f
+def test_table_and_fireside_mode_have_none():
+    """In the browser the one place that makes them is conversation mode's."""
     js = (_ROOT / "web_components/alice_chat/src/alice-chat.js").read_text()
     makers = re.findall(r"^  (?:async )?(_\w+)\([^\n]*\{$|(new ListeningSounds)", js, re.M)
     at = [i for i, m in enumerate(makers) if m[1]]
     assert len(at) == 1 and makers[at[0] - 1][0] == "_convSounds"
     assert js.count("this._convSounds(") == js.count('this._convSounds(c, "conversation");') == 1
+    assert listening.MODES == ("conversation",)
 
 
 def test_every_sound_names_an_open_recording():

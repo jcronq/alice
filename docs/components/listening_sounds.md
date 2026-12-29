@@ -47,8 +47,8 @@ sure of him); before she has said something in this conversation, because the ec
 have heard her; while a clip without words shows that the room is noisy.
 
 Conversation mode has them, in the browser and by [the engine on the server](conversation.md), which runs
-this same file (`calls/turn_driver.mjs`) and puts the sound into what the client plays. Signal calls have a list of
-their own, empty at first: `"on_calls": ["<name of the enrolled voice>"]` next to `"for"` in `voice.json`. How a phone's
+this same file (`calls/turn_driver.mjs`) and puts the sound into what the client plays. Their own Signal calls
+have them too, private or not; calls with other people don't. How a phone's
 echo cancelling takes the sounds hasn't been measured. Text conversations, table and fireside mode have none, nor
 would a mode added later. Nor does
 conversation mode while it has to do without the word stream, because the guard against the echo
