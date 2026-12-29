@@ -72,13 +72,17 @@ soul_history() {
 }
 soul_history || echo "auto-push: could not save the history of soul/ — continuing" >&2
 
-# Keep them out of the mind's own repository. New minds have this in
-# .gitignore; this covers the others without editing a file of the owner's.
+# Keep them out of the mind's own repository, and with them what only this
+# machine needs: databases that change every minute, every conversation word for
+# word, the status page's key and uploads. New minds have this in .gitignore;
+# this covers the others without editing a file of the owner's.
 exclude="$(git rev-parse --git-path info/exclude)"
-if ! grep -qxF '/soul/' "$exclude" 2>/dev/null; then
-    mkdir -p "$(dirname "$exclude")"
-    printf '\n%s\n' '/soul/' >> "$exclude"
-fi
+for path in /soul/ /inner/state/ /inner/status-server/key /inner/status-uploads/; do
+    if ! grep -qxF "$path" "$exclude" 2>/dev/null; then
+        mkdir -p "$(dirname "$exclude")"
+        printf '\n%s\n' "$path" >> "$exclude"
+    fi
+done
 
 # Ignoring does nothing for files that are tracked already. Taking those out is
 # the owner's decision, so say it once; below, their changes are left out.

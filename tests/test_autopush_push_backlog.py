@@ -359,3 +359,19 @@ def test_a_merge_somebody_is_in_the_middle_of_is_left_alone(env, remote) -> None
     assert _git(repo, "rev-parse", "HEAD") == before
     assert (repo / ".git/MERGE_HEAD").exists()
     assert "<<<<<<<" in (repo / "note.md").read_text()
+
+
+def test_state_of_this_machine_is_never_committed(local) -> None:
+    """An older mind, whose .gitignore knows nothing about it."""
+    (local / ".gitignore").write_text("logs/\n")
+    for name in ("inner/state/speaking-turns.jsonl", "inner/state/alice-state.db",
+                 "inner/status-server/key", "inner/status-uploads/a.png", "inner/notes/n.md"):
+        (local / name).parent.mkdir(parents=True, exist_ok=True)
+        (local / name).write_text("x\n")
+    for _ in range(3):
+        assert _tick(local).returncode == 0
+    assert _git(local, "ls-files", "inner").split() == ["inner/notes/n.md"]
+    assert _commits(local) == 2  # and an idle tick makes no commit of its own
+    # New minds have the same rules in their own .gitignore.
+    ignored = (_BIN.parent / "templates/mind-scaffold/.gitignore").read_text().split()
+    assert {"/soul/", "inner/state/", "inner/status-server/key", "inner/status-uploads/"} <= set(ignored)
