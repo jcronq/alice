@@ -501,7 +501,7 @@ def test_another_voice_in_the_middle_of_an_answer(house, who):
             assert clean(system) and clean(messages) and "PAGE FOR sam" not in system
             assert "others may be listening" in system and "letter" not in str(d.asked[-1])
             assert messages[-1]["content"].endswith("Who are you talking to?")
-            assert [l.words for l in d.call.duo.lines].count(private.NEUTRAL) == 1
+            assert [line.words for line in d.call.duo.lines].count(private.NEUTRAL) == 1
             assert clean(d.chat()) and d.chat()[-1] == ("quick", "Hello there.")
             # It doesn't come back by itself, whoever speaks.
             await d.says_("It's only me again.", speaker="sam")
@@ -559,7 +559,7 @@ def test_a_draft_and_what_waited_to_be_said_are_dropped(house):
             await d.says_("And what", speaker="unknown")
             await d.quiet()
             assert clean(d.asked[-1]) and clean(d.spoken()) and clean(d.chat())
-            assert private.NEUTRAL in [l.words for l in d.call.duo.lines]
+            assert private.NEUTRAL in [line.words for line in d.call.duo.lines]
             assert "(said in private)" not in [t for by, t in d.chat() if by == "big"]   # it was never said
 
     run(go())

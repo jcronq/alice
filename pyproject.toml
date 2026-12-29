@@ -213,3 +213,10 @@ ignore_missing_imports = true
 # idiom — exempt the legacy sub-package on the same rules so the
 # move is a pure relocation (no lint regressions).
 "src/alice_forge/sm/legacy/**/*.py" = ["F403", "F405"]
+# These use fixtures imported from tests/test_alice_console_calls.py. To ruff,
+# a test's argument then redefines the import.
+"tests/test_call_minutes.py" = ["F811"]
+"tests/test_calls_last_words.py" = ["F811"]
+"tests/test_calls_private.py" = ["F811"]
+"tests/test_calls_quick.py" = ["F811"]
+"tests/test_signal_calls_private.py" = ["F811"]

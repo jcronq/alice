@@ -22,7 +22,7 @@ from eval.pi_shadow.loops import CLOSED, LAST_REPLIES, STUCK
 from eval.pi_shadow.policy import RULES, ClaudePolicy
 from kernels.session_import.conversation import ToolCall
 
-from tests.pi_fake_openai import FakeOpenAI
+from tests.pi_fake_openai import FakeOpenAI, real_pi
 from tests.session_import_fixtures import PNG, ClaudeSession, call, text, thinking
 from tests.test_pi_shadow import (  # noqa: F401 — shadow is a fixture
     JOINED, OWNER, SEND, _prompt, _save, _session, _signal, _end, _with_follow_ups, looked, looking, needs_pi, shadow,
@@ -36,7 +36,9 @@ def _has_claude() -> bool:
         return False
 
 
-needs_claude = pytest.mark.skipif(not confine.available() or not _has_claude(), reason="needs Claude Code and landlock")
+# pi too: the fixture they share prepares one turn for both.
+needs_claude = pytest.mark.skipif(not confine.available() or not _has_claude() or real_pi() is None,
+                                  reason="needs Claude Code, pi 1.x and landlock")
 TURN = Turn("t1", "signal", "day 1]", 0.0, 4e9, "one")
 LOGIN = "the-real-login"
 

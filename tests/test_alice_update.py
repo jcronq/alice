@@ -13,6 +13,8 @@ import signal
 import subprocess
 import tarfile
 import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 import pytest
@@ -331,6 +333,31 @@ def test_rollback_keeps_what_was_written_since(world: World) -> None:
     assert "no update to undo" in refused(world.update_from_outside("--rollback", "--yes"))
 
 
+def test_the_old_version_can_read_the_log_it_gets_back(world: World) -> None:
+    """0.42.1 died at every start of a turn with a field it didn't know."""
+    code = world.upstream / "src/alice_speaking/domain/turn_log.py"
+    code.parent.mkdir(parents=True)
+    code.write_text("class Turn:\n    ts: float\n    inbound: str\n    error: str = None\n\n"
+                    "def tail(obj):\n    return Turn(**obj)\n")
+    commit(world.upstream, "old log", "v0.42.1")
+    world.install()
+    world.publish("0.43.0")
+    ok(world.update_from_outside("--yes", "--switch-to-releases"))
+    log = world.mind / "inner/state/speaking-turns.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    old, new = '{"ts": 1, "inbound": "grüezi"}', '{"ts": 2, "inbound": "a\\u2028b", "tool_calls": []}'
+    log.write_text(f"{old}\nnot json\n{new}\n")
+    log.chmod(0o600)
+
+    ok(world.update_from_outside("--rollback", "--yes"))
+    first, broken, last = log.read_text().split("\n")[:3]
+    assert (first, broken) == (old, "not json")
+    assert json.loads(last) == {"ts": 2, "inbound": "a\u2028b"}
+    assert log.stat().st_mode & 0o777 == 0o600
+    [kept] = (world.home / ".local/share/alice/backups").glob("*/speaking-turns.jsonl")
+    assert new in kept.read_text()
+
+
 def test_rollback_still_works_after_a_later_update_failed(world: World) -> None:
     world.install()
     old = git(world.root, "rev-parse", "HEAD")
@@ -553,3 +580,18 @@ def test_killed_half_way_is_recoverable(world: World) -> None:
 def test_no_releases_is_explained(world: World) -> None:
     world.install()
     assert "ALICE_UPDATE_SOURCE" in refused(world.update_from_outside("--check"))
+
+
+def test_an_empty_container_is_not_waited_for() -> None:
+    """Seen with 0.42.1: all services ended, and 30 more minutes of sleep."""
+    loader = SourceFileLoader("alice_update", str(REPO / "bin/alice-update"))
+    tool = module_from_spec(spec_from_loader("alice_update", loader))
+    loader.exec_module(tool)
+    init = ("PID   COMMAND\n"
+            "10    /package/admin/s6/command/s6-svscan -d4 -- /run/service\n"
+            "11    s6-supervise s6-linux-init-shutdownd\n"
+            "12    /package/admin/s6-linux-init/command/s6-linux-init-shutdownd -d3 -g 1800000\n")
+    assert tool.only_s6_left(init)
+    assert not tool.only_s6_left(init + "13    s6-supervise alice-speaking\n")
+    assert not tool.only_s6_left(init + "14    /opt/alice-venv/bin/python -m alice_speaking\n")
+    assert not tool.only_s6_left("")  # docker did not answer
