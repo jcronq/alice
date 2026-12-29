@@ -79,22 +79,22 @@
   {
    "id": "breath-1",
    "kind": "breath",
-   "ms": 385
+   "ms": 289
   },
   {
    "id": "breath-2",
    "kind": "breath",
-   "ms": 467
+   "ms": 287
   },
   {
    "id": "breath-3",
    "kind": "breath",
-   "ms": 345
+   "ms": 293
   },
   {
    "id": "breath-4",
    "kind": "breath",
-   "ms": 379
+   "ms": 296
   }
  ]
 }

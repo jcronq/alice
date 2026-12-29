@@ -16,7 +16,7 @@ place in it, its licence and what was done to it. Two ways, for hums:
     install its requirements, and say where with --seed-vc. The same filter comes after, but not
     for an "oh", which has open lips.
 
-A breath is only cleaned of the room, cut, and sometimes made a little longer. Every file is
+A breath is only cleaned of the room, cut, and made a little shorter. Every file is
 mono, 24 kHz, and equally loud: LEVEL_DB under her normal speech, a breath BREATH_DB below that.
 """
 from __future__ import annotations

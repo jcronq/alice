@@ -111,7 +111,8 @@ noise for the breaths. The person they were for heard "the most disinterested so
   [Seed-VC](https://github.com/Plachtaa/seed-vc) first (GPL-3.0, used as a tool, not included).
 - **Breaths**: women reading aloud, from [LJ Speech](https://keithito.com/LJ-Speech-Dataset/)
   (public domain) and reader 92 of [Hi-Fi TTS](https://www.openslr.org/109/) (Bakhturina et al.,
-  CC BY 4.0). Cleaned of the room, cut, one made longer. No converter.
+  CC BY 4.0). Cleaned of the room, cut, and made shorter, to just under
+  0.3 s: the longer ones dragged for the person they are for. No converter.
 
 What was changed in each is in `sources.json`; the authors of the recordings don't endorse it.
 

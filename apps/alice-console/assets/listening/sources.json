@@ -252,7 +252,7 @@
    "clip": "LJ016-0436",
    "start": 3.492,
    "end": 3.941,
-   "longer": 1
+   "longer": 0.75
   },
   {
    "id": "breath-2",
@@ -261,7 +261,7 @@
    "clip": "LJ018-0292",
    "start": 3.861,
    "end": 4.22,
-   "longer": 1.3
+   "longer": 0.8
   },
   {
    "id": "breath-3",
@@ -270,7 +270,7 @@
    "clip": "audio/92_clean/10425/secretagent_12_conrad_0412.flac",
    "start": 4.935,
    "end": 5.28,
-   "longer": 1,
+   "longer": 0.85,
    "shard": "train.clean-00027-of-00035-282f0c11cbf80537"
   },
   {
@@ -280,7 +280,7 @@
    "clip": "LJ010-0313",
    "start": 4.54,
    "end": 4.919,
-   "longer": 1
+   "longer": 0.78
   }
  ]
 }
