@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from typing import Optional, Sequence
 
@@ -27,6 +28,8 @@ from .sm.cli import add_sm_subparser, cmd_sm
 from .task_store import (
     InvalidState,
     InvalidTransition,
+    REQUEST_FIELDS,
+    REQUEST_TAG,
     ReindexReport,
     TaskNotFound,
     TaskRecord,
@@ -280,6 +283,38 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["speaking", "thinking", "jason", "alice"],
         help="Who is closing the task. Default: speaking.",
     )
+
+    # ---- request — what the owner asked for (Activity page of the console)
+    prq = sub.add_parser(
+        "request",
+        help="What Jason asked for: the top of the Activity page.",
+        description=(
+            "add: a new request. move: working | written (not live yet) | "
+            "live | dropped. note: one progress line, or new details. "
+            "Everything given here is shown to Jason: plain words, no "
+            "handles or task numbers."
+        ),
+    )
+    rsub = prq.add_subparsers(dest="request_command", required=True)
+    ra = rsub.add_parser("add", help="Add a request (not started, unless --started).")
+    ra.add_argument("--title", required=True, help="Plain title he will recognise.")
+    ra.add_argument("--started", action="store_true", help="Work has begun.")
+    rm = rsub.add_parser("move", help="Move a request on.")
+    rm.add_argument("id", help="Task id (task-NNNN).")
+    rm.add_argument("to", choices=["working", "written", "live", "dropped"])
+    rn = rsub.add_parser("note", help="Add a progress line or change details.")
+    rn.add_argument("id", help="Task id (task-NNNN).")
+    for q in (ra, rm, rn):
+        if q is rn:
+            q.add_argument("line", nargs="?", help="One line of progress.")
+        else:
+            q.add_argument("--line", help="One line of progress.")
+        q.add_argument("--words", help="What he asked for, in his own words.")
+        q.add_argument("--will-have", help="What he will have when it is done.")
+        q.add_argument("--left", help='What is left to do ("" clears it).')
+        q.add_argument("--waits-for", help='What it waits for ("" clears it).')
+        q.add_argument("--job", help="The background job that does it (bg-…); not shown.")
+        q.add_argument("--link", help="A pull request or page (https).")
 
     # ---- db — read-only joins over the derived alice-state.db
     # (issue #789). The DB is populated by the memory worker's
@@ -766,6 +801,53 @@ def _cmd_view(store: TaskStore, args: argparse.Namespace) -> int:
     return 0
 
 
+_NOT_PLAIN = re.compile(r"\b(?:bg-[0-9a-f]{6,}|task-\d{3,})\b")
+_JOB_HANDLE = re.compile(r"bg-[0-9a-f]{6,}")
+
+
+def _request_fields(args: argparse.Namespace) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for key in REQUEST_FIELDS:
+        value = getattr(args, key, None)
+        if value is None:
+            continue
+        value = " ".join(value.split())
+        if key == "job":
+            if not _JOB_HANDLE.fullmatch(value):
+                raise TaskStoreError(f"--job takes a handle like bg-0123456789ab, not {value!r}")
+        elif key == "link":
+            if value and not value.startswith("https://"):
+                raise TaskStoreError("--link must be an https address that opens from anywhere")
+        elif _NOT_PLAIN.search(value):
+            raise TaskStoreError(f"{key}: Jason reads this; leave out handles and task numbers")
+        out[key] = value
+    return out
+
+
+def _cmd_request(store: TaskStore, args: argparse.Namespace) -> int:
+    fields = _request_fields(args)  # refuse before anything is written
+    link = fields.get("link") or None
+    if args.request_command == "add":
+        if _NOT_PLAIN.search(args.title):
+            raise TaskStoreError("title: Jason reads this; leave out handles and task numbers")
+        record = store.create(
+            title=args.title, actor="speaking", source="jason",
+            tags=[REQUEST_TAG], reason="asked by Jason",
+        )
+        if args.started or "job" in fields:
+            record = store.request_move(record.id, "working")
+    elif args.request_command == "move":
+        record = store.request_move(args.id, args.to, merge_ref=link)
+    else:
+        if not fields:
+            raise TaskStoreError("nothing to note: give a line or a detail")
+        record = store.load(args.id)
+    if fields:
+        store.request_note(record.id, fields)
+    _print_record(record, as_json=args.json)
+    return 0
+
+
 def _cmd_reindex(store: TaskStore, args: argparse.Namespace) -> int:
     """Rebuild ``index.jsonl`` from ``task-*/task.yaml``.
 
@@ -1092,6 +1174,7 @@ _HANDLERS = {
     "reindex": _cmd_reindex,
     "db": _cmd_db,
     "deps": _cmd_deps,
+    "request": _cmd_request,
     "sm": cmd_sm,
 }
 

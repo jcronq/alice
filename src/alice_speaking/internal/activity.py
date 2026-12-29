@@ -287,6 +287,17 @@ _COMMAND_WORDS = re.compile(
     r"tail|head|xargs|ffmpeg|ffprobe|tmux|podman|send_message)\b"
 )
 _ALLOWED_CHARS = re.compile(r"[A-Za-z0-9 ,.'’:+&()%°–—-]+")
+_SENTENCE_CHARS = re.compile(r"[A-Za-z0-9 ,.;:!?'’\"“”+&()%°–—-]+")
+#: Words a sentence about work begins with. Anything else that is capitalised
+#: there could be a name.
+_OPENERS = frozenset(
+    """a after all almost already also an and another as at before both but by don done each either
+    even every everything few first five for four from good half here how i if in instead it its
+    just last later let many more most much my neither never new next no none not nothing now of
+    old on once one only or other our same seven several since six so some still ten that the then
+    there these they this those three to today together two under until we what when where which
+    while why with without yes yet""".split()
+)
 _ISSUE_REF = re.compile(r"\b(PRs?|pull requests?|issues?|runs?|jobs?|commits?)\s*#?\d+\b", re.I)
 _REF_NOUN = {"pr": "PR", "prs": "PRs"}
 _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9'’-]*")
@@ -321,6 +332,46 @@ class TextFilter:
         if len(words) < 2 or not all(self._word_ok(w, first=i == 0) for i, w in enumerate(words)):
             return None
         return _clip(text)
+
+    def sentences(self, raw: Any) -> Optional[str]:
+        """What a job says between its steps → its plain sentences, at most
+        two, or ``None``. A sentence with a path, code, an address, a name or
+        a private subject is left out whole."""
+        if not isinstance(raw, str) or "```" in raw:
+            return None
+        kept: list[str] = []
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", raw.strip()):
+            sentence = " ".join(sentence.split())
+            if not 12 <= len(sentence) <= _MAX_RAW:
+                continue
+            sentence = _ISSUE_REF.sub(
+                lambda m: _REF_NOUN.get(m.group(1).lower(), m.group(1)), sentence)
+            if self._owner:
+                sentence = re.sub(rf"\b{re.escape(self._owner)}['’]s\b", "your", sentence, flags=re.I)
+                sentence = re.sub(rf"\b{re.escape(self._owner)}\b", "you", sentence, flags=re.I)
+            if self._sentence_ok(sentence):
+                kept.append(_cap(sentence))
+            if len(kept) == 2:
+                break
+        return " ".join(kept) or None
+
+    def _sentence_ok(self, text: str) -> bool:
+        if not _SENTENCE_CHARS.fullmatch(text) or "--" in text:
+            return False
+        if re.search(r"\w\.\w", re.sub(r"\d\.\d", "", text)) or re.search(r"\d{5,}", text):
+            return False
+        if _PRIVATE_WORDS.search(text) or _COMMAND_WORDS.search(text):
+            return False
+        # "I'll", "it's", "don't": the part before the apostrophe is the word.
+        words = [re.sub(r"['’](?:ll|m|ve|d|re|t|s)$", "", w) for w in _WORD.findall(text)]
+        if len(words) < 3:
+            return False
+        first = words[0].lower()
+        if first not in _OPENERS and not self._word_ok(words[0], first=True):
+            return False
+        if first in self._names:
+            return False
+        return all(self._word_ok(w, first=False) for w in words[1:])
 
     def _word_ok(self, word: str, *, first: bool) -> bool:
         stem = re.sub(r"['’]s?$", "", word).lower()
@@ -491,6 +542,7 @@ class ActivityTracker:
         self._stopped = False
         self._jobs: dict[str, dict[str, Any]] = {}
         self._job_labels: dict[str, Optional[str]] = {}
+        self._open_jobs: set[str] = set()  # started in the owner's own turn
         # writer
         self._pending: Optional[bytes] = None
         self._last: Optional[bytes] = None
@@ -557,6 +609,8 @@ class ActivityTracker:
         """A job inherits its privacy from the turn that starts it."""
         shareable = self._turn is not None and self._origin.detail
         label = self._text.clean(description) if shareable else None
+        if shareable:
+            self._open_jobs.add(handle)
         self._job_labels[handle] = label
         while len(self._job_labels) > 200:
             self._job_labels.pop(next(iter(self._job_labels)))
@@ -567,7 +621,14 @@ class ActivityTracker:
         self._publish()
 
     @_safe
+    def journal_line(self, handle: str, text: str) -> Optional[str]:
+        """What a job just said, fit for the owner's Activity page; ``None``
+        for a job from anybody else's turn, or when nothing plain is left."""
+        return self._text.sentences(text) if handle in self._open_jobs else None
+
+    @_safe
     def job_end(self, handle: str) -> None:
+        self._open_jobs.discard(handle)
         if self._jobs.pop(handle, None) is not None:
             if not self._jobs and self._turn is None:
                 self._idle_since = self._now()

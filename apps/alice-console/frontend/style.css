@@ -1736,12 +1736,32 @@ table.channels-table select {
 .wait-link:hover { text-decoration: underline; }
 .backlog-line { margin-top: 1rem; }
 .stalled-group summary { cursor: pointer; list-style: none; }
-.stalled-group summary::-webkit-details-marker, .done-ask-more > summary::-webkit-details-marker { display: none; }
+.stalled-group summary::-webkit-details-marker { display: none; }
 .stale-card { opacity: 0.75; }
-/* Done-today asks: title only; tap expands the full (markdown) ask. */
-.done-ask-more > summary { cursor: pointer; list-style: none; }
-.done-ask-more > summary::after { content: " ▸"; color: var(--text-dim); font-weight: 400; }
-.done-ask-more[open] > summary::after { content: " ▾"; }
+/* Activity tiles (nav.js tile()): the whole head is the button, and the padding
+   is its own, so the full card can be tapped. */
+[data-panel="activity"] .card-list { overflow-anchor: none; }   /* keepPlace() does it, in every browser */
+[data-panel="activity"] .task-card { padding: 0; }
+.tile-head { display: block; min-height: 44px; padding: 0.7rem 0.9rem; }
+.tile-head > .task-title { display: block; }
+.tile > .tile-head { position: relative; padding-right: 2.4rem; cursor: pointer; list-style: none; border-radius: 8px; -webkit-tap-highlight-color: transparent; }
+.tile > .tile-head::-webkit-details-marker { display: none; }
+.tile > .tile-head:hover { background: color-mix(in srgb, var(--bg-elev) 88%, var(--accent)); }
+.tile > .tile-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tile > .tile-head::after {
+  content: ""; position: absolute; right: 1.1rem; top: 50%; width: 8px; height: 8px; margin-top: -6px;
+  border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.tile[open] > .tile-head::after { margin-top: -2px; transform: rotate(225deg); }
+.tile-body { padding: 0.1rem 0.9rem 0.9rem; overflow-wrap: anywhere; }
+.tile-facts { margin: 0; }
+.tile-facts dt { margin-top: 0.7rem; font-size: 0.8rem; color: var(--text-muted); }
+.tile-facts dd { margin: 0.1rem 0 0; }
+.tile-steps { list-style: none; margin: 0; padding: 0; }
+.tile-steps li { margin-top: 0.3rem; }
+.tile-steps .dim, .tile-facts dd .dim { color: var(--text-muted); font-size: 0.85em; }
+.tile-links { margin: 0.8rem 0 0; font-size: 0.85rem; }
+.tile-links a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: underline; }
 .stalled-group summary::before { content: "▸ "; } .stalled-group[open] summary::before { content: "▾ "; }
 .md-page { line-height: 1.6; }
 .md-page h1 { font-size: 1.4rem; } .md-page h2 { margin-top: 1.4rem; }

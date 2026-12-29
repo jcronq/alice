@@ -113,9 +113,16 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   (cached 10 s) — Tasks = `your_todo` (kind=woy tasks, PRs/designs to review, hand-zone /
   review-TODO bullets), Activity = `in_flight` + `blocked` + `done_today`. Disjoint by
   construction (the status site splits by who owns the next action).
+- **Activity opens with "What you asked for"**: tasks tagged `asked-by-jason`, kept with
+  `task request add|note|move` (`src/skills/defaults/task/SKILL.md`), read by
+  `src/status_site/sources/asked.py` into `in_flight.asked`. Tiles with more to say are `<details>`
+  (`tile()` / `patchList()` in `nav.js`); a refresh patches them in place, so open ones stay open.
+  A job's lines are what it says between its steps, filtered in the daemon
+  (`src/alice_speaking/internal/job_journal.py`); only for jobs from the owner's own turns.
+  Test: `python3 apps/alice-console/scripts/verify_activity_asked.py --out /tmp/activity-asked`.
 - **Activity = what Alice is actually doing.** "Running now" leads with Speaking's in-process
   background workers (`bg-<hex>` Agent dispatches): Speaking writes `~/alice-mind/inner/state/workers.json`
-  (`src/alice_speaking/internal/worker_state.py`, metadata only), the status site reads it
+  (`src/alice_speaking/internal/worker_state.py`), the status site reads it
   (`src/status_site/sources/bg_workers.py`, via its read-only `/srv/state` mount) into
   `in_flight.workers` / `done_today.workers`. Finished workers show outcome + PR links from their
   REQUIRED-REPORT (any repo). The Activity badge counts them. Also echoes "Waiting on you" (links to Tasks).

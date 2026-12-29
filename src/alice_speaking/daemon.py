@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 import pathlib
@@ -132,6 +133,8 @@ from .internal.inbound_journal import (
 from .internal import activity as activity_module
 from .internal import bg_inbox as bg_inbox_module
 from .internal import bg_command as bg_command_module
+from alice_forge import job_tasks as job_tasks_module
+from .internal import job_journal as job_journal_module
 from .internal import worker_state as worker_state_module
 from .internal import chat_inject as chat_inject_module
 from .internal import steerable_dispatch as dispatch_row_module
@@ -513,6 +516,7 @@ class SpeakingDaemon:
             cfg.mind_dir / "inner" / "state" / "workers.json"
         )
         self._worker_state.mark_running_cancelled()
+        self._close_job_tasks()
         # ``inner/state/activity.json``: the "what is Alice doing" line.
         # ``_activity_origin`` is set by handlers that know more about a
         # turn than its kind (surfaces, finished jobs); see ``_run_turn``.
@@ -2476,7 +2480,11 @@ class SpeakingDaemon:
             return {}
 
         try:
-            handle = await self._dispatch_subagent(description, prompt)
+            handle = await self._dispatch_subagent(
+                description,
+                prompt,
+                tool_use_id=tool_use_id or input_data.get("tool_use_id"),
+            )
         except Exception as exc:  # noqa: BLE001
             log.exception("Task interception: dispatch failed")
             return {
@@ -2524,7 +2532,8 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
-        if _private_call(self):
+        private = _private_call(self)
+        if private:
             # Its end is a turn of its own, when the call may long be careful or over.
             description, may_look_up, may_search = self._calls.private_job, False, False
             audience = soul_module.PUBLIC if audience is not None else None
@@ -2727,8 +2736,29 @@ class SpeakingDaemon:
             return wanted if "/" in wanted else speaking_model
         return resolve_model(wanted, backend, where="worker")
 
+    def _close_job_tasks(self) -> None:
+        """Close the automatically registered tasks of jobs that are over,
+        however they ended (:mod:`alice_forge.job_tasks`). Never raises."""
+        worker_state = getattr(self, "_worker_state", None)
+        mind_dir = getattr(self.cfg, "mind_dir", None)
+        if worker_state is None or mind_dir is None:
+            return
+        try:
+            job_tasks_module.close_ended(
+                mind_dir / "inner" / "tasks",
+                worker_state.read()["workers"],
+                start_log=dispatch_row_module.DISPATCH_LOG,
+                stop_log=pathlib.Path(SUBAGENT_STOP_LOG),
+            )
+        except Exception:  # noqa: BLE001 — bookkeeping only
+            log.exception("closing the tasks of ended jobs failed")
+
     async def _dispatch_subagent(
-        self, description: str, instructions: str
+        self,
+        description: str,
+        instructions: str,
+        *,
+        tool_use_id: Optional[str] = None,
     ) -> str:
         """Spawn a sub-agent in an asyncio background task and return
         its handle immediately.
@@ -2755,7 +2785,8 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
-        if _private_call(self):
+        private = _private_call(self)
+        if private:
             # Its end is a turn of its own, when the call may long be careful or over.
             description, may_look_up, may_search = self._calls.private_job, False, False
             audience = soul_module.PUBLIC if audience is not None else None
@@ -2874,6 +2905,9 @@ class SpeakingDaemon:
                     ),
                     "session_name": None,
                     "handle": handle,
+                    # Ties this job to the task the PreToolUse hook
+                    # registers for the same call (alice_forge.job_tasks).
+                    "tool_use_id": tool_use_id,
                 }
             )
         except Exception:  # noqa: BLE001 — never block dispatch on telemetry
@@ -2921,6 +2955,19 @@ class SpeakingDaemon:
         wrapped_instructions = worker_report_module.wrap_instructions(
             instructions
         )
+
+        journal: list = []
+        if worker_state is not None:
+            journal.append(
+                job_journal_module.JobJournal(
+                    handle,
+                    worker_state,
+                    readable=(
+                        functools.partial(activity.journal_line, handle)
+                        if activity is not None and not private else None
+                    ),
+                )
+            )
 
         async def _run_subagent() -> None:
             result_text = ""
@@ -2977,7 +3024,7 @@ class SpeakingDaemon:
                     hooks=sub_hooks,
                 )
                 result = await sub_kernel.run(
-                    wrapped_instructions, sub_spec, handlers=[]
+                    wrapped_instructions, sub_spec, handlers=journal
                 )
                 result_text = (result.text or "").strip()
                 is_error = bool(result.is_error or result.error)
@@ -3074,6 +3121,8 @@ class SpeakingDaemon:
                     log.exception(
                         "stop-log write failed for %s; row omitted", handle
                     )
+
+                self._close_job_tasks()
 
                 # Push completion event onto the dispatcher queue —
                 # even on cancel, so a drained subagent still surfaces

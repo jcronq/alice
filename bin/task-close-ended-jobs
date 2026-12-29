@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# task-close-ended-jobs: automatically registered tasks whose background job is
+# over. Lists them; closes them only with --apply. See src/alice_forge/job_tasks.py.
+
+set -u
+
+VENV_PY="${VENV_PY:-/opt/alice-venv/bin/python}"
+ALICE_SRC="${ALICE_SRC:-/home/alice/alice/src}"
+
+# Fall back to a system python if the venv path isn't present —
+# matters for local invocations outside the container.
+if [ ! -x "$VENV_PY" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        VENV_PY="$(command -v python3)"
+    else
+        echo "[task] no python3 available" >&2
+        exit 2
+    fi
+fi
+
+# Honour an existing PYTHONPATH so dependent venvs don't lose theirs.
+if [ -n "${PYTHONPATH-}" ]; then
+    export PYTHONPATH="$ALICE_SRC:$PYTHONPATH"
+else
+    export PYTHONPATH="$ALICE_SRC"
+fi
+export PYTHONUNBUFFERED=1
+
+exec "$VENV_PY" -m alice_forge.job_tasks "$@"

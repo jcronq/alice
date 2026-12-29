@@ -203,8 +203,8 @@ async def shoot(base: str, out: Path, live: bool, actions: list[dict]) -> list[s
 
             await page.click(nav("activity")); await page.wait_for_timeout(800)
             await snap("3-activity")
-            for sel, n in (("#runList", len(a["running"]) + len(a["surfaces"])), ("#pipeList", len(a["pipeline"])),
-                           ("#blockedList", len(a["blocked"])), ("#doneList", len(a["done_today"]))):
+            for sel, n in (("#runList", len(a["workers"]) + len(a["running"])), ("#noteList", len(a["surfaces"])), ("#pipeList", len(a["pipeline"])),
+                           ("#blockedList", len(a["blocked"])), ("#doneList", len(a["done_workers"]) + len(a["done_today"]))):
                 got = await count(sel)
                 if got != n:
                     fails.append(f"{tag}: {sel} renders {got} cards, API has {n}")
