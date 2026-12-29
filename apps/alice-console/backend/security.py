@@ -234,6 +234,7 @@ PUBLIC_PATHS = frozenset(
     {
         "/",  # redirects to /login itself when there's no session
         "/swipe/",  # the same; every file under it needs a session
+        "/move/",  # the same
         "/login",
         "/login.js",
         "/passkey.js",

@@ -6677,6 +6677,7 @@ app.include_router(_review.build_router(
 from . import swipe_page as _swipe_page  # noqa: E402
 
 app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE))
+app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE, "move"))
 app.on_event("startup")(_voice.start_warmup)
 
 # Signal voice calls (backend/calls/): the same voice pipeline, with a phone at

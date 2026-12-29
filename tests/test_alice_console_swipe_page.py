@@ -65,3 +65,18 @@ def test_household_accounts_get_no_files():
     from backend.principals import route_allowed
     s = {"role": "household", "p": "sam"}
     assert not route_allowed(s, "GET", "/swipe/personal.json") and not route_allowed(s, "GET", "/swipe/lm.bin")
+
+
+def test_the_movement_page_is_behind_the_same_door(client, tmp_path, monkeypatch):
+    d = tmp_path / "move"
+    d.mkdir()
+    (d / "index.html").write_text("<title>How I move</title>")
+    (d / "move.js").write_text("export {}")
+    monkeypatch.setenv("ALICE_CONSOLE_MOVE_DIR", str(d))
+    r = client.get("/move/", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "/login?next=/move/"
+    assert client.get("/move/move.js").status_code == 401
+    assert client.post("/login", data={"username": "jason", "password": PASSWORD}).status_code == 200
+    assert "How I move" in client.get("/move/").text
+    assert client.get("/move/move.js").status_code == 200
+    assert client.get("/move/personal.json").status_code == 404
