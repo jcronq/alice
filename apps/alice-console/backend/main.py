@@ -6638,6 +6638,9 @@ async def _note_activity(request: Request, call_next):
 # SecurityMiddleware also refuses any socket without a session / same origin.
 app.include_router(_stream_stt.router, dependencies=[Depends(require_session)])
 app.include_router(_speaker.router, dependencies=[Depends(require_session)])
+from . import listening as _listening  # noqa: E402
+
+app.include_router(_listening.build_router(require_session, _asset_path, asset_version))
 from . import clips as _clips  # noqa: E402
 
 app.include_router(_clips.router, dependencies=[Depends(require_session)])

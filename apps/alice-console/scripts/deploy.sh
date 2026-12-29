@@ -195,6 +195,7 @@ declare -A SERVED=(
   [/shared/alice-chat/alice-chat.js]=web_components/alice_chat/src/alice-chat.js
   [/shared/alice-chat/chat-helpers.js]=web_components/alice_chat/src/chat-helpers.js
   [/shared/alice-chat/turn-machine.js]=web_components/alice_chat/src/turn-machine.js
+  [/shared/alice-chat/listening-sounds.js]=web_components/alice_chat/src/listening-sounds.js
   [/shared/alice-chat/lightbox.js]=web_components/alice_chat/src/lightbox.js
   [/manifest.webmanifest]=apps/alice-console/frontend/manifest.webmanifest
   [/apple-touch-icon.png]=apps/alice-console/frontend/icons/apple-touch-icon.png

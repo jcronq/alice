@@ -6,6 +6,7 @@
     "alice-chat.js",
     "chat-helpers.js",
     "turn-machine.js",
+    "listening-sounds.js",
     "lightbox.js",
     "marked.min.js"
   ],
