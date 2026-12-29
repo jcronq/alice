@@ -39,10 +39,11 @@ log = logging.getLogger(__name__)
 #: Transports only the owner can reach (their own socket or token), so
 #: there is no address-book entry to check.
 OWNER_ONLY_TRANSPORTS = frozenset({"ws", "viewer-chat"})
-#: Voice modes in which others may be talking or listening. A Signal call
-#: (``call``) comes from the person's own phone, but it may be on speaker, and
-#: recognising a voice there doesn't tell who else is listening.
-SHARED_VOICE_MODES = frozenset({"table", "counselor", "call"})
+#: Voice modes in which one person talks with Alice alone. In every other one
+#: others may be talking or listening. A Signal call (``call``) comes from the
+#: person's own phone, but it may be on speaker, and recognising a voice there
+#: doesn't tell who else is listening.
+ALONE_VOICE_MODES = frozenset({"conversation"})
 #: A chat row is written just before its surface, so it is near the end.
 _CHAT_TAIL_ROWS = 200
 #: Alice's previous reply still explains the new message for this long.
@@ -179,9 +180,15 @@ def chat_messages(
     ]
 
 
+def is_shared_mode(voice_mode: Optional[str]) -> bool:
+    """True when others may be there in this voice mode. A mode this version
+    doesn't know (a message from another version, or an old record) counts too."""
+    return bool(voice_mode) and voice_mode not in ALONE_VOICE_MODES
+
+
 def others_in_room(messages: Iterable[dict], voice_mode: Optional[str]) -> bool:
     """True when a console message was spoken with other people there."""
-    return voice_mode in SHARED_VOICE_MODES or any(
+    return is_shared_mode(voice_mode) or any(
         row.get("speaker") == "multiple" for row in messages
     )
 

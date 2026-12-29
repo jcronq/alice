@@ -54,10 +54,10 @@
 //   alice-chat-voice  detail: {text}                 a transcript about to be sent
 //   alice-chat-conversation detail: {on, reason?}    conversation mode toggled
 //   alice-chat-voice-metrics detail: {total_ms, vad_ms, stt_ms, alice_ms, tts_ms, …}
-//   alice-chat-listen       detail: {kind: "table"|"transcript"|"counsel", on, reason?, game?, label?, partners?}
+//   alice-chat-listen       detail: {kind: "table"|"transcript"|"fireside", on, reason?, game?, label?, names?}
 //   alice-chat-table-verdict detail: {verdict}         table mode's classifier answer
-//   alice-chat-counsel-verdict detail: {verdict}       counselor mode's speak/hold decision
-//   alice-chat-counsel-discarded detail: {}            a counselor session was rewound away
+//   alice-chat-fireside-verdict detail: {verdict}       fireside mode's speak/hold decision
+//   alice-chat-fireside-discarded detail: {}            a fireside talk was rewound away
 //   alice-chat-transcript   detail: {id, final, ok}     a transcript cleanup pass finished
 //
 // Voice modes (the grid button next to the conversation toggle; voice-url):
@@ -67,9 +67,9 @@
 //     → local model) says a rules question came up; the turn carries the
 //     recent window + the game + a rules-expert framing (tableMessage). Text
 //     only unless the bar's read-aloud toggle is on.
-//   Counselor — open mic with two partners; silent by default. The couple's
-//     talk stays in this tab ("Session talk", never stored). Alice gets a
-//     turn when named / Ask, or when `${voice-url}/counsel/decide` (rolling
+//   Fireside — open mic while people talk; silent by default. The
+//     talk stays in this tab ("Your talk", never stored). Alice gets a
+//     turn when named / Ask, or when `${voice-url}/fireside/decide` (rolling
 //     window → prefilter → local model, growing cooldown) says reflect /
 //     de-escalate / rebalance / check-in / close / safety. Read-aloud on by
 //     default. Wrap up → closing pass → Save summary or Discard (rewinds the
@@ -248,28 +248,29 @@ import {
   TX_PENDING_KEY,
   cleanedUpto,
   fmtClock,
-  COUNSEL_MIN_NEW_LINES,
-  COUNSEL_DECIDE_DEBOUNCE_MS,
-  COUNSEL_QUIET_CHECK_MS,
-  COUNSEL_CLIENT_FLOOR_MS,
-  COUNSEL_WINDOW_LINES,
-  COUNSEL_CLOSE_LINES,
-  COUNSEL_LOUD_DB,
-  COUNSEL_OPEN_KEY,
-  counselDiscardImpact,
-  counselRecoverText,
-  counselAddressed,
+  FIRESIDE_MIN_NEW_LINES,
+  FIRESIDE_DECIDE_DEBOUNCE_MS,
+  FIRESIDE_QUIET_CHECK_MS,
+  FIRESIDE_CLIENT_FLOOR_MS,
+  FIRESIDE_WINDOW_LINES,
+  FIRESIDE_CLOSE_LINES,
+  FIRESIDE_LOUD_DB,
+  FIRESIDE_OPEN_KEY,
+  openTalks,
+  firesideDiscardImpact,
+  firesideRecoverText,
+  firesideAddressed,
   splitClipMs,
   bareUrlLinks,
   baseSpeaker,
-  counselTalk,
-  counselMessage,
-  parseCounselMessage,
-  counselDecideLines,
-  counselHistory,
-  counselDirective,
-  counselVoices,
-  stripCounselDirectives,
+  firesideTalk,
+  firesideMessage,
+  parseFiresideMessage,
+  firesideDecideLines,
+  firesideHistory,
+  firesideDirective,
+  firesideVoices,
+  stripFiresideDirectives,
   median,
   canSendNow,
   sendNowOutcome,
@@ -453,7 +454,7 @@ const HTML = `
     </div>
     <div class="table-bar" part="table-bar" data-state="" hidden>
       <span class="tb-dot" aria-hidden="true"></span>
-      <span class="tb-pill" part="counsel-pill" hidden>● Mic on · private</span>
+      <span class="tb-pill" part="fireside-pill" hidden>● Mic on · private</span>
       <span class="table-label" part="table-label" aria-live="polite"></span>
       <button type="button" class="tb-btn table-resume" hidden>Resume</button>
       <button type="button" class="tb-btn table-ask" title="Send the recent table talk to Alice now">Ask</button>
@@ -941,7 +942,7 @@ const STYLE = `
   padding: 4px 10px;
   background: rgba(255,255,255,0.03);
 }
-/* Voice modes (conversation / table / counselor): no thinking or tool-step
+/* Voice modes (conversation / table / fireside): no thinking or tool-step
    blocks in the thread; the bar says "Thinking…". Back when the mode ends. */
 .voice-quiet .trace, .voice-quiet .working-group { display: none; }
 .working-group .steps { display: flex; flex-direction: column; gap: 2px; padding: 6px 0 0 8px; }
@@ -1221,15 +1222,18 @@ const STYLE = `
 .tl-line b { color: var(--ac-fg); font-weight: 600; }
 .tl-last[hidden] { display: none; }
 .chat-bubble .table-msg .tl-lines { max-height: 40vh; overflow-y: auto; }
-/* Counselor mode: the table bar + an always-visible "mic on" pill. */
+/* Fireside mode: the table bar + an always-visible "mic on" pill. */
 .tb-pill[hidden] { display: none; }
 .tb-pill {
   flex: none; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600;
   background: rgba(46,157,87,0.15); color: #2e9d57; border: 1px solid rgba(46,157,87,0.45);
 }
 .table-bar[data-state="paused"] .tb-pill { background: rgba(127,127,127,0.12); color: var(--ac-muted); border-color: var(--ac-border); }
-.table-bar[data-kind="counsel"] { border-color: rgba(46,157,87,0.45); }
-.chat-bubble.jason.counsel { background: rgba(46,157,87,0.06); border: 1px dashed rgba(46,157,87,0.4); }
+/* On a phone the label takes its own line: who is here and that she is listening
+   must stay readable next to the pill and three buttons. */
+.table-bar[data-kind="fireside"] { border-color: rgba(46,157,87,0.45); flex-wrap: wrap; justify-content: flex-end; }
+.table-bar[data-kind="fireside"] .table-label { flex-basis: 12rem; }
+.chat-bubble.jason.fireside { background: rgba(46,157,87,0.06); border: 1px dashed rgba(46,157,87,0.4); }
 .voice-btn.modes[aria-expanded="true"] { color: var(--ac-primary); border-color: var(--ac-primary); }
 .sheet-btn.mode-item { display: flex; flex-direction: column; gap: 2px; }
 .sheet-btn.mode-item b { font-weight: 600; }
@@ -1726,7 +1730,7 @@ async function _loadMarked(baseUrl) {
 // Render a single message body: markdown via marked when loaded, else
 // plain-text escaping via ``chatTextToHtml``.
 function renderBody(text, markedRef) {
-  const raw = stripCounselDirectives(text);
+  const raw = stripFiresideDirectives(text);
   // Strip leading `> `-quote block; the shared component shows the
   // quoted preview separately on reply-headers. For Phase 1 we just
   // keep the stripped body and skip the quoted block.
@@ -3017,13 +3021,13 @@ export class AliceChatElement extends HTMLElement {
     const body = document.createElement("div");
     body.className = "body";
     const tm = parseTableMessage(row.text);
-    const cm = tm ? null : parseCounselMessage(row.text);
+    const cm = tm ? null : parseFiresideMessage(row.text);
     if (tm) {             // table mode: the transcript window, compact and collapsible
       el.classList.add("table");
       body.replaceChildren(this._tableMsgEl(tm));
-    } else if (cm) {      // counselor mode: same compact block, never the framing
-      el.classList.add("table", "counsel");
-      body.replaceChildren(this._tableMsgEl(cm, `Counselor · ${cm.label}`));
+    } else if (cm) {      // fireside mode: same compact block, never the framing
+      el.classList.add("table", "fireside");
+      body.replaceChildren(this._tableMsgEl(cm, `Fireside · ${cm.label}`));
     } else {
       const draw = () => {
         body.innerHTML = renderBody(row.text, this._marked);
@@ -3383,7 +3387,7 @@ export class AliceChatElement extends HTMLElement {
 
   // ``input: "voice"`` marks a transcribed (push-to-talk / conversation)
   // message: stored on the row and passed to Alice, so Speaking knows it
-  // may be misheard. ``voiceMode`` ("conversation" | "table" | "counselor")
+  // may be misheard. ``voiceMode`` ("conversation" | "table" | "fireside")
   // marks an open-mic send; Speaking answers those with less thinking.
   async _doSend(text, {files = [], replyTo = null, reply = undefined, about = undefined, clientId: retryId = null,
                        input = "", voiceToken = null, voiceTokens = null, speaker = null, voiceMode = "", spokenOver = null} = {}) {
@@ -5086,17 +5090,17 @@ export class AliceChatElement extends HTMLElement {
     this._modesBtn.addEventListener("click", () => this._openModeSheet());
     const tb = this._tableBar;
     tb.querySelector(".table-end").addEventListener("click", () => {
-      if (this._listen && this._listen.kind === "counsel") this._counselWrap(this._listen);
+      if (this._listen && this._listen.kind === "fireside") this._firesideWrap(this._listen);
       else this._lsnStop("off");
     });
     tb.querySelector(".table-resume").addEventListener("click", () => this._lsnResume());
     tb.querySelector(".table-ask").addEventListener("click", () => {
       if (this._listen && this._listen.kind === "table") this._tableAsk(this._listen, "manual");
-      else if (this._listen && this._listen.kind === "counsel") this._counselAsk(this._listen, "manual");
+      else if (this._listen && this._listen.kind === "fireside") this._firesideAsk(this._listen, "manual");
     });
     tb.querySelector(".table-tts").addEventListener("click", (e) => {
       const L = this._listen;
-      if (!L || (L.kind !== "table" && L.kind !== "counsel")) return;
+      if (!L || (L.kind !== "table" && L.kind !== "fireside")) return;
       L.tts = !L.tts;
       e.currentTarget.setAttribute("aria-pressed", L.tts ? "true" : "false");
       if (L.tts) this._unlockAudio(); else this._stopSpeaking();
@@ -5115,7 +5119,7 @@ export class AliceChatElement extends HTMLElement {
       if (this._tx) { this._tx.view = b.dataset.v; this._txRender(); }
     }));
     if (this._voiceUrl) this._txRecoverPending();
-    if (this._voiceUrl) setTimeout(() => this._counselRecover(), 1500);
+    if (this._voiceUrl) setTimeout(() => this._firesideRecover(), 1500);
     this._spkBtn.addEventListener("click", () => {
       this._speakOn = !this._speakOn;
       try { globalThis.localStorage?.setItem(SPEAK_PREF_KEY, this._speakOn ? "1" : "0"); } catch {}
@@ -5127,8 +5131,8 @@ export class AliceChatElement extends HTMLElement {
       const row = e.detail && e.detail.row;
       if (this._conv) this._convOnReply(row);
       else if (this._listen && this._listen.kind === "table") this._tableOnReply(row);
-      else if (this._listen && this._listen.kind === "counsel") this._counselOnReply(row, this._listen);
-      else if (this._counselDone && this._counselDone.awaitReply) this._counselOnReply(row, this._counselDone);
+      else if (this._listen && this._listen.kind === "fireside") this._firesideOnReply(row, this._listen);
+      else if (this._firesideDone && this._firesideDone.awaitReply) this._firesideOnReply(row, this._firesideDone);
       else if (!this._listen) this._maybeSpeak(row);
     });
     if (this._onVis) document.removeEventListener("visibilitychange", this._onVis);
@@ -5432,7 +5436,7 @@ export class AliceChatElement extends HTMLElement {
   // anything queued meanwhile (a streamed reply's next prose) stays after
   // it. Any failure falls back to the local sentence chunker.
   async _speakMessage(text, id, context = "") {
-    text = stripCounselDirectives(text);
+    text = stripFiresideDirectives(text);
     if (!speakableChunks(text, 0, {final: true}).chunks.length) return;
     const gen = this._fillGen;
     let fill, drop;
@@ -6560,14 +6564,14 @@ export class AliceChatElement extends HTMLElement {
     }
     items.push(this._modeBtn("Conversation", "Hands-free: talk with Alice, she answers out loud.",
       () => { this._closeMenu(); if (!this._conv) this._convStart(); }, "mode-conv"));
-    if (L && L.kind === "counsel") {
-      items.push(this._modeBtn("Wrap up counselor session", "Alice closes with a short summary; then save or discard.",
-        () => { this._closeMenu(); this._counselWrap(L); }, "mode-counsel-end"));
+    if (L && L.kind === "fireside") {
+      items.push(this._modeBtn("Wrap up the talk", "Alice closes with a short summary; then save or discard.",
+        () => { this._closeMenu(); this._firesideWrap(L); }, "mode-fireside-end"));
     }
     items.push(this._modeBtn("Table", "Alice listens to your game and weighs in on rules questions.",
       () => this._tableSetupSheet(), "mode-table"));
-    items.push(this._modeBtn("Counselor", "A couples counselor in the room: mostly listens, speaks up only when it helps. Private.",
-      () => this._counselSetupSheet(), "mode-counsel"));
+    items.push(this._modeBtn("Fireside", "Sit down together for a talk. Alice listens and says something when it helps. Private.",
+      () => this._firesideSetupSheet(), "mode-fireside"));
     const live = this._tx && this._tx.doc && this._tx.doc.status === "live";
     items.push(this._modeBtn(live ? "Transcribe (open)" : "Transcribe",
       "Open mic → a running transcript, cleaned up, with a summary and margin notes.",
@@ -6718,7 +6722,7 @@ export class AliceChatElement extends HTMLElement {
       this._clipOutcome(res, "transcribed", L.kind);
       const at = new Date().toISOString();
       const clipDb = u.dbN && Number.isFinite(u.dbSum) ? u.dbSum / u.dbN : null;
-      const aff = Array.isArray(res.affect) ? res.affect : null;   // counselor clips only
+      const aff = Array.isArray(res.affect) ? res.affect : null;   // fireside clips only
       lines = splitClipMs(clipLines(text, res.speaker), speechMs)
         .map((l, i, all) => ({...l, at, echo: !!u.echo, db: clipDb,
           ...(aff && aff.length === all.length && aff[i] ? {affect: aff[i]} : {})}));
@@ -6787,11 +6791,11 @@ export class AliceChatElement extends HTMLElement {
     clearTimeout(L.classifyTimer);
     clearTimeout(L.nameTimer);
     clearTimeout(L.quietTimer);
-    if (L.kind !== "counsel" || reason !== "wrap") this._stopSpeaking();
+    if (L.kind !== "fireside" || reason !== "wrap") this._stopSpeaking();
     this._releaseMic();
     if (this._keepCtx) { try { this._keepCtx.close(); } catch {} this._keepCtx = null; }
     if (L.kind === "table") this._tableEnded(L, reason);
-    else if (L.kind === "counsel") this._counselEnded(L, reason);
+    else if (L.kind === "fireside") this._firesideEnded(L, reason);
     else this._txPaint();
     this._emit("alice-chat-listen", {kind: L.kind, on: false, reason});
   }
@@ -6800,7 +6804,7 @@ export class AliceChatElement extends HTMLElement {
     const L = this._listen;
     if (!L) return;
     if (L.kind === "table") this._lsnStop("hidden");
-    else if (L.kind === "counsel") { this._lsnPauseMic({user: true}); L.note = "the tab was hidden"; this._counselPaint(); }
+    else if (L.kind === "fireside") { this._lsnPauseMic({user: true}); L.note = "the tab was hidden"; this._firesidePaint(); }
     else { this._lsnPauseMic({user: true}); L.note = "paused: the tab was hidden"; this._txPaint(); }
   }
 
@@ -6817,7 +6821,7 @@ export class AliceChatElement extends HTMLElement {
     const L = this._listen;
     if (!L) return;
     if (L.kind === "table") this._tablePaint();
-    else if (L.kind === "counsel") this._counselPaint();
+    else if (L.kind === "fireside") this._firesidePaint();
     else this._txPaint();
   }
 
@@ -7030,8 +7034,8 @@ export class AliceChatElement extends HTMLElement {
     const since = L.lines.slice(L.sentUpto);
     const groups = groupLines(since);
     box.hidden = !groups.length;
-    box.querySelector("summary").textContent = L.kind === "counsel"
-      ? `Session talk · ${since.length} line${since.length === 1 ? "" : "s"}`
+    box.querySelector("summary").textContent = L.kind === "fireside"
+      ? `Your talk · ${since.length} line${since.length === 1 ? "" : "s"}`
         + (L.sentUpto ? " since Alice last spoke" : "") + " · not saved"
       : `Table talk · ${since.length} line${since.length === 1 ? "" : "s"}`
         + (L.sentUpto ? " since Alice last answered" : "");
@@ -7056,18 +7060,18 @@ export class AliceChatElement extends HTMLElement {
     this._repin();
   }
 
-  // ── counselor mode (a couples counselor in the room) ──
-  // Same open mic as table mode. Silent by default: the couple's diarized
-  // talk stays in this tab only (one "Session talk" block, never stored),
+  // ── fireside mode (Alice sits in on a talk between people) ──
+  // Same open mic as table mode. Silent by default: the diarized
+  // talk stays in this tab only (one "Your talk" block, never stored),
   // and Alice gets a turn only when named / Ask, or when
-  // `${voice-url}/counsel/decide` (rolling window → prefilter → local model,
-  // with a growing cooldown) says a counselor would speak up now. Each turn
-  // carries the window + talk-time stats + the decider's reason + counselor
-  // framing (counselMessage). Read-aloud is on by default, never over
+  // `${voice-url}/fireside/decide` (rolling window → prefilter → local model,
+  // with a growing cooldown) says it would help to speak up now. Each turn
+  // carries the window + talk-time stats + the decider's reason + fireside
+  // framing (firesideMessage). Read-aloud is on by default, never over
   // someone mid-utterance. Wrap up → a closing pass, then Save summary or
-  // Discard (rewinds the session out of the chat and Alice's context).
-  _counselSetupSheet() {
-    this._shadow.querySelector(".sheet-excerpt").textContent = "Counselor · who's here?";
+  // Discard (rewinds the talk out of the chat and Alice's context).
+  _firesideSetupSheet() {
+    this._shadow.querySelector(".sheet-excerpt").textContent = "Fireside · who's here?";
     const mk = (v, ph) => {
       const i = document.createElement("input");
       i.type = "text";
@@ -7077,138 +7081,151 @@ export class AliceChatElement extends HTMLElement {
       i.maxLength = 40;
       return i;
     };
-    const a = mk("Jason", "First partner");
-    const b = mk("Katie", "Second partner");
-    a.dataset.field = "partner-a";
-    b.dataset.field = "partner-b";
+    const a = mk("Person A", "First name");
+    const b = mk("Person B", "Second name");
+    a.dataset.field = "person-a";
+    b.dataset.field = "person-b";
     const go = () => {
       const p = [a.value.trim(), b.value.trim()].filter(Boolean);
       if (!p.length || (p.length === 2 && p[0].toLowerCase() === p[1].toLowerCase())) return;
       this._closeMenu();
-      this._counselStart(p);   // one name: a 1:1 session
+      this._firesideStart(p);   // one name: a 1:1 talk
     };
     b.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    this._firesideNames([a, b]);
     this._sheetBody(a, b,
       this._note("Alice opens briefly, then mostly listens. She speaks up only when it helps "
         + "(a point was missed, it's heating up, one of you is doing all the talking), or when you "
         + "say “Alice, …” or tap Ask. She reads her answers aloud."),
       this._note("Private: your talk stays in this tab; only the moments Alice speaks up go to her, "
-        + "and no audio is kept. At the end, Save summary or Discard (removes the session from this "
+        + "and no audio is kept. At the end, Save summary or Discard (removes the talk from this "
         + "chat and from Alice's context). Nothing goes to her memory unless you save."),
-      this._btn("Start session", "primary", go, "counsel-start"),
+      this._btn("Start the talk", "primary", go, "fireside-start"),
       this._btn("Cancel", "", () => this._closeMenu(), "cancel"));
     a.focus();
   }
 
-  _counselStart(partners) {
-    if (this._counselDone) this._counselDone = null;
-    const L = this._lsnStart("counsel", {
-      partners, lines: [], sentUpto: 0, lastAskAt: 0, askedAt: 0, tts: true, box: null,
+  // The household's own names, from the console's local settings. A field
+  // someone has typed in meanwhile stays as it is.
+  async _firesideNames(inputs) {
+    const before = inputs.map(i => i.value);
+    try {
+      const r = await fetch(this._voiceUrl + "/fireside/names", {credentials: "same-origin"});
+      const names = r.ok ? (await r.json()).names : null;
+      if (!Array.isArray(names) || inputs.some((el, i) => el.value !== before[i])) return;
+      inputs.forEach((el, i) => { el.value = String(names[i] || ""); });
+    } catch {}
+  }
+
+  _firesideStart(names) {
+    if (this._firesideDone) this._firesideDone = null;
+    const L = this._lsnStart("fireside", {
+      names, lines: [], sentUpto: 0, lastAskAt: 0, askedAt: 0, tts: true, box: null,
       interventions: 0, newSince: 0, deciding: false, verdict: "", dbs: [], rows: [],
       startedAt: performance.now(),
-      mode: partners.length === 1 ? "solo" : "auto", instructions: [], aliceRecent: [], background: [],
+      mode: names.length === 1 ? "solo" : "auto", instructions: [], aliceRecent: [], background: [],
     });
     if (!L) return;
-    L.sink = (lines) => this._counselAdd(L, lines);
+    L.sink = (lines) => this._firesideAdd(L, lines);
     const bar = this._tableBar;
     bar.hidden = false;
-    bar.dataset.kind = "counsel";
+    bar.dataset.kind = "fireside";
     bar.querySelector(".tb-pill").hidden = false;
     bar.querySelector(".table-ask").textContent = "Ask";
     bar.querySelector(".table-ask").title = "Bring Alice in now";
     bar.querySelector(".table-end").textContent = "Wrap up";
     bar.querySelector(".table-tts").setAttribute("aria-pressed", "true");
-    this._counselPaint();
-    this._emit("alice-chat-listen", {kind: "counsel", on: true, partners});
-    this._counselWarm();
-    this._counselAsk(L, "open");
+    this._firesidePaint();
+    this._emit("alice-chat-listen", {kind: "fireside", on: true, names});
+    this._firesideWarm();
+    this._firesideAsk(L, "open");
   }
 
   // Fire-and-forget: has the server load the speech-emotion model now, so
   // the first clip's affect isn't lost to the GPU worker's cold start.
-  _counselWarm() {
+  _firesideWarm() {
     if (!this._voiceUrl) return;
     try {
-      fetch(this._voiceUrl + "/counsel/warm", {method: "POST", credentials: "same-origin"}).catch(() => {});
+      fetch(this._voiceUrl + "/fireside/warm", {method: "POST", credentials: "same-origin"}).catch(() => {});
     } catch {}
   }
 
-  _counselAdd(L, lines) {
+  _firesideAdd(L, lines) {
     if (this._listen !== L) return;
-    // Loudness relative to this session's own median clip (raised voices).
+    // Loudness relative to this talk's own median clip (raised voices).
     for (const l of lines) {
       if (Number.isFinite(l.db) && !l.echo) L.dbs.push(l.db);
     }
     L.dbs = L.dbs.slice(-40);
     const base = L.dbs.length >= 4 ? median(L.dbs) : null;
-    for (const l of lines) l.loud = base != null && Number.isFinite(l.db) && l.db >= base + COUNSEL_LOUD_DB;
+    for (const l of lines) l.loud = base != null && Number.isFinite(l.db) && l.db >= base + FIRESIDE_LOUD_DB;
     L.lines.push(...lines);
     this._tableRenderLive(L);
-    const named = lines.find(l => counselAddressed(l.text));
+    const named = lines.find(l => firesideAddressed(l.text));
     const fresh = lines.filter(l => !l.echo || l === named);
     if (!fresh.length) return;
-    this._counselArmQuiet(L);
+    this._firesideArmQuiet(L);
     if (named) {
       clearTimeout(L.nameTimer);
       if (addressedOnly(named.text) && fresh[fresh.length - 1] === named) {
         L.nameWait = true;    // "Alice?" alone: the question is the next thing said
         L.nameTimer = setTimeout(() => {
-          if (this._listen === L && L.nameWait) { L.nameWait = false; this._counselAsk(L, "respond"); }
+          if (this._listen === L && L.nameWait) { L.nameWait = false; this._firesideAsk(L, "respond"); }
         }, TABLE_NAME_WAIT_MS);
-        this._counselPaint();
+        this._firesidePaint();
         return;
       }
       L.nameWait = false;
-      this._counselAsk(L, "respond");
+      this._firesideAsk(L, "respond");
       return;
     }
     if (L.nameWait) {
       L.nameWait = false;
       clearTimeout(L.nameTimer);
-      this._counselAsk(L, "respond");
+      this._firesideAsk(L, "respond");
       return;
     }
     L.newSince += fresh.length;
     // A rolling window, not every fragment.
-    if (L.newSince >= (L.mode === "solo" ? 1 : COUNSEL_MIN_NEW_LINES)) this._counselScheduleDecide(L, COUNSEL_DECIDE_DEBOUNCE_MS);
+    if (L.newSince >= (L.mode === "solo" ? 1 : FIRESIDE_MIN_NEW_LINES)) this._firesideScheduleDecide(L, FIRESIDE_DECIDE_DEBOUNCE_MS);
   }
 
-  _counselArmQuiet(L) {
+  _firesideArmQuiet(L) {
     clearTimeout(L.quietTimer);
     L.quietTimer = setTimeout(() => {
-      if (this._listen === L) this._counselDecide(L, {quiet: true});
-    }, COUNSEL_QUIET_CHECK_MS);
+      if (this._listen === L) this._firesideDecide(L, {quiet: true});
+    }, FIRESIDE_QUIET_CHECK_MS);
   }
 
-  _counselScheduleDecide(L, ms) {
+  _firesideScheduleDecide(L, ms) {
     clearTimeout(L.classifyTimer);
-    L.classifyTimer = setTimeout(() => this._counselDecide(L), ms);
+    L.classifyTimer = setTimeout(() => this._firesideDecide(L), ms);
   }
 
-  async _counselDecide(L, {quiet = false} = {}) {
+  async _firesideDecide(L, {quiet = false} = {}) {
     if (this._listen !== L || L.asking) return;
     // Never while someone is talking, Alice's turn is running or she's audible.
     if (L.utter || this._working || this._speakingNow) {
-      this._counselScheduleDecide(L, COUNSEL_DECIDE_DEBOUNCE_MS);
+      this._firesideScheduleDecide(L, FIRESIDE_DECIDE_DEBOUNCE_MS);
       return;
     }
-    const floor = COUNSEL_CLIENT_FLOOR_MS - (performance.now() - L.lastAskAt);
-    if (L.lastAskAt && floor > 0 && L.mode !== "solo") { this._counselScheduleDecide(L, floor + 50); return; }
+    const floor = FIRESIDE_CLIENT_FLOOR_MS - (performance.now() - L.lastAskAt);
+    if (L.lastAskAt && floor > 0 && L.mode !== "solo") { this._firesideScheduleDecide(L, floor + 50); return; }
     if (L.deciding) { L.decideAgain = true; return; }
-    const win = counselDecideLines(L.lines, L.sentUpto);
+    const win = firesideDecideLines(L.lines, L.sentUpto);
     if (!win.some(l => l.fresh)) return;
-    const history = counselHistory(L.lines, win.length);
+    const history = firesideHistory(L.lines, win.length);
     L.deciding = true;
     L.newSince = 0;
     let v = null;
     try {
-      const r = await fetch(this._voiceUrl + "/counsel/decide", {
+      const r = await fetch(this._voiceUrl + "/fireside/decide", {
         method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
-          lines: win, history, partners: L.partners, interventions: L.interventions,
+          lines: win, history, names: L.names, interventions: L.interventions,
           since_last_s: L.lastAskAt ? (performance.now() - L.lastAskAt) / 1000 : null,
           quiet_s: quiet ? Math.max(0, (performance.now() - L.lastSpeechEnd) / 1000) : 0,
-          session: this._counselSession(L),
+          session: this._firesideSession(L),
         }),
       });
       if (r.ok) v = await r.json();
@@ -7218,37 +7235,37 @@ export class AliceChatElement extends HTMLElement {
     L.verdict = v ? v.action : "error";
     if (v && typeof v.affect === "string") L.voice = v.affect;
     if (v && v.session) {     // the server's read of who's here (memory only)
-      L.mode = v.session.mode === "solo" ? "solo" : "couple";
+      L.mode = v.session.mode === "solo" ? "solo" : "group";
       L.instructions = Array.isArray(v.session.instructions) ? v.session.instructions : [];
       L.background = Array.isArray(v.session.background) ? v.session.background : [];
-      this._counselPaint();
+      this._firesidePaint();
     }
-    this._emit("alice-chat-counsel-verdict", {verdict: v});
-    if (v && v.speak && !L.utter) { this._counselAsk(L, v.action, v); return; }
-    if (L.decideAgain) { L.decideAgain = false; this._counselScheduleDecide(L, 0); }
+    this._emit("alice-chat-fireside-verdict", {verdict: v});
+    if (v && v.speak && !L.utter) { this._firesideAsk(L, v.action, v); return; }
+    if (L.decideAgain) { L.decideAgain = false; this._firesideScheduleDecide(L, 0); }
   }
 
-  // The session state the decider reads (memory only, never stored).
-  _counselSession(L) {
-    return {mode: L.mode, instructions: L.instructions, voices: counselVoices(L.lines),
+  // The state of the talk the decider reads (memory only, never stored).
+  _firesideSession(L) {
+    return {mode: L.mode, instructions: L.instructions, voices: firesideVoices(L.lines),
       alice_recent: L.aliceRecent, elapsed_s: (performance.now() - L.startedAt) / 1000,
       pause_s: Math.max(0, (performance.now() - L.lastSpeechEnd) / 1000)};
   }
 
   // Voice-cue line for a turn the decider didn't pick (by name, Ask, opening):
   // a quick server read vs each speaker's baseline; "" on any failure.
-  async _counselVoice(L, marked) {
-    const win = counselDecideLines(marked, marked.findIndex(l => l.fresh) < 0 ? marked.length
+  async _firesideVoice(L, marked) {
+    const win = firesideDecideLines(marked, marked.findIndex(l => l.fresh) < 0 ? marked.length
       : marked.findIndex(l => l.fresh));
     if (!win.some(l => l.affect)) return L.voice || "";
     try {
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), 1500);
-      const r = await fetch(this._voiceUrl + "/counsel/voice", {
+      const r = await fetch(this._voiceUrl + "/fireside/voice", {
         method: "POST", credentials: "same-origin", signal: ctl.signal,
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({lines: win, partners: L.partners,
-          history: counselHistory(L.lines.filter(l => !marked.includes(l)), 0)}),
+        body: JSON.stringify({lines: win, names: L.names,
+          history: firesideHistory(L.lines.filter(l => !marked.includes(l)), 0)}),
       });
       clearTimeout(t);
       if (r.ok) { const j = await r.json(); if (typeof j.affect === "string") L.voice = j.affect; }
@@ -7256,12 +7273,12 @@ export class AliceChatElement extends HTMLElement {
     return L.voice || "";
   }
 
-  // Send one counselor turn to Speaking (framing + window + stats + reason).
-  async _counselAsk(L, action, verdict = null) {
+  // Send one fireside turn to Speaking (framing + window + stats + reason).
+  async _firesideAsk(L, action, verdict = null) {
     if (this._listen !== L || L.asking) return;
-    const win = tableWindow(L.lines.filter(l => !l.echo || counselAddressed(l.text)),
-      L.lines.slice(0, L.sentUpto).filter(l => !l.echo || counselAddressed(l.text)).length,
-      {max: COUNSEL_WINDOW_LINES, context: 4});
+    const win = tableWindow(L.lines.filter(l => !l.echo || firesideAddressed(l.text)),
+      L.lines.slice(0, L.sentUpto).filter(l => !l.echo || firesideAddressed(l.text)).length,
+      {max: FIRESIDE_WINDOW_LINES, context: 4});
     if (action !== "open" && !win.length) return;
     const fromIdx = L.sentUpto;
     const marked = win.map(l => ({...l, fresh: L.lines.indexOf(l) >= fromIdx}));
@@ -7273,75 +7290,75 @@ export class AliceChatElement extends HTMLElement {
     if (action !== "open") L.interventions += 1;
     L.asking = true;
     this._tableRenderLive(L);
-    this._counselPaint();
+    this._firesidePaint();
     let quiet = "", dominant = "";
     if (action === "rebalance") {
-      const t = counselTalk(marked.filter(l => l.fresh), L.partners);
-      const sorted = [...L.partners].sort((x, y) => t.per[y].ms - t.per[x].ms);
+      const t = firesideTalk(marked.filter(l => l.fresh), L.names);
+      const sorted = [...L.names].sort((x, y) => t.per[y].ms - t.per[x].ms);
       [dominant, quiet] = sorted;
     }
     let voice = verdict && typeof verdict.affect === "string" ? verdict.affect : null;
-    if (voice === null) voice = await this._counselVoice(L, marked);
-    const text = counselMessage({
-      action, reason: verdict ? verdict.reason : "", partners: L.partners, lines: marked,
+    if (voice === null) voice = await this._firesideVoice(L, marked);
+    const text = firesideMessage({
+      action, reason: verdict ? verdict.reason : "", names: L.names, lines: marked,
       sessionLines: L.lines.filter(l => !l.echo), quiet, dominant, voice: voice || "",
       mode: L.mode, background: L.background,
     });
     try {
-      await this._counselSend(L, text);
+      await this._firesideSend(L, text);
     } finally {
       L.asking = false;
-      this._counselPaint();
+      this._firesidePaint();
     }
   }
 
-  // Every counselor send goes through here so the session's first row is
+  // Every fireside send goes through here so the talk's first row is
   // known (Discard rewinds the chat + Alice's context back to just before it).
-  async _counselSend(S, text) {
+  async _firesideSend(S, text) {
     const clientId = newClientId();
     if (!S.firstClientId) {
       S.firstClientId = clientId;
       try {
-        globalThis.localStorage?.setItem(COUNSEL_OPEN_KEY,
-          JSON.stringify({client_id: clientId, partners: S.partners, at: Date.now()}));
+        globalThis.localStorage?.setItem(FIRESIDE_OPEN_KEY,
+          JSON.stringify({client_id: clientId, names: S.names, at: Date.now()}));
       } catch {}
     }
-    await this._doSend(text, {clientId, reply: null, about: null, voiceMode: "counselor"});
+    await this._doSend(text, {clientId, reply: null, about: null, voiceMode: "fireside"});
   }
 
-  _counselOnReply(row, S) {
+  _firesideOnReply(row, S) {
     if (!row || row.from !== "alice" || !S) return;
-    const dir = counselDirective(row.text);
-    if (dir && S === this._listen) { S.mode = dir; this._counselPaint(); }
-    if (S.aliceRecent) S.aliceRecent = [...S.aliceRecent, stripCounselDirectives(row.text).slice(0, 300)].slice(-2);
+    const dir = firesideDirective(row.text);
+    if (dir && S === this._listen) { S.mode = dir; this._firesidePaint(); }
+    if (S.aliceRecent) S.aliceRecent = [...S.aliceRecent, stripFiresideDirectives(row.text).slice(0, 300)].slice(-2);
     if (!S.tts) { this._spoken.add(spokenKey(row)); return; }
     if (!shouldSpeakRow(row, {speakOn: true, voiceSentAt: S.askedAt, spoken: this._spoken, slackSec: 0})) return;
     this._spoken.add(spokenKey(row));
     this._speakMessage(row.text, spokenKey(row));
-    if (S === this._counselDone) S.awaitReply = false;
+    if (S === this._firesideDone) S.awaitReply = false;
   }
 
-  // Wrap up: stop listening, one closing pass over the session, then the
+  // Wrap up: stop listening, one closing pass over the talk, then the
   // Save summary / Discard choice.
-  async _counselWrap(L) {
-    if (!L || L.kind !== "counsel" || L.wrapping) return;
+  async _firesideWrap(L) {
+    if (!L || L.kind !== "fireside" || L.wrapping) return;
     L.wrapping = true;
     const all = L.lines.filter(l => !l.echo);
     this._lsnStop("wrap");
-    this._counselDone = L;
+    this._firesideDone = L;
     L.awaitReply = true;
     L.askedAt = Date.now() / 1000;
-    this._counselCloseSheet(L, "closing");
+    this._firesideCloseSheet(L, "closing");
     if (all.length || L.firstClientId) {
-      await this._counselSend(L, counselMessage({
-        action: "closing", partners: L.partners, mode: L.mode, background: L.background,
-        lines: all.slice(-COUNSEL_CLOSE_LINES).map(l => ({...l, fresh: true})), sessionLines: all,
+      await this._firesideSend(L, firesideMessage({
+        action: "closing", names: L.names, mode: L.mode, background: L.background,
+        lines: all.slice(-FIRESIDE_CLOSE_LINES).map(l => ({...l, fresh: true})), sessionLines: all,
       }));
     }
-    if (this._counselDone === L && L.closeState === "closing") this._counselCloseSheet(L, "choose");
+    if (this._firesideDone === L && L.closeState === "closing") this._firesideCloseSheet(L, "choose");
   }
 
-  _counselEnded(L, reason) {
+  _firesideEnded(L, reason) {
     const bar = this._tableBar;
     bar.hidden = true;
     bar.dataset.state = "";
@@ -7351,16 +7368,16 @@ export class AliceChatElement extends HTMLElement {
     if (L.box) L.box.remove();
     L.box = null;
     if (reason !== "wrap") {
-      this._counselDone = L;
+      this._firesideDone = L;
       L.awaitReply = false;
-      const msg = {ptt: "Counselor session ended (push-to-talk).",
-                   conv: "Counselor session ended (conversation mode)."}[reason];
+      const msg = {ptt: "The talk ended (push-to-talk).",
+                   conv: "The talk ended (conversation mode)."}[reason];
       this._setVoiceStatus(msg || "");
-      if (L.firstClientId) this._counselCloseSheet(L, "choose");
+      if (L.firstClientId) this._firesideCloseSheet(L, "choose");
     }
   }
 
-  _counselCloseSheet(S, state, msg = "") {
+  _firesideCloseSheet(S, state, msg = "") {
     if (state !== "confirm" && state !== "busy" && state !== "error") S.backState = state;
     S.closeState = state;
     if (this._sheetEl) this._sheetEl.classList.remove("selected");
@@ -7369,85 +7386,85 @@ export class AliceChatElement extends HTMLElement {
     // The reload offer and the Discard confirm need an answer: a stray tap
     // on the backdrop / Escape doesn't dismiss them.
     this._sheetSticky = state === "recover" || state === "confirm";
-    this._shadow.querySelector(".sheet-excerpt").textContent = "Counselor session";
+    this._shadow.querySelector(".sheet-excerpt").textContent = "Fireside";
     const items = [];
     let focus = null;
-    if (state === "closing") items.push(this._note("Alice is closing the session…"));
+    if (state === "closing") items.push(this._note("Alice is wrapping up the talk…"));
     if (state === "closing" || state === "choose") {
       items.push(this._note("Save summary: Alice keeps a short summary (needs, agreements, next "
-        + "step), no transcript. Discard: the session is removed from this chat and from Alice's "
+        + "step), no transcript. Discard: the talk is removed from this chat and from Alice's "
         + "context; nothing is kept."));
-      items.push(this._btn("Save summary", "primary", () => this._counselSave(S), "counsel-save"));
-      items.push(this._btn("Discard session", "danger", () => this._counselDiscard(S), "counsel-discard"));
+      items.push(this._btn("Save summary", "primary", () => this._firesideSave(S), "fireside-save"));
+      items.push(this._btn("Discard the talk", "danger", () => this._firesideDiscard(S), "fireside-discard"));
     } else if (state === "saved") {
-      items.push(this._note(msg || "Summary saved. Remove the session's messages from this chat too?"));
-      items.push(this._btn("Remove from chat", "", () => this._counselDiscard(S, {afterSave: true}), "counsel-remove"));
-      items.push(this._btn("Keep in chat", "", () => this._counselForget(S), "counsel-keep"));
+      items.push(this._note(msg || "Summary saved. Remove the talk's messages from this chat too?"));
+      items.push(this._btn("Remove from chat", "", () => this._firesideDiscard(S, {afterSave: true}), "fireside-remove"));
+      items.push(this._btn("Keep in chat", "", () => this._firesideForget(S), "fireside-keep"));
     } else if (state === "busy") {
       items.push(this._note(msg));
     } else if (state === "error") {
       items.push(this._note(msg, "sheet-err"));
-      items.push(this._btn("Try again", "", () => this._counselDiscard(S), "counsel-discard"));
+      items.push(this._btn("Try again", "", () => this._firesideDiscard(S), "fireside-discard"));
       items.push(this._btn("Keep it for now", "", () => { this._closeMenu(); }, "cancel"));
     } else if (state === "confirm") {
-      items.push(this._note("Discard the session?", "sheet-head"));
+      items.push(this._note("Discard the talk?", "sheet-head"));
       items.push(this._note(msg, "sheet-warn"));
       focus = this._btn("Discard anyway", "primary danger",
-        () => this._counselDiscard(S, {afterSave: S.afterSave, confirmed: true}), "counsel-discard-confirm");
+        () => this._firesideDiscard(S, {afterSave: S.afterSave, confirmed: true}), "fireside-discard-confirm");
       items.push(focus);
-      items.push(this._btn("Back", "", () => this._counselCloseSheet(S, S.backState || "choose"), "back"));
+      items.push(this._btn("Back", "", () => this._firesideCloseSheet(S, S.backState || "choose"), "back"));
     } else if (state === "recover") {
       // Tab closed / reloaded without choosing: Discard is the default
       // (privacy first) but it still asks; nothing is removed unasked.
-      const t = counselRecoverText(S.open, Date.now());
+      const t = firesideRecoverText(S.open, Date.now());
       items.push(this._note(t.head, "sheet-head"));
       items.push(this._note(t.body));
-      focus = this._btn("Discard session (recommended)", "primary danger",
-        () => this._counselDiscard(S), "counsel-discard");
+      focus = this._btn("Discard the talk (recommended)", "primary danger",
+        () => this._firesideDiscard(S), "fireside-discard");
       items.push(focus);
-      items.push(this._btn("Keep it in chat", "", () => this._counselForget(S), "counsel-keep"));
+      items.push(this._btn("Keep it in chat", "", () => this._firesideForget(S), "fireside-keep"));
     }
     this._sheetBody(...items);
     this._sheetBackdrop.hidden = false;
     if (focus) focus.focus({preventScroll: true});
   }
 
-  async _counselWaitIdle(maxMs = 180000) {
+  async _firesideWaitIdle(maxMs = 180000) {
     const t0 = performance.now();
     while ((this._working || this._sending) && performance.now() - t0 < maxMs) {
       await new Promise(r => setTimeout(r, 500));
     }
   }
 
-  async _counselSave(S) {
-    this._counselCloseSheet(S, "busy", "Waiting for Alice to finish, then saving the summary…");
-    await this._counselWaitIdle();
+  async _firesideSave(S) {
+    this._firesideCloseSheet(S, "busy", "Waiting for Alice to finish, then saving the summary…");
+    await this._firesideWaitIdle();
     S.awaitReply = true;
     S.askedAt = Date.now() / 1000;
-    await this._counselSend(S, counselMessage({action: "save", partners: S.partners, mode: S.mode,
+    await this._firesideSend(S, firesideMessage({action: "save", names: S.names, mode: S.mode,
       background: S.background, sessionLines: S.lines.filter(l => !l.echo)}));
-    await this._counselWaitIdle();
-    this._counselCloseSheet(S, "saved");
+    await this._firesideWaitIdle();
+    this._firesideCloseSheet(S, "saved");
   }
 
   // Rewind the chat (display log + Alice's real context) to just before the
-  // session's first message. Without a mutate-url the rows can't be removed.
-  async _counselDiscard(S, {afterSave = false, confirmed = false} = {}) {
-    if (!S || !S.firstClientId) { this._counselForget(S); return; }
+  // talk's first message. Without a mutate-url the rows can't be removed.
+  async _firesideDiscard(S, {afterSave = false, confirmed = false} = {}) {
+    if (!S || !S.firstClientId) { this._firesideForget(S); return; }
     if (!this._mutateUrl) {
-      this._counselCloseSheet(S, "error", "This chat can't remove messages, so the session stays in it.");
+      this._firesideCloseSheet(S, "error", "This chat can't remove messages, so the talk stays in it.");
       return;
     }
     this._stopSpeaking();
     S.awaitReply = false;
     S.afterSave = afterSave;
-    this._counselCloseSheet(S, "busy", "Waiting for Alice to finish…");
-    await this._counselWaitIdle();
+    this._firesideCloseSheet(S, "busy", "Waiting for Alice to finish…");
+    await this._firesideWaitIdle();
     const target = {client_id: S.firstClientId, from: "jason"};
     if (!confirmed) {
-      // The rewind cuts Alice's context at the session start: say what else
+      // The rewind cuts Alice's context at the start of the talk: say what else
       // that takes with it (Signal etc. turns since then) before doing it.
-      this._counselCloseSheet(S, "busy", "Checking what Discard removes…");
+      this._firesideCloseSheet(S, "busy", "Checking what Discard removes…");
       let preview = null;
       try {
         const r = await fetch(this._mutateUrl, {
@@ -7456,11 +7473,11 @@ export class AliceChatElement extends HTMLElement {
         });
         if (r.ok) preview = await r.json().catch(() => null);
       } catch {}
-      const impact = counselDiscardImpact(preview);
+      const impact = firesideDiscardImpact(preview);
       S.otherTurns = impact.others;
-      if (impact.confirm) { this._counselCloseSheet(S, "confirm", impact.text); return; }
+      if (impact.confirm) { this._firesideCloseSheet(S, "confirm", impact.text); return; }
     }
-    this._counselCloseSheet(S, "busy", afterSave ? "Removing the session from the chat…" : "Discarding the session…");
+    this._firesideCloseSheet(S, "busy", afterSave ? "Removing the talk from the chat…" : "Discarding the talk…");
     let ok = false, err = "";
     for (let i = 0; i < 4 && !ok; i++) {
       try {
@@ -7475,38 +7492,42 @@ export class AliceChatElement extends HTMLElement {
       } catch (e) { err = String((e && e.message) || e); }
       await new Promise(r => setTimeout(r, 2000));
     }
-    if (!ok) { this._counselCloseSheet(S, "error", `Couldn't discard the session: ${err}`); return; }
-    this._counselForget(S);
-    this._emit("alice-chat-counsel-discarded", {});
+    if (!ok) { this._firesideCloseSheet(S, "error", `Couldn't discard the talk: ${err}`); return; }
+    this._firesideForget(S);
+    this._emit("alice-chat-fireside-discarded", {});
     await this._reloadAll();
-    this._setVoiceStatus("Counselor session discarded.");
+    this._setVoiceStatus("The talk was discarded.");
   }
 
-  _counselForget(S) {
-    try { globalThis.localStorage?.removeItem(COUNSEL_OPEN_KEY); } catch {}
-    if (this._counselDone === S) this._counselDone = null;
+  _firesideForget(S) {
+    try {
+      for (const t of openTalks(globalThis.localStorage)) {
+        if (t.client_id === S.firstClientId) globalThis.localStorage.removeItem(t.key);
+      }
+    } catch {}
+    if (this._firesideDone === S) this._firesideDone = null;
     this._closeMenu();
   }
 
-  // A session left open by a reload / closed tab: offer to discard it.
-  _counselRecover() {
-    if (this._listen || this._counselDone) return;
+  // A talk left open by a reload / closed tab: offer to discard it.
+  _firesideRecover() {
+    if (this._listen || this._firesideDone) return;
     let st = null;
-    try { st = JSON.parse(globalThis.localStorage?.getItem(COUNSEL_OPEN_KEY) || "null"); } catch {}
+    try { st = openTalks(globalThis.localStorage)[0] || null; } catch {}
     if (!st || !st.client_id) return;
-    const S = {kind: "counsel", partners: st.partners || [], firstClientId: st.client_id, tts: false, open: st};
-    this._counselDone = S;
-    this._counselCloseSheet(S, "recover");
+    const S = {kind: "fireside", names: st.names || [], firstClientId: st.client_id, tts: false, open: st};
+    this._firesideDone = S;
+    this._firesideCloseSheet(S, "recover");
   }
 
-  _counselPaint() {
+  _firesidePaint() {
     const L = this._listen;
     const bar = this._tableBar;
-    if (!bar || !L || L.kind !== "counsel") return;
+    if (!bar || !L || L.kind !== "fireside") return;
     let st = this._lsnState(L);
     if (st === "listening" && (L.asking || (this._working && L.askedAt))) st = "thinking";
     bar.dataset.state = st;
-    const who = L.partners.join(" & ");
+    const who = L.names.join(" & ");
     const txt = {
       starting: "Starting mic…",
       listening: L.nameWait ? "Go on, I'm listening" : "Listening",
@@ -7517,7 +7538,7 @@ export class AliceChatElement extends HTMLElement {
     }[st] || "";
     bar.querySelector(".tb-pill").textContent = st === "paused" ? "Mic off" : "● Mic on · private";
     bar.querySelector(".table-label").textContent =
-      `Counselor · ${L.mode === "solo" ? "1:1" : "couple"} · ${who} · ${txt}`;
+      `Fireside · ${L.mode === "solo" ? "1:1" : "group"} · ${who} · ${txt}`;
     bar.querySelector(".table-resume").hidden = st !== "paused";
     bar.querySelector(".table-ask").disabled = !!L.asking;
     this._setVoiceStatus("");

@@ -68,7 +68,7 @@ jobs:
       # tests. Overlay the non-voice deps (no model downloads); the import
       # check makes a missing dep fail here instead of skipping again.
       # The rest of the console's tests run in the ``console`` job below.
-      - name: console counselor tests
+      - name: console fireside tests
         env:
           ALICE_CONSOLE_VOICE: "off"
         run: |
@@ -78,8 +78,8 @@ jobs:
               --with-requirements apps/alice-console/requirements-web.txt "$@"
           }
           PYTHONPATH=apps/alice-console console python -c "import backend.main"
-          console pytest -rs tests/test_alice_console_counselor*.py \
-            web_components/alice_chat/tests/test_counselor_helpers.py
+          console pytest -rs tests/test_alice_console_fireside*.py \
+            web_components/alice_chat/tests/test_fireside_helpers.py
 
       - name: ruff check
         run: uv run ruff check src/ tests/

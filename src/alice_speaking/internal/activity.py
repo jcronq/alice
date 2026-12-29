@@ -23,7 +23,7 @@ private things never reach the disk:
 
 * :class:`Origin` says whether a turn is the owner's own (``detail``). Only
   those contribute tool or job descriptions. Everyone else's turns, group
-  chats, couples / table sessions and other agents all read
+  chats, fireside / table talks and other agents all read
   :data:`OTHER_BASE`, with no steps.
 * Descriptions of the owner's turns still have to pass :class:`TextFilter`,
   an allow-list: plain words only, starting with a known verb or project,
@@ -48,7 +48,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional
 
-from ..retrieval.cue_query import SHARED_VOICE_MODES
+from ..retrieval.cue_query import is_shared_mode
 
 log = logging.getLogger(__name__)
 
@@ -152,7 +152,7 @@ def origin_for(
             return Origin("Tidying up memory")
         if kind == "emergency":
             return Origin("Handling an urgent alert")
-        if voice_mode in SHARED_VOICE_MODES:
+        if is_shared_mode(voice_mode):
             return OTHER
         if _is_owner(ctx, kind):
             if voice_mode or "(Speaker" in prompt:
@@ -182,8 +182,8 @@ def surface_origin(
 ) -> Origin:
     """Origin of a surface turn.
 
-    ``thread``: another principal's own console thread. Counselor and table
-    sessions have other people talking; a voice that isn't clearly the
+    ``thread``: another principal's own console thread. Fireside and table
+    talks have other people talking; a voice that isn't clearly the
     owner's may be anyone in the room."""
     try:
         if not is_chat:
@@ -191,7 +191,7 @@ def surface_origin(
         if thread:
             return OTHER
         front = body.split("\n---", 1)[0]
-        if _front(front, "voice_mode") in SHARED_VOICE_MODES:
+        if is_shared_mode(_front(front, "voice_mode")):
             return OTHER
         # CozyHem has no verified sender: anyone at home can type there.
         message = body.partition("new message:")[2].partition("\nAttachments")[0]
@@ -267,8 +267,10 @@ _KNOWN_TERMS = frozenset(
     may june july august september october november december""".split()
 )
 
+# ``\w*nsel\w*``: advice from a professional. Wide on purpose: a word too many
+# only makes the line less specific.
 _PRIVATE_WORDS = re.compile(
-    r"\b(?:counsel\w*|therap\w*|marriage|marital|relationship\w*|divorce\w*|argument|sex\w*|"
+    r"\b(?:\w*nsel\w*|therap\w*|marriage|marital|relationship\w*|divorce\w*|argument|sex\w*|"
     r"medic\w*|doctor\w*|health\w*|diagnos(?:is|es)|prescri\w*|pregnan\w*|hospital\w*|symptom\w*|"
     r"migraine\w*|salar\w*|income|payroll|bank\w*|mortgage|debt\w*|tax(?:es)?|"
     r"passwords?|passphrases?|passkeys?|secrets?|tokens?|credentials?|creds|keys?|pin|"

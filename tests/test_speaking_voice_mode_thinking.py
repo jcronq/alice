@@ -1,6 +1,6 @@
 """Open-mic voice turns run Speaking with less extended thinking.
 
-alice-console's hands-free modes (conversation / table / counselor) mark
+alice-console's hands-free modes (conversation / table / fireside) mark
 each send with a structured ``voice_mode``; Speaking maps it to the turn's
 kernel thinking level. Typed chat, push-to-talk, Signal and everything
 else keep ``"medium"``. Fakes only — no live model.
@@ -34,7 +34,7 @@ from kernels.anthropic.kernel import AnthropicKernel, _thinking_to_sdk_dict
     [
         ("conversation", "off"),
         ("table", "off"),
-        ("counselor", "low"),
+        ("fireside", "low"),
         ("call", "off"),
         (None, "medium"),
         ("", "medium"),
@@ -92,7 +92,7 @@ def _runner(tmp_path: pathlib.Path) -> tr_mod.TurnRunner:
     [
         ({"voice_mode": "conversation"}, "off"),
         ({"voice_mode": "table"}, "off"),
-        ({"voice_mode": "counselor"}, "low"),
+        ({"voice_mode": "fireside"}, "low"),
         ({"voice_mode": "nonsense"}, "medium"),
         ({}, "medium"),
     ],
@@ -212,7 +212,7 @@ def _surface_ctx(seen):
             "type: status-chat\nvoice_mode: conversation\n",
             {"voice_mode": "conversation"},
         ),
-        ("type: status-chat\nvoice_mode: counselor\n", {"voice_mode": "counselor"}),
+        ("type: status-chat\nvoice_mode: fireside\n", {"voice_mode": "fireside"}),
         ("type: status-chat\ninput: voice\n", {}),  # push-to-talk
         ("type: note\nvoice_mode: conversation\n", {}),  # not a chat surface
     ],
@@ -272,13 +272,15 @@ def console_main():
 def test_console_voice_mode_env(console_main):
     m = console_main
     assert m._voice_mode("conversation") == "conversation"
-    assert m._voice_mode("nope") is None and m._voice_mode(None) is None
-    tok = m._VOICE_MODE.set("counselor")
+    assert m._voice_mode(None) is None and m._voice_mode(" ") is None
+    # An open page of another version: never passed off as the owner's own message.
+    assert m._voice_mode("fireside") == m._voice_mode("unheardof") == "fireside"
+    tok = m._VOICE_MODE.set("fireside")
     try:
         cmd = m._podman_client_cmd()
     finally:
         m._VOICE_MODE.reset(tok)
-    i = cmd.index("ALICE_CLI_VOICE_MODE=counselor")
+    i = cmd.index("ALICE_CLI_VOICE_MODE=fireside")
     assert cmd[i - 1] == "-e"
     assert not any("ALICE_CLI_VOICE_MODE" in a for a in m._podman_client_cmd())
 

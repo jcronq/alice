@@ -1515,7 +1515,7 @@ def test_no_calls_with_an_older_status_page(house, ready, caplog):
 
 @pytest.mark.parametrize("status,body,known", [
     (200, {"voice_modes": ["conversation", "call"]}, True),
-    (200, {"voice_modes": ["conversation", "table", "counselor"]}, False),
+    (200, {"voice_modes": ["conversation", "table", "fireside"]}, False),
     (404, {"error": "not found"}, False),                     # from before calls
 ])
 def test_the_console_asks_before_every_message(monkeypatch, status, body, known):

@@ -39,6 +39,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from ..retrieval.cue_query import is_shared_mode
+
 log = logging.getLogger(__name__)
 
 #: Request files the status site writes (dot-files: the surface watcher's
@@ -75,19 +77,19 @@ class ChatInject:
     text: str
 
 
-_OTHERS_RE = re.compile(
-    r"^(voice_mode:\s*(table|counselor|call)|speaker:\s*(multiple|unknown|unconfirmed:.*))\s*$",
-    re.M,
-)
+_VOICE_MODE_RE = re.compile(r"^voice_mode:[ \t]*(\S+)", re.M)
+_OTHERS_RE = re.compile(r"^speaker:\s*(multiple|unknown|unconfirmed:.*)\s*$", re.M)
 
 
 def others_may_hear(inj: ChatInject) -> bool:
     """True when the message was spoken with other people in the room, or by a
     voice nobody enrolled. An unreadable surface counts too."""
     try:
-        return bool(_OTHERS_RE.search(inj.surface.read_text().split("\n---", 1)[0]))
+        front = inj.surface.read_text().split("\n---", 1)[0]
     except OSError:
         return True
+    mode = _VOICE_MODE_RE.search(front)
+    return is_shared_mode(mode and mode.group(1)) or bool(_OTHERS_RE.search(front))
 
 
 def request_path(surface_dir: pathlib.Path, message_at: str) -> pathlib.Path:

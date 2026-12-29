@@ -317,8 +317,9 @@ def test_console_voice_says_something_before_searching(alice, tmp_path):
     assert "send a few words first" in alice.prompts[0]
 
 
-@pytest.mark.parametrize("mode", ["table", "counselor", "call"])
-def test_shared_voice_session(alice, tmp_path, mode):
+@pytest.mark.parametrize("mode", ["table", "fireside", "call", "unheardof"])
+def test_shared_voice_session(alice, tmp_path, monkeypatch, mode):
+    monkeypatch.setattr("status_site.server.CHAT_VOICE_MODES", (mode,))  # whatever version wrote it
     console(alice, tmp_path, voice=True, voice_mode=mode)
     assert refused(alice)
 
@@ -340,7 +341,7 @@ def test_someone_elses_console_thread(alice, tmp_path):
     assert refused(alice)
 
 
-@pytest.mark.parametrize("voice_mode,ok", [(None, True), ("table", False)])
+@pytest.mark.parametrize("voice_mode,ok", [(None, True), ("table", False), ("fireside", False), ("unheardof", False)])
 def test_message_joining_a_running_cli_turn(alice, voice_mode, ok):
     d = alice.daemon
     here = ChannelRef(transport="cli", address="c1", durable=False)
@@ -365,7 +366,10 @@ def test_message_joining_a_running_cli_turn(alice, voice_mode, ok):
     [
         ("input: voice\nspeaker: olive\nvoice_mode: conversation", False),
         ("voice_mode: table", True),
+        ("voice_mode: fireside", True),
         ("voice_mode: call", True),
+        ("voice_mode: unheardof", True),
+        ("voice_mode: ", False),
         ("speaker: multiple", True),
         ("speaker: unconfirmed:sam", True),
         (None, True),

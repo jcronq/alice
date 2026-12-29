@@ -1314,7 +1314,7 @@ def attachment_lines(files: list[dict] | None) -> str:
 
 #: alice-console open-mic voice modes a chat send may carry (``voice_mode``);
 #: ``call`` is a Signal call.
-CHAT_VOICE_MODES = ("conversation", "table", "counselor", "call")
+CHAT_VOICE_MODES = ("conversation", "table", "fireside", "call")
 
 
 def render_chat_surface(

@@ -9,7 +9,7 @@ LEFT of the "Speaking · tap to stop" bar, and End is small on the far right,
 
 LOCAL fake backend only (``fake_backend.py``). States are set on the element
 directly (no mic): idle, typing, conversation listening / speaking (+ the
-toolbar stop button), table bar, counselor bar.
+toolbar stop button), table bar, fireside bar.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ except Exception:  # pragma: no cover
     pytest.skip("Chromium can't launch here", allow_module_level=True)
 
 WIDTHS = (320, 375, 390, 430)
-STATES = ("idle", "typing", "conv-listening", "conv-speaking", "table", "counsel")
+STATES = ("idle", "typing", "conv-listening", "conv-speaking", "table", "fireside")
 
 SET_STATE = """(st) => {
   const ac = document.querySelector('#ac'); const r = ac.shadowRoot;
@@ -44,10 +44,10 @@ SET_STATE = """(st) => {
     ac._convLabelEl.textContent = sp ? 'Speaking · tap to stop' : 'Listening';
     ac._stopBtn.hidden = !sp;
   }
-  if (st === 'table' || st === 'counsel') {
-    ac._listen = {kind: st}; ac._tableBar.hidden = false;
-    ac._tableBar.querySelector('.table-label').textContent = st === 'table' ? 'Listening to the table' : 'Counselor · listening';
-    ac._tableBar.querySelector('.tb-pill').hidden = st !== 'counsel';
+  if (st === 'table' || st === 'fireside') {
+    ac._listen = {kind: st}; ac._tableBar.hidden = false; ac._tableBar.dataset.kind = st;
+    ac._tableBar.querySelector('.table-label').textContent = st === 'table' ? 'Listening to the table' : 'Fireside · group · Person A & Person B · Listening';
+    ac._tableBar.querySelector('.tb-pill').hidden = st !== 'fireside';
   }
   ac._paintComposerTools();
 }"""
@@ -115,6 +115,9 @@ def test_toolbar_never_overlaps(page, width):
             for bx in tb[i + 1:]:
                 assert not _overlap(a, bx), (width, st, a["name"], bx["name"])
         assert m["docW"] <= m["vw"], (width, st, "horizontal scroll")
+        if st == "fireside":        # who is here and that she listens stays readable
+            (label,) = [b for b in tb if "table-label" in b["name"]]
+            assert label["r"] - label["l"] >= 150 and label["b"] - label["t"] <= 60, (width, label)
         if st == "typing":
             assert [b["name"] for b in boxes] == ["send"], (width, boxes)
             (send,) = boxes

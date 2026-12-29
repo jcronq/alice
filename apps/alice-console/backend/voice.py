@@ -817,6 +817,11 @@ async def voice_preview(vid: str) -> Response:
                                  "X-Content-Type-Options": "nosniff"})
 
 
+#: Clip modes of <alice-chat> whose audio and text may be kept (voice-clips/).
+#: Any other mode is private.
+KEPT_MODES = (None, "ptt", "conv", "table", "transcript")
+
+
 @router.post("/transcribe")
 async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> JSONResponse:
     _require()
@@ -847,8 +852,9 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
     x = vinfo = None
     x_raw = kept = None    # the untrimmed clip + what trim kept: laughter lives in the cut-outs
     mode = _clips.client_meta(meta).get("mode")
-    # Counselor sessions and phone calls: nothing is kept, nothing is learned.
-    private = mode in ("counsel", "call")
+    # Fireside talks and phone calls: nothing is kept, nothing is learned. The
+    # same for a mode this version doesn't know (a page from another version).
+    private = mode not in KEPT_MODES
     on_call = mode == "call"
     try:
         # Silero first (~20-30 ms): a squeal / laugh / TV clip never reaches
@@ -968,11 +974,11 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
     # ``ms``: model time only (no upload / queueing) — the browser's
     # conversation mode reports it in its latency breakdown.
     out: dict[str, Any] = {"text": text, "bytes": n, "ms": ms}
-    # Counselor mode: how each turn was said (prosody + optional GPU speech
+    # Fireside mode: how each turn was said (prosody + optional GPU speech
     # emotion), one entry per line of ``text``. Never costs the transcript.
-    if x is not None and text and mode == "counsel":
+    if x is not None and text and mode == "fireside":
         try:
-            out["affect"], marks = await _counsel_affect(x, who, text, raw=x_raw, kept=kept, words=words)
+            out["affect"], marks = await _fireside_affect(x, who, text, raw=x_raw, kept=kept, words=words)
             text = out["text"] = _laugh_marks(text, marks, diarized=bool((who or {}).get("turns")))
         except Exception as e:
             log.warning("voice: affect failed: %s", e)
@@ -1000,7 +1006,7 @@ AFFECT_SER_BUDGET_S = 2.0
 LAUGH_MARK_P = 0.25    # laugh score that earns "(laughs)" in the transcript (softer ones: cue line only)
 
 
-async def _counsel_affect(x, who: dict[str, Any] | None, text: str, *, raw=None,
+async def _fireside_affect(x, who: dict[str, Any] | None, text: str, *, raw=None,
                           kept: list[list[int]] | None = None,
                           words: list[tuple[str, float, float]] | None = None
                           ) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:

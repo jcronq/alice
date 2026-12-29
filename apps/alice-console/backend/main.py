@@ -4683,13 +4683,16 @@ _REPLY_META: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar("re
 #: Speaking lowers its thinking level for these turns. Typed chat and
 #: push-to-talk carry none.
 _VOICE_MODE: contextvars.ContextVar[str | None] = contextvars.ContextVar("voice_mode", default=None)
-VOICE_MODES = ("conversation", "table", "counselor")
+VOICE_MODES = ("conversation", "table", "fireside")
 
 
 def _voice_mode(raw: Any) -> str | None:
-    """The client's ``voice_mode`` field if it's a known open-mic mode, else None."""
+    """The client's open-mic mode, None without one. A mode this version doesn't
+    know (a page still open from another version) counts as ``fireside``, where
+    others are in the room: dropping it would pass the words off as the owner's
+    own message."""
     v = str(raw or "").strip().lower()
-    return v if v in VOICE_MODES else None
+    return None if not v else v if v in VOICE_MODES else "fireside"
 
 
 # Conversation mode: he spoke while she was thinking or answering. What of his
@@ -6647,11 +6650,11 @@ app.include_router(_clusters.relabel_router, dependencies=[Depends(require_sessi
 from . import local_llm as _local_llm  # noqa: E402
 from . import table_mode as _table_mode  # noqa: E402
 from . import transcripts as _transcripts  # noqa: E402
-from . import counselor as _counselor  # noqa: E402
+from . import fireside as _fireside  # noqa: E402
 
 _local_llm.configure(LLM_PROXY_URL, LITELLM_MASTER_KEY)
 app.include_router(_table_mode.router, dependencies=[Depends(require_session)])
-app.include_router(_counselor.router, dependencies=[Depends(require_session)])
+app.include_router(_fireside.router, dependencies=[Depends(require_session)])
 app.include_router(_transcripts.router, dependencies=[Depends(require_session)])
 
 # Primary nav: Tasks / Activity (status-site Overview tiers) / Pages / About-you / usage.

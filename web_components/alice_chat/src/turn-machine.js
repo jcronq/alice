@@ -1,5 +1,5 @@
 // turn-machine.js — real-time turn-taking for the open-mic voice modes
-// (conversation, table, counselor). Pure: no DOM, no timers, no audio.
+// (conversation, table, fireside). Pure: no DOM, no timers, no audio.
 // Time is injected (every event carries ``at``, ms on one monotonic clock).
 //
 //   const r = tmStep(st, {type: "vad_start", at: 1234}); st = r.st; run(r.effects)
