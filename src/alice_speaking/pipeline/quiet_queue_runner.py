@@ -20,6 +20,7 @@ import asyncio
 import logging
 from typing import Any
 
+from ..outbound_privacy import OutboundStopped
 from ..transports import ChannelRef
 from .quiet_hours import QuietQueue, is_quiet_hours
 
@@ -99,7 +100,11 @@ class QuietQueueRunner:
                     channel,
                     msg.text,
                     bypass_quiet=True,  # past the window already
+                    **({"cleared": "checked when queued"} if msg.checked else {}),
                 )
+            except OutboundStopped as exc:
+                # Queued before there was a check. The owner has been told.
+                log.warning("queued %s message dropped: %s", msg.transport, exc)
             except Exception:  # noqa: BLE001
                 log.exception(
                     "failed to send queued %s message to %s; re-queueing",

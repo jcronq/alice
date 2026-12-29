@@ -152,6 +152,10 @@ class ReactionLog:
     def find_sent(self, chat: str, ts: int) -> Optional[Sent]:
         return next((m for m in self._s.sent if m.ts == ts and m.chat == chat), None)
 
+    def last_sent(self, chat: str) -> int:
+        """When her last message in ``chat`` went out, also before a restart; else 0."""
+        return max((m.ts for m in self._s.sent if m.chat == chat), default=0)
+
     def answered(self, chat: str, ts: int) -> None:
         """Somebody wrote in ``chat``: questions asked before that are settled,
         and a reaction still settling becomes context for their message."""

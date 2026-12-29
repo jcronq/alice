@@ -400,6 +400,7 @@ class _HandlerCtx:
         emergency: bool = False,
         bypass_quiet: bool = False,
         turn_id=None,
+        cleared=None,
     ) -> None:
         self.dispatched.append(
             {

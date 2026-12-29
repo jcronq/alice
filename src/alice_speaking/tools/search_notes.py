@@ -20,6 +20,8 @@ from ..infra.config import Config
 from ..retrieval import note_search
 
 MaySeeNotes = Callable[[], bool]
+#: Is the running turn a private one on the phone? Then no log says which notes were found.
+IsPrivate = Callable[[], bool]
 
 REFUSAL = (
     "Not available in this conversation: the notes are private, and not everyone "
@@ -65,7 +67,8 @@ def render(query: str, result: note_search.SearchResult, vault: Any) -> str:
 
 
 def build(
-    cfg: Config, *, may_see_notes: MaySeeNotes, personae: Personae | None = None
+    cfg: Config, *, may_see_notes: MaySeeNotes, personae: Personae | None = None,
+    is_private: IsPrivate = lambda: False,
 ) -> list[SdkMcpTool[Any]]:
     agent = (personae or placeholder_personae()).agent.name
 
@@ -102,8 +105,10 @@ def build(
             limit = int(args["limit"])
         except (KeyError, TypeError, ValueError):
             limit = None
+        cue_cfg = cfg.speaking.get("cue_runner") or {}
         result = await note_search.search_notes(
-            query, cfg.speaking.get("cue_runner") or {}, mind_dir=cfg.mind_dir, limit=limit
+            query, {**cue_cfg, "observability": False} if is_private() else cue_cfg,
+            mind_dir=cfg.mind_dir, limit=limit,
         )
         # Someone else may have joined the conversation during the search.
         if not may_see_notes():

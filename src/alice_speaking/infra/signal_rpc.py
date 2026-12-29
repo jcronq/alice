@@ -118,6 +118,8 @@ class SignalEnvelope:
     quote_author: Optional[str] = None
     # Text of the quoted message (replies), truncated by the caller.
     quote_text: str = ""
+    # Timestamp of that message.
+    quote_timestamp: Optional[int] = None
     # Mention spans: ``{"start", "length", "number", "uuid", "name"}``.
     # Signal replaces each mention in ``body`` with U+FFFC; ``start`` /
     # ``length`` are UTF-16 code-unit offsets into ``body``.
@@ -127,6 +129,9 @@ class SignalEnvelope:
     group_name: str = ""
     # Set when this is a reaction, not a message: ``body`` is then empty.
     reaction: Optional[InboundReaction] = None
+    # The message is its text and nothing else: no reply to something, no
+    # attachment, mention, sticker or anything signal-cli may add one day.
+    plain: bool = False
 
 
 def _group_target(recipient: str) -> Optional[str]:
@@ -214,9 +219,14 @@ class SignalRPC:
         recipient: str,
         text: str,
         attachments: Optional[list[str]] = None,
+        *,
+        private: bool = False,
     ) -> list[int]:
         """Send a Signal message, optionally with one or more attachments.
         Returns the Signal timestamp of each part that was sent.
+
+        ``private``: a notice of the privacy check. The outbound log leaves
+        its text out, and it doesn't count as a reply.
 
         ``attachments`` is a list of filesystem paths visible **inside the
         signal-cli daemon's container**. Cross-container path resolution
@@ -245,11 +255,12 @@ class SignalRPC:
                 # ``speaking-`` prefix lets the outbound-capture proxy
                 # (signal_outbound_proxy) tell Speaking's own sends from
                 # automations/scripts sharing the account.
-                request_id=f"speaking-send-{i}",
+                request_id=f"speaking-{'private-' if private else ''}send-{i}",
             )
             ts = _response_timestamp(resp)
             if ts is not None:
-                self._outbound_ts.append((recipient, ts))
+                if not private:
+                    self._outbound_ts.append((recipient, ts))
                 sent.append(ts)
             if self.note_to_self and _same_account(recipient, self.account):
                 self._remember_self_send(payload, resp)
@@ -533,6 +544,10 @@ def _same_account(a: str, b: str) -> bool:
     return bool(a) and bool(b) and a.strip() == b.strip()
 
 
+#: What signal-cli says about a message that is only a text.
+_PLAIN_MESSAGE = frozenset({"timestamp", "message", "expiresInSeconds"})
+
+
 def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[SignalEnvelope]:
     """Parse one signal-cli log line into an envelope.
 
@@ -594,9 +609,11 @@ def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[Sig
         mentions=_parse_mentions(data_msg.get("mentions")),
         quote_author=_quote_author(data_msg.get("quote")),
         quote_text=_quote_text(data_msg.get("quote")),
+        quote_timestamp=_quote_timestamp(data_msg.get("quote")),
         mention_spans=_parse_mention_spans(data_msg.get("mentions")),
         group_name=_group_name(data_msg) if group_id else "",
         reaction=reaction,
+        plain=bool(body) and not {k for k, v in data_msg.items() if v} - _PLAIN_MESSAGE,
     )
 
 
@@ -681,6 +698,11 @@ def _parse_mention_spans(raw: Any) -> list[dict]:
             }
         )
     return out
+
+
+def _quote_timestamp(raw: Any) -> Optional[int]:
+    ts = raw.get("id") if isinstance(raw, dict) else None
+    return ts if isinstance(ts, int) else None
 
 
 def _quote_text(raw: Any) -> str:

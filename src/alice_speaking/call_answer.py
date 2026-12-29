@@ -21,7 +21,7 @@ import pathlib
 import re
 import time
 import uuid
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from core.kernel import NullHandler, StreamDelta
 from status_site.chat_status import describe_tool, now_iso
@@ -32,6 +32,8 @@ OPEN_TIMEOUT_S = 3.0
 #: A turn is stopped in the middle of a tool only after this long: what it does
 #: (a message, a job) should be done or not done, and she should know which.
 TOOL_TIMEOUT_S = 3.0
+#: What stands in the chat for something she said in private (calls/private.py in the console).
+SAID = "(said in private)"
 #: Tools that change nothing, so there is nothing to wait for or to tell.
 _ONLY_LOOKS = frozenset({
     "Read", "Grep", "Glob", "LS", "NotebookRead", "WebSearch", "WebFetch", "ToolSearch", "TodoWrite", "Skill",
@@ -60,6 +62,19 @@ class CallAnswer(NullHandler):
         self._blocks: dict[str, str] = {}   # its texts that haven't been confirmed
         self._tools: dict[str, str] = {}    # running tools that may change something
         self._elsewhere = False
+        #: The console says that they are alone, with earbuds in (:mod:`.call_private`)…
+        self.private = False
+        #: …and that this has ended since this turn began,
+        self.private_over = False
+        #: or before it did, and no turn knows yet.
+        self.was_private = False
+        #: That call is over, but something on it was private.
+        self.discreet = False
+        #: What stands as ``call_private.SAID`` in the message.
+        self.real: dict[str, Any] = {}
+        #: Whether this person may be, and who remembers what was private.
+        self.may_be_private = False
+        self.keep: Callable[..., None] = lambda _text, **_kw: None
         #: That call has ended, so nobody is there to speak to (:mod:`.call_over`).
         self.over = False
         #: What they hung up on before they had heard all of it, and what they did hear.
@@ -93,6 +108,10 @@ class CallAnswer(NullHandler):
                 if taken.get("ok") is not True:
                     self.over = self.mode == "call" and taken.get("over") is True
                     self._hang_up()
+                elif self.mode == "call" and self.may_be_private:
+                    self.private = taken.get("private") is True
+                    self.was_private = taken.get("was_private") is True
+                    self.real = taken["real"] if self.private and isinstance(taken.get("real"), dict) else {}
         except (FileNotFoundError, ConnectionRefusedError):
             self.over = self.mode == "call"    # no console, no call
             self._hang_up()
@@ -177,6 +196,8 @@ class CallAnswer(NullHandler):
 
     async def on_tool_result(self, tool_use_id: str, content: Any, is_error: bool) -> None:
         self._whole = True
+        if self.private:
+            self.keep(content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, default=str))
         if is_error and self.stopped.is_set():
             return                          # broken off: it may have happened
         what = self._tools.pop(tool_use_id, None)
@@ -196,6 +217,8 @@ class CallAnswer(NullHandler):
 
     def close(self, *, failed: bool = False) -> None:
         """The turn is over."""
+        if self.private:
+            self.keep(self.text)
         if not self._ended.is_set():
             self._send(end=True, failed=failed and bool(self.text))    # else it is tried again
             self._ended.set()
@@ -221,11 +244,11 @@ class CallAnswer(NullHandler):
 
     def _note_unheard(self, text: str, heard: str) -> None:
         if re.findall(r"\w+", text) != re.findall(r"\w+", heard):
-            self.unheard.append((text, heard))
+            self.unheard.append((SAID, SAID if heard.strip() else "") if self.private else (text, heard))
 
     def _put_in_chat(self, text: str, **more: Any) -> None:
         # The browser's draft of it becomes this row.
-        put_in_chat(self._chat_log, text, self._id, self.at, turn_id=self._id, reply_index=0, **more)
+        put_in_chat(self._chat_log, SAID if (self.private or self.discreet) and text.strip() else text, self._id, self.at, turn_id=self._id, reply_index=0, **more)
 
 
 def put_in_chat(chat_log: Optional[pathlib.Path], text: str, row_id: str, at: str, **more: Any) -> None:

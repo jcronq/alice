@@ -28,6 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from core import send_log
 from core.kernel import (
     BlockHandler,
     KernelResult,
@@ -218,7 +219,7 @@ class PiEventTranslator:
             self._emit(
                 "tool_use",
                 name=name,
-                input=_short(args, self._cap),
+                input=_short(send_log.tool_input(name, args), self._cap),
                 id=tcid,
             )
             for h in handlers:
@@ -233,7 +234,7 @@ class PiEventTranslator:
                 "tool_result",
                 id=tcid,
                 is_error=is_error,
-                content=_short(result, self._cap),
+                content=_short(send_log.tool_result(result), self._cap),
             )
             for h in handlers:
                 await h.on_tool_result(tcid, result, is_error)

@@ -36,6 +36,7 @@ from . import worker_markers as worker_markers_module
 from . import worker_report as worker_report_module
 from .call_answer import CallAnswer
 from .call_over import Afterwards
+from .call_private import SAID, real_words
 from .calls import spoken_name
 from .domain.turn_log import new_turn
 from .internal import activity as activity_module
@@ -634,6 +635,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         speaking_to=("signal", source),
     )
     ctx._current_reply_channel = channel
+    ctx._turn_inbound = [ev.envelope.body or "" for ev in batch]
     ctx._current_principal_display_name = sender_name
     # Reset the drain-stopper for this turn — Alice hasn't replied
     # yet, so mid-turn injection is open. Flips True once she fires
@@ -697,6 +699,12 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 own=_from_owner(ctx, "signal", source),
             )
             prompt = _with_outbound_awareness(ctx, prompt, source, turn_id)
+            calls = getattr(ctx, "_calls", None)
+            if calls is not None and calls.talking_to(source):
+                prompt += (
+                    f"\n\n({sender_name} is on the phone with you right now, and the conversation is there. Answer "
+                    "this text with a reaction, or with one short line if it needs words.)"
+                )
         prompt = _with_reactions(ctx, prompt, channel.address)
         # Group replies are read by other people: no lookup, so private
         # notes never reach the prompt.
@@ -726,7 +734,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 native_id=source,
             ),
         )
-        if ctx._turn_did_send:
+        if ctx._turn_did_send or getattr(ctx, "_answered_by_ringing", bool)():
             terminal_state = "replied"
         elif getattr(
             getattr(ctx, "turn_runner", None), "last_silence_deliberate", False
@@ -748,6 +756,10 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                     sender_name=sender_name,
                     actionable=group_acl.actionable if group_acl else False,
                 )
+        elif getattr(ctx, "privacy", None) is not None and ctx.privacy.closed(channel):
+            # The privacy check stopped two messages to this chat: nothing goes
+            # there any more in this turn, no apology either.
+            pass
         else:
             # Missed-reply guardrail: nothing was sent, and not by choice
             # (cut off, timed out, a send that failed, or a question left
@@ -975,6 +987,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
     ctx._current_turn_kind = "cli"
     _about(ctx, turn_id, turn_id, speaking_to=("cli", msg.principal.native_id))
     ctx._current_reply_channel = msg.origin
+    ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
     ctx._current_turn_replied = False
     _set_trace_requested(ctx, bool(msg.metadata.get("trace")))
@@ -1110,6 +1123,7 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
     ctx._current_turn_kind = "ws"
     _about(ctx, turn_id, turn_id, speaking_to=("ws", msg.principal.native_id))
     ctx._current_reply_channel = msg.origin
+    ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
     error: Optional[str] = None
     try:
@@ -1218,6 +1232,7 @@ async def handle_discord(ctx: DaemonContext, event: "DiscordEvent") -> None:
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "discord"
     ctx._current_reply_channel = msg.origin
+    ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
     await ctx.discord_transport.typing(msg.origin, True)
     error: Optional[str] = None
@@ -1325,6 +1340,7 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "gmail"
     ctx._current_reply_channel = msg.origin
+    ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
     ctx._current_turn_replied = False
     error: Optional[str] = None
@@ -1437,6 +1453,7 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
     ctx._current_turn_kind = "viewer-chat"
     _about(ctx, turn_id, turn_id, speaking_to=("viewer-chat", msg.principal.native_id))
     ctx._current_reply_channel = msg.origin
+    ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
     # Same drain-stopper reset as signal/cli/discord — viewer-chat
     # participates in mid-turn injection just like the other
@@ -1576,6 +1593,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
     prev_peer_inbox = getattr(ctx, "_current_a2a_peer_inbox", None)
     ctx._current_turn_kind = "a2a"
     ctx._current_reply_channel = msg.origin
+    ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
     ctx._current_a2a_peer_inbox = a2a_peer_inbox(ctx, msg)
     error: Optional[str] = None
@@ -1803,13 +1821,23 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                                      mode=voice_mode, quick=quick,
                                      over=_CHAT_CALL_OVER.search(body.split("\n---", 1)[0]) is not None)
     hung_up = on_call if isinstance(on_call, Afterwards) else None
+    #: They are alone, with earbuds in: like their direct chat, for this turn.
+    private = on_call is not None and on_call.private
+    if hung_up:
+        hung_up.discreet = SAID in body
     prompt = load_prompt(
         "speaking.turn.surface" if on_call is None else "speaking.turn.call_over" if hung_up
         else "speaking.turn.direct" if quick else "speaking.turn.call",
         owed=quick == "owed",
-        **({"name": spoken_name(hung_up.who), "recipient": hung_up.who.id} if hung_up else {}),
+        **({"name": spoken_name(hung_up.who), "recipient": hung_up.who.id} if hung_up
+           else {"name": spoken_name(calls._whose(said_by))} if private else {}),
         surface_id=path.name,
         on_the_phone=voice_mode == "call",
+        private=private,
+        was_private=on_call is not None and on_call.was_private,
+        may_be_private=on_call is not None and on_call.may_be_private,
+        real=real_words(on_call.real) if private and on_call.real else "",
+        said_in_private=SAID in body,
         left_behind=calls.left_behind(said_by) if on_call is not None else "",
         body=_as_typed_in_console(ctx, body),
     )
@@ -1859,7 +1887,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                 status_dir=getattr(ctx.turn_runner, "chat_status_dir", None),
                 message_at=_chat_message_at(body),
                 thread=_chat_surface_thread(body),
-                voice_mode=voice_mode,
+                voice_mode=None if private else voice_mode,
             )
             query = cue_query.for_chat_surface(ctx, **chat)
             audience = soul.kwargs(ctx, soul.for_chat_surface, ctx, **chat)
@@ -2405,6 +2433,7 @@ async def _handle_doorbell_pressed(
             None,
             emergency=False,
             bypass_quiet=True,
+            cleared="fixed text",
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("cozyhem doorbell_pressed: send failed")
@@ -2447,7 +2476,7 @@ async def _handle_security_alert(ctx: DaemonContext, event: "CozyHemEvent") -> N
         log.warning("cozyhem security_alert: no Signal channel for Jason")
         return
     try:
-        await ctx._dispatch_outbound(recipient, f"CozyHem security: {message[:300]}", None)
+        await ctx._dispatch_outbound(recipient, f"CozyHem security: {message[:300]}", None, cleared="fixed text")
     except Exception as exc:  # noqa: BLE001
         log.exception("cozyhem security_alert: send failed")
         ctx.events.emit("cozyhem_security_alert_send_error", kind=kind, error=f"{type(exc).__name__}: {exc}")
@@ -2467,7 +2496,7 @@ async def _handle_wood_stove(ctx: DaemonContext, event: "CozyHemEvent") -> None:
         return
     text = "The fire's dying down, time for another log."
     try:
-        await ctx._dispatch_outbound(recipient, text, None, bypass_quiet=True)
+        await ctx._dispatch_outbound(recipient, text, None, bypass_quiet=True, cleared="fixed text")
     except Exception as exc:  # noqa: BLE001
         log.exception("cozyhem wood stove: send failed")
         ctx.events.emit("cozyhem_wood_stove_send_error", error=f"{type(exc).__name__}: {exc}")
@@ -2494,7 +2523,7 @@ async def _handle_roomba_bin_full(ctx: DaemonContext, event: "CozyHemEvent") -> 
     name = payload.get("name")
     label = name.replace("_", " ").title() if isinstance(name, str) and name else "The vacuum"
     try:
-        await ctx._dispatch_outbound(recipient, f"{label}'s bin is full. Please empty it.", None)
+        await ctx._dispatch_outbound(recipient, f"{label}'s bin is full. Please empty it.", None, cleared="fixed text")
     except Exception as exc:  # noqa: BLE001
         log.exception("cozyhem roomba bin full: send failed")
         ctx.events.emit("cozyhem_roomba_bin_full_send_error", error=f"{type(exc).__name__}: {exc}")

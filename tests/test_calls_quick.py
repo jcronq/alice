@@ -36,6 +36,8 @@ class Duo:
         self.h, self.says, self.asked, self.docs = h, list(says), [], []
         self.n = 0
         self.ready = True
+        self.settings = {}                     # more under speaking.calls
+        self.before_the_call = None            # done when everything is up, before the phone rings
         self.by_words = None                   # words of the last message → her answer, whatever the order
 
     async def model(self, name, system, messages):
@@ -61,8 +63,9 @@ class Duo:
             id="sam", display_name="Sam", allowed=True, acts_on_behalf_of=None,
             channels=[types.SimpleNamespace(transport="signal", address=SAM, preferred=True)])
         self.daemon = daemon_calls.Calls(
-            folder=folder, speaking={"calls": {"enabled": True, "allow": ["sam"], "quick": "some-model"}},
-            book=types.SimpleNamespace(all_principals=lambda: [sam]), owner_id=None,
+            folder=folder, speaking={"calls": {"enabled": True, "allow": ["sam"], "quick": "some-model", **self.settings}},
+            book=types.SimpleNamespace(all_principals=lambda: [sam], lookup_by_id=lambda i: sam if i == "sam" else None,
+                                       lookup_by_native=lambda _t, a: sam if a == SAM else None), owner_id=None,
             on_no_answer=lambda _n: None, chat_dir=lambda: self.status)
         self.daemon.write_policy()
         self.daemon.listen()
@@ -76,9 +79,11 @@ class Duo:
 
         self.bridge = bridge.Bridge(folder, session.Deps(
             post=self._post, chat_log=lambda _t: self.status / ".chat-sam.jsonl", server_ready=yes,
-            quick=self.model, quick_ready=ready, about_her=lambda: "PUBLIC PAGE"))
+            quick=self.model, quick_ready=ready, about_her=lambda: "PUBLIC PAGE", about_us=lambda who: f"PAGE FOR {who}"))
         self._run = asyncio.create_task(self.bridge.run())
         await until(lambda: self.signal.did("listCalls") and self.bridge._quick_ok == self.ready)
+        if self.before_the_call:
+            await self.before_the_call(self)
         if self.opening:
             await h.request(op="call", to="sam", opening=self.opening)
             self.line = self.signal.lines[900]

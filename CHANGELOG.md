@@ -20,6 +20,12 @@ take her out of group chats. Alice on Claude was not affected.
 
 ### What's new
 
+- **A second look before she writes in a group.** Alice knows things from private chats. A small
+  model now reads every message to a group before it goes out and stops it if it gives something
+  private away. You get a notice on Signal with the text; 👍 it within half an hour to let the
+  message go after all. If it is somebody else's secret, you only learn that something was stopped.
+  Messages to groups take one or two seconds longer. It needs a Claude login; without one they are held
+  back, so then set `"groups": "off"` under `speaking.privacy_check` (`docs/components/outbound_privacy.md`).
 - **She knows who is speaking on a call.** If people have enrolled their voices in
   the console, she hears who on the phone said what, and the chat shows it. It works
   well near the phone and less well across a room. She goes by all that a voice has said
@@ -40,6 +46,13 @@ take her out of group chats. Alice on Claude was not affected.
 - **Minutes after a call.** About a minute after a phone call she writes you on Signal what
   was decided, found out and left open, if there was anything. `"minutes": false` under
   `speaking.calls` switches it off.
+- **Private calls (off).** On a call Alice says nothing from your notes or messages, because
+  others may be listening. Text her "earbuds in" from your own Signal chat, and for that one
+  call she may. It ends with the call, when you text "earbuds out", or as soon as she hears
+  a voice that isn't yours. List who may under `"private"` in `speaking.calls`; they have to be
+  enrolled under Config → Voice. See `docs/components/signal_calls.md`.
+- **No more apology after "call me".** When you ask on Signal to be called and she rings you, that
+  counts as her answer.
 - **Safe updates.** `alice-update` shows what changed, asks, backs up, updates,
   and goes back to the old version by itself if the new one is not healthy.
   `alice-update --rollback` undoes the last update.

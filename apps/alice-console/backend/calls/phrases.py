@@ -16,6 +16,7 @@ import numpy as np
 
 from .. import voice
 from .audio import wav_to_call
+from .private import NEUTRAL
 
 log = logging.getLogger("alice-console.calls")
 
@@ -90,7 +91,7 @@ class Phrases:
 
     async def prepare(self, names: Iterable[str]) -> None:
         """Have everything ready for calls with these people."""
-        want = [*(p for ps in (*FILLERS, CHECKS) for p in ps),
+        want = [*(p for ps in (*FILLERS, CHECKS, (NEUTRAL,)) for p in ps),
                 *(f(n) for n in sorted(set(names)) for f in (greeting, ring_back))]
         now = voice.current_voice()
         for text in want:

@@ -28,6 +28,7 @@ from .journal import Talk
 from .live import Draft
 from .names import her_name
 from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting, is_goodbye, is_hello
+from .private import NEUTRAL, SAID, Texts, spoken, surely_not
 from .turns import Turns, now_ms
 from .quick import model as quick_model
 from .voices import Voices
@@ -81,6 +82,7 @@ class Caller:
     thread: str | None                 # their console chat; None = the owner's
     signal: tuple[str, ...]            # numbers and account ids
     path: str = "relay"                # how the sound may go: PATHS
+    private: bool = False              # may a text of theirs make a call private?
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,8 @@ class Deps:
     quick_ready: Callable[[], Awaitable[bool]] | None = None
     #: the public soul page
     about_her: Callable[[], str] = lambda: ""
+    #: …and somebody's own, for when they are alone with her
+    about_us: Callable[[str], str] = lambda _person: ""
 
 
 async def new_rows(path: Path) -> AsyncIterator[dict[str, Any]]:
@@ -138,7 +142,8 @@ class Call:
     def __init__(self, who: Caller, deps: Deps, folder: Path, signal: Any, *,
                  call_id: int | None = None, opening: str = "", max_s: float = 3600.0,
                  answer_s: float = ANSWER_TIMEOUT_S, phrases: Phrases | None = None,
-                 tell: Callable[..., bool] = lambda **_d: False, quick: str = "") -> None:
+                 tell: Callable[..., bool] = lambda **_d: False, quick: str = "",
+                 texts: Texts | None = None) -> None:
         self.who, self.call_id = who, call_id
         self._max_s = max_s
         self._warned = False
@@ -219,6 +224,12 @@ class Call:
         self._cut_at = 0.0             # their turn was over
         self._times: dict[int, dict[str, float]] = {}
         self.metrics: list[dict[str, int]] = []
+        # Private mode (private.py). It begins only in go_private().
+        self.private = False
+        self.period = 0                # counts the times it was on: what belongs to another one is void
+        self._was_private = False      # …it has ended, and Alice's turns don't know yet
+        self._texts = texts or Texts()
+        self._real: dict[int, dict[str, Any]] = {}      # turn → what was private about it, for her alone
         #: Answers at once, while Alice herself thinks (``quick``: with which model).
         self.duo: Duo | None = Duo(self, quick) if quick else None
 
@@ -311,6 +322,8 @@ class Call:
             log.info("calls: connected with %s", self.who.id)
             self._talk.begin()
             self._active_at = self._began_at = time.monotonic()
+            if self._texts.use(self.who.id) and (why := self.go_private()):
+                log.warning("calls: not private, although they texted (%s)", why)
             self._audio = await CallAudio.connect(self._audio_path(self._connected.result()))
             self._listening = self._spawn(self._listen(), self._ears)
             self._spawn(self._read_chat(), self._ears)
@@ -341,6 +354,9 @@ class Call:
 
     async def _clean_up(self, *, hang_up: bool) -> None:
         self._talk.over(self.reason)
+        self.private = False
+        if self.answered:                      # else what they texted counts for the next try
+            self._texts.end(self.who.id)
         for t in self._tasks:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -462,6 +478,66 @@ class Call:
         t.add_done_callback(among.discard)
         return t
 
+    # ── is he alone? ──
+
+    def go_private(self) -> str:
+        """They have texted that they have earbuds in. Returns why it can't be."""
+        if self.ended or not self.who.private:
+            return "not_allowed"
+        if not self._voices.owner():
+            return "voice"
+        if not self.private:
+            self._voices.alarm()               # what was heard before doesn't count
+            self.private, self.period = True, self.period + 1
+            if self.duo is not None:
+                self.duo.go_private()
+            log.info("calls: private mode is on")
+        return ""
+
+    def careful(self, why: str, *, say: bool = False) -> None:
+        """Private mode ends, now. What was private is neither said any more nor known to
+        the quick one. ``say``: she says something in any case, else only if they are waiting
+        for something that doesn't come any more."""
+        if not self.private:
+            return
+        self.private, self._was_private = False, True
+        self._real.clear()
+        self._texts.end(self.who.id)
+        log.info("calls: private mode is off (%s)", why)
+        broken_off = [a for a in self._answers.values() if a.private and not a.settled and not a.said]
+        if any(self._now in a.parts for a in broken_off):
+            self._hush()
+        for a in broken_off:
+            self._settle(a, "cut")
+            if self.duo is None or a.turn in self.duo.plain:
+                self._stop(a.turn)             # what she still writes is for nobody
+            self._owed.discard(a.turn)
+        if self.duo is not None:
+            say |= self.duo.careful()
+        self.forget_ahead()
+        self._tell(op="careful")
+        if say or broken_off:
+            self._say_and_know(NEUTRAL)
+
+    def _mind_voices(self, who: "dict[str, str] | None" = None) -> None:
+        """Was that somebody else?"""
+        why = self._voices.alarm()
+        if self.private and (why or who and surely_not(who.get("speaker"), self._voices.owner())):
+            self.careful(why or "another voice", say=True)
+
+    def for_her(self, turn: int, private: bool) -> dict[str, Any]:
+        """What Alice's daemon is told when her turn begins: is it private, or was it a
+        moment ago, and the words that aren't written down anywhere."""
+        real, was = self._real.pop(turn, None), self._was_private
+        if private:
+            return {"private": True, "real": real or {}}
+        self._was_private = False
+        return {"was_private": True} if was else {}
+
+    def may_be_private(self, turn: int) -> bool:
+        """May her turn on what was said then be private? Not if somebody else has said it."""
+        return self.private and not surely_not(self._said_by.get(turn, {}).get("speaker"), self._voices.owner())
+
     # ── hearing ──
 
     async def _listen(self) -> None:
@@ -558,6 +634,9 @@ class Call:
 
     async def _final(self, s: stream_stt.StreamSession, early: "asyncio.Task | None") -> None:
         res = await (early or self._transcribe(s))
+        if res is None or res.get("text") and "speaker" not in res:
+            self.careful("nobody can tell who speaks", say=True)
+        self._mind_voices()
         if res is None and self.ended:         # better than nothing
             res, self._cut_off = {"text": self._heard_text[1] if self._heard_text[0] == s.id else ""}, True
         elif res is None:
@@ -568,6 +647,7 @@ class Call:
         """The final transcript, made in a pause. The quick one has begun on what the
         last pass heard, and goes on if it reads the same."""
         res = await self._transcribe(s)
+        self._mind_voices()
         if (self.duo is not None and not self.ended and res and res.get("text") and not res.get("noise") and s is self._stream
                 and self._early is not None and self._early[1] is asyncio.current_task()):
             self._likely = self._voices.likely((res.get("speaker") or {}).get("speaker"), res["text"])
@@ -631,6 +711,9 @@ class Call:
                     await self._begin(e["text"])
                 else:
                     who = self._voices.who(e.get("tokens") or [], e["text"], e["turn"])
+                    self._mind_voices(who)
+                    if spoken(e["text"]) == "out":
+                        self.careful("they said so")
                     if self.duo is not None:
                         self.duo.take(e["text"], e["turn"], who)
                     else:
@@ -715,7 +798,11 @@ class Call:
         client_id = f"call-{uuid.uuid4().hex}"
         self._turn_of[client_id] = turn
         times = self._taken(text, turn, who)
-        waits = [asyncio.create_task(a.noted.wait()) for a in about.pop("answers", ())]
+        answers = about.pop("answers", ())
+        waits = [asyncio.create_task(a.noted.wait()) for a in answers]
+        if about.get("heard") and any(a.private for a in answers):
+            self._real[turn] = {"text": text, "heard": about["heard"]}
+            about["heard"] = SAID
         if waits:                                  # first in the chat, what was said first
             _, late = await asyncio.wait(waits, timeout=NOTED_S)
             for t in late:
@@ -816,9 +903,9 @@ class Call:
             return {"ok": False, "error": "not_now"}         # not said on this call, or they have gone on
         return self._voices.learn(turn, stop=stop)
 
-    def _say_of_learning(self, text: str) -> Speech:
+    def _say_and_know(self, text: str) -> Speech:
         if self.duo is not None:
-            self.duo.lines.append(Line("quick", text))       # both of her have to know that it was said
+            self.duo.lines.append(Line("quick", text))       # nothing private; both of her have to know that it was said
         return self.say(text)
 
     # ── her answer, as she writes it ──
@@ -839,7 +926,7 @@ class Call:
                 self._times[turn].setdefault("answer", now_ms())
             return self.say(raw, "answer", turn)
 
-        a = Answer(turn, row_id, self._turns.split, part)
+        a = Answer(turn, row_id, self._turns.split, part, private=self.may_be_private(turn))
         if at in self._cut:
             a.settle("cut")
         else:
@@ -1150,7 +1237,8 @@ class Call:
         while True:
             await asyncio.sleep(0.1)
             now = time.monotonic()
-            self._voices.mind(self._say_of_learning)
+            self._voices.mind(self._say_and_know)
+            self._mind_voices()
             for a in self._answers.values():
                 if not a.settled and a.said:
                     self._settle(a, "said")

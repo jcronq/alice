@@ -6764,6 +6764,16 @@ def _public_soul_page() -> str:
         return ""
 
 
+def _own_soul_page(person: str) -> str:
+    """How she is alone with them; the public page if they have none."""
+    if re.fullmatch(r"[^\W_][\w.-]*", person):
+        try:
+            return (ALICE_MIND / f"soul/people/{person}.md").read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            pass
+    return _public_soul_page()
+
+
 async def _post_call_message(text: str, thread: str | None, client_id: str, about: dict) -> None:
     who, about = about.get("who") or {}, {k: v for k, v in about.items() if k != "who"}
     if not await _calls_known():           # it can be restarted during a call, too
@@ -6792,7 +6802,7 @@ async def _start_calls() -> None:
         return
     _CALLS = bridge = Bridge(CALLS_DIR, Deps(
         post=_post_call_message, chat_log=_chat_log_of, server_ready=_calls_known, live=_live_answer,
-        quick_ready=_quick_known, about_her=_public_soul_page,
+        quick_ready=_quick_known, about_her=_public_soul_page, about_us=_own_soul_page,
     ))
     _PUSH.heard = bridge.heard
     _CALLS_TASK = asyncio.create_task(bridge.run())

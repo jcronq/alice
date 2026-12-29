@@ -73,6 +73,7 @@ from core.config.personae import Personae
 from ..domain.principals import AddressBook
 from ..infra.config import Config
 from ..infra.signal_rpc import SignalRPC as SignalClient
+from ..outbound_privacy import OutboundRefused
 from ..signal_group import GroupTurnACL, requested_attachments
 from ..transports.base import ChannelRef
 
@@ -229,7 +230,8 @@ def _cleanup(paths: list[str]) -> None:
 # :data:`SELF_RECIPIENT` sentinel (str) or a resolved :class:`ChannelRef`.
 # ``attachments`` is None when no media rides along — callers MAY pass an
 # empty list and we treat that the same as None.
-SendCallable = Callable[[ResolvedRecipient, str, Optional[list[str]]], Awaitable[None]]
+# It may return a remark for the tool's result.
+SendCallable = Callable[[ResolvedRecipient, str, Optional[list[str]]], Awaitable[Optional[str]]]
 
 # The tool gate of the group turn in flight, ``None`` outside one.
 CurrentACL = Callable[[], Optional[GroupTurnACL]]
@@ -299,7 +301,11 @@ async def send_message_from_args(
         cleanups = []
 
     try:
-        await sender(resolved, message, attachment_paths)
+        remark = await sender(resolved, message, attachment_paths)
+    except OutboundRefused as exc:
+        _recent_sends.pop(dedup_key, None)
+        _cleanup(cleanups)
+        return _err(exc.for_alice)
     except Exception as exc:  # noqa: BLE001
         _recent_sends.pop(dedup_key, None)
         _cleanup(cleanups)
@@ -317,7 +323,10 @@ async def send_message_from_args(
     else:
         assert isinstance(resolved, ChannelRef)
         target_desc = f"to {resolved.transport}:{resolved.address}"
-    return _ok(f"sent {target_desc} ({len(message)} chars){suffix}")
+    return _ok(
+        f"sent {target_desc} ({len(message)} chars){suffix}"
+        + (f"\n{remark}" if remark else "")
+    )
 
 
 # JSON Schema for the send_message tool. We use the explicit JSON-Schema

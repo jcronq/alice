@@ -9,7 +9,8 @@ its next answers. Nothing at all is fine too, unless something was promised.
 A page is read by a model that talks to whoever is on the line. Such a turn already runs
 without the notes (voice mode ``call``), but her session remembers other conversations. So
 sentences that repeat one of those are taken out here (:func:`without_private`). That
-catches copying, not retelling: for that there is only what she is told.
+catches copying, not retelling: for that there is only what she is told. In private mode
+(:mod:`.call_private`) nothing is taken out: nobody else is listening.
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ class Direction(CallAnswer):
         self._passed: set[tuple[str, str]] = set()
         self._says: dict[str, str] = {}        # not known yet what became of them
         self._failed = False
+        #: Without what was said in private mode a moment ago (:meth:`.call_private.Private.clean`).
+        self.clean: Callable[[str], str] = lambda text: text
 
     @property
     def answered(self) -> bool:
@@ -59,16 +62,21 @@ class Direction(CallAnswer):
         if not what or (kind, what) in self._passed:       # a message can be written once more
             return
         self._passed.add((kind, what))
+        if self.private:
+            self.keep(what)
         if kind == "say":
             self._speak(what)
         elif not self._elsewhere:              # else it may be about what was typed
-            clean = without_private(what, self._private())
+            clean = what if self.private else without_private(self.clean(what), self._private())
             if clean.split() != what.split():
                 log.warning("calls: part of a %s repeated another conversation and was left out", kind)
             if clean or kind == "page":
                 self._send(**{kind: clean[:MAX_PAGE]})
 
     def _speak(self, text: str) -> None:
+        if not self.private and not (text := self.clean(text)):
+            log.warning("calls: something to be said repeated what was private and was left out")
+            return
         row_id = uuid.uuid4().hex
         if self._elsewhere or self._w is None:
             self._put_in_chat(text, id=row_id)
