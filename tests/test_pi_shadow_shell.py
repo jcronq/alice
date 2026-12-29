@@ -23,6 +23,10 @@ from eval.pi_shadow.withheld import without_keys
 from kernels.session_import.conversation import ToolCall
 
 pytestmark = pytest.mark.skipif(not Shell.available(), reason="needs landlock, seccomp and x86-64")
+#: Ubuntu's new one (uutils) makes a socket to start a program, and the box has none.
+needs_gnu_timeout = pytest.mark.skipif(
+    "uutils" in subprocess.run(["timeout", "--version"], capture_output=True, text=True).stdout,
+    reason="this machine's timeout (uutils) needs a socket, which the box forbids; needs GNU timeout")
 WORD = "the-gate-code-is-7731"
 
 
@@ -92,7 +96,7 @@ def test_git_looks_and_changes_nothing(garden) -> None:
 
 def test_what_does_not_run_says_so_even_when_errors_are_thrown_away(garden) -> None:
     for command in ("python3 -c 1 2>/dev/null", "python3 -c 1 2>/dev/null | head", "/usr/bin/python3 -c 1",
-                    "timeout 3 python3 -c 1 2>/dev/null", "echo 1 | xargs python3 2>/dev/null",
+                    "echo 1 | xargs python3 2>/dev/null",
                     "find . -maxdepth 0 -exec python3 {} ';' 2>/dev/null", "x=python3; $x -c 1 2>/dev/null; true"):
         ran = _run(garden, command)
         assert ran.unavailable == ["python3"] and ran.text.endswith("python3: Not available."), command
@@ -278,6 +282,20 @@ asyncio.run(Shell([{str(garden)!r}]).run("sleep 72.41", {str(garden)!r}))
     assert not _alive("72.41")
 
 
+def test_a_low_limit_on_processes_is_kept_to() -> None:
+    """As on GitHub's machines: going above it is an error, and nothing would run."""
+    code = """if True:
+        import resource, sys
+        sys.path.insert(0, sys.argv[1])
+        import shell_box
+        most = shell_box.process_limit() - shell_box.MORE_PROCESSES + 50
+        resource.setrlimit(resource.RLIMIT_NPROC, (most, most))
+        print(shell_box.process_limit() == most)
+    """
+    done = subprocess.run([sys.executable, "-IBc", code, os.path.dirname(shell_box.__file__)], capture_output=True, text=True)
+    assert done.stdout == "True\n", done.stderr
+
+
 def test_forks_memory_and_output_have_limits(garden) -> None:
     began = time.time()
     ran = _run(garden, "f() { f | f & }; f; sleep 73.51", seconds=2)
@@ -287,7 +305,8 @@ def test_forks_memory_and_output_have_limits(garden) -> None:
         while True:
             try: pid = os.fork()
             except OSError as e: print(n, errno.errorcode[e.errno]); break
-            if pid == 0: time.sleep(73.52)
+            # Ended and not waited for, it still counts, but has no memory: that limit could come first.
+            if pid == 0: os._exit(0)
             n += 1
     """)
     number, why = ran.text.split()
@@ -508,12 +527,22 @@ def test_it_dies_first_when_memory_is_short(garden) -> None:
         box.wait()
 
 
-def test_signals_reach_only_the_commands_own(garden) -> None:
-    """``timeout`` needs them, and she uses it. (Killed before it has really begun,
-    a job of bash's can miss the signal; that is so without the box, too.)"""
+@needs_gnu_timeout
+def test_timeout_works(garden) -> None:
+    """It needs signals, and she uses it."""
     began = time.time()
-    ran = _run(garden, "timeout 1 sleep 76.81; echo $?; sleep 76.82 & sleep 0.3; kill $!; wait $!; echo $?")
-    assert [x for x in ran.text.split("\n") if x.isdigit()] == ["124", "143"]
+    assert _run(garden, "timeout 1 sleep 76.83; echo $?").text == "124"
+    assert time.time() - began < 8 and not _alive("76.83")
+    ran = _run(garden, "timeout 3 python3 -c 1 2>/dev/null")
+    assert ran.unavailable == ["python3"] and ran.text == "python3: Not available."
+
+
+def test_signals_reach_only_the_commands_own(garden) -> None:
+    """(Killed before it has really begun, a job of bash's can miss the signal;
+    that is so without the box, too.)"""
+    began = time.time()
+    ran = _run(garden, "sleep 76.82 & sleep 0.3; kill $!; wait $!; echo $?")
+    assert [x for x in ran.text.split("\n") if x.isdigit()] == ["143"]
     assert time.time() - began < 8 and not _alive("76.8")
     victim = subprocess.Popen(["/usr/bin/sleep", "60"])
     try:

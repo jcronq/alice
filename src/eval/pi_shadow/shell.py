@@ -97,7 +97,8 @@ class Shell:
         self._env = {
             "PATH": ":".join([_PATH, *self._bins]), "HOME": str(pathlib.Path.home()), "LANG": "C.UTF-8", "TZ": _zone(),
             "TERM": "dumb", "PAGER": "cat", "GIT_PAGER": "cat", "GIT_OPTIONAL_LOCKS": "0",
-            "GIT_CONFIG_GLOBAL": "/dev/null", "MALLOC_ARENA_MAX": "2",
+            # git gives up at a configuration it may not read, and the box lets it read neither.
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "MALLOC_ARENA_MAX": "2",
         }
         self._turns = asyncio.Semaphore(AT_ONCE)
 

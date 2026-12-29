@@ -8,7 +8,9 @@ import asyncio
 import json
 import os
 import pathlib
+import signal
 import subprocess
+import tempfile
 import time
 
 import pytest
@@ -29,16 +31,33 @@ from tests.test_pi_shadow import (  # noqa: F401 — shadow is a fixture
 )
 
 
-def _has_claude() -> bool:
+def _missing() -> str:
+    """Why these can't run here, if so. pi too: the fixture they share prepares one turn for both."""
     try:
-        return bool(claude.find_cli())
+        cli, version = claude.find_cli()
     except Exception:  # noqa: BLE001
-        return False
+        cli = version = ""
+    if not cli or not confine.available() or real_pi() is None:
+        return "needs Claude Code, pi 1.x and landlock"
+    # This one release crashes when it can't read /dev/urandom. Tried, not assumed;
+    # any other that doesn't start is a failure, not a skip.
+    if version == "2.1.119" and _start_locked_in(cli) == -signal.SIGILL:
+        return "Claude Code 2.1.119 needs /dev/urandom, which the lock forbids; needs a newer Agent SDK"
+    return ""
 
 
-# pi too: the fixture they share prepares one turn for both.
-needs_claude = pytest.mark.skipif(not confine.available() or not _has_claude() or real_pi() is None,
-                                  reason="needs Claude Code, pi 1.x and landlock")
+def _start_locked_in(cli: str) -> int:
+    with tempfile.TemporaryDirectory() as top:
+        home = Home(pathlib.Path(top, "shadow"))
+        home.make()
+        nowhere = pathlib.Path(top, "a", "b", "c")
+        launcher = claude.write_limits(home, Setup("m", "", nowhere, nowhere, [], "", {}, "sam", "Sam", [], {}), cli)
+        env = {"HOME": top, "SHADOW_PI_LIMITS": str(home.run / "claude-limits.json"), "ALICE_TOOL_BRIDGE_URL": "http://127.0.0.1:1"}
+        return subprocess.run([str(launcher), "--version"], env=env, capture_output=True, timeout=30).returncode
+
+
+MISSING = _missing()
+needs_claude = pytest.mark.skipif(bool(MISSING), reason=MISSING)
 TURN = Turn("t1", "signal", "day 1]", 0.0, 4e9, "one")
 LOGIN = "the-real-login"
 
