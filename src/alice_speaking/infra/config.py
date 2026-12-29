@@ -292,11 +292,9 @@ class Config:
 
     # CozyHem event subscriber — optional. The speaking-side subscriber
     # opens a long-lived SSE connection to this URL and turns each frame
-    # into a typed :class:`CozyHemEvent` for the dispatcher. Default
-    # points at the canonical aimax1 endpoint; override via the env
-    # var ``COZYHEM_EVENTS_URL`` to point at a different host (or empty
-    # string to disable the subscriber entirely).
-    cozyhem_events_url: str = "http://aimax1:8000/api/v1/events"
+    # into a typed :class:`CozyHemEvent` for the dispatcher. Off unless
+    # the env var ``COZYHEM_EVENTS_URL`` names a server.
+    cozyhem_events_url: str = ""
 
     # A2A transport — optional. When ``a2a_enabled`` is False the daemon
     # skips construction. A2A lets external (Google A2A protocol)
@@ -542,10 +540,7 @@ def load() -> Config:
         from_any("ALICE_VIEWER_CHAT_PRINCIPAL_DISPLAY_NAME", "Jason") or "Jason"
     ).strip()
 
-    cozyhem_events_url = (
-        from_any("COZYHEM_EVENTS_URL", "http://aimax1:8000/api/v1/events")
-        or "http://aimax1:8000/api/v1/events"
-    ).strip()
+    cozyhem_events_url = (from_any("COZYHEM_EVENTS_URL", "") or "").strip()
 
     # WebSocket gateway: opt-in via the token env var. Operator points
     # the env var name they want via ``ALICE_WS_GATEWAY_TOKEN_ENV`` (rare

@@ -5,6 +5,10 @@ data/health-export/
 # (Changing the starter pages in Alice's code? This hides new files there: git add -f.)
 /soul/
 
-# Local-only state
+# Local-only state: databases, every conversation word for word, lock files
+inner/state/
+inner/status-server/key
+inner/status-uploads/
+.*.lock
 .openclaw/
 logs/

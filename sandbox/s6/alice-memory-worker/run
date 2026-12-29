@@ -70,7 +70,8 @@ while true; do
     # cheap.
     enabled=true
     if [ -f "$CONFIG_JSON" ] && command -v jq >/dev/null 2>&1; then
-        e=$(jq -r '.memory_worker.enabled // true' "$CONFIG_JSON" 2>/dev/null || true)
+        # Not `.enabled // true`: to jq, false is also "nothing there".
+        e=$(jq -r '.memory_worker.enabled != false' "$CONFIG_JSON" 2>/dev/null || true)
         case "$e" in
             false) enabled=false ;;
             *) ;;

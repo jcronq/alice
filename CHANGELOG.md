@@ -24,8 +24,17 @@ take her out of group chats. Alice on Claude was not affected.
   model now reads every message to a group before it goes out and stops it if it gives something
   private away. You get a notice on Signal with the text; 👍 it within half an hour to let the
   message go after all. If it is somebody else's secret, you only learn that something was stopped.
-  Messages to groups take one or two seconds longer. It needs a Claude login; without one they are held
-  back, so then set `"groups": "off"` under `speaking.privacy_check` (`docs/components/outbound_privacy.md`).
+  Messages to groups take one or two seconds longer. It needs a Claude login or an Anthropic
+  API key, also when Alice herself runs on ChatGPT. Without one, everything she writes to a
+  group is held back; see "What you have to do". Pictures and files are not looked into
+  (`docs/components/outbound_privacy.md`).
+- **Phone calls (off).** Call Alice on Signal and talk with her, or ask her to call you. Only
+  people you list can get through, and nothing is recorded. She speaks while she is still
+  working out the rest of her answer, and calls back if a call doesn't connect. This takes some
+  skill with Linux: it needs the web console with voice, the status page, and a program you
+  build yourself, and signal-cli calls its part experimental. Calls go through Signal's
+  servers, or straight between you and her if you prefer. The steps are in
+  `docs/components/signal_calls.md`. The next points about calls count only once that is set up.
 - **She knows who is speaking on a call.** If people have enrolled their voices in
   the console, she hears who on the phone said what, and the chat shows it. It works
   well near the phone and less well across a room. She goes by all that a voice has said
@@ -40,9 +49,11 @@ take her out of group chats. Alice on Claude was not affected.
 - **When she calls you, you speak first.** She waits for your "Hello?" and then says why
   she calls. If you say nothing, she begins after two and a half seconds.
 - **Quicker answers on a call (experimental, off).** With `"quick": true` under
-  `speaking.calls` a quick model answers at once, while Alice listens, looks things up and
+  `speaking.calls` a quick Claude model answers at once, while Alice listens, looks things up and
   corrects it. It begins on its answer while you pause, before it is clear that you have
-  finished. When several people are there and talk among themselves, it stays silent. See `docs/components/signal_calls.md`.
+  finished. When several people are there and talk among themselves, it stays silent.
+  It needs a Claude login on the console's computer, and costs more, because every turn is
+  answered twice. See `docs/components/signal_calls.md`.
 - **Minutes after a call.** About a minute after a phone call she writes you on Signal what
   was decided, found out and left open, if there was anything. `"minutes": false` under
   `speaking.calls` switches it off.
@@ -100,8 +111,6 @@ take her out of group chats. Alice on Claude was not affected.
   she is told that she is always talking with you, even when someone else writes.
 - **More ways to reach her.** Signal group chats, Note to Self if she shares
   your own number, Gmail, and a network connection for apps you write yourself.
-- **Signal shortcuts** such as `/status` and `/recall`. For now they only work
-  in the author's own setup.
 - **In the console's conversation mode** she answers what you are saying: speak
   again while she thinks or talks, and she stops and gives one answer to all of it.
   "Mhm" and noises don't stop her.
@@ -109,13 +118,6 @@ take her out of group chats. Alice on Claude was not affected.
   code, but the installer does not set them up yet, and they take some skill
   with Linux to run. See `docs/user/optional-features.md`. If your console is
   reachable from anywhere, one setting makes the links she sends you open there.
-- **Phone calls, if you want them.** Call Alice on Signal and talk with her, or
-  ask her to call you. Only people you list can get through, and nothing is
-  recorded. She greets you when she picks up, speaks while she is still working
-  out the rest of her answer, and stops when you speak: one answer follows, to all
-  you have said. She calls back if a call doesn't connect. Calls go through Signal's
-  servers, or straight between you and her if you prefer. Off until you set it up:
-  it needs the web console with voice and a program you build yourself. See `docs/user/optional-features.md`.
 - **A memory worker** that files and tidies her notes separately from her
   thinking, plus better recall when she answers you.
 - **More choice of model.** ChatGPT/Codex subscriptions, models on your own
@@ -124,7 +126,7 @@ take her out of group chats. Alice on Claude was not affected.
 
 ### What changes for you
 
-- The image is about 1.3 GB bigger. It now has the tools Alice's workers use to
+- The image is about 2 GB bigger on disk. It now has the tools Alice's workers use to
   test code and look at web pages (pytest, ruff, uv, and Playwright with a
   browser), so they no longer disappear when the container is recreated.
 - Alice now runs as one container called `alice`, plus two small helper
@@ -140,6 +142,18 @@ take her out of group chats. Alice on Claude was not affected.
 
 ### What you have to do
 
+- If Alice runs on ChatGPT or another model through pi and is in a group chat, update before
+  you let her back in; see "Security fix".
+- Versions before this one have no `alice-update`. `docs/user/updating.md` says how to get it
+  for this first update.
+- If you have neither a Claude login nor an Anthropic API key and want her to write in groups,
+  put `"privacy_check": {"groups": "off"}` under `speaking` in `config/alice.config.json` in
+  her mind. Nothing then checks what she writes there.
+- If you gave her mind a git remote, her conversations went there word for word, in
+  `inner/state/`. New files there no longer go along, but those already in the repository do
+  until you take them out. After the update, in the mind's folder:
+  `git rm -r -q --cached inner/state && git commit -q -m "Keep state local" && git push`.
+  Older versions stay in its history.
 - If you use Alice's GitHub features, set `ALICE_FORGE_REPOS` and
   `ALICE_TRUSTED_AUTHORS` in `~/.config/alice/alice.env`.
 - Keep Alice on a network you trust. Anyone who can reach ports 7777, 8080 and

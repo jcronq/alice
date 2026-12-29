@@ -34,6 +34,7 @@ machine, including on installs older than this command.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import datetime
 import fcntl
@@ -47,6 +48,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 from pathlib import Path
 
 CONTAINER = os.environ.get("ALICE_CONTAINER", "alice")
@@ -395,6 +397,34 @@ def check_docker() -> None:
                    "alice-worker-blue alice-worker-green`, then run alice-update again.")
 
 
+def only_s6_left(top: str) -> bool:
+    """Whether `docker top` shows nothing but the container's own init."""
+    running = [line for line in top.splitlines()[1:] if line.strip()]
+    return bool(running) and all(
+        "s6-svscan" in line or "s6-linux-init-shutdownd" in line for line in running)
+
+
+def stop_alice(rec: Record, seconds: str) -> None:
+    """`docker stop`, without a wait for nothing. Up to 0.42.1 the container
+    sleeps for another 30 minutes after the last of its services has ended."""
+    stopped = threading.Event()
+
+    def end_the_sleep() -> None:
+        seen = 0
+        while not stopped.wait(5):
+            seen = seen + 1 if only_s6_left(docker("top", CONTAINER, "-eo", "pid,args")) else 0
+            if seen == 3:
+                docker("kill", CONTAINER)
+                return
+
+    watcher = threading.Thread(target=end_the_sleep, daemon=True)
+    watcher.start()
+    try:
+        rec.run(["docker", "stop", "-t", seconds, CONTAINER], "Stopping Alice")
+    finally:
+        stopped.set()
+
+
 def disk_free_gb(path: Path) -> float:
     while not path.exists():
         path = path.parent
@@ -567,8 +597,7 @@ def undo(install: Install, rec: Record) -> bool:
     rec.set(status="rolling-back")
     if container_state() in ("running", "restarting"):
         # Not the usual 30-minute grace: this version may be the broken one.
-        rec.run(["docker", "stop", "-t", os.environ.get("ALICE_ROLLBACK_STOP_SECONDS", "180"),
-                 CONTAINER], "Stopping Alice")
+        stop_alice(rec, os.environ.get("ALICE_ROLLBACK_STOP_SECONDS", "180"))
     kept = rec.run([sys.executable, rec.dir / "tools" / "alice-migrate", "--undo", rec.dir],
                    "Putting your files back")
     for line in kept.splitlines():
@@ -580,6 +609,7 @@ def undo(install: Install, rec: Record) -> bool:
     install.switch_code(d["old_commit"], None, rec.dir / "checkout-settings")
     for path in d.get("beside", []):
         Path(path).unlink(missing_ok=True)
+    turn_log_for_old_version(install, rec)
     if d.get("hotswap_disabled"):
         (install.hotswap / "disabled").unlink(missing_ok=True)
     if docker("image", "inspect", "-f", "ok", d["old_image"]):
@@ -600,6 +630,35 @@ def undo(install: Install, rec: Record) -> bool:
     install.clear_work_dir()
     rec.set(status="rolled-back")
     return after_replace(install, rec) if replaced else True
+
+
+TURN_LOG_CODE = "src/alice_speaking/domain/turn_log.py"
+
+
+def turn_log_for_old_version(install: Install, rec: Record) -> None:
+    """Take fields out of the log of her conversations that the version we go
+    back to doesn't know. 0.42 can't start with a line that has one. The log as
+    it was stays in the backup."""
+    code = (install.blob(rec.data["old_commit"], TURN_LOG_CODE) or b"").decode()
+    log = install.mind / "inner/state/speaking-turns.jsonl"
+    if "Turn(**obj)" not in code or not log.is_file():  # newer ones skip such fields
+        return
+    known = {item.target.id for node in ast.parse(code).body
+             if isinstance(node, ast.ClassDef) and node.name == "Turn"
+             for item in node.body if isinstance(item, ast.AnnAssign)}
+    before = log.read_text(encoding="utf-8")
+    lines = []
+    for line in before.split("\n")[:-1] if before.endswith("\n") else before.split("\n"):
+        with contextlib.suppress(ValueError):
+            turn = json.loads(line)
+            if isinstance(turn, dict) and not known.issuperset(turn):
+                line = json.dumps({k: v for k, v in turn.items() if k in known},
+                                  ensure_ascii=False)
+        lines.append(line)
+    after = "".join(f"{line}\n" for line in lines)
+    if after != before:
+        shutil.copy2(log, rec.dir / log.name)
+        log.write_text(after, encoding="utf-8")
 
 
 def health_env() -> dict[str, str]:
@@ -807,7 +866,7 @@ def cmd_update(install: Install, args) -> int:
             rec.run(["docker", "tag", IMAGE, old_image], "Keeping the old image")
         if rec.data["was_running"]:
             say("[2/5] Stopping Alice. If she is busy this waits for her, up to 30 minutes.")
-            rec.run(["docker", "stop", "-t", "1800", CONTAINER], "Stopping Alice")
+            stop_alice(rec, "1800")
         else:
             say("[2/5] Alice was not running.")
         say(f"[3/5] Backing up to {directory}")

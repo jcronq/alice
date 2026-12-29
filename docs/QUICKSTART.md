@@ -97,8 +97,8 @@ alice-shell           # a shell inside her container
 
 ## Keep a copy of her mind elsewhere
 
-Her mind is a git repository. If you give it a remote, Alice commits and pushes
-to it every 15 minutes. With the GitHub CLI:
+Her mind is a git repository. Alice commits to it every 15 minutes, on this
+computer only. If you give it a remote, she pushes there too. With the GitHub CLI:
 
 ```bash
 cd ~/alice/data/alice-mind

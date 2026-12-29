@@ -150,10 +150,10 @@ class Duo:
                 for r in rows]
 
     def spoken(self) -> list[str]:
-        return [l.heard for l in self.call.duo.lines if l.by != "them" and l.heard and l.turn]
+        return [line.heard for line in self.call.duo.lines if line.by != "them" and line.heard and line.turn]
 
     async def quiet(self) -> None:
-        await until(lambda: all(l.posted for l in self.call.duo.lines if l.by == "them") and not self.call._out and not self.call.duo._writing and not self.call._busy and not self.call.duo._later
+        await until(lambda: all(line.posted for line in self.call.duo.lines if line.by == "them") and not self.call._out and not self.call.duo._writing and not self.call._busy and not self.call.duo._later
                     and all(a.settled for a in self.call._answers.values()))
         await asyncio.sleep(0.3)               # her daemon writes it down
 
@@ -216,7 +216,7 @@ def test_she_has_called_and_is_asked_something_at_once(house):
             [(_, system, messages)] = d.asked
             assert duo.OPENED in system and messages[-1]["content"].endswith("what about the shed?")
             assert [a.text.strip() for a in d.call._answers.values()] == [OPENING, "Yes, still."]
-            assert [l.heard for l in d.call.duo.lines] == [OPENING, "Hey Alice, what about the shed?", "Yes, still."]
+            assert [line.heard for line in d.call.duo.lines] == [OPENING, "Hey Alice, what about the shed?", "Yes, still."]
 
     run(go())
 
@@ -256,7 +256,7 @@ def test_the_first_word_stops_either_of_them(house, monkeypatch, who, how):
     async def go():
         async with Duo(house) as d:
             d.by_words = {"colour": "White.", "tell": "Sure. " + (long if who == "quick" else "")}
-            turns = lambda: [l.words for l in d.call.duo.lines if l.by == "them"]      # noqa: E731
+            turns = lambda: [line.words for line in d.call.duo.lines if line.by == "them"]      # noqa: E731
             await speak(d, "tell me about the shed", 1.6)
             await d.big(*([] if who == "quick" else [f"<say>{long}</say>"]))
             await until(lambda: d.call._now is not None and "shed" in d.call._now.text and d.line.loud)
@@ -470,7 +470,7 @@ def test_he_goes_on_before_she_is_heard(house, monkeypatch, caplog, gap):
             await d.quiet()
             assert [by for by, _ in d.chat()] == ["sam", "quick"] and d.chat()[1][1] == "White."
             assert "paint" in d.chat()[0][1] and "brushes" in d.chat()[0][1]
-            assert not d.call.duo.owed and not d.call._owed and "Green" not in str([l.text for l in d.call.duo.lines])
+            assert not d.call.duo.owed and not d.call._owed and "Green" not in str([line.text for line in d.call.duo.lines])
             assert len(list(d.site.surface_dir.glob("*.md"))) == 1 and "Green" not in await d.surface()
 
     run(go())
@@ -542,7 +542,7 @@ def test_a_voice_is_learned_with_the_quick_one_in_front(house, enrolled, monkeyp
             assert learn.BEGINS in [text for _, text in d.asked_lines()]
             await speak(d, "and that is how it ended")
             await until(lambda: d.call._voices._lesson._said.begun, 20)
-            assert [l.text for l in d.call.duo.lines if l.text == learn.LEARNED]
+            assert [line.text for line in d.call.duo.lines if line.text == learn.LEARNED]
 
     run(go())
     assert list(speaker.phone_prints()) == ["sam"]
