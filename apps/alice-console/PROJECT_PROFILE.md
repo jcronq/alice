@@ -529,6 +529,9 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
       mode went deaf after a send (live 2026-12-21). Fuzzed in `test_turn_machine_words.py`;
       browser pass: `python3 apps/alice-console/scripts/verify_conv_rearm.py --out /tmp/rearm-shots`.
     - Table and fireside modes still use their own open-mic loop (iOS pauses the mic there).
+  - **Listening sounds** (an experiment, off): a quiet "mm-hm" in a pause of his, a "hm" or a breath
+    before she answers. For whom: `scripts/listening-sounds.sh <host> on jason`.
+    [How it works, and what was measured](../../docs/components/listening_sounds.md).
   - **Noise gate** (`backend/vad.py`): every `/transcribe` clip goes through **Silero VAD**
     (MIT, sherpa-onnx, CPU, ~15-35 ms) before STT. Under 0.3 s of speech ⇒ `noise: true`, no STT,
     quietly dropped (outcome `dropped/noise`). Otherwise the clip is **trimmed to Silero's speech

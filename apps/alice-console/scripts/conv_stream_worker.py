@@ -9,6 +9,7 @@ learning (the final pass here is Silero trim + STT only).
   {"op": "load", "wav": path}            → {"n", "rate", "truth": [[w, s, e]]}
   {"op": "start", "id"}                  → {}
   {"op": "feed", "to": sample}           → {"due"}
+  {"op": "add", "pcm": base64 int16}     → {"due"}        (instead of feed: any sound)
   {"op": "partial"}                      → the partial message (+ "ms")
   {"op": "final"}                        → {"text", "ms", "noise"}
   {"op": "cancel"}                       → {}
@@ -21,6 +22,7 @@ its parent on sys.path).
 """
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import time
@@ -77,6 +79,9 @@ def main() -> None:
                 sess.add_float(x[fed:to])
                 fed = to
             out = {"due": bool(sess and sess.due())}
+        elif op == "add":                          # frames as the browser passes them on
+            sess.add(base64.b64decode(cmd["pcm"]))
+            out = {"due": bool(sess.due())}
         elif op == "partial":
             out = sess.partial()
         elif op == "final":

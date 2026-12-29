@@ -135,3 +135,16 @@ def test_reply_in_browser(tmp_path):
     if "Executable doesn't exist" in out or "playwright install" in out:
         pytest.skip("chromium not installed for playwright")
     assert r.returncode == 0, out[-4000:]
+
+
+LISTENING_SCRIPT = SCRIPT.parent / "verify_listening_sounds.py"
+
+
+def test_listening_sounds_in_browser(tmp_path):
+    """Off: nothing loaded. On: sounds, and the very same messages. Another voice: no more of them."""
+    r = subprocess.run([sys.executable, str(LISTENING_SCRIPT), "--out", str(tmp_path)],
+                       capture_output=True, text=True, timeout=300)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]
