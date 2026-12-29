@@ -4,7 +4,8 @@
 While she waits, a sentence is only looked through for her name, in this process's memory. It isn't
 passed on, written down or logged, no clip is kept and no voice compared. Only a sentence that
 begins with her name is compared with the voices she knows. Theirs, it is her next message; surely
-somebody else's, it is nothing; if nobody can tell, she says "Yes?" and takes what comes next.
+somebody else's, it is nothing; if nobody can tell, she says "Yes?" and takes what comes next, but
+the conversation is careful from then on, until they say that they are alone.
 """
 from __future__ import annotations
 
@@ -63,7 +64,6 @@ class Waits(Call):
         elif (self._after_s and not self.waiting and now - self._to_her > self._after_s
               and not self._turns.hearing and not self._finals):
             self.waiting, self._called_at = True, 0.0
-            self.careful("waiting")            # who is there when she comes back, nobody knows
             self.forget_ahead()
             log.info("calls: waiting for her name")
 
@@ -128,4 +128,6 @@ class Waits(Call):
             self._called_at = time.monotonic()      # too little to tell a voice by: what they say next will do
             self.say(YES)
             return False
+        if unclear:                            # it may be a visitor who called her
+            self.careful("woken by a voice nobody could tell", silent=True)
         return True

@@ -28,9 +28,9 @@ and `state`. [The protocol, and what a client has to get right](../components/co
   time, about 115 MB an hour; Opus (about 30) comes before anybody leaves it on for hours away from home.
 - **A dropped line** is held for 20 s. She waits with what she has to say; what was said into the gap is
   lost. After that it is as if he had hung up, and she writes what was still open.
-- **Privacy is that of a call**, everywhere: careful, until "earbuds in" is texted from his own Signal
-  chat. The page's old conversation mode reads notes for its owner without that. This is the one thing
-  that gets narrower by moving over, and he should know before he does.
+- **Who may hear what is decided in one place**, for every line: `calls/private.py` and the list `speaking.calls.private`. For the people on
+  it a conversation is private from the first word, like the page's until now, until they say that somebody is there or greet
+  them; for everybody else it is careful. A change of that rule is one change. Only the Echo stays stricter for now: anybody in the room can talk to it.
 
 ## Moving over, with a way back
 
