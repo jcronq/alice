@@ -9,8 +9,11 @@
 // timers: every request carries ``at`` (ms), and a timer the machine asked for
 // fires on the first request after it is due (audio comes every 20-40 ms).
 //
-//   {t: "start", at, interrupt, wait}    first of all: what stops her (TM_INTERRUPTS), and how
-//        long after the last word a finished sentence ends their turn (ms)
+//   {t: "start", at, interrupt, wait, sounds}    first of all: what stops her (TM_INTERRUPTS), and how
+//        long after the last word a finished sentence ends their turn (ms). ``sounds``: her
+//        listening sounds, if they are on: {people, sounds: [{id, kind, ms}]} (listening-sounds.js)
+//   {t: "who", at, speaker}              whose voice their last message was; {t: "soon", at}
+//        her answer is being made into sound. Both only for the listening sounds
 //   {t: "pcm", at, rate, b64, playing, busy, voice, talking, sure}   int16 mono that ended at ``at``;
 //        ``busy``: part of an answer is still to be said; ``voice``: while she speaks, has a
 //        voice that isn't hers just begun (calls/ear.py)? ``talking``: there is one;
@@ -34,6 +37,7 @@
 //   {do: "stream_start", id, samples}    open a stream with the last ``samples``
 //                                        samples received, then all that follow
 //   {do: "ahead", text}                  they have paused: their message, if that was all
+//   {do: "sound", id} / {do: "sound_stop"}    a listening sound; it isn't speech, nothing waits for it
 //   {do: "stream_final", id} / {do: "stream_cancel", id}
 //   ``open`` with a send after hang_up: the sentence breaks off
 import {createInterface} from "node:readline";
@@ -42,6 +46,7 @@ import {pathToFileURL} from "node:url";
 const SRC = new URL("../../../../web_components/alice_chat/src/", import.meta.url);
 const H = await import(new URL("chat-helpers.js", SRC));
 const T = await import(new URL("turn-machine.js", SRC));
+const L = await import(new URL("listening-sounds.js", SRC));
 
 // Their turn is over so long after the last word (``wait`` of the start request). Too
 // soon does little harm: what they add is joined, and their first word stops her. So
@@ -70,6 +75,22 @@ const VOICE_PREROLL_MS = 300;   // more would be her own words coming back
 
 const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply", "check", "cut", "go_on"]);
 
+// The browser's listening sounds, all of them: when, and what of them comes back as an echo. This
+// is the AudioContext they play in; what they play is an effect for the session.
+class Loudspeaker {
+  constructor(play, stop) {
+    Object.assign(this, {state: "running", currentTime: 0, outputLatency: 0, destination: null, playing: null});
+    this._play = play;
+    this._stop = stop;
+  }
+  createBufferSource() {
+    const src = {connect() {}, start: () => { this.playing = {src, id: src.buffer}; this._play(src.buffer); },
+                 stop: () => { if (this.playing && this.playing.src === src) this._stop(); this.playing = null; }};
+    return src;
+  }
+  createGain() { return {connect() {}, gain: {setTargetAtTime() {}}}; }
+}
+
 // Short pieces, so that it is known what was heard, and a first word at once.
 function draft({text, from, final}) {
   const {items, next} = H.draftSpeech(text, from, {final, maxChars: 90, minFirst: 3});
@@ -89,12 +110,15 @@ export class CallTurns {
     this.quietUntil = 0;
     this.busy = false;
     this.voiceSince = this.quietSince = null;   // they have been talking, or not, since
+    this.sounds = this.speaker = null;          // listening sounds
+    this.now = 0;
     this.passed = false;      // a sound over her voice that wasn't taken for his
     this.fx = [];
   }
 
   step(req) {
     this.fx = [];
+    this.now = req.at;
     if (req.t === "draft") return {fx: [draft(req)]};
     if (!this.tm) this.tm = T.tmInit({at: req.at, words: true, windowDefaultMs: T.TM_WINDOW_CONV_MS,
                                       wordEndMs: text => wordEndMs(text, req.wait), interrupt: req.interrupt});
@@ -135,7 +159,23 @@ export class CallTurns {
     this.fx.push({do: how, id: s.id});
   }
 
-  _start() {}
+  _start({sounds}) {
+    if (!sounds) return;
+    this.lengths = new Map(sounds.sounds.map(s => [s.id, s.ms]));
+    this.speaker = new Loudspeaker(id => { this.speakerEnds = this.now + this.lengths.get(id); this.fx.push({do: "sound", id}); },
+                                   () => this.fx.push({do: "sound_stop"}));
+    this.sounds = new L.ListeningSounds({people: sounds.people, sounds: sounds.sounds.map(s => ({...s, url: s.id}))},
+                                        () => this.speaker, {now: () => this.now, load: async (id) => id});
+  }
+
+  _who({speaker}) { if (this.sounds) this.sounds.who(T.tmSpeakerOf({speaker})); }
+  _soon() { if (this.sounds) this.sounds.answerSoon(); }
+
+  _listening(x, ms, playing) {
+    const p = this.speaker.playing;
+    if (p && this.now >= this.speakerEnds) { this.speaker.playing = null; p.src.onended(); }
+    this.sounds.frame(this.tm, this.vad, x, ms, {talking: playing || this.busy, noisy: T.tmNoisy(this.tm)});
+  }
 
   _pcm({at, rate, b64, playing, busy, voice, talking, sure}) {
     this.busy = !!busy;
@@ -181,10 +221,12 @@ export class CallTurns {
       this._dispatch({type: "vad_end", at: at - st.silenceMs});
     }
     this.held += x.length;
+    if (this.sounds) this._listening(x, ms, !!playing);
   }
 
   _partial({at, id, msg}) {
     if (!this.stream || this.stream.id !== id) return;
+    if (this.sounds) msg = this.sounds.words(msg, this.stream);
     const text = String(msg.text || ""), again = this.looks.id === id && this.looks.text === text;
     this.looks = {id, text, n: again ? this.looks.n + 1 : 1};
     const {start} = this.stream;
@@ -207,6 +249,7 @@ export class CallTurns {
     if (start == null) return;
     this.finals.delete(id);
     let text = String((res && res.text) || "");
+    if (this.sounds) text = this.sounds.final(text, id);
     // A short "Wait!" that stopped her is sometimes lost in the final pass. There was a
     // voice, and look after look had the word: then that is what he said.
     if (res && !res.noise && T.tmAgrees(text) && this.tm.over && this.looks.id === id && this.looks.n > 1
@@ -242,7 +285,7 @@ export class CallTurns {
     this.held = 0;            // the next stream doesn't hear it again
   }
 
-  _tts_started({at}) { this._dispatch({type: "tts_started", at}); }
+  _tts_started({at}) { if (this.sounds) this.sounds.answer(); this._dispatch({type: "tts_started", at}); }
   _tts_ended({at, more}) { this._dispatch({type: "tts_ended", at, more: !!more}); }
 }
 

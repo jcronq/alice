@@ -422,6 +422,12 @@ bubble in place for a normal one, so there's never a second bubble.
 until Alice's daemon says who may call; needs `node` on the host and the `statussite`
 backend, so aimax1 only. [How it works](../../docs/components/signal_calls.md).
 
+## Conversation mode by the engine of the calls (off)
+
+`backend/conversation/`: a web socket for microphone and voice, so that every device has the same
+conversation. The page doesn't use it yet. [What it is, and what a client has to do](../../docs/components/conversation.md) ·
+[design](../../docs/designs/conversation-engine.md)
+
 ## Voice mode (push-to-talk + spoken replies)
 
 The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat voice-url="/api/voice">`.

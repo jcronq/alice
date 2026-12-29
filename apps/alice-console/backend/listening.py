@@ -7,9 +7,10 @@ that at all. ``voice.json``, next to auth.json, read when a conversation begins:
     "listening_sounds": {"for": ["jason"], "without": ["mm-2"]}
 
 ``for``: principals who get them, each in their own console and only for their own voice.
+``on_calls``: people (as they enrolled their voice) who get them on Signal calls, too.
 ``without``: sounds not to use. ``scripts/listening-sounds.sh`` writes it. Only the console's
-conversation mode gets them (``MODES``): not Signal calls, private or not, not text
-conversations, not table or fireside mode, nor any mode that isn't named here.
+conversation mode gets them (``MODES``), in the browser or by the engine of the calls
+(backend/conversation), and Signal calls for ``on_calls``: not text conversations, not table or fireside mode, nor any mode that isn't named here.
 
     GET /api/voice/listening?mode=<mode>  {} (off), or the module's address, people, sounds
     GET /api/voice/listening/<id>.wav     one sound
@@ -31,6 +32,7 @@ from . import voice as _voice
 FOLDER = Path(__file__).resolve().parents[1] / "assets" / "listening"
 MODULE = "/shared/alice-chat/listening-sounds.js"
 MODES = ("conversation",)                     # what isn't named here has none
+CALLS = "on_calls"                            # …and Signal calls have a list of their own
 USED = ("mm-hm", "mm", "hm", "oh", "breath")
 
 
@@ -38,14 +40,15 @@ def _names(x: Any) -> set[str]:
     return {str(i) for i in x} if isinstance(x, list) else set()
 
 
-def sounds_for(person: str) -> list[dict[str, Any]]:
-    """The sounds switched on for ``person``; none if anything is unclear."""
+def sounds_for(person: str, among: str = "for") -> list[dict[str, Any]]:
+    """The sounds switched on for ``person``; none if anything is unclear. ``among``: in the
+    console, or on Signal calls (``CALLS``)."""
     try:
         want = json.loads(_voice.SETTINGS_FILE.read_text()).get("listening_sounds")
         made = json.loads((FOLDER / "sounds.json").read_text())
     except (OSError, ValueError, AttributeError):
         return []
-    if (not isinstance(want, dict) or not person or person not in _names(want.get("for"))
+    if (not isinstance(want, dict) or not person or person not in _names(want.get(among))
             or made["voice"] != _voice.current_voice() or _voice.stt_lang() != "en"):
         return []
     without = _names(want.get("without"))

@@ -6831,6 +6831,17 @@ async def _stop_calls() -> None:
             await _CALLS_TASK
 
 
+# Conversation mode by the same engine (backend/conversation/). Does nothing for somebody it
+# isn't switched on for in voice.json.
+try:
+    from .conversation import door as _conversation
+except ImportError as e:                        # a console without the voice stack
+    log.info("conversation: not available (%s)", e)
+else:
+    app.include_router(_conversation.build_router(
+        require_session, lambda s: _chat_thread(s) or None, lambda: _CALLS))
+
+
 # A text conversation for local apps (backend/text_talk/). Does nothing until Alice's
 # settings name a socket and somebody who may. The folder: as with CALLS_DIR.
 TEXT_DIR = Path(d).expanduser() if (d := os.environ.get("ALICE_CONSOLE_TEXT_DIR")) else None

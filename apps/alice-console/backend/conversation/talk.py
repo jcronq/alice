@@ -1,0 +1,125 @@
+"""A conversation in the console: a call without a phone (:class:`..calls.session.Call`)."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from typing import Any
+
+from .. import listening
+from ..calls.session import Call
+from .sound import ClientAudio
+
+log = logging.getLogger("alice-console.conversation")
+
+STATE_S = 0.05
+
+
+class _NoMinutes:
+    """A call is followed by its minutes, on Signal. Here all of it stands in the chat they
+    have in front of them."""
+
+    def begin(self) -> None: ...
+
+    def over(self, why: str) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class Conversation(Call):
+    def __init__(self, *a: Any, person: str = "", **kw: Any) -> None:
+        """``person``: as they sign in to the console."""
+        self.person = person
+        super().__init__(*a, max_s=float("inf"), **kw)
+        self._talk = _NoMinutes()              # type: ignore[assignment]
+        self.id = uuid.uuid4().hex
+        self._audio: ClientAudio = ClientAudio()      # type: ignore[assignment]
+        self.state = ""
+
+    @property
+    def sound(self) -> ClientAudio:
+        return self._audio
+
+    async def run(self) -> None:
+        try:
+            await self._start_turns()
+            self._began_at = self._active_at = time.monotonic()
+            self._connected.set_result(None)
+            log.info("calls: a conversation with %s begins", self.who.id)
+            if self._texts.use(self.who.id) and (why := self.go_private()):
+                log.warning("calls: not private, although they texted (%s)", why)
+            self._listening = self._spawn(self._listen(), self._ears)
+            self._spawn(self._read_chat(), self._ears)
+            for part in (self._prepare(), self._speak(), self._mind(), self._show()):
+                self._spawn(part)
+            if self.duo is not None:
+                self.duo.start("")             # they speak first
+            self.sound.tell(type="ready", v=1, id=self.id, resume_s=self._resume_s)
+            await self._over.wait()
+        except Exception as e:  # noqa: BLE001
+            log.warning("calls: %s: %s", type(e).__name__, e)
+            self.over(f"error:{type(e).__name__}")
+        except asyncio.CancelledError:
+            self.over("console_stopping")
+            raise
+        finally:
+            self.sound.tell(type="over", why=self.why)
+            await asyncio.shield(self._clean_up(hang_up=False))
+
+    @property
+    def _resume_s(self) -> float:
+        from .sound import RESUME_S
+
+        return RESUME_S
+
+    @property
+    def why(self) -> str:
+        """For the client."""
+        known = {"alice_hung_up": "goodbye", "audio_closed": "gone", "no_longer_allowed": "not_allowed",
+                 "calls_switched_off": "off", "console_stopping": "unavailable"}
+        return "error" if self.reason.startswith("error") else known.get(self.reason, self.reason)
+
+    def again(self) -> None:
+        """The line is back."""
+        self.sound.tell(type="ready", v=1, id=self.id, resume_s=self._resume_s)
+        self.sound.tell(type="state", state=self.state or "listening")
+
+    def stop_talking(self) -> None:
+        """They have tapped: no more of this answer."""
+        for a in self._answers.values():
+            if not a.settled and not a.said:
+                self._settle(a, "cut")
+                if self.duo is None or a.turn in self.duo.plain:
+                    self._stop(a.turn)
+        for sp in self._speech:
+            sp.dropped = True
+        self._owed -= self._answers.keys() - (self.duo.owed.keys() if self.duo is not None else set())
+        self._hush()
+        self._wake.set()
+
+    async def deliver(self, text: str, client_id: str, about: dict[str, Any]) -> None:
+        await super().deliver(text, client_id, {**about, "place": "console"})
+
+    def _listening_sounds(self) -> "dict[str, Any] | None":
+        sounds = listening.sounds_for(self.person)
+        return {"people": [self.person], "sounds": sounds} if sounds else None
+
+    def _idle(self) -> None:
+        self.over("quiet")
+
+    # ── what the client shows ──
+
+    def _state(self) -> str:
+        if self._speaking and not self._held:
+            return "speaking"
+        if self._turns.hearing or self._stream is not None and self._stream.words:
+            return "hearing"
+        return "thinking" if self._owed or self._finals or self._writing else "listening"
+
+    async def _show(self) -> None:
+        while True:
+            if (now := self._state()) != self.state:
+                self.state = now
+                self.sound.tell(type="state", state=now)
+            await asyncio.sleep(STATE_S)
