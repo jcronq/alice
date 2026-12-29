@@ -547,6 +547,7 @@ def test_real_lines_from_the_direct_chat_and_no_other(tmp_path):
     out.write_text("\n".join(json.dumps(r) for r in [
         sent("Like a glove."), sent("to Pat", recipients=[PAT]), sent("to the group", recipients=[], group_id="g"),
         sent("the heating is on", source="home-assistant"), sent("not sent", ok=False), sent("x" * 500), sent("a\nb\nc\nd\ne"),
+        sent("(privacy notice)"), sent("to them all", group_id="g"),
         sent("Told you so."), sent("Told you so.")]) + "\n{half")
     log.write_text("\n".join(json.dumps(r) for r in [
         {"sender_number": OLIVE, "inbound": "did it\nfit?", "outbound": "Like a glove."},
@@ -579,3 +580,53 @@ def test_a_phone_call_that_ends_its_private_mode_changes_nothing_here(whole):
             assert got == [(False, True)]
 
     run(go())
+
+
+def test_somebody_taken_off_the_list_while_a_turn_waits(whole):
+    async def go():
+        async with whole("Hey.") as h:
+            gate = asyncio.Event()
+
+            async def slow(_on, _k):
+                await gate.wait()
+
+            h.acts = [slow]
+            a = await opened(h)
+            await h.kernel(1)
+            a.say("hi")
+            await until(lambda: [t for t in h.talks._talks.values() if t.pending])
+            h.alice.cfg.speaking["text_talk"]["allow"] = []      # the settings were read again, nobody was told yet
+            gate.set()
+            await until(lambda: h.alice._queue.empty() and h.alice._calls._answering is None)
+            await asyncio.sleep(0.05)
+            assert len(h.kernels) == 1
+
+    run(go())
+
+
+def test_what_he_asks_to_be_sent_goes_out_at_night_too(whole, monkeypatch):
+    got = []
+
+    async def go():
+        async with whole("ASK: I'll send it.") as h:
+            async def dispatch(channel, text, _files=None, **kw):
+                got.append((channel.address, text, kw["bypass_quiet"]))
+                return ""
+
+            async def act(_on, _k):
+                await h.alice._send_message(text_talk_channel(OLIVE), "the link")
+
+            monkeypatch.setattr(h.alice, "_dispatch_outbound", dispatch)
+            h.acts = [None, act]
+            a = await opened(h)
+            a.say("send me the link on Signal")
+            await until(lambda: got)
+            assert got == [(OLIVE, "the link", True)]
+
+    run(go())
+
+
+def text_talk_channel(address):
+    from alice_speaking.transports.base import ChannelRef
+
+    return ChannelRef("signal", address, durable=True)

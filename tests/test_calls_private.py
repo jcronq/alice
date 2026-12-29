@@ -350,6 +350,20 @@ def test_she_stops_in_the_middle_of_a_word(house):
     run(go())
 
 
+def test_what_she_was_saying_is_not_shown_as_still_to_come(house):
+    """Somebody else speaks into it, and the quick one answers them at once."""
+    async def go():
+        async with alone(house, "ASK: Let me look.", "Fine.") as d:
+            await d.says_("What did the letter say?", speaker="sam")
+            _, _a = await d.big(f"<say>{LONG * 3}</say>")
+            await until(lambda: d.call._now is not None and "marzipan" in d.call._now.text)
+            await d.says_("Who is that talking there?", speaker="kate")
+            await until(lambda: len(d.asked) == 2)
+            assert not d.call.private and clean(d.asked[-1])
+
+    run(go())
+
+
 def test_he_is_told_if_something_he_waits_for_is_not_coming(house):
     async def go():
         async with alone(house, "ASK: Let me look.") as d:

@@ -50,7 +50,11 @@ SPEAKING_SOURCE = "speaking"
 # Speaking's SignalRPC tags its sends ``speaking-send-N``. The bare
 # ``send-N`` form is the pre-tag id, accepted so a proxy cutover that
 # lands before Speaking reloads still classifies correctly.
-_SPEAKING_ID = re.compile(r"^(speaking-send-\d+|send-\d+)$")
+_SPEAKING_ID = re.compile(r"^(speaking-(?:private-)?send-\d+|send-\d+)$")
+# A notice of the privacy check quotes what was stopped: never logged.
+_PRIVATE_ID = re.compile(r"^speaking-private-send-\d+$")
+
+NOTICE = "(privacy notice)"
 
 # Best-effort client → source labels for known senders.
 _KNOWN_CLIENTS = {
@@ -123,7 +127,9 @@ def records_from_rpc(
             "client": client,
             "recipients": [str(r) for r in recipients],
             "group_id": params.get("groupId"),
-            "message": params.get("message") or "",
+            "message": NOTICE
+            if _PRIVATE_ID.match(str(rid))
+            else params.get("message") or "",
             "attachments": len(params.get("attachments") or []),
             "ok": ok,
         }

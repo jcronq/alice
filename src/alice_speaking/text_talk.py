@@ -121,7 +121,7 @@ def her_lines(outbound: Optional[pathlib.Path], turn_log: Optional[pathlib.Path]
         text, to = str(r.get("message") or "").strip(), r.get("recipients") or []
         if (r.get("source") != signal_outbound.SPEAKING_SOURCE or r.get("ok") is not True or r.get("group_id")
                 or len(to) != 1 or to[0] not in theirs or not 0 < len(text) <= EXAMPLE_CHARS or text.count("\n") > 3
-                or text in seen):
+                or text in seen or text == signal_outbound.NOTICE):
             continue
         seen.add(text)
         them = " ".join(asked.get(text, "").split())

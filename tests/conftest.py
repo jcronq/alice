@@ -74,6 +74,19 @@ def _no_live_text_folder(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_model_reads_outgoing_messages(monkeypatch):
+    """The privacy check of group messages is on by default; no test may ask the
+    real model. Everything may go unless a test says otherwise."""
+    from alice_speaking.outbound_privacy import judge
+
+    async def go(model, question):
+        return '{"verdict":"go","file_asked":true}'
+
+    monkeypatch.setattr(judge, "_ask", go)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_cue_event_log(tmp_path_factory, monkeypatch):
     """Send vault-lookup events to a tmp file for every test.
 

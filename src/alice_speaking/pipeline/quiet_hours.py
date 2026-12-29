@@ -26,6 +26,8 @@ class QueuedMessage:
     text: str
     queued_at: float
     transport: str = "signal"
+    #: The privacy check let it through before it was queued.
+    checked: bool = False
 
 
 def is_quiet_hours(
@@ -79,7 +81,9 @@ class QuietQueue:
                 obj = json.loads(raw)
             except json.JSONDecodeError:
                 continue
-            out.append(QueuedMessage(**obj))
+            # A newer version may have written more fields; going back to this one
+            # must not keep the daemon from starting.
+            out.append(QueuedMessage(**{k: v for k, v in obj.items() if k in QueuedMessage.__dataclass_fields__}))
         # Atomic truncate.
         self.path.unlink(missing_ok=True)
         return out

@@ -842,6 +842,8 @@ class SignalTransport:
             if rule is not None:
                 self._start_forward(ctx, rule, env, sender_name)
                 continue
+            if await self._answers_a_notice(ctx, env):
+                continue
             self.reactions.answered(env.source, env.timestamp)
             # "Earbuds in": a switch for phone calls, decided by code. No turn.
             private = getattr(getattr(ctx, "_calls", None), "private", None)
@@ -1080,6 +1082,8 @@ class SignalTransport:
         if ctx.dedup.seen(env.timestamp):
             return None
         ctx.dedup.mark(env.timestamp)
+        if await self._answers_a_notice(ctx, env):
+            return None
 
         ts = raw.target_timestamp
         mine = self.reactions.find_sent(chat, ts)
@@ -1402,6 +1406,49 @@ class SignalTransport:
             for ts in sent if isinstance(sent, list) else ():
                 self.reactions.sent(recipient, ts, chunk)
         return total
+
+    async def send_notice(self, address: str, text: str) -> list[int]:
+        """A notice of the privacy check, to the owner. It quotes what was
+        stopped, so nothing here remembers its text (see ``send``)."""
+        return await self._signal.send(address, text, private=True)
+
+    def _last_message_to(self, ctx: DaemonContext, source: str) -> int:
+        """Timestamp of the last ordinary message to that person, under whichever of
+        their Signal ids it went out, and also if that was before a restart; else 0."""
+        person = ctx.address_book.lookup_by_native("signal", source)
+        ids = {source} | {c.address for c in (person.channels if person else ()) if c.transport == "signal"}
+        return max(max(self.reactions.last_sent(i), *self.sent_message_timestamps(i, 0), 0) for i in ids)
+
+    async def _answers_a_notice(
+        self, ctx: DaemonContext, env: SignalEnvelope
+    ) -> bool:
+        """The owner's 👍 or "send it" to a notice about a stopped message, in
+        his own chat: plain code deals with it, there is no turn."""
+        privacy = getattr(ctx, "privacy", None)
+        personae = getattr(ctx, "_personae", None)
+        if (
+            privacy is None
+            or env.group_id is not None
+            or not signal_group.is_owner_source(
+                ctx.address_book,
+                getattr(getattr(personae, "user", None), "name", None),
+                env.source,
+            )
+        ):
+            return False
+        try:
+            if env.reaction is not None:
+                return await privacy.reacted(
+                    env.reaction.target_timestamp, env.reaction.emoji, env.reaction.removed
+                )
+            return not env.attachments and await privacy.answered(
+                env.body,
+                env.quote_timestamp,
+                self._last_message_to(ctx, env.source),
+            )
+        except Exception as exc:  # noqa: BLE001 — never stop listening over it
+            log.error("answer to a privacy notice failed: %s", type(exc).__name__)
+            return False
 
     def sent_message_timestamps(self, address: str, since_ms: int) -> set[int]:
         """Timestamps of messages (not reactions) we sent to ``address``

@@ -78,6 +78,7 @@ try:  # StreamEvent ships with include_partial_messages (SDK >= 0.1.x).
 except ImportError:  # pragma: no cover — older SDK: partial streaming off
     StreamEvent = None  # type: ignore[assignment,misc]
 
+from core import send_log
 from core.events import EventEmitter
 from core.mentions import plain_mentions, settle_mentions
 from core.private_prompt import private_prompt_dir
@@ -471,7 +472,7 @@ class AnthropicKernel:
                     for block in msg.content:
                         await self._dispatch_block(block, parts, handlers)
                 elif isinstance(msg, UserMessage):
-                    self._emit("user_message", content=_short(msg.content, self._cap))
+                    self._emit("user_message", content=_short(send_log.tool_result(msg.content), self._cap))
                     # Tool results arrive as ToolResultBlocks inside the
                     # follow-up user message. Surface each one as an
                     # on_tool_result boundary signal so consumers can close
@@ -484,7 +485,7 @@ class AnthropicKernel:
                                     "tool_result",
                                     id=block.tool_use_id,
                                     is_error=is_error,
-                                    content=_short(block.content, self._cap),
+                                    content=_short(send_log.tool_result(block.content), self._cap),
                                 )
                                 for h in handlers:
                                     await h.on_tool_result(
@@ -578,7 +579,7 @@ class AnthropicKernel:
             self._emit(
                 "tool_use",
                 name=block.name,
-                input=_short(block.input, self._cap),
+                input=_short(send_log.tool_input(block.name, block.input), self._cap),
                 id=block.id,
             )
             for h in handlers:

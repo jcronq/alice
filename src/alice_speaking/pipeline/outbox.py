@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional
 
 from ..domain.principals import AddressBook
 from ..infra.events import EventLogger
@@ -34,6 +34,10 @@ from .quiet_hours import QueuedMessage, QuietQueue, is_quiet_hours
 # always sees the daemon's *current* transport map — the daemon (and
 # tests) sometimes swap a transport in after the router is built.
 TransportLookup = Callable[[str], Optional[Transport]]
+
+# May this text go to this channel? Raises if not; returns a remark for Alice
+# (see :mod:`alice_speaking.outbound_privacy`).
+Check = Callable[..., Awaitable[str]]
 
 
 log = logging.getLogger(__name__)
@@ -64,6 +68,7 @@ class OutboxRouter:
         events: EventLogger,
         quiet_queue: QuietQueue,
         speaking_cfg: dict,
+        check: Optional[Check] = None,
     ) -> None:
         # ``transport_for`` is a callable rather than a mapping so
         # the router always sees the daemon's current transport
@@ -74,6 +79,7 @@ class OutboxRouter:
         self._events = events
         self._quiet_queue = quiet_queue
         self._speaking_cfg = speaking_cfg
+        self._check = check
 
     # ------------------------------------------------------------------
     # Transport lookup
@@ -96,8 +102,15 @@ class OutboxRouter:
         emergency: bool = False,
         bypass_quiet: bool = False,
         principal_display_name: Optional[str] = None,
-    ) -> None:
+        cleared: Optional[str] = None,
+    ) -> str:
         """Deliver ``text`` to ``channel``.
+
+        Before anything else the privacy check reads it, and raises
+        :class:`~alice_speaking.outbound_privacy.OutboundRefused` if it may not
+        go. ``cleared`` says why a text needs no check: plain code wrote it, it
+        was checked before, or the owner let it go. Returns the check's remark
+        for Alice, usually ``""``.
 
         Honors quiet hours for queueable transports unless
         ``bypass_quiet`` is set. Emits the canonical
@@ -111,10 +124,14 @@ class OutboxRouter:
                 "(disabled or not configured)"
             )
 
+        remark = ""
+        if self._check is not None and not cleared:
+            remark = await self._check(channel, text, attachments, emergency=emergency)
+
         queueable = channel.transport in _QUEUEABLE_TRANSPORTS
         if queueable and not bypass_quiet and is_quiet_hours(self._speaking_cfg):
             self._queue_for_quiet_hours(channel, text, turn_id=turn_id)
-            return
+            return remark
 
         caps = getattr(transport, "caps", None)
         supports_files = getattr(
@@ -160,6 +177,7 @@ class OutboxRouter:
             turn_id=turn_id,
             principal_display_name=principal_display_name,
         )
+        return remark
 
     # ------------------------------------------------------------------
     # Internals
@@ -177,6 +195,7 @@ class OutboxRouter:
                 recipient=channel.address,
                 text=text,
                 queued_at=time.time(),
+                checked=True,
             )
         )
         sender_name = self._address_book.display_name_for(
