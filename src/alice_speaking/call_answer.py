@@ -257,8 +257,9 @@ class CallAnswer(NullHandler):
 
 
 def put_in_chat(chat_log: Optional[pathlib.Path], text: str, row_id: str, at: str, **more: Any) -> None:
-    """Something she said, as a message of hers that answers the one from ``at``."""
-    if not text.strip() or chat_log is None:
+    """Something she said, as a message of hers that answers the one from ``at``. "…" is how she
+    stays silent: that is handled, and no message."""
+    if not text.strip(" .…\n\t") or chat_log is None:
         return
     row = {"id": row_id, "from": "alice", "at": now_iso(), "text": text.strip(),
            "kind": "reply", "in_reply_to": at, **more}

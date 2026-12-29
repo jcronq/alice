@@ -1124,6 +1124,16 @@ def test_behind_the_quick_one_she_guides(phone, folder):
     asyncio.run(go())
 
 
+def test_staying_silent_is_handled_and_leaves_no_message(phone, folder):
+    async def go():
+        async with Console(folder):
+            await phone(lambda on, _k: write(on, "a1", "…"), more="voice_mode: conversation\n")
+            assert phone.chat() == [] and "answered by voice" in phone.handled()["a.md"]
+            assert "missed_reply" not in phone.events
+
+    asyncio.run(go())
+
+
 def test_a_typed_message_is_answered_as_always(phone, folder):
     async def act(on, kernel):
         assert on is None and not kernel.spec.stream_partial and "your own thought" in kernel.prompt
