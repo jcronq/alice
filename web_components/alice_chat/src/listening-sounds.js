@@ -1,6 +1,7 @@
 // listening-sounds.js — the small sounds of somebody listening, in conversation mode: a quiet
-// "mm-hm" in a pause inside his thought, a "hm" or a breath before she answers. An experiment,
-// off unless the console says for whom (backend/listening.py); this file is only loaded then.
+// "mm-hm" in a pause inside his thought, a "hm" or a breath before she answers, an "oh" for good
+// news. An experiment, off unless the console says for whom (backend/listening.py); this file is
+// only loaded then.
 //
 // Two parts. ``lsDecide`` is pure: given what is known right now it names a sound, or says why
 // not. ``ListeningSounds`` watches the conversation for it, plays what it chose, and keeps the
@@ -34,6 +35,7 @@ export const LS_GAP_MS = 15000;           // between two hums while he talks
 export const LS_ANY_GAP_MS = 1500;        // between any two sounds
 export const LS_PER_MINUTE = 4;           // of all kinds
 export const LS_THINK_MS = [600, 2500];   // "hm": so long after his message went out, if there is no answer yet
+export const LS_OH_GAP_MS = 5 * 60000;    // between two "oh": more often it is a habit, not surprise
 export const LS_WARM_MS = 2000;           // the echo canceller needs to have heard her this long
 export const LS_TAIL_MS = 350;            // the room, after a sound
 export const LS_SAD_MS = 10 * 60000;
@@ -73,11 +75,99 @@ export function lsTone(text) {
   return SAD.test(t) ? "sad" : /\?/.test(t) || CAREFUL.test(t) ? "careful" : "plain";
 }
 
+// ── "oh" ──
+// Has he just told her good news? At the wrong moment an "oh" is worse than none, so three
+// things have to be true of the whole message, and what nobody thought of gets none:
+//  1. A clause of it is news of a kind on this list, with a person he belongs to where it could
+//     be good news for the wrong one ("he got the job").
+//  2. Before it every clause begins the way telling does. A request begins with a verb and a
+//     question with a verb or a question word; neither is on that list. After it come at most the
+//     few harmless things on OH_AFTER: "we got the house, it has termites" is no good news.
+//  3. Nothing in it casts a doubt: lsTone finds it plain, and it has none of the words in OH_NOT.
+const x = (lines) => lines.trim().replace(/\s*\n\s*/g, "");
+const KIN = x(String.raw`(?:my|our) (?:\w+ )?(?:wife|husband|son|daughter|kids?|brother|sister|mom|mother|dad|father|grandma|grandpa
+  |grandson|granddaughter|niece|nephew|cousin|uncle|aunt|friend|boyfriend|girlfriend|partner|roommate|boy|girl|little one)`);
+const DID = "(?:'ve| have|'s| has)?(?: just| finally| actually| really| both)*";
+const OURS = `(?:i|we|${KIN})${DID}`, WHO = `(?:i|we|he|she|they|${KIN})${DID}`;
+const END = String.raw`(?=\s*(?:[.,!;]|$|(?:and|today|yesterday|this|last)\b))`;
+const OH_NEWS = [
+  // A pet only with where it was: "we found the cat" can be the worst news there is.
+  x(String.raw`${WHO} found (?:the|our|my|his|her) (?:cat|kitten|dog|puppy|rabbit|bunny|hamster|turtle|tortoise|parrot)[.,!]?
+    (?: (?:and )?(?:he|she|it)(?: was|'s| is))?(?: (?:just|all|hiding|asleep|sleeping|sitting|curled up|stuck|up|down|out|safe))*
+    [ ](?:in|on|under|behind|inside) (?:the|my|our|a|his|her) (?:\w+(?:'s)? )?(?:attic|closet|basement|garage|shed|barn|bed|couch|sofa
+    |laundry|dryer|drawer|cupboard|cabinet|box|porch|kitchen|bathroom|bathtub|bedroom|roof|tree)(?: the whole time| all along)?`),
+  `(?:the|our|my) (?:missing )?(?:cat|dog|puppy|kitten)${DID} (?:came|walked) (?:back home|back in|back|home)${END}`,
+  x(String.raw`(?:i|we)${DID} found (?:my|our) (?:\w+ )?(?:ring|necklace|wallet|passport)
+    (?:[.,!]? it was (?:in|on|under|behind|inside) (?:the|my|our|a)(?: \w+){1,3})?`),
+  `${OURS} (?:got|landed) (?:the|a new|my dream|his dream|her dream) job${END}`,
+  `${OURS} got (?:promoted|(?:a|the) (?:big |huge )?(?:promotion|raise))${END}`,
+  `they${DID} (?:gave|offered) (?:me|us) (?:a|the) (?:big |huge )?(?:promotion|raise|job)${END}`,
+  `we${DID} got the (?:house|apartment)${END}`,
+  `(?:they${DID} accepted our offer|our offer (?:just )?(?:got|was) accepted|(?:they|the bank)${DID} approved our (?:loan|mortgage))${END}`,
+  String.raw`${WHO} passed (?:all (?:of )?)?(?:my|his|her|their|the) (?:\w+ )?(?:tests?|exams?|finals)${END}`,
+  String.raw`${WHO} got (?:into|accepted to|accepted into|accepted at) (?:(?:my|his|her|the) )?(?:\w+ ){0,2}(?:college|school|university)${END}`,
+  String.raw`${WHO} got (?:an a|straight a's|a perfect score) (?:on|in) (?:my|his|her|the) \w+`,
+  "i (?:proposed|asked her to marry me)(?: last night| yesterday| today)?[.,]? (?:and )?she said yes",
+  `${OURS} got engaged${END}`,
+  `${KIN}(?:'s| is| are) getting married`,
+  String.raw`${OURS} got married(?: \w+){0,2} (?:today|yesterday|last (?:night|weekend))`,
+  `${KIN}${DID} had (?:her|the|their) (?:baby|twins)${END}`,
+  `we're having (?:twins|a baby|a boy|a girl)${END}`,
+  `(?:we're|i'm) going to be (?:grandparents|a (?:grandpa|grandma|dad|mom|father|mother)|an (?:uncle|aunt))${END}`,
+  `(?:${WHO}|(?:the|our) baby${DID}) (?:took|said|lost|scored|hit) (?:his|her) first (?:steps?|words?|tooth|goal|home run)`,
+  `(?:the|our) baby${DID} slept through the (?:whole )?night`,
+  String.raw`${WHO} learned (?:how )?to (?:ride (?:his|her|a) bike|swim|walk|crawl|read)\b`,
+  x(String.raw`(?:${OURS}|(?:our|my) team${DID}) won (?:the|a|our|my|his|her|first|second) (?:\w+ )?
+    (?:game|match|race|championship|tournament|cup|title|final|contest|competition|lottery|raffle|award|medal|prize)`),
+  String.raw`${OURS} won (?:\w+ )?(?:hundred|thousand) bucks`,
+  `${WHO} (?:ran|finished) (?:a|the|my|his|her) (?:first )?(?:half )?marathon`,
+  String.raw`${WHO} beat (?:my|his|her) (?:\w+ ){0,4}record${END}`,
+  `(?:my|our) (?:first |new )?(?:book|article|story|paper|poem) (?:just |finally )?(?:got|was) (?:published|accepted)`,
+  String.raw`${OURS} got (?:the )?tickets (?:for|to) (?:the|see)\b`,
+  `you won't believe who i (?:just )?(?:ran into|met)`,
+  "(?:there's|there was|i just saw) (?:a|an) (?:owl|eagle|hot air balloon|double rainbow|rainbow|shooting star)",
+];
+const FIRST = x(`(?:(?:um|uh|hey|so|well|oh|yeah|yes|wow|alice|and|now|just|finally|actually|really|today|tonight|yesterday|this morning
+  |last night|guess what|you know what),? )*`);
+const OH = new RegExp(`(?:^|[.,!;] )${FIRST}(?:${OH_NEWS.join("|")})`, "i");
+const OH_BEGINS = new RegExp(`^${FIRST}(?:$|(?:${x(String.raw`i|we|he|she|it|they|that|this|there|my|our|his|her|their|the|a|an|all|both|each|everybody
+  |everyone|in|on|at|after|for|with`)})\\b)`, "i");
+// The rest of the clause with the news in it, and what may follow.
+const OH_REST = /^(?: (?:today|tonight|yesterday|this|last|next|in|on|at|for|with|from|of|over|against|after)\b[^.,!;:]*)?$/i;
+const OH_AFTER = new RegExp(`^${FIRST}(?:${x(String.raw`(?:it's |it was |it is )?a (?:\w+ )?(?:girl|boy)|(?:\w+ ){0,3}(?:pounds|ounces|hours|minutes)
+  |(?:i|you|we) (?:still )?can't believe (?:it|this)|they (?:just )?(?:called|told) (?:me|us)(?: today| yesterday| this morning| last night)?
+  |(?:i|he|she) starts? (?:on|in|next) \w+|my (?:\w+ ){0,2}(?:teacher|friend|roommate|coach|neighbor)
+  |(?:(?:i|we|he|she|they|the kids|everybody|everyone|mom|dad|${KIN})(?:'m|'s|'re| am| is| are| was| were))?
+  (?: ?(?:both|all|so|really|very|just|doing|super|pretty))* ?(?:happy|excited|proud|thrilled|healthy|great|fine|good|well|over the moon)`)})?$`, "i");
+// In the news itself such words are all right.
+const OH_FINE = /\blost (?:his|her) first tooth|\bgoing to be (?:a |an |grand)|\b(?:can't|won't) believe\b/gi;
+const OH_NOT = re(String.raw`but | though | although | however | except | unless | if | whether | or | not | \w+n't | no | nobody | nothing | none | cannot
+  without | only | even | still | again | already | told | you said | remember\w* | as you know | used to | ago | years? | months? | once | back (?:in|when|then)
+  when i was | in (?:high school|nineteen|two thousand|\d{4}) | dream(?:ed|t|s)? | movie | film | novel | episode | character | pretend\w* | jok(?:e|ing)
+  kidding | would | could | might | may | maybe | perhaps | probably | hop(?:e|ed|ing) | wish\w* | almost | nearly | supposed | expect\w* | imagine | time to
+  \w+'(?:d|ll) | (?:i|we) (?:want|need|have to) | you can | yay | whatever | paperwork | unfortunately | sadly | worr\w* | nervous | stress\w* | cost\w*
+  afford | expensive | tax\w* | debt | ex | lawyer | court | custody | jail | police | drugs? | sober | sick | ill | pain\w* | blood | fever | doctors? | nurse | clinic
+  treatment | therapy | scan | intensive | early | weeks | premature | vet | limping | thin | barely | alive | body | road | street | late | bad | worse | worst
+  poor | broken? | crash\w* | leak\w* | flood\w* | fires? | burn\w* | st[oe]le\w* | fight | fought | argu\w* | gone | leav(?:e|es|ing) | left | away | moving
+  miss(?:ed|ing)? | problem | trouble | fail\w* | lost | lose | losing | speeding | parking | ugh | damn | shit | fuck\w*`);
+const OH_WORDS = 30;                      // longer than that it is a story, and the news one part of it
+export function lsGoodNews(text) {
+  const t = String(text || "").replace(/’/g, "'").replace(/\s+/g, " ").trim(), m = OH.exec(t);
+  if (!m || t.split(" ").length > OH_WORDS) return false;
+  const known = t.replace(OH_FINE, "");
+  if (lsTone(known) !== "plain" || OH_NOT.test(known)) return false;
+  const clauses = (s) => s.split(/[.,!;:]+|\b(?:and|so|then|because|cause)\b/i);
+  const [rest, ...after] = clauses(t.slice(m.index + m[0].length));
+  return clauses(t.slice(0, m.index)).every(c => OH_BEGINS.test(c.trim() && c.trim() + " "))
+    && OH_REST.test(rest.trimEnd()) && after.every(c => OH_AFTER.test(c.trim()));
+}
+
 // What to do now. ``v``:
 //   now, off (why there are none at all, or ""), warmSince (when he first heard her),
 //   played [{at, kind}], sadAt
 //   talking (she is), noisy, muted
-//   turn: open | over (sent, no answer yet) | ""   overAt, hmLast (the turn before had a "hm")
+//   turn: open | over (sent, no answer yet) | ""   overAt, hmLast (the turn before had a "hm" or "oh")
+//   said (the message that has just gone out)
 //   text (his words so far), complete (they reach up to the pause), pauseMs, speechMs, words
 // → {kind} or {why}
 export function lsDecide(v) {
@@ -93,7 +183,9 @@ export function lsDecide(v) {
     const t = v.now - v.overAt;
     if (sad) return no("sad");
     if (v.hmLast || t < LS_THINK_MS[0] || t > LS_THINK_MS[1] || v.pauseMs < LS_THINK_MS[0]) return no("thinking");
-    return {kind: "hm"};
+    // An "oh" only ever takes the place of a "hm", so nothing else comes sooner or later for it.
+    const oh = !v.played.some(p => p.kind === "oh" && v.now - p.at < LS_OH_GAP_MS) && lsGoodNews(v.said);
+    return {kind: oh ? "oh" : "hm"};
   }
   if (v.turn !== "open") return no("nobody talks");
   if (v.pauseMs < LS_PAUSE_MS[0] || v.pauseMs > LS_PAUSE_MS[1]) return no("no short pause");
@@ -108,6 +200,7 @@ export function lsDecide(v) {
 
 const HUM = /^(?:m+|h+m+|m+h+m+|u+h+u+h|a+h+a+)$/;
 const isHum = (w) => HUM.test(String(w).toLowerCase().replace(/[^a-z]/g, ""));
+const isOh = (w) => /^o+h+$/i.test(String(w).replace(/[^a-z]/gi, ""));
 const dbOf = (x) => {
   let s = 0;
   for (let i = 0; i < x.length; i++) s += x[i] * x[i];
@@ -134,6 +227,7 @@ export class ListeningSounds {
     this._ref = null;                  // how loud he is
     this._echoes = 0;                  // hums of hers that came back as words
     this._in = new Set();              // streams a hum fell into
+    this._ohs = new Set();             // …and those that begin with an "oh" of hers
     this.off = "nobody recognised yet";
     this.played = [];                  // {at, kind, id}
     this.why = "";                     // for a look from outside (debugging, tests)
@@ -193,6 +287,7 @@ export class ListeningSounds {
     if (w && s.t0 < w.to && s.t0 + (m.audio_ms || 0) > w.from) this._in.add(s.id);
     const hers = all.map(w => this._isHers(w[0], s.t0 + w[1] * 1000, s.t0 + w[2] * 1000));
     if (hers.includes(true)) {
+      if (isOh(all[0][0]) && hers[0]) this._ohs.add(s.id);
       if (!w.echo) { w.echo = true; if (++this._echoes > 1) this.off = "echo"; }
       const mine = (_, i) => !hers[i], words = all.filter(mine);
       m = {...m, words, text: words.map(w => w[0]).join(" "),
@@ -215,8 +310,10 @@ export class ListeningSounds {
 
   // The final transcript of a stream: made anew from the sound, so it is looked at again.
   final(text, id) {
+    const oh = this._ohs.delete(id);
     if (!this._in.delete(id)) return text;
     const ws = String(text || "").split(/\s+/);
+    if (oh && ws.length > 1 && isOh(ws[0])) return ws.slice(1).filter(w => !isHum(w)).join(" ");
     return ws.every(isHum) ? text : ws.filter(w => !isHum(w)).join(" ");
   }
 
@@ -243,17 +340,17 @@ export class ListeningSounds {
     const turn = open ? "open" : over ? "over" : "";
     if (turn === "over" && this._turn !== "over") { this._overAt = now; this._hm = [false, this._hm[0]]; }
     this._turn = turn;
-    const h = this._heard, late = this._late();
+    const h = this._heard, late = this._late(), sent = over && tm.turns && tm.turns[tm.alice.turn];
     const d = this._decide({now, off: this.off, warmSince: this._warmSince, played: this.played, sadAt: this._sadAt,
       talking: talking || !!this._node, noisy, muted, turn, overAt: this._overAt, hmLast: this._hm[0] || this._hm[1],
-      text: h ? h.text : "", complete: !!h && this._voiceAt != null && h.to >= this._voiceAt + 60,
+      said: sent ? sent.text : "", text: h ? h.text : "", complete: !!h && this._voiceAt != null && h.to >= this._voiceAt + 60,
       pauseMs: this._voiceAt == null ? 0 : now - this._voiceAt + late, speechMs: this._speechMs,
       words: h ? h.n - this._words0 : 0});
     this.why = d.why || "";
-    if (d.kind && this._play(d.kind)) {
+    if (d.kind && (this._play(d.kind) || (d.kind === "oh" && this._play("hm")))) {   // no "oh" to play: as ever
       this._speechMs = 0;
       this._words0 = h ? h.n : 0;
-      if (d.kind === "hm") this._hm[0] = true;
+      if (over) this._hm[0] = true;
     }
   }
 

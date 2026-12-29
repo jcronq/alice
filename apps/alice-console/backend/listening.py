@@ -31,7 +31,7 @@ from . import voice as _voice
 FOLDER = Path(__file__).resolve().parents[1] / "assets" / "listening"
 MODULE = "/shared/alice-chat/listening-sounds.js"
 MODES = ("conversation",)                     # what isn't named here has none
-USED = ("mm-hm", "mm", "hm", "breath")        # "oh" is only there to be listened to
+USED = ("mm-hm", "mm", "hm", "oh", "breath")
 
 
 def _names(x: Any) -> set[str]:
