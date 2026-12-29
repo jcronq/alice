@@ -96,12 +96,14 @@ def process_limit() -> int:
         return True
 
     soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)
-    low, high = 0, 1 << 20
+    # Nobody can go above the hard limit, and it may be low.
+    top = sys.maxsize if hard == resource.RLIM_INFINITY else hard
+    low, high = 0, min(top, 1 << 20)
     while high - low > 1:
         middle = (low + high) // 2
         low, high = (low, middle) if fits(middle) else (middle, high)
     resource.setrlimit(resource.RLIMIT_NPROC, (soft, hard))
-    return high + MORE_PROCESSES
+    return min(high + MORE_PROCESSES, top)
 
 
 class Kept:
