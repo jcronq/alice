@@ -7085,14 +7085,25 @@ export class AliceChatElement extends HTMLElement {
     const b = mk("Person B", "Second name");
     a.dataset.field = "person-a";
     b.dataset.field = "person-b";
+    // Only once the server says it has this mode: one from before it (the page
+    // is updated first, the console restarts after) would keep the clips.
+    const start = this._btn("Start the talk", "primary", () => go(), "fireside-start");
+    start.disabled = true;
+    const wait = this._note("");
+    wait.hidden = true;
     const go = () => {
+      if (start.disabled) return;
       const p = [a.value.trim(), b.value.trim()].filter(Boolean);
       if (!p.length || (p.length === 2 && p[0].toLowerCase() === p[1].toLowerCase())) return;
       this._closeMenu();
       this._firesideStart(p);   // one name: a 1:1 talk
     };
     b.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
-    this._firesideNames([a, b]);
+    this._firesideNames([a, b]).then((ok) => {
+      start.disabled = !ok;
+      wait.hidden = ok;
+      wait.textContent = ok ? "" : "Fireside isn't available right now. Alice may just be updating: try again in a minute.";
+    });
     this._sheetBody(a, b,
       this._note("Alice opens briefly, then mostly listens. She speaks up only when it helps "
         + "(a point was missed, it's heating up, one of you is doing all the talking), or when you "
@@ -7100,21 +7111,25 @@ export class AliceChatElement extends HTMLElement {
       this._note("Private: your talk stays in this tab; only the moments Alice speaks up go to her, "
         + "and no audio is kept. At the end, Save summary or Discard (removes the talk from this "
         + "chat and from Alice's context). Nothing goes to her memory unless you save."),
-      this._btn("Start the talk", "primary", go, "fireside-start"),
+      wait, start,
       this._btn("Cancel", "", () => this._closeMenu(), "cancel"));
     a.focus();
   }
 
   // The household's own names, from the console's local settings. A field
-  // someone has typed in meanwhile stays as it is.
+  // someone has typed in meanwhile stays as it is. False: the server doesn't
+  // have this mode.
   async _firesideNames(inputs) {
     const before = inputs.map(i => i.value);
     try {
       const r = await fetch(this._voiceUrl + "/fireside/names", {credentials: "same-origin"});
       const names = r.ok ? (await r.json()).names : null;
-      if (!Array.isArray(names) || inputs.some((el, i) => el.value !== before[i])) return;
-      inputs.forEach((el, i) => { el.value = String(names[i] || ""); });
-    } catch {}
+      if (!Array.isArray(names)) return false;
+      if (inputs.every((el, i) => el.value === before[i])) {
+        inputs.forEach((el, i) => { el.value = String(names[i] || ""); });
+      }
+      return true;
+    } catch { return false; }
   }
 
   _firesideStart(names) {

@@ -706,7 +706,8 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     while she talks. Lines heard while she's audible don't feed the classifier (echo), but
     naming her still works.
   - **Fireside mode** (Alice sits in on a talk between people, inside the chat): "who's here?" sheet
-    (two names from `ALICE_CONSOLE_FIRESIDE_NAMES`, default Person A / Person B) → Start.
+    (two names from `ALICE_CONSOLE_FIRESIDE_NAMES`, default Person A / Person B; Start waits for that
+    answer, so a new page never talks to a console from before the mode) → Start.
     **Silent by default.** The diarized talk stays
     in this tab (one "Your talk · not saved" block). Alice gets a turn only when (a) a line is
     spoken *to* her ("Alice, …", "…, Alice?", not "ask Alice to…"; `firesideAddressed`), **Ask**,

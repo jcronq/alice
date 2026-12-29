@@ -138,6 +138,25 @@ def test_toolbar_never_overlaps(page, width):
                 assert m["stopColor"] != m["endColor"]
 
 
+@pytest.mark.parametrize("known", [False, True])
+def test_fireside_waits_for_a_server_that_has_it(page, known):
+    """A console from before this mode would keep the clips: no start there."""
+    got = page.evaluate("""async (known) => {
+      const ac = document.querySelector('#ac'), real = window.fetch; let started = null;
+      const start = ac._firesideStart; ac._firesideStart = (n) => { started = n; };
+      window.fetch = async () => new Response(JSON.stringify({names: ['Pat', 'Sam']}), {status: known ? 200 : 404});
+      ac._voiceUrl = ac._voiceUrl || '/api/voice';
+      ac._firesideSetupSheet();
+      const btn = ac.shadowRoot.querySelector('[data-action="fireside-start"]');
+      const before = btn.disabled;
+      await new Promise(r => setTimeout(r, 50));
+      const text = btn.parentNode.textContent;
+      btn.click();
+      window.fetch = real; ac._firesideStart = start; ac._closeMenu();
+      return {before, started, told: text.includes("isn't available right now")}; }""", known)
+    assert got == {"before": True, "started": ["Pat", "Sam"] if known else None, "told": not known}
+
+
 def test_stop_tap_target_and_end_toast(page):
     """Tapping the label area while speaking stops playback; End shows an
     Undo toast (no blocking confirm)."""
