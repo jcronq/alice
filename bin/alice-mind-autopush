@@ -30,6 +30,9 @@ SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
 # (bin/_autopush_push_backlog.py). Never blocks: no locks are taken here.
 # Design: cortex-memory/research/2026-12-22-autopush-push-failure-blind-spot.md
 push_backlog() {
+    # A mind without a remote lives on this machine only. That is how a new
+    # install starts, so it is no fault and says nothing.
+    [[ -n "$(git remote)" ]] || return 0
     local ahead push_out push_rc=0
     git fetch -q 2>/dev/null || echo "auto-push: fetch failed — counting vs last-known upstream" >&2
     ahead=$(git rev-list --count '@{u}..HEAD' 2>/dev/null) \
@@ -113,12 +116,33 @@ if git diff --quiet \
     exit 0
 fi
 
-# Pull with rebase first so we don't race a manual push from elsewhere.
-# --autostash handles the uncommitted changes we're about to commit.
-git pull --rebase --autostash 2>&1 || {
-    echo "auto-push: pull --rebase failed — leaving working tree alone" >&2
-    exit 1
+# Somebody is in the middle of a merge or rebase here. `git add -A` would mark
+# their conflicts as solved, so leave everything as it is.
+unfinished() {
+    local f
+    for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
+        [[ ! -e "$(git rev-parse --git-path "$f")" ]] || return 0
+    done
+    [[ -n "$(git ls-files --unmerged)" ]]
 }
+if unfinished; then
+    echo "auto-push: a merge or rebase is unfinished — leaving working tree alone" >&2
+    exit 1
+fi
+
+# Pull with rebase first so we don't race a manual push from elsewhere.
+# --autostash handles the uncommitted changes we're about to commit. If it
+# fails (no network, a conflict), commit here anyway: push_backlog tries again
+# every tick and raises the alarm if that goes on.
+if git rev-parse -q --verify '@{u}' >/dev/null 2>&1 \
+   && ! git pull --rebase --autostash 2>&1; then
+    echo "auto-push: pull failed — committing locally, will try again" >&2
+    # A conflict leaves the rebase open. It is ours, so undo it.
+    if unfinished && ! git rebase --abort; then
+        echo "auto-push: could not undo the pull — leaving working tree alone" >&2
+        exit 1
+    fi
+fi
 
 # Acquire per-file locks on dirty tools/*.py files before staging.
 # Rationale: worker subagents editing tools/*.py acquire an exclusive
