@@ -1,0 +1,94 @@
+"""Listening sounds (backend/listening.py): off unless voice.json names the person who is
+signed in, and only the console's conversation mode knows of them."""
+from __future__ import annotations
+
+import importlib
+import json
+import re
+import sys
+import wave
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_ROOT / "apps" / "alice-console"))
+
+try:
+    voice = importlib.import_module("backend.voice")
+    listening = importlib.import_module("backend.listening")
+except ImportError as e:
+    pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
+
+MADE = json.loads((listening.FOLDER / "sounds.json").read_text())
+
+
+@pytest.fixture
+def get(tmp_path, monkeypatch):
+    monkeypatch.setattr(voice, "SETTINGS_FILE", tmp_path / "voice.json")
+    monkeypatch.setattr(voice, "_current_voice", None)
+    monkeypatch.setattr(voice, "_lang_cache", None)
+
+    def ask(settings=None, person="jason", path=""):
+        if settings is not None:
+            voice.SETTINGS_FILE.write_text(settings if isinstance(settings, str) else json.dumps(settings))
+        monkeypatch.setattr(voice, "_current_voice", None)
+        monkeypatch.setattr(voice, "_lang_cache", None)
+        app = FastAPI()
+        app.include_router(listening.build_router(
+            lambda: {"p": person}, lambda url: _ROOT / "web_components/alice_chat/src" / url.rsplit("/", 1)[1], lambda p: "v1"))
+        return TestClient(app).get("/api/voice/listening" + path)
+
+    return ask
+
+
+ON = {"tts_voice": MADE["voice"], "listening_sounds": {"for": ["jason"]}}
+
+
+def test_on_for_him_alone(get):
+    r = get(ON).json()
+    assert r["people"] == ["jason"] and r["module"] == "/shared/alice-chat/listening-sounds.js?v=v1"
+    kinds = {s["kind"] for s in r["sounds"]}
+    assert kinds == {"mm-hm", "mm", "hm", "breath"}
+    assert get(ON, "katie").json() == {} and get(ON, "").json() == {}
+
+
+@pytest.mark.parametrize("settings", [
+    None, "not json", [], {}, {"tts_voice": MADE["voice"]},
+    {**ON, "listening_sounds": True}, {**ON, "listening_sounds": {"for": "jason"}}, {**ON, "listening_sounds": {"for": []}},
+    {**ON, "tts_voice": "bf_emma"}, {**ON, "stt_lang": "de"},
+])
+def test_off_otherwise(get, settings):
+    assert get(settings).json() == {}
+
+
+def test_rejected_sounds_stay_out(get):
+    r = get({**ON, "listening_sounds": {"for": ["jason"], "without": ["mm-2", "breath-1"]}}).json()
+    assert not {"mm-2", "breath-1"} & {s["id"] for s in r["sounds"]} and len(r["sounds"]) == 10
+
+
+def test_the_files(get):
+    for s in MADE["sounds"]:
+        r = get(ON, path=f"/{s['id']}.wav")
+        assert r.status_code == 200 and r.headers["content-type"] == "audio/wav"
+        with wave.open(str(listening.FOLDER / f"{s['id']}.wav")) as w:
+            assert abs(w.getnframes() / w.getframerate() * 1000 - s["ms"]) <= 1 and s["ms"] <= 650
+    assert get(ON, path="/nothing.wav").status_code == 404
+    assert get(ON, path="/..%2Fstt-selftest.wav").status_code == 404
+    kinds = [s["kind"] for s in MADE["sounds"]]
+    assert all(kinds.count(k) >= 3 for k in listening.USED)
+
+
+def test_only_conversation_mode_knows_of_them():
+    """Calls (private or not), table and counselor mode have no way to them."""
+    backend = _ROOT / "apps/alice-console/backend"
+    for f in [*backend.glob("calls/*"), backend / "stream_stt.py", backend / "voice.py"]:
+        if f.is_file():
+            assert "listening-sounds" not in f.read_text() and "listening_sounds" not in f.read_text(), f
+    js = (_ROOT / "web_components/alice_chat/src/alice-chat.js").read_text()
+    makers = re.findall(r"^  (?:async )?(_\w+)\([^\n]*\{$|(new ListeningSounds)", js, re.M)
+    at = [i for i, m in enumerate(makers) if m[1]]
+    assert len(at) == 1 and makers[at[0] - 1][0] == "_convSounds"
+    assert js.count("this._convSounds(") == 1

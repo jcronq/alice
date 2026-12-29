@@ -5513,6 +5513,7 @@ export class AliceChatElement extends HTMLElement {
     // it once Alice is done.
     // Conversation mode never closes the mic for playback (barge-in).
     if (conv) this._convDispatch({type: "tts_started"});
+    if (conv && conv.sounds && conv.unheard.size && conv.tm.alice.state === "speaking") conv.sounds.answerSoon();
     else if (this._listen) { if (this._listen.pauseForPlay) this._lsnPauseMic(); }
     else if (!this._rec && navigator.audioSession) this._releaseMic();
     this._speakingNow = true;
@@ -5541,6 +5542,7 @@ export class AliceChatElement extends HTMLElement {
           };
           const onPlaying = () => {
             this._convFirstAudio(res);
+            if (conv && conv.sounds) conv.sounds.answer();
             if (conv && !item.check) conv.unheard.clear();      // he hears the answer to it
           };
           a.addEventListener("ended", done);
@@ -5672,7 +5674,21 @@ export class AliceChatElement extends HTMLElement {
     try { if (this._turnDebugEl) this._turnDebugEl.hidden = localStorage.getItem(TM_DEBUG_KEY) !== "1"; } catch {}
     this._convOpenMic();
     this._convOpenStream(c);
+    this._convSounds(c);
     this._emit("alice-chat-conversation", {on: true});
+  }
+
+  // Small listening sounds ("mm-hm"), only where the console has switched them on for this
+  // person (listening-sounds.js, which says all there is to know about them).
+  async _convSounds(c) {
+    if (!this._voiceUrl) return;
+    try {
+      const r = await fetch(this._voiceUrl + "/listening", {credentials: "same-origin"});
+      const set = r.ok ? await r.json() : {};
+      if (!set.module) return;
+      const {ListeningSounds} = await import(new URL(set.module, location.href).href);
+      if (this._conv === c) c.sounds = new ListeningSounds(set, () => this._mic && this._mic.ctx);
+    } catch {}
   }
 
   // ── streaming STT (word mode, backend/stream_stt.py) ──
@@ -5723,6 +5739,7 @@ export class AliceChatElement extends HTMLElement {
       if (!s || s.id !== m.id) return;
       s.partials += 1;
       s.lastPartialAt = performance.now();
+      if (c.sounds) m = c.sounds.words(m, s);
       const ev = tmPartialEvent(m, s);
       if (ev.spans.length) c.lastEndAt = ev.spans[ev.spans.length - 1][1];
       this._convDispatch(ev);
@@ -5732,6 +5749,7 @@ export class AliceChatElement extends HTMLElement {
       c.finals.delete(m.id);
       clearTimeout(f.timer);
       const res = voiceResult(m.result || {});
+      if (c.sounds) res.text = c.sounds.final(res.text, m.id);
       this._convClipResult(c, f.start, res, res.speechS != null ? res.speechS * 1000 : f.speechMs, {words: true});
     } else if (m.type === "error") {
       const f = c.finals.get(m.id);
@@ -6137,6 +6155,7 @@ export class AliceChatElement extends HTMLElement {
     const c = this._conv;
     if (!c) return;
     for (const t of c.timers) clearTimeout(t);
+    if (c.sounds) c.sounds.close();
     // Never lose a heard utterance on the way out: what's transcribed goes.
     const u = c.tm.utt;
     if (c.ws) { const ws = c.ws; c.ws = null; try { ws.close(); } catch {} }
@@ -6255,6 +6274,7 @@ export class AliceChatElement extends HTMLElement {
       maxMs: words ? Infinity : tent ? CONV_TENTATIVE_CUT_MS : undefined,
       endSilenceMs: !words && tent ? CONV_TENTATIVE_END_SILENCE_MS : undefined});
     c.vad = st;
+    if (c.sounds) c.sounds.frame(c.tm, st, chunk, frameMs, {talking: this._speakingNow || !!this._speakQ.length, noisy: tmNoisy(c.tm)});
     if (words) { this._convPcmWords(c, mic, chunk, st, event); return; }
     if (event === "start") {
       const preroll = c.ring.reduce((a, x) => a + x.length, 0);
@@ -6363,6 +6383,7 @@ export class AliceChatElement extends HTMLElement {
     else if (res && noise) this._clipOutcome(res, "dropped", res.noise ? "noise" : "empty");
     if (res && !noise) c.clipRes.set(at, res);
     const who = tmSpeakerOf(sp);
+    if (c.sounds && !noise) c.sounds.who(who);
     this._convDispatch({type: "clip_transcribed", capture_start: at, text: noise ? "" : text, noise,
       speaker: who.speaker, confidence: who.confidence, token: res && res.voiceToken,
       clip: res && res.clipId,
