@@ -13,4 +13,33 @@ set -e
 export PYTHONPATH=/home/alice/alice/src
 export PYTHONUNBUFFERED=1
 
-exec s6-setuidgid alice /opt/alice-venv/bin/python -m viewer.main
+# Switched off in model.yml (`viewer.enabled: false`): the viewer would exit 0
+# at once, and s6 restarts a longrun after any exit, clean or not: one Python
+# start per second, forever. So wait here and look again, like
+# alice-memory-worker does; switching it back on needs no manual step. Anything
+# but a literal `false`, errors included, means enabled (as in _viewer_disabled
+# in src/viewer/main.py and in sandbox/healthcheck.sh).
+PY="${ALICE_VIEWER_PYTHON:-/opt/alice-venv/bin/python}"
+MODEL_YML="${ALICE_MIND:-/home/alice/alice-mind}/config/model.yml"
+
+viewer_enabled() {
+    "$PY" - "$MODEL_YML" 2>/dev/null <<'PYEOF' || echo 1
+import sys
+try:
+    import yaml
+    with open(sys.argv[1]) as f:
+        v = (yaml.safe_load(f) or {}).get("viewer") or {}
+    print("0" if v.get("enabled", True) is False else "1")
+except Exception:
+    print("1")
+PYEOF
+}
+
+said=""
+while [ "$(viewer_enabled)" = "0" ]; do
+    [ -n "$said" ] || echo "alice-viewer: switched off in model.yml, waiting"
+    said=1
+    sleep "${ALICE_VIEWER_RECHECK_S:-60}"
+done
+
+exec s6-setuidgid alice "$PY" -m viewer.main
