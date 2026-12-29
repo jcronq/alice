@@ -42,7 +42,7 @@ from . import quick
 from .answer import Answer, sentences
 from .pair import BROKEN, FIRST_S, MAX_LINES, NOTHING, Pair, Writing, sentences_of
 from .phrases import ELSEWHERE
-from .private import SAID, TEXT_IT, spoken
+from .private import SAID, TEXT_IT, said
 
 if TYPE_CHECKING:
     from .session import Call
@@ -179,7 +179,7 @@ class Draft(Writing):
         self._sounds.put_nowait(s)
 
     async def _deltas(self) -> Any:
-        if self.to.known.may_text and spoken(self.to.last.words) == "in":
+        if self.to.known.may_text and said(self.to.last.words) == "on":
             yield TEXT_IT                      # no model decides what is said to that
             return
         async for d in self._duo._call._deps.quick(

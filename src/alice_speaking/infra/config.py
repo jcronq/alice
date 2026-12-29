@@ -159,7 +159,7 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         "allow": [],
         # After a call she writes them what was decided and what is open.
         "minutes": True,
-        # Ids of those who can make one call private by texting her "earbuds in".
+        # Ids of those whose calls are private until they say that somebody is there.
         "private": [],
         # She says so shortly before, then hangs up.
         "max_minutes": 60,
