@@ -21,6 +21,8 @@ import tts  # noqa: E402
 
 RATE = 16000
 LIKE = r"(?:alice|ellis|elis|allis|alis|alys|ellice|alyss|alas|allies|callous|alice's)"
+# What the recogniser writes for the last word of other phrases, for the comparison with models one can download.
+OTHERS = {"Alexa": r"(?:alexa|alexia|alexis|alex)", "Okay Nabu": r"n[aeo][bv]+[a-z]*"}
 PAD = 8000
 
 
@@ -95,10 +97,10 @@ def main():
                     c.update(off=c["off"] + cut, n=c["n"] - cut)
                     y, ws = y[cut:], [(w, s - cut / RATE, e - cut / RATE) for w, s, e in ws[k + 1 :]]
                 c["heard"], c["span"] = " ".join(w for w, _, _ in ws), None
-                hits = [i for i, w in enumerate(ws) if re.fullmatch(LIKE, re.sub(r"[^a-z']", "", w[0].lower()).strip("'"))]
+                hits = [i for i, w in enumerate(ws) if re.fullmatch(OTHERS.get(a.phrase, LIKE), re.sub(r"[^a-z']", "", w[0].lower()).strip("'"))]
                 if hits and (c.get("kind") in ("alone", "to", "about") or "alice" in c.get("words", [])):
                     i = hits[0]
-                    start = ws[i - 1][1] if a.phrase == "Hey Alice" and i else ws[i][1]
+                    start = ws[i - 1][1] if " " in a.phrase and i else ws[i][1]
                     end = s_end(y, int(ws[i][2] * RATE) - PAD)
                     c["span"] = [max(0, int(start * RATE) - PAD - 1280), end]
                     good += 1
