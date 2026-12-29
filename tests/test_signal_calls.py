@@ -782,6 +782,38 @@ def test_an_answer_on_somebody_elses_thread_names_the_message(alice, site, post,
     assert "in_reply_to" not in post("--thread", "partner", "Hello")
 
 
+@pytest.mark.parametrize("thread", [None, "partner"])
+@pytest.mark.parametrize("console", [True, False])
+def test_what_she_posts_while_she_speaks_is_only_written(alice, site, post, folder, thread, console):
+    """An address belongs in the chat and not in his ear. Without the console nobody speaks
+    for her, and then it is an answer like any other."""
+    server.handle_chat(site, {"key": "k", "text": "what is her address", "input": "voice", "voice_mode": "conversation",
+                              **({"thread": thread} if thread else {})})
+    [f] = site.surface_dir.glob("*.md")
+    doc = f.read_text()
+    f.unlink()
+    alice.turn_runner._chat_status_dir = site.status_dir
+
+    got = []
+
+    async def turn_(*_a, **_kw):
+        got.append(post(*(["--thread", thread] if thread else []), "anna@example.org"))
+        return ""
+
+    async def go():
+        alice.turn_runner.run_turn = turn_
+        path = alice._surface_watcher.surface_dir / "x-status-chat.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(doc)
+        async with (Console(folder, {"why": "said", "heard": ""}) if console else contextlib.AsyncExitStack()):
+            await dispatch.handle_surface(alice, SurfaceEvent(path))
+            await asyncio.gather(*alice._calls._tasks)
+
+    asyncio.run(go())
+    [row] = got
+    assert row["in_reply_to"] and (row["kind"], row.get("written")) == (("status", True) if console else ("reply", None))
+
+
 def test_an_answer_names_a_message_that_joined_the_turn(site, post):
     def begin(tid, at):
         w = chat_status.ChatStatusWriter(site.status_dir, tid)
@@ -1092,6 +1124,16 @@ def test_behind_the_quick_one_she_guides(phone, folder):
     asyncio.run(go())
 
 
+def test_staying_silent_is_shown_and_handled(phone, folder):
+    async def go():
+        async with Console(folder):
+            await phone(lambda on, _k: write(on, "a1", "…"), more="voice_mode: conversation\n")
+            assert [r["text"] for r in phone.chat()] == ["…"] and "answered by voice" in phone.handled()["a.md"]
+            assert "missed_reply" not in phone.events
+
+    asyncio.run(go())
+
+
 def test_a_typed_message_is_answered_as_always(phone, folder):
     async def act(on, kernel):
         assert on is None and not kernel.spec.stream_partial and "your own thought" in kernel.prompt
@@ -1278,6 +1320,74 @@ def test_a_message_they_have_added_to_gets_no_turn_of_its_own(phone, alice, fold
     asyncio.run(go())
 
 
+def test_a_message_nothing_carries_on_is_answered_after_all(phone, alice, folder, tmp_path, monkeypatch):
+    """In the browser she stops as soon as he is heard again. If he then says nothing after all,
+    or closes the page, his last message was lost: no turn, no answer, not even a late one."""
+    monkeypatch.setattr(calls_module, "STILL_TALKING_S", 0.3)
+    ran, talk = [], "voice_mode: conversation\n"
+    alice._calls._chat_dir = lambda: tmp_path / "chat"
+
+    def say_in_chat(at, text):
+        with (tmp_path / "chat" / ".chat.jsonl").open("a") as fh:
+            fh.write(json.dumps({"from": "owner", "at": at, "text": text}) + "\n")
+
+    async def act(on, kernel):
+        ran.append(kernel.prompt)
+        await write(on, "a1", "Yes.")
+
+    async def interrupted(on, kernel):
+        say(folder, op="cut", at="T4")
+        await kernel.interrupted.wait()
+
+    async def go():
+        alice._calls.listen()
+        surfaces = alice._surface_watcher.surface_dir
+        async with Console(folder, {"why": "said", "heard": ""}) as c:
+            c.cut.set()
+            # Two messages while she was busy; the second carries the first, nothing the second.
+            say_in_chat("T1", "is the door locked")
+            say_in_chat("T2", "and the garage")
+            for at in ("T1", "T2"):
+                say(folder, op="cut", at=at)
+            await asyncio.sleep(0.1)
+            surfaces.mkdir(parents=True, exist_ok=True)
+            # In the notes, what was said before; under them the chat, where everything stands anyway.
+            (surfaces / "2-status-chat.md").write_text(
+                FRONT.format(at="T2", more=talk) + "\n(They said this just before, and you haven't answered it yet. "
+                "Give one answer:)\nis the door locked\nand the garage\n\nAttachments\n  none\n")
+            await phone(act, name="1-status-chat.md", at="T1", more=talk)
+            assert ran == [] and "they said more" in phone.handled()["1-status-chat.md"]
+            second = SurfaceEvent(surfaces / "2-status-chat.md")
+            await dispatch.handle_surface(alice, second)
+            assert ran == [] and second.path.exists()              # he may be talking still
+            await asyncio.sleep(0.4)
+            await phone(act, name="2-status-chat.md", at="T2", more=talk)
+            assert len(ran) == 1 and phone.chat()[-1]["in_reply_to"] == "T2"
+            assert "surface_answered_after_all" in phone.events
+
+            # The same if her turn on it had begun already.
+            say_in_chat("T4", "what about the lights")
+            c.result = {"why": "cut", "heard": ""}
+            await phone(interrupted, name="4-status-chat.md", at="T4", more=talk)
+            assert (surfaces / "4-status-chat.md").exists() and len(ran) == 1
+            c.result = {"why": "said", "heard": ""}
+            await asyncio.sleep(0.4)
+            await phone(act, name="4-status-chat.md", at="T4", more=talk)
+            assert len(ran) == 2 and "4-status-chat.md" in phone.handled()
+
+            # Heard in part, then cut off: that was an answer.
+            say_in_chat("T5", "tell me a story")
+            with (tmp_path / "chat" / ".chat.jsonl").open("a") as fh:
+                fh.write(json.dumps({"from": "alice", "at": "x", "in_reply_to": "T5", "text": "Once …"}) + "\n")
+            say(folder, op="cut", at="T5")
+            await asyncio.sleep(0.4)
+            await phone(act, name="5-status-chat.md", at="T5", more=talk)
+            assert len(ran) == 2 and "they said more" in phone.handled()["5-status-chat.md"]
+        alice._calls.close()
+
+    asyncio.run(go())
+
+
 def test_what_joins_from_the_keyboard_is_answered_in_writing(phone, alice, folder):
     async def act(on, kernel):
         await write(on, "a1", "Let me see.")
@@ -1372,3 +1482,8 @@ def test_the_image_and_the_prompts_agree_on_where_they_are(site):
         assert "alice-tools" not in text
     for name in ("status-chat", "status-reply"):
         assert os.access(ROOT / "bin" / name, os.X_OK)
+
+
+def test_she_knows_that_it_is_the_console_and_not_the_phone():
+    assert "conversation mode" in server.spoken_over_note("Jason", {"place": "console"}, True)
+    assert server.spoken_over_note("Jason", {}, True) == server.spoken_over_note("Jason", {"place": "console"}, False) == ""

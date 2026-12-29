@@ -42,7 +42,7 @@ from . import quick
 from .answer import Answer, sentences
 from .pair import BROKEN, FIRST_S, MAX_LINES, NOTHING, Pair, Writing, sentences_of
 from .phrases import ELSEWHERE
-from .private import SAID, TEXT_IT, spoken
+from .private import SAID, TEXT_IT, said
 
 if TYPE_CHECKING:
     from .session import Call
@@ -179,7 +179,7 @@ class Draft(Writing):
         self._sounds.put_nowait(s)
 
     async def _deltas(self) -> Any:
-        if self.to.known.may_text and spoken(self.to.last.words) == "in":
+        if self.to.known.may_text and said(self.to.last.words) == "on":
             yield TEXT_IT                      # no model decides what is said to that
             return
         async for d in self._duo._call._deps.quick(
@@ -221,6 +221,7 @@ class Duo(Pair):
         self._call = call
         self._about = quick.about(call._deps.about_her())
         self._about_us = ""                    # in private mode: their own page
+        self.tail = self.jobs = ""             # …and what they said last, and what she is working on
         self.in_chat = False
         self.lines: list[Line] = []
         self.plain: set[int] = set()           # turns the big one answers by herself
@@ -240,6 +241,7 @@ class Duo(Pair):
         self._spoke_at = 0.0                   # when the big one last had something said
         self._posted_at = 0.0
         self._notes: set[asyncio.Task] = set()
+        self._wrote: set[int] = set()          # turns with something in the chat
         self._in_chat: set[str] = set()        # her answers that are there, or on their way
 
     def start(self, first: str) -> None:
@@ -530,6 +532,7 @@ class Duo(Pair):
                   if s.text.strip() not in begun]
         known = quick.Known(
             name=call.who.name, about=self._about_us if call.private and self._about_us else self._about, page=self.page, page_age=now - self._page_at,
+            tail=self.tail if call.private else "", jobs=self.jobs if call.private else "",
             in_chat=self.in_chat, busy_with=list(self.owed.values()), coming=coming,
             cut_off=[l.text for l in last[since:] if l.broken_off and (l.said or l.by == "big" and l.sounded)
                      and l.text not in coming], hint=hint, company=not call.private and self._may_be_silent(lines),
@@ -620,6 +623,11 @@ class Duo(Pair):
         self._skip -= w["turns"]
         return w["turns"]
 
+    def wrote(self, turn: int) -> None:
+        """The big one has put something in the chat in her turn on this."""
+        self.in_chat = True
+        self._wrote.add(turn)
+
     def answers(self, a: Answer) -> None:
         """She answers by herself, as without the quick one."""
         self.began(a.turn)
@@ -634,7 +642,7 @@ class Duo(Pair):
 
     async def _noted(self, l: Line) -> None:
         await asyncio.sleep(POLL_S)            # the sound has just been stopped; how far did it get?
-        text = l.written(l.heard)
+        text = l.written(l.heard) or ("…" if "QUIET" in l.marks else "")      # she heard it, and stayed silent
         if not text or l.answer.id in self._in_chat:
             return
         self._in_chat.add(l.answer.id)
@@ -719,7 +727,7 @@ class Duo(Pair):
         asked = max((l.since for l in self.lines if l.by == "them" and l.turn in promised), default=0.0)
         if promised and not said and self._spoke_at < asked and not self._call.ended:
             log.warning("calls: the big one said nothing about something that was promised")
-            self._call.say(instead)
+            self._call.say(ELSEWHERE if turns & self._wrote else instead)
 
     def _floor_is_free(self) -> bool:
         call = self._call

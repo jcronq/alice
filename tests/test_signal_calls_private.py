@@ -86,7 +86,7 @@ def test_a_private_turn_is_like_one_in_the_direct_chat(phone, owner, folder, qui
         async with Alone(folder, {"private": True, "real": real}):
             k = await phone(act, more=CALL + quick)
         assert seen == {"notes": True, "private": True, "audience": soul.Audience("person", "owner", True)}
-        assert "OWN PAGE" in k.prompt and "PUBLIC PAGE" not in k.prompt and "PRIVATE MODE IS ON" in k.prompt
+        assert "OWN PAGE" in k.prompt and "PUBLIC PAGE" not in k.prompt and "THIS CALL IS PRIVATE" in k.prompt
         assert SECRET in k.prompt                               # what the console has told her
         assert [r["text"] for r in phone.chat() if r["from"] == "alice"] == [SAID]
         assert "marzipan" not in "".join(phone.handled().values())
@@ -106,8 +106,8 @@ def test_anything_but_a_clear_yes_is_careful(phone, owner, folder, taken, quick)
         async with Alone(folder, taken):
             k = await phone(act, more=CALL + quick)
         assert seen == {"notes": False, "private": False, "audience": soul.PUBLIC}
-        assert "PUBLIC PAGE" in k.prompt and "PRIVATE MODE" not in k.prompt and "marzipan" not in k.prompt
-        assert 'they text "earbuds in"' in k.prompt and ("until a moment ago" in k.prompt) is ("was_private" in taken)
+        assert "PUBLIC PAGE" in k.prompt and "CALL IS PRIVATE" not in k.prompt and "marzipan" not in k.prompt
+        assert 'somebody else is there. Say nothing' in k.prompt and ("until a moment ago" in k.prompt) is ("was_private" in taken)
 
     asyncio.run(go())
 

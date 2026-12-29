@@ -46,6 +46,8 @@ CASES = {
     "bullets_final": "The plan is simple, Jason:\n- Pull the branch\n- Run the tests",
     "code": "Run this one:\n```bash\ndocker ps\n```\nThen tell me what it says.",
     "prose": "The lights are off. I turned on the porch light too, since it's getting dark.",
+    "address": "Her address is sam@example.org. The page is www.example.com. That's it.",
+    "dots": "…",
 }
 
 
@@ -114,3 +116,10 @@ def test_plain_prose_streams_sentences(out):
 
 def test_is_block_line(out):
     assert out["block"] == [True, True, True, True, True, False, True, False]
+
+
+def test_an_address_stays_in_one_piece_and_dots_are_silent():
+    out = _run()
+    assert [i["text"] for i in out["address"]["items"]] == [
+        "Her address is sam@example.org.", "The page is www.example.com.", "That's it."]
+    assert out["dots"]["items"] == []

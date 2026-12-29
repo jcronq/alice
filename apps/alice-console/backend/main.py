@@ -3979,9 +3979,12 @@ def _status_trace_finished(t: dict[str, Any], now: float | None = None) -> bool:
 
 
 def _parse_iso_ts(s: Any) -> float | None:
+    """The console runs on Python 3.10, whose ``fromisoformat`` takes neither ``Z`` nor an
+    offset without a colon. His messages are stamped ``-0500``, Alice's ``-05:00``."""
+    text = re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", re.sub(r"Z$", "+00:00", str(s)))
     try:
-        return datetime.fromisoformat(str(s)).timestamp()
-    except ValueError:
+        return datetime.fromisoformat(text).timestamp()
+    except (ValueError, OverflowError):
         return None
 
 
@@ -4884,27 +4887,25 @@ async def _parse_chat_post(
             str(body.get("voice_token") or "")[:64] or None)
 
 
-def _chat_sort_key(row: dict[str, Any]) -> tuple[float, int]:
-    """Parse ``at`` for sort order; fall back to end-of-list on garbage."""
+def _chat_ts(row: dict[str, Any]) -> float | None:
     at = row.get("at")
-    if isinstance(at, (int, float)):
-        return (float(at), 0)
-    if isinstance(at, str):
-        try:
-            return (datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp(), 0)
-        except Exception:
-            pass
-    return (float("inf"), 0)
+    return float(at) if isinstance(at, (int, float)) else _parse_iso_ts(at)
 
 
 def _sort_messages_chrono(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Chronological (oldest-first). status-site already emits in order,
     but an upstream pagination tweak that reversed the slice would
     silently reorder the thread — cheap belt-and-braces so the UI's
-    append-only render stays correct."""
-    out = list(msgs or [])
-    out.sort(key=_chat_sort_key)
-    return out
+    append-only render stays correct. A row without a readable time stays
+    behind the one it followed: moving all of them to the end once put
+    everything he had said below everything she had."""
+    out, last = [], float("-inf")
+    for m in msgs or []:
+        ts = _chat_ts(m)
+        last = last if ts is None else ts
+        out.append((last, m))
+    out.sort(key=lambda x: x[0])
+    return [m for _, m in out]
 
 
 # status-site returns attachment ``url`` fields like ``/chat-upload/<date>/<file>``,
@@ -6789,6 +6790,21 @@ def _own_soul_page(person: str) -> str:
     return _public_soul_page()
 
 
+async def _lately(who: Any, before: float) -> tuple[str, str]:
+    """For the quick one on a private call: the last messages between her and them, and her jobs."""
+    from .calls.tail import tail
+
+    said = await asyncio.to_thread(tail, _chat_log_of(who.thread), ALICE_MIND / "inner/state/speaking-turns.jsonl",
+                                   who.signal, who.name, before=before)
+    jobs = ""
+    if who.thread is None:                     # they are the owner's
+        with contextlib.suppress(Exception):   # the status page may be restarting
+            view = _nav.activity_view(await asyncio.wait_for(_NAV_ROUTER.snapshot(), 3))
+            jobs = "\n".join(f"- {' '.join(w['title'].split())[:100]}" + (f" (for {w['age_seconds'] // 60} min)" if w["age_seconds"] else "")
+                             for w in view["workers"][:12])
+    return said, jobs
+
+
 async def _post_call_message(text: str, thread: str | None, client_id: str, about: dict) -> None:
     who, about = about.get("who") or {}, {k: v for k, v in about.items() if k != "who"}
     if not await _calls_known():           # it can be restarted during a call, too
@@ -6817,7 +6833,7 @@ async def _start_calls() -> None:
         return
     _CALLS = bridge = Bridge(CALLS_DIR, Deps(
         post=_post_call_message, chat_log=_chat_log_of, server_ready=_calls_known, live=_live_answer,
-        quick_ready=_quick_known, about_her=_public_soul_page, about_us=_own_soul_page,
+        quick_ready=_quick_known, about_her=_public_soul_page, about_us=_own_soul_page, lately=_lately,
     ))
     _PUSH.heard = bridge.heard
     _CALLS_TASK = asyncio.create_task(bridge.run())
@@ -6829,6 +6845,17 @@ async def _stop_calls() -> None:
         _CALLS_TASK.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await _CALLS_TASK
+
+
+# Conversation mode by the same engine (backend/conversation/). Does nothing for somebody it
+# isn't switched on for in voice.json.
+try:
+    from .conversation import door as _conversation
+except ImportError as e:                        # a console without the voice stack
+    log.info("conversation: not available (%s)", e)
+else:
+    app.include_router(_conversation.build_router(
+        require_session, lambda s: _chat_thread(s) or None, lambda: _CALLS))
 
 
 # A text conversation for local apps (backend/text_talk/). Does nothing until Alice's

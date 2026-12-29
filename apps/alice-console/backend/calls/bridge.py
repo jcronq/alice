@@ -29,7 +29,6 @@ from .phrases import Phrases, ring_back
 from .private import Texts
 from .session import ELSEWHERE, PATHS, Call, Caller, Deps
 from .signal_cli import SignalCli, SignalError
-from .voices import Voices
 
 log = logging.getLogger("alice-console.calls")
 
@@ -79,7 +78,9 @@ class Bridge:
         self._policy: Policy | None = None
         self.call: Call | None = None
         self._last: Call | None = None         # this one or the one before
+        self.talks: dict[str, Call] = {}       # person → their conversation in the console (backend/conversation)
         self._before: deque[set[str]] = deque(maxlen=5)    # the times of what was said on the last calls
+        self._asked: Call | None = None        # what her running turn is about
         self._seen: set[int] = set()
         self._signal = SignalCli(folder / "signal-cli.sock", self.on_event, self._tidy, self._lost)
         self._tasks: set[asyncio.Task] = set()
@@ -92,7 +93,7 @@ class Bridge:
         self._preparing: asyncio.Task | None = None
         self._rang_back: dict[str, float] = {}
         self._quick_ok = False                 # does the status page know about the quick one?
-        self._texts = Texts()                  # who has texted that they have earbuds in
+        self._texts = Texts()                  # who has texted, before a call, that it isn't private
 
     # ── on and off ──
 
@@ -105,10 +106,11 @@ class Bridge:
                     await self._open()
                 elif self._policy is None and self._listening is not None:
                     await self._close("calls_switched_off")
-                elif self.call is not None and self.call.who.id not in self._policy.people:
-                    self.call.over("no_longer_allowed")
-                elif self.call is not None and not self._policy.people[self.call.who.id].private:
-                    self.call.careful("switched off")
+                for c in self._live() if self._policy is not None else []:
+                    if c.who.id not in self._policy.people:
+                        c.over("no_longer_allowed")
+                    elif not self._policy.people[c.who.id].private:
+                        c.careful("switched off")
                 if self._listening is not None:
                     await self._keep_socket()
                 await self._look_for_quick()
@@ -193,8 +195,8 @@ class Bridge:
             log.warning("calls: no bridge.sock (%s)", type(e).__name__)
 
     async def _close(self, why: str) -> None:
-        if self.call is not None:
-            self.call.over(why)
+        for c in self._live():
+            c.over(why)
         if self._tasks:                        # calls hang up through signal-cli, so before it goes
             await asyncio.wait(self._tasks, timeout=10)
         if self._server is not None:
@@ -217,12 +219,14 @@ class Bridge:
     async def _tidy(self) -> None:
         """Just connected: end calls nobody is attending to (left over from a
         console that crashed) and remove their sockets."""
+        # Looked for first: one that is made from now on belongs to a call that is just beginning.
+        old = list(self._folder.glob("call-*.sock"))
         for c in await self._signal.request("listCalls") or []:
             if self.call is None or c.get("callId") != self.call.call_id:
                 log.info("calls: ending a call left over from before")
                 await self._quietly("hangupCall", c.get("callId"))
         if self.call is None:
-            for p in self._folder.glob("call-*.sock"):
+            for p in old:
                 p.unlink(missing_ok=True)
 
     def _lost(self) -> None:
@@ -281,6 +285,8 @@ class Bridge:
                     texts=self._texts, **kw)
 
     def _answer(self, cid: int, who: Caller) -> None:
+        if (talk := self.talks.get(who.id)) is not None:
+            talk.over("on_the_phone")
         self._start(self._new_call(who, call_id=cid))
 
     def tell(self, **msg: Any) -> bool:
@@ -304,8 +310,54 @@ class Bridge:
         return False
 
     def heard(self, row: dict[str, Any]) -> bool:
-        """Has this message of hers been said on the phone?"""
-        return self._last is not None and str(row.get("id")) in self._last.said
+        """Has this message of hers been said on the phone, or in a conversation?"""
+        return any(str(row.get("id")) in c.said for c in (self._last, *self.talks.values()) if c is not None)
+
+    # ── conversations in the console ──
+
+    def _live(self) -> list[Call]:
+        return [c for c in (self.call, *self.talks.values()) if c is not None]
+
+    def person_of(self, thread: "str | None") -> Caller | None:
+        """Whose chat this is, if they are on the list and calls are on."""
+        if self._policy is None or self._listening is None:
+            return None
+        return next((p for p in self._policy.people.values() if p.thread == thread), None)
+
+    async def converse(self, who: Caller, make: Any) -> Call | None:
+        """Begin a conversation that comes over the web instead of the phone. ``make``: what
+        :class:`Call` needs → the conversation. ``None``: the status page isn't up to it."""
+        if not await self._server_ready() or self._policy is None:
+            return None
+        if (old := self.talks.get(who.id)) is not None:
+            old.over("elsewhere")
+        talk = make(who, self._deps, self._folder, None, phrases=self._phrases, tell=self.tell,
+                    quick=self._policy.quick if self._quick_ok else "", texts=self._texts)
+        self.talks[who.id] = talk
+
+        async def run() -> None:
+            try:
+                await talk.run()
+            finally:
+                self._before.append(set(talk._ours))
+                if self.talks.get(who.id) is talk:
+                    del self.talks[who.id]
+
+        self._spawn(run())
+        return talk
+
+    async def _said_on(self, req: dict[str, Any]) -> Call | None:
+        """On which call, or in which conversation, was the message from ``at`` said?"""
+        if not self.talks:
+            return self.call
+        at, until = str(req.get("at") or ""), time.monotonic() + 1.0
+        while True:                            # its row in the chat may not have been read yet
+            for c in self._live():
+                if at in c._ours and ("thread" not in req or c.who.thread == (req["thread"] or None)):
+                    return c
+            if time.monotonic() > until or any(at in b for b in self._before):
+                return None
+            await asyncio.sleep(0.02)
 
     def _start(self, call: Call) -> None:
         self.call = self._last = call
@@ -412,22 +464,25 @@ class Bridge:
         try:
             req = json.loads(await asyncio.wait_for(r.readline(), 5))
             if req.get("op") == "hang_up":
-                if self.call is not None:
-                    self.call.end_soon()
-                await say(ok=self.call is not None)
+                c = self.call or self._asked
+                if c is not None and not c.ended:
+                    c.end_soon()
+                await say(ok=c is not None and not c.ended)
             elif req.get("op") == "learn_voice":
-                await say(**(self.call.learn_voice(str(req.get("at") or ""), req.get("stop") is True)
-                             if self.call is not None else {"ok": False, "error": "not_now"}))
+                c = await self._said_on(req)
+                await say(**(c.learn_voice(str(req.get("at") or ""), req.get("stop") is True)
+                             if c is not None else {"ok": False, "error": "not_now"}))
             elif req.get("op") == "private":
                 error = self._private(str(req.get("person") or ""), req.get("on") is True, req.get("at"))
                 await say(ok=not error, **({"error": error} if error else {}))
             elif req.get("op") == "speak":
                 await self._speak(req, r, say)
             elif req.get("op") == "direct":
-                if self._is_over(req):
+                self._asked = c = await self._said_on(req)
+                if self._is_over(req, c):
                     await say(ok=False, over=True)
-                elif self.call is not None and self.call.duo is not None:
-                    await self.call.duo.direct(str(req.get("at") or ""), r, say)
+                elif c is not None and c.duo is not None:
+                    await c.duo.direct(str(req.get("at") or ""), r, say)
                 else:
                     await say(ok=False)
             elif req.get("op") == "call":
@@ -440,29 +495,29 @@ class Bridge:
             w.close()
 
     def _private(self, person: str, on: bool, at: Any) -> str:
-        """They have texted that they have earbuds in, or out: for the call that is going on or
+        """They have texted that it is private, or isn't: for the call that is going on or
         the next one. Returns why it doesn't count."""
-        call = self.call if self.call is not None and self.call.who.id == person and not self.call.ended else None
+        call = next((c for c in self._live() if c.who.id == person and not c.ended), None)
         if not on:
-            if call is not None:
-                call.careful("a text")
-            self._texts.end(person)
+            for c in self._live():
+                if c.who.id == person:
+                    c.careful("a text")
+            if call is None or not call.answered:
+                self._texts.careful(person)
             return ""
         who = self._policy.people.get(person) if self._policy else None
         if who is None or not who.private:
             return "not_allowed"
-        if self._texts.too_late(person, at):
+        if self._texts.too_late(at):
             return "late"
         if call is not None and call.answered:
             return call.go_private()
-        if not Voices(who.id, who.name).owner():     # then nothing would end it
-            return "voice"
-        self._texts.keep(person, at)
+        self._texts.private(person)
         return ""
 
-    def _is_over(self, req: dict[str, Any]) -> bool:
+    def _is_over(self, req: dict[str, Any], call: Call | None) -> bool:
         """Was that said on a call that is over?"""
-        return self.call is None or self.call.ended or any(str(req.get("at")) in b for b in self._before)
+        return call is None or call.ended or any(str(req.get("at")) in b for b in self._before)
 
     async def _speak(self, req: dict[str, Any], r: asyncio.StreamReader, say: Any) -> None:
         """Alice's answer to the message from ``at``, word by word as she writes it:
@@ -475,12 +530,16 @@ class Bridge:
         chat). It gets one: ``why`` it is over and what was ``heard``. Not taken, and
         ``over``: that call has ended, so there is nobody to speak to."""
         at, row_id = str(req.get("at") or ""), str(req.get("id") or "")
-        call = self.call if req.get("mode") != "conversation" and not self._is_over(req) else None
+        call = await self._said_on(req) if req.get("mode") != "conversation" else None
+        over = self._is_over(req, call)
+        if over:
+            call = None
+        self._asked = call
         if req.get("mode") == "conversation":
             a = self._deps.live(req.get("thread") or None, at, row_id)
         else:
             a = await call.answer(at, row_id) if call is not None else None
-        await say(ok=a is not None, **({"over": True} if a is None and req.get("mode") != "conversation" and self._is_over(req) else {}),
+        await say(ok=a is not None, **({"over": True} if a is None and req.get("mode") != "conversation" and (over or call is None or call.ended) else {}),
                   **(call.for_her(a.turn, a.private) if a is not None and call is not None else {}))
         if a is None:
             return

@@ -334,16 +334,77 @@
     }
   }
 
-  // ─── Activity (Alice's) — status-site "In flight" / "Blocked" / "Done today" ───
-  const ref = (x) => (x.repo && (x.number || x.issue) ? `${x.repo}#${x.number || x.issue}` : "");
-  const runCard = (r) => `<li class="task-card"><div class="task-main"><div class="task-title">${esc(r.title)}</div>
-    <div class="task-meta"><span class="status st-${r.state === "active" ? "building" : "ready"}">${esc(r.state || "running")}</span><span class="dim">${esc([r.id, ref(r), r.agents ? `${r.agents} agent${r.agents > 1 ? "s" : ""}` : "", r.elapsed].filter(Boolean).join(" · "))}</span></div></div></li>`;
-  const surfaceCard = (s) => `<li class="task-card"><div class="task-main"><div class="task-title">${esc(s.label)}</div>
-    ${s.preview ? `<div class="task-ctx">${esc(s.preview)}</div>` : ""}
-    <div class="task-meta"><span class="status st-selected">${esc(s.type || "surface")}</span><span class="dim">${agoS(s.age_seconds)}</span></div></div></li>`;
-  const pipeCard = (p) => `<li class="task-card"><div class="task-main"><div class="task-title">${link(p.link, p.title)}</div>
-    ${p.reason ? `<div class="task-ctx">${esc(p.reason)}</div>` : ""}
-    <div class="task-meta">${p.state ? `<span class="status st-${esc(p.state)}">${esc(p.state)}</span>` : ""}<span class="dim">${esc(ref(p))}${p.age_seconds != null ? ` · ${agoS(p.age_seconds)}` : ""}</span></div></div></li>`;
+  // ─── Activity: what he asked for, what runs, what got done ───
+  // The tile and its body are built apart: a tile with something more to say is
+  // a <details> (keyboard and screen readers work by themselves), one without
+  // is plain. ``key`` holds a tile's identity across refreshes and lists, so a
+  // running job he has opened is still open when it moves to Done today.
+  const tile = ({ key, cls = "", head, body = "" }) => ({ key, body,
+    html: `<li class="task-card ${cls}" data-key="${esc(key)}">${body
+      ? `<details class="task-main tile"><summary class="tile-head">${head}</summary><div class="tile-body">${body}</div></details>`
+      : `<div class="task-main tile-head">${head}</div>`}</li>` });
+  const openTiles = new Set();
+  const nodeOf = (html) => { const t = document.createElement("template"); t.innerHTML = html; return t.content.firstElementChild; };
+
+  // Bring a list up to date and touch only what changed: open tiles stay open,
+  // the focused one keeps its focus.
+  function patchList(ul, tiles, empty = "") {
+    if (!tiles.length) {
+      if (ul._html !== empty) { ul.innerHTML = empty ? `<li class="empty">${esc(empty)}</li>` : ""; ul._html = empty; }
+      return;
+    }
+    ul._html = null;
+    const old = new Map([...ul.children].filter(li => li.dataset.key).map(li => [li.dataset.key, li]));
+    // First out with what is gone: moving a tile past it would cost the focus.
+    const keep = new Set(tiles.map(t => t.key)), used = new Set();
+    for (const li of [...ul.children]) if (!keep.has(li.dataset.key)) li.remove();
+    let at = ul.firstElementChild;
+    for (const t of tiles) {
+      if (used.has(t.key)) continue;
+      used.add(t.key);
+      let li = old.get(t.key);
+      if (!li || li._html !== t.html) {
+        const next = nodeOf(t.html), was = li?.querySelector("details.tile"), now = next.querySelector("details.tile");
+        if (was && now) {
+          if (li.className !== next.className) li.className = next.className;
+          for (const part of [".tile-head", ".tile-body"]) {
+            const from = now.querySelector(part), to = was.querySelector(part);
+            if (from.innerHTML !== to.innerHTML) to.innerHTML = from.innerHTML;
+          }
+        } else {
+          if (now) now.open = openTiles.has(t.key);
+          if (li) { if (at === li) at = next; li.replaceWith(next); }
+          li = next;
+        }
+        li._html = t.html;
+      }
+      if (li === at) at = at.nextElementSibling;
+      else ul.insertBefore(li, at);
+    }
+  }
+  // "toggle" doesn't bubble; listen on the way down.
+  $('[data-panel="activity"]').addEventListener("toggle", (e) => {
+    const key = e.target.closest?.("[data-key]")?.dataset.key;
+    if (key && e.target.isConnected) openTiles[e.target.open ? "add" : "delete"](key);
+  }, true);
+
+  // Whatever he is reading stays where it is when something above it grows.
+  function keepPlace(change) {
+    const panel = $('[data-panel="activity"]');
+    const top = $("header")?.getBoundingClientRect().bottom || 0, eye = top + (innerHeight - top) / 4;
+    const box = (li) => li.getBoundingClientRect();
+    const own = document.activeElement?.closest('[data-panel="activity"] [data-key]');
+    const mark = !panel.classList.contains("active") || window.scrollY <= 0 ? null
+      : own && box(own).bottom > top && box(own).top < innerHeight ? own   // the tile he is on
+      : [...panel.querySelectorAll("[data-key]")].find(li => box(li).bottom > eye);
+    const before = mark?.getBoundingClientRect().top;
+    change();
+    if (mark?.isConnected) {
+      const moved = mark.getBoundingClientRect().top - before;
+      if (Math.abs(moved) >= 1) window.scrollBy({ top: moved, behavior: "instant" });
+    }
+  }
+
   // Plain-English duration: 45s / 12m / 1h 05m.
   const dur = (sec) => {
     if (sec == null || !isFinite(sec)) return "";
@@ -352,63 +413,138 @@
     if (sec < 3600) return `${Math.floor(sec / 60)}m`;
     return `${Math.floor(sec / 3600)}h ${String(Math.floor((sec % 3600) / 60)).padStart(2, "0")}m`;
   };
-  // Speaking's background workers (bg-<hex>): age ticks from started_at.
+  // Epoch seconds → "3:42 PM", with the day when it isn't today.
+  const when = (at) => {
+    if (!at) return "";
+    const d = new Date(at * 1000), day = new Date(); day.setHours(0, 0, 0, 0);
+    const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    if (d >= day) return time;
+    day.setDate(day.getDate() - 1);
+    return `${d >= day ? "yesterday" : d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
+  };
+  const chip = (cls, text) => `<span class="status ${cls}">${esc(text)}</span>`;
+  const head = (title, meta, dot = false) => `<span class="task-title">${dot ? '<span class="live-dot"></span>' : ""}${title}</span>
+    <span class="task-meta">${meta}</span>`;
+  const dim = (...parts) => { const t = parts.filter(Boolean).join(" · "); return t ? `<span class="dim">${esc(t)}</span>` : ""; };
+  // [[label, html], …] without the empty ones.
+  const facts = (rows) => {
+    const have = rows.filter(([, html]) => html);
+    return have.length ? `<dl class="tile-facts">${have.map(([k, html]) => `<dt>${k}</dt><dd>${html}</dd>`).join("")}</dl>` : "";
+  };
+  const steps = (list) => (list || []).length
+    ? `<ol class="tile-steps">${list.map(s => `<li><span class="dim">${esc(when(s.at))}</span> ${esc(s.text)}</li>`).join("")}</ol>` : "";
+  const links = (list) => {
+    const safe = (list || []).filter(l => /^https:\/\//.test(l.url || ""));
+    return safe.length ? `<p class="tile-links">${safe.map(l => anchor(l.url, l.label || "Open it")).join(" · ")}</p>` : "";
+  };
+  const titles = (list) => (list || []).filter(Boolean).map(esc).join("<br>");
+
+  const ASKED = {
+    working: ["Being worked on", "st-building", "since"], paused: ["Begun, paused", "st-ready", "begun"],
+    written: ["Written, not live yet", "st-reviewing", "since"], not_started: ["Not started", "st-ready", "asked"],
+    live: ["Live", "st-merged", "since"],
+  };
+  const STANDS = {
+    working: "A job is working on it.", paused: "It was begun, but nothing is running for it right now.",
+    written: "It is written, but you can't use it yet.", not_started: "Work on it hasn't begun.", live: "You can use it.",
+  };
+  const askedCard = (a) => {
+    const [label, cls, word] = ASKED[a.state];
+    const at = a.state === "not_started" ? a.asked_at : a.state === "written" || a.state === "live" ? a.changed_at : a.started_at;
+    const said = a.job?.progress?.[0];
+    const more = a.words || a.will_have || a.left || a.waits_for || a.links.length || a.job || a.steps.length > 1;
+    return tile({
+      key: `asked:${a.id}`, cls: "asked-card", head: head(esc(a.title), chip(cls, label) + dim(at ? `${word} ${when(at)}` : ""), a.state === "working"),
+      body: more ? facts([
+        ["In your words", a.words && `“${esc(a.words)}”`],
+        ["What you will have", esc(a.will_have)],
+        ["Where it stands", STANDS[a.state]],
+        ["What is left", esc(a.left)],
+        ["Waiting for", esc(a.waits_for)],
+        ["The job doing it", a.job && `${esc(a.job.title)}${said ? `<br>${esc(said.text)} <span class="dim">${esc(when(said.at))}</span>`
+          : a.job.last_active_at ? `<br><span class="dim">last active ${esc(when(a.job.last_active_at))}</span>` : ""}`],
+        ["Steps so far, newest first", steps(a.steps)],
+      ]) + links(a.links) : "",
+    });
+  };
   const workerCard = (w) => {
     const age = w.started_at ? Date.now() / 1000 - w.started_at : w.age_seconds;
-    return `<li class="task-card worker-card" data-handle="${esc(w.handle)}"><div class="task-main">
-      <div class="task-title"><span class="live-dot" title="Running"></span>${esc(w.title)}</div>
-      <div class="task-meta"><span class="status st-building">running</span><span class="dim">${esc(["for " + dur(age), w.steers ? `steered ${w.steers}×` : ""].filter(x => x && x !== "for ").join(" · "))}</span></div></div></li>`;
+    const said = w.progress || [];
+    const more = said.length || w.last_active_at || (w.asked || []).length;
+    return tile({
+      key: `job:${w.handle}`, cls: "worker-card", head: head(esc(w.title), chip("st-building", "running") + dim(age != null ? `for ${dur(age)}` : ""), true),
+      body: more ? facts([
+        ["You asked for", titles(w.asked)],
+        ["Started", esc(when(w.started_at))],
+        ["Last active", esc(when(w.last_active_at))],
+        ["Changed on the way", w.steers ? (w.steers === 1 ? "once" : `${w.steers} times`) : ""],
+        ["What it said last, newest first", steps(said) || "Nothing readable yet."],
+      ]) : "",
+    });
   };
   const OUTCOME = { done: ["done", "st-merged"], failed: ["failed", "st-blocked"], cancelled: ["stopped", "st-ready"] };
-  const prPills = (prs) => (prs || []).filter(p => /^https:\/\//.test(p.url || ""))
-    .map(p => `<a class="task-link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.label || "PR")}</a>`).join("");
   const doneWorkerCard = (w) => {
     const [label, cls] = OUTCOME[w.outcome] || [w.outcome || "done", "st-ready"];
-    const when = w.finished_at ? new Date(w.finished_at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
-    const pills = prPills(w.prs);
-    return `<li class="task-card worker-card done"><div class="task-main"><div class="task-title">${esc(w.title)}</div>
-      ${pills ? `<div class="task-links">${pills}</div>` : ""}
-      <div class="task-meta"><span class="status ${cls}">${esc(label)}</span><span class="dim">${esc([when, w.duration_seconds != null ? `took ${dur(w.duration_seconds)}` : ""].filter(Boolean).join(" · "))}</span></div></div></li>`;
+    const prs = (w.prs || []).map(p => ({ url: p.url, label: `Pull request ${p.label || ""}`.trim() }));
+    const more = (w.progress || []).length || prs.length || (w.asked || []).length;
+    return tile({
+      key: `job:${w.handle}`, cls: "worker-card done",
+      head: head(esc(w.title), chip(cls, label) + dim(when(w.finished_at), w.duration_seconds != null ? `took ${dur(w.duration_seconds)}` : "")),
+      body: more ? facts([
+        ["You asked for", titles(w.asked)],
+        ["Started", esc(when(w.started_at))],
+        ["Ended", esc(when(w.finished_at))],
+        ["What it said last, newest first", steps(w.progress)],
+      ]) + links(prs) : "",
+    });
   };
-  const waitCard = (t) => `<li class="task-card wait-card"><div class="task-main"><a class="task-title wait-link" href="#tasks" data-goto="tasks">${mdInline(t.title)}</a>
-    <div class="task-meta"><span class="dim">${esc([t.id, t.when ? `${t.when} old` : ""].filter(Boolean).join(" · "))}</span></div></div></li>`;
-  const doneCard = (p) => p.kind === "ask" ? doneAskCard(p)
-    : `<li class="task-card"><div class="task-main"><div class="task-title">${link(p.link, p.title)}</div><div class="task-meta"><span class="dim">${esc(ref(p))}</span></div></div></li>`;
-  // A resolved ask: just its verb title; tap to expand the full ask, rendered
-  // with the same markdown as the Tasks card (bold, tappable links, wraps).
-  const doneAskCard = (a) => {
-    const meta = `<div class="task-meta"><span class="status st-merged">ask done</span></div>`;
-    if (!a.md) return `<li class="task-card done-ask"><div class="task-main"><div class="task-title">${esc(a.title)}</div>${meta}</div></li>`;
-    return `<li class="task-card done-ask"><details class="task-main done-ask-more"><summary class="task-title">${esc(a.title)}</summary>
-      <div class="task-ctx task-md">${md(a.md)}</div>${meta}</details></li>`;
-  };
-  const staleCard = (p) => `<li class="task-card stale-card"><div class="task-main"><div class="task-title">${link(p.link, p.title)}</div>
-    <div class="task-ctx">${esc(p.stale_reason)}</div>
-    <div class="task-meta">${p.state ? `<span class="status">${esc(p.state)}</span>` : ""}<span class="dim">${esc(ref(p))}${p.age_seconds != null ? ` · ${agoS(p.age_seconds)}` : ""}</span></div></div></li>`;
+  // Agents that aren't jobs of Speaking's: a task with somebody on it.
+  const runCard = (r) => tile({ key: `run:${r.id}`, head: head(esc(r.title), chip("st-building", "running") + dim(r.elapsed ? `for ${r.elapsed}` : ""), true) });
+  const surfaceCard = (s, i) => tile({ key: `note:${s.label}:${i}`, head: `<span class="task-title">${esc(s.label)}</span>
+    ${s.preview ? `<span class="task-ctx">${esc(s.preview)}</span>` : ""}<span class="task-meta">${dim(agoS(s.age_seconds))}</span>` });
+  const ref = (x) => (x.repo && x.number ? `${x.repo}#${x.number}` : "");
+  const pipeCard = (p) => tile({ key: `pipe:${p.repo}:${p.number}:${p.title}`, head: `<span class="task-title">${link(p.link, p.title)}</span>
+    ${p.reason ? `<span class="task-ctx">${esc(p.reason)}</span>` : ""}
+    <span class="task-meta">${p.state ? chip(`st-${p.state}`, p.state) : ""}${dim(ref(p), p.age_seconds != null ? agoS(p.age_seconds) : "")}</span>` });
+  const staleCard = (p) => tile({ key: `stale:${p.repo}:${p.number}:${p.title}`, cls: "stale-card", head: `<span class="task-title">${link(p.link, p.title)}</span>
+    <span class="task-ctx">${esc(p.stale_reason)}</span>
+    <span class="task-meta">${p.state ? chip("", p.state) : ""}${dim(ref(p), p.age_seconds != null ? agoS(p.age_seconds) : "")}</span>` });
+  const waitCard = (t) => tile({ key: `wait:${t.id}:${t.title}`, cls: "wait-card", head: `<a class="task-title wait-link" href="#tasks" data-goto="tasks">${mdInline(t.title)}</a>
+    <span class="task-meta">${dim(t.when ? `${t.when} old` : "")}</span>` });
+  // A resolved ask: its verb title; open, the full ask as on the Tasks card.
+  const doneCard = (p) => p.kind === "ask"
+    ? tile({ key: `ask:${p.id || p.title}`, cls: "done-ask", head: head(esc(p.title), chip("st-merged", "ask done")),
+             body: p.md ? `<div class="task-ctx task-md">${md(p.md)}</div>` : "" })
+    : tile({ key: `pr:${p.link || p.title}`, head: `<span class="task-title">${link(p.link, p.title)}</span><span class="task-meta">${dim(ref(p))}</span>` });
+
   async function loadActivity() {
     let d;
     try { d = await getJSON("/api/nav/activity"); }
     catch (e) { $("#activityErr").hidden = false; $("#activityErr").textContent = `Couldn't load activity: ${e.message}`; return; }
     $("#activityErr").hidden = d.available !== false;
     if (d.available === false) $("#activityErr").textContent = `Activity unavailable: ${d.reason || "status site unreachable"}`;
-    const workers = d.workers || [], waiting = d.waiting || [], doneWorkers = d.done_workers || [];
-    const running = workers.length + d.running.length + d.surfaces.length;
     $("#activityLive").hidden = !d.live; setCount("#activityCount", d.live);
     $("#activityLiveMobile").hidden = !d.live;
-    setCount("#runCount", running);
-    $("#runList").innerHTML = (workers.map(workerCard).join("") + d.running.map(runCard).join("") + d.surfaces.map(surfaceCard).join("")) || `<li class="empty">Nothing running right now.</li>`;
-    $("#waitGroup").hidden = !waiting.length; setCount("#waitCount", waiting.length);
-    $("#waitList").innerHTML = waiting.map(waitCard).join("");
-    setCount("#pipeCount", d.pipeline.length);
-    $("#pipeList").innerHTML = d.pipeline.map(pipeCard).join("") || `<li class="empty">Nothing in flight.</li>`;
-    setCount("#blockedCount", d.blocked.length);
-    $("#blockedList").innerHTML = d.blocked.map(pipeCard).join("") || `<li class="empty">Nothing blocked.</li>`;
-    const stale = d.stale || [];
-    $("#staleGroup").hidden = !stale.length; setCount("#staleCount", stale.length);
-    $("#staleList").innerHTML = stale.map(staleCard).join("");
-    setCount("#doneCount", doneWorkers.length + d.done_today.length);
-    $("#doneList").innerHTML = (doneWorkers.map(doneWorkerCard).join("") + d.done_today.map(doneCard).join("")) || `<li class="empty">Nothing finished yet today.</li>`;
-    $("#activityFoot").textContent = d.ts ? `Same data as the status site Overview · as of ${new Date(d.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
+    // [list, group to hide when empty, count, tiles, words for an empty list]
+    const lists = [
+      ["asked", null, d.asked?.length, (d.asked || []).map(askedCard), "Nothing you asked for is open."],
+      ["run", null, d.workers.length + d.running.length, [...d.workers.map(workerCard), ...d.running.map(runCard)], "Nothing running right now."],
+      ["wait", "waitGroup", d.waiting.length, d.waiting.map(waitCard)],
+      ["note", "noteGroup", d.surfaces.length, d.surfaces.map(surfaceCard)],
+      ["pipe", "pipeGroup", d.pipeline.length, d.pipeline.map(pipeCard)],
+      ["blocked", "blockedGroup", d.blocked.length, d.blocked.map(pipeCard)],
+      ["stale", "staleGroup", d.stale.length, d.stale.map(staleCard)],
+      ["done", null, d.done_workers.length + d.done_today.length, [...d.done_workers.map(doneWorkerCard), ...d.done_today.map(doneCard)], "Nothing finished yet today."],
+    ];
+    keepPlace(() => {
+      $("#askedGroup").hidden = !d.asked;   // null: the status site is older than this page
+      for (const [name, group, n, tiles, empty] of lists) {
+        if (group) $(`#${group}`).hidden = !n;
+        setCount(`#${name}Count`, n || "");
+        patchList($(`#${name}List`), tiles, empty);
+      }
+    });
+    $("#activityFoot").textContent = d.ts ? `As of ${new Date(d.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
   }
 
   // Activity is live while it's on screen: every 10 s while the tab is

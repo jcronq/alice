@@ -248,7 +248,7 @@ class House:
 
     def answer(self, thread, text, to=None, **more) -> dict:
         """Alice's answer to what was last said on the phone, or ``to`` that time."""
-        return self.write(thread, **{"from": "alice"}, kind="reply", text=text, in_reply_to=to or self.at, **more)
+        return self.write(thread, **{"from": "alice", "kind": "reply"} | more, text=text, in_reply_to=to or self.at)
 
     async def _server_ready(self) -> bool:
         if isinstance(self.ready, Exception):
@@ -598,6 +598,15 @@ def test_she_stops_at_once_and_knows_what_was_heard(house, hears, no_fillers, sp
     run(go())
 
 
+def stopping(monkeypatch, call, line):
+    """Whenever she is stopped from now on: how many seconds of what they say from now on the
+    console had heard by then. On a busy machine that sound comes late, so a clock wouldn't tell."""
+    out, n, stop = [], len(line.heard) / 100, audio.CallAudio.stop      # 10 ms each, there and back
+    monkeypatch.setattr(audio.CallAudio, "stop", lambda self: (
+        out.append(call._clock._n / audio.RATE - n), stop(self))[1])
+    return out
+
+
 @pytest.mark.parametrize("how", ["word", "words:2", "voice"])
 def test_what_stops_her_can_be_switched(house, hears, no_fillers, spoken, monkeypatch, tmp_path, how):
     monkeypatch.setattr(voice, "SETTINGS_FILE", tmp_path / "voice.json")
@@ -606,19 +615,21 @@ def test_what_stops_her_can_be_switched(house, hears, no_fillers, spoken, monkey
     async def go():
         async with house as h:
             line = await ask(h, hears, "tell me about the garden")
-            await h.speaks(" ".join(LONG))
-            await until(lambda: len(answers(spoken)) == 2)
-            await asyncio.sleep(0.1)
+            await h.speaks(" ".join(LONG * 2))
+            # In the first second any voice silences her, whatever the setting.
+            await until(lambda: len(answers(spoken)) == 2 and not h.bridge.call._just_begun)
             hears("tuesday")
+            stops, n = stopping(monkeypatch, h.bridge.call, line), len(line.heard)
             line.say(tone(1.2))
-            n, t = len(line.heard), time.monotonic()
-            await until(lambda: not line.loud, 2 if how != "words:2" else 4)
-            took = time.monotonic() - t
-            if how == "voice":
-                assert took < 0.45                                     # before any word
+            await until(lambda: stops)
+            least, most = {"voice": (0, 0.45), "word": (0.3, 2), "words:2": (0.6, 4)}[how]      # a word takes 0.3 s
+            assert least <= stops[0] < most
+            await until(lambda: not line.loud)
             if how != "words:2":
                 await until(lambda: len(h.posts) == 2)
-                assert max(line.heard[n + 200:n + 220]) < 300          # and stays quiet
+                n = max(n + 200, len(line.heard) + 10)
+                await until(lambda: len(line.heard) >= n + 20)
+                assert max(line.heard[n:n + 20]) < 300                 # and stays quiet
 
     run(go())
 
@@ -1003,6 +1014,23 @@ def test_what_she_writes_besides_is_not_read_out(house, hears, no_fillers, spoke
             await asyncio.sleep(1.5)
             # …unless it is all there is.
             assert answers(spoken) == (["Five Mill Lane"] if written else ["I sent you the address."])
+
+    run(go())
+
+
+@pytest.mark.parametrize("says", [True, False])
+def test_what_is_only_for_the_eyes_is_never_read_out(house, hears, no_fillers, spoken, says):
+    """status-chat marks what she posts in a turn that she answers by voice."""
+    async def go():
+        async with house as h:
+            await ask(h, hears, "where was that")
+            v = await h.speaks(*(["You have it in writing."] if says else []), end=False)
+            h.answer(None, "sam@example.org", kind="status", written=True)
+            await asyncio.sleep(0.5)
+            v.send(end=True)
+            await until(lambda: answers(spoken))
+            await asyncio.sleep(1)
+            assert answers(spoken) == (["You have it in writing."] if says else [session.ELSEWHERE])
 
     run(go())
 
@@ -2001,7 +2029,7 @@ def test_talking_over_the_opening_she_knows_how_much_was_heard(house, hears, no_
     async def go():
         async with house as h:
             line = await she_calls(h)
-            await until(lambda: spoken)
+            await until(lambda: sum(x > 300 for x in line.heard) > 30)     # 0.3 s: a few words of it
             hears("not now I am driving")
             line.say(words("not now I am driving"))
             await until(lambda: h.posts)
@@ -2089,6 +2117,28 @@ def test_calls_left_over_from_a_crash_are_ended(house):
                 await until(lambda: not (h.folder / "call-5.sock").exists())
         finally:
             Signal.open = real
+
+    run(go())
+
+
+def test_a_call_that_begins_while_the_console_tidies_up_keeps_its_sound(house, caplog, monkeypatch):
+    """Its socket is there before anybody has heard that it rings."""
+    caplog.set_level(logging.INFO)
+    real = Signal._answer
+
+    async def just_then(self, method, p):
+        if method == "listCalls":
+            await self.line(7)
+        return await real(self, method, p)
+
+    monkeypatch.setattr(Signal, "_answer", just_then)
+
+    async def go():
+        async with house as h:
+            await until(lambda: "listening for calls" in caplog.text)      # it has tidied up
+            h.signal.event(7, "RINGING_INCOMING", number=ROBIN)
+            h.signal.path_news(7, "RINGING_INCOMING", number=ROBIN)
+            await h.answered(h.signal.lines[7])
 
     run(go())
 
@@ -2482,13 +2532,13 @@ def test_the_service_names_the_calls_folder():
 
 
 @pytest.mark.parametrize("quick", [False, True])
-def test_a_text_makes_a_call_private_until_somebody_else_speaks(house, enrolled, no_fillers, quick):
+def test_a_call_is_private_until_he_greets_somebody(house, enrolled, no_fillers, monkeypatch, quick):
     """With real sound and no daemon, so that it runs wherever the console does."""
     asked = []
 
     async def model(_name, system, _messages):
         asked.append(system)
-        yield "The marzipan is in the cellar. " if "nobody else hears you" in system else "Hello there. "
+        yield "The marzipan is in the cellar. " if "This conversation is private" in system else "Hello there. "
 
     async def yes():
         return True
@@ -2503,7 +2553,6 @@ def test_a_text_makes_a_call_private_until_somebody_else_speaks(house, enrolled,
             now = time.time()
             for wrong in ({"person": "sam", "at": now}, {"person": "robin"}, {"person": "robin", "at": now - 3600}):
                 assert (await h.request(op="private", on=True, **wrong))[0]["ok"] is False
-            assert (await h.request(op="private", person="robin", on=True, at=now))[0] == {"ok": True}
             line = await h.signal.ring(7, number=ROBIN)
             await h.answered(line)
             call = h.bridge.call
@@ -2513,14 +2562,20 @@ def test_a_text_makes_a_call_private_until_somebody_else_speaks(house, enrolled,
             taken = await h.request(op="direct" if quick else "speak", at=h.at, id="r")
             assert taken[0]["ok"] and taken[0]["private"] is True
             if quick:
-                assert "OWN robin" in asked[-1] and "nobody else hears you" in asked[-1]
+                assert "OWN robin" in asked[-1] and "This conversation is private" in asked[-1]
                 await until(lambda: call._answers and all(a.settled for a in call._answers.values()))
-            line.say(tone(1.8, KATES))
-            await until(lambda: not call.private)
+            line.say(tone(1.8, KATES))                       # another voice alone ends nothing
             await until(lambda: len(h.posts) == 2)
-            assert "marzipan" not in json.dumps(h.about) and call._texts.too_late("robin", now)
+            assert call.private
             if quick:
-                await until(lambda: "nobody else hears you" not in asked[-1])
+                await until(lambda: all(a.settled for a in call._answers.values()) and not call._busy)
+            monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", "hello Kate how was the party last night")
+            line.say(tone(2.4, ROBINS))
+            await until(lambda: not call.private)
+            await until(lambda: len(h.posts) == 3)
+            assert "marzipan" not in json.dumps(h.about)
+            if quick:
+                await until(lambda: "This conversation is private" not in asked[-1])
                 assert "OWN robin" not in asked[-1] and "marzipan" not in asked[-1]
 
     run(go())

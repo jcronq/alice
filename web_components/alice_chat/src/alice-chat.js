@@ -137,6 +137,9 @@
 // No globals. Component is independent per instance.
 
 import {
+  isSilentText,
+  orderMoves,
+  parseIso,
   MAX_FILES,
   MAX_PER_FILE,
   ACCEPT,
@@ -208,6 +211,8 @@ import {
   CONV_MAX_MERGES,
   CONV_MIN_SPEECH_MS,
   CONV_IDLE_MS,
+  convIdleMs,
+  quietText,
   frameDb,
   frameFlatness,
   vadInit,
@@ -688,6 +693,8 @@ const STYLE = `
   word-wrap: break-word;
   overflow-wrap: anywhere;
 }
+/* She heard it and chose to say nothing ("…"): there to see, but quiet, and never "new". */
+.chat-bubble.silent { opacity: .55; }
 .chat-bubble.jason {
   align-self: flex-end;
   background: var(--ac-bubble-jason);
@@ -1804,7 +1811,7 @@ function normalizeRow(row) {
 function parseAt(at) {
   if (typeof at === "number") return at;
   if (typeof at === "string") {
-    const n = Date.parse(at);
+    const n = parseIso(at);
     if (!isNaN(n)) return n / 1000;
   }
   return 0;
@@ -2249,7 +2256,9 @@ export class AliceChatElement extends HTMLElement {
           if (data.error && !(data.messages || data.rows || []).length) throw new Error(data.error);
           this._historyText = text;
           this._historyUrlSeen = url;
-          (data.messages || data.rows || []).forEach(m => this._renderRow(m, {history: true}));
+          const rows = data.messages || data.rows || [];
+          rows.forEach(m => this._renderRow(m, {history: true}));
+          this._keepOrder(rows);
           this._placeLiveTraces();
         }
       }
@@ -2627,6 +2636,21 @@ export class AliceChatElement extends HTMLElement {
     if (historyRefreshEvent(payload)) this._loadHistory();
   }
 
+  // The server's list is the order. What arrives here in another one (his message, sent from the
+  // phone app, after the first words of an answer) is put where it belongs.
+  _keepOrder(rows) {
+    const elOf = (raw) => {
+      const row = normalizeRow(raw);
+      if (row.variant !== "trace") return this._rendered.get(chatRowKey(row));
+      const t = this._traces.get(String(row.turn_id || ""));
+      return t && !t.live ? t.el : undefined;
+    };
+    const order = rows.map(elOf).filter(el => el && el.parentNode === this._log);
+    const moves = orderMoves(Array.from(this._log.children), order);
+    for (const [el, next] of moves) this._log.insertBefore(el, next);
+    if (moves.length) this._repin();
+  }
+
   // ── rendering ──
   _renderRow(raw, {prepend = false, history = false} = {}) {
     if (raw && raw.from === "jason") {
@@ -2712,9 +2736,11 @@ export class AliceChatElement extends HTMLElement {
       this._log.insertBefore(el, this._log.firstChild);
       this._updateJump();
     } else {
-      this._log.appendChild(el);
+      // Said before she began the answer that is being written now, and only here after its first words.
+      const late = at && !row._pending && [...this._drafts.values()].find(d => at * 1000 < d.since && d.el.parentNode === this._log);
+      this._log.insertBefore(el, late ? late.el : null);
       // Our own sends never count as "new" (and _doSend jumps first).
-      this._afterAppend({count: !row._pending && !row._local});
+      this._afterAppend({count: !row._pending && !row._local && !el.classList.contains("silent")});
     }
     if (row.from === "alice") {
       if (!this._turnLive) this.setWorking(false);
@@ -2741,7 +2767,7 @@ export class AliceChatElement extends HTMLElement {
       el.appendChild(ts);
       this._log.appendChild(el);
       el._draftTurn = String(p.turn_id);
-      d = {el, body, text: "", dirty: false, turnId: String(p.turn_id)};
+      d = {el, body, text: "", dirty: false, turnId: String(p.turn_id), since: Date.now()};
       this._drafts.set(k, d);
       this._afterAppend();
     }
@@ -2752,6 +2778,7 @@ export class AliceChatElement extends HTMLElement {
     }
     if (d.text === text) return;
     d.text = text;
+    d.el.classList.toggle("silent", isSilentText(text));
     d.dirty = true;
     this._scheduleDraftPaint();
     if (this._conv) this._convOnDraft(k, text);
@@ -3018,6 +3045,7 @@ export class AliceChatElement extends HTMLElement {
     el.className = `chat-bubble ${row.from}`;
     if (row.error) el.classList.add("error");
     if (row.partial) el.classList.add("partial");
+    if (row.from === "alice" && isSilentText(row.text) && !(row.attachments || []).length) el.classList.add("silent");
     const body = document.createElement("div");
     body.className = "body";
     const tm = parseTableMessage(row.text);
@@ -5057,10 +5085,10 @@ export class AliceChatElement extends HTMLElement {
       if (e.button !== undefined && e.button !== 0) return;
       e.preventDefault();
       try { mic.setPointerCapture(e.pointerId); } catch {}
-      this._micPress();
+      this._micPress(e.timeStamp);
     });
-    mic.addEventListener("pointerup", (e) => { e.preventDefault(); this._micRelease(); });
-    mic.addEventListener("pointercancel", () => this._micRelease());
+    mic.addEventListener("pointerup", (e) => { e.preventDefault(); this._micRelease(e.timeStamp); });
+    mic.addEventListener("pointercancel", (e) => this._micRelease(e.timeStamp));
     mic.addEventListener("contextmenu", (e) => e.preventDefault());
     // Keyboard (Enter / Space): click with detail 0 = tap semantics.
     mic.addEventListener("click", (e) => {
@@ -5261,7 +5289,9 @@ export class AliceChatElement extends HTMLElement {
     mic.idle = setTimeout(() => { if (this._mic === mic && !this._rec && !this._conv && !this._listen) this._releaseMic(); }, MIC_WARM_MS);
   }
 
-  _micPress() {
+  // ``at``: when the finger landed, by the event's own clock. Starting a cold mic can hold up the
+  // page for longer than PTT_HOLD_MS, and a tap handled that late is still a tap.
+  _micPress(at = 0) {
     if (this._voiceBusy) return;
     // Push-to-talk takes over from conversation mode.
     if (this._conv) this._convStop("ptt");
@@ -5274,7 +5304,7 @@ export class AliceChatElement extends HTMLElement {
     if (why) { this._showComposerError(why); return; }
     this._stopSpeaking();       // barge-in
     this._unlockAudio();
-    const rec = {t0: Date.now(), latched: false, wantStop: false, mic: null, chunks: []};
+    const rec = {t0: at, latched: false, wantStop: false, mic: null, chunks: []};
     this._rec = rec;
     const attach = (mic) => {
       if (this._rec !== rec) return;
@@ -5306,10 +5336,10 @@ export class AliceChatElement extends HTMLElement {
     });
   }
 
-  _micRelease() {
+  _micRelease(at) {
     const rec = this._rec;
     if (!rec || rec.latched || rec.stopping) return;
-    if (pttReleaseAction(Date.now() - rec.t0) === "latch") {
+    if (pttReleaseAction(at - rec.t0) === "latch") {
       rec.latched = true;
       this._paintMic();
       return;
@@ -5737,7 +5767,11 @@ export class AliceChatElement extends HTMLElement {
     if (this._conv !== c) return;
     let m;
     try { m = JSON.parse(data); } catch { return; }
-    if (m.type === "settings") c.tm = {...c.tm, interrupt: m.interrupt};
+    if (m.type === "settings") {
+      c.tm = {...c.tm, interrupt: m.interrupt};
+      this._convIdleMs = convIdleMs(m.quiet_min);
+      this._convArmIdle();
+    }
     else if (m.type === "partial") {
       const s = c.stream;
       if (!s || s.id !== m.id) return;
@@ -6185,7 +6219,7 @@ export class AliceChatElement extends HTMLElement {
     this._paintComposerTools();
     this._setVoiceStatus("");
     const msg = {
-      idle: "Conversation ended after 2 minutes of quiet.",
+      idle: `Conversation ended after ${quietText(this._convIdleMs)} of quiet.`,
       hidden: "Conversation ended (tab hidden).",
       typed: "Conversation ended (you typed).",
     }[reason];
@@ -6197,6 +6231,7 @@ export class AliceChatElement extends HTMLElement {
     const c = this._conv;
     if (!c) return;
     clearTimeout(c.idle);
+    if (!this._convIdleMs) return;      // switched off: only he ends it
     c.idle = setTimeout(() => {
       if (this._conv !== c) return;
       // Still mid-exchange (Alice working / talking, Jason talking): wait.

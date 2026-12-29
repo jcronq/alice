@@ -17,10 +17,10 @@ from typing import Any, AsyncIterator, Callable
 
 from . import quick
 
-FIRST_S = 2.0                # her first sentence has to be there by then
+FIRST_S = 3.0                # her first sentence has to be there by then
 GAP_S = 3.0                  # …and each one after it this soon after the last
 FAILURES = 2                 # after so many in a row she is left out for a while
-REST_S = 60.0
+REST_S = 10.0                # short: alone, the big one is cut off by every new sentence of theirs, and nobody answers
 HINT_TURNS, HINT_S = 2, 60.0
 MAX_LINES = 80               # of the conversation so far, for the quick one
 NOTHING = "Sorry, I couldn't find anything out about that."

@@ -100,6 +100,42 @@ VALID_TRANSITIONS: dict[str, frozenset[str]] = {
 }
 
 
+#: On tasks the PreToolUse hook registers, one per background job.
+JOB_TAG = "auto-registered"
+#: Where such a task may be when its job ends; later states mean somebody
+#: works with the task itself.
+JOB_OPEN_STATES: frozenset[str] = frozenset({"draft", "selected", "building"})
+
+#: On what the owner asked for: the top of the console's Activity page
+#: (``status_site/sources/asked.py``).
+REQUEST_TAG = "asked-by-jason"
+REQUEST_FILE = "request.jsonl"
+REQUEST_FIELDS = ("words", "will_have", "left", "waits_for", "line", "job", "link")
+REQUEST_MOVES = {
+    "working": "building",
+    "written": "reviewing",
+    "live": "done",
+    "dropped": "rejected",
+}
+
+
+def _path(current: str, goal: str) -> list[str]:
+    """The states to go through from ``current`` to ``goal`` (shortest)."""
+    if current == goal:
+        return []
+    paths = [[current]]
+    seen = {current}
+    while paths:
+        path = paths.pop(0)
+        for nxt in sorted(VALID_TRANSITIONS.get(path[-1], ())):
+            if nxt == goal:
+                return [*path[1:], nxt]
+            if nxt not in seen and nxt in {"selected", "building", "reviewing"}:
+                seen.add(nxt)
+                paths.append([*path, nxt])
+    raise InvalidTransition(f"cannot get from {current!r} to {goal!r}")
+
+
 # ---------------------------------------------------------------------------
 # Errors
 
@@ -768,6 +804,104 @@ class TaskStore:
             }
             self._append_transition(task_id, transition)
             self._rewrite_index_replacing(record)
+        return record
+
+    def job_close(
+        self,
+        task_id: str,
+        *,
+        outcome: str,
+        reason: str,
+        merge_ref: Optional[str] = None,
+        actor: str = "speaking",
+        now: Optional[str] = None,
+    ) -> Optional[TaskRecord]:
+        """End a task that was registered automatically for one job.
+
+        Such a task only mirrors its job, so it ends when the job does:
+        ``done`` when the job finished (a pull request is recorded when
+        there is one, and isn't required), ``rejected`` when it failed, was
+        stopped or left no trace of how it ended. Returns ``None``, and
+        changes nothing, for a task somebody has taken over: one without
+        the tag, one asked for by the owner, or one that has moved past
+        ``building``.
+        """
+        if outcome not in TERMINAL_STATES:
+            raise TaskStoreError(f"job_close outcome must be done or rejected, not {outcome!r}")
+        ts = now or _utc_now_iso()
+        with self._locked():
+            record = self.load(task_id)
+            if (
+                JOB_TAG not in record.tags
+                or REQUEST_TAG in record.tags
+                or record.status not in JOB_OPEN_STATES
+            ):
+                return None
+            prior = record.status
+            record.status = outcome
+            record.updated = ts
+            if merge_ref:
+                record.merge_ref = merge_ref
+            self._atomic_write_text(
+                self._task_dir(task_id) / "task.yaml",
+                self._yaml_dump(record.to_yaml_dict()),
+            )
+            entry: dict[str, Any] = {
+                "ts": ts, "from": prior, "to": outcome, "actor": actor,
+                "reason": reason, "action": "job_close",
+            }
+            if merge_ref:
+                entry["merge_ref"] = merge_ref
+            self._append_transition(task_id, entry)
+            self._rewrite_index_replacing(record)
+        return record
+
+    # ------------------------------------------------------------------
+    # What the owner asked for (tag :data:`REQUEST_TAG`)
+
+    def request_note(
+        self, task_id: str, fields: Mapping[str, Any], *, now: Optional[str] = None
+    ) -> None:
+        """Append one row to the request's ``request.jsonl``: any of
+        :data:`REQUEST_FIELDS`. The newest value of a field counts; ``line``
+        (progress) and ``job`` add up. The Activity page reads it."""
+        unknown = set(fields) - set(REQUEST_FIELDS)
+        if unknown:
+            raise TaskStoreError(f"unknown request fields: {sorted(unknown)}")
+        with self._locked():
+            if REQUEST_TAG not in self.load(task_id).tags:
+                raise TaskStoreError(f"{task_id} is not a request (no {REQUEST_TAG} tag)")
+            path = self._task_dir(task_id) / REQUEST_FILE
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"ts": now or _utc_now_iso(), **fields}, ensure_ascii=False) + "\n")
+            _match_parent_owner(path)
+
+    def request_move(
+        self,
+        task_id: str,
+        target: str,
+        *,
+        reason: Optional[str] = None,
+        merge_ref: Optional[str] = None,
+        actor: str = "speaking",
+    ) -> TaskRecord:
+        """Take a request to ``working`` / ``written`` / ``live`` /
+        ``dropped`` through whatever states lie between."""
+        goal = REQUEST_MOVES.get(target)
+        if goal is None:
+            raise InvalidState(f"unknown step {target!r}; one of {sorted(REQUEST_MOVES)}")
+        record = self.load(task_id)
+        if REQUEST_TAG not in record.tags:
+            raise TaskStoreError(f"{task_id} is not a request (no {REQUEST_TAG} tag)")
+        for status in _path(record.status, goal):
+            record = self.update(
+                task_id,
+                status=status,
+                actor=actor,
+                reason=reason or f"request: {target}",
+                merge_ref=merge_ref if status == goal else None,
+                validation_evidence=(reason or "live") if status == "done" else None,
+            )
         return record
 
     def snooze(

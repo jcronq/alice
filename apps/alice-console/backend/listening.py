@@ -8,8 +8,8 @@ that at all. ``voice.json``, next to auth.json, read when a conversation begins:
 
 ``for``: principals who get them, each in their own console and only for their own voice.
 ``without``: sounds not to use. ``scripts/listening-sounds.sh`` writes it. Only the console's
-conversation mode gets them (``MODES``): not Signal calls, private or not, not text
-conversations, not table or fireside mode, nor any mode that isn't named here.
+conversation mode gets them (``MODES``), in the browser or by the engine of the calls
+(backend/conversation), and their own Signal calls (by the voice they enrolled): not text conversations, not table or fireside mode, nor any mode that isn't named here.
 
     GET /api/voice/listening?mode=<mode>  {} (off), or the module's address, people, sounds
     GET /api/voice/listening/<id>.wav     one sound

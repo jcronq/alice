@@ -69,6 +69,8 @@ def without_lead(x: np.ndarray) -> np.ndarray:
 
 
 class CallAudio:
+    lead_s = LEAD_S
+
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._r, self._w = reader, writer
         self._stop = asyncio.Event()
@@ -76,6 +78,8 @@ class CallAudio:
         self._pcm: np.ndarray | None = None    # what she is saying
         self._start = 0.0          # when its first sample was heard, as it were
         self._full_until = 0.0     # the tunnel has silence to play until then
+        self._aside: object | None = None      # a listening sound that is playing
+        self._aside_db = -120.0
         self.sent = 0              # samples of the last play() that went out; once stopped, those heard
 
     @classmethod
@@ -95,6 +99,7 @@ class CallAudio:
     async def play(self, pcm: np.ndarray, on_first: Any = None) -> bool:
         """Say ``pcm``. Returns when it has been heard; False if stopped."""
         self._stop.clear()
+        self._aside = None                     # its rest is written over
         self._pcm, self._start, self.sent = pcm, time.monotonic(), 0
         try:
             while self.sent < len(pcm):
@@ -107,7 +112,7 @@ class CallAudio:
                 else:
                     if self._start + self.sent / RATE < now - 0.01 and not first:
                         self._start = now - self.sent / RATE     # held up: go on from here, don't rush
-                    upto = min(len(pcm), int((now - self._start + LEAD_S) * RATE))
+                    upto = min(len(pcm), int((now - self._start + self.lead_s) * RATE))
                     if upto > self.sent:
                         self._write(self._louder(pcm[self.sent:upto]))
                         self.sent = upto
@@ -130,6 +135,26 @@ class CallAudio:
             return True
         finally:
             self._pcm = None
+
+    async def aside(self, pcm: np.ndarray) -> None:
+        """A small sound while she says nothing. It isn't speech: whatever she says takes its place."""
+        if self._pcm is not None:
+            return
+        self._aside = me = object()
+        self._aside_db = float(20 * np.log10(np.sqrt(np.mean((pcm / 32768.0) ** 2)) + 1e-6))
+        n = int(BUFFER_S / 2 * RATE)
+        for i in range(0, len(pcm), n):
+            self._write(pcm[i:i + n])
+            self._full_until = time.monotonic() + BUFFER_S
+            await asyncio.sleep(len(pcm[i:i + n]) / RATE - (STEP_S if i + n < len(pcm) else 0))
+            if self._aside is not me:
+                return
+        self._aside = None
+
+    def aside_over(self) -> None:
+        if self._aside is not None:
+            self._aside = None
+            self._replace(0, np.zeros(0, "<i2"))
 
     def stop(self) -> None:
         """Quiet at once, also what was written ahead."""
@@ -160,7 +185,7 @@ class CallAudio:
     def level(self) -> float:
         """How loud she is just now, in dB."""
         if self._pcm is None:
-            return -120.0
+            return -120.0 if self._aside is None else self._aside_db
         at = self._at()
         x = self._pcm[max(0, at - RATE // 32):at]
         return float(20 * np.log10(np.sqrt(np.mean((x / 32768.0) ** 2)) * self._gain + 1e-6)) if len(x) else -120.0

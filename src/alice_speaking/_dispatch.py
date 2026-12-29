@@ -877,6 +877,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                     vault_candidates=vault_candidates if is_last else None,
                     tool_calls=tool_calls if is_last else [],
                     interrupted=interrupted,
+                    channel="group" if ev.envelope.group_id else "direct",
                 )
             )
         ctx.events.emit(
@@ -1813,16 +1814,23 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     if calls is not None:
         said_at, said_by = _chat_message_at(body), _chat_surface_thread(body)
         if calls.taken_over(said_at):
-            ctx._surface_watcher.archive_unresolved(path, "they said more, and it is part of that")
-            ctx.events.emit("surface_taken_over", turn_id=turn_id, surface_id=path.name)
-            return
+            # On a call the last words always come (calls/session.py). A browser may just be closed.
+            lost = calls.lost(path, said_at, said_by) if voice_mode == "conversation" else False
+            if lost is None:
+                return                         # it stays where it is, and is looked at again
+            if not lost:
+                ctx._surface_watcher.archive_unresolved(path, "they said more, and it is part of that")
+                ctx.events.emit("surface_taken_over", turn_id=turn_id, surface_id=path.name)
+                return
+            ctx.events.emit("surface_answered_after_all", turn_id=turn_id, surface_id=path.name)
         if voice_mode == "call" and (q := _CHAT_QUICK.search(body.split("\n---", 1)[0])):
             quick = q.group(1)
         on_call = await calls.answer(said_at, said_by, getattr(ctx.turn_runner, "chat_status_dir", None),
                                      mode=voice_mode, quick=quick,
                                      over=_CHAT_CALL_OVER.search(body.split("\n---", 1)[0]) is not None)
     hung_up = on_call if isinstance(on_call, Afterwards) else None
-    #: They are alone, with earbuds in: like their direct chat, for this turn.
+    spoken = on_call is not None and not hung_up and on_call.taken
+    #: Only they hear her: like their direct chat, for this turn.
     private = on_call is not None and on_call.private
     if hung_up:
         hung_up.discreet = SAID in body
@@ -1872,10 +1880,12 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         if is_chat_turn:
             message_at = _chat_message_at(body)
             ctx.turn_runner.begin_chat_status(turn_id, message_at)
+            if spoken and ctx.turn_runner.chat_status is not None:
+                ctx.turn_runner.chat_status.by_voice()
             if message_at and ctx.turn_runner.chat_status is not None:
                 ctx.turn_runner.chat_status.read(message_at)
         elif thread:
-            ctx.turn_runner.begin_thread_turn(thread, _chat_message_at(body))
+            ctx.turn_runner.begin_thread_turn(thread, _chat_message_at(body), **({"by_voice": True} if spoken else {}))
         # Surface turns don't have a single inbound recipient; the
         # ``outbound_recipient`` is informational only. Quiet hours
         # apply here — Alice's own thoughts wait for morning.
@@ -1923,7 +1933,9 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             try:
                 # Errored / cancelled turns and reply_expected surfaces
                 # requeue (bounded) instead of silently archiving.
-                if on_call is not None and _answered_by_voice(ctx, on_call):
+                if on_call is not None and voice_mode == "conversation" and turn_ok and on_call.stopped.is_set():
+                    outcome = "waiting"        # for what they are saying: ``calls.lost`` decides
+                elif on_call is not None and _answered_by_voice(ctx, on_call):
                     # The code sees to this, so that she needn't. And once she has
                     # begun to speak, doing it over would say it twice.
                     outcome = "archived"

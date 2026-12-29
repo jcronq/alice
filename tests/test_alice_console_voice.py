@@ -490,3 +490,23 @@ def test_parakeet_fp32_uses_its_own_cache_dir(monkeypatch, tmp_path):
     stt._open(None)
     base = tmp_path / "parakeet" / voice.PARAKEET_MODEL
     assert seen == [(str(base), "int8"), (str(base) + "-fp32", None)]
+
+
+@pytest.mark.parametrize("text,said", [
+    ("Write to anna.b@example.org.", "Write to the address in the chat."),
+    ("It's at example.com/x?z=1, have a look.", "It's at the link in the chat, have a look."),
+    ("It was a1b2c3d4e5f that broke it.", "It was the code in the chat that broke it."),
+    ("The id is 0f8fad5b-d9cd-469f-a165-70867728950e.", "The id is the code in the chat."),
+    # What one can say, or may be waiting for.
+    ("Go to example.com for it.", None), ("Call 585 555 0100 or +15855550100.", None),
+    ("The 30-year-old has a WH1000XM5 and a 1080p screen, since 2026-12-29 at 10:30.", None),
+    ("…", ""), ("... .", ""),
+])
+def test_addresses_and_codes_are_not_spelled_out(text, said):
+    assert voice.speech_text(text) == (text if said is None else said)
+
+
+def test_dots_alone_are_no_sentence():
+    from backend import speakable
+
+    assert speakable.split_sentences("…") == [] and speakable.split_sentences("Well… … Yes.") == ["Well… Yes."]
