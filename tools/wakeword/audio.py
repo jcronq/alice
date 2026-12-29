@@ -37,6 +37,19 @@ def bounds(x: np.ndarray, drop: float = 38.0) -> tuple[int, int]:
     return int(on[0]) * 160, min(len(x), int(on[-1] + 1) * 160)
 
 
+def begins(x: np.ndarray, start: int) -> bool:
+    """Is the word that starts at sample `start` of a clean clip the first one, or said after a pause of 0.12 s?"""
+    k = start // 160
+    if k < 8:
+        return True
+    d = frames_db(x)
+    run = best = 0
+    for v in d[max(0, k - 40) : k + 12] > speech_level(x) - 22:
+        run = 0 if v else run + 1
+        best = max(best, run)
+    return best >= 12
+
+
 def gain_to(x: np.ndarray, level: float, now: float) -> np.ndarray:
     return x * 10 ** ((level - now) / 20)
 

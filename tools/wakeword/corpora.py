@@ -178,9 +178,9 @@ def rirs(data: Path, out: Path):
 
 
 def spoken(data: Path, out: Path):
-    """The utterances that scan_words.py found: real people saying the wake word and the similar ones.  Readers are
-    LibriVox readers with the same numbers in LibriSpeech and MLS.  Training: LibriSpeech's train.clean.360, and two
-    in five MLS readers.  Everybody else is validation or test."""
+    """The utterances that scan_words.py and fetch_readers.py found: real people saying the wake word and the similar ones.
+    Readers are LibriVox readers with the same numbers in LibriSpeech and MLS.  Training: LibriSpeech's train.clean.360,
+    and three in five MLS readers.  Everybody else is validation or test."""
     held, tr360 = held_out_libri(data), set()
     items = []
     for f in sorted((data / "words").glob("*.jsonl")):
@@ -195,7 +195,7 @@ def spoken(data: Path, out: Path):
     st, seen = {s: Store(out, f"words-{s}") for s in words.SPLITS}, set()
     for i in items:
         spk, h = i["spk"], share("spk" + i["spk"])
-        split = fixed.get(spk) or ("train" if spk in tr360 or h < 40 else "val" if h < 48 else "test")
+        split = fixed.get(spk) or ("train" if spk in tr360 or h < 60 else "val" if h < 70 else "test")
         if split == "train" and spk in held or i["id"] in seen:
             continue
         seen.add(i["id"])

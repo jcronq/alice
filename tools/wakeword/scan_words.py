@@ -1,13 +1,10 @@
 """Finds real people saying the wake word and similar ones: reads only the transcripts of a corpus on Hugging Face and
 fetches the sound of the hits.
 
-    python scan_words.py ls  OUT NAME URL_PREFIX SHARD_FORMAT N [FIRST]     LibriSpeech, People's Speech
-    python scan_words.py mls OUT NAME URL_PREFIX SHARD_FORMAT N [FIRST]     Multilingual LibriSpeech, English
+    python scan_words.py OUT NAME URL_PREFIX SHARD_FORMAT N [FIRST]     LibriSpeech, People's Speech
 
-    e.g. mls DATA/words mls https://huggingface.co/datasets/parler-tts/mls_eng/resolve/main/data/ train-%05d-of-01416.parquet 560
-
-OUT/NAME/*.flac and OUT/NAME.jsonl (id, reader, text, the words found).  Every "Alice" is kept from LibriSpeech, at most
-six per reader and shard from MLS; CAP (environment) limits the others."""
+OUT/NAME/*.flac and OUT/NAME.jsonl (id, reader, text, the words found).  Every "Alice" is kept; CAP (environment) limits the
+others.  For the far larger MLS see fetch_readers.py."""
 
 from __future__ import annotations
 
@@ -27,10 +24,9 @@ def main():
     import fsspec
     import pyarrow.parquet as pq
 
-    kind, out, name, prefix, fmt, n = sys.argv[1:7]
-    n, first, cap = int(n), int(sys.argv[7]) if len(sys.argv) > 7 else 0, int(os.environ.get("CAP", "40"))
-    text = "transcript" if kind == "mls" else "text"
-    ids = ["original_path", "begin_time"] if kind == "mls" else ["id"]
+    out, name, prefix, fmt, n = sys.argv[1:6]
+    n, first, cap = int(n), int(sys.argv[6]) if len(sys.argv) > 6 else 0, int(os.environ.get("CAP", "40"))
+    text = "text"
     fs = fsspec.filesystem("http", block_size=2**20)
     os.makedirs(f"{out}/{name}", exist_ok=True)
 
@@ -41,25 +37,21 @@ def main():
                 p = pq.ParquetFile(f)
                 spk = "speaker_id" if "speaker_id" in p.schema_arrow.names else "id"
                 for g in range(p.num_row_groups):
-                    t = p.read_row_group(g, columns=[text, *dict.fromkeys([spk, *ids])]).to_pydict()
+                    t = p.read_row_group(g, columns=[text, *dict.fromkeys([spk, "id"])]).to_pydict()
                     rows += len(t[text])
                     hits: dict = {}
                     for k, x in enumerate(t[text]):
                         for w in WORDS:
                             if not RX[w].search(x.lower()):
                                 continue
-                            key = ("reader", t[spk][k]) if w == "alice" and kind == "mls" else w
-                            seen[key] = seen.get(key, 0) + 1
-                            most = 6 if kind == "mls" and w == "alice" else 1 if kind == "mls" else max(1, cap // n)
-                            if (w == "alice" and kind != "mls") or seen[key] <= most:
+                            seen[w] = seen.get(w, 0) + 1
+                            if w == "alice" or seen[w] <= max(1, cap // n):
                                 hits.setdefault(k, []).append(w)
                     if not hits:
                         continue
                     a = p.read_row_group(g, columns=["audio"]).column("audio")
                     for k, ws in hits.items():
-                        u = str(t["id"][k]) if kind != "mls" else (
-                            f"{t[spk][k]}_{t['original_path'][k].split('/')[-1].replace('.mp3', '')}_{t['begin_time'][k] * 100:.0f}")  # fmt: skip
-                        u = re.sub(r"[^A-Za-z0-9_.-]", "_", u)[-120:]
+                        u = re.sub(r"[^A-Za-z0-9_.-]", "_", str(t["id"][k]))[-120:]
                         with open(f"{out}/{name}/{u}.flac", "wb") as w:
                             w.write(a[k].as_py()["bytes"])
                         got.append(dict(id=u, src=name, shard=i, spk=str(t[spk][k]), text=t[text][k], words=ws))

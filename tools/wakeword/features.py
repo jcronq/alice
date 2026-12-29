@@ -19,6 +19,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audio  # noqa: E402
+import words  # noqa: E402
 from device import features  # noqa: E402
 
 RATE = 16000
@@ -95,9 +96,11 @@ class Rooms:
         a, b = a + lead, b + lead
         if rng.random() < 0.8:
             y = audio.room(y, self.rir(rng))
-        level = float(np.clip(rng.normal(-42, 9), -62, -16))
+        level = float(np.clip(rng.normal(-43, 7), -58, -18))
         noise = self.background(len(y), rng)[0] if rng.random() < 0.85 else None
-        return audio.mix(y, noise, level, float(rng.uniform(0, 28)), float(rng.uniform(-78, -62)), rng, (a, b)), (a, b)
+        # a word that nobody could make out teaches the model to wake at anything: the hiss stays 10 dB below it
+        floor = float(rng.uniform(-80, min(-64, level - 10)))
+        return audio.mix(y, noise, level, float(rng.uniform(3, 30)), floor, rng, (a, b)), (a, b)
 
 
 def crops(pcm, end, rng, n):
@@ -193,6 +196,22 @@ def pick(path: Path):
     return [json.loads(x) for x in open(s if s.exists() else path)]
 
 
+def called(f: Path, c) -> bool:
+    """Only a name as one calls somebody by it, at the start of what is said or after a pause, teaches the model.  In the
+    middle of a sentence it is short and slurred, and a model that must catch that wakes at half the language."""
+    if "words" not in c:
+        return c["kind"] != "about" or c["text"].startswith("Alice")
+    x = np.array(np.memmap(f.with_suffix(".bin"), np.int16, "r")[c["off"] : c["off"] + c["n"]], dtype=np.float32)
+    return audio.begins(x, c["span"][0])
+
+
+def rhyme(c) -> bool:
+    if "words" in c:
+        return "alice" not in c["words"] and bool(words.RHYMES & set(c["words"]))
+    return c["word"].removeprefix("hey ") in words.RHYMES or (
+        c["kind"] == "natural" and any(w in c["text"].lower().replace(".", "").split() for w in words.RHYMES))  # fmt: skip
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--phrase", default="Alice")
@@ -229,18 +248,22 @@ def main():
             real = f.name.startswith("words-")
             for c in pick(f):
                 split = c.get("split") or f.stem.split("-")[1]
+                if split == "train" and rhyme(c):
+                    continue
                 if split == "test":
                     continue
                 if real and "alice" in c["words"]:
                     if a.phrase != "Alice" or not c["span"] or "alice's" in c["text"]:
                         continue
-                    what, reps = "positive", 12
+                    what, reps = "positive", 20
                 elif c.get("kind") in ("alone", "to", "about"):
                     if not c["span"]:
                         continue
                     what, reps = "positive", a.repeat
                 else:
                     what, reps = "near", 2 if real else 1
+                if what == "positive" and not called(f, c):
+                    continue
                 if split == "val":
                     reps = 1
                 jobs.setdefault((what, split), []).extend((str(f.with_suffix(".bin")), c, split, what, r) for r in range(reps))

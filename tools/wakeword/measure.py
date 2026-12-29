@@ -47,6 +47,9 @@ STREAMS = {
 }
 CONVERSATION = ("ami", "dipco01", "sbcsae")  # people talking with each other, unscripted
 
+SAID = ("alone", "to", "about")
+CALLED = ("alone", "to", "read_start")  # what the model is for; "about" and "read_inside" are looked at apart
+
 _S: dict = {}
 
 
@@ -157,11 +160,14 @@ def score(a):
             if c.get("src") == "kids" and not c["wake"]:  # they are in the streams
                 continue
             kind = c.get("kind") or ("read" if "alice" in c["words"] else "similar_read")
-            true = kind in ("alone", "to", "about") or (kind == "read" and a.phrase == "Alice")
+            true = kind in SAID or (kind == "read" and a.phrase == "Alice")
             if kind == "read" and not true:
                 kind = "bare"
             if true and not c.get("span") or "alice's" in c["text"].lower():
                 continue
+            if kind == "read":  # called, as it were, or in the middle of a sentence
+                y = np.array(np.memmap(f.with_suffix(".bin"), np.int16, "r")[c["off"] : c["off"] + c["n"]], dtype=np.float32)
+                kind = "read_start" if audio.begins(y, c["span"][0]) else "read_inside"
             if real and not true and c["n"] > 30 * RATE:
                 continue
             for cond in CONDITIONS if true and a.split == "test" else PLAIN if true else ("near",):
@@ -196,7 +202,7 @@ def score(a):
             parts += [at] if at else []
             cut = [(str(f.with_suffix(".bin")), o + k, min(size, n - k)) for o, n in parts for k in range(0, n, size) if n - k > 5 * RATE]
             ps = pool.map(one_hour, cut, chunksize=1)
-            np.savez(a.out / f"stream-{s}.npz", p=np.concatenate(ps), n=[len(p) for p in ps], off=[c[1] for c in cut], file=str(f))
+            np.savez(a.out / f"stream-{s}.npz", p=np.concatenate(ps), n=[len(p) for p in ps], off=[c[1] for c in cut], source=str(f))
             print(f"{s}: {sum(c[2] for c in cut) / RATE / 3600:.1f} h", flush=True)
 
 
@@ -228,7 +234,7 @@ class Scores:
         for f in sorted(d.glob("stream-*.npz")):
             z = np.load(f)
             e = np.concatenate([[0], np.cumsum(z["n"])])
-            self.streams[f.stem[7:]] = dict(parts=[z["p"][i:j] for i, j in zip(e[:-1], e[1:], strict=True)], off=z["off"], file=str(z["file"]),
+            self.streams[f.stem[7:]] = dict(parts=[z["p"][i:j] for i, j in zip(e[:-1], e[1:], strict=True)], off=z["off"], file=str(z["source"]),
                                             hours=len(z["p"]) * INF / RATE / 3600)  # fmt: skip
 
     def probs(self, i):
@@ -275,7 +281,7 @@ def curve(s: Scores, window: int, streams, cutoffs=CUTOFFS):
         k, h = s.rate(streams, c, window)
         r = dict(cutoff=c, alarms=k, hours=h)
         for cond in CONDITIONS:
-            t = select(s, true=True, cond=cond)
+            t = select(s, true=True, kind=CALLED, cond=cond)
             r[cond] = float(1 - over(pk[t], c).mean()) if t.any() else float("nan")
         rows.append(r)
     return rows
@@ -287,7 +293,7 @@ def choose(val: Scores, windows=(3, 4, 5, 6, 8, 10), target=0.5, step=0.01) -> t
     best = None
     for w in windows:
         pk = val.peaks(w)
-        t = select(val, true=True, cond=PLAIN)
+        t = select(val, true=True, kind=CALLED, cond=PLAIN)
         for c in np.arange(0.5, 0.991, step):
             k, h = val.rate(STREAMS["val"], c, w)
             if k / h <= target:

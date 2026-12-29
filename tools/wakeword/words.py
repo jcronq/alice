@@ -15,6 +15,10 @@ SIMILAR = [
     "unless", "a lot", "Hollis", "jealous", "Eloise", "Lys", "is", "else", "always",
 ]  # fmt: skip
 
+# These hold the whole name and differ in what comes before it, or in one vowel.  Trained against them the model misses
+# the name itself; they are rare in a home, and the second look tells them apart.  So they are measured, not trained on.
+RHYMES = {"palace", "malice", "chalice", "callous", "Ellis", "ellis", "Phyllis", "phyllis", "Lys"}
+
 # The ones the report names one by one.
 REPORTED = [
     "Alex", "Alexa", "Elise", "Alicia", "Ellis", "Dallas", "a list", "at least", "palace", "police", "malice",
