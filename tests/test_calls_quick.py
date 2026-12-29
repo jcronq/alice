@@ -23,7 +23,7 @@ from core.kernel import StreamDelta  # noqa: E402
 from prompts import load as load_prompt  # noqa: E402
 from status_site import call_quick, server  # noqa: E402
 from tests.test_alice_console_calls import (  # noqa: E402,F401
-    ROBINS, SAM, House, enrolled, house, run, session, speaker, tone, until)
+    ROBINS, SAM, House, enrolled, house, run, session, speaker, stopping, tone, until)
 from backend.calls import bridge, duo, learn, pair, quick  # noqa: E402
 
 
@@ -84,7 +84,6 @@ class Duo:
             lately=self.lately))
         self._run = asyncio.create_task(self.bridge.run())
         await until(lambda: self.signal.did("listCalls") and self.bridge._quick_ok == self.ready)
-        await asyncio.sleep(0.2)               # the console removes the sockets of old calls just then
         if self.before_the_call:
             await self.before_the_call(self)
         if self.opening:
@@ -291,13 +290,14 @@ def test_the_first_word_stops_either_of_them(house, monkeypatch, who, how):
             await asyncio.sleep(2.0)
             assert not d.call._over_her and len(turns()) == 1
             await until(lambda: d.line.loud)
+            stops = stopping(monkeypatch, d.call, d.line)
             await speak(d, "colour", 1.0)                      # one word
-            began = time.monotonic()
-            await until(lambda: not d.line.loud, 1.0)
-            assert time.monotonic() - began < 0.9              # he is still speaking
+            await until(lambda: stops)
+            assert stops[0] < 0.9                              # he is still speaking
+            await until(lambda: not d.line.loud)
             await until(lambda: len(turns()) == 2)
-            assert "You were interrupted while saying this" in d.asked[-1][1]
             await d.quiet()
+            assert "You were interrupted while saying this" in d.asked[-1][1]
             assert ("quick cut" if who == "quick" else "big cut") in [by for by, _ in d.chat()]
             assert d.chat()[-1] == ("quick", "White.") and not d.call.duo._later
 
@@ -415,7 +415,9 @@ def test_she_took_her_turn_too_soon(house, heard):
             await d.says_("Order the paint, bye", speaker="sam")
             if heard:
                 await until(lambda: d.call._speaking and d.line.loud)
-            await asyncio.sleep(heard or 0.05)
+                await asyncio.sleep(heard)
+            else:
+                await until(lambda: d.asked)
             assert (d.status / ".chat-sam.jsonl").exists() == (heard > 1) and (heard > 1) == (1 in d.call.duo.owed)
             d.call._hush()
             pause(d, "or rather the brushes")

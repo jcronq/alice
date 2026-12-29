@@ -195,7 +195,17 @@ async def run(base: str, out: Path, sends: list[dict]) -> list[str]:
         if not paused or await stop.is_visible():
             fails.append("stop did not stop playback")
 
-        # 2. Tap to talk (latch), tap again to send.
+        # 2. Tap to talk (latch), tap again to send. The mic is cold, and starting it holds up
+        # the page for longer than a tap may last.
+        await page.evaluate("""() => {
+            document.querySelector('alice-chat')._releaseMic();
+            const m = navigator.mediaDevices, open = m.getUserMedia.bind(m);
+            m.getUserMedia = c => {
+                m.getUserMedia = open;
+                for (const t = performance.now(); performance.now() - t < 500;);
+                return open(c);
+            };
+        }""")
         await mic.click()
         await page.wait_for_timeout(700)
         if "tap to send" not in (await status.inner_text()).lower():
