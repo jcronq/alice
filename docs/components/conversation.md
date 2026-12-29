@@ -22,6 +22,17 @@ ends it. To try it without a page: `apps/alice-console/scripts/conversation_clie
 | `backend/conversation/door.py`, `sound.py`, `talk.py` | the socket, the sound, what differs |
 | `tests/test_console_conversation.py` | a real socket, the real engine, stand-ins for the models |
 
+## Leaving it on: waiting for her name
+
+Off by default. In `voice.json`: `"waiting": {"for": ["<person>"], "after_min": 3}`. Their voice has to be enrolled (Config → Voice).
+After so many minutes without a word to her she waits: no answer and no sound, until somebody begins a sentence with
+"Alice" or taps (`wake`). Then she is in it again, for as long after the last thing she answered. Private mode ends when she begins to wait.
+
+- What is said meanwhile is looked through for her name in memory and forgotten: not sent anywhere, not in the chat or a log, no clip, no voiceprint.
+- If nobody can tell whose voice it was, she says "Yes?" and takes the next sentence. The voice of somebody else she knows doesn't wake her.
+- "Alice, are you listening?" gets an honest answer, whoever asks.
+- **The others at home should know before you try it**, and a client has to show that it is on ([why](../designs/conversation-engine.md#left-on-all-day)).
+
 # What a client has to do (protocol v1)
 
 One engine on the server does everything: hearing, whose turn it is, the quick model and Alice
@@ -54,6 +65,9 @@ Text frames are JSON, binary frames are sound. Unknown `type`s are ignored, by b
 | `{"type":"over","why":"…"}` | it is over; close. `bye`, `goodbye` (she said it), `quiet`, `elsewhere` (begun on another device), `on_the_phone`, `not_allowed`, `off`, `unavailable`, `error` |
 
 The words, his and hers, are ordinary chat messages and come over `GET /api/chat/stream` as always.
+**The order is the server's**: show them in the order the server lists them and never sort by time. The engine writes his
+messages, so a client has no pending copy; one that shows its own first replaces it by the row with the same `client_id`, at that row's place. A turn in which
+she stays silent leaves no message.
 A client without a chat needs neither. Don't read messages aloud that come while a conversation is on.
 
 ## What the client must get right

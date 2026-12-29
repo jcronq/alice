@@ -26,6 +26,7 @@
 //   {t: "reply", at, key, kind, turn}    Alice's answer to that turn is complete
 //   {t: "tts_started", at} {t: "tts_ended", at, more}
 //   {t: "forget", at}                    what they have said so far was only a hello
+//   {t: "unsaid", at, turn}              that message was for nobody here: no word of it is kept
 //   {t: "hang_up", at, now}              the call is over: what they have said so far is all. ``now``:
 //        and the final transcript of it takes too long
 //   {t: "draft", at, text, from, final}  what can be said of a message that is still
@@ -283,6 +284,13 @@ export class CallTurns {
     if (this.stream) this._close(this.stream.start, "stream_cancel");
     this.tm = {...this.tm, utt: null, turns: {}, alice: {state: "idle", turn: 0}};
     this.held = 0;            // the next stream doesn't hear it again
+  }
+
+  _unsaid({turn}) {
+    const {[turn]: _gone, ...turns} = this.tm.turns;
+    this.tm = {...this.tm, turns, alice: {state: "idle", turn: 0}};
+    this.looks = {id: "", text: "", n: 0};
+    if (this.sounds) this.sounds._heard = null;
   }
 
   _tts_started({at}) { if (this.sounds) this.sounds.answer(); this._dispatch({type: "tts_started", at}); }

@@ -118,6 +118,8 @@ async def _carry(ws: WebSocket, talk: Conversation, line: int) -> None:
                 talk.over("bye")
             elif kind == "stop":
                 talk.stop_talking()
+            elif kind == "wake":
+                talk.wake()
             elif kind == "mute":
                 sound.muted = d.get("on") is True
 

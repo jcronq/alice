@@ -8,8 +8,8 @@ import uuid
 from typing import Any
 
 from .. import listening
-from ..calls.session import Call
 from .sound import ClientAudio
+from .waiting import Waits
 
 log = logging.getLogger("alice-console.conversation")
 
@@ -27,7 +27,7 @@ class _NoMinutes:
     def close(self) -> None: ...
 
 
-class Conversation(Call):
+class Conversation(Waits):
     def __init__(self, *a: Any, person: str = "", **kw: Any) -> None:
         """``person``: as they sign in to the console."""
         self.person = person
@@ -106,11 +106,16 @@ class Conversation(Call):
         return {"people": [self.person], "sounds": sounds} if sounds else None
 
     def _idle(self) -> None:
-        self.over("quiet")
+        if self._after_s:
+            super()._idle()
+        else:
+            self.over("quiet")
 
     # ── what the client shows ──
 
     def _state(self) -> str:
+        if self.waiting and not self._speaking:
+            return "waiting"
         if self._speaking and not self._held:
             return "speaking"
         if self._turns.hearing or self._stream is not None and self._stream.words:
@@ -119,6 +124,7 @@ class Conversation(Call):
 
     async def _show(self) -> None:
         while True:
+            self._wait_if_quiet()
             if (now := self._state()) != self.state:
                 self.state = now
                 self.sound.tell(type="state", state=now)

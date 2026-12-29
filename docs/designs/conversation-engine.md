@@ -53,8 +53,9 @@ until so long after the last thing she answered.
   It isn't sent to Alice or any model outside, not in the chat, not in a log, no clip, no voiceprint. The words
   are gone when the sentence is.
 - **Who wakes her.** The name at the beginning ("Alice, …"), said to her and not about her. If the voice is known
-  or probably known, the sentence is her next message. If it was too short to tell, she only says "Yes?" and
-  the next sentence decides. A voice that is surely somebody else's doesn't wake her.
+  or probably known, the sentence is her next message. If nobody can tell (too short, or not recognised, which happens to
+  people she knows), she only says "Yes?" and takes the next sentence. The voice of somebody else she knows doesn't wake her.
+  So a visitor can: then it is a careful conversation like any other, begun by saying her name.
 - **The wake word of PR 1177** is a 60 KB model for one Echo's microphone, chosen to miss little, which needs a
   second look by the recogniser anyway. Here that recogniser hears every sentence already, so it decides alone, with the same
   rules for "meant" and "only called". The model becomes useful when a *client* should send nothing at all until it
@@ -67,6 +68,13 @@ until so long after the last thing she answered.
   anybody. When visitors come, the right thing is to switch it off; a voice she has never heard, for longer than a
   minute, could be a reason for her to suggest it. Recording laws differ; nothing is recorded here, but in some
   places listening in by machine may count too.
+
+## Is this meant for her?
+
+While she is in the conversation, the quick one may stay silent when several voices are there, and Alice behind her can still speak up. A
+family session on Dec 29 (22 minutes, several people, she was mostly right to be quiet) is the reference. In it voice ID called two of five
+sentences "unknown" and one in five "too short", so not being recognised must never be the reason for silence; what was said decides. A question to a child looks
+like a question to her. To be measured on that stretch, on this machine only, with the quick model, before this is on for a room full of people.
 
 ## Sound files, books, music
 
