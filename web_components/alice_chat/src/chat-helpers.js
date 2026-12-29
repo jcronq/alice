@@ -183,13 +183,34 @@ export function matchPendingEcho(pending, row, {isRendered = null, skewSec = 300
   });
 }
 
+// ISO time → ms or NaN. "-0500" without a colon isn't in the format JavaScript promises to read.
+export function parseIso(at) {
+  return Date.parse(String(at || "").replace(/([+-]\d\d)(\d\d)$/, "$1:$2"));
+}
+
 function atSeconds(at) {
   if (typeof at === "number") return at;
-  if (typeof at === "string" && at) {
-    const n = Date.parse(at);
-    if (!isNaN(n)) return n / 1000;
+  const n = parseIso(at);
+  return isNaN(n) ? 0 : n / 1000;
+}
+
+// A turn in which she chose to say nothing is stored as "…".
+export function isSilentText(text) {
+  return /^\s*(?:…|\.\.\.)\s*$/.test(String(text || ""));
+}
+
+// Which rows are in the wrong place? ``shown``: what is on the screen now, top to bottom; ``order``:
+// the server's list. → [[row, the row it belongs right before], …], to be done in this order.
+export function orderMoves(shown, order) {
+  const at = new Map(shown.map((x, i) => [x, i])), moves = [];
+  let next = null, edge = Infinity;
+  for (const x of [...order].reverse()) {
+    if (!at.has(x)) continue;
+    if (next !== null && at.get(x) > edge) moves.push([x, next]);
+    else edge = at.get(x);
+    next = x;
   }
-  return 0;
+  return moves;
 }
 
 // ``at`` of the earliest real (non working-group) message with a parsable
@@ -199,7 +220,7 @@ export function earliestAt(rows) {
   let bestT = Infinity;
   for (const m of rows) {
     if (m.variant === "working-group") continue;
-    const t = Date.parse(m.at || "");
+    const t = parseIso(m.at);
     if (!Number.isNaN(t) && t < bestT) { bestT = t; best = m.at; }
   }
   return best;
@@ -815,7 +836,7 @@ export function micUnavailableReason({secure, hasGetUserMedia, hasAudioContext})
 export function shouldSpeakRow(row, {speakOn, voiceSentAt, spoken, slackSec = 10} = {}) {
   if (!speakOn || !voiceSentAt || !row || row.from !== "alice") return false;
   if (!String(row.text || "").trim()) return false;
-  const at = typeof row.at === "number" ? row.at : Date.parse(row.at || "") / 1000;
+  const at = typeof row.at === "number" ? row.at : parseIso(row.at) / 1000;
   if (Number.isFinite(at) && at < voiceSentAt - slackSec) return false;
   if (spoken && spoken.has(spokenKey(row))) return false;
   return true;
@@ -1528,7 +1549,7 @@ export function cleanedUpto(doc) {
 }
 // "15:04:05" (local) for an ISO time; "" when unparseable.
 export function fmtClock(iso) {
-  const t = Date.parse(String(iso || ""));
+  const t = parseIso(iso);
   if (!Number.isFinite(t)) return "";
   return new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 }

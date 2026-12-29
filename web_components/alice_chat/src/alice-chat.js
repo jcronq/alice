@@ -137,6 +137,9 @@
 // No globals. Component is independent per instance.
 
 import {
+  isSilentText,
+  orderMoves,
+  parseIso,
   MAX_FILES,
   MAX_PER_FILE,
   ACCEPT,
@@ -688,6 +691,8 @@ const STYLE = `
   word-wrap: break-word;
   overflow-wrap: anywhere;
 }
+/* She chose to say nothing ("…"): the turn is over, and there is nothing to see. */
+.chat-bubble.silent { display: none; }
 .chat-bubble.jason {
   align-self: flex-end;
   background: var(--ac-bubble-jason);
@@ -1804,7 +1809,7 @@ function normalizeRow(row) {
 function parseAt(at) {
   if (typeof at === "number") return at;
   if (typeof at === "string") {
-    const n = Date.parse(at);
+    const n = parseIso(at);
     if (!isNaN(n)) return n / 1000;
   }
   return 0;
@@ -2249,7 +2254,9 @@ export class AliceChatElement extends HTMLElement {
           if (data.error && !(data.messages || data.rows || []).length) throw new Error(data.error);
           this._historyText = text;
           this._historyUrlSeen = url;
-          (data.messages || data.rows || []).forEach(m => this._renderRow(m, {history: true}));
+          const rows = data.messages || data.rows || [];
+          rows.forEach(m => this._renderRow(m, {history: true}));
+          this._keepOrder(rows);
           this._placeLiveTraces();
         }
       }
@@ -2627,6 +2634,21 @@ export class AliceChatElement extends HTMLElement {
     if (historyRefreshEvent(payload)) this._loadHistory();
   }
 
+  // The server's list is the order. What arrives here in another one (his message, sent from the
+  // phone app, after the first words of an answer) is put where it belongs.
+  _keepOrder(rows) {
+    const elOf = (raw) => {
+      const row = normalizeRow(raw);
+      if (row.variant !== "trace") return this._rendered.get(chatRowKey(row));
+      const t = this._traces.get(String(row.turn_id || ""));
+      return t && !t.live ? t.el : undefined;
+    };
+    const order = rows.map(elOf).filter(el => el && el.parentNode === this._log);
+    const moves = orderMoves(Array.from(this._log.children), order);
+    for (const [el, next] of moves) this._log.insertBefore(el, next);
+    if (moves.length) this._repin();
+  }
+
   // ── rendering ──
   _renderRow(raw, {prepend = false, history = false} = {}) {
     if (raw && raw.from === "jason") {
@@ -2712,9 +2734,11 @@ export class AliceChatElement extends HTMLElement {
       this._log.insertBefore(el, this._log.firstChild);
       this._updateJump();
     } else {
-      this._log.appendChild(el);
+      // Said before she began the answer that is being written now, and only here after its first words.
+      const late = at && !row._pending && [...this._drafts.values()].find(d => at * 1000 < d.since && d.el.parentNode === this._log);
+      this._log.insertBefore(el, late ? late.el : null);
       // Our own sends never count as "new" (and _doSend jumps first).
-      this._afterAppend({count: !row._pending && !row._local});
+      this._afterAppend({count: !row._pending && !row._local && !el.classList.contains("silent")});
     }
     if (row.from === "alice") {
       if (!this._turnLive) this.setWorking(false);
@@ -2741,7 +2765,7 @@ export class AliceChatElement extends HTMLElement {
       el.appendChild(ts);
       this._log.appendChild(el);
       el._draftTurn = String(p.turn_id);
-      d = {el, body, text: "", dirty: false, turnId: String(p.turn_id)};
+      d = {el, body, text: "", dirty: false, turnId: String(p.turn_id), since: Date.now()};
       this._drafts.set(k, d);
       this._afterAppend();
     }
@@ -2752,6 +2776,7 @@ export class AliceChatElement extends HTMLElement {
     }
     if (d.text === text) return;
     d.text = text;
+    d.el.classList.toggle("silent", isSilentText(text));
     d.dirty = true;
     this._scheduleDraftPaint();
     if (this._conv) this._convOnDraft(k, text);
@@ -3018,6 +3043,7 @@ export class AliceChatElement extends HTMLElement {
     el.className = `chat-bubble ${row.from}`;
     if (row.error) el.classList.add("error");
     if (row.partial) el.classList.add("partial");
+    if (row.from === "alice" && isSilentText(row.text) && !(row.attachments || []).length) el.classList.add("silent");
     const body = document.createElement("div");
     body.className = "body";
     const tm = parseTableMessage(row.text);
