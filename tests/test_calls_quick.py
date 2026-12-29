@@ -247,7 +247,7 @@ def test_interrupted_and_everyone_knows_where(house):
 def test_the_first_word_stops_either_of_them(house, monkeypatch, who, how):
     """Spoken on the phone, over a quick answer and over a sentence of the big one."""
     monkeypatch.setattr(session.voice, "interrupt", lambda: how)
-    long = "There is quite a lot to say about that shed, more than you would think, honestly. " * 3
+    long = "There is quite a lot to say about that shed, more than you would think, honestly. " * 6      # she mustn't be done before he speaks
 
     async def speak(d, words, secs):
         monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", words)
