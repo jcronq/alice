@@ -110,14 +110,37 @@ def find(text: str, said: Iterable[str] = ()) -> Optional[str]:
     return None
 
 
-def mask(text: str, also: Iterable[str] = ()) -> tuple[str, bool]:
-    """``text`` with credentials, card and social security numbers blacked out but
-    for the last characters, and whether there were any. ``also``: more of them,
-    word for word."""
+def _credential_spans(text: str) -> list[tuple[int, int]]:
+    return [s for pattern, check in (*_CREDENTIALS, (_MASK_MORE, None)) for s in _found(pattern, check, text)]
+
+
+def credentials(text: str) -> set[str]:
+    """Every credential the patterns recognise in ``text``, to find it elsewhere.
+    Not short plain words: "the password is your dog's name"."""
     text = plain(text)
-    spans = [s for pattern, check in (*_CREDENTIALS, (_MASK_MORE, None)) for s in _found(pattern, check, text)]
-    for secret in filter(None, (plain(a).strip() for a in also if isinstance(a, str))):
+    found = (text[slice(*s)].rstrip(".,;!?") for s in _credential_spans(text))
+    return {s for s in found if len(re.findall(r"\w", s)) >= (4 if re.search(r"\d", s) else 6)}
+
+
+def _again(secret: str) -> re.Pattern[str]:
+    """The same secret, a number also with other separators."""
+    if re.fullmatch(r"\d[\d .-]+", secret):
+        return re.compile(r"(?<!\d)" + r"[ .-]?".join(_digits(secret)) + r"(?!\d)")
+    return re.compile(r"(?<!\w)" + re.escape(secret) + r"(?!\w)", re.I)
+
+
+def mask(text: str, also: Iterable[str] = (), *, keep_end: bool = True) -> tuple[str, bool]:
+    """``text`` with credentials, card and social security numbers blacked out but
+    for the last characters (``keep_end=False``: entirely), and whether there were
+    any. ``also``: more of them, word for word. One that is recognised in one place
+    is blacked out wherever it stands."""
+    text = plain(text)
+    spans = _credential_spans(text)
+    for secret in {plain(a).strip() for a in also if isinstance(a, str)} - {""}:
         spans += [m.span() for m in re.finditer(re.escape(secret), text)]
+        spans += [m.span() for m in _again(secret).finditer(text)]
+    for secret in credentials(text):
+        spans += [m.span() for m in _again(secret).finditer(text)]
     out, done = [], 0
     merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
@@ -128,7 +151,7 @@ def mask(text: str, also: Iterable[str] = ()) -> tuple[str, bool]:
     for start, end in merged:
         secret = text[start:end].rstrip(".,;!?")
         end = start + len(secret)
-        keep = 4 if len(secret) >= 11 else 2 if len(secret) >= 8 else 1 if len(secret) >= 6 else 0
+        keep = 0 if not keep_end else 4 if len(secret) >= 11 else 2 if len(secret) >= 8 else 1 if len(secret) >= 6 else 0
         out += [text[done:start], "•" * 6, secret[len(secret) - keep:] if keep else ""]
         done = end
     return "".join(out) + text[done:], bool(merged)

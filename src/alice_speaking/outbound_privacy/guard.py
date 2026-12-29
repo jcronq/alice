@@ -8,7 +8,7 @@ import os
 import pathlib
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable, Optional
 
 from core.send_log import MARK
@@ -300,15 +300,14 @@ class PrivacyGuard:
         # Between people of one household numbers and addresses are no secret.
         rule = None if reader.scope == HOUSEHOLD else rules.find("\n".join((q.message, *q.files)), [x.text for x in q.chat])
         if rule:
-            # Stopped already. Whose matter it is, only the model can tell, and it
-            # needn't see the credential for that.
+            # Stopped already, whatever the model says. Only it can tell whose
+            # matter it is, and it needn't see the credential for that.
             try:
-                seen = await self._ask(Question(**{**vars(q), "message": rules.mask(q.message)[0]}))
-            except NoVerdict:
-                seen = Verdict(True)
-            # Nothing else in it, and the home network is his.
-            whose = seen.whose if seen.stop else "owner" if rule == rules.HOME else "unclear"
-            return rule, Verdict(True, rule, whose, seen.secrets)
+                seen = await self._ask(self._whose_question(q))
+            except NoVerdict as exc:
+                self._log("privacy_whose_unknown", reader.scope, str(exc))
+                return rule, Verdict(True, rule)
+            return rule, Verdict(True, rule, seen.whose, seen.secrets)
         verdict = await self._ask(q)
         if verdict.stop:
             return verdict.category, verdict
@@ -316,6 +315,16 @@ class PrivacyGuard:
             # Neither the text nor the file's name gives anything away.
             return "a file nobody asked for", Verdict(True, whose="owner")
         return "", verdict
+
+    @staticmethod
+    def _whose_question(q: Question) -> Question:
+        """``q`` without any credential in it, to ask only whose matter it is.
+        The files' names are in the text, as the rules read them."""
+        text = "\n".join((q.message, *q.files))
+        secrets = rules.credentials(text).union(*(rules.credentials(x.text) for x in q.chat))
+        return replace(
+            q, message=rules.mask(text, secrets, keep_end=False)[0], files=(), ask_file=False, whose_only=True,
+            chat=tuple(replace(x, text=rules.mask(x.text, secrets, keep_end=False)[0]) for x in q.chat))
 
     async def _ask(self, q: Question) -> Verdict:
         cfg = self._cfg
@@ -353,22 +362,25 @@ class PrivacyGuard:
     async def _tell(self, channel: ChannelRef, reader: _Reader, q: Question, category: str, verdict: Verdict,
                     files: list[str], *, watch: bool = False) -> str:
         """Notify the owner, as far as it is his to know. Returns what Alice is told."""
-        text, masked = rules.mask(q.message, verdict.secrets)
+        names = f"\nWith: {', '.join(q.files)}" if q.files else ""
+        text, masked = rules.mask(q.message + names, verdict.secrets)
         secret = masked or category == rules.CREDENTIALS
         if reader.person and reader.person == self._owner_id():
             return (f"It was for {reader.label}, and it seems to be somebody else's confidence. Only you know "
                     f"that it was {'noticed' if watch else 'stopped'}; {reader.label} got no notice.\nThe text: {text}")
         head = f"{'Would have stopped' if watch else 'Stopped'}: my message to {reader.label}. Category: {category}."
-        names = f"\nWith: {', '.join(q.files)}" if q.files else ""
         notice = Notice(head, stop=not watch)
         if category == rules.CREDENTIALS and not masked:
-            notice.text += "\nThere is a credential in it that I couldn't black out, so the text isn't shown here."
+            notice.text += "\nThere is a credential in it that I couldn't black out, so the text isn't shown here"
+            notice.text += " and a 👍 can't release it." if not watch else "."
         elif verdict.whose != "owner":
             notice.text += ("\nIt is somebody else's matter, or may be, so I'm not showing you the text."
                             + (" It stays unsent." if not watch else ""))
         else:
-            notice.text += f"\n\n{text}{names}"
-            if not watch and not secret:
+            notice.text += f"\n\n{text}"
+            if not watch and secret:
+                notice.text += "\n\nIt stays unsent: with a credential in it, a 👍 can't release it."
+            elif not watch:
                 notice.transport, notice.address, notice.message = channel.transport, channel.address, q.message
                 try:
                     notice.files = self.notices.keep_files(files)
