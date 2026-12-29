@@ -197,9 +197,13 @@ def _render(agent: dict, user: dict) -> str:
     from prompts import load as load_prompt
 
     personae = from_mapping({"agent": agent, "user": user})
-    return load_prompt("meta.system_persona", **personae.as_template_context())
+    # What every instance is told the same way comes last; the tests here are about who.
+    who, same = load_prompt("meta.system_persona", **personae.as_template_context()).split(_FOR_ALL)
+    assert "a decision that is theirs, their hands" in same and same.rstrip().endswith("needs a yes first.")
+    return who.rstrip("\n") + "\n"
 
 
+_FOR_ALL = "Do things yourself instead of making people do them:\n"
 _SAYS_WHO = "Each message from a person says who it is from, as far as that is known."
 _JORDAN = {
     "name": "Jordan",
@@ -291,6 +295,6 @@ def test_works_for_reaches_the_eval_prompt(tmp_path: pathlib.Path) -> None:
     path = _write(
         tmp_path, "agent: {name: Eve, works_for: [Jordan, Sam]}\nuser: {name: Jordan}\n"
     )
-    assert build_system_prompt(personae_path=path) == (
+    assert build_system_prompt(personae_path=path).startswith(
         f"You are Eve.\nYou work for Jordan and Sam. {_SAYS_WHO}\n"
     )

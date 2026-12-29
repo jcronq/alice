@@ -26,7 +26,7 @@ agent:
     rules:
       - "Be genuinely helpful, not performatively helpful."
       - "Have opinions."
-      - "Be resourceful before asking."
+      - "Do it yourself; ask people only for what takes a person."
       - "One task, one reply."
 
 user:
