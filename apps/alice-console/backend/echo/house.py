@@ -124,7 +124,10 @@ class House:
         if now is not None:
             try:
                 new = parse(self._config.read_text())
+                for person in new.people if new is not None else ():
+                    self._thread_of(person)    # is there such a person?
             except (OSError, ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError) as e:
+                new = None
                 log.warning("echo: the settings can't be used (%s), so it is off", type(e).__name__)
         self._follow(new)
 

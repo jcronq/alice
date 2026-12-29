@@ -79,6 +79,8 @@ class Link:
             except (OSError, asyncio.TimeoutError, wyoming.BadEvent) as e:
                 if tries == 0:
                     log.info("echo: %s: no line (%s)", self.at.room, type(e).__name__)
+            except Exception as e:  # noqa: BLE001 — whatever it was, that Echo is tried again
+                log.warning("echo: %s: %s", self.at.room, type(e).__name__)
             finally:
                 w, self._w, self._known = self._w, None, False
                 if w is not None:

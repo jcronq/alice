@@ -31,6 +31,7 @@ STARVED_S = 1.5              # a piece comes every 64 ms; Wi-Fi stalls for less 
 CLOSED_S = 0.6               # what is queued on the Echo has been played, or dropped
 BEGINS_S = 0.15              # …and a new run follows at once, if one does
 AT_ONCE_S, WORD_S = 0.1, 0.25    # after the wake word there is sound to catch up with, after the button none
+MOST = 500                   # pieces that wait for this process: half a minute
 RING_S = 20.0                # hassmic gives up after 30 s of listening or thinking
 LISTENING, THINKING, SPEAKING = "listening", "thinking", "speaking"
 
@@ -69,6 +70,8 @@ class EchoAudio(CallAudio):
     # ── from the Echo ──
 
     def feed(self, pcm: bytes) -> None:
+        if self._in.qsize() > MOST:
+            return
         self._in.put_nowait(pcm)
         if any(pcm):
             now = time.monotonic()

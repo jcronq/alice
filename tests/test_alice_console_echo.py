@@ -666,6 +666,17 @@ def test_something_else_at_the_address_is_left_alone(world):
     run(go())
 
 
+def test_a_person_who_does_not_exist_switches_it_off(world, caplog):
+    async def go():
+        async with world as w:
+            w._run = asyncio.create_task(w.house.run())
+            w.config.write_text(json.dumps({**GOOD, "people": ["nobody"]}))
+            await until(lambda: "the settings can't be used" in caplog.text)
+            assert not w.house.links
+
+    run(go())
+
+
 @needs_node
 def test_switched_off_in_the_settings(world, hears, no_fillers):
     world.reply = LONG
@@ -860,3 +871,88 @@ def test_typed_in_the_middle_goes_on_in_writing(tmp_path):
         assert sent == [{"elsewhere": True}]
 
     run(go())
+
+
+# ── all of it: the console's own app, a real status page, and somebody in Alice's place ──
+
+
+@needs_node
+def test_the_whole_way_through_a_console_and_a_status_page(tmp_path):
+    """Nothing is replaced but the speech engines (the console's fakes) and Alice."""
+    pytest.importorskip("fastapi")
+    pytest.importorskip("ruamel.yaml")
+    server = pytest.importorskip("status_site.server")
+    import subprocess
+    import threading
+
+    home, mind = tmp_path / "home", tmp_path / "mind"
+    auth, status = home / ".config/alice-console/auth.json", mind / "inner/status"
+    for d in (auth.parent, status, mind / "inner/status-server", mind / "soul", tmp_path / "surface"):
+        d.mkdir(parents=True)
+    auth.write_text(json.dumps({"username": "robin"}))
+    (mind / "inner/status-server/key").write_text("k")
+    site = server.Config(status_dir=status, surface_dir=tmp_path / "surface", upload_dir=tmp_path / "up", key="k",
+                         port=0, host="127.0.0.1", upload_dir_alias="/x", max_upload=1024)
+    http = server.make_server(site)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ALICE_", "STATUS_"))}
+    env |= {"HOME": str(home), "ALICE_MIND": str(mind), "ALICE_CONSOLE_AUTH": str(auth), "ALICE_CONSOLE_VOICE": "fake",
+            "ALICE_CONSOLE_VOICE_DIR": str(tmp_path / "voice"), "ALICE_CONSOLE_VOICE_CLIPS_DIR": str(tmp_path / "clips"),
+            "ALICE_CONSOLE_STATUS_SITE_URL": f"http://127.0.0.1:{http.server_address[1]}",
+            "ALICE_CONSOLE_ECHO_CONFIG": str(home / "echo.yaml"), "ALICE_CONSOLE_VOICE_FAKE_TEXT": "turn the kitchen lights off please"}
+    enroll = ("import sys, tempfile, pathlib, echo_sim\nfrom backend import speaker, voice\n"
+              "ps = []\nfor i in range(3):\n    p = pathlib.Path(tempfile.mkdtemp()) / 'x.wav'\n"
+              "    p.write_bytes(voice.wav_bytes(echo_sim.tone(2.5).astype('float32') / 32768, 16000)); ps.append(p)\n"
+              "e, c, _ = speaker._enroll(ps)\nspeaker.save_speaker('robin', e, 3, c)\n")
+    env["PYTHONPATH"] = os.pathsep.join([str(_CONSOLE_DIR), str(_CONSOLE_DIR / "scripts"), env.get("PYTHONPATH", "")])
+    subprocess.run([sys.executable, "-c", enroll], cwd=_CONSOLE_DIR, check=True, timeout=60, env=env)
+    app = "import time\nfrom fastapi.testclient import TestClient\nfrom backend import main\nwith TestClient(main.app):\n    time.sleep(90)"
+
+    async def go():
+        echo = await sim.SimEcho("Echo kitchen").open()
+        (home / "echo.yaml").write_text(json.dumps({
+            "enabled": True, "people": ["robin"], "follow_up_seconds": 1,
+            "echos": [{"room": "kitchen", "address": "127.0.0.1", "port": echo.port, "name": "Echo kitchen"}]}))
+        console = subprocess.Popen([sys.executable, "-c", app], cwd=_CONSOLE_DIR, env=env)
+        try:
+            await until(lambda: echo.running, 40)
+            echo.wake()
+            await said(echo, 2.0)
+            await until(lambda: list((tmp_path / "surface").glob("*.md")), 15)
+            [surface] = (tmp_path / "surface").glob("*.md")
+            doc = surface.read_text()
+            assert "voice_mode: room" in doc and "speaker: robin" in doc and "in the kitchen" in doc
+            log = status / ".chat.jsonl"
+            [row] = [json.loads(x) for x in log.read_text().splitlines()]
+            assert "voice_clip" not in row and not list((tmp_path / "clips").rglob("*.wav"))
+            with log.open("a") as fh:          # Alice
+                fh.write(json.dumps({"id": "a1", "from": "alice", "at": "later", "kind": "reply", "text": "Done.",
+                                     "in_reply_to": row["at"]}) + "\n")
+            await until(lambda: echo.loud)
+            await until(lambda: echo.state == IDLE, 15)
+            # Somebody else's voice, and there is no quick model: she says so, and nothing is written down.
+            n = len(echo.heard)
+            echo.wake()
+            echo.say(sim.tone(2.0, hz=1100))
+            await until(lambda: len(echo.heard) > n and echo.loud, 15)
+            assert len(log.read_text().splitlines()) == 2 and len(list((tmp_path / "surface").glob("*.md"))) == 1
+        finally:
+            console.kill()
+            console.wait()
+            await echo.close()
+
+    try:
+        asyncio.run(asyncio.wait_for(go(), 120))
+    finally:
+        http.shutdown()
+
+
+def test_the_service_names_the_settings_and_a_test_console_has_none():
+    unit = (_CONSOLE_DIR / "systemd/alice-console.service").read_text()
+    assert "Environment=ALICE_CONSOLE_ECHO_CONFIG=%h/.config/alice-console/echo.yaml\n" in unit
+    main = (_CONSOLE_DIR / "backend/main.py").read_text()
+    assert 'ECHO_CONFIG = Path(d).expanduser() if (d := os.environ.get("ALICE_CONSOLE_ECHO_CONFIG")) else None' in main
+
+
+def test_the_example_is_off():
+    assert house_module.parse((_CONSOLE_DIR / "config/echo.yaml.example").read_text()) is None

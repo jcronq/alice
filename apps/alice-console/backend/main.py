@@ -6821,6 +6821,11 @@ async def _post_call_message(text: str, thread: str | None, client_id: str, abou
     r.raise_for_status()
 
 
+def _heard_aloud(row: dict[str, Any]) -> bool:
+    """Said on the phone or through an Echo: no push for it."""
+    return any(x is not None and x.heard(row) for x in (_CALLS, _ECHO))
+
+
 @app.on_event("startup")
 async def _start_calls() -> None:
     global _CALLS_TASK, _CALLS
@@ -6840,7 +6845,7 @@ async def _start_calls() -> None:
         quick_ready=_quick_known, about_her=_public_soul_page, about_us=_own_soul_page, lately=_lately,
         room=_echo_visit,
     ))
-    _PUSH.heard = lambda row: bridge.heard(row) or (_ECHO is not None and _ECHO.heard(row))
+    _PUSH.heard = _heard_aloud
     _CALLS_TASK = asyncio.create_task(bridge.run())
 
 
@@ -6899,6 +6904,7 @@ async def _start_echo() -> None:
                           about_her=_public_soul_page),
         post=_post_room_message, thread_of=_thread_of_person,
         tell=lambda **msg: _CALLS is not None and _CALLS.tell(**msg))
+    _PUSH.heard = _heard_aloud
     _ECHO_TASK = asyncio.create_task(_ECHO.run())
 
 
