@@ -162,6 +162,12 @@ class Notices:
         now = time.time()
         return [n for n in self._all if n.delivered_at and n.releasable and not n.expired(now)]
 
+    def last_stop(self) -> Optional[Notice]:
+        """The last stopped message he heard of and hasn't settled, also one that he
+        can't let go out."""
+        return max((n for n in self._all if n.stop and n.delivered_at and not n.closed),
+                   key=lambda n: max(n.delivered, default=0), default=None)
+
     def close(self, notice: Notice) -> None:
         notice.closed = True
         self._save()

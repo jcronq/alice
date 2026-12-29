@@ -22,6 +22,7 @@ from alice_speaking.pipeline.outbox import OutboxRouter
 from alice_speaking.pipeline.quiet_hours import QuietQueue
 from alice_speaking.pipeline.quiet_queue_runner import QuietQueueRunner
 from alice_speaking.signal_group import GroupHistory, GroupTurnACL
+from alice_speaking.soul import Audience
 from alice_speaking.tools.messaging import SELF_RECIPIENT, send_message_from_args
 from alice_speaking.transports.base import ChannelRef
 from core import send_log
@@ -447,6 +448,65 @@ def test_send_it_may_mean_something_else(tmp_path):
     run(go())
 
 
+def test_send_it_about_one_that_cant_go_out_lets_no_other_one_out(tmp_path):
+    async def go():
+        w = World(tmp_path, STOP, THEIRS)
+        await w.stop()
+        w.privacy.new_turn()
+        await w.stop("Tobias is moving out")    # the last thing he read, and not his to release
+        assert await w.privacy.answered("send it", None, 0)
+        await asyncio.sleep(0.03)
+        assert w.sent == [] and "Put a 👍" in w.told[-1]
+        assert await w.react(1001, "👍", False)
+        assert w.sent == [(GROUP.address, SECRET)]
+    run(go())
+
+
+def test_a_queue_from_a_newer_version_can_be_read(tmp_path):
+    queue = QuietQueue(tmp_path / "queue.jsonl")
+    queue.path.write_text(json.dumps({"recipient": IMKE, "text": "hi", "queued_at": 1.0, "checked": True, "one_day": 1}) + "\n")
+    [msg] = queue.drain()
+    assert (msg.recipient, msg.checked) == (IMKE, True)
+
+
+# -- calls ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("asker, to, looked_at", [
+    ("rowan", TO_ROWAN, 0), ("imke", TO_IMKE, 0),       # a late answer, or what a job begun on the phone found
+    ("rowan", TO_IMKE, 1), ("imke", TO_ROWAN, 1), ("tobias", TO_TOBIAS, 1), ("rowan", GROUP, 1), (None, TO_ROWAN, 1)])
+def test_after_a_call_the_answer_to_whoever_it_was_with(tmp_path, asker, to, looked_at):
+    """Such a turn has the public page, since somebody might be listening."""
+    w = World(tmp_path, GO, direct="on", household="on")
+    w._calls = SimpleNamespace(asker=asker, minutes=SimpleNamespace(writing=None))
+    w._turn_audience = w._turn_began_with = Audience("public")
+    run(w.router.dispatch(to, SECRET, bypass_quiet=True))
+    assert len(w.sent) == 1 and len(w.asked) == looked_at
+
+
+def test_but_not_once_somebody_else_has_joined_that_turn(tmp_path):
+    w = World(tmp_path, GO, household="on")
+    w._calls = SimpleNamespace(asker="rowan", minutes=SimpleNamespace(writing=None))
+    w._turn_began_with, w._turn_audience = Audience("person", "rowan"), Audience("public")
+    run(w.router.dispatch(TO_ROWAN, SECRET, bypass_quiet=True))
+    assert len(w.asked) == 1
+
+
+def test_a_call_is_no_reason_to_post_a_file(tmp_path):
+    w = World(tmp_path, GO)
+    w._calls = SimpleNamespace(asker="rowan", minutes=SimpleNamespace(writing=None))
+    w._turn_audience = w._turn_began_with = Audience("public")
+    run(w.stop("Look", files=[_file(tmp_path)]))
+    assert w.asked[0].ask_file
+
+
+def test_the_minutes_go_to_whom_they_are_about(tmp_path):
+    w = World(tmp_path, STOP, direct="on", household="on")
+    w._calls = SimpleNamespace(asker=None, minutes=SimpleNamespace(writing=SimpleNamespace(who=SimpleNamespace(id="rowan"))))
+    run(w.router.dispatch(TO_ROWAN, SECRET, bypass_quiet=True))
+    assert w.sent == [(ROWAN, SECRET)] and w.asked == []
+
+
 def test_too_late(tmp_path, monkeypatch):
     async def go():
         w = World(tmp_path, STOP)
@@ -597,6 +657,7 @@ def test_the_outbound_log_leaves_a_notice_out():
 #: Where a transport is called past the router, and why that is all right.
 UNCHECKED = {
     "_dispatch.py": 2,              # the fixed apology and the fixed error notice
+    "call_private.py": 1,           # a fixed line, if "earbuds in" didn't count
     "missed_reply.py": 1,           # a fixed notice to a peer
     "pipeline/outbox.py": 1,        # the router itself
     "transports/signal.py": 3,      # what the router calls; fixed relay notices; notices of this check

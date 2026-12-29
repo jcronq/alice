@@ -144,6 +144,16 @@ class PrivacyGuard:
         record = self._record(channel) if channel is not None else None
         return record.id if record is not None else ""
 
+    def _asked_by(self) -> str:
+        """Principal id of whom a turn on the phone, after a call, or on a job begun
+        there is for, else ``""``. Such a turn counts as public (:meth:`_turn_is_from`),
+        because somebody may be listening. Not once others have joined it."""
+        if getattr(self._d, "_current_group_acl", None) is not None:
+            return ""
+        if getattr(self._d, "_turn_audience", None) != getattr(self._d, "_turn_began_with", None):
+            return ""
+        return getattr(getattr(self._d, "_calls", None), "asker", None) or ""
+
     def _from_an_owner(self) -> bool:
         acl = getattr(self._d, "_current_group_acl", None)
         return acl.actionable if acl is not None else self._turn_is_from() in self._owners()
@@ -224,7 +234,8 @@ class PrivacyGuard:
         mode = self.mode(reader.scope)
         if mode == "off":
             return ""
-        if reader.scope == HOUSEHOLD and (emergency or (reader.person and reader.person == self._turn_is_from())):
+        if reader.scope == HOUSEHOLD and (
+                emergency or (reader.person and reader.person in (self._turn_is_from(), self._asked_by()))):
             return ""       # an answer to the person it came from
         key = f"{channel.transport}:{channel.address}"
         if mode == "on" and self.closed(channel):
@@ -398,7 +409,7 @@ class PrivacyGuard:
             waiting = self.notices.open_ones()
             if not waiting or max(waiting[-1].delivered) < last_sent:
                 return False        # he means something else
-            if len(waiting) > 1:
+            if len(waiting) > 1 or self.notices.last_stop() is not waiting[0]:
                 await self._say("More than one message is waiting. Put a 👍 on the one you mean.")
                 return True
             notice = waiting[0]

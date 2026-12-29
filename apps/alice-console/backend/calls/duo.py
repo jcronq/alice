@@ -577,7 +577,8 @@ class Duo:
         last = lines[-MAX_LINES:]
         since = max((i for i, l in enumerate(last[:-1]) if l.by == "them"), default=0)
         begun = {l.text for l in lines if l.by == "big" and l.broken_off and l.sounded}      # cut off for good
-        coming = [s.text for s in ([self._saying] if self._saying else []) + list(self._later)
+        saying = self._saying if self._saying and (call.private or not self._saying.private) else None
+        coming = [s.text for s in ([saying] if saying else []) + list(self._later)
                   if s.text.strip() not in begun]
         known = quick.Known(
             name=call.who.name, about=self._about_us if call.private and self._about_us else self._about, page=self.page, page_age=now - self._page_at,

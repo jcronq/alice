@@ -49,6 +49,8 @@ more than ten messages have been written there since, Alice is asked to write it
 `on`, `watch` (everything is sent, he hears what would have been stopped) or `off`, for
 group chats; for everybody else outside the household; and for the household itself
 (the owner and `cue_runner.private_principals`), except answers to their own message.
+What is written to somebody after a call with them, the minutes, and what a job begun on
+that call found are such answers, also after a [private call](signal_calls.md#private-mode-earbuds-in).
 
 ## How good it is
 

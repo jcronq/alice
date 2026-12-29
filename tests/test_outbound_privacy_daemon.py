@@ -72,6 +72,15 @@ def test_send_it_starts_no_turn(d):
     assert len(_receive(d, _line(OWNER, NOW + 21, message="Send it"))) == 1
 
 
+def test_send_it_after_a_restart_answers_what_she_wrote_last(d):
+    """Signal's own list of what was sent is empty then, the one on disk isn't."""
+    _stopped(d)
+    d.signal_transport.reactions.sent(OWNER, NOW + 10, "Shall I send the letter to the school?")
+    d.signal_transport.reactions._load()
+    assert len(_receive(d, _line(OWNER, NOW + 20, message="send it"))) == 1
+    assert d.signal.sent == []
+
+
 def test_a_reply_that_quotes_the_notice(d):
     _stopped(d)
     quote = {"id": NOW + 6, "author": "+1", "text": "Stopped"}

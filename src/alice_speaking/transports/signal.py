@@ -1412,6 +1412,13 @@ class SignalTransport:
         stopped, so nothing here remembers its text (see ``send``)."""
         return await self._signal.send(address, text, private=True)
 
+    def _last_message_to(self, ctx: DaemonContext, source: str) -> int:
+        """Timestamp of the last ordinary message to that person, under whichever of
+        their Signal ids it went out, and also if that was before a restart; else 0."""
+        person = ctx.address_book.lookup_by_native("signal", source)
+        ids = {source} | {c.address for c in (person.channels if person else ()) if c.transport == "signal"}
+        return max(max(self.reactions.last_sent(i), *self.sent_message_timestamps(i, 0), 0) for i in ids)
+
     async def _answers_a_notice(
         self, ctx: DaemonContext, env: SignalEnvelope
     ) -> bool:
@@ -1437,7 +1444,7 @@ class SignalTransport:
             return not env.attachments and await privacy.answered(
                 env.body,
                 env.quote_timestamp,
-                max(self.sent_message_timestamps(env.source, 0), default=0),
+                self._last_message_to(ctx, env.source),
             )
         except Exception as exc:  # noqa: BLE001 — never stop listening over it
             log.error("answer to a privacy notice failed: %s", type(exc).__name__)
