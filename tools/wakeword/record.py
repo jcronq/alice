@@ -1,6 +1,6 @@
 """A small page to record the wake phrase with, on this computer only.
 
-    python record.py --folder ~/wake-recordings [--phrase "Alice"] [--count 20] [--port 8799]
+    python record.py --folder ~/wake-recordings [--phrase "Alice"] [--count 5] [--port 8799]
 
 Then open the address it prints, in a browser on the same computer.  It listens on 127.0.0.1 alone, sends nothing
 anywhere, and keeps exactly this: one WAV file per take, 16 kHz mono, in FOLDER/<your label>/<kind>-<number>.wav.  No
@@ -140,7 +140,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--folder", type=Path, required=True)
     p.add_argument("--phrase", default="Alice")
-    p.add_argument("--count", type=int, default=20)
+    p.add_argument("--count", type=int, default=5, help="takes of each of the four kinds: 5 make twenty in all")
     p.add_argument("--port", type=int, default=8799)
     a = p.parse_args()
     a.folder = a.folder.expanduser().resolve()

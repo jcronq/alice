@@ -1,7 +1,7 @@
 """Turns the downloaded corpora into flat stores of 16 kHz mono int16, one per corpus and split.
 
     python corpora.py NAME [NAME ...] --data DATA --out AUDIO
-    NAME: librispeech ami peoples dipco sbcsae musan rirs words
+    NAME: librispeech ami peoples dipco sbcsae musan rirs words kids household
 
 A store is NAME-SPLIT.bin and NAME-SPLIT.jsonl (offset, length, recording, speaker, text).  Recordings and speakers
 stay whole: what is in a test store is nowhere in a training store.  Utterances whose transcript has the wake word are
@@ -204,6 +204,34 @@ def spoken(data: Path, out: Path):
         s.close()
 
 
+def kids(data: Path, out: Path):
+    """Test only.  speechocean762 (CC BY 4.0): children of up to 12 reading English, all with Mandarin as their first
+    language."""
+    s = Store(out, "kids-test")
+    for f in sorted((data / "speechocean").glob("*.parquet")):
+        for r in rows(f, ["audio", "text", "speaker", "age"]):
+            if int(r["age"]) <= 12:
+                wake = bool(WAKE.search(r["text"]))
+                s.add(pcm(r["audio"]["bytes"]), rec=f"kid{r['speaker']}", wake=wake, age=int(r["age"]), src="kids",
+                      words=["alice"] if wake else [], text=r["text"].lower())  # fmt: skip
+    s.close()
+
+
+def household(data: Path, out: Path):
+    """Test only.  From ESC-50 (CC BY-NC, used for measuring and nothing else): crying babies, and things with a motor."""
+    st = {"cry": ("crying_baby",), "motor": ("vacuum_cleaner", "washing_machine", "engine")}
+    st = {Store(out, f"{k}-test"): v for k, v in st.items()}
+    for f in sorted((data / "esc50").glob("*.parquet")):
+        for r in rows(f, ["audio", "category", "filename"]):
+            for s, v in st.items():
+                if r["category"] in v:
+                    x = pcm(r["audio"]["bytes"])
+                    if np.abs(x).max() > 300:
+                        s.add(x, rec=r["filename"])
+    for s in st:
+        s.close()
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("names", nargs="+")
@@ -213,4 +241,4 @@ if __name__ == "__main__":
     a.out.mkdir(parents=True, exist_ok=True)
     for n in a.names:
         {"librispeech": librispeech, "ami": ami, "peoples": peoples, "dipco": dipco, "sbcsae": sbcsae, "musan": musan,
-         "rirs": rirs, "words": spoken}[n](a.data, a.out)  # fmt: skip
+         "rirs": rirs, "words": spoken, "kids": kids, "household": household}[n](a.data, a.out)  # fmt: skip

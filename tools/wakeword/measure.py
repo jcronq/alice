@@ -1,8 +1,8 @@
 """Measures a quantised streaming model the way the Echo would run it.
 
     python measure.py score  --model M.tflite --phrase "Alice" --clips CLIPS --audio AUDIO --out SCORES [--split test]
-    python measure.py check  --scores SCORES ... (see check.py: what the server's second look lets through)
-    python measure.py report --scores SCORES --val SCORES_VAL --out DIR
+
+check.py lets the recogniser look again at what woke, report.py writes the numbers down.
 
 score runs every scene and every hour of recordings once and keeps each inference's probability, so that any
 threshold and window can be looked at afterwards.  Test scenes use held-out voices, sentences, rooms and noises."""
@@ -28,20 +28,42 @@ INF = 480  # samples per inference at a stride of 3 windows
 # Speech level and signal-to-noise ratio.  hassmic's own notes measured on a Dot 2 (docs/re-vad.md:138-140,
 # docs/re-whisper.md:303-305): a normal voice at -38 to -46 dBFS, a quiet one at -47 to -49, whispers at -50 to -52, an
 # empty room between -62 and -77.
+# room: which measured rooms, by how much of the sound comes straight from the mouth (see far_away).
 CONDITIONS = {
-    "normal": dict(level=-42, snr=20, noise="noise"),
-    "quiet": dict(level=-50, snr=12, noise="noise"),
-    "tv": dict(level=-42, snr=5, noise="tv"),
+    "near": dict(level=-42, snr=20, noise="noise", room="near"),
+    "far": dict(level=-46, snr=14, noise="noise", room="far"),
+    "near_quiet": dict(level=-48, snr=12, noise="noise", room="near"),
+    "far_quiet": dict(level=-53, snr=7, noise="noise", room="far"),
+    "tv": dict(level=-42, snr=5, noise="tv", room="any"),
+    "cry": dict(level=-42, snr=5, noise="cry", room="any"),
+    "motor": dict(level=-42, snr=5, noise="motor", room="any"),
 }
+PLAIN = ("near", "far", "near_quiet", "far_quiet")
 LEAD = int(2.6 * RATE)
 TAIL = int(1.2 * RATE)
 STREAMS = {
-    "test": ["ami", "dipco01", "sbcsae", "peoples", "librispeech", "musan_music", "musan_noise"],
-    "val": ["ami", "peoples"],
+    "test": ["ami", "dipco01", "sbcsae", "peoples", "librispeech", "musan_speech", "musan_music", "musan_noise", "kids", "cry", "motor"],
+    "val": ["ami", "peoples", "librispeech", "musan_music"],
 }
 CONVERSATION = ("ami", "dipco01", "sbcsae")  # people talking with each other, unscripted
 
 _S: dict = {}
+
+
+def straight(rir: np.ndarray) -> float:
+    """dB of the first 5 ms against the rest."""
+    x, k = rir.astype(np.float64), int(np.abs(rir).argmax())
+    return 10 * math.log10((x[max(0, k - 16) : k + 80] ** 2).sum() / max((x[k + 80 :] ** 2).sum(), 1.0))
+
+
+def a_room(r, want, rng):
+    """A room of the wanted kind: near is 4 dB and more straight from the mouth, far is 0 dB and less.  (The corpus's own
+    recordings called near average +8 dB, those called far -2.)"""
+    for _ in range(200):
+        h = r.rir(rng)
+        if want == "any" or (straight(h) >= 4 if want == "near" else straight(h) <= 0):
+            break
+    return h
 
 
 def store(path: Path):
@@ -52,19 +74,22 @@ def store(path: Path):
 
 def scene(x, span, cond, key, split):
     """A clean clip in a measured room with held-out noise: int16, and the word's place in it."""
-    from features import Rooms
+    from features import Pool, Rooms
 
     if ("rooms", split) not in _S:
         _S["rooms", split] = Rooms(split)
+        _S["cry", split], _S["motor", split] = Pool(["cry"], "test"), Pool(["motor"], "test")
     r = _S["rooms", split]
     rng = np.random.default_rng(zlib.crc32(key.encode()))
     c = CONDITIONS[cond]
     y = np.pad(x, (LEAD, TAIL))
-    y = audio.room(y, r.rir(rng))
+    y = audio.room(y, a_room(r, c["room"], rng))
     a, b = span[0] + LEAD, span[1] + LEAD
     if c["noise"] == "tv":
         n = (r.talk if rng.random() < 0.6 else r.music).take(len(y), rng)
         n = audio.room(n, r.rir(rng))
+    elif c["noise"] in ("cry", "motor"):
+        n = audio.room(_S[c["noise"], split].take(len(y), rng), r.rir(rng))
     else:
         n = r.noise.take(len(y), rng)
     return audio.mix(y, n, c["level"], c["snr"], -70.0, rng, (a, max(b, a + 1600))), (a, b)
@@ -76,7 +101,8 @@ def runner():
     return _S["m"]
 
 
-def one_scene(job):
+def made(job):
+    """The sound of a scene, and where the word is in it."""
     path, c, cond, split = job
     x = np.array(np.memmap(path, np.int16, "r")[c["off"] : c["off"] + c["n"]], dtype=np.float32)
     s = c.get("span") or list(audio.bounds(x))
@@ -86,6 +112,11 @@ def one_scene(job):
     y, (a, b) = scene(x, s, cond, f"{Path(path).name}|{c['off']}|{cond}", split)
     if c.get("kind") in ("alone", "to", "about") and "words" not in c:
         b = a + audio.bounds(x[s[0] : s[1]])[1]
+    return y, a, b
+
+
+def one_scene(job):
+    y, a, b = made(job)
     return runner().probabilities(device.features(y)), a / INF, b / INF
 
 
@@ -117,11 +148,13 @@ def score(a):
     jobs, meta = [], []
     stores = [f for d in a.clips for f in sorted(d.glob("*.jsonl")) if ".span." not in f.name]
     rng = np.random.default_rng(3)
-    for f in stores + [a.audio / f"words-{a.split}.jsonl"]:
+    for f in stores + [a.audio / f"words-{a.split}.jsonl"] + ([a.audio / "kids-test.jsonl"] if a.split == "test" else []):
         m, _ = store(f)
         for c in m:
             real = "words" in c
             if not real and c["split"] != a.split:
+                continue
+            if c.get("src") == "kids" and not c["wake"]:  # they are in the streams
                 continue
             kind = c.get("kind") or ("read" if "alice" in c["words"] else "similar_read")
             true = kind in ("alone", "to", "about") or (kind == "read" and a.phrase == "Alice")
@@ -131,11 +164,11 @@ def score(a):
                 continue
             if real and not true and c["n"] > 30 * RATE:
                 continue
-            for cond in CONDITIONS if true else ("normal",):
+            for cond in CONDITIONS if true and a.split == "test" else PLAIN if true else ("near",):
                 jobs.append((str(f.with_suffix(".bin")), c, cond, a.split))
                 meta.append(dict(true=true, kind=kind, word=c.get("word", ""), words=c.get("words"), text=c["text"], cond=cond,
-                                 group="readers" if real else group(c["voice"]), voice=c["rec"] if real else c["voice"],
-                                 store=str(f), off=c["off"], heard=c.get("heard")))  # fmt: skip
+                                 group="kids" if c.get("src") == "kids" else "readers" if real else group(c["voice"]), voice=c["rec"] if real else c["voice"],
+                                 store=str(f), off=c["off"], heard=c.get("heard"), n=c["n"], span=c.get("span")))  # fmt: skip
     order = rng.permutation(len(jobs))
     a.out.mkdir(parents=True, exist_ok=True)
     with mp.get_context("fork").Pool(a.jobs) as pool:
@@ -248,21 +281,21 @@ def curve(s: Scores, window: int, streams, cutoffs=CUTOFFS):
     return rows
 
 
-def choose(val: Scores, windows=(3, 4, 5, 6, 8, 10), target=0.5) -> tuple[float, int]:
-    """The threshold and window with the fewest misses (normal and quiet) on the validation set at no more than
+def choose(val: Scores, windows=(3, 4, 5, 6, 8, 10), target=0.5, step=0.01) -> tuple[float, int, float]:
+    """The threshold and window with the fewest misses (near and far, normal and quiet) on the validation set at no more than
     `target` false alarms an hour there."""
     best = None
     for w in windows:
         pk = val.peaks(w)
-        t = select(val, true=True, cond=("normal", "quiet"))
-        for c in np.arange(0.5, 0.991, 0.01):
+        t = select(val, true=True, cond=PLAIN)
+        for c in np.arange(0.5, 0.991, step):
             k, h = val.rate(STREAMS["val"], c, w)
             if k / h <= target:
                 miss = 1 - over(pk[t], c).mean()
                 if best is None or miss < best[0] - 1e-9:
                     best = (miss, round(float(c), 2), w)
                 break
-    return (best[1], best[2]) if best else (0.99, 10)
+    return best[1:] + (best[0],) if best else (0.99, 10, 1.0)
 
 
 if __name__ == "__main__":
