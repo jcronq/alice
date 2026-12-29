@@ -13,6 +13,8 @@ import signal
 import subprocess
 import tarfile
 import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 import pytest
@@ -553,3 +555,18 @@ def test_killed_half_way_is_recoverable(world: World) -> None:
 def test_no_releases_is_explained(world: World) -> None:
     world.install()
     assert "ALICE_UPDATE_SOURCE" in refused(world.update_from_outside("--check"))
+
+
+def test_an_empty_container_is_not_waited_for() -> None:
+    """Seen with 0.42.1: all services ended, and 30 more minutes of sleep."""
+    loader = SourceFileLoader("alice_update", str(REPO / "bin/alice-update"))
+    tool = module_from_spec(spec_from_loader("alice_update", loader))
+    loader.exec_module(tool)
+    init = ("PID   COMMAND\n"
+            "10    /package/admin/s6/command/s6-svscan -d4 -- /run/service\n"
+            "11    s6-supervise s6-linux-init-shutdownd\n"
+            "12    /package/admin/s6-linux-init/command/s6-linux-init-shutdownd -d3 -g 1800000\n")
+    assert tool.only_s6_left(init)
+    assert not tool.only_s6_left(init + "13    s6-supervise alice-speaking\n")
+    assert not tool.only_s6_left(init + "14    /opt/alice-venv/bin/python -m alice_speaking\n")
+    assert not tool.only_s6_left("")  # docker did not answer

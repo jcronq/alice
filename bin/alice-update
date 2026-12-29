@@ -47,6 +47,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 from pathlib import Path
 
 CONTAINER = os.environ.get("ALICE_CONTAINER", "alice")
@@ -395,6 +396,34 @@ def check_docker() -> None:
                    "alice-worker-blue alice-worker-green`, then run alice-update again.")
 
 
+def only_s6_left(top: str) -> bool:
+    """Whether `docker top` shows nothing but the container's own init."""
+    running = [line for line in top.splitlines()[1:] if line.strip()]
+    return bool(running) and all(
+        "s6-svscan" in line or "s6-linux-init-shutdownd" in line for line in running)
+
+
+def stop_alice(rec: Record, seconds: str) -> None:
+    """`docker stop`, without a wait for nothing. Up to 0.42.1 the container
+    sleeps for another 30 minutes after the last of its services has ended."""
+    stopped = threading.Event()
+
+    def end_the_sleep() -> None:
+        seen = 0
+        while not stopped.wait(5):
+            seen = seen + 1 if only_s6_left(docker("top", CONTAINER, "-eo", "pid,args")) else 0
+            if seen == 3:
+                docker("kill", CONTAINER)
+                return
+
+    watcher = threading.Thread(target=end_the_sleep, daemon=True)
+    watcher.start()
+    try:
+        rec.run(["docker", "stop", "-t", seconds, CONTAINER], "Stopping Alice")
+    finally:
+        stopped.set()
+
+
 def disk_free_gb(path: Path) -> float:
     while not path.exists():
         path = path.parent
@@ -567,8 +596,7 @@ def undo(install: Install, rec: Record) -> bool:
     rec.set(status="rolling-back")
     if container_state() in ("running", "restarting"):
         # Not the usual 30-minute grace: this version may be the broken one.
-        rec.run(["docker", "stop", "-t", os.environ.get("ALICE_ROLLBACK_STOP_SECONDS", "180"),
-                 CONTAINER], "Stopping Alice")
+        stop_alice(rec, os.environ.get("ALICE_ROLLBACK_STOP_SECONDS", "180"))
     kept = rec.run([sys.executable, rec.dir / "tools" / "alice-migrate", "--undo", rec.dir],
                    "Putting your files back")
     for line in kept.splitlines():
@@ -807,7 +835,7 @@ def cmd_update(install: Install, args) -> int:
             rec.run(["docker", "tag", IMAGE, old_image], "Keeping the old image")
         if rec.data["was_running"]:
             say("[2/5] Stopping Alice. If she is busy this waits for her, up to 30 minutes.")
-            rec.run(["docker", "stop", "-t", "1800", CONTAINER], "Stopping Alice")
+            stop_alice(rec, "1800")
         else:
             say("[2/5] Alice was not running.")
         say(f"[3/5] Backing up to {directory}")
