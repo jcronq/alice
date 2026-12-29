@@ -1,20 +1,33 @@
 #!/usr/bin/env python3
-"""Make Alice's listening sounds (assets/listening/) out of her regular voice. Run once, by hand.
+"""Make Alice's listening sounds (assets/listening/) from real people. Run once, by hand.
 
-    pip install kokoro-onnx praat-parselmouth scipy
-    python make_listening_sounds.py --out apps/alice-console/assets/listening
+    pip install kokoro-onnx praat-parselmouth scipy librosa soundfile pyarrow requests
+    python make_listening_sounds.py --out apps/alice-console/assets/listening [--seed-vc DIR]
 
-Kokoro can't do them as they are: it reads "mhm" as a word ("come hum", "him") and never
-breathes. But when it says "hum" there is a tenth of a second of closed lips in it, and that is
-her voice humming. That piece is stretched and given the melody of a listener's hum (Praat's
-overlap-add, so the timbre stays hers). The breath is noise through the shape of her own "h".
+Her own voice (Kokoro) can't do them: hums made out of it sounded bored, and breaths made of
+noise sounded like noise. So the performance is human, out of openly licensed recordings, and
+only its colour becomes hers. ``sources.json``, next to the sounds, names every recording, the
+place in it, its licence and what was done to it. Two ways, for hums:
 
-Every file is mono, 24 kHz, and equally loud: LEVEL_DB under her normal speech.
+  - by hand: pitch moved to her height (Praat's overlap-add, so the melody and the throat stay
+    the person's), then a filter that gives it the average spectrum of her own closed-lips "m";
+  - "convert": first through Seed-VC, a voice converter that keeps the melody, with her voice as
+    the example. It is GPL-3.0 and not part of this repo: clone github.com/Plachtaa/seed-vc and
+    install its requirements, and say where with --seed-vc. The same filter comes after, but not
+    for an "oh", which has open lips.
+
+A breath is only cleaned of the room, cut, and sometimes made a little longer. Every file is
+mono, 24 kHz, and equally loud: LEVEL_DB under her normal speech, a breath BREATH_DB below that.
 """
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import os
+import sys
+import tarfile
+import tempfile
 import wave
 from pathlib import Path
 
@@ -22,26 +35,25 @@ import numpy as np
 
 RATE = 24000
 VOICE = "af_heart"
-LEVEL_DB = -10.0           # so much softer than she talks
+HER_HZ = 196.0              # the middle of her pitch
+LEVEL_DB = -10.0            # so much softer than she talks
+BREATH_DB = -8.0
 MODELS = Path.home() / ".cache/alice-console/voice/kokoro"
+HF = "https://huggingface.co/datasets/"
+LJ = "https://data.keithito.com/data/speech/LJSpeech-1.1.tar.bz2"
+WIN = 1024
+FREQ = np.fft.rfftfreq(WIN, 1 / RATE)
 
-# name → kind, and how it is put together. Pitch in Hz along the sound; her own is about 200.
-HUMS = {
-    # a rise: "go on"
-    "mm-hm-1": ("mm-hm", [("m", .15, (196, 192), 1.0), ("gap", .07), ("m", .23, (204, 218, 232), 1.0)]),
-    "mm-hm-2": ("mm-hm", [("m", .13, (190, 188), .8), ("gap", .06), ("m", .20, (200, 210, 218), 1.0)]),
-    "mm-hm-3": ("mm-hm", [("m", .17, (204, 197), 1.0), ("gap", .08), ("m", .26, (206, 214, 214), .9)]),
-    # level or falling a little: "I hear you", no yes in it
-    "mm-1": ("mm", [("m", .26, (200, 194, 184), 1.0)]),
-    "mm-2": ("mm", [("m", .21, (194, 192, 188), 1.0)]),
-    "mm-3": ("mm", [("m", .32, (196, 201, 184), 1.0)]),
-    # before an answer: thinking
-    "hm-1": ("hm", [("h", .06), ("m", .32, (196, 186, 178), 1.0)]),
-    "hm-2": ("hm", [("h", .05), ("m", .38, (190, 178, 186), 1.0)]),
-    "hm-3": ("hm", [("h", .07), ("m", .27, (202, 192, 182), 1.0)]),
+# What she says as the example for the converter, by the name used in sources.json.
+REFERENCES = {
+    "really": "Oh, really? Tell me more about that! I love hearing how your mornings on the mountain go, "
+              "and what the children made of all that snow.",
+    "muffins": "Hmm, my mum made warm homemade muffins on Monday morning, and we were humming along to "
+               "something on the radio. It was lovely, honestly.",
+    "no-way": "No way! And then what happened? I was wondering whether you would go back for it, or simply "
+              "leave it lying there in the rain.",
 }
-BREATHS = {"breath-1": (.34, 1.0), "breath-2": (.28, 1.1), "breath-3": (.42, .92)}
-OHS = {"oh-1": (.95, .92), "oh-2": (1.1, .86)}       # how long, how high, against Kokoro's "oh"
+CLOSED = ("hˈʌmmmm.", "mˈʌmmm mˈAmmm.", "ɪt sˈimmmz fˈImmm.", "ðə hˈOmmm ɪz wˈɔɹmmm.", "kˈʌmmm hˈOmmm.", "tˈImmm.")
 
 
 def level(x: np.ndarray) -> float:
@@ -57,7 +69,72 @@ def fade(x: np.ndarray, a: float, b: float) -> np.ndarray:
     return x
 
 
-class Maker:
+def at_rate(x: np.ndarray, sr: int, to: int = RATE) -> np.ndarray:
+    import librosa
+
+    return x if sr == to else librosa.resample(x, orig_sr=sr, target_sr=to)
+
+
+def quieter_room(x: np.ndarray, hop: int, quantile: float, over: float, width: float) -> np.ndarray:
+    """What is there even in the quietest moments, turned down."""
+    import librosa
+    from scipy.ndimage import gaussian_filter1d
+
+    s = librosa.stft(x, n_fft=512, hop_length=hop)
+    m = np.abs(s)
+    keep = np.clip((m - over * np.quantile(m, quantile, axis=1, keepdims=True)) / (m + 1e-9), .13, 1)
+    return librosa.istft(s * gaussian_filter1d(keep, width, axis=1), hop_length=hop, length=len(x))
+
+
+def no_rumble(x: np.ndarray, hz: float) -> np.ndarray:
+    from scipy.signal import butter, sosfiltfilt
+
+    return sosfiltfilt(butter(4, hz, "highpass", fs=RATE, output="sos"), x)
+
+
+def active(x: np.ndarray, below_db: float) -> np.ndarray:
+    """Without the silence around it (10 ms are left)."""
+    e = np.convolve(x**2, np.hanning(480) / 240, "same")
+    on = np.flatnonzero(e > e.max() * 10 ** (-below_db / 10))
+    return x[max(0, on[0] - 240):on[-1] + 240]
+
+
+# ---- the recordings
+
+def fetch(src: dict, cache: Path) -> tuple[np.ndarray, int]:
+    """The clip a sound is cut from. Whole files are kept in ``cache``: they are big."""
+    import soundfile as sf
+
+    if src["corpus"] == "ljspeech":
+        path = cache / "LJSpeech-1.1/wavs" / f"{src['clip']}.wav"
+        if not path.exists():
+            import urllib.request
+
+            with urllib.request.urlopen(LJ) as r, tarfile.open(fileobj=r, mode="r|bz2") as t:
+                for m in t:
+                    if m.name.endswith(f"/{src['clip']}.wav"):
+                        t.extract(m, cache, filter="data")
+                        break
+        x, sr = sf.read(path, always_2d=True)
+    else:
+        import pyarrow.parquet as pq
+
+        where, key = {"ami": (f"edinburghcstr/ami/resolve/main/ihm/{src['shard']}.parquet", "audio_id"),
+                      "hifitts": (f"MikhailT/hifi-tts/resolve/main/data/{src['shard']}.parquet", "file")}[src["corpus"]]
+        path = cache / f"{src['shard']}.parquet"
+        if not path.exists():
+            import urllib.request
+
+            urllib.request.urlretrieve(HF + where, path)
+        rows = pq.read_table(path, columns=[key, "audio"], filters=[(key, "=", src["clip"])]).to_pylist()
+        x, sr = sf.read(io.BytesIO(rows[0]["audio"]["bytes"]), always_2d=True)
+    x = x.mean(1)[int(src["start"] * sr):int(src["end"] * sr)]
+    return x.astype("float64"), sr
+
+
+# ---- her voice
+
+class Her:
     def __init__(self) -> None:
         import onnxruntime as rt
         from kokoro_onnx import Kokoro
@@ -68,121 +145,166 @@ class Maker:
         self._k = Kokoro.from_session(
             rt.InferenceSession(str(MODELS / "kokoro-v1.0.onnx"), so, providers=["CPUExecutionProvider"]),
             str(MODELS / "voices-v1.0.bin"))
-        self.speech = self.say("I looked at the calendar, and tomorrow morning is free.", False)
-        self.hum = self.closed(self.say("hˈʌmmmm."))
-        self.puff = self.say("hhhhh, ")
-        self.rng = np.random.default_rng(7)
+        self.level = level(self.say("I looked at the calendar, and tomorrow morning is free.", False, .9))
+        self.colour = np.mean([colour(m) for m in (self.closed(self.say(p, True, .8)) for p in CLOSED)
+                               if len(m) > .07 * RATE], axis=0)
 
-    def say(self, what: str, phonemes: bool = True, speed: float = .9) -> np.ndarray:
+    def say(self, what: str, phonemes: bool, speed: float) -> np.ndarray:
         x, _ = self._k.create(what, voice=VOICE, speed=speed, is_phonemes=phonemes, lang="en-us")
         return np.asarray(x, "float64")
 
     @staticmethod
     def closed(x: np.ndarray) -> np.ndarray:
         """The longest stretch with the lips closed: loud, and nearly nothing over 700 Hz."""
-        w, h = int(.03 * RATE), int(.005 * RATE)
-        ok = []
+        w, h, ok = int(.03 * RATE), int(.005 * RATE), []
         for i in range(0, len(x) - w, h):
-            y = x[i:i + w] * np.hanning(w)
-            s = np.abs(np.fft.rfft(y)) ** 2
-            ok.append((y**2).mean() > 10 ** -2.8 and s[np.fft.rfftfreq(w, 1 / RATE) > 700].sum() < .03 * s.sum())
+            s = np.abs(np.fft.rfft(x[i:i + w] * np.hanning(w))) ** 2
+            loud = ((x[i:i + w] * np.hanning(w)) ** 2).mean() > 10 ** -3.4
+            ok.append(loud and s[np.fft.rfftfreq(w, 1 / RATE) > 700].sum() < .06 * s.sum())
         best = run = end = 0
         for i, v in enumerate([*ok, False]):
             run = run + 1 if v else 0
             if run > best:
                 best, end = run, i
-        if best * h < .06 * RATE:
-            raise SystemExit("no closed hum in this rendering")
-        return x[(end - best + 1) * h:end * h + w]
+        return x[(end - best + 1) * h:end * h + w] if best else np.zeros(0)
 
-    def tone(self, x: np.ndarray, secs: float, hz: "tuple[float, ...] | float") -> np.ndarray:
-        """The same voice, ``secs`` long, on this melody (or: so much higher)."""
-        import parselmouth
-        from parselmouth.praat import call
 
-        snd = parselmouth.Sound(x, RATE)
-        man = call(snd, "To Manipulation", 0.005, 120, 400)
-        if isinstance(hz, tuple):
-            tier = call("Create PitchTier", "p", 0, snd.duration)
-            # A held note isn't quite steady.
-            for i, t in enumerate(np.linspace(0, 1, 9)):
-                f = np.interp(t, np.linspace(0, 1, len(hz)), hz) * (1 + .006 * self.rng.standard_normal())
-                call(tier, "Add point", t * snd.duration, float(f))
-        else:
-            tier = call(man, "Extract pitch tier")
-            call(tier, "Multiply frequencies", 0, snd.duration, hz)
-        call([tier, man], "Replace pitch tier")
-        dur = call("Create DurationTier", "d", 0, snd.duration)
-        call(dur, "Add point", 0, secs / snd.duration)
-        call([dur, man], "Replace duration tier")
-        return call(man, "Get resynthesis (overlap-add)").values[0]
+def colour(x: np.ndarray) -> np.ndarray:
+    """Average spectrum of the loud part, too coarse to show the melody."""
+    s = np.lib.stride_tricks.sliding_window_view(np.pad(x, WIN // 2), WIN)[::240] * np.hanning(WIN)
+    p = np.abs(np.fft.rfft(s, axis=1)) ** 2
+    e = p.sum(1)
+    p = p[e > e.max() * .1]
+    k = np.hanning(15)
+    return np.convolve(np.pad((p / p.sum(1, keepdims=True)).mean(0), 7, mode="edge"), k / k.sum(), "valid")
 
-    def noise(self, n: int, shape: np.ndarray, shift: float = 1.0) -> np.ndarray:
-        """Noise with the (smoothed) spectrum of ``shape``: her throat without her voice."""
-        w = 1024
-        f = np.fft.rfftfreq(w, 1 / RATE)
-        win = np.lib.stride_tricks.sliding_window_view(np.pad(shape, (0, max(0, w - len(shape)))), w)[::256] * np.hanning(w)
-        env = np.sqrt((np.abs(np.fft.rfft(win, axis=1)) ** 2).mean(0))
-        env = np.convolve(np.pad(env, 5, mode="edge"), np.ones(11) / 11, "valid")
-        z = np.fft.rfft(self.rng.standard_normal(n))
-        fz = np.fft.rfftfreq(n, 1 / RATE)
-        return np.fft.irfft(z * np.interp(fz / shift, f, env) * (fz > 150), n)
 
-    def hum_of(self, parts: list[tuple]) -> np.ndarray:
-        """Pieces laid over each other by 25 ms."""
-        lap, out = int(.025 * RATE), np.zeros(0)
-        for p in parts:
-            if p[0] == "m":
-                x = fade(self.tone(self.hum, p[1] + .05, p[2]) * p[3], .035, .07)
-            else:                                  # air through the nose
-                x = self.noise(int((p[1] + .05) * RATE), self.hum)
-                x += .25 * self.noise(len(x), self.puff[:int(.12 * RATE)])
-                x = fade(x / (np.abs(x).max() + 1e-9) * np.abs(self.hum).max() * .16, .025, .025)
-            n = max(0, len(out) - lap)
-            y = np.zeros(max(len(out), n + len(x)))
-            y[:len(out)] += out
-            y[n:n + len(x)] += x
-            out = y
-        return out
+def coloured(x: np.ndarray, want: np.ndarray, strength: float) -> np.ndarray:
+    """``x`` with this average spectrum."""
+    from scipy.ndimage import gaussian_filter1d
 
-    def breath(self, secs: float, shift: float) -> np.ndarray:
-        """Breathing in: it grows, and stops quickly."""
-        n = int(secs * RATE)
-        t = np.linspace(0, 1, n)
-        return self.noise(n, self.puff[int(.03 * RATE):int(.11 * RATE)], shift) * t**.8 * np.clip((1 - t) / .18, 0, 1)
+    g = np.where(FREQ < 150, 0, 10 * np.log10(want / colour(x)))
+    g -= g[(FREQ > 150) & (FREQ < 900)][:8].mean()
+    g = np.clip(gaussian_filter1d(g, 3), -18, 18) * strength
+    top = np.searchsorted(FREQ, 4200)
+    g = np.clip(np.where(FREQ > 4200, g[top] - (FREQ - 4200) / 1000 * 6, g), -40, 18)
+    h = np.fft.irfft(10 ** (g / 20) * np.exp(-1j * np.pi * np.arange(len(FREQ))), WIN) * np.hanning(WIN)
+    return np.convolve(x, h, "full")[WIN // 2:WIN // 2 + len(x)]
 
-    def finish(self, x: np.ndarray, extra_db: float = 0.0) -> np.ndarray:
-        x = fade(x, .012, .03)
-        return x * 10 ** ((level(self.speech) + LEVEL_DB + extra_db - level(x)) / 20)
+
+def melody_moved(x: np.ndarray, factor: float, longer: float) -> np.ndarray:
+    """The same melody ``factor`` higher and ``longer`` in time."""
+    import parselmouth
+    from parselmouth.praat import call
+
+    snd = parselmouth.Sound(x, RATE)
+    man = call(snd, "To Manipulation", .005, 110, 600)
+    tier = call(man, "Extract pitch tier")
+    call(tier, "Multiply frequencies", 0, snd.duration, factor)
+    call([tier, man], "Replace pitch tier")
+    dur = call("Create DurationTier", "d", 0, snd.duration)
+    call(dur, "Add point", 0, longer)
+    call([dur, man], "Replace duration tier")
+    return call(man, "Get resynthesis (overlap-add)").values[0]
+
+
+# ---- the converter
+
+class Converter:
+    """Seed-VC with the melody as an input, on the GPU if there is one."""
+
+    def __init__(self, folder: Path) -> None:
+        import torch
+
+        os.chdir(folder)
+        sys.path.insert(0, str(folder))
+        import inference
+
+        self.t, self.dev = torch, inference.device
+        self.model, self.words, self.f0, self.vocoder, self.speaker, self.mel, _ = inference.load_models(
+            argparse.Namespace(f0_condition=True, fp16=False, checkpoint=None, config=None))
+
+    def _look(self, x: np.ndarray, factor: float = 1.0):
+        import torchaudio
+
+        a = self.t.tensor(at_rate(x, RATE, 44100)).float()[None].to(self.dev)
+        a16, mel = torchaudio.functional.resample(a, 44100, 16000), self.mel(a)
+        f0 = self.t.from_numpy(self.f0(a16[0], thred=.03) * factor).float()[None].to(self.dev)
+        cond = self.model.length_regulator(self.words(a16), ylens=self.t.LongTensor([mel.size(2)]).to(self.dev),
+                                           n_quantizers=3, f0=f0)[0]
+        return a16, mel, cond
+
+    def __call__(self, x: np.ndarray, reference: np.ndarray, factor: float, cfg: float, seed: int) -> np.ndarray:
+        import torchaudio
+
+        with self.t.no_grad():
+            r16, mel, r_cond = self._look(reference)
+            bank = torchaudio.compliance.kaldi.fbank(r16, num_mel_bins=80, dither=0, sample_frequency=16000)
+            style = self.speaker((bank - bank.mean(0, keepdim=True))[None])
+            pad = np.zeros(int(.4 * RATE))
+            _, _, cond = self._look(np.concatenate([pad, x / np.abs(x).max() * .5, pad]), factor)
+            both = self.t.cat([r_cond, cond], 1)
+            self.t.manual_seed(seed)
+            out = self.model.cfm.inference(both, self.t.LongTensor([both.size(1)]).to(self.dev), mel, style, None, 40,
+                                           inference_cfg_rate=cfg)[:, :, mel.size(-1):]
+            y = at_rate(self.vocoder(out.float()).squeeze().cpu().numpy().astype("float64"), 44100, RATE)
+        return y[len(pad):len(pad) + len(x)]
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
-    out = ap.parse_args().out
-    out.mkdir(parents=True, exist_ok=True)
-    m, files = Maker(), []
+    ap.add_argument("--sources", type=Path, help="default: sources.json in --out")
+    ap.add_argument("--seed-vc", type=Path, help="a checkout of Seed-VC; without it those sounds are left as they are")
+    ap.add_argument("--cache", type=Path, default=Path(tempfile.gettempdir()) / "listening-sources")
+    a = ap.parse_args()
+    out, cache = a.out.resolve(), a.cache.resolve()
+    sources = json.loads((a.sources or out / "sources.json").read_text())["sounds"]
+    cache.mkdir(parents=True, exist_ok=True)
+    clips = {s["id"]: fetch(s, cache) for s in sources}
+    her = Her()
+    convert = Converter(a.seed_vc.resolve()) if a.seed_vc else None
+    files = []
+    for s in sources:
+        x, sr = clips[s["id"]]
+        path = out / f"{s['id']}.wav"
+        if s["kind"] == "breath":
+            import librosa
 
-    def keep(name: str, kind: str, x: np.ndarray, extra_db: float = 0.0) -> None:
-        x = m.finish(x, extra_db)
-        with wave.open(str(out / f"{name}.wav"), "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(RATE)
-            w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
-        files.append({"id": name, "kind": kind, "ms": round(len(x) / RATE * 1000)})
-
-    for name, (kind, parts) in HUMS.items():
-        keep(name, kind, m.hum_of(parts))
-    for name, (secs, shift) in BREATHS.items():
-        keep(name, "breath", m.breath(secs, shift), -8)       # a breath is softer still
-    oh = m.say("ˈO, ")
-    on = np.flatnonzero(np.convolve(oh**2, np.ones(480) / 480, "same") > 10 ** -4.2)
-    oh = oh[on[0] + int(.03 * RATE):min(on[-1], on[0] + int(.35 * RATE))]       # without the hard start
-    for name, (longer, higher) in OHS.items():
-        keep(name, "oh", fade(m.tone(oh, len(oh) / RATE * longer, higher), .03, .12))
+            x = active(no_rumble(quieter_room(at_rate(x, sr), 64, .12, 1.3, 2), 150), 26)
+            if s["longer"] != 1:
+                x = librosa.effects.time_stretch(x, rate=1 / s["longer"], n_fft=512, hop_length=64)
+            x = fade(x, .05, .04)
+        elif "convert" in s and convert is None:
+            if not path.exists():
+                raise SystemExit(f"{s['id']} needs --seed-vc")
+            print("left as it is:", s["id"])
+            x = None
+        else:
+            up = HER_HZ / s["speaker_hz"]
+            if "convert" in s:
+                c = s["convert"]
+                x = convert(fade(at_rate(x, sr), .015, .015), her.say(REFERENCES[c["reference"]], False, 1.0),
+                            up, c["cfg"], c["seed"])
+                x = np.pad(x, int(.03 * RATE))
+                if s["longer"] != 1:
+                    x = melody_moved(x, 1, s["longer"])
+                x = x if s["kind"] == "oh" else coloured(x, her.colour, .8)
+            else:
+                x = at_rate(quieter_room(np.pad(x, int(.03 * sr)), 128, .08, 1.6, 1), sr)
+                x = coloured(melody_moved(x, up, s["longer"]), her.colour, 1.0)
+            x = fade(active(no_rumble(x, 110), 30), .012, .09 if s["kind"] == "oh" else .05)
+        if x is not None:
+            x = x * 10 ** ((her.level + LEVEL_DB + (BREATH_DB if s["kind"] == "breath" else 0) - level(x)) / 20)
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(RATE)
+                w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
+        with wave.open(str(path)) as w:
+            files.append({"id": s["id"], "kind": s["kind"], "ms": round(w.getnframes() / RATE * 1000)})
     (out / "sounds.json").write_text(json.dumps({"voice": VOICE, "sounds": files}, indent=1) + "\n")
-    print(f"{len(files)} sounds; her speech {level(m.speech):.1f} dB, these {level(m.speech) + LEVEL_DB:.1f}")
+    print(f"{len(files)} sounds; her speech {her.level:.1f} dB, these {her.level + LEVEL_DB:.1f}")
 
 
 if __name__ == "__main__":
