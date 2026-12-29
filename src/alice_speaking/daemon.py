@@ -60,6 +60,7 @@ from core.kernel import KernelSpec, make_kernel
 from claude_agent_sdk import HookMatcher
 from . import _dispatch as _dispatch_module
 from . import auto_fix as auto_fix_module
+from . import call_private as call_private_module
 from . import calls as calls_module
 from .call_answer import CallAnswer
 from . import cron_hook as cron_hook_module
@@ -205,6 +206,12 @@ def _conversation_only(daemon: Any) -> bool:
     """True during a group turn driven by someone who isn't the owner."""
     acl = getattr(daemon, "_current_group_acl", None)
     return acl is not None and not acl.actionable
+
+
+def _private_call(daemon: Any) -> bool:
+    """True during a turn for somebody who is alone on the phone (:mod:`.call_private`)."""
+    calls = getattr(daemon, "_calls", None)
+    return calls is not None and calls.private_turn is True
 
 
 def _soul_page_for_joined(daemon: Any, *events: Any) -> str:
@@ -381,6 +388,7 @@ class SpeakingDaemon:
                 ),
                 current_acl=lambda: self._current_group_acl,
                 may_see_notes=self._may_see_notes,
+                is_private=lambda: self._calls.private_turn,
                 place_call=self._place_call if calls_on else None,
                 hang_up=self._calls.hang_up if calls_on else None,
                 learn_voice=self._calls.learn_voice if calls_on else None,
@@ -416,6 +424,8 @@ class SpeakingDaemon:
         # Signal turns: the person asked something and hasn't got a reaction
         # since. Ending the turn without a reply is then a missed reply.
         self._turn_unanswered_ask: bool = False
+        # The phone of whoever wrote is ringing (``call_person``).
+        self._turn_rang_them: bool = False
         # Current turn kind — set by _handle_signal/_handle_surface/
         # _handle_emergency/_handle_cli at entry, reset in finally.
         # _send_message uses this to decide whether to honor quiet hours:
@@ -865,7 +875,7 @@ class SpeakingDaemon:
             summary_path=self._summary_path,
             compaction=self.compaction,
             cli_transport=self.cli_transport,
-            turn_did_send_getter=lambda: self._turn_did_send,
+            turn_did_send_getter=lambda: self._turn_did_send or self._answered_by_ringing(),
             may_stay_silent_getter=lambda: (
                 self._current_turn_kind == "signal" and not self._turn_unanswered_ask
             ),
@@ -1069,6 +1079,7 @@ class SpeakingDaemon:
         if not silent:
             prompt = _with_unseen_group_context(self, prompt)
         self._turn_reacted_ts = None
+        self._turn_rang_them = False
         calls = getattr(self, "_calls", None)
         if calls is not None:
             calls.new_turn(turn_id)
@@ -1124,7 +1135,9 @@ class SpeakingDaemon:
     def _may_see_notes(self) -> bool:
         """Whether everyone who will read this turn's reply may see private
         notes. No turn, no permission; a group never has it."""
-        return self._turn_may_search and self._current_group_acl is None
+        calls = getattr(self, "_calls", None)
+        return (self._turn_may_search and self._current_group_acl is None
+                and not (calls is not None and calls.private_over))
 
     async def _place_call(self, person: str, opening: str, urgent: bool) -> tuple[bool, str]:
         """``call_person``: ring somebody, if this turn may."""
@@ -1132,8 +1145,17 @@ class SpeakingDaemon:
             ok, detail = False, calls_module.NOT_FROM_A_GROUP
         else:
             ok, detail = await self._calls.place(person, opening, urgent=urgent)
+            if ok and self._current_turn_kind == "signal" and self._react_target is not None:
+                writer = self.address_book.lookup_by_native("signal", self._react_target[1])
+                if writer is not None and writer.id == self._calls.rung_last:
+                    # That is her answer. A question read after it is still open.
+                    self._turn_rang_them, self._turn_unanswered_ask = True, False
         self.events.emit("call_placed" if ok else "call_refused", person=person[:40], detail=detail)
         return ok, detail
+
+    def _answered_by_ringing(self) -> bool:
+        """Somebody wrote, and she calls them: no missed reply, and no 👍 needed."""
+        return getattr(self, "_turn_rang_them", False) and not self._turn_unanswered_ask
 
     def _write_instead_of_calling(self, who: PrincipalRecord, text: str) -> None:
         """Their call didn't connect, nor did calling back. They are holding the
@@ -2072,6 +2094,9 @@ class SpeakingDaemon:
             reason = "no-turn"
         elif kind in chat_inject_module.NO_INJECT_TURN_KINDS:
             reason = f"turn-kind:{kind}"
+        elif _private_call(self):
+            # What she writes in such a turn isn't put in the console.
+            reason = "private-call"
         elif _conversation_only(self):
             # Someone else's group turn: what the owner typed in private
             # must not land in it.
@@ -2354,6 +2379,8 @@ class SpeakingDaemon:
         refusal = soul_module.refuse_edit(
             self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
         )
+        if not refusal and _private_call(self):
+            refusal = self._calls.private.refuse(tool_name, input_data.get("tool_input"))
         if refusal:
             return {
                 "hookSpecificOutput": {
@@ -2437,6 +2464,10 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
+        if _private_call(self):
+            # Its end is a turn of its own, when the call may long be careful or over.
+            description, may_look_up, may_search = call_private_module.JOB, False, False
+            audience = soul_module.PUBLIC if audience is not None else None
         asked_by = getattr(getattr(self, "_calls", None), "asker", None)
         principal = self._current_principal_display_name or "?"
         try:
@@ -2664,6 +2695,10 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
+        if _private_call(self):
+            # Its end is a turn of its own, when the call may long be careful or over.
+            description, may_look_up, may_search = call_private_module.JOB, False, False
+            audience = soul_module.PUBLIC if audience is not None else None
         asked_by = getattr(getattr(self, "_calls", None), "asker", None)
         principal = self._current_principal_display_name or "?"
         started = time.monotonic()

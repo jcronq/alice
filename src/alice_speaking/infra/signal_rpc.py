@@ -127,6 +127,9 @@ class SignalEnvelope:
     group_name: str = ""
     # Set when this is a reaction, not a message: ``body`` is then empty.
     reaction: Optional[InboundReaction] = None
+    # The message is its text and nothing else: no reply to something, no
+    # attachment, mention, sticker or anything signal-cli may add one day.
+    plain: bool = False
 
 
 def _group_target(recipient: str) -> Optional[str]:
@@ -533,6 +536,10 @@ def _same_account(a: str, b: str) -> bool:
     return bool(a) and bool(b) and a.strip() == b.strip()
 
 
+#: What signal-cli says about a message that is only a text.
+_PLAIN_MESSAGE = frozenset({"timestamp", "message", "expiresInSeconds"})
+
+
 def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[SignalEnvelope]:
     """Parse one signal-cli log line into an envelope.
 
@@ -597,6 +604,7 @@ def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[Sig
         mention_spans=_parse_mention_spans(data_msg.get("mentions")),
         group_name=_group_name(data_msg) if group_id else "",
         reaction=reaction,
+        plain=bool(body) and not {k for k, v in data_msg.items() if v} - _PLAIN_MESSAGE,
     )
 
 

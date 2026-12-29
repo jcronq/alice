@@ -672,6 +672,7 @@ async def build_cue_context(
     db_path: pathlib.Path | None = None,
     vault_root: pathlib.Path | None = None,
     context_slugs: Iterable[str] = (),
+    trace: bool = True,
 ) -> CueContext:
     """Look up ``query`` and return the rendered packet plus the notes in it.
 
@@ -694,6 +695,8 @@ async def build_cue_context(
         Overrides for the index and the vault it was built from.
     context_slugs
         Notes to leave out, e.g. ones already in the conversation.
+    trace
+        ``False``: neither the log nor the notes themselves say that they were read.
     """
     if not cfg.get("enabled", False):
         return _EMPTY_CUE_CONTEXT
@@ -701,7 +704,7 @@ async def build_cue_context(
     words: list[str] = []
 
     async def log_event(event: str, **fields: Any) -> None:
-        if cfg.get("observability", True):
+        if trace and cfg.get("observability", True):
             await _log_cue_event(
                 {
                     "schema_version": 2,
@@ -755,7 +758,7 @@ async def build_cue_context(
         # Fire-and-forget: the bumps must not hold up the turn.
         resolved_vault = _resolve_vault_root(vault_root)
         for c in final:
-            if c.path:
+            if c.path and trace:
                 _spawn_bump(resolved_vault, c.path, db_path=resolved_db, slug=c.slug)
         await log_event(
             "cue_runner_match",

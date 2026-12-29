@@ -36,6 +36,7 @@ from . import worker_markers as worker_markers_module
 from . import worker_report as worker_report_module
 from .call_answer import CallAnswer
 from .call_over import Afterwards
+from .call_private import SAID, real_words
 from .calls import spoken_name
 from .domain.turn_log import new_turn
 from .internal import activity as activity_module
@@ -697,6 +698,12 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 own=_from_owner(ctx, "signal", source),
             )
             prompt = _with_outbound_awareness(ctx, prompt, source, turn_id)
+            calls = getattr(ctx, "_calls", None)
+            if calls is not None and calls.talking_to(source):
+                prompt += (
+                    f"\n\n({sender_name} is on the phone with you right now, and the conversation is there. Answer "
+                    "this text with a reaction, or with one short line if it needs words.)"
+                )
         prompt = _with_reactions(ctx, prompt, channel.address)
         # Group replies are read by other people: no lookup, so private
         # notes never reach the prompt.
@@ -726,7 +733,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 native_id=source,
             ),
         )
-        if ctx._turn_did_send:
+        if ctx._turn_did_send or getattr(ctx, "_answered_by_ringing", bool)():
             terminal_state = "replied"
         elif getattr(
             getattr(ctx, "turn_runner", None), "last_silence_deliberate", False
@@ -1803,13 +1810,23 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                                      mode=voice_mode, quick=quick,
                                      over=_CHAT_CALL_OVER.search(body.split("\n---", 1)[0]) is not None)
     hung_up = on_call if isinstance(on_call, Afterwards) else None
+    #: They are alone, with earbuds in: like their direct chat, for this turn.
+    private = on_call is not None and on_call.private
+    if hung_up:
+        hung_up.discreet = SAID in body
     prompt = load_prompt(
         "speaking.turn.surface" if on_call is None else "speaking.turn.call_over" if hung_up
         else "speaking.turn.direct" if quick else "speaking.turn.call",
         owed=quick == "owed",
-        **({"name": spoken_name(hung_up.who), "recipient": hung_up.who.id} if hung_up else {}),
+        **({"name": spoken_name(hung_up.who), "recipient": hung_up.who.id} if hung_up
+           else {"name": spoken_name(calls._whose(said_by))} if private else {}),
         surface_id=path.name,
         on_the_phone=voice_mode == "call",
+        private=private,
+        was_private=on_call is not None and on_call.was_private,
+        may_be_private=on_call is not None and on_call.may_be_private,
+        real=real_words(on_call.real) if private and on_call.real else "",
+        said_in_private=SAID in body,
         left_behind=calls.left_behind(said_by) if on_call is not None else "",
         body=_as_typed_in_console(ctx, body),
     )
@@ -1859,7 +1876,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                 status_dir=getattr(ctx.turn_runner, "chat_status_dir", None),
                 message_at=_chat_message_at(body),
                 thread=_chat_surface_thread(body),
-                voice_mode=voice_mode,
+                voice_mode=None if private else voice_mode,
             )
             query = cue_query.for_chat_surface(ctx, **chat)
             audience = soul.kwargs(ctx, soul.for_chat_surface, ctx, **chat)

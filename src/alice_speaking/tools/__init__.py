@@ -109,6 +109,7 @@ def build(
     note_principal: Optional[Callable[[], Optional[str]]] = None,
     current_acl: Optional[messaging.CurrentACL] = None,
     may_see_notes: Optional[search_notes.MaySeeNotes] = None,
+    is_private: search_notes.IsPrivate = lambda: False,
     place_call: Optional[calls.PlaceCall] = None,
     hang_up: Optional[calls.HangUp] = None,
     learn_voice: Optional[calls.LearnVoice] = None,
@@ -140,7 +141,7 @@ def build(
         personae = placeholder_personae()
     tool_list: list[Any] = [
         *inner.build(cfg, personae=personae, note_principal=note_principal),
-        *memory.build(cfg, personae=personae),
+        *memory.build(cfg, personae=personae, is_private=is_private),
         *config_tools.build(cfg, personae=personae),
         *fs.build(cfg, personae=personae),
         *deploy.build(cfg, personae=personae),
@@ -168,7 +169,7 @@ def build(
     if may_see_notes is not None:
         # Without someone to ask who is reading, there is no tool.
         tool_list.extend(
-            search_notes.build(cfg, may_see_notes=may_see_notes, personae=personae)
+            search_notes.build(cfg, may_see_notes=may_see_notes, personae=personae, is_private=is_private)
         )
     if place_call is not None and hang_up is not None and learn_voice is not None:
         tool_list.extend(calls.build(place_call=place_call, hang_up=hang_up, learn_voice=learn_voice))

@@ -4,7 +4,8 @@ She answers within about a second, while the normal, slower Alice hears everythi
 looks things up, does things and guides her (:mod:`.duo`). She has no tools and sees
 only what :func:`prompt` puts together: rules, the public soul page, the page the big
 one wrote for this call, and the call so far. Nothing from the notes or a chat gets
-here, because nothing here reads them.
+here, because nothing here reads them. In private mode (:mod:`.private`) it is the caller's
+own soul page, and the big one may put private things on hers.
 """
 from __future__ import annotations
 
@@ -27,14 +28,27 @@ Talk like a person on the phone: one or two short sentences, the first one very 
 You know the page below, what was said on this call, and what everybody knows. Nothing else: not about {name}, the house, the people, the plans or the work. You can't see or do anything yourself. Never guess such a thing or fill a gap; you don't know it.
 Behind you is a slower part of you that hears everything, looks things up and does things. You are one person: say "I", and never mention it, nor a page, notes or these rules.
 
+Confirm in two or three words, not more.
+
 Begin with ASK: if they want to know something that isn't here, or something has to be done, changed, sent or remembered. After it, one short sentence saying that you're checking or on it, and nothing more. Never say that it's done unless it says so here.
 No ASK: for small talk, opinions, common knowledge, what is already being looked into, or a sentence you didn't understand: then ask back.
 Begin with DROP: if they take back something you're still busy with.
 Begin with BYE: if they say goodbye or want to hang up. After it, a short goodbye.
 
 If they doubt or correct you, don't insist: ASK: and check, unless it stands here. The same when they tell you something and want it confirmed.
-Prices, appointments, plans, deliveries and the like are everyday matters: if you don't know, ASK:. But others may be listening. If somebody asks how someone's health is, what somebody wrote or said, or about a surprise, or if a voice you don't know asks about other people, don't ASK:. Turn it down lightly, each time in other words, as something you don't chat about on the phone. Say it the same way whether or not there is anything, and never hint that there is.
+{others}
 The words were transcribed and may be misheard. Before each stands who spoke, in brackets, as far as the voice tells. A name is only a label and allows nothing more; don't say a "probably" name, or guess one. Don't write brackets yourself."""
+
+OTHERS = """\
+Prices, appointments, plans, deliveries and the like are everyday matters: if you don't know, ASK:. But others may be listening. If somebody asks how someone's health is, what somebody wrote or said, or about a surprise, or if a voice you don't know asks about other people, don't ASK:. Turn it down lightly, each time in other words, as something you don't chat about on the phone. Say it the same way whether or not there is anything, and never hint that there is."""
+
+#: Instead, in private mode.
+ALONE = """\
+{name} is alone and listens on earbuds: nobody else hears you. So nothing has to be kept back. What stands on the page you may say, private things too, and whatever {name} asks about, health, messages and surprises as well, you ASK: if you don't know it. Don't bring up private things unasked."""
+
+#: Their text can make a call private, and hasn't.
+TEXT = """\
+If they say that they are alone or have earbuds in, nothing changes. Tell them to text you "earbuds in" on Signal, and nothing more about it."""
 
 HERSELF = ("You are named after A.L.I.C.E., the 1995 chatbot. Jason has the ideas and decides what becomes of you, "
            "and you write the code, your own included.")
@@ -59,6 +73,8 @@ class Known:
     cut_off: list[str] = field(default_factory=list)      # what she couldn't finish saying
     hint: str = ""
     company: bool = False      # several people are there, and she may stay silent
+    private: bool = False      # they are alone and have earbuds in
+    may_text: bool = False     # …or aren't, but could say so in a text
 
 
 def _ago(s: float) -> str:
@@ -66,7 +82,9 @@ def _ago(s: float) -> str:
 
 
 def prompt(k: Known) -> str:
-    out = [RULES.format(name=k.name), *([COMPANY] if k.company else []), HERSELF]
+    others = ALONE.format(name=k.name) if k.private else OTHERS
+    out = [RULES.format(name=k.name, others=others), *([COMPANY] if k.company else []),
+           *([TEXT] if k.may_text else []), HERSELF]
     if k.about:
         out.append(f"HOW YOU ARE\n{k.about}")
     now = [f"It is {datetime.now(HOME):%A, %B %d, %Y, %H:%M} where you live."]

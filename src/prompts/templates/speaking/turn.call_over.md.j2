@@ -2,6 +2,9 @@
 {% if left_behind %}
 {{ left_behind }}
 {% endif %}
+{% if said_in_private|default(false) %}
+Where "(said in private)" stands, they were alone, with earbuds in. You know from this conversation what it was. It may go to {{ name }}'s own Signal chat, as below, and nowhere else: not into notes, the vault or the console's chat.
+{% endif %}
 The call is over, whatever is said above about somebody being on the line. Nobody hears you, and what you write in this turn reaches nobody. What is still worth telling {{ name }} you send with `send_message` to `{{ recipient }}`: that is {{ name }}'s own Signal chat.
 
 - Something was asked, or you had promised something{% if owed %} (you had, see above){% endif %}: find it out or do it now, then send how it went. If you can't, say so. That something is done only after you have done it.

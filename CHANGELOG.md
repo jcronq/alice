@@ -40,6 +40,13 @@ take her out of group chats. Alice on Claude was not affected.
 - **Minutes after a call.** About a minute after a phone call she writes you on Signal what
   was decided, found out and left open, if there was anything. `"minutes": false` under
   `speaking.calls` switches it off.
+- **Private calls (off).** On a call Alice says nothing from your notes or messages, because
+  others may be listening. Text her "earbuds in" from your own Signal chat, and for that one
+  call she may. It ends with the call, when you text "earbuds out", or as soon as she hears
+  a voice that isn't yours. List who may under `"private"` in `speaking.calls`; they have to be
+  enrolled under Config → Voice. See `docs/components/signal_calls.md`.
+- **No more apology after "call me".** When you ask on Signal to be called and she rings you, that
+  counts as her answer.
 - **Safe updates.** `alice-update` shows what changed, asks, backs up, updates,
   and goes back to the old version by itself if the new one is not healthy.
   `alice-update --rollback` undoes the last update.

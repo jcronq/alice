@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pathlib
+import shutil
+import tempfile
 import time
 import types
 from typing import Any
@@ -15,6 +18,7 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
 
 from alice_speaking import _dispatch as _dispatch_module
+from alice_speaking import calls as calls_module
 from alice_speaking import daemon as daemon_module
 from alice_speaking import signal_group as sg
 from alice_speaking import signal_outbound, silent_ack
@@ -32,6 +36,7 @@ from alice_speaking.tools import messaging
 from alice_speaking.tools.messaging import SELF_RECIPIENT
 from alice_speaking.transports.base import ChannelRef, OutboundMessage
 from alice_speaking.transports.signal import SignalEvent, SignalTransport
+from tests.test_signal_calls import ANSWERED, MISSED, RINGING, Bridge
 
 GID = "ZXhhbXBsZS1ncm91cC1pZC1mb3ItdGVzdHM="
 GROUP = f"group:{GID}"
@@ -445,6 +450,80 @@ def test_failed_send_is_still_a_missed_reply(cfg, monkeypatch):
     kinds = _handle(d, _dm(ts=10))
     assert "missed_reply" in kinds and "fallback_reply_sent" in kinds
     assert UP not in [r[3] for r in d.signal.reactions]
+
+
+@pytest.fixture
+def calls_folder():
+    folder = pathlib.Path(tempfile.mkdtemp(prefix="calls-", dir="/tmp"))      # a socket's path must be short
+    yield folder / "calls"
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def _asked_to_call(cfg, monkeypatch, folder, whom, *console, then=None, is_error=False, body="Can you call me?"):
+    """The owner writes ``body``, and in her turn she rings ``whom``. ``console``: what it answers."""
+    d = _daemon(cfg, monkeypatch)
+    d.address_book = AddressBook([
+        PrincipalRecord(id=pid, display_name=name, channels=[PrincipalChannel("signal", number)])
+        for pid, name, number in (("owner", "Owner", OWNER), ("casey", "Casey", CASEY))])
+    d._calls = calls_module.Calls(
+        folder=folder, book=d.address_book, owner_id="owner", on_no_answer=lambda _n: None,
+        speaking={"calls": {"enabled": True, "allow": ["owner", "casey"], "quiet_hours": {"start": "00:00", "end": "00:00"}}})
+    got = []
+
+    async def ring():
+        got.append((await d._place_call(whom, "Hello, it's Alice.", False))[0])
+
+    _model(monkeypatch, ring, *([then(d)] if then else []), is_error=is_error)
+
+    async def go():
+        async with Bridge(folder, *console):
+            await _dispatch_module.handle_signal(_dispatch_module.DaemonContext(d), [_dm(body)])
+            await asyncio.gather(*d._calls._tasks)
+
+    asyncio.run(go())
+    return d, got
+
+
+@pytest.mark.parametrize("body", ["Can you call me?", "Call me"])
+@pytest.mark.parametrize("answer", [ANSWERED, MISSED])
+def test_ringing_whoever_asked_is_the_answer(cfg, monkeypatch, calls_folder, body, answer):
+    d, got = _asked_to_call(cfg, monkeypatch, calls_folder, "owner", RINGING, answer, body=body)
+    kinds = _kinds(d)
+    assert got == [True] and not {"missed_reply", "silent_turn", "fallback_reply_sent", "signal_ack"} & set(kinds)
+    assert d.signal.sent == [] and not list((cfg.mind_dir / "inner" / "surface").glob("*fault*"))
+    assert d.signal.shown(10) == "✅" and UP not in [r[3] for r in d.signal.reactions]
+
+
+@pytest.mark.parametrize("whom, console", [
+    ("owner", [{"ok": False, "error": "busy"}]), ("owner", [{"ok": False, "error": "failed"}]),
+    ("nobody", [RINGING, ANSWERED]), ("casey", [RINGING, ANSWERED])])
+def test_a_call_that_failed_or_went_to_somebody_else_is_no_answer(cfg, monkeypatch, calls_folder, whom, console):
+    d, got = _asked_to_call(cfg, monkeypatch, calls_folder, whom, *console)
+    assert got == [whom == "casey"]
+    assert {"missed_reply", "fallback_reply_sent"} <= set(_kinds(d)) and len(d.signal.sent) == 1
+
+
+def test_ringing_counts_even_if_the_turn_breaks_off_after_it(cfg, monkeypatch, calls_folder):
+    def cut_off(d):
+        async def drop():
+            d.turn_runner._bridge_interrupt.append("Stream closed")
+        return drop
+
+    monkeypatch.setattr("alice_speaking.turn_runner._write_watchdog_sentinel", lambda *_a: None)
+    d, _ = _asked_to_call(cfg, monkeypatch, calls_folder, "owner", RINGING, ANSWERED, then=cut_off)
+    assert "missed_reply" not in _kinds(d) and d.signal.sent == []
+
+
+def test_what_is_asked_after_she_rang_is_still_open(cfg, monkeypatch, calls_folder):
+    d, _ = _asked_to_call(cfg, monkeypatch, calls_folder, "owner", RINGING, ANSWERED,
+                          then=lambda d: _read_mid_turn(d, "And did the parcel come?", 11))
+    assert "missed_reply" in _kinds(d) and len(d.signal.sent) == 1
+
+
+def test_a_call_does_not_answer_the_next_message(cfg, monkeypatch, calls_folder):
+    d, _ = _asked_to_call(cfg, monkeypatch, calls_folder, "owner", RINGING, ANSWERED)
+    _model(monkeypatch)
+    assert "missed_reply" in _handle(d, _dm("Did the parcel come?", ts=12))
 
 
 def test_curl_reply_is_not_silence(cfg, monkeypatch):

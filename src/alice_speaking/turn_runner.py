@@ -58,6 +58,7 @@ from kernels.pi.plan_errors import classify as classify_plan_error
 from .domain import session_state
 from .domain.turn_log import TurnLog, describe_interruption
 from .call_answer import CallAnswer
+from .call_private import Quiet
 from .infra.config import Config
 from .infra.events import EventLogger
 from .internal.activity import ActivityTracker
@@ -485,6 +486,11 @@ class TurnRunner:
         self._on_call: Optional[CallAnswer] = None
 
     @property
+    def _private(self) -> bool:
+        """The turn is for somebody alone on the phone: no words of it in logs or status."""
+        return getattr(getattr(self, "_on_call", None), "private", False)
+
+    @property
     def chat_status_dir(self) -> Optional[pathlib.Path]:
         """Where the status site keeps its chat logs and sidecars."""
         return self._chat_status_dir
@@ -778,6 +784,7 @@ class TurnRunner:
             vault_root=(
                 self._mind_dir / "cortex-memory" if self._mind_dir is not None else None
             ),
+            trace=not self._private,
         )
 
     # ------------------------------------------------------------------
@@ -787,7 +794,7 @@ class TurnRunner:
         """Install a :class:`DraftStreamer` iff this turn replies on a
         CLI/WS channel. Any failure leaves drafts off — never raises."""
         self.draft_streamer = None
-        if silent:
+        if silent or self._private:
             return
         if self.chat_trace is not None:
             # Status-chat turn with the owner trace on: trace steps go to
@@ -983,7 +990,7 @@ class TurnRunner:
             handlers.append(CompactBoundaryHandler(self.soul.forget))
         if getattr(self, "_activity", None) is not None:
             handlers.append(ActivityHandler(self._activity))
-        if self.chat_status is not None and not silent:
+        if self.chat_status is not None and not silent and not self._private:
             handlers.append(ChatStatusHandler(self.chat_status))
         # Must precede PiSendMessageHandler: that one *executes* the
         # send inside on_tool_use, and the streamer's last draft for a
@@ -1208,6 +1215,8 @@ class TurnRunner:
         if cue_query and not silent:
             cue_ctx = await self._build_cue_packet(cue_query)
             if cue_ctx.text:
+                if self._private:
+                    on_call.keep(cue_ctx.text)
                 self.last_vault_context = cue_ctx.text
                 self.last_vault_candidates = cue_ctx.candidates or None
                 self._pending_preamble = (
@@ -1232,7 +1241,7 @@ class TurnRunner:
 
         kernel = make_kernel(
             self._backend,
-            self._events,
+            Quiet(self._events) if self._private else self._events,
             correlation_id=turn_id,
             silent=silent,
             # Generous so Opus's reasoning + replies aren't sliced

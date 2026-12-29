@@ -26,8 +26,10 @@ from typing import Any
 
 from .journal import close_left_over
 from .phrases import Phrases, ring_back
+from .private import Texts
 from .session import ELSEWHERE, PATHS, Call, Caller, Deps
 from .signal_cli import SignalCli, SignalError
+from .voices import Voices
 
 log = logging.getLogger("alice-console.calls")
 
@@ -55,7 +57,8 @@ def read_policy(path: Path) -> Policy | None:
             return None
         return Policy({p["id"]: Caller(id=str(p["id"]), name=str(p["name"]), thread=p.get("thread") or None,
                                        signal=tuple(str(s) for s in p["signal"] if s),
-                                       path=PATHS[PATHS.index(p.get("path", "relay"))])
+                                       path=PATHS[PATHS.index(p.get("path", "relay"))],
+                                       private=p.get("private") is True)
                        for p in d["people"]}, max_s=60 * float(d.get("max_minutes") or 60),
                       quick=str(d.get("quick") or ""))
     except FileNotFoundError:
@@ -89,6 +92,7 @@ class Bridge:
         self._preparing: asyncio.Task | None = None
         self._rang_back: dict[str, float] = {}
         self._quick_ok = False                 # does the status page know about the quick one?
+        self._texts = Texts()                  # who has texted that they have earbuds in
 
     # ── on and off ──
 
@@ -103,6 +107,8 @@ class Bridge:
                     await self._close("calls_switched_off")
                 elif self.call is not None and self.call.who.id not in self._policy.people:
                     self.call.over("no_longer_allowed")
+                elif self.call is not None and not self._policy.people[self.call.who.id].private:
+                    self.call.careful("switched off")
                 if self._listening is not None:
                     await self._keep_socket()
                 await self._look_for_quick()
@@ -271,7 +277,8 @@ class Bridge:
 
     def _new_call(self, who: Caller, **kw: Any) -> Call:
         return Call(who, self._deps, self._folder, self._signal, max_s=self._policy.max_s,
-                    phrases=self._phrases, tell=self.tell, quick=self._policy.quick if self._quick_ok else "", **kw)
+                    phrases=self._phrases, tell=self.tell, quick=self._policy.quick if self._quick_ok else "",
+                    texts=self._texts, **kw)
 
     def _answer(self, cid: int, who: Caller) -> None:
         self._start(self._new_call(who, call_id=cid))
@@ -411,6 +418,9 @@ class Bridge:
             elif req.get("op") == "learn_voice":
                 await say(**(self.call.learn_voice(str(req.get("at") or ""), req.get("stop") is True)
                              if self.call is not None else {"ok": False, "error": "not_now"}))
+            elif req.get("op") == "private":
+                error = self._private(str(req.get("person") or ""), req.get("on") is True, req.get("at"))
+                await say(ok=not error, **({"error": error} if error else {}))
             elif req.get("op") == "speak":
                 await self._speak(req, r, say)
             elif req.get("op") == "direct":
@@ -428,6 +438,27 @@ class Bridge:
             pass
         finally:
             w.close()
+
+    def _private(self, person: str, on: bool, at: Any) -> str:
+        """They have texted that they have earbuds in, or out: for the call that is going on or
+        the next one. Returns why it doesn't count."""
+        call = self.call if self.call is not None and self.call.who.id == person and not self.call.ended else None
+        if not on:
+            if call is not None:
+                call.careful("a text")
+            self._texts.end(person)
+            return ""
+        who = self._policy.people.get(person) if self._policy else None
+        if who is None or not who.private:
+            return "not_allowed"
+        if self._texts.too_late(person, at):
+            return "late"
+        if call is not None and call.answered:
+            return call.go_private()
+        if not Voices(who.id, who.name).owner():     # then nothing would end it
+            return "voice"
+        self._texts.keep(person, at)
+        return ""
 
     def _is_over(self, req: dict[str, Any]) -> bool:
         """Was that said on a call that is over?"""
@@ -449,7 +480,8 @@ class Bridge:
             a = self._deps.live(req.get("thread") or None, at, row_id)
         else:
             a = await call.answer(at, row_id) if call is not None else None
-        await say(ok=a is not None, **({"over": True} if a is None and req.get("mode") != "conversation" and self._is_over(req) else {}))
+        await say(ok=a is not None, **({"over": True} if a is None and req.get("mode") != "conversation" and self._is_over(req) else {}),
+                  **(call.for_her(a.turn, a.private) if a is not None and call is not None else {}))
         if a is None:
             return
 

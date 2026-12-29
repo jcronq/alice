@@ -22,12 +22,13 @@ Settings (``speaking.calls`` in ``alice.config.json``)::
 
     "calls": {"enabled": true, "allow": ["<principal id>", ...], "max_minutes": 60,
               "path": {"<principal id>": "direct"}, "vpn": "Teleport",
-              "quick": true, "minutes": true}
+              "quick": true, "minutes": true, "private": ["<principal id>"]}
 
 People are listed by their id in ``principals.yaml``; a display name doesn't
 work, because people choose their own on Signal. ``quick``: a quick model answers
 at once while she thinks (:mod:`.call_director`); ``true`` or a model's name.
 ``minutes``: she writes them what was said and decided, after the call.
+``private``: whose text "earbuds in" makes one call private (:mod:`.call_private`).
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ from .call_answer import CallAnswer, put_in_chat
 from .call_director import Direction, private_texts
 from .call_minutes import CallMinutes
 from .call_over import Afterwards, drop_unheard
+from .call_private import Private, is_on_the_phone, people as private_people
 from .domain.principals import AddressBook, PrincipalRecord
 from .pipeline.quiet_hours import is_quiet_hours
 from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS
@@ -197,6 +199,8 @@ class Calls:
         self._wake: Optional[socket.socket] = None
         self._expected: Optional[Turn] = None
         self._turn: Optional[Turn] = None
+        #: Principal id of whom she rang last.
+        self.rung_last: Optional[str] = None
         #: Calls this process is waiting to see answered, by their time.
         self._following: set[float] = set()
         self._tasks: set[asyncio.Task] = set()
@@ -207,6 +211,7 @@ class Calls:
         #: By thread: what stopped turns have done.
         self._left: dict[Optional[str], list[tuple[list[str], list[str]]]] = {}
         self.minutes = CallMinutes(self)
+        self.private = Private(self)
 
     # -- who may call ------------------------------------------------------
 
@@ -230,6 +235,7 @@ class Calls:
                     "thread": None if r.id == self._owner_id else r.id,
                     "signal": signal_ids(r),
                     "path": path_of(self._speaking, r.id),
+                    **({"private": True} if r.id in private_people(self._speaking) else {}),
                 }
                 for r in allowed_people(self._speaking, self._book)
             ],
@@ -291,6 +297,10 @@ class Calls:
             # ``waiting``: only if she hasn't begun on it yet.
             if self._answering is not None and self._answering.at == at and not msg.get("waiting"):
                 self._answering.stopped.set()
+        elif op == "careful":
+            # Private mode has ended in the middle of a turn: no notes for the rest of it.
+            if self._answering is not None:
+                self._answering.private_over = True
         elif op == "said":
             # The quick one said this in her name.
             who = next((r for r in allowed_people(self._speaking, self._book) if r.id == person), None)
@@ -322,9 +332,15 @@ class Calls:
         a = CallAnswer(**about) if not quick else Direction(
             **about, owed=quick == "owed", private=private_texts(chat_dir, self._turn_log))
         who = self._whose(thread) if mode == "call" else None
+        a.may_be_private = who is not None and who.id in private_people(self._speaking)
+        a.keep = self.private.keep
+        if isinstance(a, Direction):
+            a.clean = self.private.clean
         if not (over and who):
             self._answering = a
             await a.open()
+            if a.private:
+                self.private.keep_real(a.real)
             if a.over and who:
                 a.close()
         if (over or a.over) and who:
@@ -337,6 +353,21 @@ class Calls:
         if self.taken_over(message_at):        # just now
             a.stopped.set()
         return a
+
+    @property
+    def private_turn(self) -> bool:
+        """Is this turn, or was it when it began, one for somebody who is alone on the phone?"""
+        return self._answering is not None and self._answering.private
+
+    @property
+    def private_over(self) -> bool:
+        """…and isn't any more."""
+        return self.private_turn and self._answering.private_over
+
+    def talking_to(self, address: str) -> bool:
+        """Is whoever writes from this Signal address on the phone with her right now?"""
+        who = self._book.lookup_by_native("signal", address) if enabled(self._speaking) else None
+        return who is not None and is_on_the_phone(self._folder, who.id, 60 * max_minutes(self._speaking) + 600)
 
     def _whose(self, thread: Optional[str]) -> Optional[PrincipalRecord]:
         """Whose phone it was."""
@@ -479,6 +510,7 @@ class Calls:
         self._following.add(ring["at"])
         ok, error = await self._ring(who, opening, ring)
         if ok:
+            self.rung_last = who.id
             return True, spoken_name(who)
         self._done(ring, None if error in _NOT_RUNG else "missed")
         return False, _ERRORS[error]
