@@ -378,7 +378,9 @@ class PrivacyGuard:
         if category == rules.CREDENTIALS and not masked:
             notice.text += "\nThere is a credential in it that I couldn't black out, so the text isn't shown here"
             notice.text += " and a 👍 can't release it." if not watch else "."
-        elif verdict.whose != "owner":
+        # Hidden is what somebody may have told her in confidence. How a house and its devices
+        # are set up isn't that: the owner looks after them, also at his family's.
+        elif verdict.whose != "owner" and category != rules.HOME:
             notice.text += ("\nIt is somebody else's matter, or may be, so I'm not showing you the text."
                             + (" It stays unsent." if not watch else ""))
         else:
