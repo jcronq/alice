@@ -154,6 +154,11 @@ With an echo in the microphone, 78 turns, 3,282 words. Her speech is taken to co
 The last row is the yardstick: the recogniser changes its mind about unclear words for next to
 nothing, more often than for her hums. The interruptions are his own words over her answers.
 
+The table is from the first rules (4 s, 8 words). Now at -50 dBFS, the same 78 turns with 27 hums:
+7 with another transcript, 5 whose end moved (in 2 of them the number of messages changed), no hum
+in his text, no interruption more. In one of them the echo hid a word of his and the message went
+out 2.6 s early, before he had gone on.
+
 **In short talk with her** the words help little. In 92 messages of one person who talks to her
 (12 minutes) there were 109 pauses of half a second; after 40 he went on. In 33 of those 40 the
 recogniser had written a full stop, as it had in 61 of the 69 where he was done. So nothing in the words
