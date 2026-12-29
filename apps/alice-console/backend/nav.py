@@ -328,7 +328,8 @@ def asked_rows(raw: Any, jobs: dict[str, dict]) -> list[dict]:
     for a in raw if isinstance(raw, list) else []:
         if not isinstance(a, dict) or a.get("state") not in ASKED_STATES:
             continue
-        job = next((jobs[str(h)] for h in reversed(a.get("jobs") or []) if str(h) in jobs), None)
+        job = next((jobs[str(h)] for h in reversed(a.get("jobs") or []) if str(h) in jobs), None) \
+            if a["state"] == "working" else None
         out.append({
             "id": str(a.get("id") or ""), "title": str(a.get("title") or "A request"), "state": a["state"],
             **{k: _num(a.get(k)) for k in ("asked_at", "started_at", "changed_at")},
@@ -360,7 +361,9 @@ def activity_view(snap: dict, now: float | None = None) -> dict:
     # Job → the requests it does, by their titles.
     asked_for: dict[str, list[str]] = {}
     for a in raw_asked if isinstance(raw_asked, list) else []:
-        for h in (a.get("jobs") or []) if isinstance(a, dict) else []:
+        if not isinstance(a, dict) or a.get("state") == "not_started":
+            continue   # a job may be meant for it already
+        for h in a.get("jobs") or []:
             asked_for.setdefault(str(h), []).append(str(a.get("title") or ""))
     workers = []
     for w in inf.get("workers") or []:

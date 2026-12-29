@@ -7,8 +7,7 @@ in ``alice-task-dispatch.jsonl``; the daemon's row names the tool call
 (``tool_use_id``) that the hook's row is keyed by, and that ties them together.
 
 * :func:`close_ended` is what the daemon runs when a job ends and when it
-  starts. It follows only that exact link, so it never touches a task from
-  before the link existed.
+  starts. It never touches a task from before the exact link existed.
 * ``python -m alice_forge.job_tasks`` (``bin/task-close-ended-jobs``) goes over
   the older ones too. It changes nothing without ``--apply``.
 
@@ -156,6 +155,8 @@ def find_ended(
     by_handle = {str(w.get("handle")): w for w in workers}
     by_call = {str(s.get("tool_call_id")): s for s in stops}
     calls = {str(r["task_id"]): r for r in starts if r.get("task_id") and not r.get("handle")}
+    # Without guessing, nothing from before the first exact link is judged.
+    since = 0.0 if guess else min((_ts(r) for r in starts if r.get("tool_use_id")), default=float("inf"))
     ended: list[Ended] = []
     kept: list[tuple[str, str]] = []
     for t in tasks:
@@ -166,6 +167,9 @@ def find_ended(
             continue
         call = str(row.get("tool_call_id") or "")
         handle = links.get(call)
+        if handle is None and _ts(row) < since:
+            kept.append((tid, "from before jobs and tasks were tied together"))
+            continue
         if handle is not None:
             end = _of_job(tid, handle, by_handle, by_call)
             if end is None:

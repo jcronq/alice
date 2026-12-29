@@ -137,6 +137,16 @@ def test_only_the_jobs_own_untouched_task_is_closed(tmp_path):
     assert job_tasks.close_ended(root, [], **logs) == []
 
 
+def test_a_helper_inside_a_session_ends_too_but_not_an_old_one(tmp_path):
+    root = tmp_path / "tasks"
+    old, new = _job_task(root), _job_task(root)
+    logs = _logs(tmp_path, [
+        {"ts": 50, "tool_call_id": "old", "task_id": old}, *_pair("task-9999", ts=100),
+        {"ts": 150, "tool_call_id": "new", "task_id": new},
+    ], [{"tool_call_id": c, "event": "subagent_stop", "exit_status": "ok"} for c in ("old", "new")])
+    assert job_tasks.close_ended(root, [], **logs) == [new]
+
+
 def test_script_lists_and_only_apply_closes(tmp_path, capsys):
     root = tmp_path / "mind" / "tasks"
     over, runs, unclear = (_job_task(root, t) for t in ("Over", "Runs", "Unclear"))
@@ -209,11 +219,13 @@ def test_activity_view_joins_requests_and_jobs():
     snap = {"sections": {"in_flight": {
         "asked": [{"id": "task-0001", "title": "Water", "state": "working", "jobs": [JOB], "asked_at": 1,
                    "links": ["https://github.com/example/garden/pull/1", "javascript:alert(1)"],
-                   "steps": [{"at": 2, "text": "Work began"}, "junk"]}, {"state": "??"}],
+                   "steps": [{"at": 2, "text": "Work began"}, "junk"]}, {"state": "??"},
+                  {"id": "task-0002", "title": "Later", "state": "not_started", "jobs": [JOB]}],
         "workers": [{"handle": JOB, "title": "The pump job", "started_at": 1, "progress": [{"at": 3, "text": "It runs."}]}],
     }}}
     a = nav.activity_view(snap, now=10)
-    (row,) = a["asked"]
+    row, later = a["asked"]
+    assert later["job"] is None
     assert row["job"]["title"] == "The pump job" and row["steps"] == [{"at": 2.0, "text": "Work began"}]
     assert [x["url"] for x in row["links"]] == ["https://github.com/example/garden/pull/1"]
     assert a["workers"][0]["asked"] == ["Water"]
