@@ -1124,11 +1124,11 @@ def test_behind_the_quick_one_she_guides(phone, folder):
     asyncio.run(go())
 
 
-def test_staying_silent_is_handled_and_leaves_no_message(phone, folder):
+def test_staying_silent_is_shown_and_handled(phone, folder):
     async def go():
         async with Console(folder):
             await phone(lambda on, _k: write(on, "a1", "…"), more="voice_mode: conversation\n")
-            assert phone.chat() == [] and "answered by voice" in phone.handled()["a.md"]
+            assert [r["text"] for r in phone.chat()] == ["…"] and "answered by voice" in phone.handled()["a.md"]
             assert "missed_reply" not in phone.events
 
     asyncio.run(go())
@@ -1414,3 +1414,8 @@ def test_the_image_and_the_prompts_agree_on_where_they_are(site):
         assert "alice-tools" not in text
     for name in ("status-chat", "status-reply"):
         assert os.access(ROOT / "bin" / name, os.X_OK)
+
+
+def test_she_knows_that_it_is_the_console_and_not_the_phone():
+    assert "conversation mode" in server.spoken_over_note("Jason", {"place": "console"}, True)
+    assert server.spoken_over_note("Jason", {}, True) == server.spoken_over_note("Jason", {"place": "console"}, False) == ""

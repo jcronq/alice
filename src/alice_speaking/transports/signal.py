@@ -845,7 +845,7 @@ class SignalTransport:
             if await self._answers_a_notice(ctx, env):
                 continue
             self.reactions.answered(env.source, env.timestamp)
-            # "Earbuds in": a switch for phone calls, decided by code. No turn.
+            # "Private", "not private": a switch for phone calls, decided by code. No turn.
             private = getattr(getattr(ctx, "_calls", None), "private", None)
             if private is not None and (on := private.texted(env)) is not None:
                 task = asyncio.create_task(private.switch(ctx, env, sender_name, on), name="sig-private")

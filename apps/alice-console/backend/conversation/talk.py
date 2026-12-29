@@ -47,8 +47,8 @@ class Conversation(Waits):
             self._began_at = self._active_at = time.monotonic()
             self._connected.set_result(None)
             log.info("calls: a conversation with %s begins", self.who.id)
-            if self._texts.use(self.who.id) and (why := self.go_private()):
-                log.warning("calls: not private, although they texted (%s)", why)
+            if self._texts.use(self.who.id):   # as on a call: for whom it is, until they say otherwise
+                self.go_private()
             self._listening = self._spawn(self._listen(), self._ears)
             self._spawn(self._read_chat(), self._ears)
             for part in (self._prepare(), self._speak(), self._mind(), self._show()):

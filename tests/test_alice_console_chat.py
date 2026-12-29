@@ -13,6 +13,7 @@ status-site forwarder + auth so no external services are needed.
 from __future__ import annotations
 
 import importlib
+import re
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -89,11 +90,31 @@ def test_safe_filename_strips_traversal():
     assert main._safe_filename("ok.png") == "ok.png"
 
 
-def test_chat_sort_key_orders_mixed_timestamps():
-    k_int = main._chat_sort_key({"at": 1})
-    k_iso = main._chat_sort_key({"at": "2026-12-15T00:00:00+00:00"})
-    k_missing = main._chat_sort_key({})
-    assert k_int < k_iso < k_missing
+class Datetime310(main.datetime):
+    """``fromisoformat`` as strict as in Python 3.10, which the console runs on."""
+
+    @classmethod
+    def fromisoformat(cls, s):
+        if s.endswith("Z") or re.search(r"[+-]\d{4}$", s):
+            raise ValueError(f"Invalid isoformat string: {s!r}")
+        return super().fromisoformat(s)
+
+
+def test_history_is_in_order_whoever_stamped_the_time(monkeypatch):
+    # His messages carry -0500, Alice's -05:00. On 3.10 the first weren't readable and all
+    # went to the end: everything she had said, then everything he had.
+    monkeypatch.setattr(main, "datetime", Datetime310)
+    rows = [{"n": n, "at": f"2026-12-29T14:10:{n:02d}{'-0500' if n % 2 else '-05:00'}"} for n in range(6)]
+    assert [r["n"] for r in main._sort_messages_chrono(rows)] == list(range(6))
+    assert [r["n"] for r in main._sort_messages_chrono(rows[::-1])] == list(range(6))
+    mixed = [{"n": 0, "at": 1}, {"n": 1, "at": "2026-12-15T00:00:00Z"}, {"n": 2, "at": "2026-12-14T20:00:00-05:00"}]
+    assert [r["n"] for r in main._sort_messages_chrono(mixed[::-1])] == [0, 1, 2]
+
+
+def test_a_row_without_a_time_stays_where_it_was():
+    rows = [{"n": 0, "at": "2026-12-29T14:10:00-0500"}, {"n": 1}, {"n": 2, "at": "later"},
+            {"n": 3, "at": "2026-12-29T14:10:01-05:00"}]
+    assert [r["n"] for r in main._sort_messages_chrono(rows)] == [0, 1, 2, 3]
 
 
 def test_multipart_post_forwards_multipart(client):

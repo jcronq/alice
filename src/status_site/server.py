@@ -408,6 +408,9 @@ def spoken_over_note(name: str, spoken_over: object, on_call: bool) -> str:
     q = _call_quick.part(spoken_over) if on_call else {}
     out.append(_call_quick.transcript(q, lambda who: chat_said_by({"from": name, "voice_mode": "call", "speaker": who}))
                .rstrip("\n"))
+    if on_call and spoken_over.get("place") == "console":
+        out.append("(Not on the phone this time but in the console's conversation mode, on the page or in an app. "
+                   "Everything said here about a call holds for it.)")
     if spoken_over.get("stayed"):
         out.append("(You haven't hung up: this came before you had finished saying goodbye.)")
     if spoken_over.get("ended"):

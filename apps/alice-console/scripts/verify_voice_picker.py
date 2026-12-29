@@ -16,7 +16,8 @@ Checks:
   * WebKit (iPhone emulation): the m4a + wav players load metadata
   * Config → Voice: 7 Kokoro cards + 4 "needs GPU — preview only" cards;
     ▶ Preview plays (Kokoro → rendered + cached wav, GPU → shipped m4a) and
-    flips to ■ Stop; "Use this voice" moves "In use", persists (reload)
+    flips to ■ Stop; "Use this voice" moves "In use", persists (reload);
+    so does "Never" for how much quiet ends a conversation
   * desktop + phone screenshots of both
 
     python3 apps/alice-console/scripts/verify_voice_picker.py --out /tmp/picker-shots
@@ -282,9 +283,19 @@ async def check_voice_config(browser, base, out, fails, *, phone=False):
     if "Bella" not in msg:
         fails.append(f"apply message {msg!r}")
     await page.screenshot(path=str(out / "voice-config-selected.png"))
+    quiet = page.locator("#voiceQuiet")
+    if await quiet.input_value() != "480":
+        fails.append(f"quiet: {await quiet.input_value()} minutes, want 480")
+    await quiet.select_option("0")
+    await page.locator("#configApplyResult", has_text="next conversation").wait_for(timeout=5000)
     await page.reload()
     await open_tab(page, 'config')
     await page.click('.config-section-btn[data-section="voice"]')
+    await page.locator("#voiceQuiet option", has_text="Never").wait_for(state="attached", timeout=8000)
+    if await quiet.input_value() != "0":
+        fails.append(f"quiet after a reload: {await quiet.input_value()} minutes, want 0")
+    await quiet.scroll_into_view_if_needed()
+    await page.screenshot(path=str(out / "voice-config-quiet.png"))
     await page.locator('.voice-card--current[data-voice="af_bella"]').wait_for(timeout=5000)
     if errors:
         fails.append(f"voice config page errors: {errors[:3]}")

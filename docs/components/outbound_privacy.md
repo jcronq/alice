@@ -54,7 +54,7 @@ more than ten messages have been written there since, Alice is asked to write it
 group chats; for everybody else outside the household; and for the household itself
 (the owner and `cue_runner.private_principals`), except answers to their own message.
 What is written to somebody after a call with them, the minutes, and what a job begun on
-that call found are such answers, also after a [private call](signal_calls.md#private-mode-earbuds-in).
+that call found are such answers, also after a [private call](signal_calls.md#private-calls).
 
 ## How good it is
 

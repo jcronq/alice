@@ -20,7 +20,7 @@ websockets = pytest.importorskip("websockets")
 uvicorn = pytest.importorskip("uvicorn")
 
 from tests.test_alice_console_calls import (  # noqa: E402,F401
-    ROBIN, ROBINS, House, enrolled, house, run, session, tone, until, voice)
+    KATES, ROBIN, ROBINS, House, enrolled, house, run, session, tone, until, voice)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apps" / "alice-console" / "scripts"))
 from backend import listening  # noqa: E402
@@ -149,6 +149,7 @@ def test_talking_over_her_and_tapping_stop(house):
             c = await d.client()
             c.say(mic(1.6))
             await until(lambda: c.loud)
+            await asyncio.sleep(0.5)           # together with her first sound, loudness alone takes it for her echo
             c.mark()
             c.say(mic(3.0))
             await until(lambda: "stop" in c.first, 8)
@@ -252,10 +253,13 @@ def test_muted_and_without_echo_cancelling():
     run(go())
 
 
-@pytest.mark.parametrize("where,on,are", [("page", "for", True), ("page", "on_calls", False),
-                                          ("phone", "on_calls", True), ("phone", "for", False)])
-def test_listening_sounds(house, enrolled, monkeypatch, where, on, are):
-    """The browser's own rules, and she plays what they choose. They are no speech and cost no turn."""
+@pytest.mark.parametrize("where,on,voice_,are", [
+    ("page", ["robin"], ROBINS, True), ("phone", ["robin"], ROBINS, True),
+    ("page", [], ROBINS, False), ("phone", [], ROBINS, False), ("phone", ["kate"], ROBINS, False),     # not for him
+    ("page", ["robin"], KATES, False), ("phone", ["robin"], KATES, False)])                           # another voice
+def test_listening_sounds(house, enrolled, monkeypatch, where, on, voice_, are):
+    """The browser's own rules, and she plays what they choose: for whom it is on, on every device,
+    and only while it is their voice. They are no speech and cost no turn."""
     played = []
     aside = audio.CallAudio.aside
     monkeypatch.setattr(audio.CallAudio, "aside", lambda self, x: (played.append(len(x) / audio.RATE), aside(self, x))[1])
@@ -265,16 +269,16 @@ def test_listening_sounds(house, enrolled, monkeypatch, where, on, are):
         house.reply = ""
         async with Desk(house) as d:
             settings = json.loads(voice.SETTINGS_FILE.read_text())
-            voice.SETTINGS_FILE.write_text(json.dumps({**settings, "listening_sounds": {on: ["robin"]}}))
+            voice.SETTINGS_FILE.write_text(json.dumps({**settings, "listening_sounds": {"for": on}}))
             if where == "page":
                 c = await d.client()
                 talk = d.talk()
-                say = lambda: c.say(tone(3.0, ROBINS)[::3].tobytes())      # noqa: E731
+                say = lambda: c.say(tone(3.0, voice_)[::3].tobytes())      # noqa: E731
             else:
                 line = await d.h.signal.ring(7, number=ROBIN)
                 await d.h.answered(line)
                 talk = d.h.bridge.call
-                say = lambda: line.say(tone(3.0, ROBINS))                  # noqa: E731
+                say = lambda: line.say(tone(3.0, voice_))                  # noqa: E731
 
             async def they_speak():
                 n = len(d.h.posts)
@@ -288,7 +292,7 @@ def test_listening_sounds(house, enrolled, monkeypatch, where, on, are):
                 await d.h.speaks("It is locked, and it was locked all night long, as far as I can tell. " * 4)
                 await until(lambda: talk._speaking)              # the echo canceller has to hear her
                 await until(lambda: not talk._busy)
-                if are and played or any(v.get("speaker", "").endswith("robin") for v in d.h.voices[:-1]):
+                if are and played or any(v.get("speaker", "").endswith(("robin", "kate")) for v in d.h.voices[:-1]):
                     break
                 await they_speak()                               # she thinks about it: "hm"
                 await asyncio.sleep(1)

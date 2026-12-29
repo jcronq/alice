@@ -599,7 +599,9 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   persists it in `voice.json` next to `auth.json` (mode 600; default af_sarah). Kokoro previews
   are rendered at warm-up (or first request) into `~/.cache/alice-console/voice/previews/`,
   keyed by the sentence's hash; GPU samples ship as m4a in `assets/voice-previews/` and are
-  served only through the gated preview route. Browser pass:
+  served only through the gated preview route. "Open conversation" there says after how much quiet
+  conversation mode ends by itself (`conversation_quiet_min` in `voice.json`, minutes, 0: never,
+  default 480); the page hears it over `/api/voice/stream`. Browser pass:
   `python3 apps/alice-console/scripts/verify_voice_picker.py --out /tmp/picker-shots`.
 - **Speaker ID** (`backend/speaker.py`; Jason and Katie, same trust, plus any number of other household members, e.g. Junie): every `/transcribe` clip is
   also embedded with **3D-Speaker ERes2Net** (VoxCeleb, Apache-2.0, sherpa-onnx, 2 CPU threads,
