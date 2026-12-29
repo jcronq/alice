@@ -1,10 +1,11 @@
-"""The swipe-keyboard page (jcronq/swipe-keyboard) at ``/swipe/``.
+"""Pages built elsewhere: the swipe keyboard (jcronq/swipe-keyboard) at ``/swipe/``
+and how Alice's head moves at ``/move/``.
 
-Serves one built folder, ``ALICE_CONSOLE_SWIPE_DIR`` (default
-``<mind>/inner/status/apps/swipe``, which git ignores: it holds counts of the
-owner's own words). Nothing here is writable, and only the listed files exist.
+Each serves one built folder, ``ALICE_CONSOLE_SWIPE_DIR`` / ``ALICE_CONSOLE_MOVE_DIR``
+(default ``<mind>/inner/status/apps/<name>``, which git ignores: the first holds counts
+of the owner's own words). Nothing here is writable, and only the listed files exist.
 
-``/swipe/`` itself sends a signed-out visitor to the login page and back; every
+``/<name>/`` itself sends a signed-out visitor to the login page and back; every
 other file needs a session. Owner only: household accounts are refused by
 ``principals.HOUSEHOLD_ROUTES``.
 """
@@ -27,16 +28,16 @@ FILE_RE = re.compile(r"(?:decoder/)?[a-z0-9][a-z0-9-]{0,40}\.(?:js|css|png|bin|j
 HEADERS = {"Cache-Control": "private, no-cache"}
 
 
-def build_router(require_session: Callable, session_ok: Callable, mind: Path, cookie: str) -> APIRouter:
-    r = APIRouter(prefix="/swipe", include_in_schema=False)
+def build_router(require_session: Callable, session_ok: Callable, mind: Path, cookie: str, name: str = "swipe") -> APIRouter:
+    r = APIRouter(prefix=f"/{name}", include_in_schema=False)
 
     def folder() -> Path:
-        return Path(os.environ.get("ALICE_CONSOLE_SWIPE_DIR") or mind / "inner/status/apps/swipe")
+        return Path(os.environ.get(f"ALICE_CONSOLE_{name.upper()}_DIR") or mind / "inner/status/apps" / name)
 
     @r.get("/")
     async def page(session: str | None = Cookie(default=None, alias=cookie)) -> Response:
         if not session_ok(session):
-            return RedirectResponse("/login?next=/swipe/", status_code=302, headers={"Cache-Control": "no-store"})
+            return RedirectResponse(f"/login?next=/{name}/", status_code=302, headers={"Cache-Control": "no-store"})
         p = folder() / "index.html"
         if not p.is_file():
             raise HTTPException(404, "not found")
