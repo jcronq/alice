@@ -6757,11 +6757,19 @@ async def _quick_known() -> bool:
     return r.status_code == 200 and r.json().get("quick") is True
 
 
-def _public_soul_page() -> str:
+def _soul_page(name: str) -> str:
     try:
-        return (ALICE_MIND / "soul/public.md").read_text(encoding="utf-8")
+        return (ALICE_MIND / "soul" / name).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return ""
+
+
+def _core_soul_page() -> str:
+    return _soul_page("core.md")
+
+
+def _public_soul_page() -> str:
+    return _soul_page("public.md")
 
 
 def _own_soul_page(person: str) -> str:
@@ -6814,3 +6822,27 @@ async def _stop_calls() -> None:
         _CALLS_TASK.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await _CALLS_TASK
+
+
+# A text conversation for local apps (backend/text_talk/). Does nothing until Alice's
+# settings name a socket and somebody who may. The folder: as with CALLS_DIR.
+TEXT_DIR = Path(d).expanduser() if (d := os.environ.get("ALICE_CONSOLE_TEXT_DIR")) else None
+_TEXT_TASK: asyncio.Task | None = None
+
+
+@app.on_event("startup")
+async def _start_text_talk() -> None:
+    global _TEXT_TASK
+    if TEXT_DIR is not None:
+        from .text_talk.door import Door
+        from .text_talk.talk import Deps
+
+        _TEXT_TASK = asyncio.create_task(Door(TEXT_DIR, Deps(about_us=_own_soul_page, core=_core_soul_page)).run())
+
+
+@app.on_event("shutdown")
+async def _stop_text_talk() -> None:
+    if _TEXT_TASK is not None:
+        _TEXT_TASK.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _TEXT_TASK

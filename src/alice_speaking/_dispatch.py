@@ -32,6 +32,7 @@ from . import signal_group
 from . import signal_outbound
 from . import silent_ack
 from . import stage_run_client as stage_run_client_module
+from . import text_talk
 from . import worker_markers as worker_markers_module
 from . import worker_report as worker_report_module
 from .call_answer import CallAnswer
@@ -2103,6 +2104,8 @@ async def handle_background_task_complete(
     """
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
+    # Begun in a text conversation: what comes of it may say what that was about.
+    written_down = "(private)" if event.description == text_talk.JOB else event.result_text
     ctx.events.emit(
         "background_task_dispatch",
         turn_id=turn_id,
@@ -2110,7 +2113,7 @@ async def handle_background_task_complete(
         description=event.description,
         is_error=event.is_error,
         result_chars=len(event.result_text or ""),
-        result_preview=_short(event.result_text or "", 300),
+        result_preview=_short(written_down or "", 300),
         principal_name=event.principal_name,
         channel_transport=(event.channel.transport if event.channel else None),
     )
@@ -2180,7 +2183,7 @@ async def handle_background_task_complete(
             handle=event.handle,
             description=event.description,
             reasons=report_issues,
-            result_excerpt=event.result_text or "",
+            result_excerpt=written_down or "",
         )
         ctx.events.emit(
             "background_task_pending_verify",
@@ -2207,7 +2210,7 @@ async def handle_background_task_complete(
                 task_id=event.handle,
                 started_at=event.started_at,
                 ended_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                summary=_short(event.result_text or event.description, 200),
+                summary=_short(written_down or event.description, 200),
             )
         except Exception:  # noqa: BLE001 — soft-fail invariant
             log.exception(
@@ -2234,7 +2237,7 @@ async def handle_background_task_complete(
                 ),
                 pr_url=worker_markers_module.pr_url_from_report(report),
                 commit_sha=worker_markers_module.commit_sha_from_report(report),
-                error=(event.result_text or None) if event.is_error else None,
+                error=(written_down or None) if event.is_error else None,
             )
     except Exception:  # noqa: BLE001 — never block the completion turn
         log.exception(

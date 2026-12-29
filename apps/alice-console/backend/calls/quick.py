@@ -87,9 +87,14 @@ def prompt(k: Known) -> str:
            *([TEXT] if k.may_text else []), HERSELF]
     if k.about:
         out.append(f"HOW YOU ARE\n{k.about}")
+    return "\n\n".join([*out, *state(k)])
+
+
+def state(k: Known, where: str = "on the call") -> list[str]:
+    """What is so right now, for the end of her instructions."""
     now = [f"It is {datetime.now(HOME):%A, %B %d, %Y, %H:%M} where you live."]
     if k.page:
-        now.append(f"THE PAGE (written {_ago(k.page_age)}; what was said on the call since then counts more)\n{k.page}")
+        now.append(f"THE PAGE (written {_ago(k.page_age)}; what was said {where} since then counts more)\n{k.page}")
     else:
         now.append("THE PAGE\n(empty: you know nothing yet about anything of theirs)")
     if k.in_chat:
@@ -103,7 +108,7 @@ def prompt(k: Known) -> str:
         now.append("You were interrupted while saying this. If it still matters, say the rest: " + " / ".join(k.cut_off))
     if k.hint:
         now.append(f"Keep in mind for your next answer: {k.hint}")
-    return "\n\n".join([*out, *now])
+    return now
 
 
 def label(name: str, who: dict[str, str]) -> str:
@@ -133,6 +138,7 @@ async def warm() -> None:
 
 # ── what she wrote ──
 
+WORDS = re.compile(r"\w")
 _END = re.compile(r"[.!?…][\"')\]]*\s+|\n+")
 _WHOLE = re.compile(r"[a-z]{2}[.!?]$(?<!\b(?:mr|ms|dr|st|vs)\.)(?<!\b(?:mrs|etc)\.)", re.I)
 _MARK = re.compile(r"[\s\"'*]*\b(ASK|DROP|BYE|QUIET)\b\s*:[\s*]*")
@@ -174,9 +180,10 @@ class Sentence:
     marks: set[str] = field(default_factory=set)
 
 
-async def sentences(deltas: AsyncIterator[str]) -> AsyncIterator[Sentence]:
+async def sentences(deltas: AsyncIterator[str], *, worth: re.Pattern[str] = WORDS) -> AsyncIterator[Sentence]:
     """Whole sentences as soon as they are there, and the marks before them, which aren't
-    spoken. The first one is taken with its full stop, before anything follows."""
+    spoken. The first one is taken with its full stop, before anything follows. ``worth``:
+    what has to be in it, else it is left out."""
     buf, marks, first = "", set(), True
 
     def take(raw: str) -> Sentence | None:
@@ -186,7 +193,7 @@ async def sentences(deltas: AsyncIterator[str]) -> AsyncIterator[Sentence]:
             raw = raw[m.end():]
         text = _MARK.sub(" ", raw).strip()
         marks.update(m[1] for m in _MARK.finditer(raw))
-        if not re.search(r"\w", text):
+        if not worth.search(text):
             return None
         out = Sentence(text, set(marks))
         marks.clear()
@@ -290,8 +297,9 @@ def about(text: str) -> str:
     return text.encode()[:MAX_ABOUT].decode(errors="ignore").rpartition("\n\n")[0].strip()
 
 
-def turns_of(lines: Iterable[tuple[str, Any]]) -> list[dict[str, str]]:
-    """``(role, text)`` of the call so far → messages that take turns."""
+def turns_of(lines: Iterable[tuple[str, Any]], begins: str = "(The call begins.)") -> list[dict[str, str]]:
+    """``(role, text)`` of the call so far → messages that take turns. ``begins``: stands
+    before what she said first."""
     out: list[dict[str, str]] = []
     for role, text in lines:
         if not text:
@@ -301,5 +309,5 @@ def turns_of(lines: Iterable[tuple[str, Any]]) -> list[dict[str, str]]:
         else:
             out.append({"role": role, "content": text})
     if out and out[0]["role"] == "assistant":
-        out.insert(0, {"role": "user", "content": "(The call begins.)"})
+        out.insert(0, {"role": "user", "content": begins})
     return out

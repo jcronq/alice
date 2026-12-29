@@ -169,6 +169,16 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
             "timezone": "America/New_York",
         },
     },
+    # Text conversations for programs on this machine, quick answers included. Off
+    # until there is a socket (in a folder of its own, best under /run/user/<uid>)
+    # and somebody listed by principal id. ``numbers``: the names an app may send,
+    # and the change that wakes her. See docs/components/text_talk.md.
+    "text_talk": {
+        "socket": "",
+        "allow": [],
+        "quick": True,
+        "numbers": {},
+    },
     # A small model reads what others will read before it goes out, and stops
     # it if it gives something private away. Each ``on``, ``watch`` (send it,
     # but tell the owner what would have been stopped) or ``off``: ``groups``;
