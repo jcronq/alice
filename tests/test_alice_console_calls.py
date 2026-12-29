@@ -2454,6 +2454,7 @@ def test_a_second_console_keeps_out(house, caplog):
 def test_a_console_started_by_a_test_stays_away_from_the_real_calls(tmp_path):
     """The console's app as other tests start it, with calls switched on in its home."""
     pytest.importorskip("fastapi")
+    pytest.importorskip("ruamel.yaml")
     home = Path(tempfile.mkdtemp(prefix="home-", dir="/tmp"))
     try:
         folder = home / ".local/state/alice/calls"
