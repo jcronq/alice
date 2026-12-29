@@ -1339,9 +1339,9 @@ def test_a_call_that_never_connected_is_answered_in_writing_even_at_night(alice,
 
     asyncio.run(go())
     assert sent == [
-        ("signal", PAT, calls_module.NO_LINE_TEXT, {"bypass_quiet": True}),
+        ("signal", PAT, calls_module.NO_LINE_TEXT, {"bypass_quiet": True, "cleared": "fixed text"}),
         ("signal", OLIVE, "I couldn't get a direct connection to your phone. Switch on Teleport and ring again.",
-         {"bypass_quiet": True}),
+         {"bypass_quiet": True, "cleared": "fixed text"}),
     ]
 
 

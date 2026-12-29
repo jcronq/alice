@@ -397,6 +397,7 @@ class ModernMudTransport:
         )
         ctx._current_turn_kind = "modern-mud"
         ctx._current_reply_channel = msg.origin
+        ctx._turn_inbound = [msg.text]
         ctx._current_principal_display_name = msg.principal.display_name
         ctx._current_turn_replied = False
         error: Optional[str] = None

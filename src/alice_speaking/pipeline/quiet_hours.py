@@ -26,6 +26,8 @@ class QueuedMessage:
     text: str
     queued_at: float
     transport: str = "signal"
+    #: The privacy check let it through before it was queued.
+    checked: bool = False
 
 
 def is_quiet_hours(

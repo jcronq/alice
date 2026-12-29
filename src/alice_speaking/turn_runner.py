@@ -47,6 +47,7 @@ import pathlib
 import subprocess
 from typing import Any, Awaitable, Callable, Optional
 
+from core import send_log
 from core.config.model import BackendSpec
 from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent, ThinkingLevel, make_kernel
 from core.sdk_compat import (
@@ -1710,5 +1711,5 @@ class PiSendMessageHandler(NullHandler):
             "pi_send_message_result",
             tool_call_id=id,
             is_error=is_error,
-            result=result,
+            result=send_log.tool_result(result),
         )

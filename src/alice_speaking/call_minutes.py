@@ -38,6 +38,7 @@ from core.kernel import NullHandler
 from . import soul
 from .call_director import _rows
 from .domain.principals import PrincipalRecord
+from .outbound_privacy import OutboundRefused
 from .transports.base import ChannelRef
 
 if TYPE_CHECKING:
@@ -287,7 +288,7 @@ class CallMinutes:
         try:
             await daemon._dispatch_outbound(w.channel, text, bypass_quiet=time.time() - w.ended < AWAKE_S)
             w.state = "sent"
-        except (httpx.ConnectError, httpx.ConnectTimeout):
+        except (httpx.ConnectError, httpx.ConnectTimeout, OutboundRefused):
             w.state = ""                          # it surely hasn't left
             raise
         except BaseException:

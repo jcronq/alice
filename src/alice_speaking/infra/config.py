@@ -167,6 +167,20 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
             "timezone": "America/New_York",
         },
     },
+    # A small model reads what others will read before it goes out, and stops
+    # it if it gives something private away. Each ``on``, ``watch`` (send it,
+    # but tell the owner what would have been stopped) or ``off``: ``groups``;
+    # ``direct``: everybody but the owner and the ``private_principals`` above;
+    # ``household``: those, unless it answers their own message. Hot-reloadable.
+    # See alice_speaking.outbound_privacy.
+    "privacy_check": {
+        "groups": "on",
+        "direct": "off",
+        "household": "off",
+        # Empty: the one that did best, see docs/components/outbound_privacy.md.
+        "model": "",
+        "timeout_seconds": 5,
+    },
     # Soul pages: short texts in the mind (``soul/``) about who Alice is and
     # how she is with whoever she is talking to, which she keeps up herself.
     # Hot-reloadable. New minds switch it on in their alice.config.json; off
