@@ -187,6 +187,8 @@ out.labelSoft = [ux.convLabel("thinking", {soft: true}), ux.convLabel("pausing")
 out.md = ux.ttsSource("Here is **bold** and `ls` see [the doc](https://a.b/c) or https://q.r/s.\n- item one\n## Head\n```\nsecret\n```\ndone");
 out.mdOpen = ux.ttsSource("Run:\n```sh\nrm -rf x. y");
 out.consts = [ux.CONV_END_SILENCE_MS, ux.CONV_PREROLL_MS, ux.CONV_IDLE_MS];
+out.idle = [ux.convIdleMs(2), ux.convIdleMs(0), ux.convIdleMs(undefined), ux.convIdleMs(null), ux.convIdleMs(-1)];
+out.quietText = [1, 2, 60, 90, 480].map(m => ux.quietText(m * 60000));
 console.log(JSON.stringify(out));
 """
 
@@ -268,7 +270,13 @@ def test_ios_detection_and_labels(o):
     # a pause never reads like a send
     assert o["labelSoft"] == ["Thinking · keep talking to add more", "Listening · take your time"]
     end, pre, idle = o["consts"]
-    assert 700 <= end <= 900 and pre >= 300 and idle == 120000
+    assert 700 <= end <= 900 and pre >= 300 and idle == 8 * 3600000
+
+
+def test_how_long_quiet_may_last(o):
+    # 0 is "never"; an older console that says nothing gets the long default.
+    assert o["idle"] == [120000, 0] + [o["consts"][2]] * 3
+    assert o["quietText"] == ["1 minute", "2 minutes", "1 hour", "90 minutes", "8 hours"]
 
 
 def test_tts_source_strips_markdown(o):

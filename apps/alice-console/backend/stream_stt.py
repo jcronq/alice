@@ -14,7 +14,8 @@ Protocol (one socket per conversation; one utterance stream at a time)
   client → binary int16 LE mono 16 kHz          audio for the current stream
   client → {"type": "final", "id", "meta"}      end of turn: full re-transcribe
   client → {"type": "cancel", "id"}             no words came: forget it
-  server → {"type": "settings", "interrupt"}    first: what stops her (voice.interrupt)
+  server → {"type": "settings", "interrupt",    first: what stops her (voice.interrupt),
+            "quiet_min"}                        and when quiet ends the mode (voice.quiet_min)
   server → {"type": "partial", "id", "seq", "text", "words": [[w, s, e]],
             "audio_ms", "ms", "speech_s"}       about every PARTIAL_STEP_S
   server → {"type": "final", "id", "result": <the /transcribe JSON>}
@@ -315,7 +316,7 @@ async def voice_stream(ws: WebSocket) -> None:
             log.warning("stream: final failed: %s", detail)
             await send({"type": "error", "id": s.id, "detail": str(detail)})
 
-    await send({"type": "settings", "interrupt": _voice.interrupt()})
+    await send({"type": "settings", "interrupt": _voice.interrupt(), "quiet_min": _voice.quiet_min()})
     try:
         while True:
             msg = await ws.receive()
