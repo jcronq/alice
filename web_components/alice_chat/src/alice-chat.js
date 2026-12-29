@@ -693,8 +693,8 @@ const STYLE = `
   word-wrap: break-word;
   overflow-wrap: anywhere;
 }
-/* She chose to say nothing ("…"): the turn is over, and there is nothing to see. */
-.chat-bubble.silent { display: none; }
+/* She heard it and chose to say nothing ("…"): there to see, but quiet, and never "new". */
+.chat-bubble.silent { opacity: .55; }
 .chat-bubble.jason {
   align-self: flex-end;
   background: var(--ac-bubble-jason);
