@@ -6790,6 +6790,21 @@ def _own_soul_page(person: str) -> str:
     return _public_soul_page()
 
 
+async def _lately(who: Any, before: float) -> tuple[str, str]:
+    """For the quick one on a private call: the last messages between her and them, and her jobs."""
+    from .calls.tail import tail
+
+    said = await asyncio.to_thread(tail, _chat_log_of(who.thread), ALICE_MIND / "inner/state/speaking-turns.jsonl",
+                                   who.signal, who.name, before=before)
+    jobs = ""
+    if who.thread is None:                     # they are the owner's
+        with contextlib.suppress(Exception):   # the status page may be restarting
+            view = _nav.activity_view(await asyncio.wait_for(_NAV_ROUTER.snapshot(), 3))
+            jobs = "\n".join(f"- {' '.join(w['title'].split())[:100]}" + (f" (for {w['age_seconds'] // 60} min)" if w["age_seconds"] else "")
+                             for w in view["workers"][:12])
+    return said, jobs
+
+
 async def _post_call_message(text: str, thread: str | None, client_id: str, about: dict) -> None:
     who, about = about.get("who") or {}, {k: v for k, v in about.items() if k != "who"}
     if not await _calls_known():           # it can be restarted during a call, too
@@ -6818,7 +6833,7 @@ async def _start_calls() -> None:
         return
     _CALLS = bridge = Bridge(CALLS_DIR, Deps(
         post=_post_call_message, chat_log=_chat_log_of, server_ready=_calls_known, live=_live_answer,
-        quick_ready=_quick_known, about_her=_public_soul_page, about_us=_own_soul_page,
+        quick_ready=_quick_known, about_her=_public_soul_page, about_us=_own_soul_page, lately=_lately,
     ))
     _PUSH.heard = bridge.heard
     _CALLS_TASK = asyncio.create_task(bridge.run())

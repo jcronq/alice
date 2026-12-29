@@ -877,6 +877,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                     vault_candidates=vault_candidates if is_last else None,
                     tool_calls=tool_calls if is_last else [],
                     interrupted=interrupted,
+                    channel="group" if ev.envelope.group_id else "direct",
                 )
             )
         ctx.events.emit(

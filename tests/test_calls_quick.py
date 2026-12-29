@@ -24,7 +24,7 @@ from prompts import load as load_prompt  # noqa: E402
 from status_site import call_quick, server  # noqa: E402
 from tests.test_alice_console_calls import (  # noqa: E402,F401
     ROBINS, SAM, House, enrolled, house, run, session, speaker, tone, until)
-from backend.calls import bridge, duo, learn, quick  # noqa: E402
+from backend.calls import bridge, duo, learn, pair, quick  # noqa: E402
 
 
 class Duo:
@@ -38,6 +38,7 @@ class Duo:
         self.ready = True
         self.settings = {}                     # more under speaking.calls
         self.before_the_call = None            # done when everything is up, before the phone rings
+        self.lately = None                     # what the two said last
         self.by_words = None                   # words of the last message → her answer, whatever the order
 
     async def model(self, name, system, messages):
@@ -79,7 +80,8 @@ class Duo:
 
         self.bridge = bridge.Bridge(folder, session.Deps(
             post=self._post, chat_log=lambda _t: self.status / ".chat-sam.jsonl", server_ready=yes,
-            quick=self.model, quick_ready=ready, about_her=lambda: "PUBLIC PAGE", about_us=lambda who: f"PAGE FOR {who}"))
+            quick=self.model, quick_ready=ready, about_her=lambda: "PUBLIC PAGE", about_us=lambda who: f"PAGE FOR {who}",
+            lately=self.lately))
         self._run = asyncio.create_task(self.bridge.run())
         await until(lambda: self.signal.did("listCalls") and self.bridge._quick_ok == self.ready)
         await asyncio.sleep(0.2)               # the console removes the sockets of old calls just then
@@ -585,7 +587,7 @@ def test_without_a_quick_answer_the_big_one_answers_as_ever(house, caplog, troub
             t = time.monotonic()
             await d.says_("Is the garage closed?")
             doc, _ = await d.big("Yes, it is closed.")
-            assert (time.monotonic() - t < 2.8) and "\nquick:" not in doc
+            assert (time.monotonic() - t < pair.FIRST_S + 0.8) and "\nquick:" not in doc
             assert "hears silence until you answer" in doc and "quick part" not in doc
             await d.quiet()
             await until(lambda: d.chat() == [("sam", "Is the garage closed?"), ("big", "Yes, it is closed.")])

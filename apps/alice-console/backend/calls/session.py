@@ -62,6 +62,7 @@ STT_FAILURES = 3
 NO_LINE = frozenset({"no_line", "signal:connectionfailure", "signal:timeout", "signal:signalingfailure",
                      "signal:internalfailure", "signal:tunnel_exit", "signal:tunnel_error",
                      "signal:tunnel_spawn_error"})
+LATELY_S = 15.0              # how often the last messages are looked at
 NOTED_S = 0.5                # what was cut off should be in the chat before their next words
 SOUND_S = 0.15               # they have hung up: sound that was still on its way
 LAST_WORDS_S = 3.0           # …their last words are written down; if it takes longer, what was heard so far has to do
@@ -104,6 +105,8 @@ class Deps:
     quick: Callable[[str, str, list[dict[str, str]]], AsyncIterator[str]] = quick_model
     #: does that server know what to tell the big one about her?
     quick_ready: Callable[[], Awaitable[bool]] | None = None
+    #: for a private call: what the two said last, and what she is working on (calls/tail.py)
+    lately: "Callable[[Caller, float], Awaitable[tuple[str, str]]] | None" = None
     #: the public soul page
     about_her: Callable[[], str] = lambda: ""
     #: …and somebody's own, for when they are alone with her
@@ -155,6 +158,7 @@ class Call:
         self._tell = tell              # a word to Alice's daemon
         self._talk = Talk(folder, who.id, tell, opening=opening)      # for the minutes
         self._t0 = time.monotonic()
+        self._call_began = time.time()
         self._connected: asyncio.Future = asyncio.get_running_loop().create_future()
         self._over = asyncio.Event()
         self.reason = ""
@@ -334,6 +338,7 @@ class Call:
                 self._spawn(part)
             if self.duo is not None:
                 self.duo.start("" if self.outgoing else first)
+                self._spawn(self._remember())
             await over
         except Exception as e:  # noqa: BLE001 — whatever it was, hang up below
             log.warning("calls: %s: %s", type(e).__name__, e)
@@ -492,6 +497,16 @@ class Call:
                 self.duo.go_private()
             log.info("calls: private mode is on")
         return ""
+
+    async def _remember(self) -> None:
+        """Have the last messages ready for the quick one, also those that come during the call.
+        In a careful time she isn't shown them (:meth:`.duo.Duo._to`)."""
+        while self._deps.lately is not None and self.who.private:
+            try:
+                self.duo.tail, self.duo.jobs = await self._deps.lately(self.who, self._call_began)
+            except Exception as e:  # noqa: BLE001 — then she asks the big one
+                log.warning("calls: the last messages can't be read: %s", type(e).__name__)
+            await asyncio.sleep(LATELY_S)
 
     def careful(self, why: str, *, silent: bool = False) -> None:
         """Private mode ends, now. What was private is neither said any more nor known to
