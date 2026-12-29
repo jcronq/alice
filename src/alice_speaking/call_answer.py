@@ -93,6 +93,11 @@ class CallAnswer(NullHandler):
         return bool(self.text)
 
     @property
+    def taken(self) -> bool:
+        """Does the console say what she writes?"""
+        return self._w is not None
+
+    @property
     def busy(self) -> bool:
         """Is a tool at work that may change something?"""
         return bool(self._tools)
@@ -252,7 +257,8 @@ class CallAnswer(NullHandler):
 
 
 def put_in_chat(chat_log: Optional[pathlib.Path], text: str, row_id: str, at: str, **more: Any) -> None:
-    """Something she said, as a message of hers that answers the one from ``at``."""
+    """Something she said, as a message of hers that answers the one from ``at``. "…" is how she
+    stays silent: it shows that she heard it."""
     if not text.strip() or chat_log is None:
         return
     row = {"id": row_id, "from": "alice", "at": now_iso(), "text": text.strip(),

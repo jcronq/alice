@@ -185,6 +185,28 @@ def test_the_quick_one_answers_and_the_big_one_hears_of_it(house):
     run(go())
 
 
+def test_promised_and_put_in_the_chat(house, monkeypatch):
+    """She has only written the address: they hear where it is, not that there is none."""
+    said = []
+    say = session.Call.say
+    monkeypatch.setattr(session.Call, "say", lambda self, text, *a: (said.append(text), say(self, text, *a))[1])
+
+    async def go():
+        async with Duo(house, "ASK: Let me look.") as d:
+            await d.says_("What was her address?")
+            _, a = await d.big("-", end=False)
+            await d.quiet()
+            with (d.status / ".chat-sam.jsonl").open("a") as fh:
+                fh.write(json.dumps({"from": "alice", "id": "w", "at": "x", "text": "anna@example.org", "kind": "status",
+                                     "written": True, "in_reply_to": a.at}) + "\n")
+            await until(lambda: d.call.duo._wrote)
+            d.daemon.answered(a, "sam")
+            await until(lambda: session.ELSEWHERE in said)
+            assert not any("example" in s or "couldn't find" in s for s in said)
+
+    run(go())
+
+
 OPENING = "Hello Sam, the shed is still open."
 
 

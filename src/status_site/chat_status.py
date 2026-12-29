@@ -155,6 +155,10 @@ class ChatStatusWriter:
     def turn_start(self) -> None:
         self._append("turn_start", text=WORKING_TEXT)
 
+    def by_voice(self) -> None:
+        """What she says in this turn is spoken; what she posts is only written."""
+        self._append("by_voice")
+
     def turn_end(self, error: str | None = None) -> None:
         self._append("turn_end", text=DONE_TEXT, **({"error": error} if error else {}))
 
@@ -195,9 +199,9 @@ def _thread_turn_path(status_dir: Path, thread: str) -> Path:
     return Path(status_dir) / f".thread-turn-{thread}"
 
 
-def begin_thread_turn(status_dir: Path, thread: str, message_at: str) -> None:
+def begin_thread_turn(status_dir: Path, thread: str, message_at: str, *, by_voice: bool = False) -> None:
     try:
-        _thread_turn_path(status_dir, thread).write_text(message_at)
+        _thread_turn_path(status_dir, thread).write_text(message_at + ("\nby voice" if by_voice else ""))
     except OSError:
         pass
 
@@ -224,9 +228,17 @@ def forget_open_turns(status_dir: Path) -> None:
 
 def thread_turn(status_dir: Path, thread: str) -> str:
     try:
-        return _thread_turn_path(status_dir, thread).read_text().strip()
+        return _thread_turn_path(status_dir, thread).read_text().partition("\n")[0].strip()
     except OSError:
         return ""
+
+
+def thread_by_voice(status_dir: Path, thread: str) -> bool:
+    """As :meth:`ChatStatusWriter.by_voice`, for somebody else's thread."""
+    try:
+        return _thread_turn_path(status_dir, thread).read_text().endswith("\nby voice")
+    except OSError:
+        return False
 
 
 def joined_messages(rows: list[dict], turn_id: str) -> list[str]:
@@ -326,7 +338,7 @@ def build_groups(rows: list[dict], now: float | None = None) -> list[dict]:
     now = time.time() if now is None else now
     turns: dict[str, dict] = {}
     for r in rows:
-        if r.get("kind") in ("read", "queued"):
+        if r.get("kind") in ("read", "queued", "by_voice"):
             continue
         tid = str(r.get("turn_id"))
         g = turns.setdefault(

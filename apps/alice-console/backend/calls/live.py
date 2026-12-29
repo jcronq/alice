@@ -21,6 +21,8 @@ class Draft:
     async def feed(self, text: str) -> None:
         if not self.result.done():
             self.text += text
+            if not self.text.strip(" .…\n\t"):      # she may be staying silent
+                return
             self._publish({"type": "chat.draft", "turn_id": self.id, "reply_index": 0, "text": self.text})
 
     async def pause(self) -> None:

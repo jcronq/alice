@@ -457,6 +457,10 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
   that it is done, or that she has to check.
 - "Can you hear me?" she answers at once by herself; it isn't sent as a message and
   isn't in the chat.
+- **What she only writes isn't read out.** What she posts in the chat while she answers by voice (an
+  address, a link, a file) stays there. If she says nothing besides, you hear that it is in the chat. Should an
+  address, a link or a long code get into something she says, she says "the address in the chat"
+  instead (`for_ears` in `speakable.py`); a phone number is read out. "…" makes no sound.
 - She hangs up only when you have heard her goodbye. Say something more before that,
   other than goodbye, and she stays on the line.
 - The usual speech recogniser likes to write "Ellis" for "Alice" and takes no hints.

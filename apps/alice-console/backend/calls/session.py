@@ -1002,6 +1002,12 @@ class Call:
                 continue
             if self.ended:                         # nobody hears it any more
                 continue
+            if row.get("written") is True and (turn := self._ours.get(str(row.get("in_reply_to")))) is not None:
+                # An address, a link, a file: for the eyes. If it is all there is, she says where it is.
+                if self.duo is not None:
+                    self.duo.wrote(turn)
+                self._written[turn] = (str(row.get("id")), ELSEWHERE)
+                continue
             text, turns = self._to_say(row)
             if self.duo is not None and str(row.get("id")) not in self.said:
                 self.duo.in_chat = True
