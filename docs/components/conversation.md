@@ -88,14 +88,14 @@ A client without a chat needs neither. Don't read messages aloud that come while
 
 ## Coming, and ignored until then
 
-**Books and music** (server → client): `{"type":"player","op":"load","id":"…","url":"/api/…","at_ms":0,"title":"…"}`, then
+**Any audio file**, books and music too (server → client): `{"type":"player","op":"load","id":"…","url":"/api/…","at_ms":0,"title":"…"}`, then
 `play`, `pause`, `seek` (`at_ms`), `volume` (`gain`, 0 to 1), `unload`. The client fetches the address with its session (ranges
 work, any codec the system plays) and plays it **through the same audio engine as her voice**, so that its echo is cancelled.
 
 Client → server: `{"type":"player","id":"…","state":"playing|paused|ended","at_ms":N}` every 5 s and at every change, with the
 position really heard. `{"type":"interrupted","on":true,"at_ms":N}` when the system took the sound away (a call, a spoken
 notification) and `"on":false` when it is over. The client pauses by itself only then; everything else is told by the server.
-A short sound file needs nothing: it comes as her voice does.
+When he speaks the server says `pause`, and `play` only when he has asked for it.
 
 ## Not in v1
 

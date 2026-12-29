@@ -83,6 +83,11 @@ def test_waiting_for_her_name(house, enrolled, monkeypatch, tmp_path, caplog):
             await they_say("Alice are you listening", hz=KATES)      # she may know
             await until(lambda: waiting.HONEST in spoken)
             assert talk.waiting and len(d.h.posts) == n + 1
+            n_yes = spoken.count(waiting.YES)
+            await they_say("are you listening")                      # not to her
+            assert len(spoken) == spoken.index(waiting.HONEST) + 1
+            await they_say("Alice can you hear me")
+            await until(lambda: spoken.count(waiting.YES) == n_yes + 1)
             await c.tell(type="wake")
             await until(lambda: not talk.waiting)
 

@@ -76,27 +76,23 @@ family session on Dec 29 (22 minutes, several people, she was mostly right to be
 sentences "unknown" and one in five "too short", so not being recognised must never be the reason for silence; what was said decides. A question to a child looks
 like a question to her. To be measured on that stretch, on this machine only, with the quick model, before this is on for a room full of people.
 
-## Sound files, books, music
+## Any audio file: sounds, recordings, music, books
 
-*Short files* (built later, small): she names one or more files on her machine (WAV, MP3, M4A, two minutes at
-most) with a command like `status-chat`; they are brought to the loudness of her voice and queued among her
-sentences, in the same outgoing sound. So everything holds that holds for her voice: his speech stops them, `stop` does, every
-device and call can. They stand in the chat as attachments.
+*Not built yet.* One **player** in the engine for all of it, whatever the length: MP3 (also a book in several files), M4A, M4B, WAV and
+what else ffmpeg reads. Play, pause, resume, skip, "where are we". The position is saved on the server per person and file, so it goes on
+tomorrow or on another device. She starts it with a command like `status-chat`, with files from her own machine; what was played stands in the chat as an
+attachment. She can speak before and after it, and over it with the file turned down.
 
-*Long things* are not her voice. The engine keeps a **player**: what, playing or paused, and the exact position, saved on
-the server per person and item, so it goes on tomorrow or on another device.
-
-- **The wire.** Speech stays as it is. A page or app gets an address and plays the file itself, in the quality it has (AAC,
-  Opus, stereo), told by the engine: `player: load / play / pause / seek / volume`. It reports the position it has
-  really played. It must go through the same audio engine as her voice, or its echo isn't cancelled. On a call the engine mixes it in,
-  in telephone quality.
-- **He speaks**, to anybody: the voice detection says so within 0.1 s, before any word (`Ear.talking`). A **book pauses**, really, not only
-  quieter, and stays paused until he tells her to go on; then it resumes exactly where it stopped. Music is turned down.
+- **The wire.** Speech stays as it is. A page or app gets an address and plays the file itself, streamed, in the quality it has,
+  told by the engine: `player: load / play / pause / seek / volume`. It reports the position it has really played. It must go through the same audio engine
+  as her voice, or its echo isn't cancelled. On a call the engine mixes it into her sound, in telephone quality.
+- **He speaks**, to anybody: the voice detection says so within 0.1 s, before any word (`Ear.talking`). The file pauses, really, never only
+  quieter, book and music alike. It stays paused until he tells her to go on, and resumes exactly where it stopped.
 - **The system interrupts** (a call, a spoken notification): the client reports it with the exact position, and its end.
-  Only then a book goes on by itself, unless he spoke meanwhile.
-- **Its own voices aren't him.** The narrator is a voice for the detector. The client's echo canceller, the learned level and, for a call, the known sound
-  have to keep it apart. This is the risky part, to be measured first.
-- She knows title and position, so she can talk about the book up to there and no further.
+  Only then it goes on by itself, unless he spoke meanwhile.
+- **Its own voices aren't him.** A narrator is a voice for the detector. The client's echo cancelling, the learned level and, on a call, the known
+  sound have to keep the two apart. This is the risky part, to be measured first: a book that pauses for itself is useless.
+- She knows title and position, so she can talk about a book up to there and no further.
   Sources later: the audiobooks and Plex on the media server.
 
 ## Whispering a word

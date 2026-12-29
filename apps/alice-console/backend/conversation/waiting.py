@@ -102,6 +102,10 @@ class Waits(Call):
         for e in effects:
             if e["do"] in _EARS:
                 await super()._do([e])
+            elif e["do"] == "check" and not self.ended:      # "Alice, can you hear me?" is no message
+                if meant(text := self._heard_text[1]):
+                    self._wakes(text if asks_whether_she_listens(text) else "Alice")
+                self._heard_text = ("", "")
             elif e["do"] == "send" and not self.ended:
                 if self._wakes(e["text"]):
                     self.wake()
