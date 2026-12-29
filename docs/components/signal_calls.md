@@ -151,7 +151,7 @@ breaks, the time limit or the console being stopped.
   session: no private notes, no note search, the public soul page, and no "yes"
   from a garbled sentence for anything important. Recognising a voice (below)
   changes none of this: a name is a label, not a key. A voice she doesn't know is a
-  reason for more care. The only exception is [private mode](#private-mode-earbuds-in).
+  reason for more care. The only exception are [private calls](#private-calls).
 - She reads out only the answers to what was said on that call. A question typed
   in the console before or during it is answered there as always, with the usual
   notification. If one answer covers both, she says it is in the chat.
@@ -162,56 +162,44 @@ breaks, the time limit or the console being stopped.
   (below), so callers don't learn the house's IP address. It adds a little delay.
   The sound is encrypted from end to end either way.
 
-### Private mode: "earbuds in"
+### Private calls
 
-Off for everybody. For somebody who may use it, by their id, next to `allow`:
+For people named here, by their id, next to `allow`, a call from or to their own number is private **from the first word**:
 
 ```json
 "private": ["<id>"]
 ```
 
-They have to be enrolled in the console (Config → Voice): if she can't tell their voice from
-another, nothing could end it, so she stays careful and says why.
+Alice may then use her notes, messages and earlier conversations as in their direct chat, their own soul page applies, for the
+quick one as well, and what is private may be on the page and be said. What she may *do* is the same as on any
+call: a short or garbled sentence approves nothing important. What others told her in confidence stays with them, and she
+says no password or account number aloud. Calls with everybody else are careful, as before.
 
-**On.** Text Alice "earbuds in" on Signal, in your own chat with her. During a call it counts
-at once, before one for the next call, for 30 minutes. A 👍 on the text means that it counts;
-otherwise you get one line. "Earbuds in.", "my headphones are in" and the like work
-too; anything more in the message, and it is an ordinary message. Code decides, not a model
-(`alice_speaking/call_private.py`).
-
-It doesn't work from a group, the console, somebody else's phone or an agent's account, as a
-reply to a message, with an attachment, or edited afterwards. **Saying it on the phone changes
-nothing**: she tells you to text it. Signal doesn't mark a forwarded message, so "earbuds in"
-that you forward to her yourself does count.
-
-**While it is on**, for this one call: Alice may use her notes, messages and earlier
-conversations as in your direct chat, your own soul page applies, for the quick one as well,
-and what is private may be on the page and be said. What she may *do* is the same as on any
-call: a short or garbled sentence approves nothing important.
-
-**Off:**
+**You say when it isn't private.** Any of this ends it, on the phone, at once and in the middle of her word:
 
 | | |
 |---|---|
-| the call ends | the next one is careful, unless you text again |
-| you text "earbuds out", or say it on the phone | |
-| a voice that is surely not yours: another name for sure, or "a voice she doesn't know" | as soon as the sentence has been looked at, usually in the first pause |
-| several voices in one sentence | the same |
-| voice recognition fails or hangs, the setting is taken away, the console restarts | |
+| "Not private", "somebody's here", "Sam just walked in", "you're on speaker", "earbuds out" | she says nothing about it, or, if you were waiting for an answer, "Sorry, lost my thread for a second." |
+| You greet somebody: "Hello Sam", "hey sweetie", "hi there" | she says nothing at all. The greeting decides, not the name: names are often misheard. Greeting her doesn't count, nor "Sam said …" |
+| You text "not private" from your own Signal chat | also before a call: then it counts for the next one, for half an hour |
 
-She breaks off in the middle of the word. The page, the hint, everything said since it began and
-what was promised are taken out of what the quick one reads, before its next answer. An answer
-begun in a pause, and what waited to be said, are thrown away; so is what Alice still writes
-in a turn that began in private. If it was a voice, or something was cut off, she says "Sorry,
-lost my thread for a second.", and nothing about why. It never comes back by itself, only by a new text.
+**It comes back** when you say "just us", "she's gone", "we're alone", "private again"; when you say goodbye to whom you
+greeted (to all of them, if there were several); or with a text, "private". From another voice, or one she doesn't recognise, the
+words don't count, and she asks for the text. Each new call begins private.
 
-**What doesn't end it.** A sentence too short to judge, or "probably" somebody. So a stranger
-who says little goes unnoticed: it takes about four seconds of speech until she can tell that
-she doesn't know a voice (see [below](#who-is-speaking)), and a sentence is judged only
-at its first pause. **A television** ends it when one voice in it has talked for about that
-long, such as the news, or together with you; film scenes with many voices and short
-lines may not, and are taken for "somebody". It never switches anything on. In a room
-with a television on, expect private mode to end again and again.
+Rules in the code decide this, not a model (`said` in `calls/private.py`, with the sentences it is tested on in
+`tests/test_calls_private.py`). When in doubt whether you meant that somebody is there, it ends; when in doubt
+whether they are gone, it stays careful.
+
+**What doesn't end it: another voice.** A child, a television, a guest who begins to talk, your own voice when it isn't recognised. That is your choice (Dec 29):
+voices are told apart too badly for it. So whoever is in the room hears what she says until you say something. Also ended by: the setting being taken away, and the call's end.
+
+When it ends, the page, the hint, everything said since it began and what was promised are taken out of what the quick one
+reads, before its next answer. An answer begun in a pause, and what waited to be said, are thrown away; so is what Alice still
+writes in a turn that began in private.
+
+A text counts only from your own Signal chat with her, alone in the message: not from a group, the console, somebody else's phone or an
+agent's account, not as a reply, with an attachment, or edited. "Just us" and "somebody's here" are ordinary words, so as a text they count only during a call. A 👍 means that it counts.
 
 **Where words of a call are written, and what is there after private mode:**
 
@@ -469,6 +457,10 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
   that it is done, or that she has to check.
 - "Can you hear me?" she answers at once by herself; it isn't sent as a message and
   isn't in the chat.
+- **What she only writes isn't read out.** What she posts in the chat while she answers by voice (an
+  address, a link, a file) stays there. If she says nothing besides, you hear that it is in the chat. Should an
+  address, a link or a long code get into something she says, she says "the address in the chat"
+  instead (`for_ears` in `speakable.py`); a phone number is read out. "…" makes no sound.
 - She hangs up only when you have heard her goodbye. Say something more before that,
   other than goodbye, and she stays on the line.
 - The usual speech recogniser likes to write "Ellis" for "Alice" and takes no hints.
@@ -610,7 +602,7 @@ the console's log says so. It uses the console's own Claude login (as reading al
 
 | | The quick one | Alice behind it |
 |---|---|---|
-| Sees | rules, the public soul page (in private mode, yours), the page for this call, the call so far, who is speaking | her session, every turn, what was said in her name and how much of it was heard |
+| Sees | rules, how she works, the public soul page, the page for this call, the call so far, who is speaking; on a [private call](#private-calls) your own soul page, [what you two said last](#what-the-quick-one-knows-from-before) and her running jobs | her session, every turn, what was said in her name and how much of it was heard |
 | Can | talk, promise to look into something, take a promise back, say goodbye and hang up | everything she can do on a call today |
 | Answers with | one or two sentences | nothing, or `<say>` (spoken), `<page>` (what the quick one goes by from now on), `<hint>` (for its next two answers) |
 
@@ -649,14 +641,37 @@ What code sees to, whatever the models write:
   A claim that something is done is replaced by "I'm on it", unless Alice said it was.
   "Never mind" ends her work on it. What she promised before you hung up, she
   [writes](#if-you-say-something-and-hang-up-at-once).
-- **Nothing private on the page**, except in [private mode](#private-mode-earbuds-in). The quick one has no tools and reads no notes or chats.
+- **Nothing private on the page**, except in [private call](#private-calls). The quick one has no tools and reads no notes or chats.
   The page is written in a turn that runs without notes, like all of a call, and
   sentences that repeat six words in a row from another conversation are taken out of it.
   Retelling in other words isn't caught by that; there she has only her instructions. If
   something else is in the chat, the quick one is told "Something in the chat", no more.
-- **If it fails** (no first sentence within two seconds, an error, a rate limit), Alice
-  answers that turn herself, as without it. After two failures in a row it is left out for a
-  minute. The console's log says so.
+- **If it fails** (no first sentence within three seconds, an error, a rate limit), Alice
+  answers that turn herself, as without it. After two failures in a row it is left out for ten
+  seconds. The console's log says so. It was two seconds and a minute until a call on Dec 29: two answers came a little
+  late, and then every new sentence of his cut off the slow Alice before she had an answer, for half a minute.
+
+### What the quick one knows from before
+
+On a private call she has the last messages between you and Alice in front of her from the first word, word for word: the chat in
+the console, direct messages on Signal, earlier calls, in one order and with the time, up to 6,000 characters of the last 24
+hours (`calls/tail.py`). Not groups, not other people's messages, not her "…" turns. And the names of the jobs that are running. No model
+writes this and nothing keeps a summary. It is read again every 15 seconds. For what is older she asks the slow part, and says so.
+
+When the call is careful she has none of it, from the next answer on. What everybody may know she always has: how she works, what "thinking" and the "…"
+are. "Ask thinking" hands over to the slow part. What she doesn't understand she asks once, and then finds out.
+
+Direct messages count from the daemon's first turn after this came out, because older ones aren't marked as direct or group.
+
+Measured on invented messages (6 to 8 requests each, time until the first word, half of them under):
+
+| | nothing | 3,000 | 6,000 | 12,000 characters |
+|---|---|---|---|---|
+| Sonnet 5.6 | 0.77 s | 1.15 s | 1.07 to 1.39 s, at most 2.0 | 1.17 s |
+| Haiku 5.5 | 0.52 s | | 0.65 s, at most 0.67 | |
+
+So the length matters little, and the model much: Sonnet thinks before it speaks, and that can't be switched off. `"quick": "haiku-latest"` is the faster choice;
+how well it holds a conversation hasn't been compared.
 
 The log has a line for each answer, without words:
 `calls: quick {"turn": 3, "word_ms": 540, "sentence_ms": 760, "all_ms": 840, "ahead_ms": 410, "thrown": 1, "thrown_for": {"went_on": 1}, "marks": ["ASK"]}`.

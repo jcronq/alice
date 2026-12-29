@@ -200,3 +200,20 @@ def test_status_site_accepts_audio_uploads():
         assert ss.mime_allowed(n), n
     assert ss.guess_mime("a.m4a") == "audio/mp4"
     assert not ss.mime_allowed("a.exe")
+
+
+def test_when_quiet_ends_a_conversation(client):
+    assert client.get("/api/voice/voices").json()["quiet_min"] == voice.QUIET_MIN
+    client.post("/api/voice/voice", json={"voice": "af_heart"})
+    for n in (30, 0):
+        assert client.post("/api/voice/quiet", json={"minutes": n}).json() == {"ok": True, "quiet_min": n}
+        assert client.get("/api/voice/voices").json()["quiet_min"] == n
+        with client.websocket_connect("/api/voice/stream") as ws:
+            assert ws.receive_json()["quiet_min"] == n
+    assert json.loads(voice.SETTINGS_FILE.read_text()) == {"tts_voice": "af_heart", "conversation_quiet_min": 0}
+    assert stat.S_IMODE(voice.SETTINGS_FILE.stat().st_mode) == 0o600
+    for bad in ({"minutes": -1}, {"minutes": "5"}, {"minutes": True}, {"minutes": voice.QUIET_MAX + 1}, {}, []):
+        assert client.post("/api/voice/quiet", json=bad).status_code == 400
+    for saved in ("lots", None, [1]):          # written by hand, and wrong
+        voice.SETTINGS_FILE.write_text(json.dumps({"conversation_quiet_min": saved}))
+        assert voice.quiet_min() == voice.QUIET_MIN

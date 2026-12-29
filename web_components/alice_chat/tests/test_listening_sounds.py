@@ -79,20 +79,31 @@ def test_a_pause_inside_a_story_gets_one():
 
 @pytest.mark.parametrize("change", [
     "off: 'another voice'", "talking: true", "noisy: true", "muted: true", "warmSince: null", "warmSince: 99000",
-    "turn: ''", "pauseMs: 400", "pauseMs: 1200", "speechMs: 2000", "words: 3", "complete: false",
-    "played: [{at: 90000, kind: 'mm'}]",
-    "played: [45000, 55000, 65000, 75000].map(at => ({at, kind: 'breath'}))",
+    "turn: ''", "pauseMs: 400", "pauseMs: 1200", "speechMs: 1400", "words: 3", "complete: false",
+    "played: [{at: 91000, kind: 'mm'}]",
+    "played: [45000, 55000, 65000, 75000].map(at => ({at, kind: 'mm'}))",
 ])
 def test_in_doubt_nothing(change):
     assert node(f"out(say({{{change}}}));").startswith("- ")
 
 
 @pytest.mark.parametrize("text", [
-    "We drove up to the lake with the kids on Saturday.", "Can you hear me?", "we drove up to the lake with the kids",
-    "at the end of the day,", "it was a really long day so", "that was it or", "I told him that", "And.", "",
+    "Can you hear me?", "Turn on the light.", "I think that was his fault.", "we drove up to the lake with the kids",
+    "at the end of the day,", "it was a really long day so", "that was it or", "I told him that", "",
+    "can you turn it on", "I was wondering what's going on", "she is moving in", "yes I would",
+    "so that is what I was fussing about", "after lunch we finally logged in",
 ])
 def test_not_where_he_may_be_finished(text):
     assert node(f"out(say({{text: {json.dumps(text)}}}));") == "- may be finished"
+
+
+def test_after_a_whole_sentence_only_an_mm():
+    """He may go on or not. If that was all, the "mm" was the sound before her answer: no "hm" as well."""
+    assert node("""const whole = "We drove up to the lake with the kids on Saturday.";
+        const over = {turn: 'over', overAt: 99300, pauseMs: 1400};
+        out([say({text: whole}), say({text: "We buried my father on Saturday."}), say(over),
+             say({...over, played: [{at: 97500, kind: 'mm'}]}), say({...over, played: [{at: 95000, kind: 'mm'}]})]);""") \
+        == ["mm", "- sad", "hm", "- just made one", "hm"]
 
 
 @pytest.mark.parametrize("text,kind", [
@@ -101,6 +112,8 @@ def test_not_where_he_may_be_finished(text):
     ("can you delete the old backups on the server, and", "mm"),
     ("I want you to send Mike the whole amount, and", "mm"),
     ("she never listens to me, and", "mm"),
+    ("we had lunch and I was fussing about", "mm-hm"), ("then the neighbour told us that he's", "mm-hm"),
+    ("so I drove there with every", "mm-hm"),
     ("I think it is his own fault, because", "mm"),
     ("my father died last week, and", "- sad"),
     ("I am so scared of the surgery, and", "- sad"),
@@ -108,6 +121,15 @@ def test_not_where_he_may_be_finished(text):
 ])
 def test_no_yes_to_a_risk_a_judgement_or_grief(text, kind):
     assert node(f"out(say({{text: {json.dumps(text)}}}));") == kind
+
+
+def test_short_talk_gets_one_too():
+    """1.5 s of speech and four words are enough, and what came before her last answer doesn't count as a hum."""
+    assert node("""out([say({text: "and I was fussing with", speechMs: 1600, words: 5}), say({played: [{at: 89000, kind: 'mm'}]}),
+                say({played: [{at: 95000, kind: 'hm'}, {at: 97000, kind: 'breath'}]}),
+                say({played: [50000, 60000, 70000, 80000].map(at => ({at, kind: 'hm'}))}),
+                say({turn: 'over', overAt: 99000, pauseMs: 3500, played: [50000, 60000, 70000, 80000].map(at => ({at, kind: 'mm'}))})]);""") \
+        == ["mm-hm", "mm-hm", "mm-hm", "mm-hm", "- enough for this minute"]
 
 
 def test_after_something_sad_only_the_breath_for_a_while():
@@ -130,10 +152,10 @@ def test_one_in_a_pause_never_the_same_twice_and_few_a_minute():
     assert len(r["ids"]) > 5 and {i[:5] for i in r["ids"]} == {"mm-hm"}
     assert all(a != b for a, b in zip(r["ids"], r["ids"][1:]))
     gaps = [b - a for a, b in zip(r["at"], r["at"][1:])]
-    assert min(gaps) >= 15000
+    assert min(gaps) >= 10000
 
 
-def test_silent_until_he_is_known_and_after_anybody_else():
+def test_silent_until_he_is_probably_known_and_after_anybody_else():
     r = node("""
       const got = [];
       const run = async (whos) => {
@@ -148,8 +170,11 @@ def test_silent_until_he_is_known_and_after_anybody_else():
       await run([]); await run([low]); await run([J]); await run([J, {speaker: "short", confidence: "none"}]);
       await run([J, {speaker: "unknown", confidence: "none"}]); await run([J, {speaker: "unknown", confidence: "none"}, J]);
       await run([J, {speaker: "katie", confidence: "low"}, J]); await run([J, {speaker: "multiple", confidence: "high"}, J]);
+      const unknown = {speaker: "unknown", confidence: "none"};
+      await run([low, unknown]); await run([unknown, low]); await run([low, unknown, low]); await run([low, {speaker: "katie", confidence: "low"}, J]);
+      await run([{speaker: "short", confidence: "none"}, low]);
       out(got);""")
-    assert r == [0, 0, 1, 1, 0, 1, 0, 0]
+    assert r == [0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1]
 
 
 def test_breath_is_cut_when_the_answer_is_there_and_nobody_waits_for_it():

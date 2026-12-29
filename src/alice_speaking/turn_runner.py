@@ -525,10 +525,10 @@ class TurnRunner:
             return
         ChatStatusWriter(self._chat_status_dir, "injected").read(message_at)
 
-    def begin_thread_turn(self, thread: str, message_at: str) -> None:
+    def begin_thread_turn(self, thread: str, message_at: str, *, by_voice: bool = False) -> None:
         """Somebody else's console thread: note which message this answers."""
         if self._chat_status_dir is not None and message_at:
-            begin_thread_turn(self._chat_status_dir, thread, message_at)
+            begin_thread_turn(self._chat_status_dir, thread, message_at, by_voice=by_voice)
 
     def end_thread_turn(self, thread: str) -> None:
         if self._chat_status_dir is not None:

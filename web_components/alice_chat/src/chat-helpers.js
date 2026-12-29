@@ -183,13 +183,34 @@ export function matchPendingEcho(pending, row, {isRendered = null, skewSec = 300
   });
 }
 
+// ISO time → ms or NaN. "-0500" without a colon isn't in the format JavaScript promises to read.
+export function parseIso(at) {
+  return Date.parse(String(at || "").replace(/([+-]\d\d)(\d\d)$/, "$1:$2"));
+}
+
 function atSeconds(at) {
   if (typeof at === "number") return at;
-  if (typeof at === "string" && at) {
-    const n = Date.parse(at);
-    if (!isNaN(n)) return n / 1000;
+  const n = parseIso(at);
+  return isNaN(n) ? 0 : n / 1000;
+}
+
+// A turn in which she chose to say nothing is stored as "…".
+export function isSilentText(text) {
+  return /^\s*(?:…|\.\.\.)\s*$/.test(String(text || ""));
+}
+
+// Which rows are in the wrong place? ``shown``: what is on the screen now, top to bottom; ``order``:
+// the server's list. → [[row, the row it belongs right before], …], to be done in this order.
+export function orderMoves(shown, order) {
+  const at = new Map(shown.map((x, i) => [x, i])), moves = [];
+  let next = null, edge = Infinity;
+  for (const x of [...order].reverse()) {
+    if (!at.has(x)) continue;
+    if (next !== null && at.get(x) > edge) moves.push([x, next]);
+    else edge = at.get(x);
+    next = x;
   }
-  return 0;
+  return moves;
 }
 
 // ``at`` of the earliest real (non working-group) message with a parsable
@@ -199,7 +220,7 @@ export function earliestAt(rows) {
   let bestT = Infinity;
   for (const m of rows) {
     if (m.variant === "working-group") continue;
-    const t = Date.parse(m.at || "");
+    const t = parseIso(m.at);
     if (!Number.isNaN(t) && t < bestT) { bestT = t; best = m.at; }
   }
   return best;
@@ -815,7 +836,7 @@ export function micUnavailableReason({secure, hasGetUserMedia, hasAudioContext})
 export function shouldSpeakRow(row, {speakOn, voiceSentAt, spoken, slackSec = 10} = {}) {
   if (!speakOn || !voiceSentAt || !row || row.from !== "alice") return false;
   if (!String(row.text || "").trim()) return false;
-  const at = typeof row.at === "number" ? row.at : Date.parse(row.at || "") / 1000;
+  const at = typeof row.at === "number" ? row.at : parseIso(row.at) / 1000;
   if (Number.isFinite(at) && at < voiceSentAt - slackSec) return false;
   if (spoken && spoken.has(spokenKey(row))) return false;
   return true;
@@ -837,7 +858,7 @@ export const CONV_PREROLL_MS = 500;       // audio kept from before speech onset
 export const CONV_TRAIL_KEEP_MS = 300;    // trailing silence kept in the clip
 export const CONV_MIN_SPEECH_MS = 300;    // voiced time below this = noise, dropped
 export const CONV_MAX_UTTER_MS = 30000;   // force-end a run-on utterance (backstop; the turn machine joins the next clip)
-export const CONV_IDLE_MS = 120000;       // no speech for this long → exit
+export const CONV_IDLE_MS = 8 * 3600000;  // no speech for this long → exit, unless the server says otherwise
 export const VAD_ONSET_MS = 120;          // voiced run needed to start an utterance
 export const VAD_ONSET_PLAYING_MS = 300;  // …while Alice is talking (barge-in: sustained speech only)
 export const VAD_MARGIN_DB = 10;          // over the noise floor = voiced
@@ -1230,8 +1251,8 @@ function chunkSentences(rest, {final, first, maxChars, minFirst}) {
   SENT_END.lastIndex = 0;
   let m;
   while ((m = SENT_END.exec(rest))) {
-    // "It is 3." may go on "5 degrees".
-    if (!final && SENT_END.lastIndex === rest.length && /\d\.$/.test(rest)) break;
+    // "It is 3." may go on "5 degrees", and "sam@example." is half an address.
+    if (!final && SENT_END.lastIndex === rest.length && /(?:\d|[@/]\S*|www\S*)\.$/.test(rest)) break;
     ends.push(m.index + m[0].length);
     if (m[0].length === 0) SENT_END.lastIndex++;
   }
@@ -1336,7 +1357,7 @@ export function draftSpeech(text, from = 0, {final = false, first = from === 0, 
     const {pieces, used} = chunkSentences(seg, {final: final || blockNext, first: isFirst, maxChars, minFirst});
     for (const pc of pieces) {
       const said = ttsSource(pc).trim();
-      if (said) { items.push({text: said}); last = said.slice(-200); isFirst = false; }
+      if (/[\p{L}\p{N}]/u.test(said)) { items.push({text: said}); last = said.slice(-200); isFirst = false; }
     }
     pos = L.start + used;
     if (used < seg.length && seg.slice(used).trim()) break;   // sentence still growing
@@ -1352,6 +1373,15 @@ export function draftSpeech(text, from = 0, {final = false, first = from === 0, 
 export function pausesMicForPlayback({hasAudioSession = false, maxTouchPoints = 0, ua = ""} = {}) {
   if (/iPhone|iPad|iPod/.test(ua)) return true;
   return !!hasAudioSession && maxTouchPoints > 1;
+}
+
+// What the server says about it (voice.json conversation_quiet_min) → ms; 0: it never ends by itself.
+export function convIdleMs(minutes) {
+  return Number.isFinite(minutes) && minutes >= 0 ? minutes * 60000 : CONV_IDLE_MS;
+}
+export function quietText(ms) {
+  const m = Math.round(ms / 60000), n = m >= 60 && m % 60 === 0 ? m / 60 : m;
+  return `${n} ${n === m ? "minute" : "hour"}${n === 1 ? "" : "s"}`;
 }
 
 export const CONV_LABELS = {
@@ -1528,7 +1558,7 @@ export function cleanedUpto(doc) {
 }
 // "15:04:05" (local) for an ISO time; "" when unparseable.
 export function fmtClock(iso) {
-  const t = Date.parse(String(iso || ""));
+  const t = parseIso(iso);
   if (!Number.isFinite(t)) return "";
   return new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 }

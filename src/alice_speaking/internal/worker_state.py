@@ -11,16 +11,19 @@ module keeps one small JSON file the status site reads read-only:
     {"version": 1, "updated_at": 1766300000.0, "pid": 123,
      "workers": [
        {"handle": "bg-…", "description": "…", "status": "running",
-        "started_at": 1766299000.0, "steers": 1},
+        "started_at": 1766299000.0, "steers": 1,
+        "last_active_at": 1766299900.0,
+        "progress": [{"at": 1766299800.0, "text": "The tests pass."}]},
        {"handle": "bg-…", "description": "…", "status": "finished",
         "outcome": "done", "started_at": …, "finished_at": …,
         "steers": 0, "pr_urls": ["https://github.com/jcronq/alice/pull/1"],
         "commit_sha": "abc123…"}
      ]}
 
-Metadata only — descriptions, timestamps, outcome, and the PR URLs /
-commit SHA parsed from the worker's final report. Never message or
-result text.
+Descriptions, timestamps, outcome, and the PR URLs / commit SHA parsed
+from the worker's final report. Never the brief or the result text.
+``progress`` holds the last few sentences a worker said between its steps,
+only those that passed :meth:`.activity.ActivityTracker.journal_line`.
 
 Every write goes ``tmp`` + :func:`os.replace` (a reader never sees a
 torn file) and every public method swallows its own errors: a failed
@@ -49,6 +52,8 @@ RETAIN_FINISHED_SECONDS = 24 * 60 * 60
 #: Bound the file even if something dispatches in a loop.
 MAX_FINISHED = 200
 _DESC_MAX = 300
+#: Progress lines kept per job.
+MAX_PROGRESS = 8
 
 OUTCOME_DONE = "done"
 OUTCOME_FAILED = "failed"
@@ -175,6 +180,20 @@ class WorkerStateFile:
                 w["last_steer_at"] = self._now()
 
         self._mutate("steer", handle, fn)
+
+    def active(self, handle: str, *, line: Optional[str] = None) -> None:
+        """The job just did something; ``line``: a sentence fit to show."""
+        def fn(workers: list[dict]) -> None:
+            w = self._find(workers, handle)
+            if w is None:
+                return
+            now = self._now()
+            w["last_active_at"] = now
+            said = w.get("progress") or []
+            if line and not (said and said[-1].get("text") == line):
+                w["progress"] = [*said, {"at": now, "text": line}][-MAX_PROGRESS:]
+
+        self._mutate("active", handle, fn)
 
     def finish(self, handle: str, *, outcome: str, result_text: str = "",
                description: str = "", started_at: Optional[float] = None) -> None:

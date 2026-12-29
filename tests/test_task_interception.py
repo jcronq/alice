@@ -52,7 +52,7 @@ def _make_hook(*, raise_dispatch: bool = False):
     """
     dispatch_calls: list[tuple[str, str]] = []
 
-    async def stub_dispatch(description: str, prompt: str) -> str:
+    async def stub_dispatch(description: str, prompt: str, **_kw) -> str:
         if raise_dispatch:
             raise RuntimeError("simulated kernel boom")
         dispatch_calls.append((description, prompt))

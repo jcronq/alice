@@ -294,7 +294,7 @@ def test_ws_says_first_what_stops_her(client, monkeypatch, tmp_path):
         if saved:
             voice.SETTINGS_FILE.write_text(saved)
         with client.websocket_connect("/api/voice/stream") as ws:
-            assert json.loads(ws.receive_text()) == {"type": "settings", "interrupt": is_}
+            assert json.loads(ws.receive_text()) == {"type": "settings", "interrupt": is_, "quiet_min": 480}
 
 
 def test_ws_scream_only_stream_has_no_words_and_final_is_noise(client):

@@ -129,6 +129,34 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
     gpu.forEach((v) => box.appendChild(card(v)));
   }
 
+  // When does an open conversation end by itself?
+  const QUIET = [[2, "2 minutes"], [30, "30 minutes"], [120, "2 hours"], [480, "8 hours"], [0, "Never, only when I end it"]];
+  function renderQuiet(minutes) {
+    const sel = $("#voiceQuiet");
+    if (!sel || !Number.isInteger(minutes)) return;
+    sel.innerHTML = "";
+    const all = QUIET.some(([n]) => n === minutes) ? QUIET : [[minutes, `${minutes} minutes`], ...QUIET];
+    for (const [n, text] of all) sel.appendChild(el("option", { value: n, text }));
+    sel.value = String(minutes);
+    sel.dataset.saved = sel.value;
+  }
+  $("#voiceQuiet")?.addEventListener("change", async (ev) => {
+    const sel = ev.target;
+    try {
+      const r = await fetch("/api/voice/quiet", {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ minutes: Number(sel.value) }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+      sel.dataset.saved = sel.value;
+      flash(true, "Saved. It counts from the next conversation.");
+    } catch (e) {
+      sel.value = sel.dataset.saved;
+      flash(false, "Couldn't save: " + e.message);
+    }
+  });
+
   async function load() {
     const box = $("#voiceCards");
     try {
@@ -137,6 +165,7 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
       if (!r.ok) throw new Error(r.status + " " + r.statusText);
       const j = await r.json();
       state = { current: j.current, voices: j.voices || [] };
+      renderQuiet(j.quiet_min);
       $("#voicePath").textContent = j.path || "—";
       $("#voiceSample").textContent = j.sample ? `Every preview reads: “${j.sample}”` : "";
       render();

@@ -62,7 +62,7 @@ class CallAnswer(NullHandler):
         self._blocks: dict[str, str] = {}   # its texts that haven't been confirmed
         self._tools: dict[str, str] = {}    # running tools that may change something
         self._elsewhere = False
-        #: The console says that they are alone, with earbuds in (:mod:`.call_private`)…
+        #: The console says that only they hear her (:mod:`.call_private`)…
         self.private = False
         #: …and that this has ended since this turn began,
         self.private_over = False
@@ -91,6 +91,11 @@ class CallAnswer(NullHandler):
     def answered(self) -> bool:
         """Has she done what the turn asks of her?"""
         return bool(self.text)
+
+    @property
+    def taken(self) -> bool:
+        """Does the console say what she writes?"""
+        return self._w is not None
 
     @property
     def busy(self) -> bool:
@@ -252,7 +257,8 @@ class CallAnswer(NullHandler):
 
 
 def put_in_chat(chat_log: Optional[pathlib.Path], text: str, row_id: str, at: str, **more: Any) -> None:
-    """Something she said, as a message of hers that answers the one from ``at``."""
+    """Something she said, as a message of hers that answers the one from ``at``. "…" is how she
+    stays silent: it shows that she heard it."""
     if not text.strip() or chat_log is None:
         return
     row = {"id": row_id, "from": "alice", "at": now_iso(), "text": text.strip(),

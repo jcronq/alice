@@ -113,9 +113,16 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   (cached 10 s) — Tasks = `your_todo` (kind=woy tasks, PRs/designs to review, hand-zone /
   review-TODO bullets), Activity = `in_flight` + `blocked` + `done_today`. Disjoint by
   construction (the status site splits by who owns the next action).
+- **Activity opens with "What you asked for"**: tasks tagged `asked-by-jason`, kept with
+  `task request add|note|move` (`src/skills/defaults/task/SKILL.md`), read by
+  `src/status_site/sources/asked.py` into `in_flight.asked`. Tiles with more to say are `<details>`
+  (`tile()` / `patchList()` in `nav.js`); a refresh patches them in place, so open ones stay open.
+  A job's lines are what it says between its steps, filtered in the daemon
+  (`src/alice_speaking/internal/job_journal.py`); only for jobs from the owner's own turns.
+  Test: `python3 apps/alice-console/scripts/verify_activity_asked.py --out /tmp/activity-asked`.
 - **Activity = what Alice is actually doing.** "Running now" leads with Speaking's in-process
   background workers (`bg-<hex>` Agent dispatches): Speaking writes `~/alice-mind/inner/state/workers.json`
-  (`src/alice_speaking/internal/worker_state.py`, metadata only), the status site reads it
+  (`src/alice_speaking/internal/worker_state.py`), the status site reads it
   (`src/status_site/sources/bg_workers.py`, via its read-only `/srv/state` mount) into
   `in_flight.workers` / `done_today.workers`. Finished workers show outcome + PR links from their
   REQUIRED-REPORT (any repo). The Activity badge counts them. Also echoes "Waiting on you" (links to Tasks).
@@ -509,6 +516,8 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
       onset) and becomes his next message. The mic is never cut because she's talking.
     - **Never talks over him:** read-aloud never starts while he's speaking or inside his
       end-of-turn window; it waits for the floor.
+    - **Written is written:** what `status-chat` posts in a turn that is answered by voice gets
+      `kind: status, written: true` and is never read aloud.
     - **Only replies speak:** chat rows carry `kind: reply|status` (podman-exec: every Alice row
       is a reply; status-site `status-chat` stamps `reply` + `in_reply_to` while a chat turn is
       open, else `status`). Status posts, worker milestones, and a superseded turn's answer are
@@ -591,7 +600,9 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   persists it in `voice.json` next to `auth.json` (mode 600; default af_sarah). Kokoro previews
   are rendered at warm-up (or first request) into `~/.cache/alice-console/voice/previews/`,
   keyed by the sentence's hash; GPU samples ship as m4a in `assets/voice-previews/` and are
-  served only through the gated preview route. Browser pass:
+  served only through the gated preview route. "Open conversation" there says after how much quiet
+  conversation mode ends by itself (`conversation_quiet_min` in `voice.json`, minutes, 0: never,
+  default 480); the page hears it over `/api/voice/stream`. Browser pass:
   `python3 apps/alice-console/scripts/verify_voice_picker.py --out /tmp/picker-shots`.
 - **Speaker ID** (`backend/speaker.py`; Jason and Katie, same trust, plus any number of other household members, e.g. Junie): every `/transcribe` clip is
   also embedded with **3D-Speaker ERes2Net** (VoxCeleb, Apache-2.0, sherpa-onnx, 2 CPU threads,

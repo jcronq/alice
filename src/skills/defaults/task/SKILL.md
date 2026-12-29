@@ -48,7 +48,7 @@ flight", "any work tracking X", or anything similar. The default
 ## Operations
 
 The CLI is `task` (on PATH; it is `bin/task` in the alice repo) and
-exposes five subcommands:
+exposes these subcommands:
 
 ```
 task create --title TITLE [--tags T,T,...] [--actor speaking|thinking|jason]
@@ -65,6 +65,35 @@ task close <id> [--reason R] [--merge-ref REF] [--actor ACTOR]
 ```
 
 Add `--json` to any subcommand for machine-readable output.
+
+## What Jason asked for
+
+The console's Activity page opens with "What you asked for". When he asks for
+something that outlives the turn, add it: one request per thing he would look
+for, also when one job does several. He reads everything you put here, so plain
+words, no handles or task numbers (the CLI refuses those).
+
+```
+task request add --title "Water each bed on its own" --words "his own words" \
+     --will-have "what he can do when it is done" [--job bg-…] [--started]
+task request note <id> "One line of progress." [--left "…"] [--waits-for "…"] [--job bg-…]
+task request move <id> working|written|live|dropped [--line "…"] [--link https://…/pull/12]
+```
+
+| He sees | You run |
+|---|---|
+| Not started | `add` without `--job` / `--started` |
+| Being worked on | `add --job bg-…`, or `move <id> working --job bg-…` |
+| Written, not live yet | `move <id> written` when it exists but he can't use it |
+| Live (shown for a day) | `move <id> live` when it is deployed and he can use it |
+
+"Being worked on" shows only while the named job runs; otherwise it reads
+"Begun, paused". So name the job, and move the request on when the job ends.
+`--left ""` and `--waits-for ""` clear what no longer holds.
+
+A job's own task (tag `auto-registered`) closes by itself when the job ends:
+done, or rejected when it failed or was stopped. `bin/task-close-ended-jobs`
+lists older ones; it closes them only with `--apply`.
 
 ## State machine cheat-sheet
 

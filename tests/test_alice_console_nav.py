@@ -199,7 +199,8 @@ WSNAP = {"type": "snapshot", "ts": "t", "sections": {
 def test_activity_view_includes_background_workers():
     a = nav.activity_view(WSNAP, now=1300.0)
     assert a["workers"] == [{"handle": "bg-aaa", "title": "Fix Activity tab", "started_at": 1000.0,
-                             "steers": 2, "age_seconds": 300}]
+                             "steers": 2, "age_seconds": 300,
+                             "last_active_at": None, "progress": [], "asked": []}]
     assert a["live"] == 1  # badge counts running workers
     dw = a["done_workers"][0]
     assert dw["outcome"] == "done" and [p["url"] for p in dw["prs"]] == [

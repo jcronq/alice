@@ -75,6 +75,9 @@ class Turn:
     # :func:`render_for_prompt` keeps these turns so the bootstrap
     # preamble says "this request was cut off: <message>".
     interrupted: Optional[str] = None
+    # Who could read it: ``"direct"`` (the sender and Alice) or ``"group"``. ``None``: not
+    # known. Whoever shows these turns to somebody counts only the direct ones.
+    channel: Optional[str] = None
 
 
 # Human wording for :attr:`Turn.interrupted` reasons.
@@ -197,6 +200,7 @@ def new_turn(
     vault_candidates: Optional[list[dict[str, Any]]] = None,
     tool_calls: Optional[list[dict[str, Any]]] = None,
     interrupted: Optional[str] = None,
+    channel: Optional[str] = None,
 ) -> Turn:
     return Turn(
         ts=time.time(),
@@ -209,6 +213,7 @@ def new_turn(
         vault_candidates=vault_candidates,
         tool_calls=list(tool_calls) if tool_calls else [],
         interrupted=interrupted,
+        channel=channel,
     )
 
 

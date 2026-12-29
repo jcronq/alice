@@ -202,6 +202,10 @@
         </header>
         <p class="muted small-note" id="voiceSample"></p>
         <div id="voiceCards" class="voice-cards"></div>
+        <h4 class="section-sub-h">Open conversation</h4>
+        <p class="muted small-note"><label for="voiceQuiet">Ends by itself after so much quiet:</label>
+          <select id="voiceQuiet" class="form-input"></select>
+          On a phone it also ends when you leave the page or the screen locks.</p>
         <h4 class="section-sub-h">Speakers — voice ID</h4>
         <p class="muted small-note" id="speakersNote"></p>
         <div id="speakerCards" class="voice-cards"></div>
@@ -439,22 +443,34 @@
     </article>
   </section>
 
-  <!-- ACTIVITY — what ALICE is doing. Same data as the status site's
-       "In flight" / "Blocked" / "Done today" tiers. -->
+  <!-- ACTIVITY — what he asked for and what ALICE is doing. Same data as the
+       status site's "In flight" / "Blocked" / "Done today" tiers. -->
   <section class="tab-panel" data-panel="activity">
     <div class="nav-panel">
-      <header class="panel-head"><h2>Activity</h2><p class="muted">What Alice is working on right now.</p></header>
+      <header class="panel-head"><h2>Activity</h2><p class="muted">What you asked for, and what Alice is working on right now.</p></header>
       <p class="err" id="activityErr" hidden></p>
+      <div id="askedGroup" hidden>
+        <h3 class="group-head">What you asked for <span class="count" id="askedCount"></span></h3>
+        <ul class="card-list" id="askedList"></ul>
+      </div>
       <h3 class="group-head">Running now <span class="count" id="runCount"></span></h3>
-      <ul class="card-list" id="runList"><li class="dim">Loading…</li></ul>
+      <ul class="card-list" id="runList"><li class="empty">Loading…</li></ul>
       <div id="waitGroup" hidden>
         <h3 class="group-head">Waiting on you <span class="count" id="waitCount"></span></h3>
         <ul class="card-list" id="waitList"></ul>
       </div>
-      <h3 class="group-head">In flight <span class="count" id="pipeCount"></span></h3>
-      <ul class="card-list" id="pipeList"></ul>
-      <h3 class="group-head">Blocked <span class="count" id="blockedCount"></span></h3>
-      <ul class="card-list" id="blockedList"></ul>
+      <div id="noteGroup" hidden>
+        <h3 class="group-head">Notes Alice still has to go through <span class="count" id="noteCount"></span></h3>
+        <ul class="card-list" id="noteList"></ul>
+      </div>
+      <div id="pipeGroup" hidden>
+        <h3 class="group-head">In flight <span class="count" id="pipeCount"></span></h3>
+        <ul class="card-list" id="pipeList"></ul>
+      </div>
+      <div id="blockedGroup" hidden>
+        <h3 class="group-head">Blocked <span class="count" id="blockedCount"></span></h3>
+        <ul class="card-list" id="blockedList"></ul>
+      </div>
       <!-- Pipeline rows untouched for a week with no worker on them. -->
       <details class="stalled-group" id="staleGroup" hidden>
         <summary class="group-head">Stale <span class="count" id="staleCount"></span></summary>

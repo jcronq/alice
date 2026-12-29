@@ -139,6 +139,7 @@ async def check(browser, pw, base: str, out: Path) -> list[str]:
 
         done = page.locator("#doneList")
         done_text = await done.inner_text()
+        inside = await done.text_content()   # links are inside the closed tiles
         n = done_text.count("Turn off email-code login")
         if n != 1:
             fails.append(f"{tag}: email-code ask shown {n}x, want 1")
@@ -146,10 +147,10 @@ async def check(browser, pw, base: str, out: Path) -> list[str]:
             if raw in done_text:
                 fails.append(f"{tag}: collapsed Done today shows raw {raw!r}")
         for needle in ("modern-mud#214", "alice-tools#37", "Throwaway live-check"):
-            if needle not in done_text:
+            if needle not in inside:
                 fails.append(f"{tag}: Done today missing {needle!r}")
-        if done_text.count("alice#1061") != 1:
-            fails.append(f"{tag}: worker PR alice#1061 listed {done_text.count('alice#1061')}x")
+        if inside.count("alice#1061") != 1:
+            fails.append(f"{tag}: worker PR alice#1061 listed {inside.count('alice#1061')}x")
 
         # Stale group: collapsed, holds #853 (vanished) + #858 (idle), with reasons.
         if await page.locator("#staleGroup").is_hidden():

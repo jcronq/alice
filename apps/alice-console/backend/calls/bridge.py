@@ -29,7 +29,6 @@ from .phrases import Phrases, ring_back
 from .private import Texts
 from .session import ELSEWHERE, PATHS, Call, Caller, Deps
 from .signal_cli import SignalCli, SignalError
-from .voices import Voices
 
 log = logging.getLogger("alice-console.calls")
 
@@ -92,7 +91,7 @@ class Bridge:
         self._preparing: asyncio.Task | None = None
         self._rang_back: dict[str, float] = {}
         self._quick_ok = False                 # does the status page know about the quick one?
-        self._texts = Texts()                  # who has texted that they have earbuds in
+        self._texts = Texts()                  # who has texted, before a call, that it isn't private
 
     # ── on and off ──
 
@@ -442,24 +441,23 @@ class Bridge:
             w.close()
 
     def _private(self, person: str, on: bool, at: Any) -> str:
-        """They have texted that they have earbuds in, or out: for the call that is going on or
+        """They have texted that it is private, or isn't: for the call that is going on or
         the next one. Returns why it doesn't count."""
         call = self.call if self.call is not None and self.call.who.id == person and not self.call.ended else None
         if not on:
             if call is not None:
                 call.careful("a text")
-            self._texts.end(person)
+            if call is None or not call.answered:
+                self._texts.careful(person)
             return ""
         who = self._policy.people.get(person) if self._policy else None
         if who is None or not who.private:
             return "not_allowed"
-        if self._texts.too_late(person, at):
+        if self._texts.too_late(at):
             return "late"
         if call is not None and call.answered:
             return call.go_private()
-        if not Voices(who.id, who.name).owner():     # then nothing would end it
-            return "voice"
-        self._texts.keep(person, at)
+        self._texts.private(person)
         return ""
 
     def _is_over(self, req: dict[str, Any]) -> bool:

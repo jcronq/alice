@@ -8,7 +8,8 @@ readers use), so the file is found next to ``ALICE_STATE_DB_PATH``.
 * :func:`running` → ``in_flight.workers``
 * :func:`finished_today` → ``done_today.workers``
 
-Metadata only: description, timestamps, outcome, PR links. Stdlib only.
+Description, timestamps, outcome, PR links, and what the job last said in
+plain words (``progress``, filtered by the writer). Stdlib only.
 """
 
 from __future__ import annotations
@@ -61,6 +62,16 @@ def _pr_links(w: dict) -> list[dict[str, str]]:
     return out
 
 
+def _trace(w: dict) -> dict[str, Any]:
+    """The readable trace of a job, newest first."""
+    said = []
+    for p in w.get("progress") or []:
+        at = _num(p.get("at")) if isinstance(p, dict) else None
+        if at is not None and p.get("text"):
+            said.append({"at": at, "text": str(p["text"])})
+    return {"progress": said[::-1], "last_active_at": _num(w.get("last_active_at"))}
+
+
 def running(rows: list[dict]) -> list[dict[str, Any]]:
     """Running rows. No age field on purpose: the section payload must be
     stable between ticks or the SSE broadcaster re-sends it every second;
@@ -75,6 +86,7 @@ def running(rows: list[dict]) -> list[dict[str, Any]]:
             "title": str(w.get("description") or "").strip() or "Background task",
             "started_at": started,
             "steers": int(w.get("steers") or 0),
+            **_trace(w),
         })
     out.sort(key=lambda r: r["started_at"] or 0)
     return out
@@ -93,10 +105,12 @@ def finished_today(rows: list[dict], *, today: date) -> list[dict[str, Any]]:
             "handle": str(w["handle"]),
             "title": str(w.get("description") or "").strip() or "Background task",
             "outcome": str(w.get("outcome") or "done"),
+            "started_at": started,
             "finished_at": fin,
             "duration_seconds": int(fin - started) if started else None,
             "prs": _pr_links(w),
             "commit_sha": str(w.get("commit_sha") or ""),
+            **_trace(w),
         })
     out.sort(key=lambda r: r["finished_at"], reverse=True)
     return out
