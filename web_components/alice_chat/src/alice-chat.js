@@ -137,6 +137,9 @@
 // No globals. Component is independent per instance.
 
 import {
+  isSilentText,
+  orderMoves,
+  parseIso,
   MAX_FILES,
   MAX_PER_FILE,
   ACCEPT,
@@ -208,9 +211,6 @@ import {
   CONV_MAX_MERGES,
   CONV_MIN_SPEECH_MS,
   CONV_IDLE_MS,
-  isSilentText,
-  orderMoves,
-  parseIso,
   frameDb,
   frameFlatness,
   vadInit,
