@@ -1342,6 +1342,21 @@ class SignalTransport:
             self._inbox.put_nowait(ev)
         return batch
 
+    def requeue(self, events: list[SignalEvent]) -> None:
+        """Put messages a running turn held but never read back in line,
+        ahead of whatever arrived after them. Never drops one: these were
+        already accepted, so ``maxsize`` doesn't apply."""
+        waiting: list[SignalEvent] = []
+        while not self._inbox.empty():
+            waiting.append(self._inbox.get_nowait())
+            self._inbox.task_done()
+        limit, self._inbox._maxsize = self._inbox._maxsize, 0
+        try:
+            for ev in [*events, *waiting]:
+                self._inbox.put_nowait(ev)
+        finally:
+            self._inbox._maxsize = limit
+
     async def handle(self, ctx: DaemonContext, event: SignalEvent) -> None:
         """Run one turn for one Signal event.
 

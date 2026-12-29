@@ -270,6 +270,49 @@ def test_flush_pushes_pending_events_to_dispatcher_queue() -> None:
     assert stub._mid_turn_inbox == {}
 
 
+def test_flush_gives_signal_messages_back_to_signals_own_queue(tmp_path) -> None:
+    """Signal events have no handler on the dispatcher queue: flushed there
+    they were thrown away unread. They must reach Signal's own consumer, one
+    turn, ahead of what came in later, and stay journaled until it ran."""
+    from types import SimpleNamespace
+
+    from alice_speaking.infra.signal_rpc import SignalEnvelope
+    from alice_speaking.internal.inbound_journal import InboundJournal
+    from alice_speaking.transports.signal import SignalEvent, SignalTransport
+
+    def event(ts: int, body: str) -> SignalEvent:
+        return SignalEvent(
+            envelope=SignalEnvelope(timestamp=ts, source="+15551234567", body=body),
+            sender_name="Jason",
+        )
+
+    async def run() -> None:
+        journal = InboundJournal(tmp_path)
+        transport = SignalTransport(
+            signal_client=SimpleNamespace(), inbox_size=2, inbound_journal=journal
+        )
+        stub = _StubDaemon()
+        stub.signal_transport = transport
+        stub._mid_turn_inbox["signal:+15551234567"] = [
+            ("one", event(1, "one"), "id-1"),
+            ("two", event(2, "two"), "id-2"),
+        ]
+        transport._inbox.put_nowait(event(3, "three"))
+        transport._inbox.put_nowait(event(4, "four"))
+
+        _bind(stub)["flush"](_signal_channel())
+
+        assert stub._queue.items == []
+        assert len(list(tmp_path.glob("*.json"))) == 4
+        batch = transport._drain_batch(await transport._inbox.get())
+        assert [e.envelope.body for e in batch] == ["one", "two", "three", "four"]
+        assert transport._inbox.maxsize == 2
+        transport._inbox.task_done()
+        await asyncio.wait_for(transport._inbox.join(), 1)
+
+    asyncio.run(run())
+
+
 def test_flush_with_empty_inbox_is_noop() -> None:
     stub = _StubDaemon()
     fns = _bind(stub)
