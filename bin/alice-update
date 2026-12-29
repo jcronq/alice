@@ -34,6 +34,7 @@ machine, including on installs older than this command.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import datetime
 import fcntl
@@ -608,6 +609,7 @@ def undo(install: Install, rec: Record) -> bool:
     install.switch_code(d["old_commit"], None, rec.dir / "checkout-settings")
     for path in d.get("beside", []):
         Path(path).unlink(missing_ok=True)
+    turn_log_for_old_version(install, rec)
     if d.get("hotswap_disabled"):
         (install.hotswap / "disabled").unlink(missing_ok=True)
     if docker("image", "inspect", "-f", "ok", d["old_image"]):
@@ -628,6 +630,35 @@ def undo(install: Install, rec: Record) -> bool:
     install.clear_work_dir()
     rec.set(status="rolled-back")
     return after_replace(install, rec) if replaced else True
+
+
+TURN_LOG_CODE = "src/alice_speaking/domain/turn_log.py"
+
+
+def turn_log_for_old_version(install: Install, rec: Record) -> None:
+    """Take fields out of the log of her conversations that the version we go
+    back to doesn't know. 0.42 can't start with a line that has one. The log as
+    it was stays in the backup."""
+    code = (install.blob(rec.data["old_commit"], TURN_LOG_CODE) or b"").decode()
+    log = install.mind / "inner/state/speaking-turns.jsonl"
+    if "Turn(**obj)" not in code or not log.is_file():  # newer ones skip such fields
+        return
+    known = {item.target.id for node in ast.parse(code).body
+             if isinstance(node, ast.ClassDef) and node.name == "Turn"
+             for item in node.body if isinstance(item, ast.AnnAssign)}
+    before = log.read_text(encoding="utf-8")
+    lines = []
+    for line in before.split("\n")[:-1] if before.endswith("\n") else before.split("\n"):
+        with contextlib.suppress(ValueError):
+            turn = json.loads(line)
+            if isinstance(turn, dict) and not known.issuperset(turn):
+                line = json.dumps({k: v for k, v in turn.items() if k in known},
+                                  ensure_ascii=False)
+        lines.append(line)
+    after = "".join(f"{line}\n" for line in lines)
+    if after != before:
+        shutil.copy2(log, rec.dir / log.name)
+        log.write_text(after, encoding="utf-8")
 
 
 def health_env() -> dict[str, str]:

@@ -333,6 +333,31 @@ def test_rollback_keeps_what_was_written_since(world: World) -> None:
     assert "no update to undo" in refused(world.update_from_outside("--rollback", "--yes"))
 
 
+def test_the_old_version_can_read_the_log_it_gets_back(world: World) -> None:
+    """0.42.1 died at every start of a turn with a field it didn't know."""
+    code = world.upstream / "src/alice_speaking/domain/turn_log.py"
+    code.parent.mkdir(parents=True)
+    code.write_text("class Turn:\n    ts: float\n    inbound: str\n    error: str = None\n\n"
+                    "def tail(obj):\n    return Turn(**obj)\n")
+    commit(world.upstream, "old log", "v0.42.1")
+    world.install()
+    world.publish("0.43.0")
+    ok(world.update_from_outside("--yes", "--switch-to-releases"))
+    log = world.mind / "inner/state/speaking-turns.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    old, new = '{"ts": 1, "inbound": "grüezi"}', '{"ts": 2, "inbound": "a\\u2028b", "tool_calls": []}'
+    log.write_text(f"{old}\nnot json\n{new}\n")
+    log.chmod(0o600)
+
+    ok(world.update_from_outside("--rollback", "--yes"))
+    first, broken, last = log.read_text().split("\n")[:3]
+    assert (first, broken) == (old, "not json")
+    assert json.loads(last) == {"ts": 2, "inbound": "a\u2028b"}
+    assert log.stat().st_mode & 0o777 == 0o600
+    [kept] = (world.home / ".local/share/alice/backups").glob("*/speaking-turns.jsonl")
+    assert new in kept.read_text()
+
+
 def test_rollback_still_works_after_a_later_update_failed(world: World) -> None:
     world.install()
     old = git(world.root, "rev-parse", "HEAD")
