@@ -65,10 +65,9 @@ take her out of group chats. Alice on Claude was not affected.
   was decided, found out and left open, if there was anything. `"minutes": false` under
   `speaking.calls` switches it off.
 - **Private calls (off).** On a call Alice says nothing from your notes or messages, because
-  others may be listening. Text her "earbuds in" from your own Signal chat, and for that one
-  call she may. It ends with the call, when you text "earbuds out", or as soon as she hears
-  a voice that isn't yours. List who may under `"private"` in `speaking.calls`; they have to be
-  enrolled under Config → Voice. See `docs/components/signal_calls.md`.
+  others may be listening. For people you list under `"private"` in `speaking.calls`, calls are private from the
+  first word instead. Tell her when somebody is there ("somebody's here", or just greet them: "Hi Sam"), and she is
+  careful until you say "just us". Another voice alone doesn't end it. See `docs/components/signal_calls.md`.
 - **A text conversation for local apps (off).** A program on the same machine can hold a live
   conversation in writing between you and Alice, with answers within about a second, while she
   stands behind them as on a call. Switch it on under `speaking.text_talk`; see

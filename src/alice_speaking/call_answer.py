@@ -62,7 +62,7 @@ class CallAnswer(NullHandler):
         self._blocks: dict[str, str] = {}   # its texts that haven't been confirmed
         self._tools: dict[str, str] = {}    # running tools that may change something
         self._elsewhere = False
-        #: The console says that they are alone, with earbuds in (:mod:`.call_private`)…
+        #: The console says that only they hear her (:mod:`.call_private`)…
         self.private = False
         #: …and that this has ended since this turn began,
         self.private_over = False

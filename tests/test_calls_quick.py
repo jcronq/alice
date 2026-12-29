@@ -82,6 +82,7 @@ class Duo:
             quick=self.model, quick_ready=ready, about_her=lambda: "PUBLIC PAGE", about_us=lambda who: f"PAGE FOR {who}"))
         self._run = asyncio.create_task(self.bridge.run())
         await until(lambda: self.signal.did("listCalls") and self.bridge._quick_ok == self.ready)
+        await asyncio.sleep(0.2)               # the console removes the sockets of old calls just then
         if self.before_the_call:
             await self.before_the_call(self)
         if self.opening:

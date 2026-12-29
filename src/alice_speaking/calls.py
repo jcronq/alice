@@ -28,7 +28,7 @@ People are listed by their id in ``principals.yaml``; a display name doesn't
 work, because people choose their own on Signal. ``quick``: a quick model answers
 at once while she thinks (:mod:`.call_director`); ``true`` or a model's name.
 ``minutes``: she writes them what was said and decided, after the call.
-``private``: whose text "earbuds in" makes one call private (:mod:`.call_private`).
+``private``: whose calls are private until they say otherwise (:mod:`.call_private`).
 """
 
 from __future__ import annotations

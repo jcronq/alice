@@ -1829,7 +1829,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                                      over=_CHAT_CALL_OVER.search(body.split("\n---", 1)[0]) is not None)
     hung_up = on_call if isinstance(on_call, Afterwards) else None
     spoken = on_call is not None and not hung_up and on_call.taken
-    #: They are alone, with earbuds in: like their direct chat, for this turn.
+    #: Only they hear her: like their direct chat, for this turn.
     private = on_call is not None and on_call.private
     if hung_up:
         hung_up.discreet = SAID in body
