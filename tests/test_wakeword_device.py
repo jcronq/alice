@@ -194,3 +194,50 @@ def test_a_room_keeps_the_word_in_place():
         and int(np.argmax(y)) == 1000
         and y[1200] == pytest.approx(0.4, abs=1e-3)
     )
+
+
+def test_a_name_that_begins_and_one_in_the_middle():
+    x = np.zeros(64000, np.float32)
+    tone = 3000 * np.sin(np.arange(64000) * 0.3)
+    x[1000:20000] = tone[1000:20000]  # a sentence, a pause of a quarter second, more
+    x[24000:50000] = tone[24000:50000]
+    assert audio.begins(x, 1000)
+    assert audio.begins(x, 24000)
+    assert not audio.begins(x, 12000)
+    assert not audio.begins(x, 40000)
+
+
+def test_words_that_hold_the_name_are_measured_but_not_trained_on():
+    pytest.importorskip("scipy")
+    import features
+
+    assert set(words.REPORTED) & words.RHYMES
+    assert features.rhyme({"kind": "sim_alone", "word": "malice", "text": "Malice."})
+    assert features.rhyme({"kind": "natural", "word": "", "text": "The palace is open."})
+    assert not features.rhyme({"kind": "sim_alone", "word": "at least", "text": "At least."})
+    assert features.rhyme({"words": ["palace"], "text": "the palace"})
+    assert not features.rhyme({"words": ["alice", "palace"], "text": "alice in the palace"})
+
+
+def test_models_are_judged_by_misses_at_the_same_false_alarms(tmp_path):
+    pytest.importorskip("scipy")
+    import json
+
+    import measure
+
+    # three calls (one weak), one sentence without the name, and an hour of recording with one loud false alarm
+    call, weak, no = np.full(80, 5), np.full(80, 5), np.full(80, 5)
+    call[45:55], weak[45:55] = 250, 160
+    p = np.concatenate([call, call, weak, no]).astype(np.uint8)
+    np.savez(tmp_path / "scenes.npz", p=p, off=np.arange(5) * 80, a=[40] * 4, b=[50] * 4)
+    m = [dict(true=i < 3, kind="alone" if i < 3 else "command", cond="near", group="piper", word="") for i in range(4)]
+    (tmp_path / "scenes.json").write_text(json.dumps(m))
+    hour = np.zeros(120000, np.uint8)
+    hour[60000:60012] = 200
+    np.savez(tmp_path / "stream-ami.npz", p=hour, n=[len(hour)], off=[0], source="ami-val.jsonl")
+    v = measure.Scores(tmp_path)
+    assert v.rate(("ami",), 0.6, 5) == (1, pytest.approx(1.0))
+    cut, _, missed = measure.choose(v, target=0.5)
+    assert cut > 200 / 255 - 0.02 and missed == pytest.approx(1 / 3)
+    assert measure.choose(v, target=1.0)[2] == 0
+

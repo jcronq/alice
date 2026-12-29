@@ -1,12 +1,12 @@
-"""Real people saying the wake word: up to ten clips of every reader in Multilingual LibriSpeech's English (the 10,000 hour
-part) whose transcript has it.
+"""Real people saying the wake word: up to eight clips of every reader in Multilingual LibriSpeech's English whose transcript
+has it.
 
-    python fetch_readers.py DATA [--each 10]
+    python fetch_readers.py DATA [--each 8]
 
-First the transcripts alone (DATA/mls10k, 1.4 GB, from parler-tts/mls-eng-10k-tags_tagged_10k_generated, whose rows are in
-the order of parler-tts/mls_eng_10k), then only the blocks of sound with a hit, and of those blocks also the clips with similar
-words.  Writes DATA/words/mls10k/*.flac and mls10k.jsonl, like scan_words.py.  Slow on purpose: too many requests at once and
-Hugging Face answers none for a while."""
+First the transcripts alone (DATA/mls-text, from parler-tts/mls-eng-speaker-descriptions, whose rows are in the order of
+parler-tts/mls_eng), then only the blocks of sound with a hit, and of those blocks also some clips with similar words.
+Writes DATA/words/mls/*.flac and mls.jsonl, like scan_words.py, and goes on where it stopped.  One request after the
+other: too many at once and Hugging Face answers none for a while."""
 
 from __future__ import annotations
 
@@ -21,8 +21,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scan_words import RX  # noqa: E402
 
-URL = "https://huggingface.co/datasets/parler-tts/mls_eng_10k/resolve/main/data/train-%05d-of-00317.parquet"
-SHARDS = 317
+URL = "https://huggingface.co/datasets/parler-tts/mls_eng/resolve/main/data/train-%05d-of-01416.parquet"
+TEXT = "https://huggingface.co/datasets/parler-tts/mls-eng-speaker-descriptions/resolve/main/data/train-%05d-of-00027.parquet"
+SHARDS, TEXTS = 1416, 27
+COLUMNS = ["original_text", "speaker_id", "original_path"]
 
 
 def patient(fn):
@@ -41,12 +43,17 @@ def main():
 
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("data", type=Path)
-    p.add_argument("--each", type=int, default=10)
-    p.add_argument("--similar", type=int, default=60, help="clips of each similar word")
+    p.add_argument("--each", type=int, default=8)
+    p.add_argument("--similar", type=int, default=40, help="clips of each similar word")
     a = p.parse_args()
+    fs = fsspec.filesystem("http", block_size=2**23)
+    (a.data / "mls-text").mkdir(parents=True, exist_ok=True)
     text, spk, path = [], [], []
-    for f in sorted((a.data / "mls10k").glob("train-*.parquet")):
-        t = pq.read_table(f, columns=["original_text", "speaker_id", "original_path"])
+    for i in range(TEXTS):
+        f = a.data / "mls-text" / f"{i}.parquet"
+        if not f.exists():
+            pq.write_table(patient(lambda i=i: pq.read_table(fs.open(TEXT % i), columns=COLUMNS)), f)
+        t = pq.read_table(f)
         text += t.column(0).to_pylist()
         spk += [str(s) for s in t.column(1).to_pylist()]
         path += t.column(2).to_pylist()
@@ -57,11 +64,11 @@ def main():
     rng = random.Random(1)
     want = {i for v in by.values() for i in rng.sample(v, min(a.each, len(v)))}
     print(f"{len(text)} transcripts, {len(by)} readers, {len(want)} clips", flush=True)
-    out = a.data / "words" / "mls10k"
+    out = a.data / "words" / "mls"
     out.mkdir(parents=True, exist_ok=True)
     have = out.with_suffix(".jsonl")
     done = {json.loads(x)["row"] for x in open(have)} if have.exists() else set()
-    fs, first, seen = fsspec.filesystem("http", block_size=2**23), 0, {}
+    first, seen = 0, {}
     with open(have, "a") as j:
         for s in range(SHARDS):
             f = patient(lambda s=s: fs.open(URL % s))
@@ -86,7 +93,7 @@ def main():
                         k = i - first
                         u = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{spk[i]}_{path[i].split('/')[-1].replace('.mp3', '')}_{t['begin_time'][k].as_py() * 100:.0f}")
                         (out / f"{u}.flac").write_bytes(t["audio"][k].as_py()["bytes"])
-                        j.write(json.dumps(dict(id=u, src="mls10k", row=i, spk=spk[i], text=text[i], words=ws)) + "\n")
+                        j.write(json.dumps(dict(id=u, src="mls", row=i, spk=spk[i], text=text[i], words=ws)) + "\n")
                     j.flush()
                 first += n
             print(s, first, flush=True)

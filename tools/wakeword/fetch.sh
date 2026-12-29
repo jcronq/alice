@@ -53,7 +53,5 @@ if [ -z "$CHECK" ]; then  # real people saying the word and similar ones
   $W "$D/words" ls-train.clean.100 $L/train.clean.100/ %04d.parquet 14;  $W "$D/words" ls-train.clean.360 $L/train.clean.360/ %04d.parquet 48
   $W "$D/words" ls-train.other.500 $L/train.other.500/ %04d.parquet 64
   $W "$D/words" ps-clean $P/clean/ train-%05d-of-00804.parquet 300
-  for i in 0 1 2 3 4 5; do f=train-0000$i-of-00006.parquet
-    get $H/datasets/parler-tts/mls-eng-10k-tags_tagged_10k_generated/resolve/main/data/$f "$D/mls10k/$f"; done
   python3 "$HERE/fetch_readers.py" "$D"
 fi
