@@ -43,6 +43,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+from alice_forge.job_tasks import link_jobs
 from status_site.sources.common import staleness_footer
 
 SOURCE_NAME = "subagent-events"
@@ -315,6 +316,12 @@ def open_dispatches_by_task(
         if tcid:
             closed.add(str(tcid))
 
+    # Speaking's own jobs show as workers. The row the PreToolUse hook logs for
+    # the same call belongs to the task it registered; both would show one job
+    # twice until the end of the turn that started it.
+    starts = list(starts)
+    twins = link_jobs(starts, guess=True)
+
     by_task: dict[str, list[OpenDispatch]] = defaultdict(list)
     seen_tcids: set[str] = set()
     for row in starts:
@@ -328,7 +335,7 @@ def open_dispatches_by_task(
             continue
         seen_tcids.add(parsed.tool_call_id)
 
-        if parsed.tool_call_id in closed:
+        if parsed.tool_call_id in closed or parsed.tool_call_id in twins:
             continue
         if not parsed.task_id:
             continue  # §1.3 "if there's no task_id, it's not in Running now".

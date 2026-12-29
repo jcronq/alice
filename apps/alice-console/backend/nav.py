@@ -11,8 +11,10 @@ the shared status key the Chat tab already uses). One fetch, cached
 
 * **Tasks** (yours) = ``your_todo``: kind=woy tasks, PRs / designs waiting
   for your review, asks, and the hand-written / review-TODO bullets.
-* **Activity** (Alice's) = ``in_flight`` (Speaking's background workers,
-  running agents, in-flight pipeline issues, open surfaces) + ``blocked`` +
+* **Activity** (Alice's) = what the owner asked for (``in_flight.asked``, the
+  status site's ``sources/asked.py``) + the rest of ``in_flight`` (Speaking's
+  background workers, running agents, in-flight pipeline issues, open
+  surfaces) + ``blocked`` +
   ``done_today`` (finished workers with PR links, merged PRs, asks), plus
   a read-only "Waiting on you" echo of the Tasks cards. Pipeline / blocked
   rows nobody has touched for a week with no worker on them move to
@@ -309,6 +311,38 @@ def done_asks(raw: Any) -> list[dict]:
     return out
 
 
+def _said(raw: Any) -> list[dict]:
+    """``[{at, text}]`` as sent, without what isn't one."""
+    return [{"at": _num(p.get("at")), "text": str(p["text"])}
+            for p in (raw if isinstance(raw, list) else [])
+            if isinstance(p, dict) and p.get("text") and _num(p.get("at")) is not None]
+
+
+ASKED_STATES = ("working", "paused", "written", "not_started", "live")
+
+
+def asked_rows(raw: Any, jobs: dict[str, dict]) -> list[dict]:
+    """``in_flight.asked`` → what the owner asked for, each with the running
+    job that does it (``jobs``: by handle)."""
+    out = []
+    for a in raw if isinstance(raw, list) else []:
+        if not isinstance(a, dict) or a.get("state") not in ASKED_STATES:
+            continue
+        job = next((jobs[str(h)] for h in reversed(a.get("jobs") or []) if str(h) in jobs), None)
+        out.append({
+            "id": str(a.get("id") or ""), "title": str(a.get("title") or "A request"), "state": a["state"],
+            **{k: _num(a.get(k)) for k in ("asked_at", "started_at", "changed_at")},
+            **{k: str(a.get(k) or "") for k in ("words", "will_have", "left", "waits_for")},
+            "steps": _said(a.get("steps")),
+            "links": _worker_prs([{"url": u, "label": "Pull request"} for u in a.get("links") or []
+                                  if "/pull/" in str(u)])
+            + [{"url": u, "label": "Open it", "repo": ""} for u in a.get("links") or []
+               if str(u).startswith("https://") and "/pull/" not in str(u)],
+            "job": {k: job[k] for k in ("title", "started_at", "last_active_at", "progress")} if job else None,
+        })
+    return out
+
+
 def activity_view(snap: dict, now: float | None = None) -> dict:
     """``in_flight`` + ``blocked`` + ``done_today`` (+ waiting-on-you asks)
     → the Activity payload.
@@ -322,6 +356,12 @@ def activity_view(snap: dict, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     sec = snap.get("sections") or {}
     inf = sec.get("in_flight") or {}
+    raw_asked = inf.get("asked")
+    # Job → the requests it does, by their titles.
+    asked_for: dict[str, list[str]] = {}
+    for a in raw_asked if isinstance(raw_asked, list) else []:
+        for h in (a.get("jobs") or []) if isinstance(a, dict) else []:
+            asked_for.setdefault(str(h), []).append(str(a.get("title") or ""))
     workers = []
     for w in inf.get("workers") or []:
         if not isinstance(w, dict):
@@ -331,6 +371,8 @@ def activity_view(snap: dict, now: float | None = None) -> dict:
             "handle": str(w.get("handle") or ""), "title": str(w.get("title") or "Background task"),
             "started_at": started, "steers": int(w.get("steers") or 0),
             "age_seconds": max(0, int(now - started)) if started else None,
+            "last_active_at": _num(w.get("last_active_at")), "progress": _said(w.get("progress")),
+            "asked": asked_for.get(str(w.get("handle") or ""), []),
         })
     running = [{
         "id": r.get("task_id") or "", "title": r.get("title") or "", "state": r.get("state") or "",
@@ -358,6 +400,8 @@ def activity_view(snap: dict, now: float | None = None) -> dict:
         "handle": str(w.get("handle") or ""), "title": str(w.get("title") or "Background task"),
         "outcome": str(w.get("outcome") or "done"), "finished_at": _num(w.get("finished_at")),
         "duration_seconds": w.get("duration_seconds"), "prs": _worker_prs(w.get("prs")),
+        "started_at": _num(w.get("started_at")), "progress": _said(w.get("progress")),
+        "asked": asked_for.get(str(w.get("handle") or ""), []),
     } for w in dt.get("workers") or [] if isinstance(w, dict)]
     # A worker's PR that also merged today shows once — on the worker.
     worker_urls = {p["url"].rstrip("/") for w in done_workers for p in w["prs"]}
@@ -372,6 +416,8 @@ def activity_view(snap: dict, now: float | None = None) -> dict:
                for c in yt.get("your_todo_cards") or [] if isinstance(c, dict) and c.get("title")]
     return {
         "available": True, "ts": snap.get("ts"),
+        # None: a status site from before requests were shown.
+        "asked": asked_rows(raw_asked, {w["handle"]: w for w in workers}) if raw_asked is not None else None,
         "workers": workers, "running": running, "pipeline": pipeline, "surfaces": surfaces,
         "blocked": blocked, "stale": stale, "waiting": waiting, "done_workers": done_workers,
         "done_today": done, "live": len(workers) + len(running) + len(pipeline) + len(surfaces),
@@ -602,7 +648,7 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
         try:
             return activity_view(await snapshot())
         except SnapshotUnavailable as e:
-            return {"available": False, "reason": str(e), "workers": [], "running": [], "pipeline": [],
+            return {"available": False, "reason": str(e), "asked": None, "workers": [], "running": [], "pipeline": [],
                     "surfaces": [], "blocked": [], "stale": [], "waiting": [], "done_workers": [],
                     "done_today": [], "live": 0}
 
