@@ -837,7 +837,7 @@ export const CONV_PREROLL_MS = 500;       // audio kept from before speech onset
 export const CONV_TRAIL_KEEP_MS = 300;    // trailing silence kept in the clip
 export const CONV_MIN_SPEECH_MS = 300;    // voiced time below this = noise, dropped
 export const CONV_MAX_UTTER_MS = 30000;   // force-end a run-on utterance (backstop; the turn machine joins the next clip)
-export const CONV_IDLE_MS = 120000;       // no speech for this long → exit
+export const CONV_IDLE_MS = 8 * 3600000;  // no speech for this long → exit, unless the server says otherwise
 export const VAD_ONSET_MS = 120;          // voiced run needed to start an utterance
 export const VAD_ONSET_PLAYING_MS = 300;  // …while Alice is talking (barge-in: sustained speech only)
 export const VAD_MARGIN_DB = 10;          // over the noise floor = voiced
@@ -1352,6 +1352,15 @@ export function draftSpeech(text, from = 0, {final = false, first = from === 0, 
 export function pausesMicForPlayback({hasAudioSession = false, maxTouchPoints = 0, ua = ""} = {}) {
   if (/iPhone|iPad|iPod/.test(ua)) return true;
   return !!hasAudioSession && maxTouchPoints > 1;
+}
+
+// What the server says about it (voice.json conversation_quiet_min) → ms; 0: it never ends by itself.
+export function convIdleMs(minutes) {
+  return Number.isFinite(minutes) && minutes >= 0 ? minutes * 60000 : CONV_IDLE_MS;
+}
+export function quietText(ms) {
+  const m = Math.round(ms / 60000), n = m >= 60 && m % 60 === 0 ? m / 60 : m;
+  return `${n} ${n === m ? "minute" : "hour"}${n === 1 ? "" : "s"}`;
 }
 
 export const CONV_LABELS = {

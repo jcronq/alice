@@ -208,6 +208,8 @@ import {
   CONV_MAX_MERGES,
   CONV_MIN_SPEECH_MS,
   CONV_IDLE_MS,
+  convIdleMs,
+  quietText,
   frameDb,
   frameFlatness,
   vadInit,
@@ -5737,7 +5739,11 @@ export class AliceChatElement extends HTMLElement {
     if (this._conv !== c) return;
     let m;
     try { m = JSON.parse(data); } catch { return; }
-    if (m.type === "settings") c.tm = {...c.tm, interrupt: m.interrupt};
+    if (m.type === "settings") {
+      c.tm = {...c.tm, interrupt: m.interrupt};
+      this._convIdleMs = convIdleMs(m.quiet_min);
+      this._convArmIdle();
+    }
     else if (m.type === "partial") {
       const s = c.stream;
       if (!s || s.id !== m.id) return;
@@ -6185,7 +6191,7 @@ export class AliceChatElement extends HTMLElement {
     this._paintComposerTools();
     this._setVoiceStatus("");
     const msg = {
-      idle: "Conversation ended after 2 minutes of quiet.",
+      idle: `Conversation ended after ${quietText(this._convIdleMs)} of quiet.`,
       hidden: "Conversation ended (tab hidden).",
       typed: "Conversation ended (you typed).",
     }[reason];
@@ -6197,6 +6203,7 @@ export class AliceChatElement extends HTMLElement {
     const c = this._conv;
     if (!c) return;
     clearTimeout(c.idle);
+    if (!this._convIdleMs) return;      // switched off: only he ends it
     c.idle = setTimeout(() => {
       if (this._conv !== c) return;
       // Still mid-exchange (Alice working / talking, Jason talking): wait.

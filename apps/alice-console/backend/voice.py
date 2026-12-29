@@ -64,6 +64,8 @@ WHISPER_MODEL = "small.en"
 WHISPER_MODEL_MULTI = "small"                        # told the language explicitly
 STT_LANG = os.environ.get("ALICE_CONSOLE_STT_LANG", "en").strip().lower() or "en"
 INTERRUPT = "word"      # interrupt() where voice.json says nothing
+QUIET_MIN = 480         # quiet_min() where it says nothing
+QUIET_MAX = 7 * 24 * 60
 WAIT_MS = 800           # call_wait_ms(), the same
 LANG_RE = re.compile(r"^[a-z]{2}$")
 STT_RATE = 16000
@@ -450,11 +452,8 @@ def current_voice() -> str:
     return _current_voice
 
 
-def set_voice(vid: str) -> None:
-    """Persist the live voice (mode 600, atomic replace) and switch to it."""
-    global _current_voice
-    if vid not in VOICES_BY_ID or not VOICES_BY_ID[vid]["live"]:
-        raise ValueError(vid)
+def _save(key: str, value: Any) -> None:
+    """One entry of voice.json (mode 600, atomic replace)."""
     with _settings_lock:
         data: dict[str, Any] = {}
         try:
@@ -463,7 +462,7 @@ def set_voice(vid: str) -> None:
                 data = {}
         except (OSError, ValueError):
             pass
-        data["tts_voice"] = vid
+        data[key] = value
         SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp = SETTINGS_FILE.with_suffix(".json.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -471,7 +470,15 @@ def set_voice(vid: str) -> None:
             json.dump(data, fh, indent=2)
         os.chmod(tmp, 0o600)
         tmp.replace(SETTINGS_FILE)
-        _current_voice = vid
+
+
+def set_voice(vid: str) -> None:
+    """Persist the live voice and switch to it."""
+    global _current_voice
+    if vid not in VOICES_BY_ID or not VOICES_BY_ID[vid]["live"]:
+        raise ValueError(vid)
+    _save("tts_voice", vid)
+    _current_voice = vid
 
 
 def preview_path(vid: str) -> Path:
@@ -635,6 +642,15 @@ def interrupt() -> str:
         return INTERRUPT
 
 
+def quiet_min() -> int:
+    """After so many minutes of quiet conversation mode in the browser ends; 0: never.
+    voice.json ``conversation_quiet_min``, read when a conversation begins."""
+    try:
+        return min(QUIET_MAX, max(0, int(json.loads(SETTINGS_FILE.read_text())["conversation_quiet_min"])))
+    except (OSError, ValueError, TypeError, KeyError):
+        return QUIET_MIN
+
+
 def call_wait_ms() -> int:
     """How long after the caller's last word their turn is over, on a call: voice.json
     ``call_wait_ms``, read when a call begins."""
@@ -763,7 +779,7 @@ async def voice_list() -> JSONResponse:
         if not v["live"]:
             item["note"] = "needs GPU — preview only"
         out.append(item)
-    return JSONResponse({"current": current_voice(), "voices": out,
+    return JSONResponse({"current": current_voice(), "voices": out, "quiet_min": quiet_min(),
                          "sample": PREVIEW_TEXT, "path": str(SETTINGS_FILE)})
 
 
@@ -786,6 +802,22 @@ async def voice_select(request: Request) -> JSONResponse:
         raise HTTPException(status_code=500, detail=f"could not save ({type(e).__name__})")
     log.info("voice: live TTS voice → %s", vid)
     return JSONResponse({"ok": True, "current": vid})
+
+
+@router.post("/quiet")
+async def quiet_select(request: Request) -> JSONResponse:
+    """When conversation mode ends by itself: ``{"minutes": n}``, 0 for never."""
+    try:
+        n = (await request.json())["minutes"]
+    except (ValueError, TypeError, KeyError):
+        n = None
+    if type(n) is not int or not 0 <= n <= QUIET_MAX:
+        raise HTTPException(status_code=400, detail=f"minutes: 0 (never) to {QUIET_MAX}")
+    try:
+        await asyncio.to_thread(_save, "conversation_quiet_min", n)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"could not save ({type(e).__name__})")
+    return JSONResponse({"ok": True, "quiet_min": n})
 
 
 @router.get("/preview/{vid}")
