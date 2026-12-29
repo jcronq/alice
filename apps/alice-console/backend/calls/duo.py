@@ -221,6 +221,7 @@ class Duo(Pair):
         self._call = call
         self._about = quick.about(call._deps.about_her())
         self._about_us = ""                    # in private mode: their own page
+        self.tail = self.jobs = ""             # …and what they said last, and what she is working on
         self.in_chat = False
         self.lines: list[Line] = []
         self.plain: set[int] = set()           # turns the big one answers by herself
@@ -531,6 +532,7 @@ class Duo(Pair):
                   if s.text.strip() not in begun]
         known = quick.Known(
             name=call.who.name, about=self._about_us if call.private and self._about_us else self._about, page=self.page, page_age=now - self._page_at,
+            tail=self.tail if call.private else "", jobs=self.jobs if call.private else "",
             in_chat=self.in_chat, busy_with=list(self.owed.values()), coming=coming,
             cut_off=[l.text for l in last[since:] if l.broken_off and (l.said or l.by == "big" and l.sounded)
                      and l.text not in coming], hint=hint, company=not call.private and self._may_be_silent(lines),
