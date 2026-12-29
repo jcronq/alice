@@ -114,6 +114,10 @@ the note search log. It is not on the status page and not in the console's chat.
 file or the console is refused, in that turn and in later ones until the daemon restarts; retelling isn't
 caught, she is only told not to.
 
+A job she starts in it is a job like any other, under the name "something from a conversation".
+What comes of it leaves no words in a note or in the entries about the job. The turn in which she
+gets it is an ordinary one, though, and is logged like one.
+
 It stays in Alice's own session, like any chat, so she knows of it when the person writes on
 Signal afterwards. When the session is condensed she is told to keep one neutral sentence.
 

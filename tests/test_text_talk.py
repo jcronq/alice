@@ -347,6 +347,32 @@ def test_a_console_that_doesnt_come_back(whole, monkeypatch):
     run(go())
 
 
+def test_the_last_words_of_an_old_one_dont_end_the_one_that_is_on(whole):
+    """The app closed and opened again while the daemon was away; the old line comes second."""
+    async def line(h, **hello):
+        r, w = await asyncio.open_unix_connection(str(h.folder / "talk.sock"))
+        w.write(json.dumps({"op": "open", "person": "owner", "conversation": "c-1", "began": 0, **hello}).encode() + b"\n")
+        assert json.loads(await r.readline())["ok"] is True
+        return r, w
+
+    async def go():
+        async with whole() as h:
+            _, new = await line(h, run="new")
+            [talk_] = h.talks._talks.values()
+            _, old = await line(h, run="old", over=True)
+            assert h.talks._talks["owner", "c-1"] is talk_ and talk_.run == "new" and not talk_.over
+            assert talk_.w is not None and not talk_.w.is_closing()
+            old.write(json.dumps({"op": "turn", "n": 1, "kind": "over", "page": False, "owed": [], "numbers": [], "messages": 1,
+                                  "lines": [{"i": 1, "by": "them", "text": "good night"}]}).encode() + b'\n{"op": "end"}\n')
+            assert "good night" in (await h.kernel(1)).prompt
+            await until(lambda: h.log())
+            assert list(h.talks._talks.values()) == [talk_] and not talk_.over
+            new.close()
+            old.close()
+
+    run(go())
+
+
 # -- the end ----------------------------------------------------------------------------------------------
 
 
@@ -408,7 +434,7 @@ def test_the_setting_is_taken_away(whole, change):
 
 
 @pytest.mark.parametrize("allow", [[], None, "owner", ["Olive"], ["banned"], ["agent"], ["mailer"], ["nobody"]])
-def test_only_listed_people_by_id(alice, allow):
+def test_only_listed_people_by_id(alice, allow):  # noqa: F811
     s = {"text_talk": {"socket": "/x/y.sock", "allow": allow}}
     assert text_talk.allowed_people(s, book()) == []
 
@@ -485,6 +511,51 @@ def test_no_words_of_it_in_anything_written_down(whole, folder, caplog):  # noqa
     run(go())
 
 
+def test_a_broken_line_from_the_console_leaves_no_words(whole, caplog):
+    caplog.set_level(logging.DEBUG)
+
+    async def go():
+        async with whole() as h:
+            for bad in (b'{"op": "turn", "lines": "marzipan"}', b'"marzipan"', b"[" * 200_000 + b"marzipan"):
+                r, w = await asyncio.open_unix_connection(str(h.folder / "talk.sock"))
+                w.write(json.dumps({"op": "open", "person": "owner", "conversation": "c-1", "run": "r", "began": 0}).encode() + b"\n")
+                await r.readline()
+                w.write(bad + b"\n")
+                assert await r.read() == b""
+                w.close()
+            await asyncio.sleep(0.05)
+        assert "marzipan" not in caplog.text and "exception" not in caplog.text.lower()
+
+    run(go())
+
+
+def test_a_full_disk_doesnt_stop_the_daemon(whole, monkeypatch):
+    """The daemon shuts down when one of its sources ends."""
+    async def go():
+        async with whole("Hey.") as h:
+            a = await opened(h)
+            a.say("hi")
+            await h.kernel(2)
+
+            def full(_turn):
+                raise OSError(28, "No space left on device")
+
+            monkeypatch.setattr(h.alice.turns, "append", full)
+            h.alice.cfg.speaking["text_talk"] = None
+            h.talks.write_policy()
+            await until(lambda: a.ops("closed"))
+            await asyncio.sleep(0.05)
+            assert not h._tasks[0].done()
+
+    run(go())
+
+
+def test_what_was_shown_and_what_wasnt():
+    row = {"i": 1, "by": "big", "text": "Sorry, nothing."}
+    assert "wasn't shown" in text_talk._line({**row, "shown": False}, "Olive")
+    assert "wasn't shown" not in text_talk._line(row, "Olive") and "Sorry, nothing." in text_talk._line(row, "Olive")
+
+
 @pytest.mark.parametrize("tool, given, ok", [
     ("mcp__alice__append_note", {"text": "He said the spare key hangs behind the blue marzipan barrel"}, False),
     ("mcp__alice__append_note", {"text": "please water the seven tall plants on Sunday, he says"}, False),
@@ -532,6 +603,27 @@ def test_a_job_gets_a_neutral_name(whole, monkeypatch):
             assert names == [text_talk.JOB] and h.alice._calls.private_job == call_private.JOB
 
     run(go())
+
+
+@pytest.mark.parametrize("is_error", [False, True])
+def test_what_comes_of_a_job_is_in_no_note_and_no_log(whole, monkeypatch, is_error, caplog):
+    """A worker without a proper report gets a note, and that would end in the vault."""
+    from alice_speaking._dispatch import handle_background_task_complete
+    from alice_speaking.internal.background_task import BackgroundTaskCompleteEvent
+
+    async def go():
+        async with whole() as h:
+            for name, there in ((text_talk.JOB, False), ("another job", True)):
+                h.events.clear()
+                await handle_background_task_complete(DaemonContext(h.alice), BackgroundTaskCompleteEvent(
+                    handle="bg-1", description=name, result_text=f"Done. {SECRET}", is_error=is_error, channel=None,
+                    principal_name="Olive"))
+                assert SECRET in h.kernels[-1].prompt           # she gets it
+                files = "".join(p.read_text(errors="replace") for p in h.alice.cfg.mind_dir.rglob("*") if p.is_file())
+                assert ("marzipan" in json.dumps(h.events, default=str), "marzipan" in files) == (there, there)
+
+    run(go())
+    assert "marzipan" not in caplog.text
 
 
 # -- her own lines ---------------------------------------------------------------------------------------------------

@@ -290,6 +290,7 @@ class Door:
             why = await talk.open()
         except BaseException:
             talk.leave(begun=False)
+            self.talk = None
             raise
         if why:
             talk.leave(begun=False)

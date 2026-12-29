@@ -313,6 +313,22 @@ def test_many_lines_in_one_go(folder):
     run(go())
 
 
+def test_a_program_that_goes_wild_doesnt_pile_up_requests(folder):
+    async def go():
+        async with House(folder, *([[0.3, "Never seen."]] * 30), "Here.") as h, h.app() as a:
+            await a.opened()
+            most = 0
+            for i in range(30):
+                a.say(f"line {i}")
+                await until(lambda: len(h.asked) == i + 1)
+                most = max(most, len(h.door.talk._writings))
+            a.say("done")
+            await a.done()
+            assert most <= talk.MAX_UNREAD + 1 and a.says() == ["Here."]
+
+    run(go())
+
+
 # -- the big one ----------------------------------------------------------------------------
 
 
@@ -346,6 +362,30 @@ def test_a_promise_that_came_to_nothing(folder, ok, says):
             h.daemon.tell(done=(await h.daemon.turn())["n"], ok=ok)
             await until(lambda: a.says(later=True) == [says])
             assert a.ops("looking")[-1]["on"] is False
+
+    run(go())
+
+
+def test_an_answer_isnt_followed_by_an_apology_because_he_asked_on(folder):
+    """She has answered the first question and still writes her page when the next one comes."""
+    async def go():
+        async with House(folder, "ASK: Let me look.", "ASK: That too.") as h, h.app() as a:
+            await a.opened()
+            a.say("When is the dentist?")
+            t = await h.daemon.turn()
+            h.daemon.tell(n=t["n"], say="Thursday at nine.")
+            await until(lambda: a.says(later=True))
+            a.say("And who drives?")
+            await a.done(2)
+            h.daemon.tell(done=t["n"], ok=True)
+            t = await h.daemon.turn(n=2)
+            await asyncio.sleep(0.05)
+            assert a.says(later=True) == ["Thursday at nine."] and a.ops("looking")[-1]["on"] is True
+            h.daemon.tell(done=t["n"], ok=True)          # nothing about the second one
+            await until(lambda: a.says(later=True) == ["Thursday at nine.", pair.NOTHING])
+            a.say("oh well")
+            row = next(r for r in (await h.daemon.turn(n=3))["lines"] if r["by"] == "big")
+            assert row["text"] == pair.NOTHING and "shown" not in row
 
     run(go())
 
@@ -572,6 +612,24 @@ def test_one_at_a_time(folder):
             async with h.app() as c:
                 await c.opened(conversation="c-3")
                 assert c.ops("opened")
+
+    run(go())
+
+
+def test_one_that_couldnt_begin_doesnt_keep_the_next_out(folder, monkeypatch):
+    async def breaks(_self):
+        raise RuntimeError("marzipan")
+
+    async def go():
+        async with House(folder) as h:
+            with monkeypatch.context() as m:
+                m.setattr(talk.Talk, "open", breaks)
+                async with h.app() as a:
+                    a.send(OPEN)
+                    await until(lambda: a.ops("closed"))
+            async with h.app() as b:
+                await b.opened()
+                assert not b.errors
 
     run(go())
 

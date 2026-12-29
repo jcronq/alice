@@ -38,6 +38,7 @@ OPEN_S = 6.0                 # her daemon has to say yes by then
 WATCH_S = 0.5
 GONE_S = 60.0                # her daemon is away for so long: he needn't wait for what is owed
 FINISH_S = 600.0             # …and so long the last words are kept for her
+MAX_UNREAD = 3               # answers nobody waits for any more that may still be written
 #: What an answer has to have in it: a letter, a digit, or an emoji.
 _WORTH = re.compile(r"\w|[←-⯿\U0001f000-\U0001faff]")
 _SENTENCE = re.compile(r"(?<=[.!?…])\s+|\n+")
@@ -109,7 +110,7 @@ class Talk(Pair):
         self._began, self._run = time.time(), uuid.uuid4().hex
         self._cur: Reply | None = None
         self._owed: dict[int, str] = {}        # line → what he wrote
-        self._asked = 0.0
+        self._asked: dict[int, float] = {}     # …and since when
         self._spoke_at = 0.0
         self._looking = False
         self._later: list[Say] = []
@@ -117,7 +118,7 @@ class Talk(Pair):
         self._n = 0
         self._sent: dict[int, list[Line]] = {}     # turns she isn't done with
         self._greeted = False                  # the daemon has answered once
-        self._writings: set[asyncio.Task] = set()
+        self._writings: list[asyncio.Task] = []
         self._tasks: set[asyncio.Task] = set()
         self._gone_since = time.monotonic()
         self._i = 0
@@ -215,8 +216,10 @@ class Talk(Pair):
         if self._model and not self.rests:
             w = Writing()
             t = w.start(self._deltas(w, reply), worth=_WORTH)
-            self._writings.add(t)              # if he writes on, it goes on unread: broken off, it would take its
-            t.add_done_callback(self._writings.discard)      # connection with it, and the next one would be slower
+            self._writings.append(t)           # if he writes on, it goes on unread: broken off, it would take its
+            t.add_done_callback(self._writings.remove)       # connection with it, and the next one would be slower
+            for old in self._writings[:-1 - MAX_UNREAD]:
+                old.cancel()
             try:
                 async for s in sentences_of(w, w.began + FIRST_S, known=self._told(), busy=lambda: bool(self._owed),
                                             company=False, said=lambda: reply.words):
@@ -271,7 +274,7 @@ class Talk(Pair):
         if hers is None or "ASK" in reply.marks:
             if hers is not None:
                 hers.owed = True
-            self._owed[line.i], self._asked = line.words, time.monotonic()
+            self._owed[line.i], self._asked[line.i] = line.words, time.monotonic()
         self._show_looking()
         self._out(op="done", to=line.to, **({"cut": True} if cut else {}))
 
@@ -358,7 +361,7 @@ class Talk(Pair):
         mine = {l.i for l in lines} & self._owed.keys()
         for i in mine:
             del self._owed[i]
-        if mine and self._spoke_at < self._asked and not self.ended:
+        if mine and self._spoke_at < max(self._asked[i] for i in mine) and not self.ended:
             log.warning("text: the big one said nothing about something that was owed")
             self._add("big", NOTHING if ok else BROKEN)
             self._out(op="says", text=NOTHING if ok else BROKEN, later=True)

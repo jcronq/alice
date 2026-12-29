@@ -15,7 +15,7 @@ log = logging.getLogger("alice-console.text")
 
 AGAIN_S = 1.0
 HELLO_S = 5.0
-LINE = 1 << 20
+LINE = 1 << 23               # all she wasn't done with is in one
 
 
 class Link:

@@ -64,7 +64,7 @@ JOB = "something from a conversation"
 #: The console was restarted, or has crashed: so long the conversation can go on.
 GRACE_S = 60.0
 TRIES = 2
-LINE = 1 << 20
+LINE = 1 << 23               # all she wasn't done with is in one
 MAX_LINES = 60              # kept for a console that comes back
 #: Her own latest lines from the direct chat, for the quick one.
 EXAMPLES, EXAMPLE_CHARS, EXAMPLES_CHARS = 14, 400, 5000
@@ -185,10 +185,10 @@ class TextTurn:
 
 
 class TextAnswer(Direction):
-    max_page = 3000
-
     """What she writes in such a turn. For the rest of the daemon it is like a private one on
     a call: no words in logs, the same refusals."""
+
+    max_page = 3000
 
     def __init__(self, talk: Talk, turn: dict[str, Any], owed: bool, lines: set[int], keep: Any) -> None:
         super().__init__(owed=owed, private=set, bridge=pathlib.Path(), chat_log=None, at="", mode=KIND)
@@ -243,7 +243,8 @@ class TextTalks:
         self._ctx: Any = None
         self._server: Optional[asyncio.AbstractServer] = None
         self._changed = asyncio.Event()
-        self._talks: dict[tuple[str, str], Talk] = {}
+        #: Person and conversation; with the console's run too if a newer one has that name.
+        self._talks: dict[tuple[str, ...], Talk] = {}
         #: Runs of words from such conversations. In memory only.
         self._words: dict[str, None] = {}
 
@@ -325,7 +326,7 @@ class TextTalks:
             talk = self._open(who, hello, w)
             while line := await r.readline():
                 await self._take(talk, json.loads(line))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, asyncio.TimeoutError) as e:
+        except Exception as e:  # noqa: BLE001 — its text may have words in it
             log.info("text: the console's line broke (%s)", type(e).__name__)
         finally:
             w.close()
@@ -337,11 +338,11 @@ class TextTalks:
     def _open(self, who: PrincipalRecord, hello: dict[str, Any], w: asyncio.StreamWriter) -> Talk:
         from .calls import signal_ids, spoken_name
 
-        key = who.id, str(hello["conversation"])
+        key: tuple[str, ...] = (who.id, str(hello["conversation"]))
         run, over = str(hello.get("run")), hello.get("over") is True
-        talk = self._talks.get(key)
+        talk = self._talks.get((*key, run)) or self._talks.get(key)
         so_far: list[tuple[str, str]] = []
-        if talk is not None and (talk.run == run or not talk.over):
+        if talk is not None and (talk.run == run or not (talk.over or over)):
             if talk.waiting is not None:
                 talk.waiting.cancel()
             if talk.run != run:                # a new console, which counts its lines from the beginning
@@ -350,6 +351,10 @@ class TextTalks:
             if talk.w is not None and talk.w is not w:
                 talk.w.close()
         else:
+            if talk is not None and over:      # the last words of an earlier one: the one that is on stays
+                key = (*key, run)
+            elif talk is not None:
+                self._talks[(*key, talk.run)] = talk
             talk = self._talks[key] = Talk(who, key[1], str(hello.get("place") or ""), float(hello["began"]), run,
                                           messages=int(hello.get("messages") or 0))
             self._ctx.events.emit("text_talk", state="open", person=who.id)
@@ -402,9 +407,12 @@ class TextTalks:
         self._talks = {k: t for k, t in self._talks.items() if t is not talk}
         minutes = max(1, round((time.time() - talk.began) / 60))
         if talk.messages:
-            self._ctx.turns.append(new_turn(
-                sender_number=signal_ids(talk.who)[0], sender_name=talk.who.display_name,
-                inbound=f"(a text conversation, {minutes} min, {talk.messages} message{'s' * (talk.messages != 1)})"))
+            try:
+                self._ctx.turns.append(new_turn(
+                    sender_number=signal_ids(talk.who)[0], sender_name=talk.who.display_name,
+                    inbound=f"(a text conversation, {minutes} min, {talk.messages} message{'s' * (talk.messages != 1)})"))
+            except OSError as e:               # the daemon would end with its source
+                log.error("text: nothing in the turn log (%s)", type(e).__name__)
         self._ctx.events.emit("text_talk", state="over", person=talk.who.id, minutes=minutes, messages=talk.messages)
         if talk.waiting is not None and talk.waiting is not asyncio.current_task():
             talk.waiting.cancel()
@@ -508,6 +516,8 @@ def _line(row: dict[str, Any], name: str) -> str:
         return f"  {name}: {text}" + ("  [the quick part had no answer]" if row.get("unanswered") else "")
     if row["by"] == "aside":
         return f"  (from the app, for you to know: {text})"
+    if row["by"] == "big" and row.get("shown", True):
+        return f"  you (by itself, because nothing had come of it): {text}"
     if row["by"] == "big":
         return f'  (you wanted to say this, and it wasn\'t shown any more: "{text}")'
     return (f"  you (quick part): {text}" + (f"  [{name} wrote on before the rest of it]" if row.get("cut") else "")
