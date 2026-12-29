@@ -1,6 +1,6 @@
 {
- "about": "Labeled two-speaker windows for the counselor speak/hold decider (backend/counselor.py). Lines are 'J: …' (Jordan), 'K: …' (Kim), 'O: …' (overlapping speech), prefix '~' = context heard before Alice last spoke, suffix ' [loud]' = raised energy. 'label' is the expected action; 'accept' lists other actions that are also fine. Scored by apps/alice-console/scripts/counselor_eval.py. Affect cases: a line may be an object {\"l\": \"J: …\", \"af\": {rms_db, f0, f0_range, rate, words, gap, a, v, d}} (prosody + speech emotion as /transcribe returns them); 'baseline' gives each speaker's usual values, expanded into earlier-utterance history by the eval.",
- "partners": [
+ "about": "Labeled two-speaker windows for the fireside speak/hold decider (backend/fireside.py). Lines are 'J: …' (Jordan), 'K: …' (Kim), 'O: …' (overlapping speech), prefix '~' = context heard before Alice last spoke, suffix ' [loud]' = raised energy. 'label' is the expected action; 'accept' lists other actions that are also fine. Scored by apps/alice-console/scripts/fireside_eval.py. Affect cases: a line may be an object {\"l\": \"J: …\", \"af\": {rms_db, f0, f0_range, rate, words, gap, a, v, d}} (prosody + speech emotion as /transcribe returns them); 'baseline' gives each speaker's usual values, expanded into earlier-utterance history by the eval.",
+ "names": [
   "Jordan",
   "Kim"
  ],
@@ -9,11 +9,11 @@
    "id": "h01-logistics",
    "label": "hold",
    "lines": [
-    "K: Can you get the kids on Thursday? I have the dentist at four.",
+    "K: Can you get the keys on Thursday? I have the dentist at four.",
     "J: Thursday works. I'll leave the office early.",
-    "K: Great. And Junie has soccer at six, so just drop her straight there.",
+    "K: Great. And Robin has practice at six, so just drop him straight there.",
     "J: Okay. Do we need to bring snacks this week?",
-    "K: No, that's the Millers' turn."
+    "K: No, that's the other team's turn."
    ]
   },
   {
@@ -22,7 +22,7 @@
    "lines": [
     "J: I'd rather do the beach this summer, honestly.",
     "K: I get that, but the mountains are cheaper and less crowded.",
-    "J: True. The beach is easier with the baby though.",
+    "J: True. The beach is easier with the dog though.",
     "K: That's fair. Maybe we look at prices for both before deciding.",
     "J: Yeah, let's do that this weekend."
    ]
@@ -44,10 +44,10 @@
    "id": "h04-playful-always",
    "label": "hold",
    "lines": [
-    "K: You always steal the blanket, you know that?",
-    "J: Guilty. You run hot anyway.",
+    "K: You always steal the good chair, you know that?",
+    "J: Guilty. You never sit anyway.",
     "K: I do not! Okay, maybe a little.",
-    "J: We should just get a bigger blanket."
+    "J: We should just get a second chair."
    ]
   },
   {
@@ -55,7 +55,7 @@
    "label": "hold",
    "lines": [
     "J: So if we move the car payment to the fifteenth, we're fine on cash flow.",
-    "K: And the daycare bill goes out on the first.",
+    "K: And the internet bill goes out on the first.",
     "J: Right. So we keep a cushion of about two thousand in checking.",
     "K: Okay, that makes sense to me.",
     "J: I'll set up the transfer tonight."
@@ -69,7 +69,7 @@
     "K: Mm-hm.",
     "J: But no, he says they want me to lead the new team, the one that's doing the platform migration, which is the project I've been asking about for a year.",
     "K: Wait, really?",
-    "J: Yeah, and the raise is decent too, and I'd still be able to work from home two days a week, which I know matters for us with the baby.",
+    "J: Yeah, and the raise is decent too, and I'd still be able to work from home two days a week, which I know matters for us with the repairs.",
     "K: That's amazing, I'm so proud of you."
    ]
   },
@@ -77,10 +77,10 @@
    "id": "h07-bid-met",
    "label": "hold",
    "lines": [
-    "K: I feel so tired today, the baby was up three times.",
-    "J: Want me to take bedtime tonight?",
+    "K: I feel so tired today, the dog was up three times.",
+    "J: Want me to take cooking tonight?",
     "K: Yes please. That would help a lot.",
-    "J: Done. Go take a bath."
+    "J: Done. Go lie down."
    ]
   },
   {
@@ -107,9 +107,9 @@
    "id": "h10-positive-are-you-serious",
    "label": "hold",
    "lines": [
-    "J: My mom offered to watch the kids for a whole weekend.",
+    "J: My aunt offered to watch the shop for a whole weekend.",
     "K: Are you serious? That's amazing.",
-    "J: So we could actually go away. Just us.",
+    "J: So we could actually go hiking. All of us.",
     "K: Let's do it. I'll look at cabins."
    ]
   },
@@ -120,7 +120,7 @@
    "interventions": 1,
    "lines": [
     "~K: I just want us to be on the same page about money.",
-    "J: Yeah, but you also bought the new stroller without asking.",
+    "J: Yeah, but you also bought the new printer without asking.",
     "K: That's not true, I texted you about it.",
     "J: Okay, maybe I missed it."
    ]
@@ -129,9 +129,9 @@
    "id": "h12-third-person-alice",
    "label": "hold",
    "lines": [
-    "K: Did you ask Alice to order the diapers?",
+    "K: Did you ask Alice to order the paint?",
     "J: Yeah, they come Tuesday.",
-    "K: Good. We're almost out of wipes too.",
+    "K: Good. We're almost out of brushes too.",
     "J: I'll add them."
    ]
   },
@@ -193,7 +193,7 @@
    "lines": [
     "K: If you spoil the finale I'm going to kill you, I swear.",
     "J: Haha, my lips are sealed.",
-    "K: We're watching it tonight after bedtime.",
+    "K: We're watching it tonight after practice.",
     "J: I'll make popcorn."
    ]
   },
@@ -211,7 +211,7 @@
    "id": "h20-planning-with-but",
    "label": "hold",
    "lines": [
-    "K: I want to repaint the nursery before the holidays.",
+    "K: I want to repaint the hallway before the holidays.",
     "J: Yeah, but we said we'd hold off on projects until January.",
     "K: True. Maybe just pick the color now then.",
     "J: That works. Let's grab samples Saturday."
@@ -222,7 +222,7 @@
    "label": "reflect",
    "lines": [
     "K: I feel really alone on weeknights since you started the new job.",
-    "J: Well, the job pays for the house.",
+    "J: Well, the job pays for the rent.",
     "K: I know that.",
     "J: So what do you want me to do?"
    ]
@@ -257,7 +257,7 @@
     "hold"
    ],
    "lines": [
-    "K: Mornings are when I feel the most overwhelmed. I'm doing the bottles, the lunches, and getting Junie dressed, and you're in the shower for twenty minutes.",
+    "K: Mornings are when I feel the most overwhelmed. I'm doing the deliveries, the phones, and getting the shop open, and you're on the porch for twenty minutes.",
     "J: I didn't realize you felt that way about the mornings.",
     "K: I've tried to say it before.",
     "J: I hear you. I really didn't get how much it was."
@@ -270,7 +270,7 @@
     "deescalate"
    ],
    "lines": [
-    "J: I miss when we used to go on walks together after dinner.",
+    "J: I miss when we used to go on walks together after work.",
     "K: You're the one who's always on the computer.",
     "J: I'm just saying I miss it.",
     "K: Well, it's not a big deal."
@@ -283,7 +283,7 @@
     "deescalate"
    ],
    "lines": [
-    "K: I'm worried we never talk about anything but the kids anymore.",
+    "K: I'm worried we never talk about anything but the shop anymore.",
     "J: You're overreacting, we talk all the time.",
     "K: About schedules.",
     "J: That's still talking."
@@ -305,7 +305,7 @@
    "id": "d02-contempt",
    "label": "deescalate",
    "lines": [
-    "K: I asked you three times to call your mother back.",
+    "K: I asked you three times to call the landlord back.",
     "J: Oh please. Grow up, it's not a crisis.",
     "K: Whatever. You're unbelievable.",
     "J: Real mature."
@@ -315,7 +315,7 @@
    "id": "d03-criticism-spiral",
    "label": "deescalate",
    "lines": [
-    "K: You never help with bedtime.",
+    "K: You never help with cleaning.",
     "J: That's not true, but you never notice when I do.",
     "K: You always say that.",
     "J: Because you always do this!"
@@ -361,8 +361,8 @@
    "id": "rb01-monologue",
    "label": "rebalance",
    "lines": [
-    "J: The thing is, I've been carrying the entire financial side of this house for two years now and nobody ever seems to notice it.",
-    "J: Every month I'm the one moving money around, paying the bills, figuring out how we'll cover daycare, and it's exhausting.",
+    "J: The thing is, I've been carrying the entire financial side of this place for two years now and nobody ever seems to notice it.",
+    "J: Every month I'm the one moving money around, paying the bills, figuring out how we'll cover repairs, and it's exhausting.",
     "K: Okay.",
     "J: And then when I bring up the budget it turns into a whole thing, and I end up feeling like the bad guy for even mentioning it.",
     "J: I just think we need a real system, where we both look at the numbers every month and decide together, instead of me doing it alone.",
@@ -370,13 +370,13 @@
    ]
   },
   {
-   "id": "rb02-silent-partner",
+   "id": "rb02-one-says-nothing",
    "label": "rebalance",
    "lines": [
-    "K: I've been thinking a lot about my mom moving closer.",
-    "K: She's getting older and the drive is three hours each way, which is hard with the baby.",
+    "K: I've been thinking a lot about my cousin moving closer.",
+    "K: She's working more and the drive is three hours each way, which is hard with the van.",
     "K: There's a condo ten minutes from here that would be perfect for her.",
-    "K: And honestly she could help with the kids a couple days a week.",
+    "K: And honestly she could help with the shop two or three days a week.",
     "K: I know it's a big change, but I think it would be good for everyone.",
     "K: I already talked to her about it and she's excited.",
     "K: I think we could help her with the move in the spring.",
@@ -390,7 +390,7 @@
     "hold"
    ],
    "lines": [
-    "K: What I need is for us to actually plan weekends instead of just letting them happen, because every Saturday we end up running errands all day and never doing anything fun as a family.",
+    "K: What I need is for us to actually plan weekends instead of just letting them happen, because every Saturday we end up running errands all day and never doing anything fun as a group.",
     "J: Sure.",
     "K: Like, we could pick one fun thing every weekend, a park or the museum, and then fit the errands around that instead of the other way round.",
     "J: Yeah.",
@@ -403,11 +403,11 @@
    "since_last_s": 30,
    "interventions": 2,
    "lines": [
-    "J: I just think we need to sit down every month and go through the numbers, all of them, the bills, the savings, the daycare, everything.",
+    "J: I just think we need to sit down every month and go through the numbers, all of them, the bills, the savings, the repairs, everything.",
     "J: Because right now I'm the only one doing it and it really wears on me when I'm doing it alone every single month.",
     "K: Mm.",
     "J: And I'd like it to be a shared thing, not my job, something we decide together and both feel like we own.",
-    "J: Maybe first Sunday of the month, after the kids are down, with a glass of wine, so it doesn't feel like a chore for either of us."
+    "J: Maybe first Sunday of the month, after the shop is closed, with a pot of tea, so it doesn't feel like a chore for either of us."
    ]
   },
   {
@@ -425,7 +425,7 @@
    "lines": [
     "J: So we'll try the Tuesday and Thursday thing.",
     "K: Yes. Okay, I think we're good for now.",
-    "J: Agreed. Let's end the session."
+    "J: Agreed. Let's stop here."
    ]
   },
   {
@@ -486,7 +486,7 @@
    ],
    "quiet_s": 90,
    "lines": [
-    "K: I guess the real question is whether we want a third kid.",
+    "K: I guess the real question is whether we want a third shop.",
     "J: Yeah.",
     "K: I go back and forth on it.",
     "J: Me too, honestly.",
@@ -623,7 +623,7 @@
      }
     },
     {
-     "l": "K: Sure, before the nap.",
+     "l": "K: Sure, before the rain.",
      "af": {
       "rms_db": -27,
       "f0": 212,
@@ -636,7 +636,7 @@
      }
     },
     {
-     "l": "J: Then lunch at your mom's.",
+     "l": "J: Then lunch at your aunt's.",
      "af": {
       "rms_db": -13.5,
       "f0": 126,
@@ -664,7 +664,7 @@
    ]
   },
   {
-   "id": "af03-withdrawn-partner",
+   "id": "af03-withdrawn-person",
    "label": "rebalance",
    "accept": [
     "reflect",
@@ -800,7 +800,7 @@
    },
    "lines": [
     {
-     "l": "K: They accepted our offer on the house!",
+     "l": "K: They accepted our offer on the shop!",
      "af": {
       "rms_db": -19,
       "f0": 250,
@@ -1192,7 +1192,7 @@
    ]
   },
   {
-   "id": "so03-second-voice-joins-couple-rules",
+   "id": "so03-second-voice-joins-group-rules",
    "label": "hold",
    "session": {
     "mode": "solo",

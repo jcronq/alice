@@ -1,4 +1,4 @@
-"""Counselor mode laughter: GPU laugh spans → per-line affect + "(laughs)" in
+"""Fireside mode laughter: GPU laugh spans → per-line affect + "(laughs)" in
 the transcript, laugh-masked prosody (a laugh is not "upset" / "pitch up,
 aroused"), the soft laugh-kind read, and the decider / Speaking prompt text.
 Synthetic signals + fake GPU backends only — no session audio."""
@@ -32,13 +32,13 @@ try:
     clips = importlib.import_module("backend.clips")
     vad = importlib.import_module("backend.vad")
     af = importlib.import_module("backend.affect")
-    cz = importlib.import_module("backend.counselor")
+    cz = importlib.import_module("backend.fireside")
     gpu = importlib.import_module("backend.gpu_voice")
 except ImportError as e:
     pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
 
 R = 16000
-P = ["Jason", "Katie"]
+P = ["Jordan", "Kim"]
 
 
 def sig(hz, secs):
@@ -77,7 +77,7 @@ def client(monkeypatch, tmp_path):
         main.app.dependency_overrides.pop(main.require_session, None)
 
 
-def say(client, x, mode="counsel"):
+def say(client, x, mode="fireside"):
     return client.post("/api/voice/transcribe", files={"audio": ("v.wav", wav(x), "audio/wav")},
                        data={"meta": json.dumps({"mode": mode})}).json()
 
@@ -99,7 +99,7 @@ def test_trim_map():
     assert vad.to_trimmed(2.0, None) == 2.0
 
 
-# ─── /transcribe in counselor mode ───────────────────────────────────────
+# ─── /transcribe in fireside mode ───────────────────────────────────────
 
 def _fake_gpu(monkeypatch, laughs=None, laugh_exc=None):
     seen = {}
@@ -149,8 +149,8 @@ def test_laugh_marks_and_line_assignment():
     assert voice._laugh_marks("a b c", [(0, 1)]) == "a (laughs) b c"
     assert voice._laugh_marks("a b c", [(0, 0), (0, 9)]) == "(laughs) a b c (laughs)"
     assert voice._laugh_marks("a b", [(0, 1), (0, 1)]) == "a (laughs) b"            # one per spot
-    two = "Jason: so I said fine\nKatie: and then what"
-    assert voice._laugh_marks(two, [(1, 0)], diarized=True) == "Jason: so I said fine\nKatie: (laughs) and then what"
+    two = "Jordan: so I said fine\nKim: and then what"
+    assert voice._laugh_marks(two, [(1, 0)], diarized=True) == "Jordan: so I said fine\nKim: (laughs) and then what"
     assert voice._laugh_marks("Note: x", [(0, 0)]) == "(laughs) Note: x"            # not diarized: no prefix
     spans = [(0.0, 2.0, 4), (2.2, 4.0, 3)]
     assert voice._nearest_span(2.5, 3.0, spans) == 1
@@ -167,23 +167,23 @@ def _hist(who, n=6, **v):
 def test_laugh_masks_pitch_arousal_valence():
     """Live 2026-12-20: a laugh read as "pitch +3.4 st, sounds upset" and as
     "pitch up, aroused". With the laugh detected neither shows up."""
-    hist = _hist("Jason", rms_db=-24, f0=115, a=0.45, v=0.5, words=8)
+    hist = _hist("Jordan", rms_db=-24, f0=115, a=0.45, v=0.5, words=8)
     raw = {"rms_db": -16, "f0": 140, "a": 0.66, "v": 0.3, "words": 7}
-    s = af.summarize([{"speaker": "Jason", "text": "oh come on that is so funny", "affect": raw}], hist, ["Jason"])
-    assert "pitch" in s["text"] and "upset" in s["text"] and s["flags"]["elevated"] == ["Jason"]   # without
+    s = af.summarize([{"speaker": "Jordan", "text": "oh come on that is so funny", "affect": raw}], hist, ["Jordan"])
+    assert "pitch" in s["text"] and "upset" in s["text"] and s["flags"]["elevated"] == ["Jordan"]   # without
     lf = dict(raw, laugh=0.45, laugh_s=1.8, lk_belly=0.3)
-    s = af.summarize([{"speaker": "Jason", "text": "oh come on that is so funny", "affect": lf}], hist, ["Jason"])
-    assert s["text"] == "Jason: laughed — sounds genuinely amused"
-    assert s["flags"]["elevated"] == [] and s["flags"]["upset"] == [] and s["flags"]["laughed"] == ["Jason"]
+    s = af.summarize([{"speaker": "Jordan", "text": "oh come on that is so funny", "affect": lf}], hist, ["Jordan"])
+    assert s["text"] == "Jordan: laughed — sounds genuinely amused"
+    assert s["flags"]["elevated"] == [] and s["flags"]["upset"] == [] and s["flags"]["laughed"] == ["Jordan"]
 
 
 def test_laugh_rows_stay_out_of_the_baseline_and_need_none():
-    hist = _hist("Jason", rms_db=-24, f0=115) + _hist("Jason", n=5, rms_db=-10, f0=200, laugh=0.6)
-    b = af.baselines(hist, ["Jason"])
-    assert b["Jason"]["rms_db"] == -24 and b["Jason"]["f0"] == 115   # laughs don't drag it up
+    hist = _hist("Jordan", rms_db=-24, f0=115) + _hist("Jordan", n=5, rms_db=-10, f0=200, laugh=0.6)
+    b = af.baselines(hist, ["Jordan"])
+    assert b["Jordan"]["rms_db"] == -24 and b["Jordan"]["f0"] == 115   # laughs don't drag it up
     # First laugh of a session, no baseline yet: still reported.
-    s = af.summarize([{"speaker": "Katie", "text": "ha", "affect": {"laugh": 0.2, "laugh_s": 0.5}}], [], P)
-    assert s["text"] == "Katie: maybe laughed briefly — could be polite"
+    s = af.summarize([{"speaker": "Kim", "text": "ha", "affect": {"laugh": 0.2, "laugh_s": 0.5}}], [], P)
+    assert s["text"] == "Kim: maybe laughed briefly — could be polite"
 
 
 @pytest.mark.parametrize("text, kinds, before, want", [
@@ -194,23 +194,23 @@ def test_laugh_rows_stay_out_of_the_baseline_and_need_none():
     ("um I don't know", {}, "", "maybe nervous or awkward"),
     ("okay", {"lk_snicker": 0.48, "lk_chuckle": 0.39}, "", "laughed"),   # snicker not dominant: no guess
     ("okay", {"lk_chuckle": 0.3}, "", "briefly — could be polite"),
-    ("okay", {}, "I felt humiliated at that party", "right after Katie said something hard — could land as dismissive"),
+    ("okay", {}, "I felt humiliated at that party", "right after Kim said something hard — could land as dismissive"),
 ])
 def test_laugh_kind_read(text, kinds, before, want):
     a = {"laugh": 0.4, "laugh_s": 0.8, **kinds}
-    got = af.laugh_read(a, text, before, "Katie" if before else "")
+    got = af.laugh_read(a, text, before, "Kim" if before else "")
     assert got.startswith("laughed") and want in got
     assert want != "laughed" or got == "laughed"
-    assert af.laugh_read({**a, "laugh": 0.2}, text, before, "Katie" if before else "").startswith("maybe laughed")
+    assert af.laugh_read({**a, "laugh": 0.2}, text, before, "Kim" if before else "").startswith("maybe laughed")
 
 
 def test_shared_laughter_is_connection_not_heat(monkeypatch):
-    hist = _hist("Jason", rms_db=-24, f0=115, a=0.45, v=0.5) + _hist("Katie", rms_db=-27, f0=210, a=0.45, v=0.5)
+    hist = _hist("Jordan", rms_db=-24, f0=115, a=0.45, v=0.5) + _hist("Kim", rms_db=-27, f0=210, a=0.45, v=0.5)
     lines = cz.clean_lines([
-        {"speaker": "Jason", "text": "you put salt in the coffee", "affect": {"rms_db": -14, "f0": 150, "a": 0.7, "v": 0.3}},
-        {"speaker": "Katie", "text": "it was so silly", "affect": {"rms_db": -15, "f0": 260, "a": 0.72, "v": 0.3,
+        {"speaker": "Jordan", "text": "you put salt in the coffee", "affect": {"rms_db": -14, "f0": 150, "a": 0.7, "v": 0.3}},
+        {"speaker": "Kim", "text": "it was so silly", "affect": {"rms_db": -15, "f0": 260, "a": 0.72, "v": 0.3,
                                                                  "laugh": 0.5, "laugh_s": 2.0}},
-        {"speaker": "Jason", "text": "ha I know", "affect": {"rms_db": -13, "f0": 160, "a": 0.75, "v": 0.3,
+        {"speaker": "Jordan", "text": "ha I know", "affect": {"rms_db": -13, "f0": 160, "a": 0.75, "v": 0.3,
                                                              "laugh": 0.4, "laugh_s": 1.2, "lk_belly": 0.2}},
     ])
     f = cz.features(lines, 0, P, hist)
@@ -224,7 +224,7 @@ def test_shared_laughter_is_connection_not_heat(monkeypatch):
 
     monkeypatch.setattr(cz._llm, "chat", fake)
     import asyncio
-    r = asyncio.run(cz.decide(lines, partners=P, history=hist))
+    r = asyncio.run(cz.decide(lines, names=P, history=hist))
     assert r["action"] == "hold" and "laughed" in r["affect"]
     assert fake_calls == []          # no cue fired: held without asking the model
     assert "Laughter matters" in cz.DECIDE_SYSTEM and "can land as contempt" in cz.DECIDE_SYSTEM
@@ -245,29 +245,29 @@ def test_warm_loads_both_models(monkeypatch):
     assert calls == ["ser", "laugh"] and cz._warm_state["running"] is False   # one down doesn't stop the other
 
 
-# ─── Speaking's counselor framing (chat-helpers.js, node) ─────────────────
+# ─── Speaking's fireside framing (chat-helpers.js, node) ─────────────────
 
 SCRIPT = r"""
 import * as ux from %(mod)s;
-const P = ["Jason", "Katie"];
-const jason = [{speaker: "Jason", text: "I guess I just felt alone (laughs)", ms: 3000},
-               {speaker: "Jason", text: "anyway", ms: 800}];
-const both = [...jason, {speaker: "Katie", text: "I hear you", ms: 1000}];
+const P = ["Jordan", "Kim"];
+const jordan = [{speaker: "Jordan", text: "I guess I just felt alone (laughs)", ms: 3000},
+               {speaker: "Jordan", text: "anyway", ms: 800}];
+const both = [...jordan, {speaker: "Kim", text: "I hear you", ms: 1000}];
 const out = {
-  couple: ux.counselMessage({action: "reflect", partners: P, lines: both, sessionLines: both, mode: "couple",
-                             voice: "Jason: laughed — maybe nervous"}),
-  solo: ux.counselMessage({action: "respond", partners: ["Jason"], lines: jason, sessionLines: jason, mode: "solo"}),
-  openAuto: ux.counselMessage({action: "open", partners: P, mode: "auto"}),
-  openCouple: ux.counselMessage({action: "open", partners: P, mode: "couple"}),
-  closeAutoOne: ux.counselMessage({action: "closing", partners: P, lines: jason, sessionLines: jason, mode: "auto"}),
-  closeCoupleOne: ux.counselMessage({action: "closing", partners: P, lines: jason, sessionLines: jason}),
-  closeKatieOnly: ux.counselMessage({action: "closing", partners: P, lines: [{speaker: "Katie", text: "hi"}],
-                                     sessionLines: [{speaker: "Katie", text: "hi"}], mode: "couple"}),
-  closeBoth: ux.counselMessage({action: "closing", partners: P, lines: both, sessionLines: both, mode: "couple"}),
-  closeSolo: ux.counselMessage({action: "closing", partners: P, lines: both, sessionLines: both, mode: "solo"}),
-  saveOne: ux.counselMessage({action: "save", partners: P, sessionLines: jason, mode: "couple"}),
-  saveBoth: ux.counselMessage({action: "save", partners: P, sessionLines: both, mode: "couple"}),
-  heard: ux.counselHeard([{speaker: "Katie?", text: "x"}, {speaker: "(overlapping)", text: "y"}], P),
+  group: ux.firesideMessage({action: "reflect", names: P, lines: both, sessionLines: both, mode: "group",
+                             voice: "Jordan: laughed — maybe nervous"}),
+  solo: ux.firesideMessage({action: "respond", names: ["Jordan"], lines: jordan, sessionLines: jordan, mode: "solo"}),
+  openAuto: ux.firesideMessage({action: "open", names: P, mode: "auto"}),
+  openGroup: ux.firesideMessage({action: "open", names: P, mode: "group"}),
+  closeAutoOne: ux.firesideMessage({action: "closing", names: P, lines: jordan, sessionLines: jordan, mode: "auto"}),
+  closeGroupOne: ux.firesideMessage({action: "closing", names: P, lines: jordan, sessionLines: jordan}),
+  closeKimOnly: ux.firesideMessage({action: "closing", names: P, lines: [{speaker: "Kim", text: "hi"}],
+                                     sessionLines: [{speaker: "Kim", text: "hi"}], mode: "group"}),
+  closeBoth: ux.firesideMessage({action: "closing", names: P, lines: both, sessionLines: both, mode: "group"}),
+  closeSolo: ux.firesideMessage({action: "closing", names: P, lines: both, sessionLines: both, mode: "solo"}),
+  saveOne: ux.firesideMessage({action: "save", names: P, sessionLines: jordan, mode: "group"}),
+  saveBoth: ux.firesideMessage({action: "save", names: P, sessionLines: both, mode: "group"}),
+  heard: ux.firesideHeard([{speaker: "Kim?", text: "x"}, {speaker: "(overlapping)", text: "y"}], P),
 };
 process.stdout.write(JSON.stringify(out));
 """
@@ -285,25 +285,25 @@ def msgs():
 
 
 def test_prompt_treats_laughter_as_a_cue(msgs):
-    for k in ("couple", "solo"):
+    for k in ("group", "solo"):
         assert "Laughter is an important cue" in msgs[k] and "never treat laughter as anger" in msgs[k]
-    assert "(laughs)" in msgs["couple"] and "Jason: laughed — maybe nervous" in msgs["couple"]
+    assert "(laughs)" in msgs["group"] and "Jordan: laughed — maybe nervous" in msgs["group"]
 
 
-def test_open_does_not_assume_a_partner_until_heard(msgs):
+def test_open_does_not_assume_who_is_there_until_heard(msgs):
     o = msgs["openAuto"]
     assert "don't assume they're both here" in o and "without naming anyone" in o
-    assert "Jason and Katie" in o and "Speak to both of them by name" not in o and "never take sides" in o
-    assert "Speak to both of them by name" in msgs["openCouple"]      # an explicit couple session
+    assert "Jordan and Kim" in o and "Speak to both of them by name" not in o and "never take sides" in o
+    assert "Speak to both of them by name" in msgs["openGroup"]      # both were named as here
 
 
 def test_closing_follows_who_was_actually_there(msgs):
-    for k in ("closeAutoOne", "closeCoupleOne"):
-        assert "Counselor mode, 1:1: you're sitting with Jason" in msgs[k], k
-        assert "Close the session" in msgs[k] and "each of them" not in msgs[k]
-    assert "1:1: you're sitting with Katie" in msgs["closeKatieOnly"]
+    for k in ("closeAutoOne", "closeGroupOne"):
+        assert "Fireside mode, 1:1: you're sitting with Jordan" in msgs[k], k
+        assert "Close the talk" in msgs[k] and "each of them" not in msgs[k]
+    assert "1:1: you're sitting with Kim" in msgs["closeKimOnly"]
     assert "Speak to both of them by name" in msgs["closeBoth"] and "each of them" in msgs["closeBoth"]
-    assert "Counselor mode, 1:1" in msgs["closeSolo"]          # the session switched to solo
-    assert "1:1: you're sitting with Jason" in msgs["saveOne"] and "Jason explicitly asked" in msgs["saveOne"]
-    assert "Jason and Katie explicitly asked" in msgs["saveBoth"]
-    assert msgs["heard"] == ["Katie"]
+    assert "Fireside mode, 1:1" in msgs["closeSolo"]          # the talk switched to solo
+    assert "1:1: you're sitting with Jordan" in msgs["saveOne"] and "Jordan explicitly asked" in msgs["saveOne"]
+    assert "Jordan and Kim explicitly asked" in msgs["saveBoth"]
+    assert msgs["heard"] == ["Kim"]

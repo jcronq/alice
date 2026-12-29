@@ -457,7 +457,7 @@ def refuse_edit(
         return ""
     calls = getattr(ctx, "_calls", None)
     if calls is not None and calls.private_turn is True:
-        return "Blocked: no soul page can be changed in a private phone call."
+        return "Blocked: no soul page can be changed in a private conversation."
     own = _own_file(audience)
     if own and path == os.path.realpath(os.path.join(folder, own)):
         return ""

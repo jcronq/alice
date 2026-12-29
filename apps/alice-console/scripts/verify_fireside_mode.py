@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Playwright pass for counselor mode — local temp root, fakes only.
+"""Playwright pass for fireside mode — local temp root, fakes only.
 
 Chromium's fake mic plays a speech-like burst every 10 s; the test answers
 ``/api/voice/transcribe`` with scripted diarized two-voice clips (with
@@ -9,27 +9,27 @@ the speaking daemon's context route (so Discard's rewind runs end to end).
 No live Alice, STT, TTS, LLM, GPU.
 
 Checks (desktop):
-  * mode sheet → Counselor → partners sheet → Start: the bar shows the
+  * mode sheet → Fireside → "who's here?" sheet → Start: the bar shows the
     "Mic on · private" pill; read-aloud is ON; the opening turn is sent at once
     (nobody heard yet: names no one, ground rules if both are there) and read aloud
-  * clips are posted with mode=counsel; a calm exchange → decider holds,
-    nothing is sent; talk shows in one "Session talk · not saved" block
+  * clips are posted with mode=fireside; a calm exchange → decider holds,
+    nothing is sent; talk shows in one "Your talk · not saved" block
   * a missed bid (+ affect) → decider (fake model) says reflect → ONE turn with
     the framing, talk-time stats, voice summary, reason + window; compact bubble
   * "Alice, …" → sent at once (respond), no decider call
-  * Start posts the speech-emotion warm-up (/counsel/warm)
+  * Start posts the speech-emotion warm-up (/fireside/warm)
   * Wrap up → closing turn (needs / agreements / next step) → Save / Discard
     sheet → Discard → a confirm naming the 2 other-channel messages the
     rewind also drops (from the daemon's preview) → Discard anyway → the
     session's rows are rewound out of the chat (fake daemon got a rewind
     for the session's first message)
-  * a reload mid-session → prominent "Unfinished counselor session" sheet,
+  * a reload mid-session → prominent "Unfinished talk" sheet,
     Discard focused + primary, backdrop tap doesn't dismiss it
 iPhone (390×844): setup sheet, listening bar, Save summary → save turn →
   "Keep in chat"; a reload mid-session → the recovery sheet → Discard →
   confirm → rewound.
 
-    python3 apps/alice-console/scripts/verify_counselor_mode.py --out /tmp/counsel-shots
+    python3 apps/alice-console/scripts/verify_fireside_mode.py --out /tmp/fireside-shots
 
 Exit 0 = all checks passed.
 """
@@ -70,21 +70,21 @@ CALM = {"rms_db": -25, "f0": 150, "f0_range": 4, "rate": 3, "words": 8}
 NOISE = {"text": "", "noise": True, "bytes": 1, "ms": 1}
 SCRIPT = [
     NOISE,    # heard while the opening is read aloud (echo) — the talk starts after
-    C([("Jason", "I think we should plan a date night this month."),
-       ("Katie", "That sounds nice. Maybe a Friday?")], [CALM, CALM]),
-    C([("Katie", "I feel really alone on weeknights since the new job."),
-       ("Jason", "Well, the job pays for the house.")],
+    C([("Pat", "I think we should plan a game night this month."),
+       ("Sam", "That sounds nice. Maybe a Friday?")], [CALM, CALM]),
+    C([("Sam", "I feel really alone on weeknights since the new job."),
+       ("Pat", "Well, the job pays for the rent.")],
       [{**CALM, "rms_db": -21, "a": 0.6, "v": 0.3}, {**CALM, "rms_db": -20}]),
-    C([("Jason", "Okay."), ("Katie", "Alice, what do you think we should do?")], [CALM, CALM]),
-    C([("Katie", "We agreed on Fridays and no phones at dinner.")], [CALM]),
+    C([("Pat", "Okay."), ("Sam", "Alice, what do you think we should do?")], [CALM, CALM]),
+    C([("Sam", "We agreed on Fridays and no phones at dinner.")], [CALM]),
 ]
 
 REPLIES = {
-    "open": "Welcome, Jason and Katie. One at a time, speak for yourselves, and I'll mostly listen. "
+    "open": "Welcome, Pat and Sam. One at a time, speak for yourselves, and I'll mostly listen. "
             "What would each of you like to talk about?",
-    "reflect": "Katie, it sounds like weeknights feel lonely. Jason, what do you hear in that?",
-    "respond": "Jason and Katie, what would one small step toward each other look like this week?",
-    "closing": "Katie, you said you need more connection on weeknights; Jason, you need the job "
+    "reflect": "Sam, it sounds like weeknights feel lonely. Pat, what do you hear in that?",
+    "respond": "Pat and Sam, what would one small step look like this week?",
+    "closing": "Sam, you said you need more company on weeknights; Pat, you need the job "
                "to be seen too. You agreed on Fridays. Next step: try one phone-free dinner.",
     "save": "Saved a short summary of what you each need and your Friday plan.",
 }
@@ -108,9 +108,9 @@ FAKE_PODMAN = textwrap.dedent('''\
     prompt = sys.stdin.read()
     with open(os.path.join(d, "prompts.jsonl"), "a") as f:
         f.write(json.dumps(prompt) + "\\n")
-    m = re.match(r"\\[counsel: ([a-z]+)", prompt.split("\\n", 1)[0].split("] ", 1)[-1]) or \\
-        re.search(r"\\[counsel: ([a-z]+)", prompt)
-    replies = json.loads(os.environ["FAKE_COUNSEL_REPLIES"])
+    m = re.match(r"\\[fireside: ([a-z]+)", prompt.split("\\n", 1)[0].split("] ", 1)[-1]) or \\
+        re.search(r"\\[fireside: ([a-z]+)", prompt)
+    replies = json.loads(os.environ["FAKE_FIRESIDE_REPLIES"])
     final = replies.get(m.group(1) if m else "", "Okay.")
     def out(ev):
         sys.stdout.write(json.dumps(ev) + "\\n"); sys.stdout.flush()
@@ -138,7 +138,7 @@ def fake_llm(calls: list[str]) -> FastAPI:
         calls.append(user)
         allowed = next((ln for ln in user.splitlines() if ln.startswith("Allowed actions:")), "")
         act = "reflect" if "reflect" in allowed else "deescalate" if "deescalate" in allowed else "hold"
-        if "couples counselor" not in system:
+        if "neutral listener" not in system:
             act = "hold"
         return {"choices": [{"message": {"content": json.dumps({"action": act, "why": "fake judgment"})}}]}
 
@@ -154,7 +154,7 @@ window.fetch = function (url, opts) {
     try { const m = opts.body.get('meta'); window.__tmeta.push(JSON.parse(m).mode); } catch (e) {}
   }
   const p = _f3.apply(this, arguments);
-  if (String(url).endsWith('/counsel/decide')) {
+  if (String(url).endsWith('/fireside/decide')) {
     p.then(r => r.clone().json()).then(j => window.__decide.push(j)).catch(() => {});
   }
   return p;
@@ -178,37 +178,37 @@ def _rewinds(conv_dir: Path) -> list[dict]:
 
 async def _discard_confirm(chat, page, out, tag, fails):
     """Discard → preview → confirm naming the other-channel messages."""
-    btn = chat.locator('.sheet-btn[data-action="counsel-discard-confirm"]')
+    btn = chat.locator('.sheet-btn[data-action="fireside-discard-confirm"]')
     if not await _until(page, lambda: btn.is_visible(), 15):
         fails.append(f"{tag}: no Discard confirm")
         return
     warn = (await chat.locator(".sheet-warn").inner_text()).strip()
-    if not warn.startswith("2 other messages Alice received during the session") or "Signal" not in warn:
+    if not warn.startswith("2 other messages Alice received during the talk") or "Signal" not in warn:
         fails.append(f"{tag}: confirm text wrong {warn[:160]!r}")
     if not await page.evaluate("document.querySelector('alice-chat').shadowRoot.activeElement?.dataset.action"
-                               " === 'counsel-discard-confirm'"):
+                               " === 'fireside-discard-confirm'"):
         fails.append(f"{tag}: confirm button not focused")
     await _layout_ok(page, chat, f"{tag} discard confirm", fails)
-    await _shot(page, out, f"counsel-discard-confirm-{tag}")
+    await _shot(page, out, f"fireside-discard-confirm-{tag}")
     await btn.click()
 
 
 async def _recover_sheet(chat, page, out, tag, fails):
     """The offer after a reload: prominent, Discard default, needs an answer."""
-    disc = chat.locator('.sheet-btn[data-action="counsel-discard"]')
+    disc = chat.locator('.sheet-btn[data-action="fireside-discard"]')
     if not await _until(page, lambda: disc.is_visible(), 6):
         fails.append(f"{tag}: no recovery offer after reload mid-session")
         return
     head = (await chat.locator(".sheet-head").inner_text()).strip()
-    if head != "Unfinished counselor session (Jason & Katie)":
+    if head != "Unfinished talk (Pat & Sam)":
         fails.append(f"{tag}: recovery heading wrong {head!r}")
     if "primary" not in (await disc.get_attribute("class") or "") or "recommended" not in await disc.inner_text():
         fails.append(f"{tag}: Discard isn't the recommended default")
     if not await page.evaluate("document.querySelector('alice-chat').shadowRoot.activeElement?.dataset.action"
-                               " === 'counsel-discard'"):
+                               " === 'fireside-discard'"):
         fails.append(f"{tag}: Discard not focused")
     await _layout_ok(page, chat, f"{tag} recover", fails)
-    await _shot(page, out, f"counsel-recover-{tag}")
+    await _shot(page, out, f"fireside-recover-{tag}")
     await chat.locator(".msg-sheet-backdrop").click(position={"x": 5, "y": 5})
     await page.keyboard.press("Escape")
     await page.wait_for_timeout(300)
@@ -220,13 +220,18 @@ async def _n_prompts(conv_dir, n):
     return len(_prompts(conv_dir)) >= n
 
 
+async def _value_is(loc, want):
+    return await loc.input_value() == want
+
+
 async def _start(chat, page, out, tag, fails):
     await vvm._open_modes(chat)
-    await chat.locator('.sheet-btn[data-action="mode-counsel"]').click()
-    if await chat.locator('.sheet-input[data-field="partner-a"]').input_value() != "Jason":
-        fails.append(f"{tag}: partner A not prefilled")
-    await _shot(page, out, f"counsel-setup-{tag}")
-    await chat.locator('.sheet-btn[data-action="counsel-start"]').click()
+    await chat.locator('.sheet-btn[data-action="mode-fireside"]').click()
+    a = chat.locator('.sheet-input[data-field="person-a"]')
+    if not await _until(page, lambda: _value_is(a, "Pat"), 5):
+        fails.append(f"{tag}: names from the local settings not filled in")
+    await _shot(page, out, f"fireside-setup-{tag}")
+    await chat.locator('.sheet-btn[data-action="fireside-start"]').click()
 
 
 async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls: list[str]) -> list[str]:
@@ -240,21 +245,21 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
         page.on("pageerror", lambda e: errors.append(str(e)))
         warms: list[int] = []
         page.on("response", lambda r: warms.append(r.status)
-                if r.url.endswith("/api/voice/counsel/warm") and r.request.method == "POST" else None)
+                if r.url.endswith("/api/voice/fireside/warm") and r.request.method == "POST" else None)
         counter = {"n": 0}
         await vvm._scripted(page, SCRIPT, counter)
         await vvc._login(page, base)
         chat = page.locator("alice-chat")
         await chat.locator(".voice-btn.modes").wait_for(state="visible", timeout=10000)
         await vvm._open_modes(chat)
-        if not await chat.locator('.sheet-btn[data-action="mode-counsel"]').is_visible():
-            fails.append("no Counselor item in the modes sheet")
-        await _shot(page, out, "counsel-modes-sheet-desktop")
+        if not await chat.locator('.sheet-btn[data-action="mode-fireside"]').is_visible():
+            fails.append("no Fireside item in the modes sheet")
+        await _shot(page, out, "fireside-modes-sheet-desktop")
         await chat.locator('.sheet-btn[data-action="cancel"]').last.click()
         await _start(chat, page, out, "desktop", fails)
         bar = chat.locator(".table-bar")
         if not await _until(page, lambda: bar.is_visible(), 3):
-            fails.append("counselor bar not shown")
+            fails.append("fireside bar not shown")
         pill = bar.locator(".tb-pill")
         if not await pill.is_visible() or "Mic on" not in await pill.inner_text():
             fails.append("no 'Mic on · private' indicator")
@@ -267,16 +272,16 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
             fails.append("opening turn never sent")
         else:
             p0 = _prompts(conv_dir)[0]
-            # Nobody heard yet: the opener names the sheet's partners but assumes neither is here.
-            for want in ("[counsel: open]", "couples counselor", "Jason and Katie", "don't assume",
-                         "ground rules", "without naming anyone", "PRIVATE SESSION", "never take sides",
+            # Nobody heard yet: the opener names the people on the sheet but assumes neither is here.
+            for want in ("[fireside: open]", "sit in while they talk", "Pat and Sam", "don't assume",
+                         "ground rules", "without naming anyone", "PRIVATE TALK", "never take sides",
                          "Laughter is an important cue"):
                 if want not in p0:
                     fails.append(f"opening prompt missing {want!r}")
         if not await _until(page, lambda: page.evaluate("window.__speak.length > 0"), 12):
             fails.append("opening reply was not read aloud (read-aloud default on)")
         await _until(page, lambda: attr_is(bar, "data-state", "listening"), 10)
-        await _shot(page, out, "counsel-listening-desktop")
+        await _shot(page, out, "fireside-listening-desktop")
 
         # Clip 1: calm → decider holds; nothing sent. (Cooldown after the
         # opening is real; the test shifts the clock instead of waiting 45 s.)
@@ -289,11 +294,11 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
         if len(_prompts(conv_dir)) != 1:
             fails.append("something was sent after a calm exchange")
         tmeta = await page.evaluate("window.__tmeta")
-        if not tmeta or set(tmeta) != {"counsel"}:
-            fails.append(f"clips not posted with mode=counsel: {tmeta}")
+        if not tmeta or set(tmeta) != {"fireside"}:
+            fails.append(f"clips not posted with mode=fireside: {tmeta}")
         live = chat.locator(".table-live")
         if not await live.is_visible() or "not saved" not in await live.inner_text():
-            fails.append("no 'Session talk · not saved' block")
+            fails.append("no 'Your talk · not saved' block")
 
         # Clip 2: missed bid → reflect → one turn with stats + voice + reason.
         await page.evaluate("document.querySelector('alice-chat')._listen.lastAskAt = performance.now() - 120000")
@@ -301,25 +306,25 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
             fails.append(f"missed bid never reached Alice; decider said {await page.evaluate('window.__decide')}")
         else:
             p1 = _prompts(conv_dir)[1]
-            for want in ("[counsel: reflect", "mirror back", "Talk time this session:", "Since you last spoke:",
-                         "Why now:", "Katie: I feel really alone on weeknights since the new job.",
-                         "Jason: Well, the job pays for the house."):
+            for want in ("[fireside: reflect", "mirror back", "Talk time so far:", "Since you last spoke:",
+                         "Why now:", "Sam: I feel really alone on weeknights since the new job.",
+                         "Pat: Well, the job pays for the rent."):
                 if want not in p1:
                     fails.append(f"reflect prompt missing {want!r}")
             if not any("Allowed actions: hold, reflect" in c for c in llm_calls):
                 fails.append("the model wasn't offered reflect")
         if not await _until(page, lambda: count_ge(chat.locator(".chat-bubble.alice", has_text="weeknights feel lonely"), 1), 10):
             fails.append("reflect reply never showed")
-        cb = chat.locator(".chat-bubble.counsel")
+        cb = chat.locator(".chat-bubble.fireside")
         if await cb.count() < 2:
-            fails.append(f"expected counselor bubbles, got {await cb.count()}")
+            fails.append(f"expected fireside bubbles, got {await cb.count()}")
         else:
             s = await cb.nth(1).locator("summary").inner_text()
-            if not s.startswith("Counselor · reflect"):
-                fails.append(f"counselor bubble summary {s!r}")
-            if "(Counselor mode" in await cb.nth(1).inner_text():
+            if not s.startswith("Fireside · what she heard"):
+                fails.append(f"fireside bubble summary {s!r}")
+            if "(Fireside mode" in await cb.nth(1).inner_text():
                 fails.append("framing shown in the bubble")
-        await _shot(page, out, "counsel-reflect-desktop")
+        await _shot(page, out, "fireside-reflect-desktop")
 
         # Clip 3: "Alice, …" → respond at once, no decider call.
         n_dec = len(await page.evaluate("window.__decide"))
@@ -327,7 +332,7 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
             fails.append("'Alice, …' was never sent")
         else:
             p2 = _prompts(conv_dir)[2]
-            if "[counsel: respond" not in p2 or "Katie: Alice, what do you think we should do?" not in p2:
+            if "[fireside: respond" not in p2 or "Sam: Alice, what do you think we should do?" not in p2:
                 fails.append(f"respond prompt wrong: {p2[:200]!r}")
             if len(await page.evaluate("window.__decide")) != n_dec:
                 fails.append("decider ran for a by-name question")
@@ -335,54 +340,54 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
         # Clip 4 lands, then Wrap up.
         await _until(page, lambda: vvm.counter_ge(counter, 5), PERIOD_S + 6)
         await page.wait_for_timeout(1500)
-        await _layout_ok(page, chat, "counsel desktop", fails)
-        await _shot(page, out, "counsel-live-desktop")
+        await _layout_ok(page, chat, "fireside desktop", fails)
+        await _shot(page, out, "fireside-live-desktop")
         n_before = len(_prompts(conv_dir))
         await bar.locator(".table-end").click()
         sheet = chat.locator(".msg-sheet-backdrop")
-        if not await _until(page, lambda: chat.locator('.sheet-btn[data-action="counsel-discard"]').is_visible(), 3):
+        if not await _until(page, lambda: chat.locator('.sheet-btn[data-action="fireside-discard"]').is_visible(), 3):
             fails.append("no Save / Discard sheet on wrap up")
         if not await _until(page, lambda: _n_prompts(conv_dir, n_before + 1), 8):
             fails.append("closing turn never sent")
         else:
             pc = _prompts(conv_dir)[-1]
-            for want in ("[counsel: closing", "what each of them said they need", "agreements",
-                         "suggested next step", "Katie: I feel really alone", "We agreed on Fridays"):
+            for want in ("[fireside: closing", "what each of them said they need", "agreements",
+                         "suggested next step", "Sam: I feel really alone", "We agreed on Fridays"):
                 if want not in pc:
                     fails.append(f"closing prompt missing {want!r}")
         if await bar.is_visible():
             fails.append("bar still shown after wrap up")
         await _until(page, lambda: count_ge(chat.locator(".chat-bubble.alice", has_text="You agreed on Fridays"), 1), 10)
-        await _shot(page, out, "counsel-close-sheet-desktop")
-        await chat.locator('.sheet-btn[data-action="counsel-discard"]').click()
+        await _shot(page, out, "fireside-close-sheet-desktop")
+        await chat.locator('.sheet-btn[data-action="fireside-discard"]').click()
         await _discard_confirm(chat, page, out, "desktop", fails)
         if not await _until(page, lambda: asyncio.sleep(0, len(_rewinds(conv_dir)) >= 1), 20):
             fails.append("Discard never reached the daemon context route")
         else:
             c0 = _rewinds(conv_dir)[0]
             tgt = c0["rows"][c0["target"]] if c0.get("rows") else {}
-            if c0.get("action") != "rewind" or not str(tgt.get("text", "")).startswith("[counsel: open]"):
+            if c0.get("action") != "rewind" or not str(tgt.get("text", "")).startswith("[fireside: open]"):
                 fails.append(f"rewind target wrong: {c0.get('action')} {str(tgt)[:120]}")
         if not await _until(page, lambda: page.evaluate(
-                "document.querySelector('alice-chat').shadowRoot.querySelectorAll('.chat-bubble.counsel').length === 0"), 10):
-            fails.append("counselor rows still in the chat after Discard")
-        if await page.evaluate("localStorage.getItem('alice-chat:counsel-open')"):
+                "document.querySelector('alice-chat').shadowRoot.querySelectorAll('.chat-bubble.fireside').length === 0"), 10):
+            fails.append("fireside rows still in the chat after Discard")
+        if await page.evaluate("localStorage.getItem('alice-chat:fireside-open')"):
             fails.append("open-session marker left after Discard")
         await page.wait_for_timeout(500)
         if await sheet.is_visible():
             fails.append("sheet still open after Discard")
-        await _shot(page, out, "counsel-discarded-desktop")
+        await _shot(page, out, "fireside-discarded-desktop")
         if not warms or any(st != 202 for st in warms):
-            fails.append(f"session start /counsel/warm wrong: {warms}")
+            fails.append(f"session start /fireside/warm wrong: {warms}")
         # Reload mid-session → the prominent recovery sheet (Keep here).
         await _start(chat, page, out, "desktop-2", fails)
-        await _until(page, lambda: page.evaluate("!!localStorage.getItem('alice-chat:counsel-open')"), 8)
+        await _until(page, lambda: page.evaluate("!!localStorage.getItem('alice-chat:fireside-open')"), 8)
         await page.wait_for_timeout(2500)
         await page.reload()
         await chat.locator(".voice-btn.modes").wait_for(state="visible", timeout=10000)
         await _recover_sheet(chat, page, out, "desktop", fails)
-        await chat.locator('.sheet-btn[data-action="counsel-keep"]').click()
-        if await page.evaluate("localStorage.getItem('alice-chat:counsel-open')"):
+        await chat.locator('.sheet-btn[data-action="fireside-keep"]').click()
+        if await page.evaluate("localStorage.getItem('alice-chat:fireside-open')"):
             fails.append("open-session marker left after Keep (recovery)")
         if errors:
             fails.append(f"page errors: {errors[:3]}")
@@ -402,43 +407,43 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
         await _start(chat, page, out, "iphone", fails)
         bar = chat.locator(".table-bar")
         await _until(page, lambda: _n_prompts(conv_dir, n0 + 1), 8)
-        await _until(page, lambda: count_ge(chat.locator(".chat-bubble.alice", has_text="Welcome, Jason"), 1), 10)
+        await _until(page, lambda: count_ge(chat.locator(".chat-bubble.alice", has_text="Welcome, Pat"), 1), 10)
         await _until(page, lambda: vvm.counter_ge(counter, 5), PERIOD_S * 2 + 6)
         await page.wait_for_timeout(1000)
-        await _layout_ok(page, chat, "iphone counsel", fails)
-        await _shot(page, out, "counsel-listening-iphone")
+        await _layout_ok(page, chat, "iphone fireside", fails)
+        await _shot(page, out, "fireside-listening-iphone")
         await bar.locator(".table-end").click()
         await _until(page, lambda: _n_prompts(conv_dir, n0 + 2), 8)
-        await _until(page, lambda: chat.locator('.sheet-btn[data-action="counsel-save"]').is_visible(), 3)
-        await _shot(page, out, "counsel-close-sheet-iphone")
-        await chat.locator('.sheet-btn[data-action="counsel-save"]').click()
-        if not await _until(page, lambda: chat.locator('.sheet-btn[data-action="counsel-keep"]').is_visible(), 25):
+        await _until(page, lambda: chat.locator('.sheet-btn[data-action="fireside-save"]').is_visible(), 3)
+        await _shot(page, out, "fireside-close-sheet-iphone")
+        await chat.locator('.sheet-btn[data-action="fireside-save"]').click()
+        if not await _until(page, lambda: chat.locator('.sheet-btn[data-action="fireside-keep"]').is_visible(), 25):
             fails.append("iphone: no 'Keep in chat' after saving")
         ps = _prompts(conv_dir)[-1]
-        if "[counsel: save" not in ps or "explicitly asked to save" not in ps:
+        if "[fireside: save" not in ps or "explicitly asked to save" not in ps:
             fails.append(f"iphone: save prompt wrong {ps[:160]!r}")
-        await _shot(page, out, "counsel-saved-iphone")
-        await chat.locator('.sheet-btn[data-action="counsel-keep"]').click()
-        if await chat.locator(".chat-bubble.counsel").count() < 2:
+        await _shot(page, out, "fireside-saved-iphone")
+        await chat.locator('.sheet-btn[data-action="fireside-keep"]').click()
+        if await chat.locator(".chat-bubble.fireside").count() < 2:
             fails.append("iphone: kept session's rows missing")
-        if await page.evaluate("localStorage.getItem('alice-chat:counsel-open')"):
+        if await page.evaluate("localStorage.getItem('alice-chat:fireside-open')"):
             fails.append("iphone: open-session marker left after Keep")
         # Reload mid-session → offered to discard it.
         await _start(chat, page, out, "iphone-2", fails)
-        await _until(page, lambda: page.evaluate("!!localStorage.getItem('alice-chat:counsel-open')"), 8)
+        await _until(page, lambda: page.evaluate("!!localStorage.getItem('alice-chat:fireside-open')"), 8)
         await page.wait_for_timeout(2500)
         await page.reload()
         await chat.locator(".voice-btn.modes").wait_for(state="visible", timeout=10000)
         await _recover_sheet(chat, page, out, "iphone", fails)
         n_rw = len(_rewinds(conv_dir))
-        await chat.locator('.sheet-btn[data-action="counsel-discard"]').click()
+        await chat.locator('.sheet-btn[data-action="fireside-discard"]').click()
         await _discard_confirm(chat, page, out, "iphone", fails)
         if not await _until(page, lambda: asyncio.sleep(0, len(_rewinds(conv_dir)) > n_rw), 20):
             fails.append("iphone: recovery Discard never rewound")
         if not await _until(page, lambda: page.evaluate(
-                "!localStorage.getItem('alice-chat:counsel-open')"), 10):
+                "!localStorage.getItem('alice-chat:fireside-open')"), 10):
             fails.append("iphone: open-session marker left after recovery Discard")
-        await _shot(page, out, "counsel-recover-discarded-iphone")
+        await _shot(page, out, "fireside-recover-discarded-iphone")
         if errors:
             fails.append(f"iphone page errors: {errors[:3]}")
         await browser.close()
@@ -447,19 +452,20 @@ async def run_desktop(base: str, out: Path, wav: Path, conv_dir: Path, llm_calls
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default="/tmp/counsel-shots")
+    ap.add_argument("--out", default="/tmp/fireside-shots")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     os.environ["ALICE_CONSOLE_VOICE"] = "fake"
-    os.environ["FAKE_COUNSEL_REPLIES"] = json.dumps(REPLIES)
+    os.environ["FAKE_FIRESIDE_REPLIES"] = json.dumps(REPLIES)
     llm_calls: list[str] = []
     rows: list[dict] = []
     sends: list[dict] = []
     ports = {"status": vlb.free_port(), "llama": vlb.free_port(), "llm": vlb.free_port()}
     assert vlb.serve(vvc.fake_status_site(rows, sends), ports["status"])
     assert vlb.serve(fake_llm(llm_calls), ports["llm"])
-    extra = {"ALICE_CONSOLE_LLM_PROXY_URL": f"http://127.0.0.1:{ports['llm']}"}
+    extra = {"ALICE_CONSOLE_LLM_PROXY_URL": f"http://127.0.0.1:{ports['llm']}",
+             "ALICE_CONSOLE_FIRESIDE_NAMES": "Pat,Sam"}
     fails: list[str] = []
     with tempfile.TemporaryDirectory() as td:
         wav = Path(td) / "mic.wav"

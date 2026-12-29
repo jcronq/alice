@@ -303,9 +303,9 @@ def test_relabelling_a_mixed_clip_teaches_no_voiceprint(client):
     assert json.dumps(speaker.load_store()) == before
 
 
-# ─── counselor mode: affect per line, private (no clip kept) ─────────────
+# ─── fireside mode: affect per line, private (no clip kept) ─────────────
 
-def test_counsel_clip_gets_affect_per_line_and_is_not_kept(client, env, monkeypatch):
+def test_fireside_clip_gets_affect_per_line_and_is_not_kept(client, env, monkeypatch):
     gpu = importlib.import_module("backend.gpu_voice")
     calls = []
 
@@ -318,7 +318,7 @@ def test_counsel_clip_gets_affect_per_line_and_is_not_kept(client, env, monkeypa
     enroll(client, "jason", 220)
     enroll(client, "katie", 1430)
     x = np.concatenate([sig(220, 2.0), np.zeros(int(0.6 * R), "float32"), sig(1430, 2.0)])
-    j = say(client, x, mode="counsel")
+    j = say(client, x, mode="fireside")
     lines = j["text"].split("\n")
     assert len(lines) == 2 and len(j["affect"]) == 2
     a, b = j["affect"]
@@ -331,7 +331,20 @@ def test_counsel_clip_gets_affect_per_line_and_is_not_kept(client, env, monkeypa
     assert "affect" not in j2 and j2.get("clip_id")
 
 
-def test_counsel_affect_survives_ser_down(client, env, monkeypatch):
+@pytest.mark.parametrize("mode", ["fireside", "call", "unheardof"])
+def test_private_clips_leave_nothing_behind(client, env, mode):
+    """No clip, no text and no voice cluster, also for a mode this version
+    doesn't know (a page still open from another version)."""
+    x = np.concatenate([sig(220, 2.0), np.zeros(int(0.6 * R), "float32"), sig(1430, 2.0)])
+    before = {p.relative_to(env): p.read_bytes() for p in env.rglob("*") if p.is_file()}
+    j = say(client, x, mode=mode)
+    assert j["text"] and "clip_id" not in j
+    after = {p.relative_to(env): p.read_bytes() for p in env.rglob("*") if p.is_file()}
+    assert after == before
+    assert say(client, x, mode="table").get("clip_id")      # the check can tell
+
+
+def test_fireside_affect_survives_ser_down(client, env, monkeypatch):
     gpu = importlib.import_module("backend.gpu_voice")
 
     def down(*a, **k):
@@ -339,12 +352,12 @@ def test_counsel_affect_survives_ser_down(client, env, monkeypatch):
 
     monkeypatch.setattr(gpu, "configured", lambda: True)
     monkeypatch.setattr(gpu, "emotion", down)
-    j = say(client, sig(220, 2.0), mode="counsel")
+    j = say(client, sig(220, 2.0), mode="fireside")
     assert j["text"] and len(j["affect"]) == 1
     assert "rms_db" in j["affect"][0] and "a" not in j["affect"][0]
 
 
-def test_counsel_affect_keeps_prosody_on_any_ser_error(client, env, monkeypatch, caplog):
+def test_fireside_affect_keeps_prosody_on_any_ser_error(client, env, monkeypatch, caplog):
     """Live 2026-12-20: "speech emotion skipped ()" — the SER error was
     stringified empty, and non-Unavailable errors dropped prosody too."""
     gpu = importlib.import_module("backend.gpu_voice")
@@ -355,7 +368,7 @@ def test_counsel_affect_keeps_prosody_on_any_ser_error(client, env, monkeypatch,
     monkeypatch.setattr(gpu, "configured", lambda: True)
     monkeypatch.setattr(gpu, "emotion", boom)
     with caplog.at_level("INFO", logger="alice-console.voice"):
-        j = say(client, sig(220, 2.0), mode="counsel")
+        j = say(client, sig(220, 2.0), mode="fireside")
     assert len(j["affect"]) == 1 and "rms_db" in j["affect"][0] and "a" not in j["affect"][0]
     msg = [r.getMessage() for r in caplog.records if "speech emotion skipped" in r.getMessage()]
     assert msg and "RuntimeError" in msg[0]

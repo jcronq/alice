@@ -4,7 +4,7 @@ The quick one (:mod:`.quick`) answers at once. The big one, the normal session i
 Alice's daemon, gets every turn together with what was said in her name, and guides:
 she may say nothing, write the page the quick one goes by, give a hint, or have a
 sentence said (``direct`` on ``bridge.sock``, alice_speaking/call_director.py). To the
-caller they are one person.
+caller they are one person. What isn't about sound in this is in :mod:`.pair`.
 
 What this file decides, so that no prompt has to:
 
@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import quick
 from .answer import Answer, sentences
+from .pair import BROKEN, FIRST_S, MAX_LINES, NOTHING, Pair, Writing, sentences_of
 from .phrases import ELSEWHERE
 from .private import SAID, TEXT_IT, spoken
 
@@ -48,25 +49,17 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("alice-console.calls")
 
-FIRST_S = 2.0                # her first sentence has to be there by then
 STILL_S = 0.7                # …or so long after they finished, if she began before that
 MAX_AHEAD = 8                # so often she begins to answer in the pauses of one turn
 SOUNDS_AHEAD = 2             # sentences
 SAID_S = 1.0                 # so much of an answer has to be heard, or all of it, before it counts
-GAP_S = 3.0                  # …and each one after it this soon after the last
-FAILURES = 2                 # after so many in a row she is left out for a while
-REST_S = 60.0
-HINT_TURNS, HINT_S = 2, 60.0
-MAX_LINES = 80               # of the call so far, for the quick one
 MAX_PAGE = 1500              # characters
 COMPANY_LINES = 10           # of theirs: so many voices are looked at to know who is there
 POLL_S = 0.05
 NOTED_S = 0.5
 AT_S = 2.0                   # how long the chat may take to show a message
-NOTHING = "Sorry, I couldn't find anything out about that."
 OPENED = ("What they said first they said before they had heard why you call. You say that first and your answer "
           "right after it, in one breath: no greeting, nothing said twice, and only a few words if it is answered already.")
-BROKEN = "Sorry, something is broken on my side, so I can't look into that right now."
 
 
 @dataclass(eq=False)
@@ -144,19 +137,15 @@ class To:
     last: Line
 
 
-class Draft:
+class Draft(Writing):
     """An answer she writes. In a pause nobody but the voice, which prepares the first
     sentences, hears of it."""
 
     def __init__(self, duo: "Duo", to: To) -> None:
-        self.to, self.began = to, time.monotonic()
-        self.out: list[quick.Sentence] = []
-        self.news = asyncio.Event()
-        self.times: dict[str, Any] = {}
-        self._duo = duo
+        super().__init__()
+        self.to, self._duo = to, duo
         self._sounds = asyncio.Queue()
-        self.task = asyncio.create_task(self._write())
-        self.task.add_done_callback(self._written)
+        self.start(self._deltas())
         self._voice = asyncio.create_task(self._prepare())
         duo.drafts.add(self)
 
@@ -182,33 +171,21 @@ class Draft:
         self.leave()
         self.task.cancel()
 
-    def ms(self) -> int:
-        return round((time.monotonic() - self.began) * 1000)
-
     def _written(self, task: asyncio.Task) -> None:
-        self.news.set()
         self._duo.drafts.discard(self)
-        if not task.cancelled():
-            task.exception()                   # looked at in Duo._write, or by nobody
+        super()._written(task)
 
-    async def _write(self) -> None:
-        call = self._duo._call
+    def came(self, s: quick.Sentence) -> None:
+        self._sounds.put_nowait(s)
 
-        async def deltas() -> Any:
-            if self.to.known.may_text and spoken(self.to.last.words) == "in":
-                yield TEXT_IT                  # no model decides what is said to that
-                return
-            async for d in call._deps.quick(self._duo._model, quick.prompt(self.to.known), quick.turns_of(self.to.said)):
-                self.times.setdefault("word_ms", self.ms())
-                yield d
-
-        async for s in quick.sentences(deltas()):
-            if s.text:
-                self.times.setdefault("sentence_ms", self.ms())
-            self.out.append(s)
-            self._sounds.put_nowait(s)
-            self.news.set()
-        self.times["all_ms"] = self.ms()
+    async def _deltas(self) -> Any:
+        if self.to.known.may_text and spoken(self.to.last.words) == "in":
+            yield TEXT_IT                      # no model decides what is said to that
+            return
+        async for d in self._duo._call._deps.quick(
+                self._duo._model, quick.prompt(self.to.known), quick.turns_of(self.to.said)):
+            self.times.setdefault("word_ms", self.ms())
+            yield d
 
     async def _prepare(self) -> None:
         """The sound of the first sentences, split as :class:`Answer` will."""
@@ -238,13 +215,12 @@ class Say:
             self.done.set_result({"id": self.id, "why": why, "heard": heard})
 
 
-class Duo:
+class Duo(Pair):
     def __init__(self, call: "Call", model: str) -> None:
-        self._call, self._model = call, model
+        super().__init__(model)
+        self._call = call
         self._about = quick.about(call._deps.about_her())
         self._about_us = ""                    # in private mode: their own page
-        self.page, self._page_at = "", 0.0
-        self._hint, self._hint_after, self._hint_at = "", 0, 0.0
         self.in_chat = False
         self.lines: list[Line] = []
         self.plain: set[int] = set()           # turns the big one answers by herself
@@ -265,7 +241,6 @@ class Duo:
         self._posted_at = 0.0
         self._notes: set[asyncio.Task] = set()
         self._in_chat: set[str] = set()        # her answers that are there, or on their way
-        self._failed, self._rest_until = 0, 0.0
 
     def start(self, first: str) -> None:
         """``first``: what she says when the call begins. Empty: they speak first (``opened``)."""
@@ -300,8 +275,7 @@ class Duo:
         self._throw("private")
         for d in list(self.drafts):
             d.cancel()
-        self.page, self._page_at = "", 0.0
-        self._hint, self._hint_after, self._hint_at = "", 0, 0.0
+        self.forget_guidance()
         self.in_chat, self._about_us = False, ""
         for l in self.lines:
             l.gone |= l.private
@@ -325,7 +299,7 @@ class Duo:
     def ahead(self, text: str, who: dict[str, str]) -> None:
         """They may be done, with these words. She begins to answer, and nobody hears of
         it: :meth:`take` has the answer if that was all, else it is thrown away."""
-        if time.monotonic() < self._rest_until or self._call.ended:
+        if self.rests or self._call.ended:
             return
         line, gone = self._joined(self._line("them", text, who=who))
         to = self._to([*(l for l in self.lines if l not in gone), line])
@@ -453,7 +427,7 @@ class Duo:
     async def _quick(self, line: Line, draft: "Draft | None", times: dict[str, Any]) -> Line | None:
         """Her answer, spoken while she writes it. ``None``: it's up to the big one."""
         call, turn = self._call, line.turn
-        if time.monotonic() < self._rest_until:
+        if self.rests:
             return None
         a = Answer(turn, uuid.uuid4().hex, call._turns.split, lambda raw: self._part(raw, turn),
                    private=call.private)
@@ -487,9 +461,7 @@ class Duo:
         error = None if write.cancelled() else write.exception()
         silent = "QUIET" in reply.marks
         if not a.settled and not a.text.strip() and not silent:
-            self._failed += 1
-            if self._failed >= FAILURES:
-                self._failed, self._rest_until = 0, time.monotonic() + REST_S
+            self.didnt_answer()
             log.warning("calls: the quick one didn't answer turn %d (%s), so the big one does", turn,
                         "too slow" if isinstance(error, TimeoutError) else type(error).__name__ if error else "no words")
             a.settle("cut")
@@ -509,35 +481,12 @@ class Duo:
 
     async def _write(self, a: Answer, draft: "Draft", marks: set[str]) -> None:
         """What she drafts is said, a sentence at a time."""
-        known, n = self.told(), 0
         until = max(draft.began + FIRST_S, time.monotonic() + STILL_S)
-        while True:
-            while n == len(draft.out) and not draft.task.done():
-                draft.news.clear()
-                try:                           # no asyncio.timeout: the console also runs on Python 3.10
-                    await asyncio.wait_for(draft.news.wait(), until - time.monotonic())
-                except asyncio.TimeoutError:   # before 3.11 not the TimeoutError that _quick looks for
-                    raise TimeoutError from None
-            if n == len(draft.out):
-                await draft.task               # raises what went wrong
-                return
-            s = draft.out[n]
-            n += 1
-            if "QUIET" in s.marks:
-                if a.text.strip():             # she has said something: that was it
-                    return
-                if draft.to.known.company:
-                    marks.add("QUIET")
-                    return
-                s = quick.Sentence(s.text, s.marks - {"QUIET"})      # nobody else is there
-                if not s.text and not s.marks:
-                    continue
-            s = quick.check(s, known=known, busy=bool(self.owed))
+        async for s in sentences_of(draft, until, known=self.told(), busy=lambda: bool(self.owed),
+                                    company=draft.to.known.company, said=lambda: a.text):
             marks |= s.marks
             if s.text:
-                if s.text != quick.INSTEAD or quick.INSTEAD not in a.text:
-                    await a.feed(f"{s.text} ")
-                until = time.monotonic() + GAP_S
+                await a.feed(f"{s.text} ")
 
     def told(self) -> list[str]:
         """What she has from the big one."""
@@ -572,8 +521,7 @@ class Duo:
         """``lines``: the call so far. The last one is to be answered."""
         call, now = self._call, time.monotonic()
         lines = [l for l in lines if not l.gone or l is lines[-1]]
-        since_hint = sum(l.by == "them" for l in lines) - self._hint_after
-        hint = self._hint if now - self._hint_at <= HINT_S and since_hint <= HINT_TURNS else ""
+        hint = self.hint(sum(l.by == "them" for l in lines))
         last = lines[-MAX_LINES:]
         since = max((i for i, l in enumerate(last[:-1]) if l.by == "them"), default=0)
         begun = {l.text for l in lines if l.by == "big" and l.broken_off and l.sounded}      # cut off for good
@@ -747,10 +695,9 @@ class Duo:
                 elif void and ("page" in m or "hint" in m):
                     continue
                 elif "page" in m:
-                    self.page, self._page_at = str(m["page"]).strip()[:MAX_PAGE], time.monotonic()
+                    self.take_page(str(m["page"]), MAX_PAGE)
                 elif "hint" in m:
-                    self._hint, self._hint_at = str(m["hint"]).strip()[:300], time.monotonic()
-                    self._hint_after = sum(l.by == "them" and not l.gone for l in self.lines)
+                    self.take_hint(str(m["hint"]), sum(l.by == "them" and not l.gone for l in self.lines))
                 elif "elsewhere" in m:
                     self.in_chat, sorry = True, ELSEWHERE
                 elif "end" in m:

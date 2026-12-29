@@ -1,4 +1,4 @@
-"""Counselor mode session state: voice line on every turn once a speaker's
+"""Fireside mode session state: voice line on every turn once a speaker's
 baseline is met (SER down too), solo (1:1) mode, standing instructions,
 background voices, household-name STT correction. Fakes only."""
 from __future__ import annotations
@@ -20,9 +20,9 @@ try:
 
     main = importlib.import_module("backend.main")
     llm = importlib.import_module("backend.local_llm")
-    cz = importlib.import_module("backend.counselor")
+    cz = importlib.import_module("backend.fireside")
     names = importlib.import_module("backend.names")
-    ev = importlib.import_module("counselor_eval")
+    ev = importlib.import_module("fireside_eval")
 except ImportError as e:
     pytest.skip(f"alice-console deps missing: {e}", allow_module_level=True)
 
@@ -73,15 +73,15 @@ def test_voice_line_once_baseline_met_all_fresh_prosody_only():
 
 def test_voice_route_for_by_name_turns(client):
     lines = [dict(x) for x in _jordan(4)]
-    r = client.post("/api/voice/counsel/voice", json={"lines": lines, "partners": P, "history": []})
+    r = client.post("/api/voice/fireside/voice", json={"lines": lines, "names": P, "history": []})
     assert r.status_code == 200 and r.json()["affect"] == "voices near their usual levels"
-    r = client.post("/api/voice/counsel/voice", json={"lines": [], "partners": P})
+    r = client.post("/api/voice/fireside/voice", json={"lines": [], "names": P})
     assert r.json()["affect"] == ""
 
 
 def test_decide_reports_voice_once_baseline_met(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", down)
-    r = run(cz.decide(_jordan(5, loud_last=True), partners=P, session={"elapsed_s": 5}))
+    r = run(cz.decide(_jordan(5, loud_last=True), names=P, session={"elapsed_s": 5}))
     assert r["affect"].startswith("Jordan: energy +")
 
 
@@ -95,42 +95,42 @@ def _solo(texts, **sess):
 def test_auto_solo_answers_finished_thought_without_name(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", down)
     lines, s = _solo(["I keep putting off the conversation with my boss about the move."])
-    r = run(cz.decide(lines, partners=P, session=s))
+    r = run(cz.decide(lines, names=P, session=s))
     assert r["session"]["mode"] == "solo" and r["action"] == "respond" and r["speak"]
 
 
 def test_solo_mid_thought_holds_until_long_pause(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", down)
     lines, s = _solo(["I keep putting it off because"])
-    assert run(cz.decide(lines, partners=P, session=s))["action"] == "hold"
+    assert run(cz.decide(lines, names=P, session=s))["action"] == "hold"
     s["pause_s"] = 12
-    assert run(cz.decide(lines, partners=P, session=s))["action"] == "respond"
+    assert run(cz.decide(lines, names=P, session=s))["action"] == "respond"
 
 
 def test_auto_solo_needs_20s_and_no_pending_voice(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", down)
     lines, s = _solo(["Work has been a lot lately."], elapsed_s=8)
-    assert run(cz.decide(lines, partners=P, session=s))["session"]["mode"] == "couple"
+    assert run(cz.decide(lines, names=P, session=s))["session"]["mode"] == "group"
     lines, s = _solo(["Work has been a lot lately."])
     s["voices"]["Unrecognized voice"] = {"n": 2, "ms": 8000}    # maybe Kim, not enrolled yet
-    assert run(cz.decide(lines, partners=P, session=s))["session"]["mode"] == "couple"
+    assert run(cz.decide(lines, names=P, session=s))["session"]["mode"] == "group"
 
 
 def test_solo_start_and_marker_flag(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", down)
     lines, s = _solo(["Thanks for listening."], elapsed_s=2, mode="solo")
-    r = run(cz.decide(lines, partners=["Jordan"], session=s))
+    r = run(cz.decide(lines, names=["Jordan"], session=s))
     assert r["session"]["mode"] == "solo" and r["action"] == "respond"
 
 
-def test_second_adult_voice_reverts_to_couple(monkeypatch):
+def test_second_adult_voice_reverts_to_group(monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", down)
     lines = cz.clean_lines([{"speaker": "Jordan", "text": "So that's where I'm at.", "ms": 3000},
                             {"speaker": "Kim", "text": "I'm here too now.", "ms": 2000}])
     s = {"mode": "solo", "instructions": ["solo"], "elapsed_s": 300,
          "voices": {"Jordan": {"n": 20, "ms": 90000}, "Kim": {"n": 1, "ms": 2000}}}
-    r = run(cz.decide(lines, partners=P, session=s))
-    assert r["session"]["mode"] == "couple" and r["action"] == "hold"
+    r = run(cz.decide(lines, names=P, session=s))
+    assert r["session"]["mode"] == "group" and r["action"] == "hold"
 
 
 def test_child_clips_are_background_and_session_stays_solo(monkeypatch):
@@ -144,17 +144,17 @@ def test_child_clips_are_background_and_session_stays_solo(monkeypatch):
                                      "Unrecognized voice 2": {"n": 3, "ms": 2100},
                                      "Unrecognized voice 3": {"n": 2, "ms": 1800},
                                      "Speaker": {"n": 1, "ms": 400}}}
-    r = run(cz.decide(lines, partners=P, session=s))
+    r = run(cz.decide(lines, names=P, session=s))
     assert r["session"]["mode"] == "solo" and r["session"]["people"] == ["Jordan"]
     assert set(r["session"]["background"]) == {"Unrecognized voice 2", "Unrecognized voice 3", "Speaker"}
     # Background talk counts for nobody, and the child's line isn't "a finished thought".
     assert r["talk"]["share"] == {"Jordan": 1.0}
     lines2 = lines + cz.clean_lines([{"speaker": "Unrecognized voice 2", "text": "juice!", "ms": 500,
                                       "fresh": True}])
-    assert run(cz.decide(lines2[-1:], partners=P, session=s))["action"] == "hold"
+    assert run(cz.decide(lines2[-1:], names=P, session=s))["action"] == "hold"
 
 
-def test_unknown_voice_that_keeps_talking_becomes_a_partner():
+def test_unknown_voice_that_keeps_talking_becomes_one_of_the_people():
     ro = cz.roster({"Jordan": {"n": 5, "ms": 20000}, "Unrecognized voice 1": {"n": 4, "ms": 15000}},
                    P, [])
     assert ro["people"] == ["Jordan", "Unrecognized voice 1"] and not ro["background"]
@@ -192,15 +192,15 @@ def test_model_prompt_gets_instructions_and_alice_replies(monkeypatch):
 
     monkeypatch.setattr(cz._llm, "chat", fake)
     lines = ev.expand(["K: You always do this.", "J: That's not true, you never listen."])
-    run(cz.decide(lines, partners=P, session={"instructions": ["active"],
+    run(cz.decide(lines, names=P, session={"instructions": ["active"],
                                               "alice_recent": ["What would help right now?"]}))
-    assert seen and "jump in more" in seen[-1] and "Counselor: What would help right now?" in seen[-1]
+    assert seen and "jump in more" in seen[-1] and "Listener: What would help right now?" in seen[-1]
 
 
 def test_route_returns_session(client, monkeypatch):
     monkeypatch.setattr(cz._llm, "chat", down)
     lines, s = _solo(["That's what has been on my mind."])
-    r = client.post("/api/voice/counsel/decide", json={"lines": lines, "partners": P, "session": s}).json()
+    r = client.post("/api/voice/fireside/decide", json={"lines": lines, "names": P, "session": s}).json()
     assert r["session"]["mode"] == "solo" and r["action"] == "respond"
 
 

@@ -1,8 +1,8 @@
-"""Counselor mode's affect stage: how things are being said, not just what.
+"""Fireside mode's affect stage: how things are being said, not just what.
 
 Two parts:
 
-1. ``prosody`` (in /transcribe, counselor clips only; numpy, CPU, a few ms):
+1. ``prosody`` (in /transcribe, fireside clips only; numpy, CPU, a few ms):
    per diarized turn, RMS energy (dBFS over active frames), F0 median and
    range (autocorrelation pitch, 70–400 Hz, semitones p10→p90), speech rate
    (words / s) and the gap before it (a cut-in is a turn that starts < 0.15 s
@@ -27,7 +27,7 @@ Two parts:
    (from the baseline too) and the line says "laughed" instead, with a soft
    guess at the kind (amused, nervous, wry, polite) from the subtype, the
    length and the words around it. The guess is a hint for Alice, never a
-   label for the couple.
+   label for the people talking.
 """
 from __future__ import annotations
 
@@ -168,7 +168,7 @@ def _masked(af: dict[str, Any]) -> dict[str, Any]:
 def laugh_read(af: dict[str, Any], text: str = "", before: str = "", other: str = "") -> str:
     """One soft phrase for a laugh: "laughed — sounds genuinely amused",
     "maybe laughed — maybe nervous or awkward"… from the subtype scores, its length and the words
-    (``text``: the turn; ``before``: the other partner's line just before it,
+    (``text``: the turn; ``before``: the other person's line just before it,
     ``other``: their name). A hint, not a verdict."""
     p = af.get("laugh") or 0.0
     verb = "laughed" if p >= LAUGH_SURE else "maybe laughed"
@@ -208,13 +208,13 @@ def _med(xs: list[float]) -> float | None:
     return float(np.median(xs)) if xs else None
 
 
-def baselines(history: list[dict[str, Any]], partners: list[str]) -> dict[str, dict[str, float]]:
-    """Per partner: median of each feature over their earlier utterances
-    (only partners with ≥ BASE_MIN of them)."""
+def baselines(history: list[dict[str, Any]], names: list[str]) -> dict[str, dict[str, float]]:
+    """Per person: median of each feature over their earlier utterances
+    (only people with ≥ BASE_MIN of them)."""
     out: dict[str, dict[str, float]] = {}
-    for p in partners:
+    for p in names:
         rows = [_masked(h["affect"]) for h in history
-                if h.get("affect") and _who(h.get("speaker"), partners) == p]
+                if h.get("affect") and _who(h.get("speaker"), names) == p]
         if len(rows) < BASE_MIN:
             continue
         out[p] = {k: m for k in FEATS if (m := _med([r.get(k) for r in rows])) is not None}
@@ -222,28 +222,28 @@ def baselines(history: list[dict[str, Any]], partners: list[str]) -> dict[str, d
     return out
 
 
-def _who(speaker: Any, partners: list[str]) -> str | None:
+def _who(speaker: Any, names: list[str]) -> str | None:
     s = str(speaker or "")
     if "overlap" in s.lower() and "(" in s and not s.split("(")[0].strip():
         return None
     base = s.split("(")[0].strip().rstrip("?").strip().lower()
-    return next((p for p in partners if p.lower() == base), None)
+    return next((p for p in names if p.lower() == base), None)
 
 
 def summarize(fresh: list[dict[str, Any]], history: list[dict[str, Any]],
-              partners: list[str]) -> dict[str, Any]:
+              names: list[str]) -> dict[str, Any]:
     """Fresh lines (each with optional ``affect``) read against each speaker's
     baseline from ``history`` → {per, flags, text}."""
-    base = baselines(history, partners)
+    base = baselines(history, names)
     early: set[str] = set()   # baseline from their own earlier fresh lines: read the newest one
     # Early in a session (or a long stretch Alice hasn't spoken into) every
     # utterance is still "fresh": fall back to the speaker's own earlier
     # fresh lines, so the baseline is met once they've spoken BASE_MIN times
     # before the newest one.
-    for p in partners:
+    for p in names:
         if p in base:
             continue
-        mine = [l for l in fresh if l.get("affect") and _who(l.get("speaker"), partners) == p]
+        mine = [l for l in fresh if l.get("affect") and _who(l.get("speaker"), names) == p]
         b = baselines(history + mine[:-1], [p]) if len(mine) >= 2 else {}
         if p in b:
             base[p] = b[p]
@@ -253,23 +253,23 @@ def summarize(fresh: list[dict[str, Any]], history: list[dict[str, Any]],
     for i, l in enumerate(fresh):
         af = l.get("affect")
         if af and af.get("gap") is not None and af["gap"] < CUT_IN_S and i > 0 \
-                and _who(fresh[i - 1].get("speaker"), partners) != _who(l.get("speaker"), partners):
+                and _who(fresh[i - 1].get("speaker"), names) != _who(l.get("speaker"), names):
             cut_ins += 1
-    # Laughs in the window, per partner: the newest one is read in context.
+    # Laughs in the window, per person: the newest one is read in context.
     laughs: dict[str, dict[str, Any]] = {}
     for i, l in enumerate(fresh):
-        p = _who(l.get("speaker"), partners)
+        p = _who(l.get("speaker"), names)
         if p is None or not laughed(l.get("affect")):
             continue
         prev = fresh[i - 1] if i > 0 else None
-        po = _who(prev.get("speaker"), partners) if prev else None
+        po = _who(prev.get("speaker"), names) if prev else None
         before, other = (str(prev.get("text") or ""), po) if prev and po and po != p else ("", "")
         n = laughs.get(p, {}).get("n", 0) + 1
         laughs[p] = {"n": n, "p": l["affect"]["laugh"],
                      "read": laugh_read(l["affect"], str(l.get("text") or ""), before, other)}
-    for p in partners:
+    for p in names:
         rows = [_masked(l["affect"]) for l in fresh
-                if l.get("affect") and _who(l.get("speaker"), partners) == p]
+                if l.get("affect") and _who(l.get("speaker"), names) == p]
         if p in early:
             rows = rows[-1:]
         b = base.get(p)
@@ -321,21 +321,21 @@ def summarize(fresh: list[dict[str, Any]], history: list[dict[str, Any]],
         and any(d["elevated"] for d in per.values()),
         "withdrawn": [p for p, d in per.items() if d["withdrawn"] and not d["elevated"]],
         "upset": [p for p, d in per.items() if d["upset"]],
-        "laughed": [p for p in partners if p in laughs],
-        "shared_laugh": len(partners) >= 2 and sum(1 for p in partners if p in laughs) >= 2,
+        "laughed": [p for p in names if p in laughs],
+        "shared_laugh": len(names) >= 2 and sum(1 for p in names if p in laughs) >= 2,
         "cut_ins": cut_ins,
         "baseline": sorted(base),
     }
-    return {"per": per, "flags": flags, "text": _text(per, flags, partners, base)}
+    return {"per": per, "flags": flags, "text": _text(per, flags, names, base)}
 
 
 def _sign(x: float, unit: str) -> str:
     return f"{'+' if x >= 0 else '−'}{abs(x):g}{unit}"
 
 
-def _text(per, flags, partners, base) -> str:
+def _text(per, flags, names, base) -> str:
     parts = []
-    for p in partners:
+    for p in names:
         d = per.get(p)
         if not d:
             continue
@@ -378,6 +378,6 @@ def _text(per, flags, partners, base) -> str:
     if flags["cut_ins"] >= 2:
         parts.append(f"{flags['cut_ins']} quick cut-ins")
     if not parts:
-        known = [p for p in partners if p in base]
+        known = [p for p in names if p in base]
         return "voices near their usual levels" if known else ""
     return "; ".join(parts)

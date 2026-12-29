@@ -16,7 +16,7 @@ from typing import Any, Collection, Iterator, Optional, Union
 
 from alice_speaking._dispatch import _chat_surface_thread, _is_chat_surface
 from alice_speaking.internal.chat_inject import INJECT_KEY
-from alice_speaking.retrieval.cue_query import SHARED_VOICE_MODES
+from alice_speaking.retrieval.cue_query import is_shared_mode
 
 _STARTS = {"signal_turn_start": "signal", "surface_dispatch": "console"}
 _ENDS = {"signal_turn_end", "surface_turn_end"}
@@ -164,7 +164,7 @@ class TurnReader:
             if speaker not in ("unknown", "multiple") and not speaker.startswith("unconfirmed"):
                 return None  # somebody else's
             left_out = "voice not recognised as his alone"
-        elif voice_mode in SHARED_VOICE_MODES:
+        elif is_shared_mode(voice_mode):
             left_out = "said with others in the room"
         self.messages.append(Message(row["turn_id"], 1, at, left_out))
         if left_out:

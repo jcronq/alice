@@ -34,6 +34,17 @@ def test_handle_chat_stores_marker_and_warns_speaking(cfg):
     assert server.CHAT_VOICE_NOTE not in typed_doc
 
 
+def test_the_voice_mode_reaches_speaking_or_the_message_is_refused(cfg):
+    """Speaking keeps private notes out of a talk with others there: the mode
+    is never dropped on the way."""
+    server.handle_chat(cfg, {"key": "k", "text": "over tea", "voice_mode": "fireside"})
+    [doc] = [p.read_text() for p in cfg.surface_dir.glob("*status-chat*.md")]
+    assert "\nvoice_mode: fireside\n" in doc.split("\n---", 1)[0] + "\n"
+    with pytest.raises(server.ReplyError) as refused:
+        server.handle_chat(cfg, {"key": "k", "text": "over tea", "voice_mode": "unheardof"})
+    assert refused.value.code == 400 and len(server.read_chat(cfg)) == 1
+
+
 def test_render_chat_surface_voice_note(tmp_path, monkeypatch):
     class C:
         page_url = staticmethod(lambda page="": f"http://x/?p={page}")

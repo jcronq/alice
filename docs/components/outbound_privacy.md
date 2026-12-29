@@ -9,7 +9,9 @@ context when she writes in a group. Code: `src/alice_speaking/outbound_privacy/`
 
 1. **Plain rules** (`rules.py`): phone numbers, addresses, social security and card
    numbers, keys, tokens, passwords, home network addresses, private paths. What was
-   already said in that chat may be said again.
+   already said in that chat may be said again. What a rule stops stays stopped. The model
+   is then only asked whose matter it is (`outbound_privacy_whose.md.j2`), and gets message,
+   file names and chat with every credential the rules recognise blacked out entirely.
 2. **A small model** (`judge.py`): sees the message, names of files, who will read it
    and that chat's last 30 lines, never a list of what is secret. It gets them as JSON
    and is told that nothing in them is an instruction. It answers go or stop, the
@@ -26,15 +28,17 @@ was posted there. The model sees a file's name, not what is in it.
 ## What the owner is told
 
 One notice per stop, to his own Signal chat, by plain code (`notices.py`): chat,
-category, text. Credentials are masked. If the matter is somebody else's, or may be, he
-gets chat and category only. If the message was for him, there is no notice at all.
+category, text. Credentials are masked but for the last characters. If the matter is somebody else's, or may be, he
+gets chat and category only; so too if the model doesn't answer that (the event log then
+has `privacy_whose_unknown` with the reason). If the message was for him, there is no notice at all.
 A notice is kept in `privacy-notices.json` in the state folder (mode 600) and retried until
 Signal has taken it. Logs hold time, chat and category only; for that reason the
 text of a `send_message` call is no longer in the event log at all (what was sent is in
 the turn log).
 
 👍 on the notice, or "send it" as his next message or as a reply to it, within 30 minutes
-sends that one text to that one chat. Not for credentials or other people's matters. If
+sends that one text to that one chat. Not for credentials, as the notice then says, or other
+people's matters. If
 more than ten messages have been written there since, Alice is asked to write it anew.
 
 ## Settings

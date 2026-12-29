@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Score the counselor speak/hold decider (backend/counselor.py) against the
-labeled windows in tests/fixtures/counselor_eval.json.
+"""Score the fireside speak/hold decider (backend/fireside.py) against the
+labeled windows in tests/fixtures/fireside_eval.json.
 
     # heuristic only (no model; what happens when the proxy is down):
-    python3 apps/alice-console/scripts/counselor_eval.py --heuristic
+    python3 apps/alice-console/scripts/fireside_eval.py --heuristic
     # the real local fast model via alice-llm-proxy — ONE sequential pass:
     ALICE_CONSOLE_LLM_PROXY_URL=http://10.20.30.177:4100 \\
-    ALICE_CONSOLE_LITELLM_MASTER_KEY=… python3 apps/alice-console/scripts/counselor_eval.py
+    ALICE_CONSOLE_LITELLM_MASTER_KEY=… python3 apps/alice-console/scripts/fireside_eval.py
 
 "speak" = any action but hold. A false intervention (speak on a hold case)
 is the costly error; the decider is tuned for speak-precision (= hold
@@ -25,17 +25,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "apps" / "alice-console"))
-FIXTURE = ROOT / "tests" / "fixtures" / "counselor_eval.json"
+FIXTURE = ROOT / "tests" / "fixtures" / "fireside_eval.json"
 
-from backend import counselor, local_llm  # noqa: E402
+from backend import fireside, local_llm  # noqa: E402
 
-# Fictional partners: must match "partners" in the fixture.
+# Fictional names: must match "names" in the fixture.
 _WHO = {"J": "Jordan", "K": "Kim", "O": "(overlapping)"}
 
 
 def load(path: Path = FIXTURE) -> tuple[list[str], list[dict]]:
     d = json.loads(path.read_text())
-    return d["partners"], d["cases"]
+    return d["names"], d["cases"]
 
 
 def expand(raw_lines: list) -> list[dict]:
@@ -51,7 +51,7 @@ def expand(raw_lines: list) -> list[dict]:
         text = text.removesuffix(" [loud]")
         out.append({"speaker": _WHO.get(who, who), "text": text, "loud": loud, "fresh": fresh,
                     "affect": af})
-    return counselor.clean_lines(out)
+    return fireside.clean_lines(out)
 
 
 # Deterministic jitter around a speaker's usual values: their earlier
@@ -70,11 +70,11 @@ def history(baseline: dict | None) -> list[dict]:
     return out
 
 
-async def run_case(case: dict, partners: list[str], *, use_model: bool) -> dict:
+async def run_case(case: dict, names: list[str], *, use_model: bool) -> dict:
     lines = expand(case["lines"])
     t0 = time.monotonic()
-    r = await counselor.decide(
-        lines, partners=partners, fresh_from=counselor.first_fresh(lines),
+    r = await fireside.decide(
+        lines, names=names, fresh_from=fireside.first_fresh(lines),
         since_last_s=case.get("since_last_s"), interventions=case.get("interventions", 0),
         quiet_s=case.get("quiet_s", 0.0), use_model=use_model,
         history=history(case.get("baseline")), session=case.get("session"))
@@ -103,14 +103,14 @@ def score(rows: list[tuple[dict, dict]]) -> dict:
 
 
 async def main_async(args) -> int:
-    partners, cases = load()
+    names, cases = load()
     use_model = not args.heuristic
     if use_model:
         local_llm.configure(os.environ.get("ALICE_CONSOLE_LLM_PROXY_URL", ""),
                             os.environ.get("ALICE_CONSOLE_LITELLM_MASTER_KEY", ""))
     rows = []
     for c in cases:                      # strictly sequential: one call at a time
-        rows.append((c, await run_case(c, partners, use_model=use_model)))
+        rows.append((c, await run_case(c, names, use_model=use_model)))
     print(f"| case | label | decision | via | ok | why |")
     print("|---|---|---|---|---|---|")
     for c, r in rows:

@@ -54,6 +54,8 @@ _SPEAKING_ID = re.compile(r"^(speaking-(?:private-)?send-\d+|send-\d+)$")
 # A notice of the privacy check quotes what was stopped: never logged.
 _PRIVATE_ID = re.compile(r"^speaking-private-send-\d+$")
 
+NOTICE = "(privacy notice)"
+
 # Best-effort client → source labels for known senders.
 _KNOWN_CLIENTS = {
     "10.20.30.228": "apartment-home-assistant",
@@ -125,7 +127,7 @@ def records_from_rpc(
             "client": client,
             "recipients": [str(r) for r in recipients],
             "group_id": params.get("groupId"),
-            "message": "(privacy notice)"
+            "message": NOTICE
             if _PRIVATE_ID.match(str(rid))
             else params.get("message") or "",
             "attachments": len(params.get("attachments") or []),

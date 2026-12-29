@@ -4683,13 +4683,16 @@ _REPLY_META: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar("re
 #: Speaking lowers its thinking level for these turns. Typed chat and
 #: push-to-talk carry none.
 _VOICE_MODE: contextvars.ContextVar[str | None] = contextvars.ContextVar("voice_mode", default=None)
-VOICE_MODES = ("conversation", "table", "counselor")
+VOICE_MODES = ("conversation", "table", "fireside")
 
 
 def _voice_mode(raw: Any) -> str | None:
-    """The client's ``voice_mode`` field if it's a known open-mic mode, else None."""
+    """The client's open-mic mode, None without one. A mode this version doesn't
+    know (a page still open from another version) counts as ``fireside``, where
+    others are in the room: dropping it would pass the words off as the owner's
+    own message."""
     v = str(raw or "").strip().lower()
-    return v if v in VOICE_MODES else None
+    return None if not v else v if v in VOICE_MODES else "fireside"
 
 
 # Conversation mode: he spoke while she was thinking or answering. What of his
@@ -6647,11 +6650,11 @@ app.include_router(_clusters.relabel_router, dependencies=[Depends(require_sessi
 from . import local_llm as _local_llm  # noqa: E402
 from . import table_mode as _table_mode  # noqa: E402
 from . import transcripts as _transcripts  # noqa: E402
-from . import counselor as _counselor  # noqa: E402
+from . import fireside as _fireside  # noqa: E402
 
 _local_llm.configure(LLM_PROXY_URL, LITELLM_MASTER_KEY)
 app.include_router(_table_mode.router, dependencies=[Depends(require_session)])
-app.include_router(_counselor.router, dependencies=[Depends(require_session)])
+app.include_router(_fireside.router, dependencies=[Depends(require_session)])
 app.include_router(_transcripts.router, dependencies=[Depends(require_session)])
 
 # Primary nav: Tasks / Activity (status-site Overview tiers) / Pages / About-you / usage.
@@ -6757,11 +6760,19 @@ async def _quick_known() -> bool:
     return r.status_code == 200 and r.json().get("quick") is True
 
 
-def _public_soul_page() -> str:
+def _soul_page(name: str) -> str:
     try:
-        return (ALICE_MIND / "soul/public.md").read_text(encoding="utf-8")
+        return (ALICE_MIND / "soul" / name).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return ""
+
+
+def _core_soul_page() -> str:
+    return _soul_page("core.md")
+
+
+def _public_soul_page() -> str:
+    return _soul_page("public.md")
 
 
 def _own_soul_page(person: str) -> str:
@@ -6814,3 +6825,27 @@ async def _stop_calls() -> None:
         _CALLS_TASK.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await _CALLS_TASK
+
+
+# A text conversation for local apps (backend/text_talk/). Does nothing until Alice's
+# settings name a socket and somebody who may. The folder: as with CALLS_DIR.
+TEXT_DIR = Path(d).expanduser() if (d := os.environ.get("ALICE_CONSOLE_TEXT_DIR")) else None
+_TEXT_TASK: asyncio.Task | None = None
+
+
+@app.on_event("startup")
+async def _start_text_talk() -> None:
+    global _TEXT_TASK
+    if TEXT_DIR is not None:
+        from .text_talk.door import Door
+        from .text_talk.talk import Deps
+
+        _TEXT_TASK = asyncio.create_task(Door(TEXT_DIR, Deps(about_us=_own_soul_page, core=_core_soul_page)).run())
+
+
+@app.on_event("shutdown")
+async def _stop_text_talk() -> None:
+    if _TEXT_TASK is not None:
+        _TEXT_TASK.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _TEXT_TASK
