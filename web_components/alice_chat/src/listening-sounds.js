@@ -22,18 +22,19 @@
 //  - "Mm-hm" can be heard as a yes, so only plain telling gets one. A question, a request,
 //    a judgement, anything with a risk: at most a level "mm". Something sad: nothing but the
 //    breath before her answer, for SAD_MS.
-//  - One known person: silent until voice ID is sure of somebody they are for, and for good
-//    once it hears anybody else.
+//  - One known person: silent until voice ID names somebody they are for ("probably" is enough
+//    to begin), and for good once it hears anybody else.
 
 // Numbers from studies of people: a sound comes in a pause of 400 ms after 1 s of speech, and
 // one listener makes one every 14 s (Truong, Poppe & Heylen 2010); most are under half a second
-// (Edlund et al. 2010). She stays below that on purpose.
+// (Edlund et al. 2010). People talk to her in short stretches, so she needn't wait for a long one:
+// in recorded speech the pauses after 1.5 s were no more often the end than those after 4 s.
 export const LS_PAUSE_MS = [500, 1100];   // the pause so far, when the sound reaches him
-export const LS_SPEECH_MS = 4000;         // he has been speaking for this long since his turn, or her last sound, began
-export const LS_WORDS = 8;                // …and so many words
-export const LS_GAP_MS = 15000;           // between two hums while he talks
+export const LS_SPEECH_MS = 1500;         // he has been speaking for this long since his turn, or her last sound, began
+export const LS_WORDS = 4;                // …and so many words
+export const LS_GAP_MS = 10000;           // between two hums while he talks
 export const LS_ANY_GAP_MS = 1500;        // between any two sounds
-export const LS_PER_MINUTE = 4;           // of all kinds
+export const LS_PER_MINUTE = 4;           // hums while he talks; and nothing before an answer if there were so many of any kind
 export const LS_THINK_MS = [600, 2500];   // "hm": so long after his message went out, if there is no answer yet
 export const LS_OH_GAP_MS = 5 * 60000;    // between two "oh": more often it is a habit, not surprise
 export const LS_WARM_MS = 2000;           // the echo canceller needs to have heard her this long
@@ -45,7 +46,12 @@ export const LS_STILL_DB = 10;            // a pause is one while nothing is so 
 const GOES_ON = new Set(("and but because cause which plus while although " +
   "the a an to of with for from at into my your his her our their as than very " +
   "i i'm we we're they they're he she it's you're if when where what who whether " +
-  "is are was were be been am has had just").split(" "));
+  "is are was were be been am has had just every gonna that's there's here's he's she's who's what's " +
+  "i've we've you've they've i'll we'll you'll they'll he'll she'll i'd we'd they'd").split(" "));
+// "On", "in" and the like end a sentence more often than not ("turn it on"), but seldom after a
+// verb like "reading". Not these: "come on", "it's going on", "she is moving in", "what I was reading about".
+const READING_ABOUT = /\b(?!(?:go|com|hold|hang|carry|mov|turn|switch|putt|keep|leav|bring|logg|plugg|sign|look|walk|runn|try)ing\b)[a-z]{2,}ing (?:on|in|about|by|through|around|over|under|between|without)[,"')]*$/i;
+const ABOUT_THAT = /\b(?:what|which|who|that|things?|stuff|one)(?: [a-z']+){0,6}[,"')]*$/i;
 // Do his words so far plainly go on? Only if the last one is a word hardly any sentence ends on.
 // In recorded meetings people hum mostly after a finished sentence (three of four), but there a
 // third of the pauses turned out to be the end of what he had to say. Half as often they do it
@@ -53,7 +59,7 @@ const GOES_ON = new Set(("and but because cause which plus while although " +
 export function lsGoesOn(text) {
   const t = String(text || "").trim().replace(/\u2019/g, "'");
   const last = (/([a-z']+)[,"')]*$/i.exec(t) || [])[1];
-  return !!last && GOES_ON.has(last.toLowerCase());
+  return !!last && (GOES_ON.has(last.toLowerCase()) || (READING_ABOUT.test(t) && !ABOUT_THAT.test(t)));
 }
 
 const re = (words) => new RegExp(`\\b(?:${words.trim().split(/\s*\n\s*|\s*\|\s*/).join("|")})\\b`, "i");
@@ -162,6 +168,9 @@ export function lsGoodNews(text) {
     && OH_REST.test(rest.trimEnd()) && after.every(c => OH_AFTER.test(c.trim()));
 }
 
+// Made while he talks: the others come before an answer.
+const inHisTalk = (p) => p.kind === "mm-hm" || p.kind === "mm";
+
 // What to do now. ``v``:
 //   now, off (why there are none at all, or ""), warmSince (when he first heard her),
 //   played [{at, kind}], sadAt
@@ -177,7 +186,7 @@ export function lsDecide(v) {
   if (v.warmSince == null || v.now - v.warmSince < LS_WARM_MS) return no("echo canceller not ready");
   const last = v.played[v.played.length - 1];
   if (last && v.now - last.at < LS_ANY_GAP_MS) return no("just made one");
-  if (v.played.filter(p => v.now - p.at < 60000).length >= LS_PER_MINUTE) return no("enough for this minute");
+  if (v.played.filter(p => v.now - p.at < 60000 && (v.turn === "over" || inHisTalk(p))).length >= LS_PER_MINUTE) return no("enough for this minute");
   const sad = v.sadAt != null && v.now - v.sadAt < LS_SAD_MS;
   if (v.turn === "over") {
     const t = v.now - v.overAt;
@@ -190,7 +199,7 @@ export function lsDecide(v) {
   if (v.turn !== "open") return no("nobody talks");
   if (v.pauseMs < LS_PAUSE_MS[0] || v.pauseMs > LS_PAUSE_MS[1]) return no("no short pause");
   if (v.speechMs < LS_SPEECH_MS || v.words < LS_WORDS) return no("he has only begun");
-  if (v.played.some(p => v.now - p.at < LS_GAP_MS && p.kind !== "breath")) return no("too soon");
+  if (v.played.some(p => v.now - p.at < LS_GAP_MS && inHisTalk(p))) return no("too soon");
   if (!v.complete) return no("last words not known yet");
   if (!lsGoesOn(v.text)) return no("may be finished");
   const tone = sad ? "sad" : lsTone(v.text);
@@ -258,7 +267,8 @@ export class ListeningSounds {
   // Whose voice was that? (tmSpeakerOf)
   who({speaker, confidence}) {
     if (this.off === "another voice" || this.off === "echo") return;
-    if (this._people.has(speaker)) { if (confidence === "high") this.off = ""; return; }
+    // It is his own console, so "probably him" will do at the start. After a voice nobody knows it won't.
+    if (this._people.has(speaker)) { if (confidence === "high" || this.off === "nobody recognised yet") this.off = ""; return; }
     if (!speaker || speaker === "short") return;             // too little to tell
     this.off = speaker === "unknown" ? "nobody recognised" : "another voice";
   }
