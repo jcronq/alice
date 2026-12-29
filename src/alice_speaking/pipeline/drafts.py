@@ -81,6 +81,7 @@ import time
 import uuid
 from typing import Any, Callable, Optional
 
+from core import send_log
 from core.kernel import NullHandler, StreamDelta
 
 from .trace_redact import preview, redact_text, truncate
@@ -615,7 +616,7 @@ class DraftStreamer(NullHandler):
             "tool",
             sid,
             name=str(name or "tool")[:TRACE_NAME_CAP],
-            input=preview(input, TRACE_INPUT_CAP),
+            input=preview(send_log.tool_input(name, input), TRACE_INPUT_CAP),
         )
         if step is not None:
             await self._push_step(step)
@@ -624,7 +625,7 @@ class DraftStreamer(NullHandler):
         step = self._steps.get(f"tc:{tool_use_id}")
         if step is None:
             return
-        step["result"] = preview(content, TRACE_RESULT_CAP)
+        step["result"] = preview(send_log.tool_result(content), TRACE_RESULT_CAP)
         step["state"] = "error" if is_error else "done"
         step["ended"] = round(self._wall(), 3)
         await self._push_step(step)

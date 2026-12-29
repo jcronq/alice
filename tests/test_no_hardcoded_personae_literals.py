@@ -83,6 +83,13 @@ ALLOWLIST_FILES: frozenset[str] = frozenset(
         # back through personae substitution. Routes through the
         # alice-litellm proxy to ``qwen-local`` by default.
         "alice_speaking/infra/face_caption.py",
+        # The privacy check: "owner" is one of the model's three answers to
+        # "whose matter is it", and a word in notices. Names come from the
+        # personae; the literals are the last resort. The eval uses invented
+        # people and that same vocabulary.
+        "alice_speaking/outbound_privacy/guard.py",
+        "alice_speaking/outbound_privacy/judge.py",
+        "eval/outbound_privacy.py",
     }
 )
 

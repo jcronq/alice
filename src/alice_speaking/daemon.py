@@ -95,6 +95,7 @@ from .internal import (
 from .pipeline import compaction as compaction_module
 from .pipeline.dedup import DedupStore
 from .pipeline.drafts import persist_reply_attachments
+from .outbound_privacy import PrivacyGuard
 from .pipeline.outbox import OutboxRouter
 from .pipeline.quiet_hours import QuietQueue, is_quiet_hours
 from .pipeline.quiet_queue_runner import QuietQueueRunner
@@ -447,6 +448,9 @@ class SpeakingDaemon:
         # transport. None outside of a turn or for surface/emergency
         # turns where there's no inbound channel.
         self._current_reply_channel: Optional[ChannelRef] = None
+        # What the person of this turn wrote, for the privacy check: the turn
+        # log only has it once the turn is over.
+        self._turn_inbound: list[str] = []
         # Tool gate for an in-flight Signal GROUP turn (None otherwise).
         # Set/cleared by ``_dispatch.handle_signal``; enforced in
         # ``_pretooluse_hook`` (every tool) and ``_send_message``.
@@ -810,6 +814,13 @@ class SpeakingDaemon:
             idle_flush_source=self._idle_flush_source,
         )
         self._registry.register_internal(self._calls.minutes)
+        # Reads what others will read before it goes out (outbound_privacy).
+        self.privacy = PrivacyGuard(
+            self,
+            path=cfg.state_dir / "privacy-notices.json",
+            send_notice=self._send_privacy_notice,
+            surface_dir=cfg.mind_dir / "inner" / "surface",
+        )
         # Phase 6a of plan 01: outbound dispatch + quiet-queue
         # routing + canonical send-event emission live in
         # :class:`OutboxRouter`. Daemon's ``_send_message`` becomes
@@ -830,6 +841,7 @@ class SpeakingDaemon:
             events=self.events,
             quiet_queue=self.quiet_queue,
             speaking_cfg=cfg.speaking,
+            check=self.privacy.check,
         )
         # Phase 2a of plan 01 introduced a second consumer (Signal's
         # per-transport batch loop runs alongside the main consumer).
@@ -1080,6 +1092,11 @@ class SpeakingDaemon:
             prompt = _with_unseen_group_context(self, prompt)
         self._turn_reacted_ts = None
         self._turn_rang_them = False
+        privacy = getattr(self, "privacy", None)
+        if privacy is not None:
+            privacy.new_turn()
+            if not silent:
+                prompt = privacy.take_news() + prompt
         calls = getattr(self, "_calls", None)
         if calls is not None:
             calls.new_turn(turn_id)
@@ -1120,6 +1137,7 @@ class SpeakingDaemon:
         finally:
             self._turn_may_look_up = self._turn_may_search = False
             self._turn_began_with = self._turn_audience = None
+            self._turn_inbound = []
             if calls is not None:
                 calls.end_turn()
             if activity is not None:
@@ -1167,6 +1185,7 @@ class SpeakingDaemon:
                     ChannelRef("signal", calls_module.signal_ids(who)[0], durable=True),
                     text,
                     bypass_quiet=True,
+                    cleared="fixed text",
                 )
             except Exception:  # noqa: BLE001
                 log.exception("couldn't tell %s that their call didn't connect", who.id)
@@ -1298,6 +1317,10 @@ class SpeakingDaemon:
             log.info("daemon ready; listening")
             self.events.emit("daemon_ready", signal_api=self.cfg.signal_api)
             self.face.set_idle()
+
+            # Notices about stopped messages that hadn't got through yet.
+            if self.signal_transport is not None:
+                self.privacy.notices.start()
 
             # If quiet hours ended while we were down, drain the queue first.
             if not is_quiet_hours(self.cfg.speaking) and self.quiet_queue.size() > 0:
@@ -1799,6 +1822,7 @@ class SpeakingDaemon:
             "voice_mode"
         ):
             self._others_may_hear()
+        self._turn_inbound = [*getattr(self, "_turn_inbound", ()), text or ""]
         entry_id = uuid.uuid4().hex[:12]
         self._mid_turn_inbox.setdefault(cur_key, []).append(
             (text, original_event, entry_id)
@@ -2389,6 +2413,17 @@ class SpeakingDaemon:
                     "permissionDecisionReason": refusal,
                 }
             }
+        privacy = getattr(self, "privacy", None)
+        if tool_name == "Bash" and privacy is not None:
+            refusal = privacy.refuse_shell((input_data.get("tool_input") or {}).get("command"))
+            if refusal:
+                return {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": refusal,
+                    }
+                }
         if tool_name == "Bash" and not input_data.get("agent_id"):
             bash_input = input_data.get("tool_input") or {}
             if bash_input.get("run_in_background") and bash_input.get("command"):
@@ -3241,8 +3276,9 @@ class SpeakingDaemon:
         recipient: ResolvedRecipient,
         text: str,
         attachments: Optional[list[str]] = None,
-    ) -> None:
+    ) -> str:
         """Dispatch send_message to the right transport and track did-send.
+        Returns a remark for Alice, usually ``""``.
 
         Two recipient modes:
 
@@ -3266,7 +3302,7 @@ class SpeakingDaemon:
         calls = getattr(self, "_calls", None)
         if calls is not None and calls.minutes.writing is not None:
             await calls.minutes.send(self, recipient, text, attachments)
-            return
+            return ""
         if recipient == SELF_RECIPIENT:
             channel = self._current_reply_channel
             if channel is None:
@@ -3371,7 +3407,7 @@ class SpeakingDaemon:
                 self._turn_last_outbound = text
                 self._turn_did_send = True
                 self._current_turn_replied = True
-                return
+                return ""
             if reading.error:
                 # Fail-open path. Emit so we can see if presence is
                 # flaky in production.
@@ -3388,7 +3424,7 @@ class SpeakingDaemon:
         # file path — the outbox drops them for those transports).
         await _finalize_draft(self, channel, text, attachments)
         async with self.face.speaking():
-            await self._dispatch_outbound(
+            remark = await self._dispatch_outbound(
                 channel,
                 text,
                 attachments,
@@ -3414,6 +3450,7 @@ class SpeakingDaemon:
             and text.lstrip().startswith("STATUS ")
         ):
             self._deliver_status_to_peer_inbox(peer_inbox, text)
+        return remark or ""
 
     async def _react(self, emoji: str) -> None:
         """The ``react`` tool: react to the Signal message this turn is
@@ -3446,7 +3483,9 @@ class SpeakingDaemon:
 
         async def _run() -> None:
             try:
-                await self._dispatch_outbound(inbox, text, bypass_quiet=True)
+                await self._dispatch_outbound(
+                    inbox, text, bypass_quiet=True, cleared="the same reply was just checked"
+                )
                 self.events.emit(
                     "a2a_status_to_peer_inbox", recipient=inbox.address, text_len=len(text)
                 )
@@ -3480,8 +3519,9 @@ class SpeakingDaemon:
         turn_id: Optional[str] = None,
         emergency: bool = False,
         bypass_quiet: bool = False,
-    ) -> None:
-        await self.outbox.dispatch(
+        cleared: Optional[str] = None,
+    ) -> str:
+        return await self.outbox.dispatch(
             channel,
             text,
             attachments,
@@ -3489,7 +3529,20 @@ class SpeakingDaemon:
             emergency=emergency,
             bypass_quiet=bypass_quiet,
             principal_display_name=self._current_principal_display_name,
+            cleared=cleared,
         )
+
+    async def _send_privacy_notice(self, text: str) -> list[int]:
+        """To the owner's own Signal chat, whatever the hour. Plain code only:
+        it isn't checked, and nothing of it is logged."""
+        owner_id = signal_group_module.owner_principal_id(
+            self.address_book, self._personae.user.name
+        )
+        owner = self.address_book.lookup_by_id(owner_id) if owner_id else None
+        channel = owner.channel_for("signal") if owner is not None else None
+        if channel is None or self.signal_transport is None:
+            raise RuntimeError("nobody to send the privacy notice to on Signal")
+        return await self.signal_transport.send_notice(channel.address, text)
 
     def _sender_name_for(self, recipient: str) -> str:
         return self.address_book.display_name_for("signal", recipient)

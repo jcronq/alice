@@ -20,6 +20,12 @@ take her out of group chats. Alice on Claude was not affected.
 
 ### What's new
 
+- **A second look before she writes in a group.** Alice knows things from private chats. A small
+  model now reads every message to a group before it goes out and stops it if it gives something
+  private away. You get a notice on Signal with the text; 👍 it within half an hour to let the
+  message go after all. If it is somebody else's secret, you only learn that something was stopped.
+  Messages to groups take one or two seconds longer. It needs a Claude login; without one they are held
+  back, so then set `"groups": "off"` under `speaking.privacy_check` (`docs/components/outbound_privacy.md`).
 - **She knows who is speaking on a call.** If people have enrolled their voices in
   the console, she hears who on the phone said what, and the chat shows it. It works
   well near the phone and less well across a room. She goes by all that a voice has said
