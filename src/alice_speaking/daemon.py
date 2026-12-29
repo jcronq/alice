@@ -2237,7 +2237,7 @@ class SpeakingDaemon:
 
         Also retires this channel's durable records: the turn ended, so
         delivered ones were seen by a completed turn and undelivered
-        ones are back on the dispatcher queue.
+        ones are back on their queue (which journals them itself).
 
         The original transport events are stashed in the inbox tuples
         for exactly this purpose; each transport knows how to handle
@@ -2253,8 +2253,14 @@ class SpeakingDaemon:
             )
         if not pending:
             return
+        # Signal has its own queue and consumer; the dispatcher has no
+        # handler for its events and would throw them away.
+        signal_events: list[SignalEvent] = []
         for entry in pending:
             event = entry[1]
+            if isinstance(event, SignalEvent):
+                signal_events.append(event)
+                continue
             try:
                 self._queue.put_nowait(event)
             except asyncio.QueueFull:
@@ -2262,6 +2268,8 @@ class SpeakingDaemon:
                     "mid_turn flush: queue full; dropping message on %s",
                     key,
                 )
+        if signal_events:
+            self.signal_transport.requeue(signal_events)
         self.events.emit(
             "mid_turn_inbox_flushed",
             channel=key,
