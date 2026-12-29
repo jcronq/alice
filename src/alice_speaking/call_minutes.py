@@ -36,6 +36,7 @@ import httpx
 from core.kernel import NullHandler
 
 from . import soul
+from .call_answer import SAID
 from .call_director import _rows
 from .domain.principals import PrincipalRecord
 from .transports.base import ChannelRef
@@ -234,7 +235,7 @@ class CallMinutes:
         address = signal_ids(who)[0]
         w = self.writing = Writing(entry, who, ChannelRef("signal", address, durable=True))
         prompt = load_prompt("speaking.turn.minutes", name=spoken_name(who), recipient=who.id, calls=len(entry["calls"]),
-                             transcript=what, again=entry["tries"] > 0, max_chars=MAX_BYTES - 300)
+                             transcript=what, private=SAID in what, again=entry["tries"] > 0, max_chars=MAX_BYTES - 300)
         before = ctx._current_turn_kind, ctx._current_turn_replied
         ctx._current_turn_kind = KIND
         turn_id, text, error = uuid.uuid4().hex[:12], "", ""

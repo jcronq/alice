@@ -26,7 +26,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from claude_agent_sdk import SdkMcpTool, tool
 
@@ -51,7 +51,11 @@ def _err(text: str) -> dict[str, Any]:
 _ROOTS = ("cortex-memory", "memory")
 
 
-def build(cfg: Config, *, personae: Personae | None = None) -> list[SdkMcpTool[Any]]:
+def build(
+    cfg: Config, *, personae: Personae | None = None, is_private: Callable[[], bool] = lambda: False
+) -> list[SdkMcpTool[Any]]:
+    """``is_private``: in such a turn (alone with somebody on the phone) no log and no note
+    says what was read."""
     p = personae or placeholder_personae()
     agent = p.agent.name
     mind_dir = cfg.mind_dir
@@ -101,6 +105,8 @@ def build(cfg: Config, *, personae: Personae | None = None) -> list[SdkMcpTool[A
 
         if len(matches) == 1 and matches[0].is_file():
             body = matches[0].read_text()
+            if is_private():
+                return _ok(_truncate(body, PREVIEW_CAP, matches[0]))
             _bump_access(matches[0])
             partial = len(body) > PREVIEW_CAP
             _log_access_event(
@@ -120,6 +126,8 @@ def build(cfg: Config, *, personae: Personae | None = None) -> list[SdkMcpTool[A
             else:
                 lines.append(f"{p.relative_to(mind_dir)}: {_first_nonempty(p)}")
         more = "" if len(matches) <= 40 else f"\n…and {len(matches) - 40} more"
+        if is_private():
+            return _ok("\n".join(lines) + more)
         _log_access_event(
             mind_dir,
             intent="browse",

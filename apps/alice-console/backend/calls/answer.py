@@ -83,8 +83,9 @@ class Answer:
     → what to say next, and how far that goes. ``say`` puts one of them in the queue."""
 
     def __init__(self, turn: int, row_id: str, split: Callable[[str, int, bool], Awaitable[tuple[list[str], int]]],
-                 say: Callable[[str], Speech]) -> None:
+                 say: Callable[[str], Speech], *, private: bool = False) -> None:
         self.turn, self.id = turn, row_id
+        self.private = private         # only for the one who is on the phone, alone (private.py)
         self._split, self._say = split, say
         self.parts: list[Speech] = []
         self.text = ""

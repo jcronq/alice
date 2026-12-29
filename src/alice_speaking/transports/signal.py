@@ -843,6 +843,13 @@ class SignalTransport:
                 self._start_forward(ctx, rule, env, sender_name)
                 continue
             self.reactions.answered(env.source, env.timestamp)
+            # "Earbuds in": a switch for phone calls, decided by code. No turn.
+            private = getattr(getattr(ctx, "_calls", None), "private", None)
+            if private is not None and (on := private.texted(env)) is not None:
+                task = asyncio.create_task(private.switch(ctx, env, sender_name, on), name="sig-private")
+                self._ack_tasks.add(task)
+                task.add_done_callback(self._ack_tasks.discard)
+                continue
             event = SignalEvent(envelope=env, sender_name=sender_name)
             # Mid-turn context injection: if Alice is currently in a
             # turn for THIS same Signal channel, divert the message

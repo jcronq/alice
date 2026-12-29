@@ -151,7 +151,7 @@ breaks, the time limit or the console being stopped.
   session: no private notes, no note search, the public soul page, and no "yes"
   from a garbled sentence for anything important. Recognising a voice (below)
   changes none of this: a name is a label, not a key. A voice she doesn't know is a
-  reason for more care.
+  reason for more care. The only exception is [private mode](#private-mode-earbuds-in).
 - She reads out only the answers to what was said on that call. A question typed
   in the console before or during it is answered there as always, with the usual
   notification. If one answer covers both, she says it is in the chat.
@@ -161,6 +161,81 @@ breaks, the time limit or the console being stopped.
 - Calls go through Signal's relay servers, unless you say otherwise about somebody
   (below), so callers don't learn the house's IP address. It adds a little delay.
   The sound is encrypted from end to end either way.
+
+### Private mode: "earbuds in"
+
+Off for everybody. For somebody who may use it, by their id, next to `allow`:
+
+```json
+"private": ["<id>"]
+```
+
+They have to be enrolled in the console (Config → Voice): if she can't tell their voice from
+another, nothing could end it, so she stays careful and says why.
+
+**On.** Text Alice "earbuds in" on Signal, in your own chat with her. During a call it counts
+at once, before one for the next call, for 30 minutes. A 👍 on the text means that it counts;
+otherwise you get one line. "Earbuds in.", "my headphones are in" and the like work
+too; anything more in the message, and it is an ordinary message. Code decides, not a model
+(`alice_speaking/call_private.py`).
+
+It doesn't work from a group, the console, somebody else's phone or an agent's account, as a
+reply to a message, with an attachment, or edited afterwards. **Saying it on the phone changes
+nothing**: she tells you to text it. Signal doesn't mark a forwarded message, so "earbuds in"
+that you forward to her yourself does count.
+
+**While it is on**, for this one call: Alice may use her notes, messages and earlier
+conversations as in your direct chat, your own soul page applies, for the quick one as well,
+and what is private may be on the page and be said. What she may *do* is the same as on any
+call: a short or garbled sentence approves nothing important.
+
+**Off:**
+
+| | |
+|---|---|
+| the call ends | the next one is careful, unless you text again |
+| you text "earbuds out", or say it on the phone | |
+| a voice that is surely not yours: another name for sure, or "a voice she doesn't know" | as soon as the sentence has been looked at, usually in the first pause |
+| several voices in one sentence | the same |
+| voice recognition fails or hangs, the setting is taken away, the console restarts | |
+
+She breaks off in the middle of the word. The page, the hint, everything said since it began and
+what was promised are taken out of what the quick one reads, before its next answer. An answer
+begun in a pause, and what waited to be said, are thrown away; so is what Alice still writes
+in a turn that began in private. If it was a voice, or something was cut off, she says "Sorry,
+lost my thread for a second.", and nothing about why. It never comes back by itself, only by a new text.
+
+**What doesn't end it.** A sentence too short to judge, or "probably" somebody. So a stranger
+who says little goes unnoticed: it takes about four seconds of speech until she can tell that
+she doesn't know a voice (see [below](#who-is-speaking)), and a sentence is judged only
+at its first pause. **A television** ends it when one voice in it has talked for about that
+long, such as the news, or together with you; film scenes with many voices and short
+lines may not, and are taken for "somebody". It never switches anything on. In a room
+with a television on, expect private mode to end again and again.
+
+**Where words of a call are written, and what is there after private mode:**
+
+| | Careful call | In private mode |
+|---|---|---|
+| the caller's chat in the console, `.chat*.jsonl`, and the status page, which shows it | what they said, and what was heard of her | what they said; "(said in private)" for her words |
+| messages to her, `inner/surface/` and `.handled/` in the mind | the call since her last turn | the same, "(said in private)" for her words. She gets the real ones over `bridge.sock` |
+| her event log, `speaking.log` | what she wrote, tools with input and result | which tools and when, no words |
+| working status and trace in the console | tools with file names and search words | only that she is working |
+| logs of note search and note reading, "last read" in the notes | searches aren't possible | nothing |
+| `inner/notes/`, the vault, soul pages, console messages of hers | what she notes | a text with six words in a row of something she looked up or said in private is refused, and any change to a soul page |
+| a job she starts | its description | "something from a phone call"; it ends in a careful turn |
+| `talk-*.json`, `minutes.json`, the console's log | times, who, why it ended | the same, and that private mode went on or off |
+| her session with the model (`~/.claude/projects/`), as with every chat | everything | everything |
+
+The minutes, and what she writes after you have hung up, go only into your own Signal chat, as always.
+
+**What isn't certain.** Alice herself still knows what was private when the call is careful
+again. Code takes out sentences that copy it (six words in a row, compared in memory only, so a
+restart of her daemon forgets it). Against saying it in other words, or writing it into a
+note or a summary of her session, there is only what she is told. If she answers without the
+quick one, not even copies are taken out, because her words are spoken as she writes them.
+The quick one can't give anything away: it doesn't have it any more. Earbuds leak sound, and a phone can
+change over to its loudspeaker; nobody here can tell.
 
 ### Direct calls
 
@@ -361,7 +436,7 @@ A container that is recreated later gets the new script by itself, as long as
 
 ### Changing settings, switching off
 
-Changes to `speaking.calls` count from her next turn: who may call, the quiet
+Changes to `speaking.calls` count from her next turn: who may call, whose calls can be private, the quiet
 hours, how long a call may last, whether she writes minutes. **The exception is `enabled`**: calling her works
 at once, but her own tools for calling and hanging up are only there after her
 daemon has restarted (the `reload-requested` line above).
@@ -535,7 +610,7 @@ the console's log says so. It uses the console's own Claude login (as reading al
 
 | | The quick one | Alice behind it |
 |---|---|---|
-| Sees | rules, the public soul page, the page for this call, the call so far, who is speaking | her session, every turn, what was said in her name and how much of it was heard |
+| Sees | rules, the public soul page (in private mode, yours), the page for this call, the call so far, who is speaking | her session, every turn, what was said in her name and how much of it was heard |
 | Can | talk, promise to look into something, take a promise back, say goodbye and hang up | everything she can do on a call today |
 | Answers with | one or two sentences | nothing, or `<say>` (spoken), `<page>` (what the quick one goes by from now on), `<hint>` (for its next two answers) |
 
@@ -574,7 +649,7 @@ What code sees to, whatever the models write:
   A claim that something is done is replaced by "I'm on it", unless Alice said it was.
   "Never mind" ends her work on it. What she promised before you hung up, she
   [writes](#if-you-say-something-and-hang-up-at-once).
-- **Nothing private on the page.** The quick one has no tools and reads no notes or chats.
+- **Nothing private on the page**, except in [private mode](#private-mode-earbuds-in). The quick one has no tools and reads no notes or chats.
   The page is written in a turn that runs without notes, like all of a call, and
   sentences that repeat six words in a row from another conversation are taken out of it.
   Retelling in other words isn't caught by that; there she has only her instructions. If
@@ -636,7 +711,7 @@ have changed it further, they are entitled to your changes.
 
 `tests/test_alice_console_calls.py` (whole calls against stand-ins for Signal, in
 real time, and who is speaking), `tests/test_calls_quick.py` (the quick one and Alice behind it), `tests/test_signal_calls.py` (the daemon's rules, starting
-signal-cli), `tests/test_call_minutes.py` (the minutes), `tests/test_calls_last_words.py` and `tests/test_call_over.py` (hanging up),
+signal-cli), `tests/test_calls_private.py` and `tests/test_signal_calls_private.py` (private mode), `tests/test_call_minutes.py` (the minutes), `tests/test_calls_last_words.py` and `tests/test_call_over.py` (hanging up),
 `sandbox/call-tunnel/pair_test.py` (two real tunnels calling each
 other on one machine) and `path_test.py` there (which addresses leave, and which
 way the sound goes).

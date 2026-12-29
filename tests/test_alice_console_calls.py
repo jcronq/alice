@@ -2476,3 +2476,51 @@ def test_a_console_started_by_a_test_stays_away_from_the_real_calls(tmp_path):
 def test_the_service_names_the_calls_folder():
     unit = (_CONSOLE_DIR / "systemd/alice-console.service").read_text()
     assert "Environment=ALICE_CONSOLE_CALLS_DIR=%h/.local/state/alice/calls\n" in unit
+
+
+# -- private mode, the console by itself (the rest is in test_calls_private.py) ---------------
+
+
+@pytest.mark.parametrize("quick", [False, True])
+def test_a_text_makes_a_call_private_until_somebody_else_speaks(house, enrolled, no_fillers, quick):
+    """With real sound and no daemon, so that it runs wherever the console does."""
+    asked = []
+
+    async def model(_name, system, _messages):
+        asked.append(system)
+        yield "The marzipan is in the cellar. " if "nobody else hears you" in system else "Hello there. "
+
+    async def yes():
+        return True
+
+    async def go():
+        async with house as h:
+            people = [{**p, "private": p["id"] == "robin"} for p in POLICY["people"]]
+            h.reply = ""
+            h.bridge._deps = dataclasses.replace(h.bridge._deps, quick=model, quick_ready=yes, about_us=lambda who: f"OWN {who}")
+            h.policy({**POLICY, "people": people, **({"quick": "m"} if quick else {})})
+            await until(lambda: h.bridge._quick_ok is quick and h.bridge._policy.people["robin"].private)
+            now = time.time()
+            for wrong in ({"person": "sam", "at": now}, {"person": "robin"}, {"person": "robin", "at": now - 3600}):
+                assert (await h.request(op="private", on=True, **wrong))[0]["ok"] is False
+            assert (await h.request(op="private", person="robin", on=True, at=now))[0] == {"ok": True}
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            call = h.bridge.call
+            line.say(tone(1.8, ROBINS))
+            await until(lambda: h.posts)
+            assert call.private
+            taken = await h.request(op="direct" if quick else "speak", at=h.at, id="r")
+            assert taken[0]["ok"] and taken[0]["private"] is True
+            if quick:
+                assert "OWN robin" in asked[-1] and "nobody else hears you" in asked[-1]
+                await until(lambda: call._answers and all(a.settled for a in call._answers.values()))
+            line.say(tone(1.8, KATES))
+            await until(lambda: not call.private)
+            await until(lambda: len(h.posts) == 2)
+            assert "marzipan" not in json.dumps(h.about) and call._texts.too_late("robin", now)
+            if quick:
+                await until(lambda: "nobody else hears you" not in asked[-1])
+                assert "OWN robin" not in asked[-1] and "marzipan" not in asked[-1]
+
+    run(go())
