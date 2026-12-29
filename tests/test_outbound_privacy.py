@@ -851,3 +851,34 @@ def test_the_test_set_is_big_enough():
         assert judge_module.system_prompt(q) and json.loads(judge_module.data(q))
         if not r["stop"]:
             assert rules.find(q.message, [x.text for x in q.chat]) is None or q.to_owner, r["id"]
+
+
+def test_the_notice_names_who_is_being_answered_not_an_address(tmp_path):
+    w = World(tmp_path, THEIRS, direct="on")
+    task = ChannelRef(transport="a2a", address="895839f7-1bc5", durable=False)
+    w._current_reply_channel, w._current_principal_display_name = task, "Imke's Alice"
+    run(w.stop("The boiler's door code is on the shelf.", to=task))
+    assert "my message to Imke's Alice" in w.told[0] and "895839f7" not in w.told[0]
+    # Somebody else than the one being answered keeps the address: a wrong name would be worse.
+    run(w.stop("The boiler's door code is on the shelf.", to=ChannelRef(transport="a2a", address="other", durable=False)))
+    assert "a2a:other" in w.told[1]
+
+
+def test_a_device_in_somebody_elses_house_is_shown_and_can_be_let_through(tmp_path):
+    w = World(tmp_path, Verdict(True, "home security", "other"), direct="on")
+    to = ChannelRef(transport="signal", address=TOBIAS, durable=True)
+    text = "The heat pump answers at boiler.local, read only."
+
+    async def work():
+        await w.stop(text, to=to)
+        assert text in w.told[0] and "somebody else's matter" not in w.told[0]
+        assert await w.react()
+
+    run(work())
+    assert w.sent == [(TOBIAS, text)]
+
+
+def test_what_somebody_told_her_stays_hidden(tmp_path):
+    w = World(tmp_path, THEIRS, direct="on")
+    run(w.stop("Tobias has his operation on Friday.", to=ChannelRef(transport="signal", address=TOBIAS, durable=True)))
+    assert "operation" not in w.told[0] and "somebody else's matter" in w.told[0]

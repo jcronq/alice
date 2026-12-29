@@ -30,7 +30,7 @@ was posted there. The model sees a file's name, not what is in it.
 One notice per stop, to his own Signal chat, by plain code (`notices.py`): chat,
 category, text. Credentials are masked but for the last characters. If the matter is somebody else's, or may be, he
 gets chat and category only; so too if the model doesn't answer that (the event log then
-has `privacy_whose_unknown` with the reason). If the message was for him, there is no notice at all.
+has `privacy_whose_unknown` with the reason). Matters of a house and its devices are the exception: he always sees those. If the message was for him, there is no notice at all.
 A notice is kept in `privacy-notices.json` in the state folder (mode 600) and retried until
 Signal has taken it. Logs hold time, chat and category only; for that reason the
 text of a `send_message` call is no longer in the event log at all (what was sent is in

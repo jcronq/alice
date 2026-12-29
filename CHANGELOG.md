@@ -7,7 +7,7 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
-## 0.43.0 - not released yet
+## 0.43.0 - 2026-12-29
 
 Everything since 0.42.0, which came out in May 2026.
 
@@ -24,6 +24,8 @@ take her out of group chats. Alice on Claude was not affected.
   model now reads every message to a group before it goes out and stops it if it gives something
   private away. You get a notice on Signal with the text; 👍 it within half an hour to let the
   message go after all. If it is somebody else's secret, you only learn that something was stopped.
+  A message about your house or its devices you always get to see, and the notice names the
+  person it was meant for.
   Messages to groups take one or two seconds longer. It needs a Claude login or an Anthropic
   API key, also when Alice herself runs on ChatGPT. Without one, everything she writes to a
   group is held back; see "What you have to do". Pictures and files are not looked into
@@ -81,10 +83,15 @@ take her out of group chats. Alice on Claude was not affected.
   you don't add them; see `docs/user/updating.md`.
 - **Model notes.** A page in the console with every AI model you have tried and
   which one suits which job. Alice's workers fill it in as they test models.
+- **She does things instead of handing them back.** Before she asks you to look something up or
+  click through a menu, she tries it herself, checks that it worked and then tells you. You are
+  asked only for what takes a person: a decision, your hands, a login, money. What is hard to
+  undo still needs your yes first.
 - **Conversations hold together better.** She picks up where she left off after
   a restart, answers requests that a restart cut off, and you can refine a job
   while she is still working on it. On Signal she no longer leaves a question
-  hanging, and gives a thumbs up when there is nothing to add.
+  hanging, not even one that arrives while she is finishing something else, and gives a
+  thumbs up when there is nothing to add.
 - **Switch models without losing the thread.** Move Alice from Claude to a model
   that runs through pi, or back, and she goes on with the real conversation
   instead of a short recap. If the new model holds less, she keeps the newest
@@ -147,6 +154,8 @@ take her out of group chats. Alice on Claude was not affected.
 - Smart-home control through the cozylobe add-on is no longer built in for
   everyone. If you had it, `alice-deploy` stops and tells you how to keep it.
 - Your copy of the code moves from following every change to following releases.
+- She listens to a CozyHem server only if `COZYHEM_EVENTS_URL` in `alice.env` names one. Until
+  now she looked for one on the author's network.
 
 ### What you have to do
 

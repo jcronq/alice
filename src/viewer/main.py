@@ -2178,8 +2178,9 @@ def run() -> None:  # pragma: no cover
     import uvicorn
 
     # Hemisphere enable gate (model.yml viewer.enabled). Checked here
-    # so the uvicorn bind never happens — the s6 unit sees a clean
-    # exit and respects it. Defaults True; operators flip it via the
+    # so the uvicorn bind never happens. s6 restarts after a clean exit
+    # too, so sandbox/s6/alice-viewer/run checks first and waits while the
+    # viewer is off. Defaults True; operators flip it via the
     # alice-console Config tab.
     if _viewer_disabled():
         print(
