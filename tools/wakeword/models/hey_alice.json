@@ -1,0 +1,18 @@
+{
+  "type": "micro",
+  "wake_word": "Hey Alice",
+  "author": "Alice",
+  "website": "https://github.com/jcronq/alice",
+  "model": "hey_alice.tflite",
+  "trained_languages": [
+    "en"
+  ],
+  "version": 2,
+  "micro": {
+    "probability_cutoff": 0.95,
+    "sliding_window_size": 6,
+    "feature_step_size": 10,
+    "tensor_arena_size": 30000,
+    "minimum_esphome_version": "2024.7.0"
+  }
+}

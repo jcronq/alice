@@ -15,8 +15,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import measure  # noqa: E402
 import words  # noqa: E402
 
-GROUPS = {"readers": "real people, reading", "kids": "real children of 6 and 7", "pocket": "Pocket TTS, never trained on",
+GROUPS = {"readers": "real people, reading", "kids": "real children", "pocket": "Pocket TTS, never trained on",
           "supertonic": "Supertonic, never trained on", "piper": "Piper, voices kept back", "kokoro": "Kokoro, voices kept back"}  # fmt: skip
+ROWS = [("pocket", ("alone", "to")), ("supertonic", ("alone", "to")), ("piper", ("alone", "to")), ("kokoro", ("alone", "to")),
+        ("readers", ("read_start",)), ("readers", ("read_inside",)), ("kids", ("read_start", "read_inside"))]  # fmt: skip
+HOW = {"read_start": ", the name after a pause", "read_inside": ", the name in the middle of a sentence"}
 
 
 def share(k, n):
@@ -37,15 +40,16 @@ def main():
     o = measure.over(pk, a.cutoff)
     print(f"Threshold {a.cutoff}, window {a.window}.\n\n### Missed\n")
     print("| who | voices | sentences | " + " | ".join(measure.CONDITIONS) + " |\n|---|---|---|" + "---|" * len(measure.CONDITIONS))
-    for g, title in GROUPS.items():
-        sel = measure.select(s, true=True, group=g)
+    for g, kinds in ROWS:
+        title = GROUPS[g] + (HOW.get(kinds[0], "") if len(kinds) == 1 else "")
+        sel = measure.select(s, true=True, group=g, kind=kinds)
         if sel.any():
             r = []
             for c in measure.CONDITIONS:
                 t = sel & measure.select(s, cond=c)
                 r.append(share((~o[t]).sum(), t.sum()) if t.any() else "–")
-            print(f"| {title} | {len({m['voice'] for m, k in zip(s.meta, sel, strict=True) if k})} | {t.sum()} | " + " | ".join(r) + " |")
-    rd = measure.select(s, true=True, group="readers", cond="near")
+            print(f"| {title} | {len({m['voice'] for m, k in zip(s.meta, sel, strict=True) if k})} | {(sel & measure.select(s, cond='near')).sum()} | " + " | ".join(r) + " |")
+    rd = measure.select(s, true=True, kind="read_start", group="readers", cond="near")
     by: dict = {}
     for m, w, k in zip(s.meta, o, rd, strict=True):
         if k:
@@ -58,6 +62,11 @@ def main():
         t = measure.select(s, true=True, kind=k, cond="near")
         if t.any():
             print(f"\nSynthetic, near, {k}: woke {share(o[t].sum(), t.sum())}")
+    begin = np.array([m["text"].startswith("Alice") for m in s.meta])
+    for name, k in (("beginning with her name", begin), ("with the name further on", ~begin)):
+        t = measure.select(s, true=True, kind="about", cond="near") & k
+        if t.any():
+            print(f"\nSynthetic, near, about her, {name}: woke {share(o[t].sum(), t.sum())}")
     print("\n### False alarms\n\n| recording | hours | wakes | name really said | false alarms per hour (95 %) | after the second look |\n|---|---|---|---|---|---|")
     sums = {"people talking (ami, dipco01, sbcsae)": measure.CONVERSATION, "everything": tuple(s.streams)}
     for n, names in [(n, (n,)) for n in s.streams] + list(sums.items()):
@@ -82,8 +91,9 @@ def main():
     print("| threshold | near | far | near_quiet | far_quiet | real readers, near | real readers, far | talk /h | all /h |\n|---|---|---|---|---|---|---|---|---|")
     for c in measure.CUTOFFS:
         q = measure.over(pk, c)
-        m = [1 - q[measure.select(s, true=True, cond=k)].mean() for k in measure.PLAIN]
-        m += [1 - q[measure.select(s, true=True, cond=k, group="readers")].mean() for k in ("near", "far")]
+        m = [1 - q[measure.select(s, true=True, kind=("alone", "to"), cond=k)].mean() for k in measure.PLAIN]
+        r = [measure.select(s, true=True, cond=k, kind="read_start", group="readers") for k in ("near", "far")]
+        m += [1 - q[k].mean() if k.any() else float("nan") for k in r]
         f = [np.divide(*s.rate(n, c, a.window)) for n in sums.values()]
         print(f"| {c} | " + " | ".join(f"{v:.1%}" for v in m) + " | " + " | ".join(f"{v:.2f}" for v in f) + " |")
 

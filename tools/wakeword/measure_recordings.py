@@ -78,7 +78,7 @@ def main():
     print(f"threshold {cut}, window {win}\n{'who':12}{'kind':10}{'takes':>6}{'woke':>8}{'at Echo level':>15}{'recorded at':>13}")
     for (who, kind), v in rows.items():
         print(f"{who:12}{kind:10}{len(v):>6}{sum(r[0] for r, _ in v):>8}{sum(r[2] for r, _ in v):>15}{np.median([d for _, d in v]):>9.0f} dBFS")
-    print("near, far and quiet should wake; 'about' will mostly wake too: the model can't tell to her from about her.")
+    print("near, far and quiet should wake.  'about' wakes too when the sentence begins with the name: the model can't tell to her from about her.")
 
 
 if __name__ == "__main__":

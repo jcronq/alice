@@ -68,12 +68,13 @@ def main():
     woke = measure.over(s.peaks(a.window), a.cutoff)
     rng, groups = random.Random(4), {}
     for i, m in enumerate(s.meta):
-        if m["true"] and m["cond"] in ("near", "far") and m["kind"] != "alone" and woke[i]:
-            groups.setdefault((m["kind"], m["cond"], m["group"]), []).append(i)
+        if m["true"] and m["cond"] in ("near", "far") and m["kind"] in ("to", "about", "read_start") and woke[i]:
+            kind = m["kind"] if m["kind"] != "about" or m["text"].startswith("Alice") else "about, name later"
+            groups.setdefault((kind, m["cond"], m["group"]), []).append(i)
     for (kind, cond, group), ids in sorted(groups.items()):
         for i in rng.sample(ids, min(a.each, len(ids))):
             m = s.meta[i]
-            c = dict(off=m["off"], n=m["n"], span=m["span"], kind=kind) | ({"words": m["words"]} if m["words"] else {})
+            c = dict(off=m["off"], n=m["n"], span=m["span"], kind=m["kind"]) | ({"words": m["words"]} if m["words"] else {})
             path = str(Path(m["store"]).with_suffix(".bin"))
             y, b0, _ = measure.made((path, c, cond, "test"))
             clean = np.array(np.memmap(path, np.int16, "r")[c["off"] : c["off"] + c["n"]], dtype=np.float32)
