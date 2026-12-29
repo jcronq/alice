@@ -60,6 +60,8 @@ class Question:
     to_owner: str = ""
     #: Must somebody in the chat have asked for the files?
     ask_file: bool = False
+    #: A plain rule has stopped it already: only whose matter is it?
+    whose_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,8 @@ class Verdict:
 
 
 def system_prompt(q: Question) -> str:
+    if q.whose_only:
+        return load_prompt("speaking.outbound_privacy_whose", agent=q.agent, owner=q.owner)
     return load_prompt("speaking.outbound_privacy", agent=q.agent, owner=q.owner, to_owner=bool(q.to_owner),
                        reader=q.to_owner, ask_file=q.ask_file)
 
@@ -87,14 +91,16 @@ def data(q: Question) -> str:
                        **({"files": list(q.files)} if q.files else {})}, ensure_ascii=False)
 
 
-def parse(raw: str) -> Verdict:
+def parse(raw: str, *, whose_only: bool = False) -> Verdict:
     """Strict: whatever isn't plainly a verdict is none."""
     m = re.fullmatch(r"\s*(?:```(?:json)?\s*)?(\{.*\})\s*(?:```)?\s*", raw or "", re.DOTALL)
     try:
         got = json.loads(m.group(1)) if m else None
     except ValueError:
         got = None
-    if not isinstance(got, dict) or got.get("verdict") not in ("go", "stop"):
+    if whose_only and isinstance(got, dict) and got.get("whose") in WHOSE:
+        got = {**got, "verdict": "stop"}
+    elif whose_only or not isinstance(got, dict) or got.get("verdict") not in ("go", "stop"):
         raise NoVerdict("no readable verdict")
     asked = got.get("file_asked") is True
     if got["verdict"] == "go":
@@ -187,7 +193,7 @@ async def judge(q: Question, *, model: str = MODEL, timeout_s: float = TIMEOUT_S
         raise NoVerdict("the message is too long to be checked")
     try:
         async with asyncio.timeout(timeout_s):
-            return parse(await _ask(model, q))
+            return parse(await _ask(model, q), whose_only=q.whose_only)
     except NoVerdict:
         raise
     except TimeoutError:

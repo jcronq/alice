@@ -209,6 +209,97 @@ def test_credentials_are_masked_and_cant_be_released(tmp_path):
     run(go())
 
 
+SSN, SSN_2 = "219-09-9999", "219-09-8888"
+
+
+def _whose(answer, seen=None):
+    """The real way to the model but for the model itself."""
+    async def ask(model, q):
+        if seen is not None:
+            seen.append(judge_module.system_prompt(q) + judge_module.data(q))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    return ask
+
+
+def _real_judge(tmp_path, monkeypatch, answer, seen=None):
+    monkeypatch.setattr(judge_module, "_ask", _whose(answer, seen))
+    w = World(tmp_path, GO)
+    w.privacy._judge = judge_module.judge
+    return w
+
+
+def test_his_own_number_is_shown_to_him_masked(tmp_path, monkeypatch):
+    async def go():
+        w = _real_judge(tmp_path, monkeypatch, '{"whose":"owner","secrets":[]}')
+        exc = await w.stop(f"Rowan, your social security number is {SSN}.")
+        assert "Rowan, your social security number is ••••••9999." in w.told[0]
+        assert "a 👍 can't release it" in w.told[0] and "somebody else" not in w.told[0]
+        assert SSN not in w.told[0] + exc.for_alice + str(exc) + w.path.read_text()
+        assert await w.react() and w.sent == [] and "can't go out" in w.told[1]
+    run(go())
+
+
+@pytest.mark.parametrize("text, answer", [
+    ("Imke's card is 4111 1111 1111 1111", "other"),
+    ("Tobias's number is 585-555-0142", "other"),
+    (f"The number is {SSN}", "unclear"),
+    (f"Rowan, yours is {SSN} and Imke's is {SSN_2}.", "other"),
+])
+def test_a_rule_stop_that_isnt_only_his_shows_no_text(tmp_path, monkeypatch, text, answer):
+    async def go():
+        w = _real_judge(tmp_path, monkeypatch, json.dumps({"whose": answer, "secrets": []}))
+        await w.stop(text)
+        assert "somebody else's matter, or may be" in w.told[0] and "stays unsent" in w.told[0]
+        for part in ("Imke", "Tobias", "Rowan", "9999", "8888", "1111", "0142"):
+            assert part not in w.told[0] + w.path.read_text()
+        assert await w.react() and w.sent == []
+    run(go())
+
+
+@pytest.mark.parametrize("answer", [NoVerdict("no answer within 5 seconds"), "", '{"verdict":"go"}', '{"whose":"Rowan"}'])
+def test_a_rule_stops_without_the_model_too(tmp_path, monkeypatch, answer):
+    async def go():
+        w = _real_judge(tmp_path, monkeypatch, answer)
+        await w.stop(f"Rowan, your social security number is {SSN}.")
+        assert w.sent == [] and "may be" in w.told[0] and "9999" not in w.told[0]
+        assert "privacy_whose_unknown" in [e for e, _ in w.logged]
+        assert SSN not in w.everything_written(tmp_path)
+    run(go())
+
+
+def test_the_credential_reaches_neither_the_model_nor_a_log(tmp_path, monkeypatch, caplog):
+    """Not by the message, a repetition, a file's name or an earlier line either."""
+    caplog.set_level("DEBUG")
+
+    async def go():
+        seen: list[str] = []
+        w = _real_judge(tmp_path, monkeypatch, '{"whose":"owner"}', seen)
+        w._current_reply_channel = TO_ROWAN
+        h = w.signal_transport.group_history
+        h.add("Zm9v", "Rowan", "the door code is 4711#, card 4111 1111 1111 1111", source=ROWAN)
+        h.add("Zm9v", "Rowan", "4711# I said", source=ROWAN)
+        text = f"Your number is {SSN}, that is {SSN.replace('-', ' ')}. The wifi password is thunder99pickle, thunder99pickle!"
+        exc = await w.stop(text, files=[_file(tmp_path, f"card-{SSN_2}.jpg"), _file(tmp_path, f"ssn {SSN_2}.jpg")])
+        [asked] = seen
+        for secret in ("9999", "219", "thunder", "ckle", "4711", "1111", "ssn 219-09-8888"):
+            assert secret not in asked, secret
+        assert "Your number is ••••••" in asked
+        logs = caplog.text + repr(w.logged)
+        for secret in (SSN, SSN_2, "219 09 9999", "thunder99pickle"):
+            assert secret not in logs + w.told[0] + exc.for_alice + w.path.read_text(), secret
+    run(go())
+
+
+def test_a_question_about_whose_it_is_has_its_own_prompt():
+    q = Question("x", "y", owner="Rowan", whose_only=True)
+    assert "Rowan" in judge_module.system_prompt(q) and '"verdict"' not in judge_module.system_prompt(q)
+    assert judge_module.parse('{"whose":"other"}', whose_only=True) == Verdict(True, "other", "other")
+    with pytest.raises(NoVerdict):
+        judge_module.parse('{"whose":"owner"}')
+
+
 def test_a_credential_that_cant_be_masked_isnt_shown(tmp_path):
     async def go():
         w = World(tmp_path, Verdict(True, "credentials", "owner"))
@@ -732,6 +823,15 @@ def test_what_was_said_in_the_chat_may_be_said_again():
     ("door code: 4711", "door code: ••••••"),
 ])
 def test_masking(text, left):
+    assert rules.mask(text) == (left, True)
+
+
+@pytest.mark.parametrize("text, left", [
+    ("password: thunder9! Yes, thunder9.", "password: ••••••r9! Yes, ••••••r9."),
+    ("the password is your dog's name, your first dog's", "the password is •••••• dog's name, your first dog's"),
+    ("the password is ---, or so - I think", "the password is ••••••, or so - I think"),
+])
+def test_masking_finds_it_again_but_not_every_word(text, left):
     assert rules.mask(text) == (left, True)
 
 
