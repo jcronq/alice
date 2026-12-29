@@ -13,7 +13,7 @@ privacy holds here. Why it is built this way: [the design](../designs/conversati
 It counts from the next conversation. `GET /api/voice/conversation` says `{"on": true}` when both hold.
 
 What differs from a call: nobody rings and nobody is greeted; no minutes afterwards, because all of it stands in the
-chat; no time limit, and five quiet minutes end it without a word; one conversation per person, the newest wins, and a Signal call from them
+chat; no time limit, and quiet doesn't end it; one conversation per person, the newest wins, and a Signal call from them
 ends it. To try it without a page: `apps/alice-console/scripts/conversation_client.py`.
 
 | | |
@@ -41,17 +41,20 @@ Text frames are JSON, binary frames are sound. Unknown `type`s are ignored, by b
 | `{"type":"mute","on":true}` / `false` | the microphone is off. Send no sound meanwhile. What was being said is still answered |
 | `{"type":"stop"}` | he tapped "stop": she is quiet at once, and the rest of that answer isn't said |
 | `{"type":"wake"}` | he tapped while she was waiting for her name |
+| `{"type":"still","ms":1000}` | instead of the sound, once a second, when it has been quiet for 10 s. Before the next sound, the half second in front of it. Only if `ready` said `"still":true` |
+| `{"type":"interrupted","on":true}` / `false` | the system has taken the sound away (a call, an alarm, a message read aloud), and has given it back. She waits, and goes on. Not the same as `mute`, and not him speaking |
+| `{"type":"echo","on":false}` / `true` | echo cancelling was lost, or is there again |
 | `{"type":"bye"}` | he ended it. Then close. What he said last still gets its answer |
 
 ## Server → client
 
 | Frame | What to do |
 |---|---|
-| `{"type":"ready","v":1,"id":"…","resume_s":20}` | the microphone may be sent now. Keep `id` |
+| `{"type":"ready","v":1,"id":"…","resume_s":20,"still":true}` | the microphone may be sent now. Keep `id` |
 | binary | her voice: PCM, 16-bit little endian, mono, **24000 Hz**. Queue it and play it without gaps. It comes about 0.5 s ahead of real time, no faster |
 | `{"type":"stop"}` | throw away everything not played yet, with a 10 ms fade. Sound after this frame is new: play it |
 | `{"type":"state","state":"listening"}` | what to show. Also `hearing`, `thinking`, `speaking`, `waiting` (only her name counts; nothing is kept) |
-| `{"type":"over","why":"…"}` | it is over; close. `bye`, `goodbye` (she said it), `quiet`, `elsewhere` (begun on another device), `on_the_phone`, `not_allowed`, `off`, `unavailable`, `error` |
+| `{"type":"over","why":"…"}` | it is over; close. `bye`, `goodbye` (she said it), `elsewhere` (begun on another device), `on_the_phone`, `not_allowed`, `off`, `unavailable`, `error` |
 
 The words, his and hers, are ordinary chat messages and come over `GET /api/chat/stream` as always.
 A client without a chat needs neither. Don't read messages aloud that come while a conversation is on.
@@ -69,7 +72,8 @@ A client without a chat needs neither. Don't read messages aloud that come while
    again; never speed up, never skip.
 5. **Dropped line:** connect again by itself after 0.3, 1, 2, 4 s, with `resume`. For 20 s she goes on
    where she was; sound from the gap is lost, don't send it later. An `id` that is too old gets
-   `over`/`unavailable`: begin anew only if he is still looking at it, and never silently with an open microphone.
+   `over`/`unavailable`: begin anew if the device still shows that it listens, and never silently with an open microphone.
+   A `resume` replaces the old connection at once, also when the server still takes that for alive.
 6. **"Listening" is shown only while sound really goes out** and the last `state` allows it.
 
 ## Coming, and ignored until then

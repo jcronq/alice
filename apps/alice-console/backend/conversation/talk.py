@@ -56,7 +56,7 @@ class Conversation(Call):
             if self.duo is not None:
                 self.duo.start("")             # they speak first
                 self._spawn(self._remember())
-            self.sound.tell(type="ready", v=1, id=self.id, resume_s=self._resume_s)
+            self.sound.tell(type="ready", v=1, id=self.id, resume_s=self._resume_s, still=True)
             await self._over.wait()
         except Exception as e:  # noqa: BLE001
             log.warning("calls: %s: %s", type(e).__name__, e)
@@ -83,7 +83,7 @@ class Conversation(Call):
 
     def again(self) -> None:
         """The line is back."""
-        self.sound.tell(type="ready", v=1, id=self.id, resume_s=self._resume_s)
+        self.sound.tell(type="ready", v=1, id=self.id, resume_s=self._resume_s, still=True)
         self.sound.tell(type="state", state=self.state or "listening")
 
     def stop_talking(self) -> None:
@@ -107,7 +107,8 @@ class Conversation(Call):
         return {"people": [self.person], "sounds": sounds} if sounds else None
 
     def _idle(self) -> None:
-        self.over("quiet")
+        """She may be left on; who wants an end to it sends "bye"."""
+        self._active_at = time.monotonic()
 
     # ── what the client shows ──
 
