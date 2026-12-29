@@ -39,7 +39,7 @@ take her out of group chats. Alice on Claude was not affected.
   `docs/components/signal_calls.md`. The next points about calls count only once that is set up.
 - **Alice in an old Echo (off).** An old Amazon Echo that runs echo-dot-assist instead of Alexa
   can be her ears and voice in a room, without Home Assistant. Voices you have enrolled can ask
-  her for things; all others can only chat. So far tried with a simulated Echo only. Unlocking a real
+  her for things; all others can only chat. A wake word "Alice" comes with it. So far tried with a simulated Echo only. Unlocking a real
   one wipes it and can break it (`docs/components/echo_speakers.md`).
 - **She knows who is speaking on a call.** If people have enrolled their voices in
   the console, she hears who on the phone said what, and the chat shows it. It works

@@ -127,10 +127,12 @@ mute button and settles between Echos, and it doesn't need Home Assistant either
 
 ## The wake word
 
-The Echo has "Alexa"; Amazon has more to download, but no "Alice". Training one, how good it is and
-how to put it on the Echo: `tools/wakeword/README.md`.
+The Echo has "Alexa"; Amazon has more to download, but no "Alice". So there is one of our own, and a "Hey Alice"; the Echo can listen for
+both. How good they are, how to put them on the Echo, and how to try them with your own voices: `tools/wakeword/README.md`. In short: said near
+and in a normal voice, "Alice" is missed about once in eight times by voices it never heard, much more often from across a hard room or softly, and it
+wakes by mistake about once an hour while people talk. Of real people it could only be tried on readers of audio books: it missed half.
 
-A small model on the Echo makes mistakes. So the console can look again: switch on **Voice › Requests ›
+So the console should look again; in the tests that turned all of 116 false alarms away. Switch on **Voice › Requests ›
 Wake word in the request** on the Echo's settings page (`http://<echo>:28931/`) and set `wake_word: alice`.
 The first sentence then has to begin with her name, as her own recogniser hears it, and must not be about her
 ("Alice said it would rain"). If it isn't so, the ring goes out and what was heard is forgotten. That sound has
