@@ -90,6 +90,11 @@ In ordinary talk: none in 870 messages (25,567 words) the recogniser made of the
 in 3,592 single sentences and pairs of them. That shows it doesn't go off by mistake. Meetings
 have little family news in them, so how often it comes at home isn't known.
 
+In the replay below the other sounds came at the very same moments as before, and every message was
+the same. With an "oh" put wherever a "hm" came and its echo at -50 dBFS, 78 turns: 69 of them
+played, 5 turns with another transcript, 4 whose end moved, none of hers in his text, no
+interruption more or fewer. That is like the hums.
+
 What it can still get wrong: news that is good only on the face of it ("my brother got the job",
 and he wanted it himself) and irony without a sign of it.
 
