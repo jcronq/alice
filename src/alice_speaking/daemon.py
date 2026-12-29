@@ -416,6 +416,8 @@ class SpeakingDaemon:
         # Signal turns: the person asked something and hasn't got a reaction
         # since. Ending the turn without a reply is then a missed reply.
         self._turn_unanswered_ask: bool = False
+        # The phone of whoever wrote is ringing (``call_person``).
+        self._turn_rang_them: bool = False
         # Current turn kind — set by _handle_signal/_handle_surface/
         # _handle_emergency/_handle_cli at entry, reset in finally.
         # _send_message uses this to decide whether to honor quiet hours:
@@ -865,7 +867,7 @@ class SpeakingDaemon:
             summary_path=self._summary_path,
             compaction=self.compaction,
             cli_transport=self.cli_transport,
-            turn_did_send_getter=lambda: self._turn_did_send,
+            turn_did_send_getter=lambda: self._turn_did_send or self._answered_by_ringing(),
             may_stay_silent_getter=lambda: (
                 self._current_turn_kind == "signal" and not self._turn_unanswered_ask
             ),
@@ -1069,6 +1071,7 @@ class SpeakingDaemon:
         if not silent:
             prompt = _with_unseen_group_context(self, prompt)
         self._turn_reacted_ts = None
+        self._turn_rang_them = False
         calls = getattr(self, "_calls", None)
         if calls is not None:
             calls.new_turn(turn_id)
@@ -1132,8 +1135,17 @@ class SpeakingDaemon:
             ok, detail = False, calls_module.NOT_FROM_A_GROUP
         else:
             ok, detail = await self._calls.place(person, opening, urgent=urgent)
+            if ok and self._current_turn_kind == "signal" and self._react_target is not None:
+                writer = self.address_book.lookup_by_native("signal", self._react_target[1])
+                if writer is not None and writer.id == self._calls.rung_last:
+                    # That is her answer. A question read after it is still open.
+                    self._turn_rang_them, self._turn_unanswered_ask = True, False
         self.events.emit("call_placed" if ok else "call_refused", person=person[:40], detail=detail)
         return ok, detail
+
+    def _answered_by_ringing(self) -> bool:
+        """Somebody wrote, and she calls them: no missed reply, and no 👍 needed."""
+        return getattr(self, "_turn_rang_them", False) and not self._turn_unanswered_ask
 
     def _write_instead_of_calling(self, who: PrincipalRecord, text: str) -> None:
         """Their call didn't connect, nor did calling back. They are holding the

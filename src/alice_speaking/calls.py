@@ -197,6 +197,8 @@ class Calls:
         self._wake: Optional[socket.socket] = None
         self._expected: Optional[Turn] = None
         self._turn: Optional[Turn] = None
+        #: Principal id of whom she rang last.
+        self.rung_last: Optional[str] = None
         #: Calls this process is waiting to see answered, by their time.
         self._following: set[float] = set()
         self._tasks: set[asyncio.Task] = set()
@@ -479,6 +481,7 @@ class Calls:
         self._following.add(ring["at"])
         ok, error = await self._ring(who, opening, ring)
         if ok:
+            self.rung_last = who.id
             return True, spoken_name(who)
         self._done(ring, None if error in _NOT_RUNG else "missed")
         return False, _ERRORS[error]

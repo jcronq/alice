@@ -726,7 +726,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 native_id=source,
             ),
         )
-        if ctx._turn_did_send:
+        if ctx._turn_did_send or getattr(ctx, "_answered_by_ringing", bool)():
             terminal_state = "replied"
         elif getattr(
             getattr(ctx, "turn_runner", None), "last_silence_deliberate", False
