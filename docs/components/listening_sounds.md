@@ -19,7 +19,7 @@ with another voice or language there are none; the script says so.
 |---|---|
 | `web_components/alice_chat/src/listening-sounds.js` | when, and why not; plays them; loaded only where it is on |
 | `apps/alice-console/backend/listening.py` | for whom, and the files |
-| `apps/alice-console/assets/listening/` | 14 short files, made once by `scripts/make_listening_sounds.py` |
+| `apps/alice-console/assets/listening/` | 19 short files, made once by `scripts/make_listening_sounds.py`; `sources.json` names the recording behind each |
 | `apps/alice-console/scripts/listening_replay.mjs` | measures it on recorded speech |
 
 ## When she makes one
@@ -96,6 +96,48 @@ The last row is the yardstick: the recogniser changes its mind about unclear wor
 nothing, more often than for her hums. The interruptions are his own words over her answers.
 
 Not measured: a real iPhone, real AirPods, a real loudspeaker in a real room, his voice.
+
+## Where the sounds come from
+
+The first set was made out of her own voice: a hum of Kokoro's, stretched and given a melody, and
+noise for the breaths. The person they were for heard "the most disinterested sounds ever" and
+"white noise". Now real people make them, and only the colour is hers.
+
+- **Hums and "oh"**: women in the [AMI meetings](https://groups.inf.ed.ac.uk/ami/corpus/), The AMI
+  Consortium, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). 3,402 were measured
+  and ranked from flat to lively; the melody is the one that person made. Pitch is moved to
+  her height and the average spectrum fitted to her own closed-lips "m". Five of the hums and the
+  three "oh" went through the voice converter
+  [Seed-VC](https://github.com/Plachtaa/seed-vc) first (GPL-3.0, used as a tool, not included).
+- **Breaths**: women reading aloud, from [LJ Speech](https://keithito.com/LJ-Speech-Dataset/)
+  (public domain) and reader 92 of [Hi-Fi TTS](https://www.openslr.org/109/) (Bakhturina et al.,
+  CC BY 4.0). Cleaned of the room, cut, and made shorter, to just under
+  0.3 s: the longer ones dragged for the person they are for. No converter.
+
+What was changed in each is in `sources.json`; the authors of the recordings don't endorse it.
+
+What makes a listener sound interested: two syllables, the louder one rising; with less interest
+the pitch falls, gets flatter and lower, and the sound quieter
+([Gustafson and Neiberg 2010](https://www.speech.kth.se/~jocke/publications/2010/diss2010.pdf),
+Swedish radio). Level ones are heard as negative, rising or falling ones as polite (Wehrle et al.
+2018, German, cited in
+[Böttcher and Rossi 2025](https://www.frontiersin.org/articles/10.3389/fcomm.2025.1655049/full)).
+In American English backchannels are higher, louder and steeper in pitch than the same words
+used otherwise ([Benus, Gravano and Hirschberg 2007](https://www.cs.columbia.edu/nlp/papers/2007/benus_al_07b.pdf)).
+
+| middle values | first set | now | real, flattest quarter | real, liveliest quarter |
+|---|---|---|---|---|
+| "mm-hm": pitch range, semitones | 3.0 | 6.4 | 3.9 | 6.1 |
+| "mm-hm": rating by an emotion model | 0.76 | 1.15 | 0.86 | 1.14 |
+| "mm": rating | 0.68 | 0.91 | 0.67 | 0.76 |
+| "hm": rating | 0.72 | 1.09 | 0.80 | 0.91 |
+| breath: a sound tagger hears breathing / noise | 0.04 / 0.16 | 0.64 / 0.00 | | |
+
+The rating is "awake" plus "positive" of audeering's wav2vec2 model. It tells real lively from real
+flat "mm-hm" in 88 % of pairs, "mm" in 73 %, and it helped to choose the new ones, so their good
+marks prove little; the poor marks of the first set do count. Nothing here can say whether it is
+the same person: the speaker model finds no likeness to her speech even in hums made of her own
+voice (0.13 of 1). Only ears decide that.
 
 ## What people do
 

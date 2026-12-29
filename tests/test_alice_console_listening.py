@@ -73,7 +73,8 @@ def test_only_modes_on_the_list(get, mode):
 
 def test_rejected_sounds_stay_out(get):
     r = get({**ON, "listening_sounds": {"for": ["jason"], "without": ["mm-2", "breath-1"]}}).json()
-    assert not {"mm-2", "breath-1"} & {s["id"] for s in r["sounds"]} and len(r["sounds"]) == 10
+    assert not {"mm-2", "breath-1"} & {s["id"] for s in r["sounds"]} and len(r["sounds"]) == sum(
+        m["kind"] in listening.USED for m in MADE["sounds"]) - 2
 
 
 def test_the_files(get):
@@ -99,3 +100,12 @@ def test_only_conversation_mode_knows_of_them():
     at = [i for i, m in enumerate(makers) if m[1]]
     assert len(at) == 1 and makers[at[0] - 1][0] == "_convSounds"
     assert js.count("this._convSounds(") == js.count('this._convSounds(c, "conversation");') == 1
+
+
+def test_every_sound_names_an_open_recording():
+    src = json.loads((listening.FOLDER / "sources.json").read_text())
+    assert [s["id"] for s in src["sounds"]] == [s["id"] for s in MADE["sounds"]]
+    assert {p.stem for p in listening.FOLDER.glob("*.wav")} == {s["id"] for s in MADE["sounds"]}
+    for s in src["sounds"]:
+        assert s["clip"] and s["end"] > s["start"] >= 0
+        assert src["licences"][s["corpus"]]["licence"] in ("CC BY 4.0", "public domain")

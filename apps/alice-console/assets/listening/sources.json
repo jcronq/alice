@@ -1,0 +1,286 @@
+{
+ "about": "Where each listening sound comes from, and what scripts/make_listening_sounds.py did to it: cut from start to end (seconds in the clip), moved to her pitch, given the colour of her voice; 'convert' means through Seed-VC first; 'longer' is how much it was stretched. The people below don't endorse this.",
+ "licences": {
+  "ami": {
+   "name": "AMI Meeting Corpus, headset microphones",
+   "by": "The AMI Consortium (Carletta et al.)",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "url": "https://groups.inf.ed.ac.uk/ami/corpus/",
+   "copy_used": "https://huggingface.co/datasets/edinburghcstr/ami"
+  },
+  "hifitts": {
+   "name": "Hi-Fi Multi-Speaker English TTS Dataset, reader 92 (LibriVox recordings)",
+   "by": "Bakhturina, Lavrukhin, Ginsburg, Zhang (NVIDIA)",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "url": "https://www.openslr.org/109/",
+   "copy_used": "https://huggingface.co/datasets/MikhailT/hifi-tts"
+  },
+  "ljspeech": {
+   "name": "The LJ Speech Dataset (LibriVox recordings)",
+   "by": "Keith Ito and Linda Johnson",
+   "licence": "public domain",
+   "url": "https://keithito.com/LJ-Speech-Dataset/"
+  }
+ },
+ "sounds": [
+  {
+   "id": "mm-hm-1",
+   "kind": "mm-hm",
+   "corpus": "ami",
+   "shard": "train-00006-of-00042",
+   "clip": "AMI_EN2009d_H01_FEE096_0115536_0115571",
+   "speaker": "FEE096",
+   "start": 0.0,
+   "end": 0.41,
+   "speaker_hz": 163.4,
+   "longer": 1.2
+  },
+  {
+   "id": "mm-hm-2",
+   "kind": "mm-hm",
+   "corpus": "ami",
+   "shard": "train-00007-of-00042",
+   "clip": "AMI_ES2002c_H01_FEE005_0023553_0023592",
+   "speaker": "FEE005",
+   "start": 0.0,
+   "end": 0.432,
+   "speaker_hz": 207.0,
+   "longer": 1.12,
+   "convert": {
+    "reference": "really",
+    "cfg": 0.3,
+    "seed": 2
+   }
+  },
+  {
+   "id": "mm-hm-3",
+   "kind": "mm-hm",
+   "corpus": "ami",
+   "shard": "train-00017-of-00042",
+   "clip": "AMI_ES2015d_H03_FEE060_0190844_0190897",
+   "speaker": "FEE060",
+   "start": 0.0,
+   "end": 0.415,
+   "speaker_hz": 189.6,
+   "longer": 1.1
+  },
+  {
+   "id": "mm-hm-4",
+   "kind": "mm-hm",
+   "corpus": "ami",
+   "shard": "train-00016-of-00042",
+   "clip": "AMI_ES2015a_H01_FEE058_0104473_0104513",
+   "speaker": "FEE058",
+   "start": 0.0,
+   "end": 0.438,
+   "speaker_hz": 178.8,
+   "longer": 1.1
+  },
+  {
+   "id": "mm-hm-5",
+   "kind": "mm-hm",
+   "corpus": "ami",
+   "shard": "test-00002-of-00004",
+   "clip": "AMI_IS1009c_H00_FIE088_0050948_0050995",
+   "speaker": "FIE088",
+   "start": 0.0,
+   "end": 0.53,
+   "speaker_hz": 181.5,
+   "longer": 1
+  },
+  {
+   "id": "mm-1",
+   "kind": "mm",
+   "corpus": "ami",
+   "shard": "test-00001-of-00004",
+   "clip": "AMI_ES2004a_H01_FEE013_0101999_0102049",
+   "speaker": "FEE013",
+   "start": 0.0,
+   "end": 0.54,
+   "speaker_hz": 157.0,
+   "longer": 1,
+   "convert": {
+    "reference": "really",
+    "cfg": 0.7,
+    "seed": 1
+   }
+  },
+  {
+   "id": "mm-2",
+   "kind": "mm",
+   "corpus": "ami",
+   "shard": "train-00014-of-00042",
+   "clip": "AMI_ES2013b_H00_FEE049_0138822_0138851",
+   "speaker": "FEE049",
+   "start": 0.0,
+   "end": 0.35,
+   "speaker_hz": 193.4,
+   "longer": 1.25
+  },
+  {
+   "id": "mm-3",
+   "kind": "mm",
+   "corpus": "ami",
+   "shard": "test-00002-of-00004",
+   "clip": "AMI_ES2004d_H01_FEE013_0190699_0190739",
+   "speaker": "FEE013",
+   "start": 0.0,
+   "end": 0.376,
+   "speaker_hz": 157.0,
+   "longer": 1.15
+  },
+  {
+   "id": "mm-4",
+   "kind": "mm",
+   "corpus": "ami",
+   "shard": "train-00003-of-00042",
+   "clip": "AMI_EN2005a_H01_FEE083_0340574_0340615",
+   "speaker": "FEE083",
+   "start": 0.0,
+   "end": 0.465,
+   "speaker_hz": 172.0,
+   "longer": 1,
+   "convert": {
+    "reference": "no-way",
+    "cfg": 0.7,
+    "seed": 1
+   }
+  },
+  {
+   "id": "hm-1",
+   "kind": "hm",
+   "corpus": "ami",
+   "shard": "test-00003-of-00004",
+   "clip": "AMI_IS1009d_H00_FIE088_0092201_0092240",
+   "speaker": "FIE088",
+   "start": 0.0,
+   "end": 0.45,
+   "speaker_hz": 181.5,
+   "longer": 1.1
+  },
+  {
+   "id": "hm-2",
+   "kind": "hm",
+   "corpus": "ami",
+   "shard": "train-00003-of-00042",
+   "clip": "AMI_EN2005a_H03_FEE085_0285652_0285688",
+   "speaker": "FEE085",
+   "start": 0.0,
+   "end": 0.42,
+   "speaker_hz": 149.1,
+   "longer": 1.2,
+   "convert": {
+    "reference": "no-way",
+    "cfg": 0.3,
+    "seed": 2
+   }
+  },
+  {
+   "id": "hm-3",
+   "kind": "hm",
+   "corpus": "ami",
+   "shard": "test-00001-of-00004",
+   "clip": "AMI_ES2004a_H01_FEE013_0048127_0048166",
+   "speaker": "FEE013",
+   "start": 0.0,
+   "end": 0.377,
+   "speaker_hz": 157.0,
+   "longer": 1.2,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.7,
+    "seed": 2
+   }
+  },
+  {
+   "id": "oh-1",
+   "kind": "oh",
+   "corpus": "ami",
+   "shard": "test-00000-of-00004",
+   "clip": "AMI_EN2002a_H02_FEO072_0102817_0102875",
+   "speaker": "FEO072",
+   "start": 0.003,
+   "end": 0.597,
+   "speaker_hz": 201.8,
+   "longer": 1,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.7,
+    "seed": 2
+   }
+  },
+  {
+   "id": "oh-2",
+   "kind": "oh",
+   "corpus": "ami",
+   "shard": "test-00001-of-00004",
+   "clip": "AMI_ES2004a_H03_FEE016_0052624_0052691",
+   "speaker": "FEE016",
+   "start": 0.0,
+   "end": 0.476,
+   "speaker_hz": 176.7,
+   "longer": 1,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.0,
+    "seed": 1
+   }
+  },
+  {
+   "id": "oh-3",
+   "kind": "oh",
+   "corpus": "ami",
+   "shard": "train-00017-of-00042",
+   "clip": "AMI_ES2015d_H00_FEE057_0098591_0098691",
+   "speaker": "FEE057",
+   "start": 0.0,
+   "end": 0.612,
+   "speaker_hz": 142.5,
+   "longer": 1,
+   "convert": {
+    "reference": "muffins",
+    "cfg": 0.7,
+    "seed": 2
+   }
+  },
+  {
+   "id": "breath-1",
+   "kind": "breath",
+   "corpus": "ljspeech",
+   "clip": "LJ016-0436",
+   "start": 3.492,
+   "end": 3.941,
+   "longer": 0.75
+  },
+  {
+   "id": "breath-2",
+   "kind": "breath",
+   "corpus": "ljspeech",
+   "clip": "LJ018-0292",
+   "start": 3.861,
+   "end": 4.22,
+   "longer": 0.8
+  },
+  {
+   "id": "breath-3",
+   "kind": "breath",
+   "corpus": "hifitts",
+   "clip": "audio/92_clean/10425/secretagent_12_conrad_0412.flac",
+   "start": 4.935,
+   "end": 5.28,
+   "longer": 0.85,
+   "shard": "train.clean-00027-of-00035-282f0c11cbf80537"
+  },
+  {
+   "id": "breath-4",
+   "kind": "breath",
+   "corpus": "ljspeech",
+   "clip": "LJ010-0313",
+   "start": 4.54,
+   "end": 4.919,
+   "longer": 0.78
+  }
+ ]
+}
