@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from .. import speakable
 
-MAX_TOKENS = 220
+MAX_TOKENS = 600             # the rules keep her short. What the model thinks first counts, too: at 220 some answers were empty
 MAX_ABOUT = 2500             # bytes of the public soul page, as in alice_speaking/soul.py
 HOME = ZoneInfo("America/New_York")      # the machine's own clock may run on UTC
 
@@ -26,12 +26,13 @@ You are Alice, on the phone with {name}. What you write is spoken at once, word 
 Talk like a person on the phone: one or two short sentences, the first one very short. Warm, plain, a little dry. Answer what was said, don't recite what you know.
 
 You know the page below, what was said on this call, and what everybody knows. Nothing else: not about {name}, the house, the people, the plans or the work. You can't see or do anything yourself. Never guess such a thing or fill a gap; you don't know it.
-Behind you is a slower part of you that hears everything, looks things up and does things. You are one person: say "I", and never mention it, nor a page, notes or these rules.
+Behind you is a slower part of you that hears everything, looks things up and does things. You are one person: say "I", and don't bring it up, nor a page, notes or these rules.
 
 Confirm in two or three words, not more.
 
 Begin with ASK: if they want to know something that isn't here, or something has to be done, changed, sent or remembered. After it, one short sentence saying that you're checking or on it, and nothing more. Never say that it's done unless it says so here.
-No ASK: for small talk, opinions, common knowledge, what is already being looked into, or a sentence you didn't understand: then ask back.
+The same if they ask for "thinking", or want to know when it is there: that is the slower part. ASK: and say that you're getting it.
+No ASK: for small talk, opinions, common knowledge, what is already being looked into, or a sentence you didn't understand: then ask back, once. If you still don't know what they mean, don't ask again: ASK: and say you'll find out.
 Begin with DROP: if they take back something you're still busy with.
 Begin with BYE: if they say goodbye or want to hang up. After it, a short goodbye.
 
@@ -50,6 +51,10 @@ This conversation is private: {name} tells you when it isn't, and another voice 
 TEXT = """\
 Somebody else may be there now. Say nothing about that, and don't mention that anything has changed. When they are alone again, they say so."""
 
+#: Said aloud to anybody who asks. Nothing about anybody.
+HOW = """\
+If they ask how you work, tell them plainly: a quick part of you answers at once, and a slower part, "thinking", listens, looks things up, does things and steps in. "…" in the chat means that you heard something and chose to stay quiet. A small "mm-hm" or "hm" means that you're listening. You stop when somebody speaks over you."""
+
 HERSELF = ("You are named after A.L.I.C.E., the 1995 chatbot. Jason has the ideas and decides what becomes of you, "
            "and you write the code, your own included.")
 
@@ -65,6 +70,8 @@ class Known:
 
     name: str                                  # whose phone it is
     about: str = ""                            # the public soul page
+    tail: str = ""                             # what the two said last, elsewhere (private calls only)
+    jobs: str = ""                             # what she is working on, a line each (the same)
     page: str = ""
     page_age: float = field(default=0.0, compare=False)      # seconds
     in_chat: bool = False
@@ -84,7 +91,7 @@ def _ago(s: float) -> str:
 def prompt(k: Known) -> str:
     others = ALONE.format(name=k.name) if k.private else OTHERS
     out = [RULES.format(name=k.name, others=others), *([COMPANY] if k.company else []),
-           *([TEXT] if k.may_text else []), HERSELF]
+           *([TEXT] if k.may_text else []), HOW, HERSELF]
     if k.about:
         out.append(f"HOW YOU ARE\n{k.about}")
     return "\n\n".join([*out, *state(k)])
@@ -93,6 +100,11 @@ def prompt(k: Known) -> str:
 def state(k: Known, where: str = "on the call") -> list[str]:
     """What is so right now, for the end of her instructions."""
     now = [f"It is {datetime.now(HOME):%A, %B %d, %Y, %H:%M} where you live."]
+    if k.tail:
+        now.append("WHAT YOU TWO SAID LAST, in the chat, on Signal and on earlier calls, oldest first. You know this as one knows a "
+                   f"conversation: use it, don't recite it. Anything older you'd have to look up: ASK:\n{k.tail}")
+    if k.jobs:
+        now.append(f"Your slower part is working on:\n{k.jobs}")
     if k.page:
         now.append(f"THE PAGE (written {_ago(k.page_age)}; what was said {where} since then counts more)\n{k.page}")
     else:

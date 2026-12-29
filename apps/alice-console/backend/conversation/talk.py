@@ -55,6 +55,7 @@ class Conversation(Waits):
                 self._spawn(part)
             if self.duo is not None:
                 self.duo.start("")             # they speak first
+                self._spawn(self._remember())
             self.sound.tell(type="ready", v=1, id=self.id, resume_s=self._resume_s)
             await self._over.wait()
         except Exception as e:  # noqa: BLE001
