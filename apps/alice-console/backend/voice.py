@@ -107,6 +107,7 @@ def speech_text(text: str, limit: int = MAX_SPEAK_CHARS) -> str:
     t = _MD_LINK.sub(r"\1", t)
     t = _URL.sub(" (link) ", t)
     t = _INLINE_CODE.sub(r"\1", t)
+    t = _speakable.for_ears(t)
     t = _BULLET.sub("", t)
     t = _MD_MARKS.sub(lambda m: m.group(1) or " ", t)
     t = re.sub(r"[ \t]+", " ", t)
@@ -115,7 +116,7 @@ def speech_text(text: str, limit: int = MAX_SPEAK_CHARS) -> str:
         cut = t[:limit]
         end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "), cut.rfind("\n"))
         t = (cut[: end + 1] if end > limit // 2 else cut).rstrip()
-    return t
+    return t if re.search(r"\w", t) else ""       # "…" makes no sound
 
 
 def wav_bytes(samples: Any, rate: int) -> bytes:

@@ -1822,6 +1822,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                                      mode=voice_mode, quick=quick,
                                      over=_CHAT_CALL_OVER.search(body.split("\n---", 1)[0]) is not None)
     hung_up = on_call if isinstance(on_call, Afterwards) else None
+    spoken = on_call is not None and not hung_up and on_call.taken
     #: They are alone, with earbuds in: like their direct chat, for this turn.
     private = on_call is not None and on_call.private
     if hung_up:
@@ -1872,10 +1873,12 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         if is_chat_turn:
             message_at = _chat_message_at(body)
             ctx.turn_runner.begin_chat_status(turn_id, message_at)
+            if spoken and ctx.turn_runner.chat_status is not None:
+                ctx.turn_runner.chat_status.by_voice()
             if message_at and ctx.turn_runner.chat_status is not None:
                 ctx.turn_runner.chat_status.read(message_at)
         elif thread:
-            ctx.turn_runner.begin_thread_turn(thread, _chat_message_at(body))
+            ctx.turn_runner.begin_thread_turn(thread, _chat_message_at(body), **({"by_voice": True} if spoken else {}))
         # Surface turns don't have a single inbound recipient; the
         # ``outbound_recipient`` is informational only. Quiet hours
         # apply here — Alice's own thoughts wait for morning.

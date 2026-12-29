@@ -1230,8 +1230,8 @@ function chunkSentences(rest, {final, first, maxChars, minFirst}) {
   SENT_END.lastIndex = 0;
   let m;
   while ((m = SENT_END.exec(rest))) {
-    // "It is 3." may go on "5 degrees".
-    if (!final && SENT_END.lastIndex === rest.length && /\d\.$/.test(rest)) break;
+    // "It is 3." may go on "5 degrees", and "sam@example." is half an address.
+    if (!final && SENT_END.lastIndex === rest.length && /(?:\d|[@/]\S*|www\S*)\.$/.test(rest)) break;
     ends.push(m.index + m[0].length);
     if (m[0].length === 0) SENT_END.lastIndex++;
   }
@@ -1336,7 +1336,7 @@ export function draftSpeech(text, from = 0, {final = false, first = from === 0, 
     const {pieces, used} = chunkSentences(seg, {final: final || blockNext, first: isFirst, maxChars, minFirst});
     for (const pc of pieces) {
       const said = ttsSource(pc).trim();
-      if (said) { items.push({text: said}); last = said.slice(-200); isFirst = false; }
+      if (/[\p{L}\p{N}]/u.test(said)) { items.push({text: said}); last = said.slice(-200); isFirst = false; }
     }
     pos = L.start + used;
     if (used < seg.length && seg.slice(used).trim()) break;   // sentence still growing

@@ -93,6 +93,11 @@ class CallAnswer(NullHandler):
         return bool(self.text)
 
     @property
+    def taken(self) -> bool:
+        """Does the console say what she writes?"""
+        return self._w is not None
+
+    @property
     def busy(self) -> bool:
         """Is a tool at work that may change something?"""
         return bool(self._tools)
