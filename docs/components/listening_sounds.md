@@ -2,12 +2,14 @@
 
 In conversation mode Alice says nothing until she has an answer. With this switched on she makes
 the small sounds of somebody listening: a quiet "mm-hm" or "mm" in a pause inside a thought, and
-sometimes a "hm" or a breath before she answers. An experiment, off for everybody by default.
+sometimes a "hm" or a breath before she answers, or an "oh" for good news. An experiment, off for
+everybody by default.
 
 ```bash
 apps/alice-console/scripts/listening-sounds.sh aimax1                    # for whom is it on?
 apps/alice-console/scripts/listening-sounds.sh aimax1 on jason           # for him, in his own console
 apps/alice-console/scripts/listening-sounds.sh aimax1 without mm-2 hm-3  # never these
+apps/alice-console/scripts/listening-sounds.sh aimax1 without oh-1 oh-2 oh-3   # no "oh"; a "hm" as before
 apps/alice-console/scripts/listening-sounds.sh aimax1 off
 ```
 
@@ -43,6 +45,58 @@ named in `MODES` (`listening.py`) and for nothing else. Signal calls, private or
 conversations, table and fireside mode have none, nor would a mode added later. Nor does
 conversation mode while it has to do without the word stream, because the guard against the echo
 needs it.
+
+## "Oh" for good news
+
+"We found the cat, she was in the attic" gets an "oh" where a "hm" would have come: same moment,
+same limits, so nothing else comes sooner or later for it. At most one in five minutes. At the
+wrong moment it says she wasn't listening, or is pleased about something bad, so in doubt it
+stays a "hm". `lsGoodNews` looks at the whole message that went out, at most 30 words, and wants
+all of this:
+
+- One clause is news on a short list: a pet found (and where), a ring found, a job, a raise, an
+  exam, a house, an engagement, a wedding, a baby, a child's first step or word, something won, a
+  marathon, a book out, somebody he ran into, a rainbow. Where it could be good news for the wrong
+  person ("he got the job"), it has to be him or somebody he calls "my" or "our".
+- Before it every clause begins as telling does. Requests and questions begin otherwise. After it
+  come at most a few harmless things ("it's a girl", "I'm so happy"): "we got the house, it has
+  termites" gets none.
+- No word in it casts a doubt: anything sad or careful (below), "but", "not", "again", "I told
+  you", "years ago", "hope", "dreamed", doctors, money trouble and more. So news he says she
+  already has gets none. Whether she knows it from elsewhere isn't looked at.
+
+**Why no model.** The one local chat model the console reaches has two places, shared with Alice's
+thinking and others. A place holds a long conversation that can take minutes to read again, and a
+short question can push it out, or wait seconds for a place. One short check took 1.5 s with
+nobody in the way; the "hm" is due after 0.6 s and pointless after 2.5 s. So this was decided from how
+the model is shared (`apps/alice-llm-proxy/README.md`); the two were not compared on the messages.
+
+**Measured** on made-up messages (`tests/listening_oh.tsv` in `web_components/alice_chat`), written
+and labelled by the author of the rule, so they show what he thought of and no more:
+
+| | messages | "oh" | wrong | good or surprising news missed |
+|---|---|---|---|---|
+| first rule, on the half it had not seen | 153 | 16 | 0 | 26 of 42 |
+| stricter rule, on a fresh set it had not seen | 122 | 25 | 2 | 13 of 36 |
+| the rule now, on that half | 153 | 10 | 0 | 32 of 42 |
+| the rule now, on the fresh set | 122 | 23 | 0 | 13 of 36 |
+
+The two wrong ones were "I found my glasses." and "I found my keys, they were in the door all
+night." Keys and glasses came off the list then, so the last two rows are not unseen. Before that,
+49 mean cases ("I got the raise, two cents an hour") had made the rule stricter about what comes after
+the news. Surprises that are no good news ("it's snowing, in April") are nearly all missed.
+
+In ordinary talk: none in 870 messages (25,567 words) the recogniser made of the AMI meetings, nor
+in 3,592 single sentences and pairs of them. That shows it doesn't go off by mistake. Meetings
+have little family news in them, so how often it comes at home isn't known.
+
+In the replay below the other sounds came at the very same moments as before, and every message was
+the same. With an "oh" put wherever a "hm" came and its echo at -50 dBFS, 78 turns: 69 of them
+played, 5 turns with another transcript, 4 whose end moved, none of hers in his text, no
+interruption more or fewer. That is like the hums.
+
+What it can still get wrong: news that is good only on the face of it ("my brother got the job",
+and he wanted it himself) and irony without a sign of it.
 
 ## "Mm-hm" can sound like yes
 

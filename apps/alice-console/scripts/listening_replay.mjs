@@ -4,13 +4,14 @@
 // Real voice detection, turn machine, sounds module, stream session and recogniser
 // (conv_stream_worker.py); only the loudspeaker, the room and Alice's answer are made up.
 //
-//   node listening_replay.mjs --python <venv python> --clips <dir> --mode on|off|pause|trace
+//   node listening_replay.mjs --python <venv python> --clips <dir> --mode on|off|pause|oh|trace
 //        [--echo -50] [--guard off] [--noise -70] [--part 0/4] --json out.json
 //
 // <dir>: 16 kHz WAVs and index.json [{k, words: [[word, start_ms, end_ms]]}]. Free recordings
 // only, never anybody's private ones. ``echo``: how loud a hum of hers comes back through the
 // microphone (dBFS, loudest 50 ms; left out: not at all, earbuds). ``off``: no sounds. ``pause``:
 // one in every pause of 400 ms after 1 s of speech (Truong et al. 2010), as a comparison.
+// ``oh``: an "oh" wherever a "hm" would come, good news or not, for the echo of it.
 // ``trace``: no sounds, but every
 // pause one could fall into, for choosing the rule. ``guard off``: her hums stay in
 // the transcript. ``noise``: a hiss so loud (dBFS) all along; with ``off`` it shows how much the
@@ -53,7 +54,7 @@ function seeded(seed) {
 }
 
 // Her sounds as the microphone gets them: 16 kHz, with a small room (0.25 s) behind them.
-const made = JSON.parse(readFileSync(join(ASSETS, "sounds.json"), "utf8")).sounds.filter(s => s.kind !== "oh");
+const made = JSON.parse(readFileSync(join(ASSETS, "sounds.json"), "utf8")).sounds;
 const echoes = new Map();
 {
   const rnd = seeded(5), ir = Array.from({length: RATE / 4 / 8}, (_, i) => (i ? (rnd() - 0.5) * 0.5 : 1) * Math.exp(-i * 8 / (RATE * 0.05)));
@@ -96,7 +97,8 @@ async function replay(k, seed) {
       out.pauses.at(-1).frames.push([Math.round(clock + LATENCY_MS), Math.round(v.pauseMs), Math.round(vad.runMs || 0)]);
     }
     return {why: ""};
-  } : MODE !== "pause" ? L.lsDecide : (v) => {
+  } : MODE === "oh" ? (v) => { const d = L.lsDecide(v); return d.kind === "hm" ? {kind: "oh"} : d; }
+    : MODE !== "pause" ? L.lsDecide : (v) => {
     const last = v.played[v.played.length - 1];
     if (v.turn === "over") return L.lsDecide(v);
     return v.turn === "open" && !v.talking && v.pauseMs >= 400 && v.pauseMs < 900 && v.speechMs >= 1000 && !(last && v.now - last.at < 1400)

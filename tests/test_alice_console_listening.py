@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import re
+import subprocess
 import sys
 import wave
 from pathlib import Path
@@ -51,7 +53,7 @@ def test_on_for_him_alone(get):
     r = get(ON).json()
     assert r["people"] == ["jason"] and r["module"] == "/shared/alice-chat/listening-sounds.js?v=v1"
     kinds = {s["kind"] for s in r["sounds"]}
-    assert kinds == {"mm-hm", "mm", "hm", "breath"}
+    assert kinds == {"mm-hm", "mm", "hm", "oh", "breath"}
     assert get(ON, "katie").json() == {} and get(ON, "").json() == {}
 
 
@@ -75,6 +77,21 @@ def test_rejected_sounds_stay_out(get):
     r = get({**ON, "listening_sounds": {"for": ["jason"], "without": ["mm-2", "breath-1"]}}).json()
     assert not {"mm-2", "breath-1"} & {s["id"] for s in r["sounds"]} and len(r["sounds"]) == sum(
         m["kind"] in listening.USED for m in MADE["sounds"]) - 2
+
+
+def test_the_script_can_leave_out_every_oh(get, tmp_path):
+    """The real script, with an ``ssh`` that runs its commands here, in an empty home."""
+    ssh, settings = tmp_path / "bin/ssh", tmp_path / ".config/alice-console/voice.json"
+    ssh.parent.mkdir()
+    ssh.write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    ssh.chmod(0o755)
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps(ON))
+    r = subprocess.run([_ROOT / "apps/alice-console/scripts/listening-sounds.sh", "aimax1", "without", "oh-1", "oh-2", "oh-3"],
+                       env={"HOME": str(tmp_path), "PATH": f"{ssh.parent}:{os.environ['PATH']}"}, capture_output=True, text=True)
+    assert r.returncode == 0 and "left out: oh-1, oh-2, oh-3" in r.stdout, r.stdout + r.stderr
+    kinds = {s["kind"] for s in get(json.loads(settings.read_text())).json()["sounds"]}
+    assert kinds == {"mm-hm", "mm", "hm", "breath"}
 
 
 def test_the_files(get):

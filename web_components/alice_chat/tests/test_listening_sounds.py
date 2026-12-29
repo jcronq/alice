@@ -30,7 +30,7 @@ const context = {{state: "running", outputLatency: 0.05, get currentTime() {{ re
   createGain: () => ({{gain: {{setTargetAtTime: () => stops.push(clock)}}, connect() {{}}}}),
   createBufferSource: () => ({{connect() {{}}, stop() {{}}, start() {{
     plays.push({{at: clock, ...this.buffer}}); setTimeout(() => this.onended()); }}}})}};
-const FILES = ["mm-hm", "mm", "hm", "breath"].flatMap(kind => [1, 2, 3].map(i => ({{id: `${{kind}}-${{i}}`, kind, ms: 400, url: `${{kind}}-${{i}}`}})));
+const FILES = ["mm-hm", "mm", "hm", "oh", "breath"].flatMap(kind => [1, 2, 3].map(i => ({{id: `${{kind}}-${{i}}`, kind, ms: 400, url: `${{kind}}-${{i}}`}})));
 async function listener(opts = {{}}) {{
   const s = new L.ListeningSounds({{people: ["jason"], sounds: FILES}}, () => context,
     {{now: () => clock, random: () => 0.7, load: async (u) => FILES.find(f => f.url === u), ...opts}});
@@ -41,7 +41,15 @@ async function listener(opts = {{}}) {{
 }}
 // Conversation states as turn-machine.js has them.
 const talks = (id = "u1") => ({{...T.tmInit({{words: true}}), utt: {{id, status: "open", clips: [{{lastWord: 1}}]}}}});
-const thinks = () => ({{...T.tmInit({{words: true}}), alice: {{state: "thinking", turn: 1}}}});
+const thinks = (text = "") => ({{...T.tmInit({{words: true}}), alice: {{state: "thinking", turn: 1}}, turns: {{1: {{status: "inflight", text}}}}}});
+// She thinks for 2 s about what he said.
+async function waits(s, text) {{
+  const n = plays.length;
+  s.frame(talks("u" + clock), VOICE, frame(-24), 40);
+  for (let i = 0; i < 50; i++) {{ clock += 40; s.frame(thinks(text), {{...QUIET, inSpeech: false, silenceMs: 0}}, frame(-60), 40); }}
+  await new Promise(r => setTimeout(r));
+  return plays.slice(n).map(p => p.kind).join(" ");
+}}
 const VOICE = {{inSpeech: true, silenceMs: 0, floor: -62, ref: -20}}, QUIET = {{...VOICE, silenceMs: 300}};
 const frame = (db) => new Float32Array(1920).fill(10 ** (db / 20));
 // He speaks for ``ms`` and pauses; the words reach up to the pause. Then 40 ms steps until ``till``.
@@ -263,4 +271,71 @@ def test_files_are_loaded_once_the_microphone_is_there():
       ctx = context;
       for (let i = 0; i < 3; i++) s.frame(talks(), QUIET, frame(-60), 40);
       out([before, still, n]);""")
-    assert r == [0, 0, 12]
+    assert r == [0, 0, 15]
+
+
+# ── "oh" ──
+
+NEWS = "We found the cat, she was in the attic."
+SAID = [line.split("\t") for line in (Path(__file__).parent / "listening_oh.tsv").read_text().splitlines() if line[0] != "#"]
+
+
+def test_oh_for_good_news_and_for_nothing_else():
+    """The labelled messages: made up and labelled by whoever wrote the rule."""
+    r = node(f"out({json.dumps([s[3] for s in SAID])}.map(L.lsGoodNews));")
+    assert [s[3] for s, oh in zip(SAID, r) if oh and s[1] != "oh"] == []
+    assert sum(r) >= 55
+
+
+@pytest.mark.parametrize("before,after", [
+    ("", " It has termites."), ("", " Put the kettle on."), ("", " What now"), ("", " But I'm not sure."),
+    ("My father died. ", ""), ("As I told you, ", ""), ("I dreamed that ", ""), ("Did you know that ", ""), ("I hope ", ""),
+    ("So we were at the bank all day, and it was hot, and there was a man with a parrot, and he sang to us, and in the end, ", ""),
+])
+def test_what_is_said_around_the_news_can_spoil_it(before, after):
+    assert node(f"out([L.lsGoodNews('We got the house.'), L.lsGoodNews({json.dumps(before + 'we got the house.' + after)})]);") == [True, False]
+
+
+def test_oh_only_where_a_hm_would_come_and_once_in_five_minutes():
+    over = "turn: 'over', overAt: 99000, pauseMs: 3500, said: NEWS"
+    r = node(f"""const NEWS = {json.dumps(NEWS)};
+      out([say({{{over}}}), say({{{over}, said: 'we are out of milk'}}), say({{{over}, said: undefined}}), say({{{over}, hmLast: true}}),
+           say({{{over}, sadAt: 50000}}), say({{{over}, talking: true}}), say({{{over}, overAt: 99900}}), say({{said: NEWS}}),
+           say({{{over}, now: 400000, overAt: 399000, played: [{{at: 101000, kind: 'oh'}}]}}),
+           say({{{over}, now: 400000, overAt: 399000, played: [{{at: 99000, kind: 'oh'}}]}})]);""")
+    assert r == ["oh", "hm", "hm", "- thinking", "- sad", "- not now", "- thinking", "mm-hm", "hm", "oh"]
+
+
+def test_with_oh_or_without_the_other_sounds_come_when_they_did():
+    r = node(f"""const got = [];
+      for (const files of [FILES, FILES.filter(f => f.kind !== "oh")]) {{
+        clock += 600000;
+        const s = await listener({{}}), t0 = clock, n = plays.length;
+        s._sounds = files; s._buffers = new Map(files.map(f => [f.id, f]));
+        const heard = [];
+        for (const said of [{json.dumps(NEWS)}, "we are out of milk", {json.dumps(NEWS)}, "I got the job.", "it rained"]) {{ clock += 20000; heard.push(await waits(s, said)); }}
+        got.push([heard, plays.slice(n).map(p => p.at - t0)]);
+      }}
+      out(got);""")
+    assert r[0][0] == ["oh", "", "hm", "", "hm"] and r[1][0] == ["hm", "", "hm", "", "hm"]
+    assert r[0][1] == r[1][1]
+
+
+@pytest.mark.parametrize("db,his", [(-45, False), (-24, True)])
+def test_her_oh_stays_out_of_his_words_and_his_own_stays_in(db, his):
+    r = node(f"""
+      const s = await listener();
+      clock += 60000;
+      await waits(s, "we are out of milk"); await waits(s, "it rained");
+      clock += 20000;
+      const from = clock;
+      for (let i = 0; i < 50 && !(s.played.at(-1).kind === "oh"); i++) {{
+        if (!i) s.frame(talks("n"), VOICE, frame(-24), 40);
+        clock += 40; s.frame(thinks({json.dumps(NEWS)}), {{...QUIET, inSpeech: false, silenceMs: 0}}, frame(-60), 40);
+      }}
+      const t = s.played.at(-1).at / 1000;
+      for (let i = 0; i < 40; i++) {{ clock += 40; s.frame(thinks(), QUIET, frame({db}), 40); }}
+      const m = s.words({{text: "Oh. and she", words: [["Oh.", t + 0.1, t + 0.4], ["and", t + 0.9, t + 1], ["she", t + 1, t + 1.2]], stable: 3,
+                         audio_ms: clock}}, {{id: "s9", t0: 0}});
+      out([s.played.at(-1).kind, m.text, s.final("Oh. And she had kittens.", "s9"), s.final("Oh. And she had kittens.", "s10")]);""")
+    assert r == ["oh", "Oh. and she" if his else "and she", "Oh. And she had kittens." if his else "And she had kittens.", "Oh. And she had kittens."]
