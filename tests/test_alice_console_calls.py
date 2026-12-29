@@ -2482,13 +2482,13 @@ def test_the_service_names_the_calls_folder():
 
 
 @pytest.mark.parametrize("quick", [False, True])
-def test_a_text_makes_a_call_private_until_somebody_else_speaks(house, enrolled, no_fillers, quick):
+def test_a_call_is_private_until_he_greets_somebody(house, enrolled, no_fillers, monkeypatch, quick):
     """With real sound and no daemon, so that it runs wherever the console does."""
     asked = []
 
     async def model(_name, system, _messages):
         asked.append(system)
-        yield "The marzipan is in the cellar. " if "nobody else hears you" in system else "Hello there. "
+        yield "The marzipan is in the cellar. " if "This conversation is private" in system else "Hello there. "
 
     async def yes():
         return True
@@ -2503,7 +2503,6 @@ def test_a_text_makes_a_call_private_until_somebody_else_speaks(house, enrolled,
             now = time.time()
             for wrong in ({"person": "sam", "at": now}, {"person": "robin"}, {"person": "robin", "at": now - 3600}):
                 assert (await h.request(op="private", on=True, **wrong))[0]["ok"] is False
-            assert (await h.request(op="private", person="robin", on=True, at=now))[0] == {"ok": True}
             line = await h.signal.ring(7, number=ROBIN)
             await h.answered(line)
             call = h.bridge.call
@@ -2513,14 +2512,20 @@ def test_a_text_makes_a_call_private_until_somebody_else_speaks(house, enrolled,
             taken = await h.request(op="direct" if quick else "speak", at=h.at, id="r")
             assert taken[0]["ok"] and taken[0]["private"] is True
             if quick:
-                assert "OWN robin" in asked[-1] and "nobody else hears you" in asked[-1]
+                assert "OWN robin" in asked[-1] and "This conversation is private" in asked[-1]
                 await until(lambda: call._answers and all(a.settled for a in call._answers.values()))
-            line.say(tone(1.8, KATES))
-            await until(lambda: not call.private)
+            line.say(tone(1.8, KATES))                       # another voice alone ends nothing
             await until(lambda: len(h.posts) == 2)
-            assert "marzipan" not in json.dumps(h.about) and call._texts.too_late("robin", now)
+            assert call.private
             if quick:
-                await until(lambda: "nobody else hears you" not in asked[-1])
+                await until(lambda: all(a.settled for a in call._answers.values()) and not call._busy)
+            monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", "hello Kate how was the party last night")
+            line.say(tone(2.4, ROBINS))
+            await until(lambda: not call.private)
+            await until(lambda: len(h.posts) == 3)
+            assert "marzipan" not in json.dumps(h.about)
+            if quick:
+                await until(lambda: "This conversation is private" not in asked[-1])
                 assert "OWN robin" not in asked[-1] and "marzipan" not in asked[-1]
 
     run(go())
