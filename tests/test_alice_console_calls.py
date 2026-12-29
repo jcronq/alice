@@ -2428,7 +2428,6 @@ def test_a_console_that_stops_leaves_the_socket_of_another(house, monkeypatch):
 
 def test_a_second_console_keeps_out(house, caplog):
     """It neither takes the socket nor hangs up what the first one is saying."""
-    path = house.folder / "bridge.sock"
 
     async def go():
         async with house as h:
