@@ -41,6 +41,7 @@ class Settings:
     people: tuple[str, ...]
     model: str = ""
     follow_s: float = FOLLOW_S
+    word: str = ""                     # it is sent along, and looked at again (word.py)
 
 
 def _at_home(address: str) -> str:
@@ -70,7 +71,10 @@ def parse(text: str) -> Settings | None:
     follow = float(d.get("follow_up_seconds", FOLLOW_S))
     if not 0 <= follow <= 20:
         raise ValueError("follow_up_seconds")
-    return Settings(tuple(echos), people, str(d.get("guest_model") or ""), follow)
+    word = " ".join(str(d.get("wake_word") or "").lower().split())
+    if word and not re.fullmatch(r"[a-z]+(?: [a-z]+)?", word):
+        raise ValueError("wake_word")
+    return Settings(tuple(echos), people, str(d.get("guest_model") or ""), follow, word)
 
 
 class House:
@@ -149,7 +153,7 @@ class House:
         sound = EchoAudio(link.send, lambda: link.up, link.drain)
         threads = tuple(dict.fromkeys([None, *map(self._thread_of, s.people)]))
         visit = Visit(self, link.at.room, sound, self._deps, self._phrases,
-                      people=s.people, threads=threads, model=s.model, follow_s=s.follow_s)
+                      people=s.people, threads=threads, model=s.model, follow_s=s.follow_s, word=s.word)
         self.visits[link] = visit
         self._recent.append(visit)
 

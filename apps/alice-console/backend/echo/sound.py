@@ -30,6 +30,7 @@ OUT_RATE = 24000             # her voice's own rate
 STARVED_S = 1.5              # a piece comes every 64 ms; Wi-Fi stalls for less than this
 CLOSED_S = 0.6               # what is queued on the Echo has been played, or dropped
 BEGINS_S = 0.15              # …and a new run follows at once, if one does
+AT_ONCE_S, WORD_S = 0.1, 0.25    # after the wake word there is sound to catch up with, after the button none
 RING_S = 20.0                # hassmic gives up after 30 s of listening or thinking
 LISTENING, THINKING, SPEAKING = "listening", "thinking", "speaking"
 
@@ -61,6 +62,7 @@ class EchoAudio(CallAudio):
         self._played, self._run = asyncio.Event(), asyncio.Event()
         self.runs = 1                          # so often the wake word or the button began one
         self._closed = False
+        self._first_at, self._at_once = 0.0, 0.0
         # how clearly this Echo hears them
         self._levels: list[float] = []
 
@@ -68,6 +70,16 @@ class EchoAudio(CallAudio):
 
     def feed(self, pcm: bytes) -> None:
         self._in.put_nowait(pcm)
+        if any(pcm):
+            now = time.monotonic()
+            self._first_at = self._first_at or now
+            if now - self._first_at < AT_ONCE_S:
+                self._at_once += len(pcm) / 2 / STT_RATE
+
+    @property
+    def by_word(self) -> bool:
+        """Did the wake word begin this, and not the button? Wyoming doesn't tell the two apart."""
+        return self._at_once > WORD_S
 
     @property
     def closed(self) -> bool:

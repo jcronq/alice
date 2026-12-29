@@ -23,6 +23,7 @@ from ..calls.turns import Turns
 from . import guest
 from .sound import LISTENING, THINKING, EchoAudio
 from .who import RoomVoices
+from .word import meant, only_called
 
 if TYPE_CHECKING:
     from .house import House
@@ -61,7 +62,7 @@ def is_enough(text: str, *, asked: bool) -> bool:
 
 class Visit(Call):
     def __init__(self, house: "House", room: str, sound: EchoAudio, deps: Deps, phrases: Phrases, *,
-                 people: tuple[str, ...], threads: tuple["str | None", ...], model: str, follow_s: float) -> None:
+                 people: tuple[str, ...], threads: tuple["str | None", ...], model: str, follow_s: float, word: str = "") -> None:
         super().__init__(Caller(id=f"echo:{room}", name="somebody", thread=None, signal=()), deps, Path(), None,
                          max_s=MAX_S, phrases=phrases, tell=house.tell)
         self._talk = _NoMinutes()              # type: ignore[assignment]
@@ -69,9 +70,10 @@ class Visit(Call):
         self._audio: EchoAudio = sound         # type: ignore[assignment]
         self._wait_ms = voice.call_wait_ms()
         self.room, self._house, self._threads = room, house, threads
-        self._model, self._follow_s = model, follow_s
+        self._model, self._follow_s, self._word = model, follow_s, word
         self.began = time.monotonic()
         self.answers_here = False              # of the Echos that heard the wake word, this one
+        self._called = False                   # they have said her name and nothing else yet
         self._known = False                    # somebody she knows has spoken
         self._runs = sound.runs
         self._chats: dict[int, "str | None"] = {}    # turn → whose chat it went to
@@ -175,6 +177,14 @@ class Visit(Call):
 
     async def _send(self, text: str, turn: int, about: dict[str, Any], who: dict[str, str]) -> None:
         if not self.answers_here:
+            if self._word and self._audio.by_word:
+                if only_called(text, self._word):
+                    self._called, self._active_at = True, time.monotonic()
+                    await self._pass(turn)
+                    return
+                if not self._called and not meant(text, self._word):
+                    self.over("not_meant")     # a false alarm, or they were talking about her
+                    return
             if not self._house.claims(self):
                 self.over("another_echo")
                 return
@@ -190,9 +200,13 @@ class Visit(Call):
         elif self._known:
             # She was talking with somebody she knows, and nobody has said the wake word.
             log.info("echo: %s: another voice, not for her", self.room)
-            await self._do(await self._turns.ask("reply", key=uuid.uuid4().hex, kind="reply", turn=turn))
+            await self._pass(turn)
         else:
             await self._chat(text, turn, who)
+
+    async def _pass(self, turn: int) -> None:
+        """Nothing to answer."""
+        await self._do(await self._turns.ask("reply", key=uuid.uuid4().hex, kind="reply", turn=turn))
 
     async def _chat(self, text: str, turn: int, who: dict[str, str]) -> None:
         """With somebody she doesn't know: no tools, no notes, and nothing is written down."""

@@ -83,12 +83,16 @@ class SimEcho:
     def talking(self) -> bool:
         return len(self._talk) > 0
 
-    def wake(self) -> None:
+    def wake(self, word: "np.ndarray | None" = None) -> None:
+        """``word``: its sound, if the Echo is set to send that along."""
         self._note("wake")
         if not self.running or self.muted:
             return
         if self.state == IDLE:
             self._begin()
+            word = np.zeros(0, "<i2") if word is None else word
+            for i in range(0, len(word), CHUNK):
+                self._mic(word[i:i + CHUNK])
         elif self.state == SPEAKING and not self.duplex and not self._flush:
             self._barge = self._flush = True
 

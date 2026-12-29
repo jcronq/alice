@@ -103,11 +103,11 @@ class World:
     async def __aenter__(self) -> "World":
         return self
 
-    async def on(self, *rooms, follow=2.0, model="quick-1", people=("robin", "sam"), **kw) -> list:
+    async def on(self, *rooms, follow=2.0, model="quick-1", people=("robin", "sam"), word="", **kw) -> list:
         for room in rooms:
             self.echos[room] = await sim.SimEcho(f"Echo {room}", **kw).open()
         self.config.write_text(json.dumps({
-            "enabled": True, "people": list(people), "guest_model": model, "follow_up_seconds": follow,
+            "enabled": True, "people": list(people), "guest_model": model, "follow_up_seconds": follow, "wake_word": word,
             "echos": [{"room": r, "address": "127.0.0.1", "port": e.port} for r, e in self.echos.items()]}))
         self._run = asyncio.create_task(self.house.run())
         await until(lambda: all(e.running for e in self.echos.values()))
@@ -225,7 +225,7 @@ def test_off_unless_it_says_so(change, off):
     {"echos": [{"room": "a", "address": "192.168.7.20"}, {"room": "a", "address": "192.168.7.21"}]},
     {"echos": [{"room": "a", "address": "192.168.7.20"}, {"room": "b", "address": "192.168.7.20"}]},
     {"people": ["unknown"]}, {"people": ["multiple"]}, {"people": ["probably:robin"]},
-    {"follow_up_seconds": 3600},
+    {"follow_up_seconds": 3600}, {"wake_word": "a.*b"},
 ])
 def test_what_cannot_be_right_is_refused(change):
     with pytest.raises((ValueError, KeyError)):
@@ -555,6 +555,58 @@ def test_muting_while_she_answers_lets_her_finish(world, hears, no_fillers, monk
             t = time.monotonic()
             await until(lambda: echo.state == IDLE, 10)
             assert max(at for at, db in echo.heard if db > sim.LOUD) > t + 0.7 and echo.times("played")
+
+    run(go())
+
+
+# ── was it the wake word, and was she meant? ──
+
+
+@pytest.mark.parametrize("text,to_her", [
+    ("Alice, what time is it?", True), ("Hey Alice, turn the lights off.", True), ("Alice what time is it", True),
+    ("Ellis, what time is it?", True), ("Okay, Alice, stop.", True), ("Alice.", True), ("Alice, was it raining?", True),
+    ("Alice can you hear me", True), ("Alice is it raining?", True),
+    ("Alice said it would rain.", False), ("Alice\u2019s got it on her list.", False), ("Alice told me about it.", False),
+    ("At least it didn't rain.", False), ("A list of things.", False), ("Alex, come here.", False),
+    ("Dallas is hot.", False), ("I asked Alice about it.", False), ("", False),
+])
+def test_was_she_meant(text, to_her):
+    assert importlib.import_module("backend.echo.word").meant(text, "alice") is to_her
+
+
+@needs_node
+@pytest.mark.parametrize("text,button,posted", [
+    ("Alice, what time is it?", False, 1), ("At least it didn't rain.", False, 0),
+    ("Alice said it would rain.", False, 0), ("What time is it?", True, 1),
+])
+def test_a_false_alarm_becomes_nothing(world, hears, no_fillers, text, button, posted):
+    hears["text"] = text
+
+    async def go():
+        async with world as w:
+            [echo] = await w.on("kitchen", follow=0.5, word="alice")
+            echo.button() if button else echo.wake(sim.tone(0.6))
+            await said(echo)
+            await until(lambda: echo.state == IDLE, 15)
+            assert len(w.posts) == posted and not w.asked and bool(echo.heard) is bool(posted)
+
+    run(go())
+
+
+@needs_node
+def test_her_name_and_then_a_pause(world, hears, no_fillers):
+    hears["text"] = "Alice."
+
+    async def go():
+        async with world as w:
+            [echo] = await w.on("kitchen", word="alice")
+            echo.wake(sim.tone(0.6))
+            await asyncio.sleep(2.5)
+            assert not w.posts and echo.state == LISTENING
+            hears["text"] = "What time is it?"
+            await said(echo)
+            await until(lambda: echo.loud)
+            assert [p["text"] for p in w.posts] == ["What time is it?"]
 
     run(go())
 

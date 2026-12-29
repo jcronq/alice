@@ -12,3 +12,6 @@ people: []                    # ids from principals.yaml, enrolled in Config →
                               # a normal message to her. Everybody else can only chat.
 guest_model: ""               # the quick model that chats with voices she doesn't know; "": nobody does
 follow_up_seconds: 6          # after an answer she listens so long without the wake word; 0: she doesn't
+wake_word: ""                 # e.g. alice. Only with "Wake word in the request" switched on, on the
+                              # Echo's settings page: then her own recogniser checks that it was the
+                              # word and that she was meant, before anything becomes of it
