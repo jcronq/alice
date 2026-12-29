@@ -479,7 +479,7 @@ class Call:
             hers = self._speaking and not self._held
             began = ear is not None and ear.hear(part, self._audio.level)
             if ear is not None and self._stream is not None:
-                self._pause(self._stream, not ear.talking)
+                self._pause(self._stream, ear.paused)
             if len(parts) < FRAMES and not began:
                 continue
             frame, parts = np.concatenate(parts), []
@@ -1119,6 +1119,8 @@ class Call:
                           ("think", "answer"), ("voice", "made"), ("floor", "sound"), ("quiet", "heard")):
             if key in t:
                 out[f"{name}_ms"], last = round(t[key] - last), t[key]
+        if "begun" in t:                       # the answer, after the end of their voice
+            out["begun_ms"] = round(t["begun"] - t["end"])
         if "filler" in t:
             out["filler_after_ms"] = round(t["filler"] - t["end"])
         late, self._late = self._late, 0.0

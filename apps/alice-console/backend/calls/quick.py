@@ -239,11 +239,20 @@ def unsaid(text: str, heard: str, stopped: str = "") -> str:
     return "" if stopped and begun else " ".join(left)
 
 
+def _plain(text: str) -> list[str]:
+    return [w for w in re.sub(r"[\u2019']", "", text.lower()).translate(_PLAIN).split() if w not in _UH]
+
+
 def same(a: str, b: str) -> bool:
     """Is it the same in substance, so that an answer to one is an answer to the other?
     The same words, whatever is made of capitals, commas, "uh"; and both asked, or neither."""
-    words = lambda t: [w for w in re.sub(r"[\u2019']", "", t.lower()).translate(_PLAIN).split() if w not in _UH]      # noqa: E731
-    return words(a) == words(b) and a.rstrip().endswith("?") == b.rstrip().endswith("?")
+    return _plain(a) == _plain(b) and a.rstrip().endswith("?") == b.rstrip().endswith("?")
+
+
+def begins(a: str, b: str) -> bool:
+    """Is ``b`` what they said in ``a``, and more?"""
+    a_, b_ = _plain(a), _plain(b)
+    return len(a_) < len(b_) and b_[:len(a_)] == a_
 
 
 def trusts(guess: dict[str, str], who: dict[str, str]) -> bool:

@@ -32,6 +32,7 @@ ECHO_MEMORY = 150            # of so many windows (5 s)
 UNSURE = 10                  # windows: one is learned from only if no voice began so soon after
 OVER = 40                    # windows without a voice, and the caller has finished
 PAUSE_S = 0.16               # no voice for so long: they have paused
+EARLY = 3                    # windows: after so many (0.1 s) it is worth getting ready for one
 ECHO_LAG = (3, 16)           # windows from her sound being sent to its coming back: 0.1 to 0.5 s
 HERS_DB = -35.0              # quieter than that nothing of her comes back
 
@@ -80,6 +81,12 @@ class Ear:
     def pausing(self) -> bool:
         """Has the voice just stopped, and may it be a pause?"""
         return self.talking and self._silent > 1
+
+    @property
+    def paused(self) -> bool:
+        """Get ready: they may have finished. Sooner than ``talking`` says so, which
+        decides whose turn it is; if they go on, only work was for nothing."""
+        return not self.talking or self._silent >= EARLY
 
     def was_hers(self) -> None:
         """What began was nobody: learn from it."""
