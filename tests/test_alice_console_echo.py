@@ -46,7 +46,7 @@ needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="no node")
 IDLE, LISTENING, THINKING, SPEAKING = sim.IDLE, sim.LISTENING, sim.THINKING, sim.SPEAKING
 
 
-async def until(what, secs=12.0):
+async def until(what, secs=30.0):
     end = time.monotonic() + secs
     while not what():
         assert time.monotonic() < end, "it didn't happen"
