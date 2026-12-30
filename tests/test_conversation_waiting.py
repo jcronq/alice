@@ -50,7 +50,7 @@ def test_waiting_for_her_name(house, enrolled, monkeypatch, tmp_path, caplog):
             chat = d.h.log(None)
             await greeted(d, c)
             spoken.clear()
-            c.states.clear()
+            del c.states[:-1]
 
             async def they_say(text, secs=3.0, hz=ROBINS):
                 monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", text)
