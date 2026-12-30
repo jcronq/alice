@@ -120,6 +120,7 @@ def idle_turn_state() -> dict[str, Any]:
         "_turn_group": None,
         "_turn_looked": False,
         "_turn_looked_before": False,
+        "_guest_question": None,
         "_turn_last_outbound": None,
         "_turn_reacted_ts": None,
         "_turn_unanswered_ask": False,
@@ -692,11 +693,14 @@ class Forks:
 
     def recover(self) -> None:
         """Startup: what the last process left. Never blocks it."""
-        for path in sorted([*self.folder.glob("fork-*.json"), *self.folder.glob("talk-*.json")]):
+        for path in sorted([*self.folder.glob("fork-*.json"), *self.folder.glob("talk-*.json"), *self.folder.glob("guest-*.json")]):
             try:
                 doc = json.loads(path.read_text(encoding="utf-8"))
                 if doc.get("talk"):
                     self._d.talks.recover(doc)
+                    continue
+                if doc.get("question"):                  # asked again by :mod:`.wall.gate`; only its transcript goes
+                    self._forget(QuestionCopy(doc["handle"], None, copies=doc["copies"]))
                     continue
                 fork = Fork.from_json(doc)
                 self._recover(fork)
@@ -999,6 +1003,30 @@ class ForkRunner(TurnRunner):
             self._forks.session(self._fork, session_id)
 
 
+@dataclass(eq=False)
+class QuestionCopy(Fork):
+    """One question of a guest (:mod:`.wall.asking`). It leaves no record: what it has to say goes through its one tool."""
+
+    @property
+    def about(self) -> str:
+        return "a guest's question"
+
+    @property
+    def group(self) -> Optional[str]:
+        return None
+
+    def for_whom(self, _calls: Any) -> str:
+        return ""
+
+    def to_json(self) -> dict[str, Any]:
+        return {"question": True, "handle": self.handle, "copies": self.copies}
+
+
+class QuestionRunner(ForkRunner):
+    def _frame(self) -> str:
+        return ""                                    # the question says what it is
+
+
 class _Watch(NullHandler):
     """Keeps what a fork does, for its record and for whoever has to finish its work."""
 
@@ -1027,4 +1055,4 @@ def _step(name: str, given: Any) -> str:
     return f"{name.rsplit('__', 1)[-1]} {what[:160]}".strip()
 
 
-__all__ = ["Fork", "ForkRecordEvent", "ForkRunner", "Forks", "beside", "idle_turn_state"]
+__all__ = ["Fork", "ForkRecordEvent", "ForkRunner", "Forks", "QuestionCopy", "QuestionRunner", "beside", "idle_turn_state"]

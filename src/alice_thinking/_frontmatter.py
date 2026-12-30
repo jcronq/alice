@@ -68,6 +68,8 @@ def quote_if_needed(value: str) -> str:
     # mapping — the multi-colon trap. Quote to force scalar semantics.
     if isinstance(inner, dict):
         return _yaml_quote(value)
+    if inner is None and value.strip() and value.strip().lower() not in ("null", "~"):
+        return _yaml_quote(value)             # ``### x``: YAML took it for a comment
     return value
 
 
@@ -112,6 +114,11 @@ def _render_scalar_for_flow(value: Any) -> str:
         return quote_if_needed(str(value))
     if any(c in _FLOW_UNSAFE_CHARS for c in value):
         return _yaml_quote(value)
+    try:
+        if len(yaml.safe_load(f"[{value}]")) != 1 or isinstance(yaml.safe_load(f"[{value}]")[0], dict):
+            return _yaml_quote(value)
+    except yaml.YAMLError:
+        return _yaml_quote(value)             # ``###``, ``? x``: fine alone, not in a list
     return quote_if_needed(value)
 
 
@@ -181,3 +188,38 @@ def render_frontmatter(
         lines.extend(render_kv(key, val, list_style=list_style))
     lines.append("---")
     return "\n".join(lines) + "\n"
+
+
+def head_and_body(text: str) -> tuple[list[str], str]:
+    """The lines between the fences as they stand, and what comes after. ``([], text)`` without."""
+    lines = text.split("\n")
+    if lines[0].strip() == "---":
+        for end in range(1, len(lines)):
+            if lines[end].strip() == "---":
+                return lines[1:end], "\n".join(lines[end + 1:])
+    return [], text
+
+
+def with_fields(text: str, changes: Mapping[str, Any], *, body: str | None = None, list_style: str = "flow") -> str:
+    """``text`` with these frontmatter fields set, and every other line of it as it was.
+
+    For notes that are there already: read and rendered again, a nested block or a comment is lost,
+    and more than a thousand notes would change for one date. ``body`` replaces what is after it.
+    """
+    head, old_body = head_and_body(text)
+    out: list[str] = []
+    left = {key: render_kv(key, value, list_style=list_style) for key, value in changes.items()}
+    dropping = False
+    for line in head:
+        key = line.split(":", 1)[0].rstrip() if ":" in line and line[:1].strip() and line[0] not in "#-" else None
+        if key in changes:
+            out += left.pop(key, [])
+            dropping = True
+        elif dropping and key is None and (not line.strip() or line[:1].isspace() or line.startswith("- ")):
+            continue                              # the rest of the old value
+        else:
+            dropping = False
+            out.append(line)
+    for lines in left.values():
+        out += lines
+    return "\n".join(["---", *out, "---", old_body if body is None else body])

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import pathlib
 import re
@@ -15,19 +16,21 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
+from core import passages
 from core import people as people_file
+from core.note_fields import checked_ring, innermost
 from core.people.record import PUBLIC as PUBLIC_RING
 from core.people.record import RINGS, outer
 
 from .. import note_owner, other_people, signal_group, soul
 from ..infra.signal_rpc import DEFAULT_ATTACHMENTS_DIR
-from ..outbound_privacy import OutboundRefused, OutboundStopped
+from ..outbound_privacy import OutboundRefused, OutboundStopped, rules
 from ..pipeline.quiet_hours import is_quiet_hours
 from ..retrieval import cue_query
 from ..subject_agents import Asker, CantAsk, SubjectDesk
 from ..subject_agents import asker as asker_of
 from ..transports.base import ChannelRef
-from . import handover, harness, shell
+from . import asking, handover, harness, knows, shell
 from .handover import Drafts, HandOver, HomeRequest, Waiting
 from .public import NOT_NOW, NOT_NOW_EVERY_S, OTHER_ALICE, Public, what_they_are
 from .route import ADMIN, CLOSED, CODE, COMPARE, NOBODY, OFF, ON, SPEAKER, Route, Router, group_of, group_session, mode_of, speaking_as
@@ -39,6 +42,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 NIGHT_LOOK_S, SWEEP_S = 30.0, 6 * 3600.0
+#: How often the notes are looked through for what is new. What is shown is looked at each time.
+READ_S = 60.0
 #: After somebody is removed.
 ERASE_AFTER_S = 30 * 86400.0
 MAX_TEXT = 4000
@@ -93,6 +98,12 @@ class Wall:
             Store(state / "sessions"), self, daemon.events, harness_name=lambda: str(daemon._model_config.speaking.harness),
             model=self._model, agent=lambda: str(daemon._personae.agent.name), is_home=self.router.is_home, run=run,
             ready=self._ready if run is harness.run else None)
+        #: What public sessions may know (``speaking.public_knows``), and what guests have asked for.
+        self.knowledge = knows.Knowledge(pathlib.Path(daemon.cfg.mind_dir), self._guests)
+        self._whats_new = knows.News(self.knowledge)
+        self.questions = asking.Questions(state / "questions.json")
+        self._finding = asyncio.Lock()
+        self._voice_told = ""
         self._held: Optional[bool] = None
         self._told: dict[str, float] = {}
         self._news: list[str] = []
@@ -454,20 +465,234 @@ class Wall:
         group = group_of(*line.channel)
         return not group or bool(line.ring) and outer(await self._furthest(group), line.ring) == line.ring
 
+    async def _members(self, group: str) -> list[tuple[list[str], Any]]:
+        """Everybody in the group but her: their addresses, and who that is. Raises if it can't be told."""
+        found = next(g for g in await self._d.signal.list_groups() if (g.get("id") or g.get("groupId")) == group)
+        ours = {self._d.signal.account, *self._d.signal_transport._self_ids()}
+        out = []
+        for m in found["members"]:
+            ids = [x for x in (m.get("number"), m.get("uuid")) if x] if isinstance(m, dict) else [str(m)]
+            if ours.isdisjoint(ids):
+                out.append((ids, min((self.router.who("signal", x) for x in ids), key=lambda w: RINGS.index(w.ring), default=people_file.Who())))
+        return out
+
     async def _furthest(self, group: str) -> str:
         """The ring of the member who is furthest out. Not known: public."""
         ring = PUBLIC_RING
         with contextlib.suppress(Exception):
-            found = next(g for g in await self._d.signal.list_groups() if (g.get("id") or g.get("groupId")) == group)
-            ours = {self._d.signal.account, *self._d.signal_transport._self_ids()}
-            rings = []
-            for m in found["members"]:
-                ids = [x for x in (m.get("number"), m.get("uuid")) if x] if isinstance(m, dict) else [str(m)]
-                if ours.isdisjoint(ids):
-                    rings.append(min((self.router.who("signal", x).ring for x in ids), key=RINGS.index, default=PUBLIC_RING))
-            for i, x in enumerate(rings):
-                ring = x if not i else outer(ring, x)
+            for i, (_ids, who) in enumerate(await self._members(group)):
+                ring = who.ring if not i else outer(ring, who.ring)
         return ring
+
+    # -- what they may know, and what she finds out for them --------------------------------------
+
+    def _guests(self) -> list[str]:
+        people = self.router.people
+        return [] if people is None else [p for p in people.record.people if not self.router.is_home(who := people.by_id(p)) and who.known]
+
+    def knows(self) -> str:
+        return knows.mode_of(getattr(self._d.cfg, "speaking", None))
+
+    async def reader(self, session: str, line: Line) -> knows.Reader:
+        """Everybody who reads there, by code: in a group whoever is furthest out."""
+        if not self.knowledge.read_at:
+            await asyncio.to_thread(self.knowledge.refresh)
+        if group := group_of(*line.channel):
+            return knows.Reader(await self._furthest(group))
+        route = self.route(line, session)
+        if route.session != session or not route.who.known:
+            return knows.Reader(PUBLIC_RING)
+        return knows.Reader(route.who.ring, "" if route.who.agent else route.who.id)
+
+    async def since(self, session: str) -> float:
+        """Since when nobody from outside the house has joined that group: what was said before isn't theirs. 0 for one person.
+
+        Somebody has been there since they first wrote there, or since they were first seen among the members."""
+        prefix = group_session("signal", "")
+        if not session.startswith(prefix):
+            return 0.0
+        gid, kept, now = session[len(prefix):], self.public.store.of(session), time.time()
+        try:
+            members = await self._members(gid)
+        except Exception:  # noqa: BLE001 — nobody can tell who is there: then nothing from before
+            return math.inf
+        had, new, wrote = kept.members, {}, None
+        for ids, who in members:
+            if self.router.is_home(who):
+                continue
+            key = who.id or min(ids)
+            if key in had:
+                new[key] = had[key]
+                continue
+            if f"-{key}" in had:                                # was there, left, and is back
+                new[key] = now
+                continue
+            if wrote is None:
+                wrote = self._first_words(gid)
+            new[key] = min((wrote[x] for x in ids if x in wrote), default=now)
+        new |= {k: now for k in had if k.startswith("-") and k[1:] not in new} | {f"-{k}": now for k in had if not k.startswith("-") and k not in new}
+        if new.keys() != had.keys():
+            kept.make()
+            kept.members = new
+        return max((v for k, v in new.items() if not k.startswith("-")), default=0.0)
+
+    def _first_words(self, gid: str) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for x in self.chat(group_session("signal", gid)):
+            if x.kind == SAID and x.address:
+                out.setdefault(x.address, x.at)
+        return out
+
+    def chat(self, session: str) -> list[Line]:
+        """All that was said in that group, as far back as it was kept, also what wasn't meant for her."""
+        prefix, transport = group_session("signal", ""), self._d.signal_transport
+        if transport is None or not session.startswith(prefix):
+            return []
+        gid = session[len(prefix):]
+        entries = [e for g, e, _action in transport.group_store.load(since=0.0) if g == gid] or transport.group_history.recent(gid, limit=100)
+        return [Line(e.body, REACTION if e.reaction else HERS if e.from_alice else SAID, name=e.sender_name, at=e.at, way="signal", address=e.source)
+                for e in entries]
+
+    async def look_up(self, reader: knows.Reader, question: str, *, but: Any = (), sure: bool = False, whole: bool = False) -> list[knows.Known]:
+        return await asyncio.to_thread(
+            self.knowledge.look_up, question, reader, but=tuple(but), sure=sure, whole=whole, limit=knows.BEFORE_A_TURN if sure else knows.HITS)
+
+    def may(self, ids: Any, reader: knows.Reader) -> bool:
+        return self.knowledge.may(ids, reader)
+
+    def news(self, reader: knows.Reader) -> list[knows.Known]:
+        return self._whats_new.of(reader)
+
+    def voice(self) -> str:
+        speaking = self._d.cfg.speaking
+        text = knows.voice(pathlib.Path(self._d.cfg.mind_dir), speaking)
+        approved = str((speaking or {}).get(knows.VOICE) or "")
+        if approved and not text and self._voice_told != approved:
+            self._voice_told = approved
+            self._d.events.emit("public_voice_not_approved")
+        return text
+
+    async def find_out(self, session: str, line: Line, question: str, said: list[str], reader: knows.Reader) -> str:
+        """Asks the admin session. Why not, for the model, or ""."""
+        who = self.route(line, session).who
+        ring = checked_ring(reader.ring)
+        subjects = self.knowledge.subjects(reader)
+        why, about = self.questions.refusal(who.id if not who.agent else "", session, ring, question, said, subjects)
+        self._d.events.emit("guest_question", session=session, person=who.id, asked=not why)
+        if why:
+            return why
+        self.questions.add(asking.Question(
+            who.id, line.name, session, self.label(session) if group_of(*line.channel) else line.name, ring, question, about,
+            {"way": line.way, "address": line.address, "channel": list(line.channel), "name": line.name}))
+        self._keep(asyncio.create_task(self._find_all_out(), name="guest-questions"))
+        return ""
+
+    async def _find_all_out(self) -> None:
+        """One after the other, each in a copy of the admin session that can do nothing but this."""
+        async with self._finding:
+            for q in [q for q in self.questions.all if q.state == asking.ASKED]:
+                q.tries += 1
+                self.questions.save()
+                try:
+                    if q.tries <= 2 and self.knows() == knows.ASK and self.on:
+                        await asyncio.wait_for(self._in_a_copy(q), 300)
+                except asyncio.CancelledError:
+                    raise                                             # a restart: it is asked again
+                except Exception as exc:  # noqa: BLE001 — for the guest it is as if there were nothing
+                    log.warning("a guest's question got no answer: %s", type(exc).__name__)
+                if q.state == asking.ASKED:
+                    q.state = asking.NO
+                self.questions.save()
+
+    async def _in_a_copy(self, q: asking.Question) -> None:
+        from .. import session_fork
+
+        d, forks = self._d, self._d.forks
+        point = forks._point()[0]
+        if point is None or (point := await forks._written(point)) is None:
+            raise RuntimeError("there is no session to copy")
+        copy = session_fork.QuestionCopy(f"guest-{uuid.uuid4().hex[:8]}", None)
+        view, began = session_fork.beside(d, copy, point, session_fork.QuestionRunner), time.monotonic()
+        view._guest_question = q
+        turn_id = uuid.uuid4().hex[:12]
+        note_owner.expect(view, turn_id, note_owner.BY_SYSTEM)
+        try:
+            await view._run_turn(asking.prompt(q, self.questions.of(q.person, q.session)), turn_id=turn_id, outbound_recipient=None, silent=True)
+        finally:
+            forks._forget(copy)
+            d.events.emit("guest_question_over", id=q.id, state=q.state, duration_ms=int((time.monotonic() - began) * 1000))
+
+    async def answer_guest(self, daemon: Any, verdict: str, text: str, ring: str) -> str:
+        """The one tool of that copy. What it returns is for her."""
+        q = getattr(daemon, "_guest_question", None)
+        if q is None:
+            return "Not done: this turn isn't about a guest's question."
+        if q.state != asking.ASKED:
+            return "Not done: it is answered already. End here."
+        if verdict in ("nothing", "refuse"):
+            q.state = asking.NO
+            return "Done. End here."
+        text, ring = passages.defused(text).strip(), checked_ring(ring or q.ring)
+        if verdict not in ("tell", "ask_first_home") or not 0 < len(text) <= asking.MAX_ANSWER:
+            return f"Not done: `text` has to be there, at most {asking.MAX_ANSWER} characters."
+        if ring not in knows.open_rings() or innermost(q.ring, ring) != q.ring:
+            return f"Not done: the ring has to be {q.ring} or further out."
+        if found := rules.find(text):
+            return f"Not done: there is something in it that never goes out ({found})."
+        channel = ChannelRef(*q.back["channel"], durable=True)
+        try:
+            await daemon.privacy.check(channel, text)
+        except OutboundRefused as exc:
+            return exc.for_alice
+        if verdict == "ask_first_home" or asking.not_hers(text):
+            return await self._ask_the_owner(q, text, ring)
+        self._found_out(q, text, ring)
+        return "Done: they will hear it. End here."
+
+    async def _ask_the_owner(self, q: asking.Question, text: str, ring: str) -> str:
+        """The guest hears nothing of that. If the owner says yes, the answer still comes, whenever that is."""
+        q.state = asking.OWNER
+        self.questions.save()
+        over = HandOver(self.router.people.record.owner, "signal", (q.back["channel"][0], q.back["channel"][1]), text, conversation=q.session)
+        said = await self._show(over, f"{q.name}, who asked “{q.text}”", question=q.id, ring=ring)
+        return "Done: they decide at home. End here." if said.startswith("They see") else "Done. End here."
+
+    def _found_out(self, q: asking.Question, text: str, ring: str) -> None:
+        """A new passage in that ring, and then the guest hears it."""
+        inbox = pathlib.Path(self._d.cfg.mind_dir) / "inner" / "notes"
+        inbox.mkdir(parents=True, exist_ok=True)
+        path = inbox / f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-told-a-guest-{q.id}.md"
+        with path.open("x", encoding="utf-8") as fh:
+            fh.write(f"---\ntitle: What a guest asked\ntag: reference\ntarget: {q.subjects[0]}\ncreated: {time.strftime('%Y-%m-%d')}\n"
+                     f"{note_owner.BY_SYSTEM.told(ring).lines()}note_type: fleeting\n---\n\n{text}\n")
+        self.knowledge.add(path)
+        q.state, q.answer, q.told = asking.ANSWERED, text, True
+        self.questions.save()
+        back = q.back
+        line = Line(text, ANSWER, person=q.person, name=back["name"], way=back["way"], address=back["address"], channel=tuple(back["channel"]), ring=ring)
+        if self.route(line, q.session).session == q.session:
+            self.public.put(q.session, line)
+
+    async def _keep_up(self, read: bool) -> None:
+        """The notes, and what guests wait for. Whatever breaks here, the rest of the wall goes on."""
+        try:
+            if read:
+                await asyncio.to_thread(self.knowledge.refresh)
+            await self._say_nothing_came()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("what public sessions know can't be kept up to date: %s", type(exc).__name__)
+
+    async def _say_nothing_came(self) -> None:
+        """The same sentence, the same time after the question, whatever has happened."""
+        for q in self.questions.due():
+            q.told = True
+            self.questions.save()
+            line = Line("", way=q.back["way"], address=q.back["address"], channel=tuple(q.back["channel"]), name=q.back["name"])
+            if self.route(line, q.session).session != q.session:
+                continue
+            with contextlib.suppress(Exception):
+                await self.send(q.session, line.channel, asking.NO_NEWS)
+                self.public.note(q.session, Line(asking.NO_NEWS, HERS, channel=line.channel))
 
     def _answered(self, asked: dict[str, Any], state: str, said: str) -> None:
         try:
@@ -659,7 +884,7 @@ class Wall:
         self._d.events.emit("handed_over", session=session, person=over.asked_by, chars=len(over.text), after_yes=bool(cleared))
         return remark or ""
 
-    async def _show(self, over: HandOver, label: str) -> str:
+    async def _show(self, over: HandOver, label: str, *, question: str = "", ring: str = "") -> str:
         """Nothing goes out. Whoever asked sees the exact words, alone."""
         d = self._d
         asker = self.router.people.by_id(over.asked_by)
@@ -670,7 +895,7 @@ class Wall:
             stamps = await d.signal_transport.send_notice(address, handover.shown(over.text, label))
         if not stamps:
             return "Not sent: it couldn't be shown to them for a yes. Try once more."
-        self.drafts.add(Waiting(over, label, "draft", list(stamps), over.asked_by))
+        self.drafts.add(Waiting(over, label, "draft", list(stamps), over.asked_by, question=question, ring=ring))
         return (f"They see it now, word for word, and it goes to {label} when they say yes. Nothing else is needed; don't ask them again "
                 "in another message. If they want it changed, hand over the new words.")
 
@@ -692,6 +917,14 @@ class Wall:
 
     async def _release(self, w: Waiting, cleared: str, tell: str = "") -> None:
         if not self.drafts.take(w):
+            return
+        if w.question:
+            q = self.questions.get(w.question)
+            if q is not None and q.state == asking.OWNER:
+                self._found_out(q, w.over.text, w.ring)
+            if self._d.signal_transport is not None:
+                with contextlib.suppress(Exception):
+                    await self._d.signal_transport.send_notice(tell, f"Told {w.label}." if q is not None else "It is too late for that.")
             return
         try:
             await self._go(w.over, self._d, cleared)
@@ -776,7 +1009,7 @@ class Wall:
 
     async def watch(self) -> None:
         """Until the daemon ends: the morning, answers of subject agents, and what has to be erased."""
-        looked, swept, recovered = 0.0, 0.0, False
+        looked, swept, recovered, read = 0.0, 0.0, False, 0.0
         while True:
             try:
                 while self._unread:
@@ -785,8 +1018,14 @@ class Wall:
                     if not recovered:
                         recovered = True
                         self.public.recover()
+                        if self.knows() == knows.ASK:
+                            self._keep(asyncio.create_task(self._find_all_out(), name="guest-questions"))
                     if self._d._subject_desk is not None:
                         await self._subjects.look()
+                    if self.knows() != knows.OFF:
+                        due = time.monotonic() - read >= READ_S or not read
+                        read = time.monotonic() if due else read
+                        await self._keep_up(due)
                     if time.monotonic() - looked >= NIGHT_LOOK_S:
                         looked = time.monotonic()
                         if not is_quiet_hours(self._d.cfg.speaking):
@@ -819,6 +1058,9 @@ class ForTurn:
 
     async def hand_over(self, to: str, text: str, ask_first: bool) -> str:
         return await self._wall.hand_over(self._daemon, to, text, ask_first)
+
+    async def answer_guest(self, verdict: str, text: str, ring: str) -> str:
+        return await self._wall.answer_guest(self._daemon, verdict, text, ring)
 
     def read_outside(self, who: str, limit: int) -> str:
         return self._wall.read_outside(self._daemon, who, limit)

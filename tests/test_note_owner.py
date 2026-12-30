@@ -414,7 +414,7 @@ def test_a_new_vault_note_has_the_fields(mind, tag, where, front):
 @pytest.mark.parametrize("page, added, after", [
     (PAT, MINE, "of: [partner, owner]\nheard: [alone, voice]\nring: home\n"),
     (MINE, MINE, MINE),
-    (MINE, "", "of: [owner, unknown]\nheard: voice\nring: parents\n"),
+    (MINE.replace("home", "parents"), "", "of: [owner, unknown]\nheard: voice\nring: parents\n"),
     ("", PAT, ""),                                               # an old page stays without an owner
 ])
 def test_adding_to_a_page_lists_everybody(mind, page, added, after):
@@ -429,12 +429,12 @@ def test_adding_to_a_page_lists_everybody(mind, page, added, after):
 
 def test_merging_splitting_and_combining_keep_it(mind):
     research = mind / "cortex-memory/research"
-    for name, of in (("red-barn-door", PAT), ("red-barn-doors", MINE.replace("home", "parents"))):
-        (research / f"{name}.md").write_text(f"---\ntitle: The red barn door\ncreated: 2026-01-01\n{of}---\n\n{name}\n")
+    for name, of in (("red-barn-door", PAT), ("red-barn-doors", MINE)):
+        (research / f"{name}.md").write_text(f"---\ntitle: The red barn door\ncreated: 2026-01-01\n{of}---\n\nIt is red.\n")
     assert stage_c.dedupe_merge(mind, 5, None) == 1
     [left] = research.glob("*.md")
     fm, body = split_frontmatter(left.read_text())
-    assert set(read(fm).of) == {"owner", "partner"} and "## Merged from" in body and fm["ring"] == "parents"
+    assert set(read(fm).of) == {"owner", "partner"} and "## Merged from" in body and fm["ring"] == "home"
 
     left.write_text(f"---\ntitle: T\n{PAT}---\n\n## One\n\n" + "x\n" * 200 + "\n## Two\n\n" + "y\n" * 200)
     assert stage_c._atomize_one(left, vault=mind / "cortex-memory", today_iso="2026-01-02", journal_path=None, slug_index={},

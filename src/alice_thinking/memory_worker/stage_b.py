@@ -28,7 +28,7 @@ Routing chain (first match wins)
    the daily of the day it happened (:mod:`alice_thinking.note_event`).
 3. **Target update** — frontmatter ``target:`` (or a ``Target:``
    line in the first ~10 body lines) that resolves to an existing
-   vault page — append a dated ``## Update`` section, bump
+   vault page, also if the text goes on behind it — append a dated ``## Update`` section, bump
    ``updated:``. Tag-agnostic; runs before concept so tagged notes
    with a resolvable target merge instead of creating duplicate
    atomic notes. See :data:`TARGET_TAGS` for the vocabulary that
@@ -67,8 +67,8 @@ import pathlib
 import re
 from typing import Any, Callable, Optional
 
-from alice_thinking import note_event, vault_lock
-from core import note_fields
+from alice_thinking import filing, note_event, vault_lock
+from core import note_fields, passages
 from indexer.yaml_lite import split_frontmatter
 
 
@@ -101,8 +101,20 @@ CONCEPT_TAGS = frozenset(
         "feedback-self",
         "source",
         "for-thinking",
+        "design-decision",
+        "decision",
+        "research",
+        "observation",
+        "idea",
     }
 )
+
+#: What ``append_note`` writes with a tag nobody listed is filed here, not bounced: she picks the
+#: tag freely, and a bounced note is one nobody finds.
+FALLBACK_CONCEPT = "project"
+
+#: These want somebody to act, so they still come back as a surface.
+_NEEDS_SOMEBODY = frozenset({"pending-verify", "conflict-candidate"})
 
 #: Frontmatter ``tag`` values that drop to a daily one-liner only
 #: (no vault note). CozyLobe motion batches and similar low-signal
@@ -133,6 +145,11 @@ _CONCEPT_FOLDER = {
     "feedback-self": "feedback",
     "source": "sources",
     "for-thinking": "research",
+    "design-decision": "projects",
+    "decision": "projects",
+    "research": "research",
+    "observation": "research",
+    "idea": "research",
 }
 
 #: Body markers that promote a note to a structured event when the
@@ -159,6 +176,15 @@ _ACTIVITY_BODY_RE = re.compile(r"^\s*\d{1,2}:\d{2}\b")
 #: predictable (Speaking's convention places the marker near the
 #: top of the note body).
 _TARGET_BODY_RE = re.compile(r"^\s*Target(?:\s+vault\s+page)?[^:]*:\s*(.+?)\s*$", re.IGNORECASE)
+
+#: The page at the beginning of a ``Target:`` line that goes on: ``barn. 2026-01-02: it is red``,
+#: ``projects/barn (the door): ...``, ``[[barn]], ...``. A stop, comma, bracket or the like has to
+#: follow, or "Target: barn doors" would mean the page "barn".
+_TARGET_THEN_TEXT_RE = re.compile(
+    r"[`*\"]*(?:\[\[)?(?P<page>\w[\w./-]*)(?:[|#][^\]]*)?(?:\]\])?[`*\"]*(?P<rest>.*)", re.DOTALL
+)
+_AFTER_PAGE_RE = re.compile(r"[.,;:)]|\s+[(\u2013\u2014-]|\s*$")
+_ANOTHER_PAGE_RE = re.compile(r"\s*(?:[,;&+/]|and\b)\s*(?:and\s+)?[`*\"]*(?:\[\[)?(\w[\w./-]*)")
 
 #: How many non-empty body lines to scan for a ``Target:`` fallback.
 _TARGET_BODY_SCAN_LINES = 10
@@ -443,6 +469,37 @@ def _resolve_target(vault: pathlib.Path, target_str: str) -> Optional[pathlib.Pa
     return None
 
 
+def _inside(page: pathlib.Path, vault: pathlib.Path) -> bool:
+    return page.resolve().is_relative_to((vault / "cortex-memory").resolve())
+
+
+def _only_page(vault: pathlib.Path, name: str) -> Optional[pathlib.Path]:
+    """The one page of this name or path, not one put away in ``archive/``. ``None`` if there are several."""
+    name = name.rstrip("./").removeprefix("cortex-memory/").removesuffix(".md")
+    root = vault / "cortex-memory"
+    if not name or ".." in name.split("/"):
+        return None
+    if "/" in name:
+        found = [root / f"{name}.md"]
+    else:
+        found = [md for md in root.rglob(f"{name}.md") if md.relative_to(root).parts[0] != "archive"]
+    found = [md for md in found if md.is_file() and not any(p.startswith(".") for p in md.relative_to(root).parts)]
+    return found[0] if len(found) == 1 and _inside(found[0], vault) else None
+
+
+def _page_before_text(vault: pathlib.Path, declared: str) -> Optional[pathlib.Path]:
+    """The page ``declared`` begins with, when its text goes on in the same line. Only if it is certain:
+    there is exactly one such page, and no second one is named with it."""
+    m = _TARGET_THEN_TEXT_RE.fullmatch(declared)
+    if m is None or not (_AFTER_PAGE_RE.match(m["rest"]) or m["page"].endswith(".")):
+        return None
+    page = _only_page(vault, m["page"])
+    other = _ANOTHER_PAGE_RE.match(m["rest"])
+    if page is None or (other and _only_page(vault, other[1]) not in (None, page)):
+        return None
+    return page
+
+
 def _route_target(
     fm: dict[str, Any], body: str, vault: pathlib.Path
 ) -> Optional[Route]:
@@ -462,8 +519,8 @@ def _route_target(
     target_str = _extract_target(fm, body)
     if not target_str:
         return None
-    resolved = _resolve_target(vault, target_str)
-    if resolved is None:
+    resolved = _resolve_target(vault, target_str) or _page_before_text(vault, target_str)
+    if resolved is None or not _inside(resolved, vault):
         return None
     return Route(
         "target",
@@ -493,6 +550,11 @@ def _route_concept(fm: dict[str, Any], body: str, filename: str) -> Optional[Rou
         "feedback-self",
         "source",
         "for-thinking",
+        "design-decision",
+        "decision",
+        "research",
+        "observation",
+        "idea",
     ):
         if candidate in intersect:
             return Route(
@@ -504,6 +566,24 @@ def _route_concept(fm: dict[str, Any], body: str, filename: str) -> Optional[Rou
                 },
             )
     return None
+
+
+def _route_free_tag(fm: dict[str, Any], body: str, filename: str) -> Optional[Route]:
+    """Last of all: one of her own notes with a tag of her own making. If it names a page that
+    isn't there, it still comes back: she meant a certain place."""
+    tagset = _frontmatter_tag_set(fm)
+    if fm.get("note_type") != "fleeting" or not tagset or not body.strip() or tagset & _NEEDS_SOMEBODY:
+        return None
+    if _extract_target(fm, body) is not None:
+        return None
+    return Route(
+        "concept",
+        {
+            "concept_tag": FALLBACK_CONCEPT,
+            "folder": _CONCEPT_FOLDER[FALLBACK_CONCEPT],
+            "slug": _slug_from_filename(filename),
+        },
+    )
 
 
 def _route_conflict(fm: dict[str, Any], _body: str, filename: str) -> Optional[Route]:
@@ -562,6 +642,7 @@ def _classify(
         lambda: _route_concept(fm, body, filename),
         lambda: _route_conflict(fm, body, filename),
         lambda: _route_noise(fm, body),
+        lambda: _route_free_tag(fm, body, filename),
     ):
         result = fn()
         if result is not None:
@@ -625,7 +706,7 @@ def _append_to_daily(vault: pathlib.Path, day: datetime.date, line: str) -> None
 
 def _whose(vault: pathlib.Path, fm: dict[str, Any]) -> str:
     """`` (pat)`` behind a line or heading, unless it is the owner's own."""
-    return note_fields.named(note_fields.read(fm), note_fields.owner_names(vault))
+    return filing.behind(vault, note_fields.read(fm))
 
 
 def _local_hhmm() -> str:
@@ -821,6 +902,9 @@ def _write_concept(
 
     if kind == "retry":
         # Crash-retry of the same source — preserve legacy merge.
+        if filing.on(vault):
+            target.write_text(filing.added(target.read_text(encoding="utf-8"), body, fm, filename), encoding="utf-8")
+            return
         existing = _also_of(target.read_text(encoding="utf-8"), fm)
         if existing and not existing.endswith("\n"):
             existing += "\n"
@@ -834,7 +918,7 @@ def _write_concept(
     if kind == "same_folder_collision":
         assert existing_path is not None  # mypy / readability
         rename_slug = _pick_collision_rename_slug(target_dir, slug)
-        if rename_slug is None and not _may_join(existing_path, fm):
+        if rename_slug is None and not _may_go_on(vault, existing_path, fm):
             rename_slug = _free_slug(target_dir, slug)
         if rename_slug is None:
             # v2..v9 all taken — implausible. Fall back to the legacy
@@ -845,6 +929,9 @@ def _write_concept(
                 folder,
                 slug,
             )
+            if filing.on(vault):
+                target.write_text(filing.added(target.read_text(encoding="utf-8"), body, fm, filename), encoding="utf-8")
+                return
             existing = _also_of(target.read_text(encoding="utf-8"), fm)
             if existing and not existing.endswith("\n"):
                 existing += "\n"
@@ -904,7 +991,7 @@ def _write_concept(
 
 def _new_note(fm: dict[str, Any], slug: str, folder: str, body: str) -> str:
     today = _today().isoformat()
-    title = str(fm.get("title") or slug)
+    title, body = passages.defused(str(fm.get("title") or slug)), passages.defused(body)
     fm_tag = _frontmatter_tag(fm) or folder
     return (
         "---\n"
@@ -923,10 +1010,11 @@ def _new_note(fm: dict[str, Any], slug: str, folder: str, body: str) -> str:
     )
 
 
-def _may_join(page: pathlib.Path, fm: dict[str, Any]) -> bool:
-    """Whether the note may become part of ``page``: nothing personal with somebody else's."""
+def _may_go_on(vault: pathlib.Path, page: pathlib.Path, fm: dict[str, Any]) -> bool:
+    """Whether the note may become part of ``page``: nothing personal with somebody else's, and nothing
+    meant for fewer people than the page is, unless its passage says so (:func:`filing.may_go_on`)."""
     there = note_fields.read(split_frontmatter(page.read_text(encoding="utf-8"))[0])
-    return there.may_join(note_fields.read(fm))
+    return filing.may_go_on(vault, note_fields.read(fm), there)
 
 
 def _free_slug(folder: pathlib.Path, slug: str) -> str:
@@ -1026,8 +1114,9 @@ def _write_target(
 
     The append is intentional — the memory worker is mechanical, not
     semantic. Consolidation is thinking's job downstream. What is
-    personal doesn't go on a page that isn't of the same people: it
-    becomes a note beside it (:func:`_write_beside`). Returns the
+    personal doesn't go on a page that isn't of the same people, nor
+    anything on a page that more people may see (unless passages are marked): it becomes a note
+    beside it (:func:`_write_beside`). Returns the
     target slug, or that note's, so the caller can write a ``became:`` trailer on the
     consumed inbox note.
     """
@@ -1040,8 +1129,12 @@ def _write_target(
             raise RuntimeError(
                 f"stage_b _write_target: failed to read target {target_path}: {exc}"
             ) from exc
-        if not _may_join(target_path, fm):
+        if not _may_go_on(vault, target_path, fm):
             return _write_beside(vault, fm, body, filename, target_path)
+        if filing.on(vault):
+            # The passage keeps its own ring, and the page the one it has.
+            _atomic_write_text(target_path, filing.added(_bump_updated_field(raw, today), body, fm, filename))
+            return target_slug
         bumped = _bump_updated_field(_also_of(raw, fm), today)
         if bumped and not bumped.endswith("\n"):
             bumped += "\n"

@@ -111,6 +111,34 @@ class Kept:
         else:
             session_file.clear(self._id)
 
+    # -- what this session of the harness has been shown out of the notes ---------
+
+    @property
+    def shown(self) -> dict[str, Any]:
+        """``ids`` of passages, ``news``: which "what's new" it has, ``since``: from when on it knows the chat. Of a new session: nothing."""
+        try:
+            got = json.loads((self.kept / "shown.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return got if isinstance(got, dict) and got.get("of") == self.session_id else {}
+
+    def keep_shown(self, ids: Iterable[str], news: str, since: float) -> None:
+        _write(self.kept / "shown.json", json.dumps({"of": self.session_id, "ids": sorted(set(ids)), "news": news, "since": since}))
+
+    # -- who is in the group, and since when they were seen there --------------------
+
+    @property
+    def members(self) -> dict[str, float]:
+        try:
+            got = json.loads((self.kept / "members.json").read_text(encoding="utf-8"))
+            return {str(k): float(v) for k, v in got.items()}
+        except (OSError, ValueError, AttributeError, TypeError):
+            return {}
+
+    @members.setter
+    def members(self, value: dict[str, float]) -> None:
+        _write(self.kept / "members.json", json.dumps(value))
+
     # -- what was said ----------------------------------------------------------
 
     def add(self, line: Line) -> None:

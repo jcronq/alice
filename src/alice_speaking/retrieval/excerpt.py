@@ -52,7 +52,7 @@ def is_noise(line: str) -> bool:
     text = line.strip()
     if len(text) < 3 or not _WORD_RE.search(text.lower()):
         return True
-    if _METADATA_RE.match(text):
+    if _METADATA_RE.match(text) or text.lstrip("> ").startswith("[!told]"):
         return True
     bare = text.lstrip("-*•> ").lstrip("\"'")
     if bare.startswith("[["):

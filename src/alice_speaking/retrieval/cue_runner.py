@@ -39,6 +39,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from indexer.marks import without as without_marks
+
 from .excerpt import best_passage, contains_all, contains_any
 from .readers import Sight, closed
 
@@ -488,15 +490,15 @@ def _search(
             slug, title, path, body, fields = conn.execute(
                 f"SELECT {columns} FROM notes WHERE rowid = ?", (rowid,)
             ).fetchone()
-            fits = score >= min_score or contains_all(f"{title} {body}", query_words)
+            fits = score >= min_score or contains_all(f"{title} {without_marks(body or '')}", query_words)
             shown = sight.text(pathlib.PurePath(path or ""), body or "", blank=True)
-            if not sight.file(vault / (path or ""), fields) or shown != (body or "") and not contains_any(f"{title} {shown}", query_words):
+            if not sight.file(vault / (path or ""), fields) or shown != (body or "") and not contains_any(f"{title} {without_marks(shown)}", query_words):
                 sight.withheld += fits
                 continue
             looked_at += 1
             if not fits:
                 continue
-            body = shown
+            body = without_marks(shown)
             lines = best_passage(body or "", query_words + context_words, line_cap)
             out.append(_Candidate(slug, title or slug, path or "", score, lines))
         return out

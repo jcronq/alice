@@ -10,6 +10,7 @@ from claude_agent_sdk import SdkMcpTool, tool
 class Wall(Protocol):
     def hand_over(self, to: str, text: str, ask_first: bool) -> Awaitable[str]: ...
     def read_outside(self, who: str, limit: int) -> str: ...
+    def answer_guest(self, verdict: str, text: str, ring: str) -> Awaitable[str]: ...
 
 
 def _said(text: str) -> dict[str, Any]:
@@ -42,4 +43,15 @@ def build(wall: Wall) -> list[SdkMcpTool[Any]]:
         limit = args.get("limit")
         return _said(wall.read_outside(str(args.get("who") or ""), limit if isinstance(limit, int) else 40))
 
-    return [hand_over, read_outside]
+    @tool(
+        "answer_guest",
+        "Only for a copy of you that was made to answer a guest's question; it says so at its beginning. Call it once.",
+        {"type": "object", "required": ["verdict"], "properties": {
+            "verdict": {"type": "string", "enum": ["tell", "nothing", "refuse", "ask_first_home"]},
+            "text": {"type": "string", "description": "For tell and ask_first_home: the fact, complete and plain"},
+            "ring": {"type": "string", "description": "How far out the answer may go"}}},
+    )
+    async def answer_guest(args: dict) -> dict:
+        return _said(await wall.answer_guest(str(args.get("verdict") or ""), str(args.get("text") or ""), str(args.get("ring") or "")))
+
+    return [hand_over, read_outside, answer_guest]

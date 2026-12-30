@@ -15,7 +15,7 @@ These tests pin the fix at both layers:
 - :mod:`alice_thinking._frontmatter` (the shared safe helpers).
 - The four production serializer sites that consume it (stage_b's
   ``_serialize_frontmatter``, stage_c/stage_d's ``_frontmatter_render``,
-  correction_cascade_auto_propagate's ``_write_updated_frontmatter``,
+  correction_cascade_auto_propagate's ``_stamped``,
   and phase's ``_write_frontmatter_fields``).
 
 Each site's test asserts the emitted YAML round-trips through
@@ -327,16 +327,8 @@ class TestCorrectionCascadeAutoPropagate:
         """The block-style ``references:`` rendering must drop empty items."""
         from alice_thinking.memory_worker import correction_cascade_auto_propagate as ccap
 
-        # Feed a fresh dict — the function mutates its input to bump `updated`.
-        fm = {
-            "slug": "example",
-            "references": [
-                "[[a]]",
-                "",  # empty entry — the bug 3 pattern
-                "[[b]]",
-            ],
-        }
-        rendered = ccap._write_updated_frontmatter(fm, "body\n")
+        text = '---\nslug: example\nreferences: ["[[a]]"]\n---\nbody\n'
+        rendered = ccap._stamped(text, references=["[[a]]", "", "[[b]]"])  # the empty one: bug 3
         for line in rendered.splitlines():
             assert line.strip() != "-", (
                 f"stray bare dash in serializer output: {line!r}"

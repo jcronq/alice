@@ -61,6 +61,7 @@ from core.config.auth import ensure_auth_env
 from core.config.model_aliases import CLAUDE_BACKENDS, resolve_model
 from core.kernel import KernelSpec, make_kernel
 from core.note_fields import NoteFields
+from alice_thinking import filing
 from claude_agent_sdk import HookMatcher
 from . import _dispatch as _dispatch_module
 from . import auto_fix as auto_fix_module
@@ -68,6 +69,7 @@ from . import calls as calls_module
 from .call_answer import CallAnswer
 from . import cron_hook as cron_hook_module
 from . import factory as factory_module
+from . import moving_out as moving_out_module
 from . import one_at_a_time as one_at_a_time_module
 from . import only_informs as only_informs_module
 from . import said as said_module
@@ -521,6 +523,8 @@ class SpeakingDaemon:
         if self.signal is not None and self.signal_transport is not None:
             self.signal.wall = self.wall.refuses
             self.signal_transport._inbox.divert = self.wall.takes
+        #: Whoever told something lets it go further out. Decided once: without marks on the passages there is nothing to move.
+        self.moving_out = moving_out_module.MovingOut(self) if filing.on(cfg.mind_dir) else None
         self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = self._build_tools()
 
         # Compaction policy + state. Phase 6b of plan 01 replaced
@@ -951,6 +955,8 @@ class SpeakingDaemon:
         self._registry.register_internal(self._text_talks)
         # Copies of the session for finished jobs and thoughts (off by default).
         self._fork: Optional[session_fork_module.Fork] = None
+        #: In a copy of her: the question of a guest it is there for (:mod:`.wall.asking`).
+        self._guest_question: Any = None
         self.forks = session_fork_module.Forks(self, cfg.state_dir / "session-forks")
         self._registry.register_internal(self.forks)
         self.talks = talk_session_module.Talks(self)
@@ -1121,6 +1127,7 @@ class SpeakingDaemon:
             refuses=self._refuse_for_other if self._others_locked else None,
             subject_agents=subject_agents_module.ForTurn(self._subject_desk, self) if self._subject_desk else None,
             wall=wall_module.ForTurn(self.wall, self) if self.wall.mode != wall_module.OFF else None,
+            moving_out=moving_out_module.ForTurn(self.moving_out, self) if self.moving_out is not None else None,
         )
 
     def _private_note(self, given: dict[str, Any]) -> Optional[str]:
@@ -1312,6 +1319,8 @@ class SpeakingDaemon:
         wall = getattr(self, "wall", None)
         if wall is not None and not silent:
             prompt = wall.take_news() + prompt
+        if (moving := getattr(self, "moving_out", None)) is not None and not silent:
+            prompt = moving.take_news() + prompt
         calls = getattr(self, "_calls", None)
         if calls is not None:
             calls.new_turn(turn_id)
@@ -1403,6 +1412,8 @@ class SpeakingDaemon:
 
     def _sight(self) -> readers_module.Sight:
         """What of the notes they may be shown."""
+        if getattr(self, "_guest_question", None) is not None:
+            return readers_module.ForAGuestsQuestion((readers_module.ANYBODY,))
         name = getattr(getattr(getattr(self, "_personae", None), "user", None), "name", "")
         owner = signal_group_module.owner_principal_id(self.address_book, name) or readers_module.OWNER_WITHOUT_ID
         return readers_module.Sight(
@@ -2790,6 +2801,8 @@ class SpeakingDaemon:
                 }
             }
         refusal = _refuse_exit(self, tool_name, input_data.get("tool_input"))
+        if getattr(self, "_guest_question", None) is not None and tool_name not in wall_module.asking.ALLOWED:
+            refusal = "This doesn't work here: search the notes, then call answer_guest."
         wall = getattr(self, "wall", None)
         if not refusal and wall is not None:
             refusal = wall.refuse_tool(tool_name, input_data.get("tool_input"), cwd=input_data.get("cwd"), daemon=self)

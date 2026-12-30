@@ -28,8 +28,8 @@ SEND = "messages.send"
 DRAFT_S = 24 * 3600.0
 #: How long something waits for the morning at most.
 NIGHT_S = 24 * 3600.0
-_YES = re.compile(r"(?:(?:yes|yeah|yep|ok|okay|sure|please)[ ,]*)?(?:yes|yeah|yep|ok|okay|sure|send(?: it)?|go(?: ahead)?|do it)(?: please| now)?", re.I)
-_THUMB = "👍"
+YES = re.compile(r"(?:(?:yes|yeah|yep|ok|okay|sure|please)[ ,]*)?(?:yes|yeah|yep|ok|okay|sure|send(?: it)?|go(?: ahead)?|do it)(?: please| now)?", re.I)
+THUMB = "👍"
 
 
 @dataclass(frozen=True)
@@ -80,14 +80,16 @@ class Waiting:
     shown_to: str = ""
     at: float = field(default_factory=time.time)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    #: It answers a guest's question (:mod:`.asking`): which, and the ring the answer gets.
+    question: str = ""
+    ring: str = ""
 
 
-class Drafts:
-    """The hand-overs that wait. On disk with a seal, so that what goes out is what was shown, also after a restart."""
+class Sealed:
+    """A file whose content counts only as this code wrote it."""
 
-    def __init__(self, folder: pathlib.Path) -> None:
-        self._path, self._key_file = folder / "waiting-to-go.json", folder / "seal"
-        self._all: Optional[list[Waiting]] = None
+    def __init__(self, path: pathlib.Path, key_file: pathlib.Path) -> None:
+        self._path, self._key_file = path, key_file
 
     def _key(self) -> bytes:
         try:
@@ -101,19 +103,39 @@ class Drafts:
     def _seal(self, body: str) -> str:
         return hmac.new(self._key(), body.encode(), hashlib.sha256).hexdigest()
 
+    def read(self) -> str:
+        """"" if there is none. Raises if it isn't as it was written."""
+        try:
+            doc = json.loads(self._path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return ""
+        if not hmac.compare_digest(self._seal(doc["body"]), doc["seal"]):
+            raise ValueError("the seal is broken")
+        return doc["body"]
+
+    def write(self, body: str) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = self._path.with_suffix(".tmp")
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+            json.dump({"body": body, "seal": self._seal(body)}, fh)
+        os.replace(tmp, self._path)
+
+
+class Drafts:
+    """The hand-overs that wait. On disk with a seal, so that what goes out is what was shown, also after a restart."""
+
+    def __init__(self, folder: pathlib.Path) -> None:
+        self._file = Sealed(folder / "waiting-to-go.json", folder / "seal")
+        self._all: Optional[list[Waiting]] = None
+
     @property
     def all(self) -> list[Waiting]:
         if self._all is None:
             self._all = []
             try:
-                doc = json.loads(self._path.read_text(encoding="utf-8"))
-                if not hmac.compare_digest(self._seal(doc["body"]), doc["seal"]):
-                    raise ValueError("the seal is broken")
-                for row in json.loads(doc["body"]):
+                for row in json.loads(self._file.read() or "[]"):
                     over = row.pop("over")
                     self._all.append(Waiting(HandOver(**{**over, "to": tuple(over["to"])}), **row))
-            except FileNotFoundError:
-                pass
             except Exception as exc:  # noqa: BLE001 — then nothing of it goes out
                 log.error("hand-overs that waited are dropped: %s", type(exc).__name__)
         now = time.time()
@@ -121,16 +143,11 @@ class Drafts:
         return self._all
 
     def _save(self) -> None:
-        body = json.dumps([asdict(w) for w in self.all], ensure_ascii=False)
-        self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        tmp = self._path.with_suffix(".tmp")
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
-            json.dump({"body": body, "seal": self._seal(body)}, fh)
-        os.replace(tmp, self._path)
+        self._file.write(json.dumps([asdict(w) for w in self.all], ensure_ascii=False))
 
     def add(self, waiting: Waiting) -> None:
         """A new draft for the same place takes the place of the old one."""
-        same = [w for w in self.all if w.why == waiting.why == "draft" and (w.over.asked_by, w.over.to) == (waiting.over.asked_by, waiting.over.to)]
+        same = [w for w in self.all if w.why == waiting.why == "draft" and w.question == waiting.question and (w.over.asked_by, w.over.to) == (waiting.over.asked_by, waiting.over.to)]
         self._all = [*(w for w in self.all if w not in same), waiting]
         self._save()
 
@@ -147,16 +164,20 @@ class Drafts:
         self._all = [*self.all, waiting]
         self._save()
 
+    def newest_for(self, person: str) -> int:
+        """When this person was last shown one that waits."""
+        return max((t for w in self._drafts(person) for t in w.shown), default=0)
+
     # -- their yes --------------------------------------------------------------
 
     def reacted(self, person: str, timestamp: int, emoji: str, removed: bool) -> Optional[Waiting]:
-        if removed or not emoji.startswith(_THUMB):
+        if removed or not emoji.startswith(THUMB):
             return None
         return next((w for w in self._drafts(person) if timestamp in w.shown), None)
 
     def answered(self, person: str, text: str, quoted: Optional[int], last_sent: int) -> Optional[Waiting]:
         """``last_sent``: timestamp of the last other message they got from her. A bare "yes" to that isn't meant for a draft."""
-        if not _YES.fullmatch((text or "").strip().rstrip(".!👍 ")):
+        if not YES.fullmatch((text or "").strip().rstrip(".!👍 ")):
             return None
         drafts = self._drafts(person)
         if quoted:
@@ -169,7 +190,7 @@ class Drafts:
 
 
 def shown(text: str, label: str) -> str:
-    return f"For {label}, word for word:\n\n{text}\n\n{_THUMB} on this, or answer yes, and it goes there."
+    return f"For {label}, word for word:\n\n{text}\n\n{THUMB} on this, or answer yes, and it goes there."
 
 
-__all__ = ["Drafts", "HandOver", "HomeRequest", "SEND", "Waiting", "shown"]
+__all__ = ["Drafts", "HandOver", "HomeRequest", "SEND", "Sealed", "THUMB", "Waiting", "YES", "shown"]
