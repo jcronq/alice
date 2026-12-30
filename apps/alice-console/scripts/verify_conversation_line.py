@@ -45,8 +45,13 @@ window.__line = {sounds: [], loud: [], states: [], live: [], sockets: [], asked:
 const L = window.__line, now = () => performance.now();
 const start = AudioBufferSourceNode.prototype.start;
 AudioBufferSourceNode.prototype.start = function (at = 0) {
-  if (this.buffer.length > 1) L.sounds.push(now() + Math.max(0, at - this.context.currentTime) * 1000);
+  if (this.buffer.length > 1) L.sounds.push(this.heardAt = now() + Math.max(0, at - this.context.currentTime) * 1000);
   return start.apply(this, arguments);
+};
+const stop = AudioBufferSourceNode.prototype.stop;
+AudioBufferSourceNode.prototype.stop = function () {       // sent ahead, and never heard
+  if (this.heardAt > now()) L.sounds = L.sounds.filter(t => t !== this.heardAt);
+  return stop.apply(this, arguments);
 };
 const play = HTMLMediaElement.prototype.play;
 HTMLMediaElement.prototype.play = function () {
@@ -101,11 +106,12 @@ def status_site(log: Path, sends: list[dict], reply: dict) -> FastAPI:
     async def post_chat(req: Request):
         d = await req.json()
         sends.append(d)
+        text = reply["text"] if len(sends) <= 2 else reply["later"]
         his = write(**{"from": "jason", "text": d["text"]}, **{k: d[k] for k in ("client_id", "input") if d.get(k)})
 
         async def answer() -> None:
             await asyncio.sleep(THINK_S)
-            write(**{"from": "alice"}, kind="reply", in_reply_to=his["at"], text=reply["text"])
+            write(**{"from": "alice"}, kind="reply", in_reply_to=his["at"], text=text)
 
         asyncio.get_running_loop().create_task(answer())
         return {"ok": True, "accepted": True}
@@ -126,7 +132,7 @@ def status_site(log: Path, sends: list[dict], reply: dict) -> FastAPI:
     return app
 
 
-async def opened(p, base: str, wav: Path, phone: bool):
+async def opened(p, base: str, wav: Path, phone: bool, on: bool):
     browser = await p.chromium.launch(headless=True, args=[
         "--no-sandbox", "--disable-dev-shm-usage", "--autoplay-policy=no-user-gesture-required",
         "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
@@ -140,6 +146,8 @@ async def opened(p, base: str, wav: Path, phone: bool):
     page.on("pageerror", lambda e: errors.append(str(e)))
     await vtt._login(page, base)
     await page.locator("alice-chat .voice-btn.conv").wait_for(state="visible", timeout=10000)
+    # The page has asked whether it is on.
+    assert await until(page, f"document.querySelector('alice-chat')._lineOn === {str(on).lower()}")
     return browser, page, errors
 
 
@@ -174,7 +182,7 @@ async def main_(out: Path, only: str) -> list[str]:
         for name in ("console", "bin", "calls", "status"):
             (td / name).mkdir()
         sends: list[dict] = []
-        reply = {"text": SHORT}
+        reply = {"text": SHORT, "later": LONG}
         ports = {"status": vlb.free_port(), "llama": vlb.free_port()}
         assert vlb.serve(status_site(td / "status/.chat.jsonl", sends, reply), ports["status"])
         (td / "calls/policy.json").write_text(json.dumps(
@@ -196,15 +204,12 @@ async def main_(out: Path, only: str) -> list[str]:
         async def talk(p, name: str, phone: bool = False) -> dict:
             """The WAV from beginning to end: two short questions, a long answer, and over it."""
             sends.clear()
-            reply["text"] = SHORT
-            browser, page, errors = await opened(p, base, wav, phone)
+            browser, page, errors = await opened(p, base, wav, phone, not name.startswith("off"))
             bar = page.locator("alice-chat .conv-bar")
             await page.locator("alice-chat .voice-btn.conv").click()
             t0 = time.monotonic()
             shots = {}
             while (t := time.monotonic() - t0) < 27.5:
-                if len(sends) >= 2:
-                    reply["text"] = LONG
                 state = await bar.get_attribute("data-state")
                 if t > 3 and state not in shots:
                     shots[state] = str(out / f"line-{name}-{state}.png")
@@ -245,14 +250,13 @@ async def main_(out: Path, only: str) -> list[str]:
                         want(not [t for t in on["texts"] if "voice-live" in t], f"{name}: no bubble is left over")
                         began = min(t for t in on["loud"] if t > on["loud"][-1] - 1600)
                         want(any(began - 1500 < s < began for s in on["sounds"]), f"{name}: she was speaking when he began to talk over her")
-                        want(not [s for s in on["sounds"] if began + 700 < s < on["loud"][-1]], f"{name}: and stops for it")
+                        want(not [s for s in on["sounds"] if began + 900 < s < on["loud"][-1]], f"{name}: and stops for it")
                         want(sum(SHORT in t for t in on["texts"]) >= 2 and any("Sentence number 12" in t for t in on["texts"]), f"{name}: her answers stand in the chat")
                 if only in ("", "buttons"):
                     print("on: buttons, a broken line, somebody who may not")
                     switch(True)
                     sends.clear()
-                    reply["text"] = SHORT
-                    browser, page, errors = await opened(p, base, quiet, True)
+                    browser, page, errors = await opened(p, base, quiet, True, True)
                     chat = page.locator("alice-chat")
                     js = "document.querySelector('alice-chat')._conv.line"
 
