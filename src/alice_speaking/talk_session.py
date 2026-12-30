@@ -265,6 +265,8 @@ class Talks:
         while True:
             if talk.failures >= FAILURES:
                 return None
+            if self._d._drain.is_set():          # the process ends; it goes on after the restart
+                await asyncio.Event().wait()
             if talk.waiting:
                 return talk.waiting.popleft()
             if self._is_over(talk):

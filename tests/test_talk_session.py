@@ -488,6 +488,25 @@ def test_the_minutes_are_its_last_work(told, short, monkeypatch) -> None:
     assert kinds[-2:] == ["minutes", "record"]
 
 
+def test_a_restart_begins_no_new_turn(told, short) -> None:
+    t = told()
+
+    async def go() -> None:
+        async with Console(short), awake(t.home) as d:
+            d._calls.on_talk()
+            await until(lambda: t.talk)
+            d._drain.set()
+            talk = d.talks.live[0]
+            talk.waiting.append(SurfaceEvent(says(t.home, 1, "hello")))
+            talk.new.set()
+            await d.talks.drain(0.5)
+            assert talk.task.done() and list(d.forks.folder.glob("talk-*"))
+
+    asyncio.run(go())
+    assert not any("hello" in p for p in t.talk)
+    assert list(t.d._surface_watcher.surface_dir.glob("*.md"))
+
+
 def test_nobody_spoke_nothing_is_left(told, short) -> None:
     t = told()
 
