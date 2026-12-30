@@ -9,7 +9,7 @@ Covers Phase 1 + Phase 2.0 of GBrain-style typed-edge extraction:
   - Ignore-list + min_name_length filters honor the "unless the slug
     exists as a real note" override.
   - ReDoS budget aborts remaining patterns without failing extraction.
-  - build_index.py produces schema_version=2 with the typed_edges table.
+  - build_index.py produces schema_version=3 with the typed_edges table.
 
 Phase 2.0-specific coverage:
   - The shipped schema drops ``runs`` (was 100% FP on the v2 run).
@@ -350,10 +350,10 @@ def test_redos_budget_bounded(mind: pathlib.Path, tmp_path: pathlib.Path) -> Non
     assert isinstance(report.edges_written, int)
 
 
-# ---------- indexer produces v2 schema ----------
+# ---------- indexer produces v3 schema ----------
 
 
-def test_build_index_produces_schema_v2_with_typed_edges(mind: pathlib.Path) -> None:
+def test_build_index_produces_schema_v3_with_typed_edges(mind: pathlib.Path) -> None:
     _drop_note(mind, "reference", "root", "just a note")
     db = _build_db(mind)
     conn = sqlite3.connect(str(db))
@@ -366,7 +366,7 @@ def test_build_index_produces_schema_v2_with_typed_edges(mind: pathlib.Path) -> 
         ).fetchall()
     finally:
         conn.close()
-    assert version == 2
+    assert version == 3
     assert rows == [("typed_edges",)]
 
 

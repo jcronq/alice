@@ -4,6 +4,8 @@ Each handler says before its turn who is there (:func:`expect`). ``append_note``
 :func:`now`. A job keeps what its turn had and hands it to the turn that brings its result.
 
 A turn nobody said anything about counts as somebody unknown, never as the owner.
+
+Beside that it keeps who reads or hears the answer (:mod:`.retrieval.readers`): usually the same people.
 """
 
 from __future__ import annotations
@@ -17,7 +19,8 @@ from core.note_fields import BY_SYSTEM as BY_SYSTEM
 from core.note_fields import HEARD, NOBODY_KNOWS, UNKNOWN, NoteFields, chosen, stamped, widens
 
 from .internal.activity import _COZYHEM_MESSAGE, _front
-from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS
+from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS, is_shared_mode
+from .retrieval.readers import ANYBODY, OWNER_WITHOUT_ID, Readers, with_reader
 from .signal_group import owner_principal_id
 
 log = logging.getLogger(__name__)
@@ -32,11 +35,13 @@ _EDITS = {"Edit": "file_path", "mcp__alice__edit_file": "path"}
 
 class NoteOwners:
     def __init__(self) -> None:
-        self._expected: Optional[tuple[str, NoteFields, Optional[Channel], bool]] = None
+        self._expected: Optional[tuple[str, NoteFields, Optional[Channel], bool, Readers]] = None
         self._now: Optional[NoteFields] = None
         self._channel: Optional[Channel] = None
         #: Nothing of the turn is noted (:mod:`.private_notes`).
         self.unnoted = False
+        #: Who reads or hears the answer. ``()``: nobody, it is a turn of her own.
+        self.readers: Readers = (ANYBODY,)
         #: Who has spoken on a channel since its last flush.
         self._spoke: dict[Channel, NoteFields] = {}
 
@@ -46,27 +51,30 @@ class NoteOwners:
         other._spoke = self._spoke
         return other
 
-    def expect(self, turn_id: str, fields: NoteFields, channel: Optional[Channel] = None, unnoted: bool = False) -> None:
-        self._expected = (turn_id, fields, channel, unnoted)
+    def expect(self, turn_id: str, fields: NoteFields, channel: Optional[Channel] = None, unnoted: bool = False,
+               readers: Optional[Readers] = None) -> None:
+        self._expected = (turn_id, fields, channel, unnoted, _read_by(fields) if readers is None else readers)
 
     def begin(self, turn_id: str) -> None:
         expected, self._expected = self._expected, None
         if expected is None or expected[0] != turn_id:
-            self._now, self._channel, self.unnoted = NOBODY_KNOWS, None, False
+            self._now, self._channel, self.unnoted, self.readers = NOBODY_KNOWS, None, False, (ANYBODY,)
             return
-        _, self._now, self._channel, self.unnoted = expected
+        _, self._now, self._channel, self.unnoted, self.readers = expected
         self._remember(self._now)
 
     def end(self) -> None:
         self._now = self._channel = None
         self.unnoted = False
+        self.readers = (ANYBODY,)
 
     def now(self) -> NoteFields:
         return self._now or NOBODY_KNOWS
 
-    def joins(self, fields: NoteFields) -> None:
+    def joins(self, fields: NoteFields, readers: Optional[Readers] = None) -> None:
         """Somebody's message has come into the running turn."""
         if self._now is not None:
+            self.readers = with_reader(self.readers, *(_read_by(fields) if readers is None else readers))
             self._now = together(self._now, fields)
             self._remember(fields)
 
@@ -84,6 +92,14 @@ class NoteOwners:
 def _owner_id(ctx: Any) -> str:
     user = getattr(getattr(ctx, "_personae", None), "user", None)
     return owner_principal_id(ctx.address_book, getattr(user, "name", "")) or UNKNOWN
+
+
+def _read_by(fields: NoteFields) -> Readers:
+    """Who reads the answer, if nothing else is known than whose the turn is."""
+    if fields == BY_SYSTEM:
+        return ()
+    more = not fields.people or UNKNOWN in fields.of or bool(fields.group) or not {"group", "call", "voice"}.isdisjoint(fields.heard)
+    return (*fields.people, *((ANYBODY,) if more else ()))
 
 
 def together(a: NoteFields, b: NoteFields) -> NoteFields:
@@ -120,6 +136,11 @@ def of_cli(ctx: Any, msg: Any) -> NoteFields:
     return of_message(ctx, "cli", msg.principal.native_id)
 
 
+def _from_cozyhem(body: str) -> bool:
+    """Anyone at home can type there."""
+    return _COZYHEM_MESSAGE.search(body.partition("new message:")[2].partition("\nAttachments")[0]) is not None
+
+
 def of_chat(ctx: Any, body: str, thread: Optional[str], *, alone: bool = False) -> NoteFields:
     """A message from the console: typed, spoken there, or on a call. ``alone``: the console says
     that nobody else is on the phone."""
@@ -128,14 +149,38 @@ def of_chat(ctx: Any, body: str, thread: Optional[str], *, alone: bool = False) 
     person = (record.id if record is not None else UNKNOWN) if thread else _owner_id(ctx)
     mode, voice = _front(front, "voice_mode"), _front(front, "speaker")
     if not mode and _front(front, "input") != "voice":
-        # Anyone at home can type in CozyHem.
-        said = body.partition("new message:")[2].partition("\nAttachments")[0]
-        return of_person(UNKNOWN if _COZYHEM_MESSAGE.search(said) else person, "alone")
+        return of_person(UNKNOWN if _from_cozyhem(body) else person, "alone")
     if voice and not (alone and voice == "short"):
         name = voice.removeprefix("probably:")
         speaker = None if name in _NO_NAME or ":" in name else ctx.address_book.lookup_by_id(name)
         person = speaker.id if speaker is not None else UNKNOWN
     return of_person(person, "call" if mode == "call" else "voice")
+
+
+def chat_readers(ctx: Any, body: str, thread: Optional[str], *, alone: bool = False) -> Readers:
+    """Who reads or hears the answer to a message from the console: whose chat it is, and who spoke. Arguments as
+    for :func:`of_chat`."""
+    try:
+        return with_reader((), *_chat_readers(ctx, body, thread, alone))
+    except Exception:  # noqa: BLE001 — unsure means somebody else
+        log.exception("couldn't tell who reads the answer")
+        return (ANYBODY,)
+
+
+def _chat_readers(ctx: Any, body: str, thread: Optional[str], alone: bool) -> Iterable[str]:
+    front = body.split("\n---", 1)[0]
+    book = ctx.address_book
+    record = book.lookup_by_id(thread) if thread else None
+    whose = (record.id if record is not None else ANYBODY) if thread else _owner_id(ctx)
+    yield OWNER_WITHOUT_ID if whose == UNKNOWN else whose
+    voice = (_front(front, "speaker") or "").removeprefix("probably:")
+    if is_shared_mode(_front(front, "voice_mode")) and not alone:
+        yield ANYBODY
+    if voice and voice != "short":                        # too short to tell: whoever is signed in, as everywhere
+        speaker = None if voice in _NO_NAME or ":" in voice else book.lookup_by_id(voice)
+        yield speaker.id if speaker is not None else ANYBODY
+    elif not voice and _from_cozyhem(body):
+        yield ANYBODY
 
 
 def of_flush(ctx: Any, event: Any) -> NoteFields:
@@ -161,6 +206,21 @@ def _of_joined(ctx: Any, event: Any, alone: bool) -> NoteFields:
     return of_message(ctx, msg.principal.transport, msg.principal.native_id)
 
 
+def _joined_readers(ctx: Any, event: Any, alone: bool) -> Optional[Readers]:
+    """``None``: by whose message it is."""
+    from .internal.chat_inject import ChatInject
+    from .internal.surfaces import SurfaceEvent
+
+    if not isinstance(event, (SurfaceEvent, ChatInject)):
+        return None
+    try:
+        body = (event.path if isinstance(event, SurfaceEvent) else event.surface).read_text()
+    except OSError:
+        return (ANYBODY,)
+    thread = _front(body.split("\n---", 1)[0], "chat_thread") if isinstance(event, SurfaceEvent) else None
+    return chat_readers(ctx, body, thread or None, alone=alone)
+
+
 # -- telling, and asking ----------------------------------------------------------
 
 
@@ -173,12 +233,15 @@ def _safely(make: Callable[..., NoteFields], *args: Any, **kw: Any) -> NoteField
 
 
 def expect(ctx: Any, turn_id: str, who: Any, *args: Any, channel: Optional[Channel] = None, unnoted: bool = False,
-           **kw: Any) -> None:
+           readers: Optional[Readers] = None, **kw: Any) -> None:
     """Whose the notes of the coming turn are: the fields, or a function above and its arguments.
-    ``unnoted``: nothing of it is noted."""
+    ``unnoted``: nothing of it is noted. ``readers``: who reads the answer, if that isn't plain from whose it is."""
     owners = getattr(ctx, "noted", None)
     if owners is not None:
-        owners.expect(turn_id, who if isinstance(who, NoteFields) else _safely(who, ctx, *args, **kw), channel, unnoted)
+        fields = who if isinstance(who, NoteFields) else _safely(who, ctx, *args, **kw)
+        if readers is None and who is of_message and args[0] in OWNER_ONLY_TRANSPORTS and fields.of == (UNKNOWN,):
+            readers = (OWNER_WITHOUT_ID,)
+        owners.expect(turn_id, fields, channel, unnoted, readers)
 
 
 def now(ctx: Any) -> NoteFields:
@@ -193,7 +256,7 @@ def joined(ctx: Any, events: Iterable[Any], *, alone: bool = False) -> None:
     owners = getattr(ctx, "noted", None)
     if owners is not None:
         for event in events:
-            owners.joins(_safely(_of_joined, ctx, event, alone))
+            owners.joins(_safely(_of_joined, ctx, event, alone), _joined_readers(ctx, event, alone))
             if isinstance(event, ChatInject) and is_unnoted(event.surface):
                 owners.unnoted = True
 

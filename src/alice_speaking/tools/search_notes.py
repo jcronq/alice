@@ -5,7 +5,8 @@ people who may see them, which is the same decision the automatic lookup makes
 (:mod:`alice_speaking.retrieval.cue_query`): the daemon answers it through
 ``may_see_notes`` for the turn that is running now. Everywhere else the tool
 says that it isn't available and searches nothing. In a group turn driven by a
-guest the daemon's tool gate refuses the call before it gets here.
+guest the daemon's tool gate refuses the call before it gets here. A note that may not be known to everybody
+who reads the reply is left out (:mod:`alice_speaking.retrieval.readers`).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from core.config.personae import Personae, placeholder as placeholder_personae
 
 from ..infra.config import Config
 from ..retrieval import note_search
+from ..retrieval.readers import Sight, closed
 
 MaySeeNotes = Callable[[], bool]
 #: Is the running turn a private one on the phone? Then no log says which notes were found.
@@ -52,7 +54,7 @@ def render(query: str, result: note_search.SearchResult, vault: Any) -> str:
         f"\n(The index is from {result.stale_since}; newer notes are missing.)"
         if result.stale_since
         else ""
-    )
+    ) + (f"\n{result.left_out}" if result.left_out else "")
     if not result.hits:
         return (
             f"No note fits {query!r}. Try once with other words the note might use, "
@@ -69,6 +71,7 @@ def render(query: str, result: note_search.SearchResult, vault: Any) -> str:
 def build(
     cfg: Config, *, may_see_notes: MaySeeNotes, personae: Personae | None = None,
     is_private: IsPrivate = lambda: False, on_found: Callable[[Iterable[str]], None] = lambda paths: None,
+    sight: Callable[[], Sight] = closed,
 ) -> list[SdkMcpTool[Any]]:
     agent = (personae or placeholder_personae()).agent.name
 
@@ -108,10 +111,10 @@ def build(
         cue_cfg = cfg.speaking.get("cue_runner") or {}
         result = await note_search.search_notes(
             query, {**cue_cfg, "observability": False} if is_private() else cue_cfg,
-            mind_dir=cfg.mind_dir, limit=limit,
+            mind_dir=cfg.mind_dir, limit=limit, sight=(seen := sight()),
         )
         # Someone else may have joined the conversation during the search.
-        if not may_see_notes():
+        if not may_see_notes() or sight().readers != seen.readers:
             return _ok(REFUSAL)
         on_found([str(hit.path) for hit in result.hits])
         return _ok(render(query, result, cfg.mind_dir / "cortex-memory"))

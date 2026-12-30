@@ -202,12 +202,14 @@ class Fork:
             job = doc.pop("job")
             channel, audience, other = job.pop("channel"), job.pop("audience"), job.pop("other", None)
             noted = read_note_fields(job.pop("noted", {}))
+            readers = job.pop("readers", None)
             event = BackgroundTaskCompleteEvent(
                 **job,
                 channel=ChannelRef(**channel) if channel else None,
                 audience=soul.Audience(**audience) if audience else None,
                 other=other_people.OtherPerson(**{**other, "files": frozenset(other["files"])}) if other else None,
                 noted=noted or NOBODY_KNOWS,
+                readers=None if readers is None else tuple(readers),
             )
         doc["sent"] = [tuple(x) for x in doc.get("sent", ())]
         return cls(event=event, **doc)

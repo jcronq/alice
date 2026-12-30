@@ -11,6 +11,10 @@ features, and the first one when an update needs real work from you.
 
 ### Safer
 
+- **A personal note is shown only to whoever told it.** Alice's lookups now ask who will read the answer. You and the people in `private_principals` share the
+  notes that concern the house; what one of you told her for themselves alone is used only for them. Old notes, which don't say whose they are, are
+  found as before. Who counts as what: `people_rings` in the settings. The index of the notes is built again on the first start, which takes
+  some seconds. See `docs/components/note_owner.md`.
 - **The status page** gives nothing to who doesn't have its key, also on the home network. Opened with the link
   Alice sent you it works as before. A program of yours that reads anything from it (pages, lists, pictures) has to
   send the key, as `?k=` or in the header `X-Status-Key`; only `/api/health` is open.

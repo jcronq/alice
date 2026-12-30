@@ -2,8 +2,8 @@
 
 Same index and ranking as the automatic lookup (:mod:`.cue_runner`), but with
 words Alice chose, so nothing from the conversation is mixed in. This module
-doesn't decide who may see the results; :mod:`alice_speaking.tools.search_notes`
-does, before it calls in here.
+doesn't decide whether there may be a search; :mod:`alice_speaking.tools.search_notes`
+does, before it calls in here. Which notes may be shown, ``sight`` says (:mod:`.readers`).
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from . import cue_runner
+from .readers import Sight, closed
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,8 @@ class SearchResult:
     hits: tuple[NoteHit, ...] = ()
     #: When the index was built, if that was long ago.
     stale_since: str = ""
+    #: That some notes may not be shown to whoever reads the answer, for her.
+    left_out: str = ""
 
 
 def index_path(cfg: dict[str, Any], mind_dir: pathlib.Path) -> pathlib.Path:
@@ -86,7 +89,7 @@ def _stale_since(conn: sqlite3.Connection) -> str:
 
 
 def _run(
-    words: list[str], cfg: dict[str, Any], limit: int, db: pathlib.Path, vault: pathlib.Path
+    words: list[str], cfg: dict[str, Any], limit: int, db: pathlib.Path, vault: pathlib.Path, sight: Sight
 ) -> SearchResult:
     # ``min_score`` is meant for a whole message. Every word adds to a score, so
     # two or three well chosen ones can't reach it and it has to shrink with them.
@@ -98,9 +101,12 @@ def _run(
         limit=limit + _SPARE,
         line_cap=_LINES_PER_NOTE,
         min_score=share * float(cfg.get("min_score", cue_runner.MIN_SCORE)),
+        sight=sight,
+        vault=vault,
     )
     now = _locate(vault, [c.path for c in candidates])
-    candidates = [c for c in candidates if c.path in now][:limit]
+    # One that has moved to another folder was judged by the index: once more, by what it says now.
+    candidates = [c for c in candidates if c.path in now and (now[c.path] == vault / c.path or sight.file(now[c.path]))][:limit]
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
         hits = []
@@ -114,7 +120,7 @@ def _run(
         stale = _stale_since(conn)
     finally:
         conn.close()
-    return SearchResult("found" if hits else "nothing", tuple(hits), stale)
+    return SearchResult("found" if hits else "nothing", tuple(hits), stale, sight.left_out())
 
 
 async def search_notes(
@@ -123,6 +129,7 @@ async def search_notes(
     *,
     mind_dir: pathlib.Path,
     limit: Optional[int] = None,
+    sight: Optional[Sight] = None,
 ) -> SearchResult:
     """Search for ``query``. ``cfg`` is ``speaking.cue_runner``. Never raises."""
     start = time.monotonic()
@@ -134,7 +141,7 @@ async def search_notes(
         try:
             db = index_path(cfg, mind_dir)
             result = await asyncio.wait_for(
-                asyncio.to_thread(_run, words, cfg, limit, db, mind_dir / "cortex-memory"),
+                asyncio.to_thread(_run, words, cfg, limit, db, mind_dir / "cortex-memory", sight or closed()),
                 timeout=_TIMEOUT_S,
             )
         except Exception as exc:  # noqa: BLE001 — no index, a locked or broken one

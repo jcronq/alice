@@ -33,6 +33,7 @@ from claude_agent_sdk import SdkMcpTool, tool
 from core.config.personae import Personae, placeholder as placeholder_personae
 
 from ..infra.config import Config
+from ..retrieval.readers import Sight, closed
 
 
 # Vault access log schema. See cortex-memory/research/2026-05-05-vault-access-instrumentation-spec.md.
@@ -52,10 +53,11 @@ _ROOTS = ("cortex-memory", "memory")
 
 
 def build(
-    cfg: Config, *, personae: Personae | None = None, is_private: Callable[[], bool] = lambda: False
+    cfg: Config, *, personae: Personae | None = None, is_private: Callable[[], bool] = lambda: False,
+    sight: Callable[[], Sight] = closed,
 ) -> list[SdkMcpTool[Any]]:
     """``is_private``: in such a turn (alone with somebody on the phone) no log and no note
-    says what was read."""
+    says what was read. ``sight``: what may be shown to whoever reads the reply."""
     p = personae or placeholder_personae()
     agent = p.agent.name
     mind_dir = cfg.mind_dir
@@ -98,15 +100,18 @@ def build(
                 continue
             seen.add(key)
             unique.append(p)
-        matches = unique
+        seeing = sight()
+        matches = [p for p in unique if p.suffix != ".md" or not p.is_file() or seeing.file(p)]
+        seeing.withheld = len(unique) - len(matches)
+        left_out = f"\n{seeing.left_out()}" if seeing.withheld else ""
 
         if not matches:
-            return _ok(f"(no match for {pattern} under cortex-memory/ or memory/)")
+            return _ok(f"(no match for {pattern} under cortex-memory/ or memory/){left_out}")
 
         if len(matches) == 1 and matches[0].is_file():
-            body = matches[0].read_text()
+            body = seeing.text(matches[0], matches[0].read_text())
             if is_private():
-                return _ok(_truncate(body, PREVIEW_CAP, matches[0]))
+                return _ok(_truncate(body, PREVIEW_CAP, matches[0]) + left_out)
             _bump_access(matches[0])
             partial = len(body) > PREVIEW_CAP
             _log_access_event(
@@ -117,15 +122,15 @@ def build(
                 pattern=pattern,
                 match_count=1,
             )
-            return _ok(_truncate(body, PREVIEW_CAP, matches[0]))
+            return _ok(_truncate(body, PREVIEW_CAP, matches[0]) + left_out)
 
         lines: list[str] = []
         for p in matches[:40]:
             if p.is_dir():
                 lines.append(f"{p.relative_to(mind_dir)}/  (dir)")
             else:
-                lines.append(f"{p.relative_to(mind_dir)}: {_first_nonempty(p)}")
-        more = "" if len(matches) <= 40 else f"\n…and {len(matches) - 40} more"
+                lines.append(f"{p.relative_to(mind_dir)}: {_first_nonempty(p, seeing)}")
+        more = ("" if len(matches) <= 40 else f"\n…and {len(matches) - 40} more") + left_out
         if is_private():
             return _ok("\n".join(lines) + more)
         _log_access_event(
@@ -141,9 +146,9 @@ def build(
     return [read_memory]
 
 
-def _first_nonempty(path: Path, cap: int = 120) -> str:
+def _first_nonempty(path: Path, seeing: Sight, cap: int = 120) -> str:
     try:
-        for line in path.read_text().splitlines():
+        for line in seeing.text(path, path.read_text()).splitlines():
             line = line.strip().lstrip("#").strip()
             if line:
                 return line[:cap]

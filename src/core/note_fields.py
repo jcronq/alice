@@ -12,7 +12,7 @@
 A ring only ever moves inwards: in a merge the innermost wins, and an edit that would move it out is
 refused (:func:`widens`). Outwards goes only by those in ``of`` (:func:`moved_out`).
 
-They only record: nothing is hidden by them. A note without them is an old one, or was
+Her lookups go by them (:mod:`alice_speaking.retrieval.readers`). A note without them is an old one, or was
 written past the code that sets them: nobody guesses whose it is (``docs/components/note_owner.md``).
 """
 
@@ -145,6 +145,12 @@ class NoteFields:
         return NoteFields(*(_together(getattr(self, k), getattr(other, k)) for k in _LISTS), ring=ring,
                           between_us=self.between_us or other.between_us)
 
+    def known_to(self, person: str, ring: str) -> bool:
+        """May this person, who is in ``ring``, know it? They told it, or their ring reaches the note's."""
+        if person in self.people:
+            return True
+        return not self.personal and innermost(ring, self.effective_ring) == ring
+
     def may_join(self, other: "NoteFields") -> bool:
         """May the two become one note? Not what is personal, with anything of somebody else's."""
         return bool(self.of) and set(self.of) == set(other.of) or not (self.personal or other.personal)
@@ -182,6 +188,12 @@ NOBODY_KNOWS = NoteFields(of=(UNKNOWN,), heard=(SYSTEM,))
 def read(frontmatter: Mapping[str, Any]) -> NoteFields:
     marked = yes(frontmatter.get("between_us")) or yes(frontmatter.get("confidential"))
     return NoteFields(*(_values(frontmatter.get(k)) for k in _LISTS), ring=checked_ring(frontmatter.get("ring")), between_us=marked)
+
+
+def whose(frontmatter: Mapping[str, Any]) -> NoteFields | None:
+    """The fields of a note that says whose it is or how far out it may go. ``None`` for one that doesn't: an old one
+    (also if it is only marked ``confidential``)."""
+    return read(frontmatter) if any(frontmatter.get(k) for k in ("of", "ring", "between_us")) else None
 
 
 def added_to(page: NoteFields, note: NoteFields) -> NoteFields:
@@ -318,15 +330,33 @@ def owner_names(mind: pathlib.Path) -> frozenset[str]:
     return frozenset(names)
 
 
+_SOMEBODY = "somebody unknown"
+_BETWEEN_US = "between us"
+_MARK = re.compile(r" \(([^()]+)\)\s*$")
+
+
 def named(fields: NoteFields, owner: frozenset[str]) -> str:
-    """What goes behind a line in a daily or an existing note: `` (pat, home)``. The owner isn't named,
-    nor the innermost ring: a line without one belongs there, like a note. "" for an old note."""
+    """What goes behind a line in a daily or an existing note: `` (pat, home)``. The owner isn't named. The ring always
+    is, so that the line can be told from an old one (:func:`line_fields`). "" for an old note."""
+    if not fields.of and not fields.ring and not fields.between_us:
+        return ""
     people = [p for p in fields.of if p != SYSTEM]
     if all(p.lower() in owner for p in people):
         people = []
-    marks = ["somebody unknown" if p == UNKNOWN else p for p in people]
-    if fields.between_us:
-        marks.append("between us")
-    elif (fields.of or fields.ring) and not fields.personal:
-        marks.append(fields.effective_ring)
-    return f" ({', '.join(marks)})" if marks else ""
+    marks = [_SOMEBODY if p == UNKNOWN else p for p in people]
+    return f" ({', '.join([*marks, _BETWEEN_US if fields.between_us else fields.effective_ring])})"
+
+
+def line_fields(line: str, owner: str, people: frozenset[str]) -> NoteFields | None:
+    """:func:`named`, read back. ``None`` for a line without such a mark. ``people``: the ids there are, for a line from
+    before the ring was always named, where a name alone meant personal."""
+    found = _MARK.search(line)
+    if found is None:
+        return None
+    *names, last = found[1].split(", ")
+    if last != _BETWEEN_US and not checked_ring(last):
+        names, last = [*names, last], ""
+        if not all(n in people or n == _SOMEBODY for n in names):
+            return None                                   # brackets like any others
+    of = tuple(UNKNOWN if n == _SOMEBODY else n for n in names) or (owner,)
+    return NoteFields(of=of, ring=checked_ring(last), between_us=last == _BETWEEN_US)

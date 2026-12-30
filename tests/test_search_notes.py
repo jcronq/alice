@@ -292,7 +292,7 @@ def test_own_thoughts(alice, tmp_path):
     path = tmp_path / "thought.md"
     path.write_text("---\ntype: act-on-this\n---\n\nThe key note is stale.\n")
     asyncio.run(_dispatch.handle_surface(alice.ctx, SurfaceEvent(path=path)))
-    assert refused(alice)
+    assert SECRET in alice.answers[0]                 # nobody reads it: she may look up anything
 
 
 def console(alice, tmp_path, row=None, **kw):

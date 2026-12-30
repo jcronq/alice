@@ -39,7 +39,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from .excerpt import best_passage, contains_all
+from .excerpt import best_passage, contains_all, contains_any
+from .readers import Sight, closed
 
 
 log = logging.getLogger(__name__)
@@ -424,6 +425,8 @@ def _search(
     line_cap: int,
     min_score: float,
     excluded: frozenset[str] = frozenset(),
+    sight: Sight | None = None,
+    vault: pathlib.Path | None = None,
 ) -> list[_Candidate]:
     """Rank notes for a message. Synchronous; run it in a thread.
 
@@ -432,7 +435,12 @@ def _search(
     folder's weight. A note is kept if it scores ``min_score``, raised for
     long messages (see ``FULL_SCORE_WORDS``), or contains every word of the
     message.
+
+    ``sight``: what may be shown to whoever reads the answer; nobody said, so to anybody. The next note takes
+    the place of one that may not. ``vault``: where the notes are now, because one may have been moved into another
+    ring since the index was built.
     """
+    sight = closed() if sight is None else sight
     min_score *= max(1.0, len(query_words) / FULL_SCORE_WORDS)
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
@@ -456,6 +464,11 @@ def _search(
         if not scores:
             return []
         marks = ",".join("?" * len(scores))
+        # An index from before the notes' fields were in it is used until it has been built again.
+        has_fields = any(row[1] == "fields_json" for row in conn.execute("PRAGMA table_info(notes)"))
+        columns = "slug, title, path, body, " + ("fields_json" if has_fields else "''")
+        if vault is None:
+            vault = pathlib.Path(str(conn.execute("SELECT vault_root FROM meta").fetchone()[0]))
         ranked = sorted(
             (
                 (scores[rowid] * FOLDER_WEIGHTS.get(path.split("/")[0], 1.0), rowid)
@@ -466,16 +479,24 @@ def _search(
                 if slug not in excluded
             ),
             reverse=True,
-        )[:limit]
+        )
         out: list[_Candidate] = []
+        looked_at = 0
         for score, rowid in ranked:
-            slug, title, path, body = conn.execute(
-                "SELECT slug, title, path, body FROM notes WHERE rowid = ?", (rowid,)
+            if looked_at >= limit:
+                break
+            slug, title, path, body, fields = conn.execute(
+                f"SELECT {columns} FROM notes WHERE rowid = ?", (rowid,)
             ).fetchone()
-            if score < min_score and not contains_all(
-                f"{title} {body}", query_words
-            ):
+            fits = score >= min_score or contains_all(f"{title} {body}", query_words)
+            shown = sight.text(pathlib.PurePath(path or ""), body or "", blank=True)
+            if not sight.file(vault / (path or ""), fields) or shown != (body or "") and not contains_any(f"{title} {shown}", query_words):
+                sight.withheld += fits
                 continue
+            looked_at += 1
+            if not fits:
+                continue
+            body = shown
             lines = best_passage(body or "", query_words + context_words, line_cap)
             out.append(_Candidate(slug, title or slug, path or "", score, lines))
         return out
@@ -673,6 +694,7 @@ async def build_cue_context(
     vault_root: pathlib.Path | None = None,
     context_slugs: Iterable[str] = (),
     trace: bool = True,
+    sight: Sight | None = None,
 ) -> CueContext:
     """Look up ``query`` and return the rendered packet plus the notes in it.
 
@@ -697,7 +719,10 @@ async def build_cue_context(
         Notes to leave out, e.g. ones already in the conversation.
     trace
         ``False``: neither the log nor the notes themselves say that they were read.
+    sight
+        What may be shown to whoever reads the answer (:mod:`.readers`). Nobody said: what anybody may see.
     """
+    sight = closed() if sight is None else sight
     if not cfg.get("enabled", False):
         return _EMPTY_CUE_CONTEXT
     start = time.monotonic()
@@ -739,6 +764,8 @@ async def build_cue_context(
                     line_cap=int(cfg.get("per_note_line_cap", _DEFAULT_LINE_CAP)),
                     min_score=float(cfg.get("min_score", MIN_SCORE)),
                     excluded=frozenset(context_slugs),
+                    sight=sight,
+                    vault=vault_root,
                 ),
                 timeout=cfg.get("timeout_ms", _DEFAULT_TIMEOUT_MS) / 1000.0,
             )
@@ -747,7 +774,8 @@ async def build_cue_context(
             return _EMPTY_CUE_CONTEXT
         if not candidates:
             await log_event("cue_runner_empty", reason="no_match")
-            return _EMPTY_CUE_CONTEXT
+            left_out = sight.left_out()
+            return CueContext(text=f"[VAULT CONTEXT: {left_out}]" if left_out else "", candidates=[])
         if rerank:
             candidates = await _call_reranker(query, candidates, cfg)
 
@@ -755,6 +783,8 @@ async def build_cue_context(
         packet = _format_packet(
             final, int(cfg.get("packet_token_ceiling", _DEFAULT_PACKET_TOKEN_CEILING))
         )
+        if left_out := sight.left_out():
+            packet += f"\n{left_out}"
         # Fire-and-forget: the bumps must not hold up the turn.
         resolved_vault = _resolve_vault_root(vault_root)
         for c in final:

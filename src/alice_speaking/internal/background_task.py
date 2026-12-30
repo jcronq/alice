@@ -103,6 +103,8 @@ class BackgroundTaskCompleteEvent:
     noted: NoteFields = NOBODY_KNOWS
     #: Nothing of that turn is noted, so neither is anything of the result (:mod:`..private_notes`).
     unnoted: bool = False
+    #: Who reads what comes of it (:mod:`..retrieval.readers`). ``None``: not told, so by ``noted``.
+    readers: Optional[tuple[str, ...]] = None
 
 
 class BackgroundTaskCompletionSource:

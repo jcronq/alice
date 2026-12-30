@@ -184,7 +184,7 @@ def test_the_mark_behind_a_line():
     me = frozenset({"me"})
     mine = NoteFields(("me",))
     assert [named(f, me) for f in (mine, mine.told("home"), PAT, PAT.told("home"), PAT.told("home", True), NoteFields())] == [
-        "", " (home)", " (pat)", " (pat, home)", " (pat, between us)", ""]
+        " (personal)", " (home)", " (pat, personal)", " (pat, home)", " (pat, between us)", ""]
 
 
 @pytest.mark.parametrize("a, b, merged", [("home", "friends", "home"), ("personal", "home", None), ("personal", "personal", None)])

@@ -23,6 +23,8 @@ one person talking and phone calls get no lookup.
 The ``search_notes`` tool follows the same decision, turn by turn: no
 ``CueQuery``, no search. It also refuses a voice nobody enrolled
 (``CueQuery.stranger``), because a guest could tell it what to look for.
+
+Of what is found, a note that says whose it is goes only to those who may know it: :mod:`.readers`.
 """
 
 from __future__ import annotations
@@ -31,10 +33,11 @@ import datetime
 import logging
 import pathlib
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
 from ..call_answer import SAID
+from .readers import Sight
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +67,8 @@ class CueQuery:
     #: The voice matched nobody enrolled, so it may be a guest at the owner's
     #: console. The turn, and any job it starts, can't search the notes.
     stranger: bool = False
+    #: Which of the notes may be shown to whoever reads the reply. The daemon puts it in when the turn begins.
+    sight: Optional[Sight] = field(default=None, compare=False)
 
 
 def _tail(path: pathlib.Path) -> list[dict]:

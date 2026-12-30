@@ -364,7 +364,7 @@ def daily(mind):
 
 @pytest.mark.parametrize("front, subject, behind", [
     (MINE, "owner", " (home)"), (PAT, "partner", " (partner, home)"), (BOTH, "unknown", " (owner, partner, home)"),
-    ("of: owner\nheard: alone\n", "owner", ""), ("of: partner\nheard: alone\n", "partner", " (partner)"),
+    ("of: owner\nheard: alone\n", "owner", " (personal)"), ("of: partner\nheard: alone\n", "partner", " (partner, personal)"),
     ("of: partner\nring: home\nbetween_us: true\n", "partner", " (partner, between us)"),
     ("of: unknown\nheard: voice\n", "unknown", " (somebody unknown, parents)"), ("of: system\nheard: system\n", "unknown", " (parents)"),
     ("", "unknown", ""), ('principal: "Pat"\n', "unknown", ""), (PAT + "subject: sam\n", "sam", " (partner, home)"),
@@ -399,7 +399,7 @@ def test_a_line_in_the_daily_names_the_person(mind, tag):
     drained(mind, f"tag: {tag}\n{PAT}")
     assert daily(mind).endswith("had pancakes (partner, home)")
     drained(mind, f"tag: {tag}\nof: owner\nheard: alone\n")
-    assert daily(mind).endswith("had pancakes")
+    assert daily(mind).endswith("had pancakes (personal)")
 
 
 @pytest.mark.parametrize("tag, where", [("project", "projects/n.md"), ("conflict-candidate", "conflicts/*n.md")])
@@ -513,7 +513,7 @@ def test_putting_fields_together():
 def test_who_the_owner_is(mind, tmp_path):
     assert owner_names(mind) == {"olive", "owner"}
     assert owner_names(tmp_path) == frozenset()                   # then everybody is named
-    assert named(NoteFields(("owner",)), frozenset()) == " (owner)"
+    assert named(NoteFields(("owner",)), frozenset()) == " (owner, personal)"
 
 
 def test_the_count_reads_only_and_names_nobody(mind):

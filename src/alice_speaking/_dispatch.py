@@ -1930,7 +1930,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     _about_surface(ctx, turn_id, path.name, body)
     if _is_chat_surface(body):
         note_owner.expect(ctx, turn_id, note_owner.of_chat, body, thread, alone=private,
-                           unnoted=voice_mode == "fireside" and not _saves_a_talk(body))
+                           unnoted=voice_mode == "fireside" and not _saves_a_talk(body),
+                           readers=note_owner.chat_readers(ctx, body, thread, alone=private))
     else:
         note_owner.expect(ctx, turn_id, note_owner.BY_SYSTEM)
     prev_origin = getattr(ctx, "_activity_origin", None)
@@ -2384,7 +2385,8 @@ async def handle_background_task_complete(
         ctx._current_turn_kind = event.channel.transport
     ctx._current_principal_display_name = event.principal_name
     _about(ctx, turn_id, f"job:{event.handle}", started_by=getattr(event, "asked_by", None))
-    note_owner.expect(ctx, turn_id, noted, unnoted=getattr(event, "unnoted", False) is True)
+    note_owner.expect(ctx, turn_id, noted, unnoted=getattr(event, "unnoted", False) is True,
+                       readers=getattr(event, "readers", None))
     if group_id is not None:
         ctx._current_group_acl = signal_group.GroupTurnACL(
             group_id=group_id, actionable=True, sender_name=event.principal_name, job_report=True

@@ -41,6 +41,11 @@ def contains_all(text: str, words: Iterable[str]) -> bool:
     return set().union(*(_stems(w) for w in words)) <= _stems(text)
 
 
+def contains_any(text: str, words: Iterable[str]) -> bool:
+    """True when ``text`` has one of ``words``, whatever the ending."""
+    return not set().union(*(_stems(w) for w in words)).isdisjoint(_stems(text))
+
+
 def is_noise(line: str) -> bool:
     """True for lines that say nothing on their own: blanks, rules,
     leaked metadata, and lists that are only (or start with) wikilinks."""
