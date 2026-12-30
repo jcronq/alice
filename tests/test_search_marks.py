@@ -78,7 +78,8 @@ def test_every_mark_that_filing_writes_is_taken_out():
     for ring in [r.name for r in rings()]:
         for of in (("pat",), ("pat", "sam"), (SYSTEM,), (UNKNOWN,), (), ("pat", UNKNOWN), ("+1 555",)):
             for between in (False, True):
-                text = f"Before.\n\n{block('One.\n\n> quoted\n```\ncode', NoteFields(of, ring=ring, between_us=between), day='2026-12-30' if between else '', note='a b.md')}\nAfter.\n"
+                told = block("One.\n\n> quoted\n```\ncode", NoteFields(of, ring=ring, between_us=between), day="2026-12-30" if between else "", note="a b.md")
+                text = f"Before.\n\n{told}\nAfter.\n"
                 assert read(text)[1].marked and not read(text)[1].broken
                 assert without(text) == "Before.\n\n\nOne.\n\n> quoted\n```\ncode\n\nAfter.\n"
     assert without("No marks.\n> quoted") == "No marks.\n> quoted"
