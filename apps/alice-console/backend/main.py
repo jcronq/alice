@@ -6747,6 +6747,9 @@ _setup_links.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 # ---------- the first sign-in, and the owner's app ----------
 _first_run.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 _parts.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+from . import voice_extra as _voice_extra  # noqa: E402
+
+_voice_extra.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 
 # ---------- secrets on the server (backend/secrets_page.py) ----------
 from . import secrets_page as _secrets_page  # noqa: E402

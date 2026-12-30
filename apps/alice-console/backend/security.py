@@ -258,6 +258,7 @@ PUBLIC_PATHS = frozenset(
         "/welcome.js",
         "/api/first-run",
         "/home.js",
+        "/voice_extra.js",   # the code only; the switch is behind /api/voice-extra
         "/home.css",
         "/favicon.ico",
         "/style.css",
