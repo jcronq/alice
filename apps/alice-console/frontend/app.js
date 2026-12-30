@@ -166,12 +166,85 @@
       $$(".config-section-btn").forEach(b => b.classList.toggle("active", b === btn));
       $$(".config-section").forEach(s => s.classList.toggle("active", s.dataset.section === name));
       if (name === "models") loadModelsSection();
+      if (name === "parts") loadPartsSection();
       if (name === "providers") loadProvidersSection();
       if (name === "principals") loadPrincipalsSection();
       if (name === "voice") window.aliceVoiceConfig?.load();
       else window.aliceVoiceConfig?.stopPreview();
     });
   });
+
+  // ============== BACKGROUND (thinking and memory) ==============
+  const partsVisible = () => !!$('[data-panel="config"].active [data-section="parts"].active');
+  let partsTimer = null, partsBusy = null;   // the part a tap is being saved for
+  async function loadPartsSection() {
+    clearTimeout(partsTimer);
+    if (!partsVisible()) return;
+    let next = 30000;
+    try {
+      const { parts } = await api("/api/parts");
+      if (parts.some(p => p.state === "starting")) next = 5000;
+      if (!partsBusy) renderParts(parts);
+    } catch (e) {
+      if (!$("#partsList").children.length) $("#partsList").replaceChildren(el("p", { class: "err", text: `Couldn't be loaded: ${e.message}` }));
+    }
+    partsTimer = setTimeout(loadPartsSection, next);
+  }
+  document.addEventListener("console-tab", loadPartsSection);
+
+  const PART_STATES = { off: "Off", starting: "Starting", running: "Running", failed: "Not working" };
+  function partNow(p) {
+    const at = p.last ? new Date(p.last * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+    if (p.state === "running") return `Last seen at work: ${at}.`;
+    if (p.state === "starting") return "It begins within a few minutes.";
+    if (p.state === "failed") {
+      if (p.why === "silent") return at ? `It is on, but hasn't run since ${at}.` : "It is on, but hasn't run yet.";
+      return `The last run broke off (${p.why}).`;
+    }
+    return p.waiting ? `${p.waiting} ${p.waiting === 1 ? "note is" : "notes are"} waiting to be filed.` : "";
+  }
+  function renderParts(parts) {
+    const focused = document.activeElement?.closest?.("[data-part]")?.dataset.part;
+    $("#partsList").replaceChildren(...parts.map(renderPart));
+    if (focused) $(`[data-part="${focused}"] [role=switch]`)?.focus();
+  }
+  function renderPart(p) {
+    const sw = el("button", { type: "button", class: "part-switch", role: "switch", "aria-checked": String(p.on), "aria-label": p.name });
+    const say = el("p", { class: "part-now", role: "status", text: partNow(p) });
+    const chip = el("span", { class: `part-state ${p.state}`, text: PART_STATES[p.state] });
+    const row = (name, text) => el("p", {}, [el("strong", { text: name }), el("span", { text })]);
+    const card = el("section", { class: "part", "data-part": p.id }, [
+      el("div", { class: "part-head" }, [el("h3", { text: p.name }), chip, sw]),
+      el("p", { class: "part-what", text: p.what }),
+      row("Costs: ", p.costs),
+      row(p.on ? "Without it: " : "While it is off: ", p.off),
+      say,
+    ]);
+    sw.addEventListener("click", async () => {
+      if (partsBusy) return;
+      partsBusy = p.id;
+      sw.setAttribute("aria-checked", String(!p.on));
+      sw.setAttribute("aria-busy", "true");
+      say.className = "part-now";
+      say.textContent = "Saving…";
+      try {
+        const now = await api(`/api/parts/${p.id}`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: !p.on }),
+        });
+        partsBusy = null;
+        card.replaceWith(renderPart(now));
+        $(`[data-part="${p.id}"] [role=switch]`)?.focus();
+        loadPartsSection();                      // the other one's text may depend on it
+      } catch (e) {
+        partsBusy = null;
+        sw.setAttribute("aria-checked", String(p.on));
+        sw.removeAttribute("aria-busy");
+        say.className = "part-now err";
+        say.textContent = e.message.replace(/^\d+: /, "");
+      }
+    });
+    return card;
+  }
 
   // ============== MODELS (model.yml) ==============
   async function loadModelsSection() {
@@ -286,8 +359,15 @@
       enabledCheckbox,
       el("span", { text: "Enabled — saves immediately; daemon honors this on (re)start" }),
     ]);
-    card.appendChild(enabledLabel);
-    card.appendChild(enabledStatus);
+    if (name === "thinking") {        // one switch, in one place
+      card.appendChild(el("p", { class: "small-note" }, [
+        el("span", { text: `Thinking is ${state.enabled ? "on" : "off"}. The switch is under ` }),
+        el("button", { type: "button", class: "btn-link", text: "Background", onclick: () => $('.config-section-btn[data-section="parts"]').click() }),
+      ]));
+    } else {
+      card.appendChild(enabledLabel);
+      card.appendChild(enabledStatus);
+    }
     applyDisabledLook();
 
     // --- Harness ---
@@ -528,7 +608,8 @@
       const r = await api("/api/config/model-yml/apply-hemisphere", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ hemisphere: name, data: state }),
+        // Thinking's switch is under Background, and may have been used since this card was drawn.
+        body: JSON.stringify({ hemisphere: name, data: name === "thinking" ? { ...state, enabled: undefined } : state }),
       });
       if (r.ok) {
         const bounces = (r.bounced || []).map(b => `${b.name}:${b.ok ? "ok" : "ERR"}`).join(", ") || "none";
@@ -1931,6 +2012,7 @@
       // Load whichever section is currently active (default: models).
       const active = $(".config-section-btn.active")?.dataset.section || "models";
       if (active === "models") loadModelsSection();
+      else if (active === "parts") loadPartsSection();
       else if (active === "providers") loadProvidersSection();
       else if (active === "principals") loadPrincipalsSection();
       else if (active === "voice") window.aliceVoiceConfig?.load();

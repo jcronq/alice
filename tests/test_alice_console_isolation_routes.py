@@ -69,6 +69,7 @@ CONSOLE = {
         GET /api/config/pi-models/structured  POST /api/config/pi-models/apply
         GET /api/config/principals/structured  POST /api/config/principals/apply
         GET /api/model-options  GET /api/models  GET /api/credentials  POST /api/credentials/{key}
+        GET /api/parts  POST /api/parts/{part}
         GET /api/secrets  POST /api/secrets/save  POST /api/secrets/delete
         POST /api/secrets/service/save  POST /api/secrets/service/test  POST /api/secrets/service/delete  POST /api/secrets/service/old
         POST /api/account/fresh/options  POST /api/account/fresh/verify  POST /api/account/fresh/password
