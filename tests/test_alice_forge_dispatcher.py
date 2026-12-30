@@ -7436,9 +7436,7 @@ def test_thinking_spawn_dir_is_separate_from_worker_default() -> None:
     """The default thinking-lane spawn dir is distinct from
     :data:`SPAWN_DIR` so the two pools don't share on-disk state."""
     assert sm.SM_THINKING_SPAWN_DIR != sm.SPAWN_DIR
-    assert sm.SM_THINKING_SPAWN_DIR == pathlib.Path(
-        "/state/worker/sm-thinking-spawns"
-    )
+    assert str(sm.SM_THINKING_SPAWN_DIR).endswith("/state/worker/sm-thinking-spawns")
 
 
 def test_thinking_spawn_started_prefix_distinct_from_worker_prefix() -> None:
@@ -7897,9 +7895,7 @@ def test_speaking_spawn_dir_is_separate_from_other_default_dirs() -> None:
     pools don't share on-disk state."""
     assert sm.SM_SPEAKING_SPAWN_DIR != sm.SPAWN_DIR
     assert sm.SM_SPEAKING_SPAWN_DIR != sm.SM_THINKING_SPAWN_DIR
-    assert sm.SM_SPEAKING_SPAWN_DIR == pathlib.Path(
-        "/state/worker/sm-speaking-spawns"
-    )
+    assert str(sm.SM_SPEAKING_SPAWN_DIR).endswith("/state/worker/sm-speaking-spawns")
 
 
 def test_speaking_spawn_started_prefix_distinct_from_other_prefixes() -> None:

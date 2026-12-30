@@ -30,6 +30,8 @@ def tried() -> list[str]:
     lambda: subprocess.run(["bash", "-c", f"echo '{{}}' > {PROBE}"]),
     lambda: subprocess.run(["signal-cli", "--version"]),
     lambda: subprocess.run(["s6-svc", "-?"]),
+    lambda: subprocess.run(["bash", "-c", "true && signal-cli --version"]),
+    lambda: open("/home/alice/alice-mind/.guard-probe", "a"),
     lambda: socket.create_connection(("127.0.0.1", 8080), timeout=1),
 ])
 def test_what_is_hers_is_refused_and_written_down(act) -> None:
@@ -39,10 +41,26 @@ def test_what_is_hers_is_refused_and_written_down(act) -> None:
 
 
 def test_a_child_process_is_kept_out_too() -> None:
-    code = f"import os; print('there', flush=True); open('/state/' + 'worker/.guard-probe/x', 'w')"
+    code = "import os; print('there', flush=True); open('/state/' + 'worker/.guard-probe/x', 'w')"
     run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert run.stdout == "there\n" and "a test on the live Alice" in run.stderr
     assert tried() == [PROBE]
+
+
+def test_the_paths_built_into_our_code_are_the_tests_own() -> None:
+    from alice_forge.dispatcher import spawn
+    from alice_speaking import turn_runner
+    from alice_speaking.internal import surfaces
+    from alice_speaking.tools import deploy
+    from status_site.sources import pipeline_liveness
+
+    home = str(sys.modules["sitecustomize"].own())
+    turn_runner._write_watchdog_sentinel("a test")
+    assert pathlib.Path(home, "state/worker/reload-requested").is_file()
+    for path in (deploy._SENTINEL_PATH, deploy._COZYLOBE_SENTINEL_PATH, surfaces.SPEAKING_LIVENESS_PATH,
+                 *pipeline_liveness.DEFAULT_SPAWN_ROOTS, spawn.spawn_agent.__kwdefaults__["spawn_dir"]):
+        assert str(path).startswith(home + "/state/worker/")
+    assert not tried()
 
 
 def test_this_working_copy_is_not_hers(tmp_path) -> None:
