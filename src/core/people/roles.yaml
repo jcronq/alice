@@ -1,0 +1,44 @@
+# What somebody may do is made of small steps, each `subject.step`. No step includes another: a role says so by
+# listing both. One that isn't listed here is closed to everybody but the owner, and counts as big.
+#
+# big:        a voice in the room, a call or an e-mail isn't enough. It needs Signal or the signed-in app.
+# owner_only: can't be in a role.
+permissions:
+  chat.talk:       {title: talk to Alice}
+  web.search:      {title: have something looked up on the web}
+  calls.use:       {title: "call her, and be called"}
+  text_talk.use:   {title: write through a program on this machine}
+  library.look:    {title: see which films and series there are}
+  library.add:     {title: ask for a film or a series}
+  books.ask:       {title: ask for a book}
+  game.look:       {title: ask about the game}
+  game.report:     {title: report what they notice in the game}
+  game.dialogue:   {title: hand in dialogue for the game}
+  game.change:     {title: have the game changed, big: true}
+  home.look:       {title: ask about the house}
+  home.change:     {title: "lights, heating and the like"}
+  notes.look:      {title: have her private notes looked up}
+  notes.add:       {title: leave a note for her}
+  send.request:    {title: have a request passed on to the owner}
+  files.private:   {title: have private files read, big: true}
+  messages.send:   {title: have something sent to somebody else, big: true}
+  server.run:      {title: run a command on the server, big: true, owner_only: true}
+  people.change:   {title: "let people in and out, give roles", big: true, owner_only: true}
+
+# What everybody has who is let in.
+everybody: [chat.talk, web.search]
+
+# A role is a name for a bundle, for one subject. Home admins have every one of them.
+# home_admins_only: it can't be given to anybody else.
+roles:
+  caller:         {may: [calls.use]}
+  app writer:     {may: [text_talk.use]}
+  plex viewer:    {may: [library.look]}
+  plex adder:     {may: [library.look, library.add]}
+  book reader:    {may: [books.ask]}
+  game player:    {may: [game.look, game.report]}
+  game writer:    {may: [game.look, game.report, game.dialogue]}
+  game keeper:    {may: [game.look, game.report, game.dialogue, game.change]}
+  messenger:      {may: [send.request, notes.add]}
+  house:          {may: [home.look, home.change], home_admins_only: true}
+  notes and files: {may: [notes.look, files.private, messages.send], home_admins_only: true}

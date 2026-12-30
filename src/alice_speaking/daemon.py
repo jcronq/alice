@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from .transports.discord import DiscordTransport
     from .transports.gmail import GmailTransport
 
+from core import people as people_module
 from core.config.auth import ensure_auth_env
 from core.config.model_aliases import CLAUDE_BACKENDS, resolve_model
 from core.kernel import KernelSpec, make_kernel
@@ -68,10 +69,12 @@ from .call_answer import CallAnswer
 from . import cron_hook as cron_hook_module
 from . import factory as factory_module
 from . import one_at_a_time as one_at_a_time_module
+from . import only_informs as only_informs_module
 from . import said as said_module
 from . import session_fork as session_fork_module
 from . import talk_session as talk_session_module
 from . import signal_group as signal_group_module
+from . import subject_agents as subject_agents_module
 from . import signal_outbound as signal_outbound_module
 from . import silent_ack as silent_ack_module
 from . import stage_run_client as stage_run_client_module
@@ -140,7 +143,9 @@ from .internal import activity as activity_module
 from .internal import bg_inbox as bg_inbox_module
 from .internal import bg_command as bg_command_module
 from alice_forge import job_tasks as job_tasks_module
+from alice_subject.settings import switched_on
 from .internal import job_journal as job_journal_module
+from .internal import open_jobs as open_jobs_module
 from .internal import worker_state as worker_state_module
 from .internal import chat_inject as chat_inject_module
 from .internal import steerable_dispatch as dispatch_row_module
@@ -258,11 +263,43 @@ def _as_one_of_two(daemon: Any, tool_name: str, tool_input: Any) -> str:
     if post is None:
         return ""
     thread, text = post
+    to = forks.in_console(thread)
     try:
-        _about_to_say(daemon, forks.in_console(thread), text)
+        _about_to_say(daemon, to, text)
     except OutboundRefused as exc:
         return exc.for_alice
+    if daemon._fork is None:
+        forks.main_told(to, "(something private)" if _knows_private(daemon) else text)
     return ""
+
+
+def _from_a_fork(daemon: Any, what: str, to: str = "", text: str = "") -> Optional[OutboundRefused]:
+    """Only the main session talks to people (:mod:`.only_informs`). In a fork: why ``what`` can't
+    go out. What it wanted to say is kept for its record. Else ``None``."""
+    fork = getattr(daemon, "_fork", None)
+    if fork is None or fork.talks:
+        return None
+    daemon.events.emit("session_fork_not_sent", handle=fork.handle, what=what)
+    if text.strip():
+        daemon.forks.wants_to_tell(fork, to, text)
+    return only_informs_module.OnlyInforms(what)
+
+
+def _refuse_exit(daemon: Any, tool: str, given: Any) -> str:
+    """In a fork: why this tool call may not go ahead, because it ends at a person. Else ``""``."""
+    fork = getattr(daemon, "_fork", None)
+    if fork is None or fork.talks or not (what := only_informs_module.exit_of(tool, given)):
+        return ""
+    to = text = ""
+    if tool == "Bash" and isinstance(given, dict):
+        thread, text = said_module.in_command(str(given.get("command") or "")) or (None, "")
+        to = daemon.forks.in_console(thread) if text else ""
+        text = text if text != said_module.UNREADABLE else ""
+        text = text or f"({what}, by the command: {' '.join(str(given.get('command')).split())[:600]})"
+    elif isinstance(given, dict):
+        to, text = str(given.get("person") or ""), str(given.get("opening") or given.get("text") or "")
+    refused = _from_a_fork(daemon, what, to, text)
+    return refused.for_alice if refused is not None else ""
 
 
 def _about_to_say(daemon: Any, to: str, text: str) -> Optional[said_module.Line]:
@@ -341,6 +378,9 @@ class SpeakingDaemon:
             fallback_cli_uid=os.getuid(),
             personae=self._personae,
         )
+        self.address_book.people = people_module.at(cfg.mind_dir)
+        self.address_book.people.on_difference = self._people_differ
+        self._people_version = self.address_book.people.version
         # Signal is opt-in. Without SIGNAL_ACCOUNT in alice.env we skip the
         # transport entirely and let CLI / Discord (if configured) carry
         # conversation. The daemon still runs.
@@ -464,6 +504,9 @@ class SpeakingDaemon:
         self._others_locked = other_people_module.locked(cfg.speaking)
         #: Whose the running turn's notes are.
         self.noted = note_owner_module.NoteOwners()
+        #: The agents that look after one subject each. Decided once, like the calls.
+        self._subject_desk = (subject_agents_module.SubjectDesk(cfg.mind_dir, cfg.state_dir)
+                              if switched_on(cfg.speaking) else None)
         self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = self._build_tools()
 
         # Compaction policy + state. Phase 6b of plan 01 replaced
@@ -570,7 +613,8 @@ class SpeakingDaemon:
         self._worker_state = worker_state_module.WorkerStateFile(
             cfg.mind_dir / "inner" / "state" / "workers.json"
         )
-        self._worker_state.mark_running_cancelled()
+        self._worker_state.mark_running_cut_off()
+        self._open_jobs = open_jobs_module.OpenJobs(cfg.state_dir / "open-jobs")
         self._close_job_tasks()
         # ``inner/state/activity.json``: the "what is Alice doing" line.
         # ``_activity_origin`` is set by handlers that know more about a
@@ -1058,6 +1102,7 @@ class SpeakingDaemon:
             conversation_audio=self._conversation_audio if self._audio_on else None,
             answer_in_chat=self._answer_in_chat if self._others_locked else None,
             refuses=self._refuse_for_other if self._others_locked else None,
+            subject_agents=subject_agents_module.ForTurn(self._subject_desk, self) if self._subject_desk else None,
         )
 
     def _private_note(self, given: dict[str, Any]) -> Optional[str]:
@@ -1229,8 +1274,9 @@ class SpeakingDaemon:
         self._turn_began_with = self._turn_audience = audience
         self._turn_voice = voice_mode
         self._turn_other = other
-        if other is not None and self._others_locked:
-            prompt = other_people_module.NOTICE + prompt
+        if other is not None and other.held and self._others_locked:
+            name = getattr(getattr(getattr(self, "_personae", None), "user", None), "name", "")
+            prompt = other_people_module.notice(other, self.cfg.speaking, name, self.address_book.people) + prompt
         # A fork deals with one thing; what is new goes to the live session.
         forks = getattr(self, "forks", None) if getattr(self, "_fork", None) is None else None
         if forks is not None:
@@ -1292,7 +1338,8 @@ class SpeakingDaemon:
                 **({"audience": audience} if audience else {}),
                 **({"on_call": on_call} if on_call else {}),
             )
-            went_through = True
+            # Broken off, or no answer from the model: nobody has dealt with what stood in it.
+            went_through = getattr(self.turn_runner, "clean_end", True) is not False
             return text
         finally:
             if forks is not None:
@@ -1350,13 +1397,13 @@ class SpeakingDaemon:
         else (:mod:`.other_people`), or "". While that is switched off it is
         always "", and only the log says what it would have been."""
         other = other or getattr(self, "_turn_other", None)
-        if other is None:
+        if other is None or not other.held:
             return ""
         try:
             activity = other_people_module.needed(
-                tool, given, cwd=cwd, mind=self.cfg.mind_dir, files=other.files
+                tool, given, cwd=cwd, files=other.files, whom=other_people_module.recipient(self, other.person)
             )
-            if not activity or other_people_module.may(other.person, activity):
+            if not activity or other_people_module.may(other, activity, self.cfg.speaking, self.address_book.people):
                 return ""
         except Exception:  # noqa: BLE001 — a broken rule is a closed one
             log.exception("the check for other people's turns failed")
@@ -1372,6 +1419,8 @@ class SpeakingDaemon:
     def _answer_in_chat(self, text: str) -> str:
         """``answer_in_chat``: into the console thread this turn came from."""
         other = getattr(self, "_turn_other", None)
+        if refused := _from_a_fork(self, "a message in the chat", other.person if other is not None else "", text):
+            return refused.for_alice
         if other is None or not other.thread:
             return "this turn didn't come from somebody else's console thread. Answer as you usually do there"
         from status_site.cli import post_in_thread
@@ -1385,6 +1434,8 @@ class SpeakingDaemon:
 
     async def _place_call(self, person: str, opening: str, urgent: bool, read_page: str = "") -> tuple[bool, str]:
         """``call_person``: ring somebody, if this turn may."""
+        if refused := _from_a_fork(self, "a call", person, opening):
+            return False, refused.for_alice
         if self._current_group_acl is not None:
             ok, detail = False, calls_module.NOT_FROM_A_GROUP
         else:
@@ -1398,6 +1449,8 @@ class SpeakingDaemon:
         return ok, detail
 
     async def _conversation_audio(self, **req: Any) -> dict[str, Any]:
+        if refused := _from_a_fork(self, "something played to them"):
+            return {"ok": False, "error": refused.for_alice}
         if self._current_group_acl is not None:       # what they listen to is nobody else's business
             return {"ok": False, "error": "not_theirs"}
         return await self._calls.audio(**req)
@@ -1575,6 +1628,7 @@ class SpeakingDaemon:
             # Work a fork was at when the previous process ended, and records.
             self.forks.recover()
             self.talks.look()
+            self._recover_cut_off_jobs()
 
             ctx = _dispatch_module.DaemonContext(self)
             self._calls.listen()
@@ -1591,6 +1645,8 @@ class SpeakingDaemon:
                     self.quiet_queue_runner.watch(), name="quiet-watch"
                 ),
             ]
+            if self._subject_desk is not None:
+                producers.append(asyncio.create_task(self._subject_desk.watch(), name="subject-agents"))
             for source in self._registry.all_event_sources():
                 # Transports that need a network-level handshake
                 # (Discord, A2A) expose ``start()`` on the channel-
@@ -1955,8 +2011,30 @@ class SpeakingDaemon:
         the deferral hook lives there.
         """
         self._maybe_reload_config()
+        self._maybe_people_changed()
         if self.compaction.should_run(event):
             await self.compaction.run(_dispatch_module.DaemonContext(self))
+
+    def _people_differ(self, place: str, old: Any, new: Any) -> None:
+        """The people file is on ``compare`` and says something else than the lists. No words, no addresses."""
+        def plain(x: Any) -> Any:
+            return sorted(x) if isinstance(x, (set, frozenset)) else x
+
+        events = getattr(self, "events", None)
+        if events is not None:
+            events.emit("people_differ", place=place, old=plain(old), by_record=plain(new))
+
+    def _maybe_people_changed(self) -> None:
+        """The console has a list of who may call, and one of who may write by program."""
+        people = getattr(getattr(self, "address_book", None), "people", None)
+        if people is None or people.version == getattr(self, "_people_version", None):
+            return
+        self._people_version = people.version
+        if people.mode == people_module.ON and os.access(people.path, os.W_OK):
+            log.error("people: the file is on and can be written from here. Mount its folder read-only (docs/components/people.md)")
+        for told in (getattr(self, "_calls", None), getattr(self, "_text_talks", None)):
+            if told is not None:
+                told.write_policy()
 
     def _maybe_reload_config(self) -> None:
         """Reload alice.config.json if it has changed on disk.
@@ -2394,7 +2472,7 @@ class SpeakingDaemon:
             # Someone else's group turn: what the owner typed in private
             # must not land in it.
             reason = "group-turn"
-        elif getattr(self, "_others_locked", False) and getattr(self, "_turn_other", None) is not None:
+        elif getattr(self, "_others_locked", False) and getattr(getattr(self, "_turn_other", None), "held", False):
             # In somebody else's turn what the owner asks for would be refused.
             reason = "other-person"
         elif self._current_turn_replied:
@@ -2680,14 +2758,18 @@ class SpeakingDaemon:
                     "permissionDecisionReason": acl.deny_reason(tool_name),
                 }
             }
-        refusal = soul_module.refuse_edit(
-            self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
-        )
+        refusal = _refuse_exit(self, tool_name, input_data.get("tool_input"))
+        if not refusal:
+            refusal = soul_module.refuse_edit(
+                self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
+            )
         if not refusal:
             refusal = note_owner_module.refuse_widening(
                 self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
             )
         tool_input, cwd = input_data.get("tool_input"), input_data.get("cwd")
+        if not refusal:
+            refusal = other_people_module.refuse_people_file(self, tool_name, tool_input, cwd)
         if not refusal:
             refusal = private_notes_module.check(self, tool_name, tool_input, cwd)
         # What was said in private may be noted, but not put where others see it.
@@ -2796,6 +2878,25 @@ class SpeakingDaemon:
             }
         }
 
+    @property
+    def _marked(self) -> dict[str, str]:
+        """The environment of what this turn starts: a fork's says that it is one."""
+        fork = getattr(self, "_fork", None)
+        return {only_informs_module.FORK_ENV: fork.handle} if fork is not None and not fork.talks else {}
+
+    async def _job_of_a_fork_gate(
+        self, input_data: dict[str, Any], _tool_use_id: Optional[str], _context: Any
+    ) -> dict[str, Any]:
+        """PreToolUse hook of a job that a fork started: it reaches nobody either. Its result comes back to her."""
+        what = only_informs_module.exit_of(input_data.get("tool_name") or "", input_data.get("tool_input"))
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": f"Not sent: {what} would reach a person, and only the main session talks to "
+                "people. Put what they should hear into your report.",
+            }
+        } if what else {}
+
     async def _take_over_background_bash(
         self, tool_input: dict[str, Any], cwd: Optional[str]
     ) -> dict[str, Any]:
@@ -2827,6 +2928,7 @@ class SpeakingDaemon:
                 log_path=self.cfg.state_dir / "bg-commands" / f"{handle}.log",
                 cwd=cwd,
                 timeout=bg_command_module.timeout_seconds(tool_input.get("timeout")),
+                **({"env": self._marked} if self._marked else {}),
             )
         except Exception as exc:  # noqa: BLE001
             log.exception("background command failed to start")
@@ -2855,10 +2957,33 @@ class SpeakingDaemon:
                 timeout_s=running.timeout,
             )
 
+            ended = BackgroundTaskCompleteEvent(
+                handle=handle,
+                description=description,
+                result_text="",
+                is_error=True,
+                channel=channel,
+                principal_name=principal,
+                kind="command",
+                may_look_up=may_look_up,
+                may_search=may_search,
+                asked_by=asked_by,
+                audience=audience,
+                other=other,
+                noted=noted,
+                unnoted=unnoted,
+                readers=readers,
+            )
+            self._open_jobs.began(ended, None if private else tool_input["command"],
+                                  output="" if private else str(running.log_path))
+
             async def _wait() -> None:
-                is_error, summary = True, "Stopped because the daemon shut down."
+                is_error, summary, cut_off = True, "Stopped because the daemon shut down.", False
                 try:
                     is_error, summary = await running.wait()
+                except asyncio.CancelledError:
+                    cut_off = True
+                    raise
                 finally:
                     self._subagent_tasks.pop(handle, None)
                     self._subagent_meta.pop(handle, None)
@@ -2868,30 +2993,21 @@ class SpeakingDaemon:
                         "background_command_complete",
                         handle=handle,
                         is_error=is_error,
+                        cut_off=cut_off,
                         duration_ms=int((time.monotonic() - started) * 1000),
                     )
-                    self._queue.put_nowait(
-                        BackgroundTaskCompleteEvent(
-                            handle=handle,
-                            description=description,
-                            result_text=(
-                                f"{summary} Full output: {running.log_path}\n\n"
-                                f"{running.output_tail()}"
-                            ),
-                            is_error=is_error,
-                            channel=channel,
-                            principal_name=principal,
-                            kind="command",
-                            may_look_up=may_look_up,
-                            may_search=may_search,
-                            asked_by=asked_by,
-                            audience=audience,
-                            other=other,
-                            noted=noted,
-                            unnoted=unnoted,
-                            readers=readers,
+                    if not cut_off:               # else she hears of it after the restart
+                        self._queue.put_nowait(
+                            dataclasses.replace(
+                                ended,
+                                result_text=(
+                                    f"{summary} Full output: {running.log_path}\n\n"
+                                    f"{running.output_tail()}"
+                                ),
+                                is_error=is_error,
+                            )
                         )
-                    )
+                        self._open_jobs.over([handle])
 
             self._subagent_tasks[handle] = asyncio.create_task(
                 _wait(), name=f"bg-command-{handle}"
@@ -3253,6 +3369,7 @@ class SpeakingDaemon:
         wrapped_instructions = worker_report_module.wrap_instructions(
             instructions
         )
+        marked = self._marked
 
         journal: list = []
         if worker_state is not None:
@@ -3266,6 +3383,29 @@ class SpeakingDaemon:
                     ),
                 )
             )
+
+        ended = BackgroundTaskCompleteEvent(
+            handle=handle,
+            description=description,
+            result_text="",
+            is_error=True,
+            channel=channel,
+            principal_name=principal,
+            item_slug=item_slug,
+            stage=stage,
+            started_at=started_at_iso,
+            may_look_up=may_look_up,
+            may_search=may_search,
+            asked_by=asked_by,
+            audience=audience,
+            other=other,
+            noted=noted,
+            unnoted=unnoted,
+            readers=readers,
+        )
+        open_jobs = getattr(self, "_open_jobs", None)
+        if open_jobs is not None:
+            open_jobs.began(ended, None if private else instructions)
 
         async def _run_subagent() -> None:
             result_text = ""
@@ -3315,6 +3455,12 @@ class SpeakingDaemon:
                         "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
                                        HookMatcher(matcher=None, hooks=[self._make_other_gate(other)])],
                     }
+                if marked:
+                    sub_hooks = {
+                        **(sub_hooks or {}),
+                        "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
+                                       HookMatcher(matcher=None, hooks=[self._job_of_a_fork_gate])],
+                    }
                 if unnoted:
                     sub_hooks = {
                         **(sub_hooks or {}),
@@ -3335,6 +3481,7 @@ class SpeakingDaemon:
                     thinking="medium",
                     append_system_prompt=None,
                     hooks=sub_hooks,
+                    **({"env": marked} if marked else {}),
                 )
                 result = await sub_kernel.run(
                     wrapped_instructions, sub_spec, handlers=journal
@@ -3368,7 +3515,7 @@ class SpeakingDaemon:
                     worker_state.finish(
                         handle,
                         outcome=(
-                            worker_state_module.OUTCOME_CANCELLED if cancelled
+                            worker_state_module.OUTCOME_CUT_OFF if cancelled
                             else worker_state_module.OUTCOME_FAILED if is_error
                             else worker_state_module.OUTCOME_DONE
                         ),
@@ -3420,7 +3567,7 @@ class SpeakingDaemon:
                                             (time.monotonic() - started) * 1000
                                         ),
                                         "exit_status": (
-                                            "error" if is_error else "ok"
+                                            "cut_off" if cancelled else "error" if is_error else "ok"
                                         ),
                                         "reaped_reason": None,
                                         "handle": handle,
@@ -3437,31 +3584,16 @@ class SpeakingDaemon:
 
                 self._close_job_tasks()
 
-                # Push completion event onto the dispatcher queue —
-                # even on cancel, so a drained subagent still surfaces
-                # back as "didn't finish" rather than vanishing.
+                # Push completion event onto the dispatcher queue. Only the
+                # end of the daemon cancels a worker: then its file stays,
+                # and she hears of it after the restart (``_open_jobs``).
                 try:
-                    self._queue.put_nowait(
-                        BackgroundTaskCompleteEvent(
-                            handle=handle,
-                            description=description,
-                            result_text=result_text,
-                            is_error=is_error,
-                            channel=channel,
-                            principal_name=principal,
-                            item_slug=item_slug,
-                            stage=stage,
-                            started_at=started_at_iso,
-                            may_look_up=may_look_up,
-                            may_search=may_search,
-                            asked_by=asked_by,
-                            audience=audience,
-                            other=other,
-                            noted=noted,
-                            unnoted=unnoted,
-                            readers=readers,
+                    if not cancelled:
+                        self._queue.put_nowait(
+                            dataclasses.replace(ended, result_text=result_text, is_error=is_error)
                         )
-                    )
+                        if open_jobs is not None:
+                            open_jobs.over([handle])
                 except asyncio.QueueFull:
                     log.warning(
                         "queue full pushing completion for %s; "
@@ -3474,6 +3606,7 @@ class SpeakingDaemon:
                     description=description,
                     duration_ms=int((time.monotonic() - started) * 1000),
                     is_error=is_error,
+                    cut_off=cancelled,
                     result_chars=len(result_text or ""),
                 )
 
@@ -3487,8 +3620,10 @@ class SpeakingDaemon:
     # Background-worker steering (mcp__alice__steer_worker / list_workers)
 
     async def _job_pretooluse_hook(self, input_data: dict[str, Any], _tool_use_id: Optional[str], _context: Any) -> dict[str, Any]:
-        """A job may not move a note further out either."""
+        """A job may not move a note further out either, nor change who may do what."""
         why = note_owner_module.refuse_widening(
+            self, input_data.get("tool_name") or "", input_data.get("tool_input"), input_data.get("cwd")
+        ) or other_people_module.refuse_people_file(
             self, input_data.get("tool_name") or "", input_data.get("tool_input"), input_data.get("cwd")
         )
         return {
@@ -3564,7 +3699,7 @@ class SpeakingDaemon:
         """May this turn know of that job? In a turn for somebody else only
         the ones they started, once that is switched on."""
         other = getattr(self, "_turn_other", None)
-        if other is None or not getattr(self, "_others_locked", False):
+        if other is None or not other.held or not getattr(self, "_others_locked", False):
             return True
         return (self._subagent_meta.get(handle) or {}).get("other") == other.person
 
@@ -3671,6 +3806,8 @@ class SpeakingDaemon:
         worker_state = getattr(self, "_worker_state", None)
         if worker_state is not None:
             worker_state.steer(handle)
+        if (open_jobs := getattr(self, "_open_jobs", None)) is not None:
+            open_jobs.told(handle, message)
         self.events.emit(
             "bg_steer_posted",
             handle=handle,
@@ -3683,6 +3820,40 @@ class SpeakingDaemon:
             "message_id": res.get("id"),
             "note": "queued; the worker sees it after its next tool call",
         }
+
+    def _recover_cut_off_jobs(self) -> None:
+        """Startup: jobs that ended with the last daemon. Their books are closed, and she is told."""
+        try:
+            jobs = self._open_jobs.left()
+            for job in jobs:
+                self._close_books_of(job)
+            said = {str(w["handle"]): str((w.get("progress") or [{}])[-1].get("text") or "")
+                    for w in self._worker_state.read()["workers"]}
+            for event in self._open_jobs.news(jobs, said):
+                self._queue.put_nowait(event)
+            if jobs:
+                self.events.emit("background_jobs_cut_off", handles=[j.event.handle for j in jobs])
+        except Exception:  # noqa: BLE001 — never keeps her from starting
+            log.exception("jobs that the restart cut off can't be told")
+
+    def _close_books_of(self, job: open_jobs_module.Job) -> None:
+        """What the turn with a result does for a job that has one."""
+        event, why = job.event, "a restart cut it off"
+        if event.kind == "command":
+            return
+        try:
+            auto_fix_module.record_auto_fix_task_complete(event.handle, why, is_error=True)
+            worker_markers_module.write_done_marker(
+                self.cfg.mind_dir, bg_id=event.handle, outcome="cut_off", error=why,
+                noted=NoteFields() if job.brief is None else event.noted,
+            )
+            if event.item_slug and event.stage:
+                stage_run_client_module.post_stage_run(
+                    item_slug=event.item_slug, stage=event.stage, status="failed", task_id=event.handle,
+                    started_at=event.started_at, ended_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), summary=why,
+                )
+        except Exception:  # noqa: BLE001
+            log.exception("closing the books of %s failed", event.handle)
 
     def _list_workers(self) -> list[dict[str, Any]]:
         """Backing for ``mcp__alice__list_workers``: running bg workers."""
@@ -3738,6 +3909,11 @@ class SpeakingDaemon:
         CLI sends never queue: the user is at a terminal waiting; quiet
         hours don't apply.
         """
+        if getattr(self, "_fork", None) is not None:
+            to = self._current_reply_channel if recipient == SELF_RECIPIENT else recipient
+            if refused := _from_a_fork(self, "a message", self.forks.who(to) if isinstance(to, ChannelRef) else "",
+                                       text + "".join(f"\n(with the file {a})" for a in attachments or [])):
+                raise refused
         calls = getattr(self, "_calls", None)
         if calls is not None and calls.minutes.writing is not None:
             await calls.minutes.send(self, recipient, text, attachments)
@@ -3778,11 +3954,14 @@ class SpeakingDaemon:
         forks = getattr(self, "forks", None)
         line = _about_to_say(self, forks.who(channel), text) if forks is not None else None
         try:
-            return await SpeakingDaemon._deliver(self, recipient, channel, text, attachments)
+            remark = await SpeakingDaemon._deliver(self, recipient, channel, text, attachments)
         except BaseException:
             if line is not None:
                 forks.said.drop(line)
             raise
+        if line is not None and getattr(self, "_fork", None) is None:
+            forks.main_told(line.to, line.text)
+        return remark
 
     async def _deliver(
         self,
@@ -3912,6 +4091,8 @@ class SpeakingDaemon:
         """The ``react`` tool: react to the Signal message this turn is
         answering. There is no recipient to choose, so a group member's
         turn can't reach outside its group."""
+        if refused := _from_a_fork(self, "a reaction"):
+            raise refused
         target = self._react_target
         if target is None or self.signal_transport is None:
             raise RuntimeError("react only works while answering a Signal message")

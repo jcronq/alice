@@ -80,6 +80,7 @@ from starlette.requests import HTTPConnection
 
 from . import ended as _ended
 from . import security as _security
+from . import people as _people
 from . import principals as _principals
 from .still_here import StillHere, while_here
 
@@ -403,7 +404,7 @@ def _b64e(b: bytes) -> str:
 
 
 def _principals_map() -> dict[str, "_principals.Principal"]:
-    return _principals.REGISTRY.load(AUTH_FILE)
+    return _people.accounts(_principals.REGISTRY.load(AUTH_FILE), ALICE_MIND)
 
 
 def _load_auth_for(p: "_principals.Principal") -> dict[str, Any]:
@@ -441,6 +442,8 @@ def _session_payload(cookie: str | None) -> dict[str, Any] | None:
         elif isinstance(pid, str) and pid in ps:
             p = ps[pid]
         else:
+            return None
+        if p.role == _people.OUT:
             return None
         auth = _load_auth_for(p)
         payload = _verify_session(_b64d(auth["session_key"]), cookie)
@@ -520,6 +523,8 @@ def _issue_session(
         raise HTTPException(status_code=403, detail="sign in over https")
     if principal is None:
         principal = _principals.primary(_principals_map())
+    if principal.role == _people.OUT:
+        raise HTTPException(status_code=403, detail="this account is closed")
     now = int(time.time())
     before = _session_payload(getattr(request, "cookies", {}).get(SESSION_COOKIE))
     same = before is not None and before["p"] == principal.id and bool(before.get("nonce"))
@@ -3402,9 +3407,9 @@ def _principal_for_username(username: str) -> "_principals.Principal | None":
     except Exception:
         prim_user = ""
     if prim_user and hmac.compare_digest(username.encode(), prim_user.encode()):
-        return prim
+        return prim if prim.role != _people.OUT else None
     p = ps.get(username)
-    return p if p is not None and not p.primary else None
+    return p if p is not None and not p.primary and p.role != _people.OUT else None
 
 
 @app.post("/login")
@@ -6730,6 +6735,12 @@ _setup_links.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 from . import secrets_page as _secrets_page  # noqa: E402
 
 _secrets_page.register(app, _sys_ic.modules[__name__])
+
+
+# ---------- who may do what (backend/people_page.py) ----------
+from . import people_page as _people_page  # noqa: E402
+
+_people_page.register(app, _sys_ic.modules[__name__])
 
 # ---------- account: profile picture (backend/avatar.py) ----------
 from . import avatar as _avatar  # noqa: E402

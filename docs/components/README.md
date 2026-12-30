@@ -8,11 +8,13 @@ Per-package documentation. One file per top-level package under `src/alice_*`. T
 - `alice_thinking.md` — the Thinking hemisphere (background reasoning, vault grooming, wake loop).
 - `listening_sounds.md` — small listening sounds in conversation mode (an experiment, off): when, for whom, what was measured.
 - `say_as.md` — words the voice would say wrong ("mm", "shh", "hitchhiker"): the list, how to add one, how a hum is made; words said two ways ("live", "read").
+- `people.md` — one record for each person: their ways in, ring and roles, the owner (off by default).
 - `other_people.md` — what a turn for somebody who isn't the owner may reach (off by default).
 - `note_owner.md` — whose a note is, where it was heard and how far out it may go: the fields, who sets them, how they get into the vault.
 - `outbound_privacy.md` — the check on what Alice sends to others: rules, model, notices, limits.
 - `secrets.md` — keys and passwords for the server: how one gets there, who can read it, `alice-secret`.
 - `session_fork.md` — finished jobs and thoughts run in a copy of Alice's session (off): record, lock, restarts, what was measured.
+- `subject_agents.md` — agents that look after one subject each, with a vault of their own (off): settings, first start, what to watch.
 - `talk_session.md` — on a call, a copy of her session for that conversation, from the moment the line opens (off): the first page, sentences that join the running turn, private calls.
 - `signal_calls.md` — voice calls on Signal: how they work, switching them on, licence.
 - `conversation.md` — the same conversation over a web socket: for the page, an app, any device.

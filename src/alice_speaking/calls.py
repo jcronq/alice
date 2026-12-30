@@ -82,6 +82,9 @@ RETRY_AFTER_S = 600.0
 #: How long a request is remembered. Nothing repeats a turn after days.
 FORGET_AFTER_S = 30 * 86400.0
 MAX_MINUTES = 60.0
+#: How fast her voice reads, at least.
+CHARS_PER_S = 13.0
+_BY_VOICE = ("call", "conversation")
 #: Who answers at once when ``quick`` is ``true``.
 QUICK_MODEL = "sonnet-latest"
 #: Sent when somebody who wants direct calls only is on a network without a way.
@@ -168,11 +171,12 @@ def path_of(speaking: dict[str, Any], person: str) -> Any:
 def allowed_people(speaking: dict[str, Any], book: AddressBook) -> list[PrincipalRecord]:
     """The people who may call and be called. Empty when calls are off."""
     listed = settings(speaking).get("allow")
-    if not enabled(speaking) or not isinstance(listed, (list, tuple)):
+    if not enabled(speaking):
         return []
+    listed = listed if isinstance(listed, (list, tuple)) else ()
     out = []
     for record in book.all_principals():
-        if record.id not in listed or not record.allowed or record.acts_on_behalf_of:
+        if not may_talk(book, record, "calls", record.id in listed) or not record.allowed or record.acts_on_behalf_of:
             continue
         if path_of(speaking, record.id) not in PATHS:
             # Guessing could send their voice a way they don't want.
@@ -185,6 +189,14 @@ def allowed_people(speaking: dict[str, Any], book: AddressBook) -> list[Principa
     if unknown:
         log.warning("calls: no such people in the address book: %s", ", ".join(sorted(unknown)))
     return out
+
+
+def may_talk(book: AddressBook, record: PrincipalRecord, way: str, listed: bool) -> bool:
+    """May they, by the settings, or by their record: ``calls`` or ``text_talk``."""
+    people = book.people if isinstance(book, AddressBook) else None
+    if people is None:
+        return listed
+    return people.settle(way, listed, lambda: people.would(people.by_id(record.id), f"{way}.use"), False)
 
 
 def signal_ids(record: PrincipalRecord) -> list[str]:
@@ -237,6 +249,8 @@ class Calls:
         #: Messages the caller has added something to before they were answered, by their time;
         #: and when that was heard here.
         self._cut: dict[str, float] = {}
+        #: When the last answer by voice has been read out, by its length.
+        self._talk_until: Optional[float] = None
         #: By thread: what stopped turns have done.
         self._left: dict[Optional[str], list[tuple[list[str], list[str]]]] = {}
         #: Of conversations that have a session of their own (:mod:`.talk_session`).
@@ -381,6 +395,25 @@ class Calls:
     def _running(self) -> list[CallAnswer]:
         """The answers of all turns that are running."""
         return [c._answering for c in (self, *self.others) if c._answering is not None]
+
+    # -- a pause in a conversation -----------------------------------------
+
+    def quiet_s(self) -> Optional[float]:
+        """For how long nobody has spoken in any conversation by voice; below 0 while she or
+        they still do, as far as is known here. ``None``: there has been none."""
+        now = time.monotonic()
+        until = [c._talk_until for c in (self, *self.others) if c._talk_until is not None]
+        if any(a.mode in _BY_VOICE for a in self._running()):
+            until.append(now + 1.0)
+        # They were heard to go on, and what they say hasn't come yet.
+        until += [at + STILL_TALKING_S for at in self._cut.values()]
+        return now - max(until) if until else None
+
+    def _spoke(self, a: CallAnswer) -> None:
+        """The turn is over, and the console may still be reading its answer out."""
+        if a.mode in _BY_VOICE:
+            left = 0.0 if a.stopped.is_set() or isinstance(a, Afterwards) else len(a.text) / CHARS_PER_S
+            self._talk_until = time.monotonic() + left
 
     # -- answering by voice ----------------------------------------------
 
@@ -533,6 +566,7 @@ class Calls:
         """That turn is over."""
         a.close(failed=failed)
         self._answering = None
+        self._spoke(a)
         if (a.real or a.theirs) and a.answered and not failed and not a.stopped.is_set() and (who := self._whose(thread)):
             self._soon(self._ask(op="told", person=who.id, at=a.at))
         if a.stopped.is_set() and (a.did or a.busy):
@@ -594,7 +628,7 @@ class Calls:
         if transport in OWNER_ONLY_TRANSPORTS or (transport == "console" and native_id is None):
             return self._owner_id
         record = (
-            self._book.lookup_by_id(native_id or "")
+            self._book.lookup_by_way("console", native_id or "")
             if transport == "console"
             else self._book.lookup_by_native(transport, native_id or "")
         )

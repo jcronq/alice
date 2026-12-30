@@ -153,6 +153,7 @@ packages = [
     "src/alice_speaking",
     "src/alice_mam",
     "src/alice_state_db",
+    "src/alice_subject",
     "src/alice_thinking",
     "src/hooks",
     "src/status_site",
@@ -170,6 +171,7 @@ packages = [
 "src/prompts/templates" = "prompts/templates"
 "src/skills/defaults" = "skills/defaults"
 "src/core/note_rings.yaml" = "core/note_rings.yaml"
+"src/core/people/roles.yaml" = "core/people/roles.yaml"
 "src/kernels/pi/extensions" = "kernels/pi/extensions"
 "src/alice_thinking/prompts" = "alice_thinking/prompts"
 "src/alice_thinking/workflows/stage_b/prompts" = "alice_thinking/workflows/stage_b/prompts"

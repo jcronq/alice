@@ -20,11 +20,13 @@ to signal that to the daemon's startup loop.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from core.note_fields import NOBODY_KNOWS, NoteFields
+from core.note_fields import read as read_note_fields
 
 from ..transports.base import ChannelRef, DaemonContext
 
@@ -83,7 +85,8 @@ class BackgroundTaskCompleteEvent:
     stage: Optional[str] = None
     started_at: str = ""
     #: ``"agent"`` for a sub-agent, ``"command"`` for a background shell
-    #: command (:mod:`.bg_command`), which owes no worker report.
+    #: command (:mod:`.bg_command`), which owes no worker report; ``"cut_off"``
+    #: for the news that a restart cut jobs off (:mod:`.open_jobs`).
     kind: str = "agent"
     #: The turn that started this job was allowed to see private vault
     #: notes, so the turn that delivers its result is too.
@@ -105,6 +108,30 @@ class BackgroundTaskCompleteEvent:
     unnoted: bool = False
     #: Who reads what comes of it (:mod:`..retrieval.readers`). ``None``: not told, so by ``noted``.
     readers: Optional[tuple[str, ...]] = None
+
+
+def job_to_json(event: BackgroundTaskCompleteEvent) -> dict[str, Any]:
+    job = dataclasses.asdict(event)
+    if event.other is not None:
+        job["other"]["files"] = sorted(event.other.files)
+    return job
+
+
+def job_from_json(job: dict[str, Any]) -> BackgroundTaskCompleteEvent:
+    from ..other_people import OtherPerson
+    from ..soul import Audience
+
+    channel, audience, other = job.pop("channel"), job.pop("audience"), job.pop("other", None)
+    noted = read_note_fields(job.pop("noted", {}))
+    readers = job.pop("readers", None)
+    return BackgroundTaskCompleteEvent(
+        **job,
+        channel=ChannelRef(**channel) if channel else None,
+        audience=Audience(**audience) if audience else None,
+        other=OtherPerson(**{**other, "files": frozenset(other["files"])}) if other else None,
+        noted=noted or NOBODY_KNOWS,
+        readers=None if readers is None else tuple(readers),
+    )
 
 
 class BackgroundTaskCompletionSource:

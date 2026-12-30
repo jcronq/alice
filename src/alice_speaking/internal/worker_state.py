@@ -58,6 +58,8 @@ MAX_PROGRESS = 8
 OUTCOME_DONE = "done"
 OUTCOME_FAILED = "failed"
 OUTCOME_CANCELLED = "cancelled"
+#: A restart of the daemon ended it, and nobody has decided that.
+OUTCOME_CUT_OFF = "cut_off"
 
 _PR_URL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
 _SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
@@ -213,16 +215,16 @@ class WorkerStateFile:
 
         self._mutate("finish", handle, fn)
 
-    def mark_running_cancelled(self) -> None:
+    def mark_running_cut_off(self) -> None:
         """At daemon startup (before any dispatch): every ``running`` row
         died with the previous daemon — in-process workers can't outlive
-        it. Close them as ``cancelled``. Not keyed on pid: container
+        it. Close them as ``cut_off``. Not keyed on pid: container
         restarts reuse pids."""
 
         def fn(workers: list[dict]) -> None:
             for w in workers:
                 if w.get("status") == "running":
-                    w.update(status="finished", outcome=OUTCOME_CANCELLED,
+                    w.update(status="finished", outcome=OUTCOME_CUT_OFF,
                              finished_at=self._now(), pr_urls=w.get("pr_urls") or [],
                              note="interrupted by a Speaking restart")
 

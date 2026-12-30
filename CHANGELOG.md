@@ -11,6 +11,9 @@ features, and the first one when an update needs real work from you.
 
 ### Safer
 
+- **One record for each person** (off): who somebody is on Signal, in the console, on a call or by voice, what they may
+  know and what they may do, in one file that only the owner changes. Nothing changes until you make that file and switch it on; `bin/alice-people`
+  shows what it would hold from your present lists. See `docs/components/people.md`.
 - **A personal note is shown only to whoever told it.** Alice's lookups now ask who will read the answer. You and the people in `private_principals` share the
   notes that concern the house; what one of you told her for themselves alone is used only for them. Old notes, which don't say whose they are, are
   found as before. Who counts as what: `people_rings` in the settings. The index of the notes is built again on the first start, which takes
@@ -28,11 +31,15 @@ features, and the first one when an update needs real work from you.
   everybody can listen to and delete their own, and nobody else's. Older ones stay where they are, in yours:
   `apps/alice-console/scripts/count_foreign_clips.py` counts how many of them came from somebody else's sign-in.
 - **An ask for somebody else** (`waiting-ask "…" --for katie`) is on that person's list and yours. The mark got lost.
-- **Prepared, and off:** keeping your notes, private files and commands out of turns for other people.
-  See `docs/components/other_people.md`.
+- **Prepared, and off:** a lock for direct messages. With it on, everybody but you and the people in `private_principals`
+  can only talk with Alice: no commands, files, notes, jobs, house or messages to others. See `docs/components/other_people.md`.
+- **Prepared, and off:** agents that look after one subject each (a game, say) with notes of their own, and can't see yours.
+  See `docs/components/subject_agents.md`.
 
 ### What's new
 
+- **A restart no longer swallows background work.** Jobs that were running when Alice restarts were put down as finished, and she didn't know. Now they
+  count as cut off, and right after the restart she is told which ones, with what they had to do, so that she can take them up again.
 - **Meals, workouts, weights and reminders you tell Alice are kept with what you said.** In `memory/events.jsonl` they often had nothing but
   `note_type: fleeting`; the text stood only in the daily. Now an event has the text, the fields you gave (calories, minutes, pounds), whose it is, and the
   time it happened. Older events stay as they are: `scripts/count_empty_events.py` counts them and says how many the dailies could fill again.
@@ -67,7 +74,8 @@ features, and the first one when an update needs real work from you.
   `docs/components/conversation_audio.md`.
 - **She answers while she works on something else (off).** When a background job is done, or a thought of hers
   needs doing, she used to deal with it first, and whoever wrote to her meanwhile waited. Now a copy of her can do that
-  beside her, and she gets a short record of it. Set `session_fork` to `true` under `speaking` in
+  beside her, and she gets a short record of it. The copy talks to nobody: she herself decides what you hear of it, and
+  in a conversation by voice she waits for a pause. Set `session_fork` to `true` under `speaking` in
   `alice.config.json`. How it works, and what it costs: `docs/components/session_fork.md`.
 - **On a call, all of her listens from the first second (off).** So far a quick part of her answered, and she herself
   came in only when she had finished what she was doing, sometimes minutes later. Now she can have a session of her own for each conversation,

@@ -21,7 +21,7 @@ import pathlib
 import re
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Iterator, Optional
 
 from core.mentions import own_mentions
 from core.note_fields import NoteFields
@@ -44,6 +44,7 @@ from .call_private import SAID, real_words
 from .calls import spoken_name
 from .domain.turn_log import new_turn
 from .internal import activity as activity_module
+from .internal import open_jobs
 from .pipeline.quiet_hours import is_quiet_hours
 from . import other_people
 from . import soul
@@ -451,9 +452,9 @@ def _retire_mid_turn(ctx: DaemonContext) -> None:
 
 def _from_owner(ctx: DaemonContext, transport: str, native_id: str) -> bool:
     """True when ``native_id`` is the owner, going by the address book."""
-    if transport in ("ws", "viewer-chat"):
-        return True  # the owner's own token or socket: nobody else gets in
     try:
+        if transport in ("ws", "viewer-chat"):
+            return cue_query.owners_only(ctx, transport, native_id)  # the owner's own token or socket
         book = ctx.address_book
         owner = signal_group.owner_principal_id(book, ctx._personae.user.name)
         sender = book.lookup_by_native(transport, native_id)
@@ -463,7 +464,8 @@ def _from_owner(ctx: DaemonContext, transport: str, native_id: str) -> bool:
             return True
         # On this machine an agent types for the owner.
         behalf = sender.acts_on_behalf_of if transport == "cli" else None
-        return bool(behalf) and signal_group.owner_principal_id(book, behalf) == owner
+        meant = book.lookup_by_id(behalf) if behalf else None
+        return meant is not None and meant.id == owner
     except Exception:  # noqa: BLE001 — unsure means no
         log.debug("sender check failed", exc_info=True)
         return False
@@ -2169,6 +2171,44 @@ async def handle_emergency(ctx: DaemonContext, event: "EmergencyEvent") -> None:
 # dispatch_background_task tool's per-subagent waiter.
 
 
+@contextlib.contextmanager
+def where_it_came_from(ctx: DaemonContext, event: Any, *, otherwise: Optional[str] = None) -> Iterator[None]:
+    """A turn about a finished job answers where the job was asked for: its channel, its group's
+    bounds, and quiet hours as for the request itself. Without a channel (a job begun in a
+    thought) the kind of turn is ``otherwise``, or stays, so that quiet hours count."""
+    channel = getattr(event, "channel", None)
+    group_id = (
+        signal_group.parse_group_address(channel.address)
+        if channel is not None and channel.transport == "signal"
+        else None
+    )
+    kind, acl = ctx._current_turn_kind, getattr(ctx, "_current_group_acl", None)
+    reply_channel, name = ctx._current_reply_channel, ctx._current_principal_display_name
+    if channel is not None:
+        ctx._current_reply_channel = channel
+        ctx._current_turn_kind = channel.transport
+    elif otherwise is not None:
+        ctx._current_turn_kind = otherwise
+    ctx._current_principal_display_name = getattr(event, "principal_name", None)
+    if group_id is not None:
+        # Only the owner can start a job from a group.
+        ctx._current_group_acl = signal_group.GroupTurnACL(
+            group_id=group_id, actionable=True, sender_name=event.principal_name, job_report=True
+        )
+    try:
+        yield
+    finally:
+        ctx._current_turn_kind = kind
+        if group_id is not None:
+            ctx._current_group_acl = acl
+        # Only when this turn took over a channel; otherwise the current
+        # channel (if any) belongs to someone else.
+        if channel is not None:
+            _retire_mid_turn(ctx)
+        ctx._current_reply_channel = reply_channel
+        ctx._current_principal_display_name = name
+
+
 async def handle_background_task_complete(
     ctx: DaemonContext, event: "BackgroundTaskCompleteEvent"
 ) -> None:
@@ -2207,7 +2247,10 @@ async def handle_background_task_complete(
     # imports from alice_forge which imports back here in tests.
     from . import auto_fix as _auto_fix
 
-    is_command = getattr(event, "kind", "agent") == "command"
+    kind = getattr(event, "kind", "agent")
+    cut_off = kind == open_jobs.CUT_OFF
+    # Neither owes a report, and the books of what was cut off are closed already.
+    is_command = kind == "command" or cut_off
     if not is_command:
         _auto_fix.record_auto_fix_task_complete(
             event.handle, event.result_text or "", is_error=event.is_error
@@ -2355,6 +2398,8 @@ async def handle_background_task_complete(
         f"this turn."
         f"{report_section}"
     )
+    if cut_off:
+        prompt = open_jobs.prompt(event)
 
     group_id = (
         signal_group.parse_group_address(event.channel.address)
@@ -2371,26 +2416,9 @@ async def handle_background_task_complete(
         )
 
     error: Optional[str] = None
-    prev_kind = ctx._current_turn_kind
-    prev_group_acl = getattr(ctx, "_current_group_acl", None)
-    prev_channel = ctx._current_reply_channel
-    prev_display_name = ctx._current_principal_display_name
-    # Treat the completion turn like its originating channel so the
-    # quiet-hours bypass + outbound routing match what the original
-    # request would have used. If channel is None (originating turn
-    # had no channel — e.g. a surface), fall through with no kind so
-    # quiet hours still apply to outbound.
-    if event.channel is not None:
-        ctx._current_reply_channel = event.channel
-        ctx._current_turn_kind = event.channel.transport
-    ctx._current_principal_display_name = event.principal_name
     _about(ctx, turn_id, f"job:{event.handle}", started_by=getattr(event, "asked_by", None))
     note_owner.expect(ctx, turn_id, noted, unnoted=getattr(event, "unnoted", False) is True,
                        readers=getattr(event, "readers", None))
-    if group_id is not None:
-        ctx._current_group_acl = signal_group.GroupTurnACL(
-            group_id=group_id, actionable=True, sender_name=event.principal_name, job_report=True
-        )
     prev_origin = getattr(ctx, "_activity_origin", None)
     activity = getattr(ctx, "_activity", None)
     if activity is not None:
@@ -2398,38 +2426,36 @@ async def handle_background_task_complete(
             activity.origin_of_finished_job(event.handle) or activity_module.OTHER
         )
     try:
-        await ctx._run_turn(
-            prompt,
-            turn_id=turn_id,
-            outbound_recipient=(event.channel.address if event.channel else None),
-            **soul.kwargs(ctx, soul.for_job, event),
-            **other_people.kwargs(getattr(event, "other", None)),
-            # Look up the job's short subject, not its report.
-            **_cue_kw(
-                cue_query.for_job(
-                    event.description,
-                    may_look_up=getattr(event, "may_look_up", False),
-                    may_search=getattr(event, "may_search", False),
-                )
-            ),
-        )
+        with where_it_came_from(ctx, event):
+            await ctx._run_turn(
+                prompt,
+                turn_id=turn_id,
+                outbound_recipient=(event.channel.address if event.channel else None),
+                **soul.kwargs(ctx, soul.for_job, event),
+                **other_people.kwargs(getattr(event, "other", None)),
+                # Look up the job's short subject, not its report.
+                **_cue_kw(
+                    cue_query.for_job(
+                        event.description,
+                        may_look_up=getattr(event, "may_look_up", False),
+                        may_search=getattr(event, "may_search", False),
+                    )
+                ),
+            )
+        if cut_off and getattr(ctx.turn_runner, "clean_end", True) is not False:
+            ctx._open_jobs.over(event.handle.split(", "))
+        elif cut_off:
+            open_jobs.again(ctx, event)
     except Exception as exc:  # noqa: BLE001
         log.exception(
             "background_task completion turn failed for handle %s",
             event.handle,
         )
         error = f"{type(exc).__name__}: {exc}"
+        if cut_off:
+            open_jobs.again(ctx, event)
     finally:
         ctx._activity_origin = prev_origin
-        ctx._current_turn_kind = prev_kind
-        if group_id is not None:
-            ctx._current_group_acl = prev_group_acl
-        # Only when this turn took over a channel; otherwise the current
-        # channel (if any) belongs to someone else.
-        if event.channel is not None:
-            _retire_mid_turn(ctx)
-        ctx._current_reply_channel = prev_channel
-        ctx._current_principal_display_name = prev_display_name
         ctx.events.emit(
             "background_task_turn_end",
             turn_id=turn_id,

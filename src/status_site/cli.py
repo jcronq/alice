@@ -55,6 +55,8 @@ def status_dir() -> Path:
 def main(argv: list[str] | None = None) -> int:
     """status-reply THREAD_ID "text" — post Alice's reply into an item thread."""
     args = sys.argv[1:] if argv is None else argv
+    if _only_informs("status-reply"):
+        return 3
     if len(args) != 2 or not args[1].strip():
         print(main.__doc__, file=sys.stderr)
         return 2
@@ -100,6 +102,25 @@ A link must open away from home. A message with a private network address
 # background worker's). Keep in sync with
 # ``alice_speaking.turn_runner.SPEAKING_TURN_ENV``.
 SPEAKING_TURN_ENV = "ALICE_SPEAKING_TURN"
+# Set in a copy of her session that deals with a finished job, and in what it
+# starts: only the main session talks to people. Keep in sync with
+# ``alice_speaking.only_informs.FORK_ENV``.
+FORK_ENV = "ALICE_FORK"
+
+
+def _only_informs(command: str) -> bool:
+    """Says so if this may not reach anybody from here."""
+    if not os.environ.get(FORK_ENV):
+        return False
+    print(f"{command}: not posted. Only the main session talks to people. Put what they should hear at the end "
+          "of your last text: TELL <name> [now|soon|later]: <the text>", file=sys.stderr)
+    return True
+
+
+def _nobody_was_told() -> None:
+    if os.environ.get(FORK_ENV):
+        print("It is on the list, and nobody has been told. If they should hear of it, say so at the end of your "
+              "last text: TELL <name> [now|soon|later]: <the text, with the address>")
 
 
 def upload_dir() -> Path:
@@ -310,6 +331,8 @@ def post_in_thread(d: Path, thread: str, text: str, *, reply: bool, record: dict
 def main_chat(argv: list[str] | None = None) -> int:
     """status-chat "text" [--attach PATH]... — post Alice's reply into the Chat tab."""
     argv = sys.argv[1:] if argv is None else argv
+    if _only_informs("status-chat"):
+        return 3
     if argv and argv[0].split("=", 1)[0] == "--react":
         return _react(argv)
     parsed = _parse_chat_args(argv)
@@ -474,6 +497,7 @@ def main_review(argv: list[str] | None = None) -> int:
             print(f"on his review list: {_review_url(item['slug'])}")
             _warn_home_only("status-review", " ".join(
                 [item["title"], item["summary"], item["ask"], (item["link"] or {}).get("url", "")]))
+            _nobody_was_told()
         elif args.cmd == "close":
             _review_items.close(d, args.name, args.note)
             print(f"closed {args.name}")

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# alice-people — the people file as today's lists would have it, and where they don't agree
+# (alice-people --help). It writes nothing. The implementation is src/core/people/from_lists.py.
+
+set -u
+
+SRC="$(cd "$(dirname "$(readlink -f "$0")")/../src" && pwd)" || exit 2
+PY="$(command -v python3)" || { echo "[alice-people] no python3 available" >&2; exit 2; }
+export PYTHONPATH="$SRC${PYTHONPATH:+:$PYTHONPATH}"
+
+exec "$PY" -m core.people.from_lists "$@"

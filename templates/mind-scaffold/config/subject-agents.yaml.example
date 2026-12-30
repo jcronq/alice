@@ -1,0 +1,31 @@
+# Agents that look after one subject each. Copy to subject-agents.yaml, then switch them on with
+#   "speaking": { "subject_agents": true }     in alice.config.json
+# Before that: python -m alice_subject check
+# See docs/components/subject_agents.md.
+agents:
+  game:
+    title: the game
+    # How far out what she writes may go. Set by the owner. A single note can be tighter (a spoiler).
+    ring: friends
+    repo: https://github.com/you/your-game.git
+    branch: main
+    # What can be asked, which permission that needs, and which files a request like that may change.
+    can:
+      look:
+        needs: game.look
+        about: a question about the game
+      report:
+        needs: game.report
+        about: something somebody noticed while playing
+      dialogue:
+        needs: game.dialogue
+        about: dialogue to put into the game
+        changes: ["content/dialogue/*"]
+      change:
+        needs: game.change
+        about: any other change to the game
+        changes: ["*"]
+    # Never changed by her, whoever asks: what builds and releases.
+    never: [".github/*", "infra/*", "Dockerfile", "docker-compose*.yml"]
+    # Turns of her own when nobody wants anything. Each costs about as much as a request.
+    own_turns_per_day: 0
