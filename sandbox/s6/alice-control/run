@@ -1,0 +1,8 @@
+#!/command/with-contenv bash
+# alice-control: the app's way to Alice's services (sandbox/control/alice-control.py).
+# Only where the app is a container of its own; elsewhere this waits and does nothing.
+# From the image, isolated: it runs as root, and Alice can write to the checkout.
+if [ "${ALICE_APP_CONTROL:-}" != 1 ]; then
+    exec sleep infinity
+fi
+exec python3 -I /usr/local/bin/alice-control

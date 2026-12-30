@@ -34,13 +34,15 @@ services:
     # the old alice-deploy script.
     stop_grace_period: 30m
     ports:
+      # ALICE_PORTS=local in alice.env (new installs have it) keeps the ports that
+      # ask for no sign-in on this computer; bin/_alice-env.sh sets the prefix.
       # viewer — FastAPI UI, served by the in-container alice-viewer s6 service.
-      - "7777:7777"
+      - "${ALICE_PORTS_PREFIX:-}7777:7777"
       # signal-cli RPC — was previously published only on the alice-net bridge
       # from the alice-daemon container. Single container now, so we publish
       # it to the host. Signal client work on the host (manual signal-cli
       # commands) can talk to the same daemon without nsenter/docker exec.
-      - "8080:8080"
+      - "${ALICE_PORTS_PREFIX:-}8080:8080"
       # WebSocket gateway — token-authenticated CLI-session bridge for
       # off-host clients (iOS app, browser tooling). The speaking daemon
       # only binds the listener when ALICE_WS_GATEWAY_TOKEN is set, so
@@ -306,7 +308,7 @@ services:
       # — leaving Tracked-tasks and WoY-task sources silently empty.
       ALICE_MIND: /srv/mind
     ports:
-      - "8095:8095"
+      - "${ALICE_PORTS_PREFIX:-}8095:8095"
     volumes:
       - ${ALICE_REPO:-${HOME}/alice}/src:/app:ro
       - ${ALICE_MIND:-${HOME}/alice-mind}/inner/status:/srv/status
@@ -390,7 +392,7 @@ services:
       # set real LITELLM_MASTER_KEY / LITELLM_UI_PASSWORD in alice.env if
       # the LAN isn't trusted. Inter-container traffic still uses
       # alice-litellm:4000 on the compose bridge.
-      - "4000:4000"
+      - "${ALICE_PORTS_PREFIX:-}4000:4000"
     healthcheck:
       # The litellm image ships no curl/wget — only python. Probe
       # liveliness with the stdlib so the healthcheck can actually pass

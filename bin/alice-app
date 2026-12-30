@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# alice-app: Alice's app (chat, tasks, settings) in the browser.
+#
+#   alice-app              is it running, and at which address
+#   alice-app code         a new one-time code for the first sign-in
+#   alice-app code --reset a new password for the owner; signs everybody out
+#   alice-app on           add the app to this Alice
+#   alice-app off          take it away (sign-in and settings are kept)
+#   alice-app address URL  its secure address, e.g. https://pc.example.ts.net
+#                          ("none" forgets it)
+#   alice-app refresh      start it anew from this version (alice-deploy does it)
+set -euo pipefail
+
+ALICE_ROOT="${ALICE_DEPLOY_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+# shellcheck source=./_alice-env.sh
+. "$ALICE_ROOT/bin/_alice-env.sh"
+ENV_FILE="${ALICE_CONFIG:-$HOME/.config/alice/alice.env}"
+APP=alice-app
+PORT="${ALICE_APP_PORT:-8089}"
+
+die() { echo "alice-app: $*" >&2; exit 1; }
+is_on() { [ "${ALICE_APP:-}" = on ]; }
+compose() { ( cd "$ALICE_ROOT/sandbox" && docker compose "$@" ); }
+
+setting() {
+    # setting KEY VALUE: one line in alice.env, replaced or added.
+    python3 - "$ENV_FILE" "$1" "$2" <<'PY'
+import os, pathlib, sys
+path, key, value = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+lines = path.read_text().splitlines()
+new = f"{key}={value}"
+at = [i for i, line in enumerate(lines) if line.startswith(f"{key}=")]
+if at:
+    lines[at[-1]] = new
+else:
+    lines += ["", "# Alice's app; see bin/alice-app", new] if key == "ALICE_APP" else [new]
+tmp = path.with_name(path.name + ".tmp")
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as fh:
+    fh.write("\n".join(lines) + "\n")
+os.replace(tmp, path)
+PY
+}
+
+home_address() {
+    # This computer on the home network.
+    local ip=""
+    if command -v ip >/dev/null 2>&1; then
+        ip="$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1)"
+    fi
+    [ -n "$ip" ] || ip="$(hostname -I 2>/dev/null | awk '{print $1}')" || true
+    [ -n "$ip" ] || ip="$(ipconfig getifaddr en0 2>/dev/null)" || true
+    [ -z "$ip" ] || echo "http://$ip:$PORT"
+}
+
+print_addresses() {
+    local at_home
+    at_home="$(home_address)"
+    [ -z "${ALICE_APP_ADDRESS:-}" ] || echo "    From anywhere:            $ALICE_APP_ADDRESS"
+    if [ -n "$at_home" ] && [ "${ALICE_APP_BIND:-0.0.0.0}" = 0.0.0.0 ]; then
+        echo "    Phone, tablet, other PC:  $at_home   (on your home network)"
+    fi
+    echo "    On this computer:         http://localhost:$PORT"
+}
+
+prepare() {
+    # Folders before Docker makes them as root, and the status page's key.
+    mkdir -p "$HOME/.local/state/alice/worker" "$HOME/.local/state/alice/control" "$HOME/.config/alice"
+    [ -d "$HOME/.config/alice-app" ] || install -d -m 700 "$HOME/.config/alice-app"
+    mkdir -p "$ALICE_MIND"/inner/{status,surface,status-uploads,status-server,state,tasks}
+    local server="$ALICE_MIND/inner/status-server" links
+    if [ ! -s "$server/key" ]; then
+        ( umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > "$server/key" )
+    fi
+    # Where the links Alice sends open. An owner's own address stays.
+    links="${ALICE_APP_ADDRESS:-$(home_address)}"
+    if [ -n "$links" ] && { [ ! -e "$server/console-url" ] || [ -e "$server/.console-url-by-app" ]; }; then
+        printf '%s\n' "$links" > "$server/console-url"
+        touch "$server/.console-url-by-app"
+    fi
+}
+
+wait_healthy() {
+    local i
+    for ((i = 0; i < ${ALICE_APP_TIMEOUT:-90}; i++)); do
+        case "$(docker inspect -f '{{.State.Status}}' "$APP" 2>/dev/null || true)" in
+            running) docker exec "$APP" /opt/app-venv/bin/python -c \
+                "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8089/healthz', timeout=4)" \
+                >/dev/null 2>&1 && return 0 ;;
+        esac
+        sleep 1
+    done
+    docker logs --tail 30 "$APP" >&2 2>&1 || true
+    return 1
+}
+
+up() {
+    # up [compose option]: the app and the status page behind its chat.
+    prepare
+    compose up -d --no-build --no-deps "$@" status-site app >/dev/null 2>&1 \
+        || compose up -d --no-build --no-deps "$@" status-site app \
+        || die "it did not start. Is another program using port $PORT? Set ALICE_APP_PORT in $ENV_FILE."
+    wait_healthy || die "it started but doesn't answer; see: docker logs $APP"
+}
+
+new_code() {
+    docker exec "$APP" /opt/app-venv/bin/python -m backend.first_run code "$@"
+}
+
+print_code() {
+    local code
+    code="$(new_code "$@")" || exit 1
+    echo
+    echo "Open the app:"
+    print_addresses
+    echo
+    echo "    Your code:  $code      (works once, for 30 minutes)"
+    echo
+}
+
+case "${1:-status}" in
+    status)
+        is_on || { echo "The app is off. To add it: alice-app on"; exit 0; }
+        case "$(docker inspect -f '{{.State.Status}}' "$APP" 2>/dev/null || true)" in
+            running) echo "The app is running:" ; print_addresses ;;
+            *) echo "The app is not running. Start it with: alice-app refresh"; exit 1 ;;
+        esac
+        ;;
+    on)
+        [ -f "$ENV_FILE" ] || die "no settings yet. Run ./install.sh first."
+        docker run --rm --entrypoint test alice:latest -x /opt/app-venv/bin/python 2>/dev/null \
+            || die "this Alice is too old for the app. Run alice-update first."
+        if ! is_on; then
+            setting ALICE_APP on
+            # Read the settings again, with the app's file in the stack.
+            unset COMPOSE_FILE
+            exec "$ALICE_ROOT/bin/alice-app" on
+        fi
+        # Alice's container gets the socket. Compose recreates it only if that is new.
+        if [ "$(docker inspect -f '{{.State.Status}}' "$ALICE_CONTAINER" 2>/dev/null || true)" = running ] \
+           && ! docker exec "$ALICE_CONTAINER" sh -c '[ "$ALICE_APP_CONTROL" = 1 ]' 2>/dev/null; then
+            echo "Alice restarts once for this. If she is busy it waits for her."
+            ALICE_CONTAINER="$ALICE_CONTAINER" "$ALICE_ROOT/bin/_alice-replace-hook" before "$ALICE_ROOT"
+            compose up -d --no-build alice >/dev/null
+            ALICE_CONTAINER="$ALICE_CONTAINER" "$ALICE_ROOT/bin/_alice-replace-hook" after "$ALICE_ROOT"
+        fi
+        up
+        if [ "$(docker exec "$APP" /opt/app-venv/bin/python -m backend.first_run state)" = done ]; then
+            echo "The app is running:"; print_addresses
+        else
+            print_code
+        fi
+        ;;
+    off)
+        docker rm -f "$APP" >/dev/null 2>&1 || true
+        setting ALICE_APP off
+        echo "The app is off. Your sign-in is kept in ~/.config/alice-app; alice-app on brings it back."
+        ;;
+    up)      if is_on; then up; fi ;;
+    refresh) if is_on; then up --force-recreate; fi ;;
+    code)
+        is_on || die "the app is off. To add it: alice-app on"
+        [ "${2:-}" = "" ] || [ "${2:-}" = --reset ] || die "unknown option: $2"
+        if [ "${2:-}" = --reset ] && [ -t 0 ]; then
+            read -r -p "A new password signs out every device and removes the passkeys. Go on? [y/N] " reply
+            case "$reply" in y|Y|yes) ;; *) echo "Nothing was changed."; exit 0 ;; esac
+        fi
+        print_code ${2:+"$2"}
+        ;;
+    address)
+        is_on || die "the app is off. To add it: alice-app on"
+        [[ "${2:-}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ || "${2:-}" = none ]] \
+            || die "give the address that starts with https://, for example: alice-app address https://pc.example.ts.net"
+        new="${2%/}"
+        [ "$new" != none ] || new=""
+        setting ALICE_APP_ADDRESS "$new"
+        export ALICE_APP_ADDRESS="$new"
+        up
+        echo "The app is running:"; print_addresses
+        ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac
