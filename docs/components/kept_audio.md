@@ -67,7 +67,15 @@ doesn't exist for the routes that use a clip (`clips.record`; a test tries them)
 
 ## Deleting
 
-Nothing is deleted by itself. Config → Voice → **Delete all clips** asks first and deletes the clip log, the buffer and everything
+Nothing is deleted by itself.
+
+**One private call, or all of them.** Who deletes a private call in the console, in the chat or under Account → Private calls, deletes with its
+words every clip of that call, also what they said in it after somebody had come in. The record of a clip says which call it is from (`call`), whose it is
+(`whose`, as they sign in) and whether it was said in private; "all" also takes private clips of calls that aren't in the list. If the NAS is away, what is there
+goes as soon as it answers, before anything new is moved, also after a restart (`gone` in the buffer's `state.json`: ids, no words). A single
+message deleted in the chat keeps its sound: a message can be several clips.
+
+**Everything.** Config → Voice → **Delete all clips** asks first and deletes the clip log, the buffer and everything
 on the NAS. If that is away, Config → Voice says so and it is done as soon as it answers, before anything new goes there. Snapshots
 or backups of that folder would survive this: make none.
 

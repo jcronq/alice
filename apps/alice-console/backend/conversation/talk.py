@@ -33,7 +33,7 @@ class Conversation(Waits):
         """``person``: as they sign in to the console. ``client``: "app" or "web"."""
         self.person = person
         super().__init__(*a, max_s=float("inf"), **kw)
-        self._keep = Keep(person, own=True, client=client)
+        self._keep = Keep(person, own=True, client=client, call=self.words.id, whose=self.words.person)
         self._talk = _NoMinutes()              # type: ignore[assignment]
         self.id = uuid.uuid4().hex
         self._audio: ClientAudio = ClientAudio()      # type: ignore[assignment]

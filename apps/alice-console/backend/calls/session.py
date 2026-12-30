@@ -211,7 +211,8 @@ class Call:
         self._heard_text = ("", "")    # stream, what was heard in it so far
         self._voices = Voices(who.id, who.name)
         mine = who.thread is None              # the owner's own
-        self._keep = Keep(kept_audio.owner(who.id) if mine else who.id, own=mine)      # their sound, for good: off by default
+        self._keep = Keep(kept_audio.owner(who.id) if mine else who.id, own=mine,
+                          call=self.words.id, whose=self.words.person)      # their sound, for good: off by default
         self._ear: Ear | None = None
         self._likely: dict[str, str] = {}      # whose voice it probably is
         self._echoed = False           # what was heard last was her own voice
@@ -746,11 +747,12 @@ class Call:
             self.say("Sorry, I didn't catch that.")
         self._heard_some |= bool(res and res.get("text"))
         if res is not None and s.keep and not self._voices.teaches(s.id):
-            self._keep_sound(s.id, s.audio(), res, s.file_until)
+            self._keep_sound(s.id, s.audio(), res, s.file_until, self._said_in_private)
         await self._do(await self._turns.ask("final", id=s.id, res=res))
 
-    def _keep_sound(self, _sentence: str, sound: np.ndarray, res: dict[str, Any], file_until: int) -> None:
-        self._keep.sentence(sound, res, self._voices.enrolled(), file_until)
+    def _keep_sound(self, _sentence: str, sound: np.ndarray, res: dict[str, Any], file_until: int,
+                    private: bool) -> None:
+        self._keep.sentence(sound, res, self._voices.enrolled(), file_until, private)
 
     async def _through(self, s: stream_stt.StreamSession) -> "dict[str, Any] | None":
         """The final transcript, made in a pause. The quick one has begun on what the

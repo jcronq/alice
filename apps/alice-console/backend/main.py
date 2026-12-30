@@ -6771,7 +6771,9 @@ async def private_calls(_s: dict[str, Any] = Depends(require_session)) -> dict[s
 
 @app.post("/api/calls/private/delete")
 async def private_calls_delete(request: Request, _s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
-    """Delete the words of one of them, ``{"id": …}``, or of all, ``{"all": true}``. The marker stays."""
+    """Delete the words of one of them, ``{"id": …}``, or of all, ``{"all": true}``, and with them the sound
+    of these calls, if it was kept for good (kept_audio.py). The marker stays. ``later``: some of the
+    sound is on a NAS that doesn't answer, and goes as soon as it does."""
     try:
         body = await request.json()
     except ValueError:
@@ -6779,10 +6781,17 @@ async def private_calls_delete(request: Request, _s: dict[str, Any] = Depends(re
     call = body.get("id") if isinstance(body, dict) else None
     if not isinstance(call, str) and not (isinstance(body, dict) and body.get("all") is True):
         raise HTTPException(status_code=400, detail="which one?")
-    if not _KEPT.delete(_session_principal(_s).id, call if isinstance(call, str) else None):
+    me, one = _session_principal(_s).id, call if isinstance(call, str) else None
+    try:                                       # the sound first: without its words a call isn't in the list any more
+        later = await asyncio.to_thread(
+            _kept_audio.delete_calls, me, [one] if one is not None else [c["id"] for c in _KEPT.calls(me)], private=one is None)
+    except OSError as e:
+        log.warning("calls: the sound of a private call can't be deleted: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="It couldn't be deleted. Please try again.")
+    if not _KEPT.delete(me, one):
         raise HTTPException(status_code=500, detail="It couldn't be deleted. Please try again.")
     _chat_changed(_chat_thread(_s) or None)
-    return {"ok": True}
+    return {"ok": True, "later": later}
 
 
 def _whose_words(thread: str | None) -> str:

@@ -3123,7 +3123,7 @@ export class AliceChatElement extends HTMLElement {
       pt.setAttribute("part", "private-tag");
       pt.textContent = row.private_call ? "🔒 only you see this" : "🔒 private";
       pt.title = row.private_call
-        ? "Said while the call was private. The words are kept on the console's machine and shown to nobody else."
+        ? "Said while the call was private. The words are kept for you and shown to nobody else."
         : "Said while the call was private. The words aren't kept, or can't be read right now.";
       ts.appendChild(pt);
     }
@@ -4677,7 +4677,7 @@ export class AliceChatElement extends HTMLElement {
     buttons.className = "sheet-row";
     buttons.append(this._btn("Back", "", () => this._sheetActions(), "back"), go);
     this._sheetBody(this._note("Delete all that was said in private on this call, by you and by Alice? "
-      + "“(said in private)” stays in its place. This can't be undone."), buttons);
+      + "If the sound of the call was kept, it goes too. “(said in private)” stays in the chat. This can't be undone."), buttons);
     go.focus({preventScroll: true});
   }
 

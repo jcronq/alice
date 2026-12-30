@@ -20,7 +20,11 @@ until there is room again: nothing that was kept is ever deleted to make room. T
 and the settings page says so.
 
     <buffer or folder>/<YYYY-MM-DD>/<id>.flac    16-bit, exactly the samples the server heard
-    <buffer or folder>/<YYYY-MM-DD>/<id>.json    words, speaker, time, client (web / app / call)
+    <buffer or folder>/<YYYY-MM-DD>/<id>.json    words, speaker, time, client (web / app / call); of a
+                                                 call or conversation also which one, whose, and
+                                                 whether it was private just then
+
+Whoever deletes a private call in the console deletes its clips with it (:func:`delete_calls`).
 
 The folder must hold a file :data:`MARKER`. Without it (the NAS isn't mounted, say) nothing is
 written there: the empty folder behind a mount is on this machine's own disk.
@@ -35,9 +39,10 @@ import re
 import shutil
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 log = logging.getLogger("alice-console.kept")
 
@@ -227,7 +232,7 @@ def _size(p: Path) -> int:
 
 def _note(**change: Any) -> dict[str, Any]:
     """Counts that outlive a restart: clips and bytes in the folder, clips that weren't kept,
-    and whether everything there is still to be deleted."""
+    and what there is still to be deleted: everything (``delete``), or calls (``gone``)."""
     from . import clips
 
     path = BUFFER / "state.json"
@@ -235,7 +240,7 @@ def _note(**change: Any) -> dict[str, Any]:
         d = json.loads(path.read_text())
     except (OSError, ValueError):
         d = {}
-    d = {"count": 0, "bytes": 0, "missed": 0, "delete": False, **d}
+    d = {"count": 0, "bytes": 0, "missed": 0, "delete": False, "gone": [], **d}
     if change:
         d |= change
         clips._mkdir(BUFFER)
@@ -252,8 +257,11 @@ def save(sound: bytes, suffix: str, meta: dict[str, Any], clip_id: str) -> bool:
         if s is None:
             return False
         data, suffix = pack(sound, suffix)
-        rec = json.dumps({"id": clip_id, "ts": time.time(), "bytes": len(data), **meta, "suffix": suffix}).encode()
+        doc = {"id": clip_id, "ts": time.time(), "bytes": len(data), **meta, "suffix": suffix}
+        rec = json.dumps(doc).encode()
         with _lock:
+            if any(_is_of(doc, g) for g in _gone):      # deleted while this was on its way here
+                return False
             clips._mkdir(BUFFER)
             used = sum(map(_size, _files(BUFFER)))
             full = (used + len(data) + len(rec) > s.limit
@@ -277,6 +285,55 @@ def save(sound: bytes, suffix: str, meta: dict[str, Any], clip_id: str) -> bool:
 
 def path_of(clip_id: str) -> Path:
     return BUFFER / f"{clip_id[:4]}-{clip_id[4:6]}-{clip_id[6:8]}" / clip_id
+
+
+# ── a private call is deleted ──
+
+#: The last ones, for clips that are still being made ready.
+_gone: deque[dict[str, Any]] = deque(maxlen=50)
+
+
+def _is_of(rec: Any, gone: dict[str, Any]) -> bool:
+    """Is this clip one of those that ``gone`` is about? Not if it was said later."""
+    try:
+        return (bool(rec["call"]) and rec["whose"] == gone["whose"] and float(rec["ts"]) <= gone["at"]
+                and (rec["call"] in gone["calls"] or gone["private"] and rec["private"] is True))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def delete_calls(whose: str, calls: Iterable[str], *, private: bool = False) -> bool:
+    """The sound and the words of these calls of that person; ``private``: and all else that they said in
+    private. Here at once, on the NAS at once if it answers, else as soon as it does, also after a
+    restart. Returns whether that is still to come. Raises ``OSError`` if it can't be done."""
+    gone: dict[str, Any] = {"whose": whose, "calls": list(calls), "private": private, "at": time.time(), "ids": []}
+    with _lock:
+        d, here = _note(), list(_files(BUFFER))
+        for p in here:
+            if p.suffix == ".json":
+                try:
+                    rec = json.loads(p.read_text())
+                except ValueError:
+                    continue
+                if _is_of(rec, gone):
+                    gone["ids"].append(p.stem)
+        _gone.append(gone)
+        there = settings() is not None or d["count"] > 0
+        _deleted.clear()
+        if there:                              # noted first: one of them may be on its way there just now
+            _note(gone=[*d["gone"], gone])
+        for p in here:
+            if p.name.partition(".")[0] in gone["ids"]:
+                p.unlink(missing_ok=True)
+        for day in {p.parent for p in here}:
+            try:
+                day.rmdir()
+            except OSError:
+                pass
+    if there:
+        _wake.set()
+        _deleted.wait(DELETE_WAIT_S)
+    return gone in _note()["gone"]
 
 
 # ── the folder. Only ``sweep`` and ``fetch`` touch it, each in a thread of its own ──
@@ -350,6 +407,31 @@ def _delete_all_there(root: int) -> None:
             pass
 
 
+def _delete_calls_there(root: int, gone: list[dict[str, Any]]) -> None:
+    """By their records. A clip that lost the NAS before its record was written goes by its name."""
+    ids = {i for g in gone for i in g["ids"]}
+    for name, day in _days(root):
+        clips: dict[str, list[str]] = {}
+        for f in os.listdir(day):
+            if _FILE.fullmatch(f):
+                clips.setdefault(f.partition(".")[0], []).append(f)
+        for clip, files in clips.items():
+            if clip not in ids:
+                try:
+                    with open(os.open(f"{clip}.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=day), "rb") as fh:
+                        rec = json.loads(fh.read())
+                except (FileNotFoundError, ValueError):
+                    continue
+                if not any(_is_of(rec, g) for g in gone):
+                    continue
+            for f in sorted(files, key=lambda f: f.endswith(".json")):      # the record last, to find the rest by
+                os.unlink(f, dir_fd=day)
+        try:
+            os.rmdir(name, dir_fd=root)
+        except OSError:                        # there is more in it
+            pass
+
+
 def _move(root: int, files: list[Path]) -> int:
     """One clip, its sound and its record. Returns the bytes it takes there."""
     name, size = files[0].parent.name, 0
@@ -391,7 +473,13 @@ def sweep(now: float | None = None) -> int:
         if _note()["delete"]:
             _delete_all_there(root)
             with _lock:
-                _note(delete=False, count=0, bytes=0)
+                _note(delete=False, count=0, bytes=0, gone=[])
+            _deleted.set()
+        elif gone := _note()["gone"]:
+            _delete_calls_there(root, gone)
+            found = _count(root)
+            with _lock:                        # one may have been added meanwhile
+                _note(gone=[g for g in _note()["gone"] if g not in gone], **found)
             _deleted.set()
         elif _state["away"] is not False:      # the first look, or it is back
             found = _count(root)
@@ -405,7 +493,7 @@ def sweep(now: float | None = None) -> int:
             try:
                 if now - max(p.stat().st_mtime for p in files) < SETTLE_S:
                     continue
-                if _note()["delete"]:          # just asked for; this one is gone already
+                if (d := _note())["delete"] or d["gone"]:      # just asked for; it may be this one
                     _wake.set()
                     break
                 size = _move(root, files)

@@ -34,9 +34,10 @@ _jobs: set[asyncio.Task] = set()               # they may outlive the call
 
 
 class Keep:
-    def __init__(self, person: str, *, own: bool, client: str = "call") -> None:
-        """``own``: it is their own console, or the owner's own call."""
-        self.person, self.client = person, client
+    def __init__(self, person: str, *, own: bool, client: str = "call", call: str = "", whose: str = "") -> None:
+        """``own``: it is their own console, or the owner's own call. ``call``, ``whose``: under which name,
+        and for whom, the words of its private part are kept (kept.py). Who deletes those deletes these."""
+        self.person, self.client, self._of = person, client, {"call": call, "whose": whose}
         self._needs_notice = not own
         self._on = kept_audio.on_for(person) if own else kept_audio.on_with_notice(person)
         self._notice: Speech | None = None
@@ -57,16 +58,18 @@ class Keep:
         return self._on and (not self._needs_notice
                              or self._heard_at > 0 and time.monotonic() - self._heard_at > HEARD_S)
 
-    def sentence(self, sound: Any, res: dict[str, Any], me: str, file_until: int = 0) -> None:
+    def sentence(self, sound: Any, res: dict[str, Any], me: str, file_until: int = 0,
+                 private: bool = False) -> None:
         """Nobody waits for this, and nothing breaks because of it. ``me``: as they are enrolled.
-        ``file_until``: up to this sample a file that was playing may be heard."""
+        ``file_until``: up to this sample a file that was playing may be heard. ``private``: it was said
+        in private."""
         text, who = str(res.get("text") or ""), res.get("speaker") or {}
         on = kept_audio.on_with_notice if self._needs_notice else kept_audio.on_for
         try:
             if not text or res.get("noise") or not on(self.person) or kept_audio.somebody_else(who, me):
                 return
             rec = {"text": text, "mode": "call" if self.client == "call" else "conversation", "person": self.person,
-                   "client": self.client, "secs": round(len(sound) / STT_RATE, 2), "stt_ms": res.get("ms"),
+                   "client": self.client, **self._of, "private": private, "ts": time.time(), "secs": round(len(sound) / STT_RATE, 2), "stt_ms": res.get("ms"),
                    "speaker": {k: who[k] for k in ("speaker", "score", "speech_s") if k in who}}
             job = asyncio.create_task(asyncio.to_thread(_save, sound, rec, file_until))
         except Exception as e:  # noqa: BLE001

@@ -13,6 +13,9 @@ lead out of it:
   aren't written yet, over ``bridge.sock`` (:meth:`Kept.owed`, :meth:`Kept.of_calls`). Once she is
   done, or after :data:`OWED_S`, it gets nothing any more.
 
+Whoever has ``keep_audio`` on has what they said in private a second time, beside its sound
+(:mod:`..kept_audio`). Deleting a call here deletes it there as well.
+
 If the folder can't be used, calls go on as ever, the words for her turns are kept in memory, and
 the chat shows the marker. Nothing here ever logs a word, a length, or whose it was.
 """

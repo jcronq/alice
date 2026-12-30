@@ -52,7 +52,7 @@ def asleep(house, media, nas, monkeypatch, then):  # noqa: F811
 
             def hear(sentence, text):
                 talk._asleep.add(sentence)
-                talk._keep_sound(sentence, SOUND, {"text": text, "speaker": {"speaker": "robin"}}, 0)
+                talk._keep_sound(sentence, SOUND, {"text": text, "speaker": {"speaker": "robin"}}, 0, False)
 
             async def send(text, *ids, voice="robin"):
                 talk._voice = voice
@@ -99,7 +99,7 @@ def test_not_for_the_player_but_for_her(house, enrolled, media, nas, stored, mon
         hear("s2", text)
         await send(text, "s2")                                        # only the sentences of this message
         assert not talk.waiting and not talk._unsure
-        talk._keep_sound("s3", SOUND, {"text": "and tomorrow"}, 0)    # she is awake
+        talk._keep_sound("s3", SOUND, {"text": "and tomorrow"}, 0, False)    # she is awake
         await until(lambda: len(records()) == 2)
 
     asleep(house, media, nas, monkeypatch, then)
@@ -172,7 +172,7 @@ def test_they_tap_to_wake_her_meanwhile(house, enrolled, media, nas, stored, mon
         hear("s3", SECRET)                                            # it began before the tap and is written down only now
         await asyncio.sleep(0.1)
         assert not stored
-        talk._keep_sound("s4", SOUND, {"text": "what is the time"}, 0)
+        talk._keep_sound("s4", SOUND, {"text": "what is the time"}, 0, False)
 
     asleep(house, media, nas, monkeypatch, then)
     assert [r["text"] for r in records()] == ["what is the time"]

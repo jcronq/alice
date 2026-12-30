@@ -4,12 +4,15 @@ everything said is invented."""
 from __future__ import annotations
 
 import asyncio
+import collections
+import dataclasses
 import json
 import logging
 import os
 import stat
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -36,6 +39,7 @@ def nas(monkeypatch, tmp_path, house):  # noqa: F811
     (folder / kept.MARKER).touch()
     monkeypatch.setattr(kept, "BUFFER", tmp_path / "buffer")
     monkeypatch.setattr(kept, "_state", {"away": None, "full": False})
+    monkeypatch.setattr(kept, "_gone", collections.deque(maxlen=50))
     monkeypatch.setattr(kept, "MIN_FREE", 0)
     monkeypatch.setattr(kept, "DELETE_WAIT_S", 0.05)
     monkeypatch.setattr(kept, "FETCH_S", 0.5)
@@ -339,6 +343,130 @@ def test_what_was_kept_before_is_not_thrown_out_any_more(nas, console, monkeypat
     assert len(clips._all_wavs()) <= 1                                # off: as it was
 
 
+# ── a private call is deleted ──
+
+CALL, OTHER = "talk-" + "ab" * 16, "talk-" + "cd" * 16
+
+
+def clip(call=CALL, *, whose="robin", private=True, ts=None, text="plum"):
+    assert kept.save(kept.wav(pcm().tobytes(), 16000), ".wav", {
+        "text": text, "mode": "call", "person": "robin", "call": call, "whose": whose, "private": private,
+        "ts": ts or time.time()}, cid := clips.new_id())
+    return cid
+
+
+def left(*roots):
+    return {n.partition(".")[0] for r in roots for n in (here() if r == kept.BUFFER else there(r))}
+
+
+@pytest.fixture
+def words(monkeypatch, tmp_path):
+    from backend.calls.kept import Kept
+
+    k = Kept(tmp_path / "words")
+    monkeypatch.setattr(main, "_KEPT", k)
+    monkeypatch.setattr(main, "_chat_changed", lambda _t: None)
+    monkeypatch.setattr(main, "_session_principal", lambda s: types.SimpleNamespace(id=s["p"], chat_thread=""))
+    for call in (CALL, OTHER):
+        k.put("robin", call, "x", "plum", "them")
+    return k
+
+
+def forget(console, **which):
+    r = console.post("/api/calls/private/delete", json=which)
+    assert r.status_code == 200
+    return r.json()
+
+
+def test_a_deleted_call_takes_its_sound_and_words_with_it(nas, console, words, monkeypatch):
+    """In the buffer and on the NAS, and nothing else: no other call, nobody else's, no voice message."""
+    monkeypatch.setattr(kept._wake, "set", kept.look_after)           # the thread, at once
+    gone = [clip(), clip(private=False)]                              # somebody had come in: it is the same call
+    stay = [clip(OTHER), clip(whose="kate"), say(console)["clip_id"]]
+    kept.sweep(time.time() + LATER)
+    gone += [clip(), clip()]
+    assert left(kept.BUFFER) == set(gone[2:]) and left(nas) == {*gone[:2], *stay}
+    console.person = "kate"                                           # she knows its name, and it isn't hers
+    forget(console, id=CALL)
+    assert left(kept.BUFFER, nas) == {*gone, *stay[:1], *stay[2:]} and stay[1] not in left(nas)
+    console.person = "robin"
+    assert forget(console, id=CALL) == {"ok": True, "later": False}
+    assert left(kept.BUFFER) == set() and left(nas) == {stay[0], stay[2]}
+    assert [c["id"] for c in words.calls("robin")] == [OTHER]
+    assert kept.stats("robin")["there"] == 2
+
+
+def test_all_private_calls(nas, console, words, monkeypatch):
+    monkeypatch.setattr(kept._wake, "set", kept.look_after)
+    clip(), clip(OTHER, private=False), clip("talk-" + "ef" * 16)     # …and one whose words nobody has any more
+    stay = {clip("talk-" + "12" * 16, private=False), say(console)["clip_id"]}
+    kept.sweep(time.time() + LATER)
+    assert forget(console, all=True)["later"] is False
+    assert left(kept.BUFFER, nas) == stay and not words.calls("robin")
+
+
+def test_a_call_is_deleted_while_the_nas_is_away(nas, console, words):
+    old = clip()
+    kept.sweep(time.time() + LATER)
+    (nas / kept.MARKER).rename(nas / "x")
+    clip()
+    assert forget(console, id=CALL)["later"] is True and not here()
+    assert "plum" not in (kept.BUFFER / "state.json").read_text()
+    kept._gone.clear()                                                # the console is restarted
+    new = clip()                                                      # the call goes on
+    assert left(nas) >= {old}
+    (nas / "x").rename(nas / kept.MARKER)
+    kept.sweep(time.time() + LATER)
+    assert left(kept.BUFFER, nas) == {new} and kept._note()["gone"] == []
+
+
+def test_a_clip_that_is_on_its_way_when_the_call_is_deleted(nas, console, words, monkeypatch):
+    """It is being copied to the NAS, or still made ready."""
+    cid, write, asked = clip(), kept._write, []
+
+    def and_he_deletes(data, name, day):
+        write(data, name, day)
+        if not asked:
+            asked.append(1)
+            assert forget(console, id=CALL)["later"] is True
+
+    monkeypatch.setattr(kept, "_write", and_he_deletes)
+    before = time.time()
+    kept.sweep(time.time() + LATER)
+    kept.sweep(time.time() + LATER)
+    assert asked and not left(kept.BUFFER, nas)
+    assert not kept.save(kept.wav(pcm().tobytes(), 16000), ".wav", {"call": CALL, "whose": "robin", "private": True, "ts": before}, cid)
+    assert not here()
+
+
+def test_a_clip_whose_record_never_arrived(nas, console, words):
+    """The NAS went away between the sound and its record."""
+    cid = clip()
+    [sound] = [p for p in kept._files(kept.BUFFER) if p.suffix == ".flac"]
+    (nas / sound.parent.name).mkdir(mode=0o700)
+    (nas / sound.parent.name / sound.name).write_bytes(sound.read_bytes())
+    forget(console, id=CALL)
+    kept.sweep()
+    assert cid not in left(kept.BUFFER, nas)
+
+
+def test_without_kept_sound_deleting_writes_nothing(nas, console, words):
+    voice.SETTINGS_FILE.write_text("{}")
+    assert forget(console, id=CALL)["later"] is False and not kept.BUFFER.exists()
+
+
+def test_the_words_stay_if_the_sound_cannot_be_deleted(nas, console, words, monkeypatch):
+    """Else the call would be gone from the list, and its sound could never be deleted."""
+    clip()
+
+    def broken(**_change):
+        raise PermissionError
+
+    monkeypatch.setattr(kept, "_note", broken)
+    assert console.post("/api/calls/private/delete", json={"id": CALL}).status_code == 500
+    assert {c["id"] for c in words.calls("robin")} == {CALL, OTHER}
+
+
 # ── "Delete all clips" ──
 
 def test_delete_all_covers_the_nas(nas, console, monkeypatch):
@@ -406,9 +534,32 @@ def test_his_own_call(nas, house, enrolled, caplog):  # noqa: F811
     a, b = records()                                                  # not what Kate said into his phone
     assert (a["client"], a["person"], a["mode"], a["speaker"]["speaker"]) == ("call", "robin", "call", "robin")
     assert a["text"] == b["text"] == house.posts[0][0] and a["text"] not in caplog.text
+    # Who deletes that call deletes these.
+    assert a["call"] == b["call"] != "" and a["whose"] == "owner" and a["private"] is False
     x = np.frombuffer(samples(sound_of(a)), "<i2")
     assert abs(len(x) / 16000 - a["secs"]) < 0.01 and a["secs"] > 1.8 and np.abs(x).max() > 5000
     assert not clips.CLIPS_DIR.exists()
+
+
+def test_a_private_sentence_says_so_and_goes_with_the_words_of_its_call(nas, house, console, words, enrolled):  # noqa: F811
+    async def private(call, _line):
+        call.words = words.call("robin", call.words.id)
+        call._keep._of["whose"] = "robin"
+        policy = json.loads((house.folder / "policy.json").read_text())
+        house.policy({**policy, "people": [{**x, "private": True} for x in policy["people"]]})
+        call.who = dataclasses.replace(call.who, private=True)
+        await until(lambda: house.bridge._policy.people[call.who.id].private)
+        assert call.go_private() == "" and call.private
+
+    async def go():
+        async with house as h:
+            await on_the_phone(h, ROBIN, tone(1.8, ROBINS), first=private)
+
+    run(go())
+    [rec] = records()
+    assert rec["private"] is True and rec["text"] and rec["call"] in {c["id"] for c in words.calls("robin")}
+    forget(console, id=rec["call"])
+    assert not here() and rec["call"] not in {c["id"] for c in words.calls("robin")}
 
 
 def test_the_very_samples_are_kept(nas, house):  # noqa: F811
