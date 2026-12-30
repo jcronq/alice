@@ -26,7 +26,7 @@ else gets "Not right now.". Anything written there that isn't one of the three c
 You write "Alice, make the button blue" in a group. Public Alice says "On it.", and your words, with your files, are in the admin session a moment later, joining the turn if she is
 talking with you. Progress and results come back into the group with `hand_over`; what is private comes to you.
 
-If she has looked into notes or private files for it, you see the exact words first, alone. **👍 on that message, or the word *yes*, sends them.** Anything else you write is an
+If she, or a job of hers, has looked into notes or private files for it, or if your order joined a conversation about something else, you see the exact words first, alone. **👍 on that message, or the word *yes*, sends them.** Anything else you write is an
 ordinary message: "shorter" gets you a new draft.
 
 Pictures and other files can't be handed over, only text.

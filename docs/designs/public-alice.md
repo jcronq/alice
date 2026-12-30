@@ -60,7 +60,8 @@ The home admins work from groups. So nothing they write there is refused; it tak
 5. The answer: `send_message` goes to them directly. `hand_over(to="group", text)` goes into that group, word for word. Jobs begun there remember the group,
    so their results can go back the same way. No notes are put before her for such an order; she can still search.
 
-**From private notes to the group.** If a turn has looked into notes or private files, `hand_over` to anybody outside doesn't send. Code sends the exact text to whoever asked,
+**From private notes to the group.** If a turn has looked into notes or private files, or a job or a copy of her whose result it has, or if an order has joined
+a turn about something else, `hand_over` to anybody outside doesn't send. Code sends the exact text to whoever asked,
 alone: "👍 or *yes*, and this goes to …". Their 👍 on it, or that one word, sends exactly that text; nobody else's counts, and a changed draft needs a new one.
 The model can also ask for this step itself. It can't skip it.
 
@@ -78,23 +79,26 @@ welcome are left out, and strangers' lines always. Nothing comes by itself: grou
 ## A request to a subject agent
 
 It carries the person from the session. From a group it also carries the ring of the member furthest out, and the agent answers for that ring: otherwise a home admin's
-question would bring an answer for home admins into the group. A member who can't be told counts as public. The answer is outside text for the public session.
+question would bring an answer for home admins into the group. A member who can't be told counts as public. If somebody further out has joined by the time the
+answer comes, it isn't told. The answer is outside text for the public session.
 
 ## Failing
 
-A turn that breaks off is tried once more, then: "Not right now." The messages are kept until they are answered, so a restart loses none; each session goes on in its own.
+A turn that breaks off is tried once more, then: "Not right now." While the record can't be read, messages wait for it for up to six hours. The messages are kept until they are answered, so a restart loses none; each session goes on in its own.
 Two people writing at once: one session, one turn at a time, each turn of one person. Sessions run beside each other, three at most.
 A session above 60,000 tokens begins anew with the last 20 lines, taken by code. Nothing is ever condensed into `admin`.
 Thirty days after somebody is removed their session is deleted.
 
 ## The switch
 
-`speaking.public_alice`: `off`, `compare`, `on`; read at every message. `compare` answers as today and writes `wall_compare` events: place, session, tool or way, never a text.
+`speaking.public_alice`: `off`, `compare`, `on`; read at every message. `compare` answers as today and writes `wall_compare` events: place, session, tool or way, never a text. The admin session's
+two tools are in its list then already, and say that they aren't switched on.
 `on` needs the record of people switched `on`. Back: the switch. The public sessions stay on the disk, unused.
 
 ## What the wall doesn't stop
 
 - A shell with the internet can always reach some service. Signal is closed by the door; e-mail and comments on GitHub only by recognising the command.
 - Whoever is root on the host, or has a copy of Signal's keys, is behind the wall. A container that may sign in to the host can get there.
-- `admin` and the home admins share one context, as decided.
+- `admin` and the home admins share one context, as decided. What it read in an earlier turn is still there: for that there is only the outgoing check, which reads the text.
+- Whoever can change this code can change the wall, and `admin` can. The wall is against slips and against being talked into something, not against a takeover.
 - Pages and mail read in `admin` can still carry instructions (step 8).
