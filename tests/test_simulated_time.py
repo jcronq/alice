@@ -110,3 +110,43 @@ def test_nobody_waits_for_a_slow_thread_any_more():
         assert time.monotonic() - t == pytest.approx(50, abs=0.1)
 
     simulated_time.run(go())
+
+
+def test_a_book_is_read_before_the_clock_goes_on(tmp_path):
+    """Its thread (backend/playing/tape.py) is none of the loop's own."""
+    pytest.importorskip("av")
+    np = pytest.importorskip("numpy")
+    import wave
+
+    from backend.playing import tape
+
+    with wave.open(str(tmp_path / "x.wav"), "wb") as w:
+        w.setparams((1, 2, tape.RATE, 0, "NONE", ""))
+        w.writeframes(np.full(tape.RATE * 90, 7, "<i2").tobytes())
+
+    async def go():
+        t = await asyncio.to_thread(tape.Tape(tmp_path / "x.wav").open)
+        for i in range(90):
+            await asyncio.sleep(0.001)
+            assert len(t.take(i * tape.RATE, tape.RATE)) == tape.RATE, i
+            if i == 20:                                    # somewhere else in it
+                assert not len(t.take(60 * tape.RATE, 10))
+                await asyncio.sleep(0.001)
+                assert len(t.take(60 * tape.RATE, 10)) == 10
+                t.take(i * tape.RATE, 10)
+        t.close()
+        await asyncio.sleep(0.001)
+        assert not asyncio.get_running_loop().reading
+
+    simulated_time.run(go())
+
+
+def test_a_clock_held_by_a_dataclass_is_simulated_too():
+    from backend.calls import duo
+
+    async def go():
+        await asyncio.sleep(1000)
+        return duo.Line("them").since - time.monotonic()
+
+    assert simulated_time.run(go(), 9999) == 0
+    assert abs(duo.Line("them").since - time.monotonic()) < 5

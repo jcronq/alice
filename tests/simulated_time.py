@@ -3,7 +3,8 @@
 A call of ten seconds is mostly silence and waiting. ``run(coro)`` is
 ``asyncio.run`` with a clock of its own behind the ``time`` module and the loop's
 timers. As long as anything is at work (a callback,
-data on a socket, a thread, the turn driver in Node), the clock stands still; when
+data on a socket, a thread, the turn driver in Node, the reading of a book or a sound
+that is played), the clock stands still; when
 everything waits, it jumps to the next timer. All that is said, and when, is as in
 real time on an endlessly fast machine: a busy one can't make her late, either.
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import datetime
 import functools
 import selectors
@@ -41,11 +43,11 @@ class _Selector:
             return events
         if timeout is not None and timeout <= 0:
             return []
-        if self._loop.at_work > 0 or timeout is None:
+        if self._loop.busy() or timeout is None:
             return self._real.select(1.0)
         if events := self._real.select(GRACE_S):
             return events
-        if self._loop.at_work <= 0:
+        if not self._loop.busy():
             self._loop.now += timeout
         return []
 
@@ -58,11 +60,15 @@ class Loop(asyncio.SelectorEventLoop):
         self._ahead = _real_time() - _real_monotonic()
         self.at_work = 0            # threads and children that owe an answer
         self._workers: dict[int, dict] = {}     # those threads
+        self.reading: set[int] = set()          # tapes whose own thread has something to do
         super().__init__(_Selector(self))
         self._thread = threading.get_ident()
 
     def time(self) -> float:
         return self.now
+
+    def busy(self) -> bool:
+        return self.at_work > 0 or bool(self.reading)
 
     def wall(self) -> float:
         return self.now + self._ahead
@@ -137,6 +143,15 @@ class _Datetime(datetime.datetime, metaclass=_AnyDatetime):
         return datetime.datetime.fromtimestamp(time.time(), tz)
 
 
+def _defaults() -> list:
+    """Where a dataclass of ours holds a clock itself: ``field(default_factory=time.monotonic)``."""
+    return [cell for name, m in list(sys.modules.items()) if name.startswith(("backend.", "alice_speaking."))
+            for cls in list(vars(m).values())
+            if isinstance(cls, type) and dataclasses.is_dataclass(cls)
+            for cell in getattr(cls.__init__, "__closure__", None) or ()
+            if cell.cell_contents in (_real_monotonic, _real_time)]
+
+
 @contextlib.contextmanager
 def _clock(loop: Loop):
     # The status page's stamps in the chat: ``from datetime import datetime`` there.
@@ -147,14 +162,19 @@ def _clock(loop: Loop):
            "localtime": lambda t=None: was["localtime"](loop.wall() if t is None else t),
            "gmtime": lambda t=None: was["gmtime"](loop.wall() if t is None else t),
            "strftime": lambda f, t=None: was["strftime"](f, time.localtime() if t is None else t)}
+    held = [(cell, cell.cell_contents) for cell in _defaults()]
     for name, f in now.items():
         setattr(time, name, f)
+    for cell, f in held:
+        cell.cell_contents = loop.time if f is _real_monotonic else loop.wall
     for m in stamps:
         m.datetime = _Datetime
     try:
         yield
     finally:
         Loop._last = loop.now
+        for cell, f in held:
+            cell.cell_contents = f
         for m in stamps:
             m.datetime = datetime.datetime
         for name, f in was.items():
@@ -185,10 +205,65 @@ def _answers_count(cls, *names: str):
             setattr(cls, n, f)
 
 
+class _Asked(threading.Condition):
+    """What a tape's thread waits on until more of it is needed: only then is it idle.
+    (It waits without a limit, and holds the lock whenever it begins to.)"""
+
+    def __init__(self, loop: Loop, tape: object) -> None:
+        super().__init__()
+        self._loop, self._tape = loop, id(tape)
+        loop.reading.add(self._tape)
+
+    def wait(self, timeout=None):
+        self.rest()
+        return super().wait(timeout)
+
+    def notify(self, n=1):
+        if self._tape is not None:
+            self._loop.reading.add(self._tape)
+        super().notify(n)
+
+    def rest(self, *, over: bool = False) -> None:
+        self._loop.reading.discard(self._tape)
+        if over:
+            self._tape = None
+        with contextlib.suppress(RuntimeError):                 # the loop is gone
+            self._loop.call_soon_threadsafe(lambda: None)       # it looks at the clock again
+
+
+@contextlib.contextmanager
+def _tapes_count(loop: Loop):
+    """While a book or a sound is being read (backend/playing/tape.py), something is at work."""
+    from backend.playing.tape import Tape
+
+    opened, read = Tape.open, Tape._read
+
+    def open_(self):
+        self._cond = _Asked(loop, self)
+        try:
+            return opened(self)
+        except BaseException:
+            self._cond.rest(over=True)
+            raise
+
+    def read_(self):
+        try:
+            read(self)
+        finally:
+            with self._cond:
+                self._cond.rest(over=True)
+    Tape.open, Tape._read = open_, read_
+    try:
+        yield
+    finally:
+        Tape.open, Tape._read = opened, read
+
+
 def run(coro, limit: float = 60):
     """``coro``, for at most ``limit`` simulated seconds."""
     from backend.calls.turns import Turns
 
     with asyncio.Runner(loop_factory=Loop) as runner:
-        with _clock(runner.get_loop()), _answers_count(Turns, "_ask", "close"):
+        loop = runner.get_loop()
+        with _clock(loop), _answers_count(Turns, "_ask", "close"), _tapes_count(loop):
             return runner.run(asyncio.wait_for(coro, limit))
