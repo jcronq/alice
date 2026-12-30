@@ -73,6 +73,20 @@ def test_only_that_word_changes(text, sounds):
     assert by_context.phonemes(text, lambda t: espeak(t).replace(" red ", " ɹˈɛd ")) == sounds
 
 
+@pytest.mark.parametrize("text, readings", [
+    ("and you don't get to read it", ["now"]),                      # heard as "red" on 2026-12-30: "get" misled eSpeak
+    ("You never got to read it last night.", ["now"]),
+    ("ready to read", ["now"]),
+    ("I'll read it", ["now"]),
+    ("I read it yesterday", ["past"]),
+    ("have you read it", ["past"]),
+    ("It has to be read.", ["past"]),
+    ("He forgot to read it, so I read it to him.", ["now", "past"]),
+])
+def test_read(text, readings):
+    assert reading(text, "read") == readings
+
+
 def test_what_is_right_already_stays_to_the_letter():
     """Also with a lighter stress, and with the r that leads over to the next word."""
     assert by_context.phonemes("I wound up here.", lambda t: "aɪ wˌaʊnd ˌʌp hˈɪɹ.") == "aɪ wˌaʊnd ˌʌp hˈɪɹ."
