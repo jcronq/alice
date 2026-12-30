@@ -15,7 +15,7 @@
   const MAX_TOP_PAGES = 4;
   const TITLES = { chat: "Chat", tasks: "Tasks", activity: "Activity", about: "About you",
                    review: "Review", config: "Config", services: "Services", inference: "Inference",
-                   models: "Models", "model-notes": "Model notes", credentials: "Credentials", account: "Profile" };
+                   models: "Models", "model-notes": "Model notes", credentials: "Credentials", account: "Profile", secrets: "Secrets" };
   // Review pages in the menu: so many of each kind at first, then more on request.
   const REVIEWS_SHOWN = 5, REVIEWS_STEP = 20;
   const NO_REVIEWS = { waiting: [], done: [], done_total: 0 };
@@ -687,7 +687,7 @@
     markActivePage();
     if (TITLES[name]) $("#mobileTitle").textContent = TITLES[name];
     document.body.dataset.tab = name;
-    const sys = ["config", "services", "inference", "models", "credentials", "account", "about", "model-notes"].includes(name);
+    const sys = ["config", "services", "inference", "models", "credentials", "account", "about", "model-notes", "secrets"].includes(name);
     $("#profileBtn")?.classList.toggle("active", sys);
     if (name === "tasks") loadTasks();
     if (owner) syncActivityPolling();

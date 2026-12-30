@@ -256,6 +256,7 @@ PUBLIC_PATHS = frozenset(
         "/model_notes.js",   # the code only; the notes are behind /api/nav/
         "/connection.js",
         "/account.js",
+        "/secrets.js",   # the code only; the list is behind /api/secrets
         "/voice_config.js",
         "/pi_models_form.js",
         "/inference_cache.js",
@@ -682,6 +683,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         return json.loads(f.read_text())
 
     for name, ctype in (
+        ("secrets.js", "application/javascript"),
         ("login.js", "application/javascript"),
         ("passkey.js", "application/javascript"),
         ("account.js", "application/javascript"),
@@ -853,6 +855,44 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
 
     # ---- passkey login (public, rate-limited) ----
 
+    async def accept_passkey(
+        request: Request, ip: str, pool: _Challenges, kind: str, only: str | None = None
+    ) -> tuple[Any, str]:
+        """Check the answer to a challenge from ``pool``: whose passkey it is,
+        and the address it is for. ``only``: nobody else's will do."""
+        wa = _webauthn()
+        from webauthn.helpers import base64url_to_bytes  # noqa: PLC0415
+
+        rp_id, origin = passkey_rp(request)
+        cred = await request.json()
+        if not isinstance(cred, dict):
+            raise HTTPException(status_code=400, detail="credential required")
+        challenge = _challenge_of(cred)
+        found = _find_credential(m, cred.get("id"), rp_id)
+        p, store, stored = found if found is not None else (None, None, None)
+        if stored is None or (only is not None and p.id != only) or not pool.take(challenge, kind, rp_id):
+            LIMITER.fail(ip, global_cap=False)
+            raise HTTPException(status_code=401, detail="passkey not accepted")
+        try:
+            v = wa.verify_authentication_response(
+                credential=cred,
+                expected_challenge=base64url_to_bytes(challenge),
+                expected_rp_id=rp_id,
+                expected_origin=origin,
+                credential_public_key=base64url_to_bytes(stored["public_key"]),
+                credential_current_sign_count=int(stored.get("sign_count") or 0),
+                require_user_verification=True,
+            )
+        except Exception as e:
+            m.log.warning("passkey login rejected: %s", type(e).__name__)
+            LIMITER.fail(ip, global_cap=False)
+            raise HTTPException(status_code=401, detail="passkey not accepted")
+        stored["sign_count"] = v.new_sign_count
+        stored["last_used"] = _now_iso()
+        write_private_json(passkeys_file(p), store)
+        LIMITER.success(ip)
+        return p, rp_id
+
     @app.post("/login/passkey/options")
     async def passkey_login_options(request: Request) -> Response:
         LIMITER.guard(request, global_cap=False)
@@ -878,38 +918,62 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
     @app.post("/login/passkey/verify")
     async def passkey_login_verify(request: Request) -> Response:
         ip = LIMITER.guard(request, global_cap=False)
-        wa = _webauthn()
-        from webauthn.helpers import base64url_to_bytes  # noqa: PLC0415
-
-        rp_id, origin = passkey_rp(request)
-        cred = await request.json()
-        if not isinstance(cred, dict):
-            raise HTTPException(status_code=400, detail="credential required")
-        challenge = _challenge_of(cred)
-        found = _find_credential(m, cred.get("id"), rp_id)
-        p, store, stored = found if found is not None else (None, None, None)
-        if stored is None or not CHALLENGES.login.take(challenge, "login", rp_id):
-            LIMITER.fail(ip, global_cap=False)
-            raise HTTPException(status_code=401, detail="passkey not accepted")
-        try:
-            v = wa.verify_authentication_response(
-                credential=cred,
-                expected_challenge=base64url_to_bytes(challenge),
-                expected_rp_id=rp_id,
-                expected_origin=origin,
-                credential_public_key=base64url_to_bytes(stored["public_key"]),
-                credential_current_sign_count=int(stored.get("sign_count") or 0),
-                require_user_verification=True,
-            )
-        except Exception as e:
-            m.log.warning("passkey login rejected: %s", type(e).__name__)
-            LIMITER.fail(ip, global_cap=False)
-            raise HTTPException(status_code=401, detail="passkey not accepted")
-        stored["sign_count"] = v.new_sign_count
-        stored["last_used"] = _now_iso()
-        write_private_json(passkeys_file(p), store)
-        LIMITER.success(ip)
+        p, rp_id = await accept_passkey(request, ip, CHALLENGES.login, "login")
         resp = JSONResponse({"ok": True, "redirect": "/"})
         m._issue_session(request, resp, m._load_auth_for(p), p, auth_at=time.time())
         m.log.info("passkey login ok: %s (%s)", p.id, rp_id)
         return resp
+
+    # ---- the same proof again, without signing out (require_fresh) ----
+
+    @app.post("/api/account/fresh/options")
+    async def fresh_options(request: Request, s: dict[str, Any] = Depends(require_session)) -> Response:
+        wa = _webauthn()
+        from webauthn.helpers import base64url_to_bytes, bytes_to_base64url  # noqa: PLC0415
+        from webauthn.helpers.structs import (  # noqa: PLC0415
+            PublicKeyCredentialDescriptor,
+            UserVerificationRequirement,
+        )
+
+        rp_id, _origin = passkey_rp(request)
+        p = m._session_principal(s)
+        creds = [c for c in load_passkeys(p)["credentials"] if c.get("rp_id") == rp_id]
+        if not creds:
+            raise HTTPException(status_code=404, detail="no passkey registered for this address")
+        opts = wa.generate_authentication_options(
+            rp_id=rp_id,
+            allow_credentials=[PublicKeyCredentialDescriptor(id=base64url_to_bytes(c["id"])) for c in creds],
+            user_verification=UserVerificationRequirement.REQUIRED,
+        )
+        CHALLENGES.register.add(bytes_to_base64url(opts.challenge), f"fresh:{p.id}", rp_id)
+        return Response(wa.options_to_json(opts), media_type="application/json")
+
+    def renewed(request: Request, p: Any) -> Response:
+        resp = JSONResponse({"ok": True, "fresh_for": FRESH_AUTH_S})
+        m._issue_session(request, resp, m._load_auth_for(p), p, auth_at=time.time())
+        return resp
+
+    @app.post("/api/account/fresh/verify")
+    async def fresh_verify(request: Request, s: dict[str, Any] = Depends(require_session)) -> Response:
+        ip = LIMITER.guard(request, global_cap=False)
+        p = m._session_principal(s)
+        await accept_passkey(request, ip, CHALLENGES.register, f"fresh:{p.id}", only=p.id)
+        return renewed(request, p)
+
+    @app.post("/api/account/fresh/password")
+    async def fresh_password(request: Request, s: dict[str, Any] = Depends(require_session)) -> Response:
+        if m.passkey_only():
+            raise HTTPException(status_code=403, detail="password sign-in is off: passkeys only")
+        ip = LIMITER.guard(request, global_cap=False)
+        p = m._session_principal(s)
+        key = guard_principal(p.id)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not m._password_ok(m._load_auth_for(p), str(body.get("password") or "")):
+            LIMITER.fail(ip, global_cap=False)
+            PRINCIPAL_LIMITER.fail(key, global_cap=False)
+            raise HTTPException(status_code=403, detail="wrong password")
+        LIMITER.success(ip)
+        return renewed(request, p)

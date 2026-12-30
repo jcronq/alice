@@ -62,6 +62,7 @@
         <div class="usage-sub dim" id="usageSub"></div>
       </div>
       <button class="menu-item tab" role="menuitem" data-tab="account">Profile &amp; sign-in</button>
+      <button class="menu-item tab" role="menuitem" data-tab="secrets" data-owner-only>Secrets <span class="dim">keys · passwords</span></button>
       <button class="menu-item tab" role="menuitem" data-tab="about">What Alice knows about you</button>
       <button class="menu-item tab" role="menuitem" data-tab="model-notes" data-owner-only>Model notes <span class="dim">what we've tried</span></button>
       <button class="menu-item menu-chat-only" role="menuitem" id="clearChatBtn">Clear chat view <span class="dim">hide older messages</span></button>
@@ -504,6 +505,37 @@
     </div>
   </section>
 
+  <!-- SECRETS — keys and passwords for the server (secrets.js); values go in, never out -->
+  <section class="tab-panel" data-panel="secrets">
+    <div class="nav-panel sec-page">
+      <header class="panel-head"><h2>Secrets</h2>
+        <p class="muted">Keys and passwords for Alice's server. They go straight into a locked file there. Alice is told the name, not the value, and this page can't show it again.</p></header>
+      <form id="secForm" class="sec-form" autocomplete="off">
+        <label for="secName">Name</label>
+        <input type="text" id="secName" list="secNames" placeholder="github-token" maxlength="64" required
+          autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true">
+        <datalist id="secNames"></datalist>
+        <div class="sec-row"><label for="secValue">Value</label><span class="sec-tools">
+          <button type="button" class="btn-link" id="secPaste">Paste</button>
+          <button type="button" class="btn-link" id="secShow" aria-pressed="false">Show</button></span></div>
+        <textarea id="secValue" class="code sec-hidden" rows="4" required
+          autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-gramm="false"></textarea>
+        <button type="submit" class="btn-primary" id="secSave">Save</button>
+      </form>
+      <div class="sec-ask" id="secAsk" role="alertdialog" aria-labelledby="secAskText" hidden>
+        <p id="secAskText"></p>
+        <input type="password" id="secPassword" aria-label="Your password" placeholder="Your password" autocomplete="current-password" hidden>
+        <div class="modal-actions">
+          <button type="button" class="btn-link" id="secNo">Cancel</button>
+          <button type="button" class="btn-primary" id="secYes">OK</button>
+        </div>
+      </div>
+      <p id="secMsg" class="account-msg" role="status" hidden></p>
+      <h3 class="group-head">On the server <span class="count" id="secCount"></span></h3>
+      <ul class="sec-list" id="secList"></ul>
+    </div>
+  </section>
+
   <!-- ABOUT — what Alice knows about you (vault person note, read-only) -->
   <section class="tab-panel" data-panel="about">
     <div class="nav-panel">
@@ -587,6 +619,7 @@
 <script src="/inference_cache.js"></script>
 <script src="/passkey.js"></script>
 <script src="/account.js"></script>
+<script src="/secrets.js"></script>
 <script src="/push.js"></script>
 <script type="module" src="/voice_config.js"></script>
 <!-- Shared <alice-chat> web component — mounted at /shared/alice-chat

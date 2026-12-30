@@ -187,6 +187,7 @@ declare -A SERVED=(
   [/login.js]=apps/alice-console/frontend/login.js
   [/passkey.js]=apps/alice-console/frontend/passkey.js
   [/account.js]=apps/alice-console/frontend/account.js
+  [/secrets.js]=apps/alice-console/frontend/secrets.js
   [/push.js]=apps/alice-console/frontend/push.js
   [/sw.js]=apps/alice-console/frontend/sw.js
   [/voice_config.js]=apps/alice-console/frontend/voice_config.js
