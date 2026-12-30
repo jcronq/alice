@@ -1,0 +1,575 @@
+"""Books, music and sounds in a conversation (apps/alice-console/backend/playing).
+
+A real web socket or phone line, the real engine and the real decoder. The files are made
+here: a tone whose pitch says which second of the book it is.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import wave
+from pathlib import Path
+
+import pytest
+
+np = pytest.importorskip("numpy")
+av = pytest.importorskip("av")
+pytest.importorskip("websockets")
+
+from tests.test_alice_console_calls import (  # noqa: E402,F401
+    KATES, POLICY, ROBIN, ROBINS, enrolled, hears, house, no_fillers, run, session, tone, until, voice, words)
+from tests.test_console_conversation import Desk  # noqa: E402
+
+from backend.calls.audio import RATE  # noqa: E402
+from backend.conversation import waiting  # noqa: E402
+from backend.playing import player as player_module  # noqa: E402
+from backend.playing.library import Library  # noqa: E402
+from backend.playing.places import Places, Said  # noqa: E402
+from backend.playing.tape import Tape  # noqa: E402
+from backend.playing.words import Wish, understand  # noqa: E402
+
+SECONDS = 40
+
+
+def steps(secs=SECONDS, first=0, rate=RATE):
+    """A tone of 400 Hz in the first second, 450 in the next, and so on."""
+    hz = np.repeat(400 + 50 * (first + np.arange(secs)), rate)
+    return (0.2 * 32767 * np.sin(2 * np.pi * np.cumsum(hz) / rate)).astype("<i2")
+
+
+def second(x, rate=24000):
+    """Which second is it?"""
+    x = np.asarray(x, "float64")
+    f = np.abs(np.fft.rfft(x * np.hanning(len(x)), 1 << 16))
+    return (np.argmax(f) * rate / (1 << 16) - 400) / 50
+
+
+def save(path: Path, x, rate=RATE, codec="pcm_s16le", **meta):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if codec == "pcm_s16le":
+        with wave.open(str(path), "wb") as w:
+            w.setparams((1, 2, rate, 0, "NONE", ""))
+            w.writeframes(x.tobytes())
+        return path
+    with av.open(str(path), "w", format={"mp3": "mp3", "aac": "ipod", "flac": "flac"}[codec]) as box:
+        box.metadata.update(meta)
+        s = box.add_stream(codec, rate=rate, layout="mono")
+        s.codec_context.open()
+        fit = av.AudioResampler(format=s.format, layout="mono", rate=rate, frame_size=s.codec_context.frame_size or None)
+        for i in range(0, len(x), rate):
+            f = av.AudioFrame.from_ndarray(x[None, i:i + rate], format="s16", layout="mono")
+            f.sample_rate, f.pts = rate, i
+            for y in fit.resample(f):
+                box.mux(s.encode(y))
+        for y in fit.resample(None):
+            box.mux(s.encode(y))
+        box.mux(s.encode(None))
+    return path
+
+
+@pytest.fixture
+def media(tmp_path):
+    m = tmp_path / "media"
+    save(m / "books/Ann Author - The Long Walk/The Long Walk.wav", steps())
+    for n in (1, 2, 10):
+        save(m / f"books/Bo Writer/Short Days/Chapter {n}.wav", steps(4, first=n))
+    save(m / "music/Quiet Songs/01 Rain.wav", steps(20))
+    save(m / "music/Quiet Songs/02 Snow.wav", steps(20))
+    for n in range(3):
+        save(m / f"sounds/hm/hm {n}.wav", steps(1, first=4 * n)[:RATE * 2 // 5])
+    save(m / "secret/diary.wav", steps(2))
+    (m / "books/notes.txt").write_text("no sound")
+    (m / "books/way out.wav").symlink_to(m / "secret/diary.wav")
+    (m / "books/away").symlink_to(m / "secret")
+    return m
+
+
+def folders(m):
+    return {"books": [str(m / "books")], "music": [str(m / "music")], "sounds": [str(m / "sounds")]}
+
+
+def allow(h, m, people=("robin",)):
+    p = json.loads((h.folder / "policy.json").read_text())
+    h.policy({**p, "folders": folders(m), "people": [{**x, "audio": x["id"] in people} for x in p["people"]]})
+
+
+async def desk_with(d, m, **hello):
+    allow(d.h, m)
+    await until(lambda: d.h.bridge.library is not None and d.h.bridge.person_of(None).audio)
+    return await d.client(**hello)
+
+
+async def ask(h, **req):
+    got, _ = await h.request(**{"op": "audio", "person": "robin", "live": True, "at": "", **req})
+    return got
+
+
+def now(c, secs=0.3):
+    """Which second of the file is heard at the client."""
+    return second(np.frombuffer(bytes(c.heard[-int(24000 * secs) * 2:]), "<i2"))
+
+
+# ── which files ──
+
+
+def test_only_what_lies_in_the_folders(media):
+    lib = Library(folders(media))
+    ids = lib.names()
+    assert ids == ["books/Ann Author - The Long Walk", "books/Bo Writer/Short Days", "music/Quiet Songs",
+                   "music/Quiet Songs/01 Rain.wav", "music/Quiet Songs/02 Snow.wav",
+                   "sounds/hm", "sounds/hm/hm 0.wav", "sounds/hm/hm 1.wav", "sounds/hm/hm 2.wav"]
+    assert [f.stem for f in lib.get("books/Bo Writer/Short Days").files] == ["Chapter 1", "Chapter 2", "Chapter 10"]
+    for bad in ("../secret/diary.wav", "books/../secret/diary.wav", str(media / "secret/diary.wav"), "/etc/passwd",
+                "books/way out.wav", "books/away/diary.wav", "books/notes.txt", ""):
+        assert lib.get(bad) is None, bad
+        assert all(i.id in ids for i in lib.find(bad))
+    assert lib.pick("the long walk")[0].id.endswith("Long Walk")
+    assert lib.pick("quiet songs")[0].id == "music/Quiet Songs"
+    assert lib.pick("snow")[0].title == "02 Snow"
+    assert lib.pick("something else")[1] == []
+    assert lib.pick("the long goodbye") == (None, [lib.get("books/Ann Author - The Long Walk")])      # half of it: ask
+    # Swapped for a link after it was found:
+    song = lib.get("music/Quiet Songs/01 Rain.wav")
+    song.files[0].unlink()
+    song.files[0].symlink_to(media / "secret/diary.wav")
+    with pytest.raises(PermissionError):
+        song.file(0)
+
+
+def test_a_playlist_is_no_sound(tmp_path):
+    good = save(tmp_path / "good.wav", steps(1))
+    bad = tmp_path / "bad.mp3"
+    for text in (f"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nfile://{good}\n#EXT-X-ENDLIST\n",
+                 f"ffconcat version 1.0\nfile '{good}'\n"):
+        bad.write_text(text)
+        with pytest.raises(Exception):
+            Tape(bad).open()
+
+
+@pytest.mark.parametrize("name,codec,rate", [("a.wav", "pcm_s16le", 44100), ("a.mp3", "mp3", 44100), ("a.m4b", "aac", 44100),
+                                             ("a.flac", "flac", 48000)])
+def test_any_place_in_a_file(tmp_path, name, codec, rate):
+    t = Tape(save(tmp_path / name, steps(rate=rate), rate, codec)).open()
+    try:
+        assert abs(t.duration - SECONDS) < 0.2
+        for at in (0.5, 33.5, 12.5, 12.1, 38.5):
+            i, end = int(at * RATE), time.monotonic() + 5
+            while len(x := t.take(i, RATE // 5)) < RATE // 5:
+                assert time.monotonic() < end
+                time.sleep(0.01)
+            assert int(at) - 0.3 < second(x, RATE) < int(at) + 0.3
+        t.take(int(39.5 * RATE), 1)
+        while not t.over(41 * RATE):
+            time.sleep(0.01)
+    finally:
+        t.close()
+
+
+# ── what they say ──
+
+
+@pytest.mark.parametrize("text,wish", [
+    ("Go on.", Wish("resume")), ("Okay, go on with the book, please.", Wish("resume")), ("Alice, continue.", Wish("resume")),
+    ("Keep reading", Wish("resume")), ("Alright, you can play the audiobook again.", Wish("resume")),
+    ("Pause.", Wish("pause")), ("Stop the music.", Wish("pause")), ("pause the book for a moment", Wish("pause")),
+    ("Go back thirty seconds.", Wish("seek", by_s=-30)), ("go back a bit", Wish("seek", by_s=-30)), ("Rewind 2 minutes", Wish("seek", by_s=-120)),
+    ("skip ahead a minute and a half", Wish("seek", by_s=90)), ("skip forward twenty five seconds", Wish("seek", by_s=25)),
+    ("Next chapter.", Wish("seek", chapter=1)), ("Skip to the next chapter, please", Wish("seek", chapter=1)),
+    ("previous chapter", Wish("seek", chapter=-1)), ("Start this chapter over", Wish("seek", chapter=0)),
+    ("Yes.", None), ("Go on a diet", None), ("Can you go on and tell me about the garage?", None), ("Don't go on.", None),
+    ("Not yet, go on later", None), ("Stop at the store", None), ("Did he play the piano?", None), ("What happens in the next chapter?", None),
+    ("Play something by Bach", None), ("go back home", None), ("skip", None), ("What is the book called?", None)])
+def test_what_counts_as_a_wish(text, wish):
+    assert understand(text, near=True) == wish
+
+
+def test_go_on_may_mean_her():
+    assert understand("Go on.", near=False) is None and understand("Stop.", near=False) is None
+    assert understand("Go on with the book.", near=False) == Wish("resume")
+    assert understand("Yes, please.", near=True, she_said="Shall I go on with the book?") == Wish("resume")
+    assert understand("Yes.", near=True, she_said="Do you want to continue the book? Or is the garage more urgent?") is None
+
+
+# ── in a conversation ──
+
+
+@pytest.mark.parametrize("client", ["mixed", "own"])
+def test_he_speaks_and_it_stops_until_he_says_go_on(house, hears, no_fillers, media, client):  # noqa: F811
+    async def go():
+        house.reply = "It was the uncle."
+        async with Desk(house) as d:
+            c = await desk_with(d, media, player=client == "own")
+            t = FilePlayer(c) if client == "own" else None
+            got = await ask(d.h, do="play", what="long walk")
+            assert got["ok"] and "The Long Walk" in got["now"]
+            p = d.talk().player
+            await until(lambda: p.playing and p._now > 3 * RATE)
+            if not t:
+                assert 1.5 < now(c) < 4
+            hears("who was that man")
+            c.say(words("who was that man")[::3].tobytes())
+            began = time.monotonic()
+            await until(lambda: not p.playing)
+            assert time.monotonic() - began < 0.6
+            at = p._at
+            await until(lambda: d.h.posts)
+            assert d.h.posts[0][0] == "who was that man" and "is paused" in d.h.about[0]["audio"]
+            await until(lambda: d.talk()._speaking)
+            await until(lambda: not d.talk()._busy)
+            await asyncio.sleep(3)                               # her answer is over, and it doesn't begin again
+            assert not p.playing and not c.loud and abs(p._at - at) < RATE * 0.3
+            at = p._at
+            hears("okay go on")
+            c.say(words("okay go on")[::3].tobytes())
+            await until(lambda: p.playing and d.talk().sound.rolling)
+            assert abs(p._audio._tape_sent - at) < RATE or t
+            await asyncio.sleep(0.8)
+            assert at < p._now < at + 2 * RATE
+            if t:
+                assert t.did[:3] == ["load", "volume", "play"] and t.at0 == pytest.approx(at / RATE, abs=0.01)
+            else:
+                assert at / RATE - 1.2 < now(c, 0.2) < at / RATE + 1.5
+            assert len(d.h.posts) == 1                           # that was no message for her
+            await c.tell(type="stop")
+            await until(lambda: not p.playing)
+            await asyncio.sleep(0.5)
+            assert not c.loud
+
+    run(go())
+
+
+class FilePlayer:
+    """A client that plays files itself."""
+
+    def __init__(self, c):
+        self.c, self.did, self.at0, self.since, self.id = c, [], 0.0, None, ""
+        c.on_player = self.on
+
+    @property
+    def at(self):
+        return self.at0 + (time.monotonic() - self.since if self.since else 0)
+
+    async def on(self, d):
+        if d["op"] == "load":
+            self.did, self.id, self.at0, self.since, self.url = [], d["id"], d["at_ms"] / 1000, None, d["url"]
+        self.did.append(d["op"])
+        if d["op"] == "play":
+            self.since = time.monotonic()
+        if d["op"] == "pause":
+            self.at0, self.since = self.at, None
+        if d["op"] in ("play", "pause"):
+            await self.c.tell(type="player", id=self.id, state="playing" if self.since else "paused", at_ms=int(self.at * 1000))
+
+
+def test_the_file_goes_to_whom_it_is_played_and_to_nobody_else(house, media):  # noqa: F811
+    import urllib.error
+    import urllib.request
+
+    async def go():
+        async with Desk(house) as d:
+            c = await desk_with(d, media, player=True)
+            t = FilePlayer(c)
+            assert (await ask(d.h, do="play", what="long walk"))["ok"]
+            await until(lambda: "play" in t.did)
+            await d.client("sam")
+
+            def get(url, who="robin", **headers):
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{d.port}{url}?who={who}", headers=headers)) as r:
+                        return r.status, r.read()
+                except urllib.error.HTTPError as e:
+                    return e.code, b""
+
+            whole = (media / "books/Ann Author - The Long Walk/The Long Walk.wav").read_bytes()
+            assert await asyncio.to_thread(get, t.url) == (200, whole)
+            assert await asyncio.to_thread(lambda: get(t.url, Range="bytes=100-199")) == (206, whole[100:200])
+            assert (await asyncio.to_thread(get, t.url, "sam"))[0] == 404
+            assert (await asyncio.to_thread(get, t.url[:-3] + "abc"))[0] == 404
+            t.at0, t.since = 7.0, None                           # its system took the sound
+            await c.tell(type="player", id=t.id, state="paused", at_ms=7000)
+            p = d.talk().player
+            await until(lambda: not p.playing and p._at == 7 * RATE)
+
+    run(go())
+
+
+def test_the_place_holds_on_another_device_and_for_each_person(house, hears, no_fillers, media):  # noqa: F811
+    async def go():
+        async with Desk(house) as d:
+            c = await desk_with(d, media)
+            assert (await ask(d.h, do="play", what="short days"))["ok"]
+            p = d.talk().player
+            await until(lambda: p.playing and p.n == 1 and p._now > RATE)       # over the end of a file
+            await c.drop()
+            await until(lambda: not p.playing)                   # the line is gone
+            at = p._at
+            b = await d.client()                                 # another device
+            q = d.talk().player
+            assert q is not p
+            await until(lambda: q.item is not None)
+            assert (q.n, q._at) == (1, pytest.approx(at, abs=RATE // 100)) and not q.playing
+            await asyncio.sleep(1)
+            assert not q.playing and not b.loud
+            hears("go on")                                       # that could be about anything
+            b.say(words("go on")[::3].tobytes())
+            await until(lambda: d.h.posts)
+            assert not q.playing
+            await until(lambda: not d.talk()._busy and b.states[-1] == "listening")
+            hears("go on with the book")
+            b.say(words("go on with the book")[::3].tobytes())
+            await until(lambda: q.playing and q._audio.rolling)
+            assert q.n == 1
+            q.pause()
+            assert (await ask(d.h, do="seek", by_s=-600))["ok"] and (q.n, q._from) == (0, 0)
+            assert "Chapter 10" in (await ask(d.h, do="seek", chapter="10"))["now"]
+            assert (await ask(d.h, do="seek", chapter="44"))["error"] == "no_chapter"
+            q.pause()
+            player_module._notes.submit(lambda: None).result()
+            assert Places(player_module.folder(), "robin").get(q.item.id)["file"] == 2
+            assert Places(player_module.folder(), "sam").get(q.item.id) == {}
+
+    run(go())
+
+
+def test_who_may_start_it_and_when(house, hears, no_fillers, media):  # noqa: F811
+    async def go():
+        house.reply = ""
+        async with Desk(house) as d:
+            c = await desk_with(d, media)
+            await d.client("sam")
+            assert (await ask(d.h, do="play", what="walk", person="sam"))["error"] == "off"
+            assert (await ask(d.h, do="play", what="walk", person="kim"))["error"] == "no_conversation"
+            assert (await ask(d.h, do="play", what="walk", live=False))["error"] == "not_asked"      # a job that is done
+            assert (await ask(d.h, do="play", what="../secret/diary.wav"))["error"] == "not_found"
+            hears("play the long walk")
+            c.say(words("play the long walk")[::3].tobytes())
+            await until(lambda: d.h.posts)
+            first = d.h.at
+            await until(lambda: first in d.talk()._ours)
+            assert (await ask(d.h, do="play", what="long walk", at=first))["ok"]
+            p = d.talk().player
+            await until(lambda: p.playing and p._audio.rolling)
+            await asyncio.sleep(2.5)                             # a tone without a pause counts as the room's own noise
+            hears("no wait what time is it")
+            c.say(words("no wait what time is it")[::3].tobytes())
+            await until(lambda: len(d.h.posts) == 2)
+            # She comes to it only now.
+            assert (await ask(d.h, do="resume", at=first))["error"] == "spoke_again" and not p.playing
+            await c.tell(type="echo", on=False)
+            await until(lambda: d.talk().sound.echoes)
+            assert (await ask(d.h, do="resume", at=d.h.at))["error"] == "echo"
+
+    run(go())
+
+
+def test_she_speaks_and_it_is_turned_down(house, media):  # noqa: F811
+    async def go():
+        async with Desk(house) as d:
+            c = await desk_with(d, media)
+            assert (await ask(d.h, do="play", what="long walk"))["ok"]
+            talk = d.talk()
+            p = talk.player
+            await until(lambda: p.playing and p._now > RATE)
+            began, t = p._now, time.monotonic()
+            talk.say("x" * 200)                                  # 1.5 s of beep at 440 Hz
+            await until(lambda: talk._speaking)
+            await asyncio.sleep(1.2)
+            x = np.frombuffer(bytes(c.heard[-24000:]), "<i2").astype(float)
+            f = np.abs(np.fft.rfft(x * np.hanning(len(x)), 24000))
+            under = f[480:560].max() / f[430:451].max()
+            assert 0.05 < under < 0.5                            # both, and she is louder
+            await until(lambda: not talk._speaking)
+            await asyncio.sleep(0.8)
+            assert p.playing and abs((p._now - began) / RATE - (time.monotonic() - t)) < 0.7      # nothing lost or twice
+
+    run(go())
+
+
+def test_on_a_call(house, hears, no_fillers, media):  # noqa: F811
+    async def go():
+        async with house as h:
+            allow(h, media)
+            await until(lambda: h.bridge.library is not None)
+            h.reply = ""
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            assert (await ask(h, do="play", what="rain"))["ok"]
+            p = h.bridge.call.player
+            await until(lambda: p.playing and p._now > RATE and line.loud)
+            hears("what is this")
+            line.say(words("what is this"))
+            await until(lambda: not p.playing)
+            await asyncio.sleep(0.15)
+            assert not line.loud                                 # also what was written ahead
+            await until(lambda: h.posts)
+            await asyncio.sleep(1.5)
+            assert not line.loud
+            h.signal.end(7, "remote_hangup")
+            await h.over()
+
+    run(go())
+
+
+def test_no_spoilers(house, media, monkeypatch):  # noqa: F811
+    """Only what was read out is written down, and each knows it as far as they have come."""
+    monkeypatch.setattr(player_module, "STRETCH_S", 2.0)
+    monkeypatch.setattr(player_module, "CUT_S", 0.5)
+
+    async def go():
+        async with Desk(house) as d:
+            await desk_with(d, media)
+            assert (await ask(d.h, do="play", what="long walk"))["ok"]
+            p = d.talk().player
+            await until(lambda: p._now > 5 * RATE)
+            p.pause()
+            at = p._at / RATE
+            await until(lambda: p._said._parts and p._said._parts[-1][2] == pytest.approx(at, abs=0.05))
+            got = await ask(d.h, do="text")
+            assert got["text"].startswith("[0 s] hello alice") and "is paused" in got["now"]
+            assert "hello alice" in p.lately()
+            # Somebody else has heard all of it.
+            Said(player_module.folder(), p.item.id).add(0, 20, 30, "the butler did it")
+            p._said = Said(player_module.folder(), p.item.id)
+            assert "butler" not in (await ask(d.h, do="text", what="butler"))["text"] + p.lately()
+            p._reached = (0, 31.0)
+            assert "butler did it" in (await ask(d.h, do="text", what="butler"))["text"]
+
+    run(go())
+
+
+def test_somebody_elses_go_on_doesnt_count(house, enrolled, hears, no_fillers, media):  # noqa: F811
+    async def go():
+        house.reply = ""
+        async with Desk(house) as d:
+            c = await desk_with(d, media)
+            await ask(d.h, do="play", what="long walk")
+            p = d.talk().player
+            await until(lambda: p.playing and p._now > RATE)
+            hears("go on with the book please alice")
+            c.say(tone(2.0, KATES)[::3].tobytes())
+            await until(lambda: d.h.posts)
+            assert not p.playing
+            await until(lambda: not d.talk()._turns.hearing)
+            c.say(tone(2.0, ROBINS)[::3].tobytes())
+            await until(lambda: p.playing)
+            assert len(d.h.posts) == 1
+
+    run(go())
+
+
+def test_off_there_is_nothing(house):  # noqa: F811
+    async def go():
+        async with Desk(house) as d:
+            await d.client()
+            assert (await ask(d.h, do="play", what="x"))["error"] == "off"
+            assert d.talk().player.line() == "" and not player_module.folder().exists()
+
+    assert all("audio" not in p for p in POLICY["people"])
+    run(go())
+
+
+@pytest.mark.parametrize("client", ["mixed", "own"])
+def test_going_through_short_sounds(house, hears, no_fillers, media, client):  # noqa: F811
+    async def go():
+        house.reply = ""
+        async with Desk(house) as d:
+            c = await desk_with(d, media, player=client == "own")
+            talk = d.talk()
+            p = talk.player
+
+            async def heard(what):
+                """What the client plays meanwhile: (when, how long, which second) of each sound."""
+                c.heard.clear()
+                got = await what()
+                await until(lambda: p._short_task is not None and p._short_task.done())
+                await asyncio.sleep(0.5)
+                x = np.abs(np.frombuffer(bytes(c.heard), "<i2").astype(float))
+                on = np.flatnonzero(np.convolve(x, np.ones(48) / 48, "same") > 100)
+                parts = np.split(on, np.flatnonzero(np.diff(on) > 1200) + 1) if len(on) else []
+                raw = np.frombuffer(bytes(c.heard), "<i2")
+                return got, [(k[0] / 24000, len(k) / 24000, round(second(raw[k[0]:k[-1]])), np.abs(raw[k[0]:k[-1]]).max()) for k in parts]
+
+            t = time.monotonic()
+            got, one = await heard(lambda: ask(d.h, do="play", sounds=["sounds/hm/hm 1.wav"]))
+            assert got["ok"] and "hm 1.wav" in got["now"]
+            assert len(one) == 1 and one[0][0] < 0.6 and time.monotonic() - t < 2.5
+            assert one[0][1] == pytest.approx(0.4, abs=0.02) and one[0][2] == 4      # all of it…
+            assert one[0][3] == pytest.approx(0.2 * 32767, rel=0.02)                 # …and as loud as it is
+
+            hears("keep")                                        # at once after it: an answer
+            c.say(words("keep")[::3].tobytes())
+            await until(lambda: d.h.posts)
+            assert d.h.posts[0][0] == "keep" and "hm 1.wav" in d.h.about[0]["audio"]
+
+            async def two():
+                got = await ask(d.h, do="play", sounds=["hm 0", "hm 2"], gap_s=0.8)
+                await until(lambda: p.alone)
+                talk.say("x" * 100)                              # she waits with that
+                return got
+
+            got, both = await heard(two)
+            assert got["ok"] and [k[2] for k in both[:2]] == [0, 8]
+            assert both[1][0] - both[0][0] == pytest.approx(0.4 + 0.8, abs=0.12)
+            assert all(k[3] == pytest.approx(0.2 * 32767, rel=0.02) for k in both[:2])
+            await until(lambda: not talk._busy and not talk._turns.hearing)
+            await asyncio.sleep(0.5)
+
+            async def again():
+                was = p._short_task
+                hears("again")
+                c.say(words("play it")[::3].tobytes())
+                await until(lambda: p._short_task is not was)
+
+            hears("again")
+            _, more = await heard(again)
+            assert [k[2] for k in more[-2:]] == [0, 8] and len(d.h.posts) == 1       # nobody had to answer that
+            assert (await ask(d.h, do="play", sounds=["hm 0", "the long walk"]))["error"] == "not_found"
+
+    run(go())
+
+
+def test_a_book_keeps_its_place_while_sounds_are_played(house, no_fillers, media):  # noqa: F811
+    async def go():
+        async with Desk(house) as d:
+            await desk_with(d, media)
+            await ask(d.h, do="play", what="long walk")
+            p = d.talk().player
+            await until(lambda: p.playing and p._now > RATE)
+            assert (await ask(d.h, do="play", what="hm 2"))["ok"] and not p.playing
+            at = p._at
+            await until(lambda: p._short_task.done())
+            assert not p.playing and p._at == at
+            assert p.understand("go on", "", False) is None      # that means the next sound
+            assert p.understand("go on with the book", "", False) == Wish("resume")
+            assert (await ask(d.h, do="resume"))["ok"] and p._from == at
+
+    run(go())
+
+
+def test_while_she_waits_for_her_name(house, enrolled, hears, monkeypatch, media):  # noqa: F811
+    """What is said in the room stops the book and goes nowhere; "Alice, go on" is enough."""
+    monkeypatch.setattr(waiting, "after_s", lambda _p: (1.0, ("robin",)))
+
+    async def go():
+        async with Desk(house) as d:
+            c = await desk_with(d, media)
+            talk = d.talk()
+            await ask(d.h, do="play", what="long walk")
+            p = talk.player
+            await until(lambda: p.playing and p._now > RATE and talk.waiting)
+
+            async def they_say(text):
+                hears(text)
+                c.say(tone(2.4, ROBINS)[::3].tobytes())
+                await until(lambda: not c.mic)
+                await asyncio.sleep(2.0)
+
+            await they_say("did you lock the garage door tonight")
+            assert not p.playing
+            await they_say("go on")
+            assert not p.playing
+            await they_say("Alice go on with the book")
+            assert p.playing and talk.waiting and d.h.posts == []
+
+    run(go())

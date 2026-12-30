@@ -408,6 +408,7 @@ class SpeakingDaemon:
                 place_call=self._place_call if calls_on else None,
                 hang_up=self._calls.hang_up if calls_on else None,
                 learn_voice=self._calls.learn_voice if calls_on else None,
+                conversation_audio=self._conversation_audio if calls_module.audio_for(cfg.speaking)[0] else None,
             )
         )
 
@@ -1187,6 +1188,11 @@ class SpeakingDaemon:
                     self._turn_rang_them, self._turn_unanswered_ask = True, False
         self.events.emit("call_placed" if ok else "call_refused", person=person[:40], detail=detail)
         return ok, detail
+
+    async def _conversation_audio(self, **req: Any) -> dict[str, Any]:
+        if self._current_group_acl is not None:       # what they listen to is nobody else's business
+            return {"ok": False, "error": "not_theirs"}
+        return await self._calls.audio(**req)
 
     def _answered_by_ringing(self) -> bool:
         """Somebody wrote, and she calls them: no missed reply, and no 👍 needed."""

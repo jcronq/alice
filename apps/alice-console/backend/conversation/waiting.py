@@ -17,7 +17,7 @@ from typing import Any
 
 from .. import voice
 from ..calls.called import asks_whether_she_listens, meant, only_called
-from ..calls.private import surely_not
+from ..calls.private import somebody_else, surely_not
 from ..calls.session import Call
 
 log = logging.getLogger("alice-console.conversation")
@@ -106,6 +106,8 @@ class Waits(Call):
                 if meant(text := self._heard_text[1]):
                     self._wakes(text if asks_whether_she_listens(text) else "Alice")
                 self._heard_text = ("", "")
+            elif e["do"] == "send" and not self.ended and await self._only_for_the_player(e):
+                self._heard_text = ("", "")
             elif e["do"] == "send" and not self.ended:
                 if self._wakes(e["text"]):
                     self.wake()
@@ -113,6 +115,17 @@ class Waits(Call):
                 else:                          # nothing was said, as far as anybody is concerned
                     self._heard_text = ("", "")
                     await self._turns.ask("unsaid", turn=e["turn"])
+
+    async def _only_for_the_player(self, e: dict[str, Any]) -> bool:
+        """"Alice, go on": the book does, and she goes on waiting. That tells nobody anything, so it is no
+        matter if the voice can't be told. As ever, nothing of it is written down."""
+        wish = self.player.understand(e["text"], "", False) if meant(e["text"]) else None
+        if wish is None or somebody_else(self._voice, *self._for):
+            return False
+        self._voice, self.player.turn = "short", e["turn"]
+        await self._turns.ask("unsaid", turn=e["turn"])
+        self.player.obey(wish)
+        return True
 
     def _wakes(self, text: str) -> bool:
         text = text.partition(": ")[2] if self._voice == "multiple" else text

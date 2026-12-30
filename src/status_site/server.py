@@ -31,6 +31,8 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
     GET  /api/review?slug=<s>             one review page: a review item (review_items.py), a
                                           bug fix (``bug-<n>``), a review-todo or a plan note
                                           (body only; the page renders at ``?p=review-<s>``)
+    GET  /api/review-items?k=             {items: [{slug, title, state, at}]}: every review item,
+                                          answered ones too, newest first (shared-key auth)
     GET  /review-file/<slug>/<id>?k=      a file attached to a review item (shared-key auth);
                                           nothing the item doesn't list is served
     POST /api/review-action               Approve / Modify / Reject a review item (shared-key
@@ -412,6 +414,14 @@ def spoken_over_note(name: str, spoken_over: object, on_call: bool) -> str:
     if on_call and spoken_over.get("place") == "console":
         out.append("(Not on the phone this time but in the console's conversation mode, on the page or in an app. "
                    "Everything said here about a call holds for it.)")
+    audio = spoken_over.get("audio") if on_call else None
+    if isinstance(audio, str) and audio.startswith("Short sounds"):
+        out.append(f"({audio.strip()[:600]} What they say now may be about that.)")
+    elif isinstance(audio, str) and audio.strip():
+        out.append(f"(They are listening to something in this conversation. {audio.strip()[:600]} It stopped when they spoke, "
+                   "and goes on only when they say so; the tool conversation_audio does that, unless it says above that it plays "
+                   "already. Of a book you know only what was read out up to that place, and that tool has the words: never tell or "
+                   "hint at what comes later, also not from what you know of the book yourself.)")
     if spoken_over.get("stayed"):
         out.append("(You haven't hung up: this came before you had finished saying goodbye.)")
     if spoken_over.get("ended"):
@@ -6638,6 +6648,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, hist, head=head)
         if path == "/api/reviews":
             return self._json(200, list_reviews(self.cfg), head=head)
+        if path == "/api/review-items":
+            key = (parse_qs(urlsplit(self.path).query).get("k") or [""])[0]
+            if not _sse_check_key(self.cfg.key, key):
+                return self._json(403, {"error": "bad key"}, head=head)
+            return self._json(200, {"items": _review_items.listing(self.cfg.status_dir)}, head=head)
         if path == "/api/review":
             q = parse_qs(urlsplit(self.path).query)
             slug = (q.get("slug") or [""])[0]

@@ -29,6 +29,8 @@ work, because people choose their own on Signal. ``quick``: a quick model answer
 at once while she thinks (:mod:`.call_director`); ``true`` or a model's name.
 ``minutes``: she writes them what was said and decided, after the call.
 ``private``: whose calls are private until they say otherwise (:mod:`.call_private`).
+``audio``: ``{"for": ["<principal id>"], "books": ["/folder"], "music": [...], "sounds": [...]}``, what may
+be played to them in a conversation (``apps/alice-console/backend/playing``).
 """
 
 from __future__ import annotations
@@ -133,6 +135,18 @@ def quick_model(speaking: dict[str, Any]) -> str:
     return resolve_model(q.strip(), where="calls.quick") if isinstance(q, str) else ""
 
 
+def audio_for(speaking: dict[str, Any]) -> tuple[set[str], dict[str, list[str]]]:
+    """To whom files may be played in a conversation, and from which folders. Empty: to nobody."""
+    a = settings(speaking).get("audio")
+    if not enabled(speaking) or not isinstance(a, dict) or not isinstance(a.get("for"), (list, tuple)):
+        return set(), {}
+    folders = {k: [f for f in a[k] if isinstance(f, str) and f.startswith("/")]
+               for k in ("books", "music", "sounds") if isinstance(a.get(k), (list, tuple))}
+    folders = {k: v for k, v in folders.items() if v}
+    people = {str(p) for p in a["for"]}
+    return (people, folders) if people and folders else (set(), {})
+
+
 def path_of(speaking: dict[str, Any], person: str) -> Any:
     """How the sound of calls with them may go; relays unless it says otherwise."""
     paths = settings(speaking).get("path")
@@ -223,6 +237,7 @@ class Calls:
         calls gets no file and no directory."""
         path = self._folder / POLICY
         on = enabled(self._speaking)
+        listeners, folders = audio_for(self._speaking)
         self._open_or_close(on)
         if not on and not path.exists():
             return
@@ -230,6 +245,7 @@ class Calls:
             "enabled": on,
             "max_minutes": max_minutes(self._speaking),
             **({"quick": quick} if (quick := quick_model(self._speaking) if on else "") else {}),
+            **({"folders": folders} if folders else {}),
             "people": [
                 {
                     "id": r.id,
@@ -239,6 +255,7 @@ class Calls:
                     "signal": signal_ids(r),
                     "path": path_of(self._speaking, r.id),
                     **({"private": True} if r.id in private_people(self._speaking) else {}),
+                    **({"audio": True} if r.id in listeners else {}),
                 }
                 for r in allowed_people(self._speaking, self._book)
             ],
@@ -617,13 +634,23 @@ class Calls:
             return {"ok": False, "error": "not_now"}
         return await self._ask(op="learn_voice", at=a.at, stop=stop)
 
+    async def audio(self, **req: Any) -> dict[str, Any]:
+        """``conversation_audio``: for whoever the running turn is for, in their own conversation. Only
+        a turn on what they have just said or written may start something; the console sees to that."""
+        turn, a = self._turn, self._answering
+        if turn is None or not turn.person or turn.person not in audio_for(self._speaking)[0]:
+            return {"ok": False, "error": "not_theirs"}
+        if a is not None and a.stopped.is_set() and req.get("do") in ("play", "resume", "seek"):
+            return {"ok": False, "error": "spoke_again"}
+        return await self._ask(**req, op="audio", person=turn.person, live=turn.live, at=a.at if a is not None else "")
+
     async def _ask(self, **req: Any) -> dict[str, Any]:
         try:
-            reader, writer = await asyncio.open_unix_connection(str(self._folder / BRIDGE))
+            reader, writer = await asyncio.open_unix_connection(str(self._folder / BRIDGE), limit=1 << 20)
             try:
                 writer.write(json.dumps(req).encode() + b"\n")
                 await writer.drain()
-                got = json.loads(await asyncio.wait_for(reader.readline(), 5))
+                got = json.loads(await asyncio.wait_for(reader.readline(), 40 if req.get("op") == "audio" else 5))
                 return got if isinstance(got, dict) else {}
             finally:
                 writer.close()
