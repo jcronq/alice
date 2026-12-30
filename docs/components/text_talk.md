@@ -110,12 +110,13 @@ If the quick model fails or takes longer than two seconds, Alice answers herself
 Every such conversation is like the person's own direct chat: their soul page, the notes, the same
 rights. What Alice does in it leaves no words in the event log, the working status, the trace or
 the note search log. It is not on the status page and not in the console's chat. The turn log gets one line:
-"(a text conversation, 12 min, 14 messages)". Copying six words in a row from it into a note, a
-file or the console is refused, in that turn and in later ones until the daemon restarts; retelling isn't
+"(a text conversation, 12 min, 14 messages)". She notes from it as from a text message; such
+a note says whose it is ([note_owner.md](note_owner.md)). Copying six words in a row from it into the console, a soul page or a file outside her
+memory is refused, in that turn and in later ones until the daemon restarts; retelling isn't
 caught, she is only told not to.
 
 A job she starts in it is a job like any other, under the name "something from a conversation".
-What comes of it leaves no words in a note or in the entries about the job. The turn in which she
+What comes of it leaves no words in the entries about the job. The turn in which she
 gets it is an ordinary one, though, and is logged like one.
 
 It stays in Alice's own session, like any chat, so she knows of it when the person writes on

@@ -41,7 +41,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from yaml_lite import extract_wikilinks, split_frontmatter  # noqa: E402
 
 
-SCHEMA_VERSION = 2
+#: 3: whose a note is and how far out it may go (``fields_json``).
+SCHEMA_VERSION = 3
+#: As in ``core.note_fields.KEYS``; this file needs nothing but the standard library.
+NOTE_FIELDS = ("of", "heard", "group", "ring", "between_us", "confidential")
 
 # Belt-and-suspenders frontmatter stripper applied to the raw file text
 # before ``split_frontmatter`` runs. ``split_frontmatter`` is line-based
@@ -92,7 +95,8 @@ CREATE TABLE notes (
     aliases_json TEXT,
     created TEXT,
     updated TEXT,
-    body TEXT
+    body TEXT,
+    fields_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE INDEX idx_notes_status ON notes(status);
@@ -204,7 +208,7 @@ def _meta_built_at_and_count(db_path: Path) -> tuple[float | None, int | None]:
     """Read ``built_at`` (as unix ts) and ``note_count`` from the DB's meta row.
 
     Returns ``(None, None)`` if the DB is unopenable, missing the meta table,
-    or has no meta row. The caller treats a None timestamp as "force rebuild" —
+    has no meta row, or was built by another version with other columns. The caller treats a None timestamp as "force rebuild" —
     a corrupt/legacy DB should always rebuild rather than silently stay stale.
     """
     try:
@@ -212,12 +216,12 @@ def _meta_built_at_and_count(db_path: Path) -> tuple[float | None, int | None]:
     except sqlite3.Error:
         return None, None
     try:
-        row = conn.execute("SELECT built_at, note_count FROM meta LIMIT 1").fetchone()
+        row = conn.execute("SELECT built_at, note_count, schema_version FROM meta LIMIT 1").fetchone()
     except sqlite3.Error:
         return None, None
     finally:
         conn.close()
-    if row is None:
+    if row is None or row[2] != SCHEMA_VERSION:
         return None, None
     built_at_ts = _parse_built_at(row[0]) if row[0] else None
     note_count = row[1] if row[1] is not None else None
@@ -359,6 +363,7 @@ def collect_notes(vault: Path) -> list[dict]:
             "speaking_accessed_at": fm.get("speaking_accessed_at") or None,
             "last_queried": fm.get("last_queried") or None,
             "body": body,
+            "fields_json": json.dumps({k: fm[k] for k in NOTE_FIELDS if fm.get(k)}, ensure_ascii=False),
             "_aliases": aliases,
             "_wikilink_targets": extract_wikilinks(body),
             "_path_obj": md,
@@ -485,8 +490,8 @@ def build(vault: Path, db_path: Path) -> dict:
             conn.execute(
                 """
                 INSERT INTO notes(rowid, slug, path, folder, title, note_type, status,
-                                  tags_json, aliases_json, created, updated, body)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  tags_json, aliases_json, created, updated, body, fields_json)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     idx,
@@ -501,6 +506,7 @@ def build(vault: Path, db_path: Path) -> dict:
                     r["created"],
                     r["updated"],
                     r["body"],
+                    r["fields_json"],
                 ),
             )
             r["rowid"] = idx

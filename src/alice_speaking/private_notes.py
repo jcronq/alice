@@ -1,22 +1,16 @@
-"""Nothing said on a private call goes into her notes, unless they ask for it.
+"""Nothing of a Fireside talk is noted. And who else could learn what was said in private: nobody.
 
-:mod:`.call_private` refuses a text that copies something private *she* said or looked up. What *they*
-say is just as private, and most of what is worth a note is that. So in a turn that knows something
-private nothing is noted at all, whatever the words (:func:`check`):
+**Fireside** (the console's mode for a talk between people). In a turn on one nothing is noted, whatever
+the words (:func:`check`): no note, no file of the mind that is memory, no event (a meal, a workout, a
+weight, a reminder), no task under a name of hers. The same holds for the end of a job begun there and for the
+job itself, and for the first time that person's conversation goes quiet afterwards, when she is asked to
+note what is left. The one exception is the turn in which they tap "save a summary".
 
-* ``append_note``, and the directive;
-* a file of the mind that is memory, written with a file tool or by a shell command, and Claude Code's
-  own memory folder;
-* an event: a meal, a workout, a weight, a reminder, by the skill for it, ``event-log`` or the food sheet;
-* a task under a name she gives it.
+Everything else that is said to her, on a call, in a conversation in the console or in an app, private or not, is
+noted like a text message. What is private about it is in the note's fields (:mod:`.note_owner`).
 
-Such a turn (:func:`knows`) is one on a private call, in a private text conversation or in the console's
-Fireside mode, also after somebody has come in; every turn of a session copied for such a call, its record included; what she does after
-they have hung up; the minutes; the end of a job begun there; and the first time that person's conversation
-goes quiet afterwards, when she is asked to note what is left. A job begun there may not note either.
-
-**They may ask for it.** ``append_note`` with ``asked_to_note`` and ``reason``, the sentence they asked with,
-goes through, if they did say that sentence. It is then in the innermost ring.
+**Private conversations** (:mod:`.call_private`, :mod:`.text_talk`). A job begun in a turn that knows what was said
+in one (:func:`knows`) gets a neutral name, because names of jobs stand on the status site and in logs.
 
 A shell command is judged by its looks: this stops her habits, not a trick. Logs name the kind only.
 """
@@ -39,17 +33,12 @@ log = logging.getLogger(__name__)
 HOOK_TRIES, HOOK_WAIT_S = 60, 1.0
 _hiding: set[asyncio.Task] = set()
 
-REFUSED = (
-    "Not noted: this comes from a private call or conversation, and nothing of one goes into your notes. If it should be kept, "
-    "ask them; when they say so, use append_note with `asked_to_note`: true and `reason`: their sentence, and note only that.")
-NOT_SAID = (
-    "Not noted: `reason` has to be the sentence they asked with, word for word, and they haven't said this one. "
-    "Ask them whether you should note it.")
+REFUSED = "Not noted: this comes from a Fireside talk, and nothing of one is kept. They can save a summary themselves when it ends."
 REFUSED_JOB = (
-    "Not written: this job was begun in a private conversation, and nothing of one goes into the notes, the vault or the event log. "
+    "Not written: this job was begun in a Fireside talk, and nothing of one goes into the notes, the vault or the event log. "
     "Put it into your final report instead.")
 
-_FILES = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
+FILES = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
           "write_file": "path", "edit_file": "path"}
 #: Where in the mind memory is.
 _PLACES = ("cortex-memory", "memory", "inner/notes", "inner/thoughts", "inner/surface", "inner/tasks", "inner/ideas.md",
@@ -76,11 +65,15 @@ def knows(daemon: Any) -> bool:
     calls = getattr(daemon, "_calls", None)
     if calls is not None:
         writing = getattr(getattr(calls, "minutes", None), "writing", None)
-        if (calls.wordless_turn is True or getattr(getattr(calls, "_answering", None), "unnoted", False) is True
+        if (calls.wordless_turn is True or getattr(getattr(calls, "_answering", None), "after_private", False) is True
                 or getattr(writing, "wordless", False) is True):
             return True
-    return (getattr(getattr(daemon, "_fork", None), "private", False) is True
-            or getattr(getattr(daemon, "noted", None), "private", False) is True)
+    return getattr(getattr(daemon, "_fork", None), "private", False) is True or unnoted(daemon)
+
+
+def unnoted(daemon: Any) -> bool:
+    """Is nothing of the running turn to be noted?"""
+    return getattr(getattr(daemon, "noted", None), "unnoted", False) is True
 
 
 def began(daemon: Any) -> None:
@@ -90,10 +83,12 @@ def began(daemon: Any) -> None:
         return
     writing = getattr(getattr(calls, "minutes", None), "writing", None)
     fork = getattr(daemon, "_fork", None)
-    calls.private.was(writing.who.id if writing is not None else getattr(fork, "person", "") or calls.asker or calls.owner_id or "")
+    person = writing.who.id if writing is not None else getattr(fork, "person", "") or calls.asker or calls.owner_id or ""
+    calls.private.was(person, unnoted=unnoted(daemon))
 
 
-def _place(raw: str, cwd: Optional[str], mind: Any) -> str:
+def place(raw: str, cwd: Optional[str], mind: Any) -> str:
+    """Which kind of memory this file is, "" if none."""
     try:
         path = pathlib.Path(cwd or "", raw).expanduser().resolve()
         root = pathlib.Path(mind).resolve()
@@ -118,9 +113,9 @@ def kind(tool: str, given: Any, *, cwd: Optional[str] = None, mind: Any = "") ->
         return "directive"
     if name == "Skill":
         return _SKILLS.get(str(given.get("skill") or given.get("name") or "").rsplit(":", 1)[-1].strip(), "")
-    if name in _FILES:
-        raw = given.get(_FILES[name])
-        return _place(str(raw), cwd, mind) if raw else ""
+    if name in FILES:
+        raw = given.get(FILES[name])
+        return place(str(raw), cwd, mind) if raw else ""
     if name != "Bash":
         return ""
     command = str(given.get("command") or "")
@@ -130,29 +125,17 @@ def kind(tool: str, given: Any, *, cwd: Optional[str] = None, mind: Any = "") ->
         return "event"
     if _TASK.search(command):
         return "task"
-    if (_INTO.search(command) or _CHANGES.search(command)) and (_PLACE.search(command) or cwd and _place(cwd, None, mind)):
+    if (_INTO.search(command) or _CHANGES.search(command)) and (_PLACE.search(command) or cwd and place(cwd, None, mind)):
         return "event" if "events.jsonl" in command else "note"
     return ""
 
 
-def check(daemon: Any, tool: str, given: Any, cwd: Optional[str] = None) -> Optional[str]:
-    """Why this tool call may not go ahead in the running turn. ``""``: they have asked for that note.
-    ``None``: it notes nothing, or the turn isn't such a one."""
-    if not knows(daemon) or not kind(tool, given, cwd=cwd, mind=daemon.cfg.mind_dir):
-        return None
-    if tool.rsplit("__", 1)[-1] != "append_note" or given.get("asked_to_note") is not True:
-        return REFUSED
-    said = [*getattr(daemon, "_turn_inbound", ())]
-    return "" if daemon._calls.private.said(str(given.get("reason") or ""), said) else NOT_SAID
-
-
-def told(daemon: Any, tool: str, given: Any, why: Optional[str]) -> None:
-    """Into the logs: that there was something, and of which kind."""
-    if why is None:
-        return
-    what = kind(tool, given, mind=daemon.cfg.mind_dir) or "note"
-    daemon.events.emit("private_note_refused" if why else "private_note_asked_for", what=what)
-    log.info("calls: something private was %s: %s", "not noted" if why else "noted because they asked", what)
+def check(daemon: Any, tool: str, given: Any, cwd: Optional[str] = None) -> str:
+    """Why this tool call may not go ahead in the running turn, or ""."""
+    if not unnoted(daemon) or not (what := kind(tool, given, cwd=cwd, mind=daemon.cfg.mind_dir)):
+        return ""
+    daemon.events.emit("private_note_refused", what=what)
+    return REFUSED
 
 
 def hide_task(daemon: Any, tool_use_id: str, name: str) -> None:
@@ -178,7 +161,7 @@ def hide_task(daemon: Any, tool_use_id: str, name: str) -> None:
 
 
 def job_gate(daemon: Any) -> Any:
-    """The PreToolUse hook of a job that was begun in such a turn."""
+    """The PreToolUse hook of a job that was begun in a Fireside talk."""
 
     async def hook(input_data: dict[str, Any], _tool_use_id: Any, _context: Any) -> dict[str, Any]:
         tool, given, cwd = input_data.get("tool_name") or "", input_data.get("tool_input"), input_data.get("cwd")

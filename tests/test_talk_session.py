@@ -709,8 +709,8 @@ def test_a_guests_conversation_is_theirs_from_the_first_page_to_the_record(told,
     assert set(notes_of(t.home, every=True)) == {("sam", "call")}
 
 
-def test_a_private_conversation_leaves_no_note_of_what_she_said(told, short) -> None:
-    """Whoever it is with, and also in the copy's own turns."""
+def test_a_private_conversation_may_be_noted_and_not_posted(told, short) -> None:
+    """Whoever it is with, and also in the copy's own turns. (Files of the mind are closed to her as to anybody else but the owner's.)"""
     t = told(allow=["robin", "sam"], private=["sam"])
     locked(t, "sam")
     line(short, person="sam", began=time.time())
@@ -719,6 +719,7 @@ def test_a_private_conversation_leaves_no_note_of_what_she_said(told, short) -> 
     async def act(view, _prompt, on_call) -> None:
         await on_call.on_text(f"<say>{words}</say>")
         for tool, given in (("mcp__alice__append_note", {"content": words}),
+                            ("Write", {"file_path": "/x.md", "content": words}),
                             ("Write", {"file_path": str(t.home.cfg.mind_dir / "inner/notes/x.md"), "content": words})):
             verdicts.append(await tries(view, tool, **given))
 
@@ -726,7 +727,7 @@ def test_a_private_conversation_leaves_no_note_of_what_she_said(told, short) -> 
         t.on_talk = act
         async with Console(short, private=True, real={}), awake(t.home) as d:
             d._calls.on_talk()
-            await until(lambda: len(verdicts) >= 2)
+            await until(lambda: len(verdicts) >= 3)
 
     asyncio.run(go())
-    assert all(v for v in verdicts) and not notes_of(t.home)
+    assert [bool(v) for v in verdicts] == [False, True, True] and not notes_of(t.home)

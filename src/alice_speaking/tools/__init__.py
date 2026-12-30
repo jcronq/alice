@@ -23,6 +23,7 @@ from core.note_fields import NOBODY_KNOWS, NoteFields
 
 from ..domain.principals import AddressBook
 from ..infra.config import Config
+from ..retrieval.readers import Sight, closed
 from ..infra.signal_rpc import SignalRPC as SignalClient
 from . import (
     answer_in_chat as answer_in_chat_tool,
@@ -130,6 +131,7 @@ def build(
     may_see_notes: Optional[search_notes.MaySeeNotes] = None,
     is_private: search_notes.IsPrivate = lambda: False,
     notes_found: Callable[[Iterable[str]], None] = lambda paths: None,
+    sight: Callable[[], Sight] = closed,
     place_call: Optional[calls.PlaceCall] = None,
     hang_up: Optional[calls.HangUp] = None,
     learn_voice: Optional[calls.LearnVoice] = None,
@@ -168,7 +170,7 @@ def build(
     tool_list: list[Any] = [
         *inner.build(cfg, personae=personae, note_principal=note_principal, note_fields=note_fields,
                      private_note=private_note),
-        *memory.build(cfg, personae=personae, is_private=is_private),
+        *memory.build(cfg, personae=personae, is_private=is_private, sight=sight),
         *config_tools.build(cfg, personae=personae),
         *fs.build(cfg, personae=personae),
         *deploy.build(cfg, personae=personae),
@@ -198,7 +200,7 @@ def build(
         # Without someone to ask who is reading, there is no tool.
         tool_list.extend(
             search_notes.build(cfg, may_see_notes=may_see_notes, personae=personae, is_private=is_private,
-                               on_found=notes_found)
+                               on_found=notes_found, sight=sight)
         )
     if place_call is not None and hang_up is not None and learn_voice is not None:
         tool_list.extend(calls.build(place_call=place_call, hang_up=hang_up, learn_voice=learn_voice))

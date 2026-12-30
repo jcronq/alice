@@ -218,8 +218,8 @@ agent's account, not as a reply, with an attachment, or edited. "Just us" and "s
 | her event log, `speaking.log` | what she wrote, tools with input and result | which tools and when, no words |
 | working status and trace in the console | tools with file names and search words | only that she is working |
 | logs of note search and note reading, "last read" in the notes | searches aren't possible | nothing |
-| `inner/notes/`, the vault, the event log, her list of tasks | what she notes | nothing, unless you ask her to note that very thing: [below](#nothing-of-it-is-noted) |
-| soul pages, console messages of hers | what she writes there | any change to a soul page is refused, and a message with six words in a row of something she looked up or said in private |
+| `inner/notes/`, the vault, the event log, her list of tasks | what she notes | the same: [below](#what-she-notes-from-a-call) |
+| soul pages, console messages and other files of hers | what she writes there | any change to a soul page is refused, and a message with six words in a row of something she looked up or said in private |
 | a job she starts, its markers in `inner/notes/` and its task | its description | "something from a phone call"; it ends in a careful turn |
 | `talk-*.json`, `minutes.json`, the console's log | times, who, why it ended; if she called, why | the same without why she called, and that private mode went on or off |
 | her session with the model (`~/.claude/projects/`), as with every chat | everything | everything |
@@ -230,36 +230,26 @@ A sentence in which private mode ends, "… oh, hello Sam", counts as private, a
 where in it the private part was over. A turn of hers on something you said before somebody came in is careful, but her event log
 and the working status get no words of it either.
 
-#### Nothing of it is noted
+#### What she notes from a call
 
-Code sees to it (`src/alice_speaking/private_notes.py`), whatever the words: what you say, what she says, and what she makes of it.
+The same as from a text message, whether the call is private or not: notes, meals, workouts, weights, reminders, tasks. On the call, after
+you have hung up, in the minutes, in the copy of her session made for the call ([talk_session.md](talk_session.md)) and in jobs begun there. So it is
+in a conversation in the console, with push-to-talk, and in a [text conversation](text_talk.md) in an app.
 
-| Refused | How it is recognised |
-|---|---|
-| a note, and the directive for thinking | `append_note`, `write_directive` |
-| a file of the vault, `memory/`, `inner/notes`, `thoughts`, `surface`, `tasks`, a `.md` directly in the mind, Claude Code's own memory folder | the path, with every file tool, and in a shell command that writes |
-| a meal, a workout, a weight, a reminder, any other event | the skill for it, `event-log`, `events.jsonl`, a line added to a Google sheet |
-| a task under a name of hers | `task create` |
+A note says whose it is, `heard: call`, and how far out it may go ([note_owner.md](note_owner.md)). Without a ring it is `personal`: only you.
+If another voice was heard, `of` says whose, or `unknown`. She is told to pick the ring with care, and to leave out what is intimate and of no use later.
 
-In these turns:
+Three things about private calls:
 
-- on the call, from the first word to the last, also after somebody has come in;
-- in a copy of her session made for the call ([talk_session.md](talk_session.md)), its first page and its record included, and when that record comes into her own session;
-- after you have hung up, and in the minutes;
-- when a job begun there is done. The job itself runs as always, but may not write any of this either; it reports instead;
-- the first time your conversation goes quiet afterwards, when she is asked what is left to note;
-- in a private [text conversation](text_talk.md), and in Fireside mode on the page.
+- **Nobody else sees that a note comes from one**, except by those fields. Everything others could see (the chat file, logs, the status site)
+  has the marker, and a job begun in private has a neutral name there. Code refuses her a console message, an entry on somebody's list, a soul page or a file outside
+  her memory that copies six words in a row of it. A **task** she creates by name is on the status page under that name, as from a text message.
+- **A job begun there** may note what it finds. Its end is a careful turn, and it leaves no pending-verify note.
+- Claude Code's own hook writes a task for every job under its real name; the name is taken out about a second later.
 
-If a message of yours about something else brings the record along, notes are free in that turn, but not one with six words in a row of what was said.
-
-**If you want something noted, say so.** `append_note` then takes it, with `asked_to_note: true` and as `reason` the sentence you asked with.
-Code checks that you said that sentence. Whether it was a request, and that nothing else is in the note, is up to her. The note is `personal`: only you. A meal or a
-reminder goes the same way, and the memory worker files it. If she thinks that something should be kept, she can ask you, and "yes" is enough.
-
-The event log says `private_note_refused` or `private_note_asked_for` and the kind ("meal"), never the text.
-
-A shell command is judged by its looks, so a script that writes a note isn't recognised. After a restart of the daemon she must be asked again, because the sentences
-are kept in memory only, and a call that had become careful before the restart is an ordinary careful one. Claude Code's own hook writes a task for every job under its real name; the name is taken out about a second later.
+**Fireside is the exception** (`src/alice_speaking/private_notes.py`). Of a Fireside talk code refuses every note, event, task and file of her memory: on the page,
+at the end of a job begun there and in that job, and the first time the conversation goes quiet afterwards. Only when you tap that a summary should be saved
+may she note it. The event log then says `private_note_refused` and the kind ("meal"), never the text. A shell command is judged by its looks, so a script that writes a note isn't recognised.
 
 #### You see the whole private call
 

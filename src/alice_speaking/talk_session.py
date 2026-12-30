@@ -326,7 +326,7 @@ class Talks:
         view._current_turn_kind = "surface"
         view._calls.answering(a)
         turn_id = uuid.uuid4().hex[:12]
-        note_owner.expect(ctx, turn_id, d.forks.noted(talk))
+        note_owner.expect(ctx, turn_id, d.forks.noted(talk), readers=(talk.person,) if a.private else None)
         try:
             await view._run_turn(
                 load_prompt("speaking.turn.opening", name=talk.name, private=a.private),
@@ -385,6 +385,8 @@ class Talks:
             return ""
         if view._turn_audience is not None and soul.for_chat_surface(ctx, **chat) != view._turn_audience:
             return ""
+        if not set(note_owner.chat_readers(ctx, body, thread, alone=a.private)) <= set(view.noted.readers):
+            return ""                            # somebody else would hear what she has looked up
         b = await calls.hear(at, thread, calls._chat_dir(), quick.group(1))
         if not b.taken or (b.private, b.wordless) != (a.private, a.wordless) or a.private_over:
             return ""                            # ``b`` is kept, and its own turn goes on with it
@@ -401,8 +403,6 @@ class Talks:
         view._turn_other = other_people.joined(
             view._turn_other, other_people.for_chat(ctx, thread=thread, status_dir=calls._chat_dir()))
         note_owner.joined(ctx, [event], alone=a.private)
-        if not hidden:
-            calls.private.heard(_dispatch._chat_message(body))
         view.turn_runner.mark_chat_read(at)
         self._d.events.emit("talk_session_joined", handle=talk.handle, surface_id=event.path.name)
         return load_prompt(

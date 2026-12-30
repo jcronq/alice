@@ -21,6 +21,7 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Optional, Sequence
 
+from alice_speaking.retrieval.readers import for_owner
 from alice_speaking.tools.search_notes import build as build_search_notes
 from alice_speaking.turn_runner import BUILTIN_TOOLS, thinking_for_voice_mode
 from core.events import CapturingEmitter
@@ -367,7 +368,7 @@ def _search_notes(setup: Setup) -> Any:
     from types import SimpleNamespace
 
     cfg = SimpleNamespace(speaking={"cue_runner": setup.cue_runner}, mind_dir=setup.mind)
-    [found] = build_search_notes(cfg, may_see_notes=lambda: True)  # type: ignore[arg-type]
+    [found] = build_search_notes(cfg, may_see_notes=lambda: True, sight=lambda: for_owner(setup.owner))  # type: ignore[arg-type]
     return found.handler
 
 

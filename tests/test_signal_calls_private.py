@@ -214,7 +214,7 @@ def test_no_words_of_it_in_logs_or_status(phone, owner, folder, monkeypatch):  #
     assert [r["kind"] for r in chat_status.read_status_rows(status) if r["kind"].startswith("tool")] == []
 
 
-def test_a_note_or_a_console_message_that_copies_it_is_refused(phone, owner, folder):  # noqa: F811
+def test_a_copy_of_it_may_be_noted_and_not_put_where_others_see_it(phone, owner, folder):  # noqa: F811
     said = {}
 
     async def hook(name, **given):
@@ -226,7 +226,8 @@ def test_a_note_or_a_console_message_that_copies_it_is_refused(phone, owner, fol
         said.update(
             note=await hook("mcp__alice__append_note", content=f"From the call: {SECRET}"),
             console=await hook("Bash", command=f'status-chat "{SECRET}"'),
-            vault=await hook("Write", file_path="/x/cortex-memory/a.md", content=SECRET),
+            vault=await hook("Write", file_path=str(owner.cfg.mind_dir / "cortex-memory/a.md"), content=SECRET),
+            file=await hook("Write", file_path="/x/a.md", content=SECRET),
             page=await hook("Edit", file_path=str(owner.cfg.mind_dir / "soul/public.md"), new_string="Kinder."),
             theirs=await hook("mcp__alice__append_note", content=f"To do. {THEIRS}"),
             other=await hook("Bash", command="ls"), direct=await hook("mcp__alice__send_message", recipient="owner", message=SECRET))
@@ -234,8 +235,8 @@ def test_a_note_or_a_console_message_that_copies_it_is_refused(phone, owner, fol
     async def go():
         async with Alone(folder, {"private": True, "real": {"text": THEIRS}}):
             await phone(act, more=CALL)
-        assert said == {"note": True, "console": True, "vault": True, "page": True, "theirs": True, "other": False, "direct": False}
-        assert not await hook("mcp__alice__append_note", content=SECRET)      # any other turn is as it was
+        assert said == {"note": False, "console": True, "vault": False, "file": True, "page": True, "theirs": False, "other": False, "direct": False}
+        assert not await hook("Bash", command=f'status-chat "{SECRET}"')      # any other turn is as it was
 
     asyncio.run(go())
 

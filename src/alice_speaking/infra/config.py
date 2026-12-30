@@ -95,6 +95,10 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
     # reaction is replaced with 👀. Set to "" to disable the ⏳.
     # Fire-and-forget — never blocks the stitch.
     "inbound_stitch_ack_emoji": "\u23f3",
+    # How far out somebody stands (``core/note_rings.yaml``), by principal id: a note is shown only if the ring of
+    # everybody who reads the answer reaches the note's. Not listed: the owner and the ``private_principals``
+    # below are ``parents``. Being listed here opens the notes to nobody: that is ``private_principals``.
+    "people_rings": {},
     # Cue runner — pre-turn FTS retrieval against cortex-index.db.
     # See alice_speaking.retrieval.cue_runner. Default to disabled
     # so a fresh deploy doesn't query the DB until Jason flips this

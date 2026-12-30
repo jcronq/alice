@@ -791,6 +791,7 @@ class TurnRunner:
                 self._mind_dir / "cortex-memory" if self._mind_dir is not None else None
             ),
             trace=not self._private,
+            sight=query.sight,
         )
 
     # ------------------------------------------------------------------

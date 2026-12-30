@@ -65,8 +65,8 @@ def build(
 ) -> list[SdkMcpTool[Any]]:
     """``note_principal`` returns who the current turn belongs to when a
     note should be stamped with it, else ``None``. ``note_fields``: whose the
-    current turn's notes are (:mod:`alice_speaking.note_owner`). ``private_note``: whether
-    something private may be noted (:func:`alice_speaking.private_notes.check`)."""
+    current turn's notes are (:mod:`alice_speaking.note_owner`). ``private_note``: why
+    this may not be noted (:func:`alice_speaking.private_notes.check`)."""
     p = personae or placeholder_personae()
     agent = p.agent.name
     inner_dir = cfg.mind_dir / "inner"
@@ -117,10 +117,8 @@ def build(
             "except by whoever told it. What belongs in different rings goes into different notes. "
             "Something for a page of the vault (`Target:`) needs a ring too: what is "
             f"{rings()[0].name} isn't put on a page others told, but beside it. "
-            "`between_us`: true if they said it is between you two, or meant that.\n"
-            "On and after a private call or text conversation nothing is noted, also no meal, workout or reminder, unless they "
-            "ask you to note that very thing. Then `asked_to_note`: true, `reason`: the sentence they asked with, word for "
-            "word, and in `content` only what they asked for."
+            "`between_us`: true if they said it is between you two, or meant that. "
+            "It makes no difference whether they wrote it or said it to you."
         ),
         input_schema={
             "type": "object",
@@ -129,8 +127,6 @@ def build(
                 "tag": {"type": "string"},
                 "ring": {"type": "string", "enum": [r.name for r in rings()]},
                 "between_us": {"type": "boolean"},
-                "asked_to_note": {"type": "boolean"},
-                "reason": {"type": "string"},
             },
             "required": ["content", "tag"],
         },
@@ -158,9 +154,7 @@ def build(
         if principal:
             # JSON string == valid double-quoted YAML scalar.
             header += f"principal: {json.dumps(principal, ensure_ascii=False)}\n"
-        # Of something private: the innermost, whatever was said.
-        ring = args.get("ring") if private is None else rings()[0].name
-        header += note_fields().told(ring, args.get("between_us")).lines()
+        header += note_fields().told(args.get("ring"), args.get("between_us")).lines()
         header += "note_type: fleeting\n"
         header += "---\n"
         for n in itertools.count(1):

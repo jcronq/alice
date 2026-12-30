@@ -146,7 +146,7 @@ For each note, decide what it becomes (these aren't exclusive — a note often h
 **Whose it is.** A note's `of:` says whose it is (a person's id, `system` for nobody, `unknown` for somebody Speaking couldn't tell), `heard:` where (`alone`, `group`, `call`, `voice`, `game`, `system`), and `group:` which group. Code set them; carry them on as they are:
 
 - A new vault note gets the same `of:`, `heard:` and `group:` lines in its frontmatter.
-- A line or section you add to an existing note or a daily names the person, unless it is {{ user.name }}'s own: `— had pancakes (pat)`, or `(somebody unknown)`. Does that existing note have an `of:`? Then list everybody there: `of: [pat, sam]`, and the same for `heard:`. If it has none, leave it without.
+- A line or section you add to an existing note or a daily names the person, unless it is {{ user.name }}'s own, and the ring: `— had pancakes (pat, home)`, or `(somebody unknown, parents)`. Does that existing note have an `of:`? Then list everybody there: `of: [pat, sam]`, and the same for `heard:`. If it has none, leave it without.
 - A note you make from several notes lists them all.
 - An event's `subject` is the person in `of:`. Several people, `system`, or no `of:` at all: `subject` is `unknown`. (An `error` of the machine's own is `system`.) Never put it down as {{ user.name }}'s because nothing else is said.
 - An old note without these lines stays without them. Don't guess an owner from what it says.
@@ -161,7 +161,7 @@ Somebody in a ring may later see the notes of that ring and of every ring furthe
 - You may move a note inwards, never outwards. Only whoever told it can do that. In doubt, the inner ring.
 - A note without a ring, or with one that isn't in the list: `parents` if it is of `system` or `unknown`, else `personal`. An old note without `of:` stays without both.
 - When notes come together, the innermost ring wins. What is `personal` never goes into a note of other people, nor on a page without `of:`: make it a note of its own that links to the page.
-- Behind a line in a daily the ring stands beside the name, unless it is `personal`: `— pancakes on Sunday (pat, home)`, `— (home)` for {{ user.name }}'s own. For `between_us`: `(pat, between us)`.
+- Behind a line in a daily the ring always stands, beside the name: `— pancakes on Sunday (pat, home)`, `— (home)` or `— (personal)` for {{ user.name }}'s own. For `between_us`: `(pat, between us)`. A line without it is taken for an old one, which everybody who may use the notes gets to see.
 
 Move consumed files into `inner/notes/.consumed/<YYYY-MM-DD>/` with a short processing trailer appended (`processed_at`, `became:` with wikilinks to every vault file the note produced or updated).
 
