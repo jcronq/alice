@@ -25,6 +25,19 @@ def _err(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": f"error: {text}"}], "isError": True}
 
 
+OWNERS_SWITCH = (
+    "thinking and memory are switched on and off only by the owner: in the console under "
+    "Config → Background, or with `alice-parts` on the computer you run on. Tell them where it is."
+)
+
+
+def _switches_a_part(patch: dict[str, Any]) -> bool:
+    return any(
+        block in patch and (not isinstance(patch[block], dict) or "enabled" in patch[block])
+        for block in ("memory_worker", "thinking")
+    )
+
+
 def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     out = copy.deepcopy(base)
     for k, v in patch.items():
@@ -61,7 +74,8 @@ def build(cfg: Config, *, personae: Personae | None = None) -> list[SdkMcpTool[A
             f"are overwritten; everything else is preserved. Pass the patch as "
             f"a JSON string in `patch`. Changes take effect on {agent}'s next turn "
             f"for hot-reloadable fields (model, quiet_hours, allowed_tools); "
-            f"other fields may require a daemon restart."
+            f"other fields may require a daemon restart. Thinking and memory aren't "
+            f"switched here: only the owner does that, in the console under Config → Background."
         ),
         input_schema={"patch": str, "reason": str},
     )
@@ -75,6 +89,8 @@ def build(cfg: Config, *, personae: Personae | None = None) -> list[SdkMcpTool[A
             return _err(f"patch is not valid JSON: {exc}")
         if not isinstance(patch, dict):
             return _err("patch must be a JSON object")
+        if _switches_a_part(patch):
+            return _err(OWNERS_SWITCH)
 
         current: dict[str, Any] = {}
         if config_path.is_file():

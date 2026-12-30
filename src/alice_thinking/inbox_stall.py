@@ -2,7 +2,7 @@
 
 Speaking's only memory-write path is a note in ``inner/notes/``; thinking's
 wake (Step 2) and the memory worker's Stage B are the drains. When both are
-off or broken, notes pile up with no signal anywhere: 2026-12-14 → 12-21 the
+broken, notes pile up with no signal anywhere: 2026-12-14 → 12-21 the
 inbox grew to 836 notes over seven days before anyone noticed, because the
 existing liveness check (``metrics.vault_health`` ``wake-stall``) runs *inside*
 a thinking wake — it can't fire while thinking is down.
@@ -20,6 +20,10 @@ suppresses repeats; the alert re-fires every ``realert_seconds`` (24h) while
 the stall persists, and the stamp is cleared — with an
 ``inbox_drain_recovered`` event — once the oldest note is fresh again.
 
+Two things are no stall. **Both parts switched off**: then nobody is meant to file,
+the notes wait, and the console says so beside the switch. And what only thinking takes
+while thinking is off: the records of background jobs (``*.json``).
+
 ``sm-*`` hint notes are excluded: the SM dispatcher drops them for thinking's
 SM lane and they can legitimately sit for days.
 """
@@ -33,6 +37,8 @@ import time
 from datetime import datetime, timezone
 from typing import Optional
 
+from core.config import parts
+
 DEFAULT_THRESHOLD_SECONDS = 6 * 3600
 DEFAULT_REALERT_SECONDS = 24 * 3600
 STAMP_NAME = "inbox-stall-alerted"
@@ -40,10 +46,10 @@ SKIP_PREFIXES = ("sm-",)
 
 
 def scan_inbox(
-    mind: pathlib.Path, *, now: Optional[float] = None
+    mind: pathlib.Path, *, now: Optional[float] = None, records: bool = True
 ) -> tuple[int, Optional[pathlib.Path], Optional[float]]:
     """Return ``(count, oldest_path, oldest_age_seconds)`` over drainable
-    top-level inbox files (non-hidden, not ``sm-*``)."""
+    top-level inbox files (non-hidden, not ``sm-*``). ``records``: those of jobs too."""
     if now is None:
         now = time.time()
     inbox = mind / "inner" / "notes"
@@ -58,6 +64,8 @@ def scan_inbox(
         name = entry.name
         if name.startswith(".") or name.startswith(SKIP_PREFIXES):
             continue
+        if not records and not name.endswith(".md"):
+            continue
         try:
             if not entry.is_file():
                 continue
@@ -71,36 +79,6 @@ def scan_inbox(
     if oldest is None:
         return 0, None, None
     return count, oldest, max(0.0, now - oldest_mtime)
-
-
-def _drain_status(mind: pathlib.Path) -> dict[str, str]:
-    """Best-effort read of the two drain toggles, for the surface body.
-    Never raises — a parse failure just reports ``unknown``."""
-    status = {"thinking.enabled": "unknown", "memory_worker.enabled": "unknown"}
-    try:
-        cfg = json.loads((mind / "config" / "alice.config.json").read_text())
-        status["memory_worker.enabled"] = str(
-            (cfg.get("memory_worker") or {}).get("enabled", True)
-        ).lower()
-    except Exception:  # noqa: BLE001 — advisory only
-        pass
-    try:
-        in_thinking = False
-        for line in (mind / "config" / "model.yml").read_text().splitlines():
-            if line and not line[0].isspace():
-                in_thinking = line.rstrip().startswith("thinking:")
-                continue
-            stripped = line.strip()
-            if in_thinking and stripped.startswith("enabled:"):
-                status["thinking.enabled"] = (
-                    stripped.split(":", 1)[1].split("#", 1)[0].strip() or "unknown"
-                )
-                break
-        else:
-            status["thinking.enabled"] = "true (default)"
-    except Exception:  # noqa: BLE001
-        pass
-    return status
 
 
 def _last_consumed_day(mind: pathlib.Path) -> Optional[str]:
@@ -133,7 +111,6 @@ def _write_surface(
     surface_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%dT%H-%M-%S")
     path = surface_dir / f"{stamp}-inbox-drain-stall.md"
-    status = _drain_status(mind)
     hours = age / 3600.0
     body = (
         "---\n"
@@ -147,12 +124,11 @@ def _write_surface(
         f"(`{oldest.name}`) has waited {hours:.1f}h. A healthy drain clears "
         "notes within minutes, so nothing is turning Speaking's notes into "
         "memory right now.\n\n"
-        f"- thinking.enabled (model.yml): {status['thinking.enabled']}\n"
-        f"- memory_worker.enabled (alice.config.json): "
-        f"{status['memory_worker.enabled']}\n"
+        f"- thinking: {'on' if parts.is_on(mind, 'thinking') else 'off'}\n"
+        f"- memory: {'on' if parts.is_on(mind, 'memory') else 'off'}\n"
         f"- last `.consumed/` day: {_last_consumed_day(mind) or 'none'}\n\n"
-        "Check: is a drain disabled on purpose (e.g. local-model slots freed), "
-        "or are thinking wakes crashing? `grep -a '\"event\": \"exception\"' "
+        "Memory files them; if it is off, thinking does. The one that is on isn't "
+        "working: look at `/state/worker/memory-worker-stderr.log`, or `grep -a '\"event\": \"exception\"' "
         "/state/worker/thinking.log | tail`. This alert repeats every 24h "
         "until the oldest note is fresh again.\n"
     )
@@ -178,7 +154,12 @@ def check(
         events_log = mind / "memory" / "events.jsonl"
     stamp = state_dir / STAMP_NAME
 
-    count, oldest, age = scan_inbox(mind, now=now)
+    thinking = parts.is_on(mind, "thinking")
+    if not thinking and not parts.is_on(mind, "memory"):
+        stamp.unlink(missing_ok=True)      # off, not broken
+        return None
+
+    count, oldest, age = scan_inbox(mind, now=now, records=thinking)
     if oldest is None or age is None or age < threshold_seconds:
         if stamp.exists():
             try:

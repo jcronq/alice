@@ -53,6 +53,17 @@ SHIPPED = (
 )
 
 
+def settings_text():
+    """Alice's module that changes one setting in a file's text. Loaded only when a migration needs it:
+    alice-update keeps a copy of this file, and of nothing else, for going back."""
+    path = ROOT / "src" / "core" / "config" / "parts.py"
+    spec = importlib.util.spec_from_file_location("alice_parts", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(module)
+    return module
+
+
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -199,6 +210,24 @@ class Context:
         self.changes.append(f"settings: {key} was empty, now {value}")
 
     # -- mind ----------------------------------------------------------------
+
+    def write_down(self, rel: str, section: str, key: str, value) -> bool:
+        """Say in one of the mind's settings files (YAML or JSON) what went
+        without saying, for when a release changes what that is. Whatever is
+        there already stays, also the look of the file and its comments."""
+        path, tool = self.mind / rel, settings_text()
+        text = path.read_bytes().decode("utf-8")
+        if rel.endswith(".json"):
+            if tool.json_get(text, section, key) is not None:
+                return False
+            new = tool.json_set(text, (section, key), value)
+        else:
+            if tool.yaml_get(text, section, key) is not None:
+                return False
+            new = tool.yaml_set(text, section, key, value)
+        self._write(path, new.encode())
+        self.changes.append(f"mind: wrote down {section}.{key} in {rel}: {json.dumps(value)}, as it was")
+        return True
 
     def add_file(self, rel: str, content: str) -> bool:
         """Create a file in the mind. Does nothing if one is there."""

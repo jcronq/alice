@@ -64,10 +64,10 @@ while true; do
     fi
     cadence=$(( cadence_min * 60 ))
 
-    # Honor memory_worker.enabled=false by sleeping the cadence and
-    # rechecking — the python wake also short-circuits on this flag,
-    # but skipping the flock + python startup keeps the no-op cycle
-    # cheap.
+    # Honor memory_worker.enabled=false by looking again in a minute, so
+    # that switching it on needs no restart. The python wake also
+    # short-circuits on this flag, but skipping the flock + python
+    # startup keeps the no-op cycle cheap.
     enabled=true
     if [ -f "$CONFIG_JSON" ] && command -v jq >/dev/null 2>&1; then
         # Not `.enabled // true`: to jq, false is also "nothing there".
@@ -95,7 +95,9 @@ while true; do
         elapsed=$(( end_ts - start_ts ))
         remainder=$(( cadence - elapsed ))
     else
-        remainder=$cadence
+        # This loop is well, it just has nothing to do.
+        s6-setuidgid alice touch /state/worker/memory-worker-alive || true
+        remainder=60
     fi
 
     [ -n "$STOPPING" ] && break
