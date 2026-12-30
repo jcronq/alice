@@ -9,6 +9,10 @@ or beginnings of names that are passed on from outside). The kernel holds to it 
   Landlock doesn't see: MPTCP and other protocols, TCP fast open, io_uring.
 
 If any of that can't be set up, nothing is started.
+
+:func:`no_other_ways` with ``strict`` is for the commands of a home admin who isn't the owner (``alice_speaking/home_box``). It also
+closes what Landlock doesn't look at and what would reach the rest of the machine: UDP, waiting for connections, limits and
+priorities of other processes, watching folders, and changing modes, owners and attributes of files anywhere.
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "eval" / "p
 
 from confine import confine  # noqa: E402
 
-_LD, _JEQ, _JGE, _JSET, _RET = 0x20, 0x15, 0x35, 0x45, 0x06
+_LD, _JEQ, _JGE, _JSET, _RET, _AND = 0x20, 0x15, 0x35, 0x45, 0x06, 0x54
 _ALLOW, _KILL, _ERRNO = 0x7FFF0000, 0x80000000, 0x00050000
 _ARCH_X86_64, _X32 = 0xC000003E, 0x40000000
 _SOCKET, _SENDTO, _SENDMSG, _SENDMMSG, _IO_URING_SETUP = 41, 44, 46, 307, 425
@@ -42,10 +46,41 @@ def _no(number: int) -> tuple[int, int, int, int]:
     return (_RET, 0, 0, _ERRNO | number)
 
 
-def program() -> list[tuple[int, int, int, int]]:
+#: For ``strict``. Changing a mode is said to have worked, or unpacking and copying would fail half-way; nothing is changed.
+_SAID_DONE = (90, 91, 268, 452, 132, 235, 261)                                      # chmod…, utime…
+_NOT_THERE = {errno.EPERM: (92, 93, 94, 260, 141, 251, 142, 144, 203, 314),         # chown…, priorities of others
+              errno.ENOTSUP: (188, 189, 190, 197, 198, 199, 463, 466),              # xattr
+              errno.EACCES: (49, 50, 29, 64, 68, 240, 248, 249, 250),               # bind, listen, shared memory and queues, keys
+              errno.ENOSYS: (254, 298, 321, 323)}                                   # inotify_add_watch, perf, bpf, userfaultfd
+_PRLIMIT, _UTIMENSAT = 302, 280
+
+
+def _strict() -> list[tuple[int, int, int, int]]:
+    out: list[tuple[int, int, int, int]] = []
+
+    def when(number: int, *then: tuple[int, int, int, int]) -> None:
+        out.append((_JEQ, 0, len(then), number))
+        out.extend(then)
+
+    for number in _SAID_DONE:
+        when(number, _no(0))
+    for error, numbers in _NOT_THERE.items():
+        for number in numbers:
+            when(number, _no(error))
+    ok = (_RET, 0, 0, _ALLOW)
+    when(_PRLIMIT, (_LD, 0, 0, _arg(0)), (_JEQ, 1, 0, 0), _no(errno.EPERM), ok)            # only one's own, by the number 0
+    when(_UTIMENSAT, (_LD, 0, 0, _arg(1)), (_JEQ, 0, 2, 0), (_LD, 0, 0, _arg(1) + 4), (_JEQ, 1, 0, 0), _no(0), ok)  # only what is open
+    when(_SOCKET, (_LD, 0, 0, _arg(0)), (_JEQ, 3, 0, _NETLINK), (_LD, 0, 0, _arg(1)), (_AND, 0, 0, 0xF), (_JEQ, 0, 2, 1),
+         (_LD, 0, 0, 0), (_JEQ, 1, 0, _SOCKET), _no(errno.EACCES))         # a stream: the rule for everybody goes on
+    return out
+
+
+def program(strict: bool = False) -> list[tuple[int, int, int, int]]:
     ok = (_RET, 0, 0, _ALLOW)
     out = [(_LD, 0, 0, 4), (_JEQ, 1, 0, _ARCH_X86_64), (_RET, 0, 0, _KILL), (_LD, 0, 0, 0),
            (_JGE, 0, 1, _X32), _no(errno.ENOSYS)]
+    if strict:
+        out += _strict()
 
     def when(number: int, *then: tuple[int, int, int, int]) -> None:
         out.append((_JEQ, 0, len(then), number))
@@ -63,10 +98,10 @@ def program() -> list[tuple[int, int, int, int]]:
     return [*out, ok]
 
 
-def no_other_ways() -> None:
+def no_other_ways(strict: bool = False) -> None:
     if platform.machine() != "x86_64":
         raise OSError("the list of system calls is for x86-64 only")
-    code = b"".join(struct.pack("HBBI", *line) for line in program())
+    code = b"".join(struct.pack("HBBI", *line) for line in program(strict))
     kept = ctypes.create_string_buffer(code, len(code))
     head = ctypes.create_string_buffer(struct.pack("HxxxxxxP", len(code) // 8, ctypes.addressof(kept)))
     libc = ctypes.CDLL(None, use_errno=True)
