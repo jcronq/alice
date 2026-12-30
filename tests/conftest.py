@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import socketserver
 
 import pytest
 
@@ -20,8 +21,12 @@ os.environ.setdefault("ALICE_BUG_FIX_TRUSTED_REPORTERS", "cronqj")
 os.environ.pop("ALICE_CONSOLE_CALLS_DIR", None)
 os.environ.pop("ALICE_CONSOLE_TEXT_DIR", None)
 
-from alice_speaking.infra.config import Config, SPEAKING_DEFAULTS
-from alice_speaking.domain.principals import (
+# Shutting down a server waits for its loop to look, every half second: for a few hundred
+# tests that start one, minutes.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.01,)
+
+from alice_speaking.infra.config import Config, SPEAKING_DEFAULTS  # noqa: E402
+from alice_speaking.domain.principals import (  # noqa: E402
     AddressBook,
     PrincipalChannel,
     PrincipalRecord,

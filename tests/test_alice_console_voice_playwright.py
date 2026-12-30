@@ -98,8 +98,8 @@ def test_speaker_id_in_browser(tmp_path):
 TURN_SCRIPT = SCRIPT.parent / "verify_turn_taking.py"
 
 
-# Spoken conversations in real time, 25 s each: one test per run, so that they go
-# side by side.
+# Spoken conversations in real time, 25 s each and nearly all of it waiting: four at a
+# time, each with a console and a browser of its own.
 TURN_RUNS = [
     "pause_merge", "unfinished", "capture_order", "adds", "adds-iphone", "short_sent", "unknown_sent",
     "inherit", "status_quiet", "barge_user", "barge_user-iphone", "barge_noise", "barge_noise-iphone",
@@ -113,17 +113,23 @@ def test_no_turn_taking_run_is_left_out():
     assert r.stdout.split() == TURN_RUNS, r.stderr[-2000:]
 
 
-@pytest.mark.parametrize("run", TURN_RUNS)
-def test_conversation_turn_taking_in_browser(tmp_path, run):
+@pytest.mark.parametrize("runs", [TURN_RUNS[i::6] for i in range(6)], ids=" ".join)
+def test_conversation_turn_taking_in_browser(tmp_path, runs):
     """Adaptive end of turn, capture order, what he adds while she thinks, never-held clips,
     speaker inheritance, status posts silent, barge-in (user vs echo), End + Undo."""
     pytest.importorskip("numpy")
-    r = subprocess.run([sys.executable, str(TURN_SCRIPT), "--out", str(tmp_path), "--cases", run],
-                       capture_output=True, text=True, timeout=200)
-    out = r.stdout + r.stderr
+    jobs = {run: subprocess.Popen([sys.executable, str(TURN_SCRIPT), "--out", str(tmp_path), "--cases", run],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for run in runs}
+    try:
+        said = {run: job.communicate(timeout=200)[0] for run, job in jobs.items()}
+    finally:
+        for job in jobs.values():
+            job.kill()
+    out = "\n".join(said.values())
     if "Executable doesn't exist" in out or "playwright install" in out:
         pytest.skip("chromium not installed for playwright")
-    assert r.returncode == 0, out[-4000:]
+    assert all(job.returncode == 0 for job in jobs.values()), "\n".join(
+        f"{run}: {said[run][-3000:]}" for run, job in jobs.items() if job.returncode)
 
 
 SESSION_SCRIPT = SCRIPT.parent / "verify_audio_session.py"

@@ -95,6 +95,8 @@ class Graph:
     def _read(self, f: str) -> None:
         path = self.root / f
         ext = path.suffix
+        if f in ("bin/test", "scripts/affected_tests.py"):       # they name tests, and use none
+            return
         if ext in PROSE | DATA | BINARY or path.name == "Dockerfile" or not path.is_file() or path.is_symlink():
             return
         try:
@@ -173,14 +175,15 @@ class Graph:
                 self._name(f, tok)
 
     def _data_beside_modules(self) -> None:
-        """A template or prompt is often opened by a name put together while running: it
-        belongs to the modules in its folder, or in the nearest one above that has any."""
+        """A template or prompt that nobody names is opened by a name put together while
+        running: it belongs to the modules in its folder, or in the nearest above."""
+        named = set().union(*(self.edges[f] for f in self.files if not is_test(f)))
         modules = defaultdict(set)
         for f in self.files:
             if f.endswith(".py") and not is_test(f):
                 modules[f.rpartition("/")[0]].add(f)
         for f in self.files:
-            if f.startswith("src/") and not f.endswith(".py"):
+            if f.startswith("src/") and not f.endswith(".py") and f not in named:
                 folder = f.rpartition("/")[0]
                 while folder and folder not in modules:
                     folder = folder.rpartition("/")[0]
@@ -197,9 +200,9 @@ class Graph:
             if hits:
                 self.edges[f] |= self._nearest(f, hits) if "/" not in tok else hits
                 return
-            if "/" not in tok:
+            tok = tok.partition("/")[2]
+            if "/" not in tok and "." not in tok:               # /api/push/test isn't bin/test
                 return
-            tok = tok.split("/", 1)[1]
 
     @staticmethod
     def _nearest(f: str, hits: set[str]) -> set[str]:
