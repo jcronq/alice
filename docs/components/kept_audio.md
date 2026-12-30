@@ -6,6 +6,8 @@ words, speaker, time and client. Alice's side is only the text in the chat.
 
 `backend/kept_audio.py` has the rules, the buffer and the way to the NAS; `backend/calls/keep.py` what of a
 call or conversation counts; `tests/test_console_kept_audio.py` holds both to it.
+The app on the phone sends its sentences to `/api/voice/stream` and calls their mode `conversation`; the page says `conv`,
+and `fireside` or `table` for those. A mode that isn't in `MODES` is never kept.
 
 ## Switching it on
 
@@ -32,6 +34,7 @@ or "Delete all clips" can't reach what is there.
 | A book or music that she plays, heard by the microphone | no. See below |
 | A voice she knows to be somebody else's | no. On the page such a clip goes to the clip log, as before |
 | The sentences of a voice lesson on a call | no: she says that she has kept no recording |
+| What the app sends while it isn't switched on, or a voice she knows to be somebody else's says there | nothing at all, not in the clip log either |
 | Transcribe sessions, clips without words | as before: the clip log on this machine, 2 GB, oldest out first |
 
 Voice ID decides who it is, and it isn't always sure: a sentence it can't place is kept. Not kept because they never become a
@@ -99,5 +102,4 @@ Written before this existed, and left as they are. The first group stays true wi
 These are only true while it is off (for the owner's calls and the app):
 
 - `signal_calls.md`, Privacy: "Nothing is recorded"; `docs/user/optional-features.md` and `CHANGELOG.md` (0.43.0), on phone calls
-- `conversation.md`, Privacy: "No sound is stored, on the server or in the client"
 - `docs/designs/conversation-engine.md`: "nothing is recorded here"; the head of `backend/calls/__init__.py`

@@ -54,10 +54,10 @@ log = logging.getLogger("alice-console.kept")
 BUFFER = Path(os.environ.get(
     "ALICE_CONSOLE_KEPT_AUDIO_DIR",
     str(Path.home() / ".local/share/alice-console/kept-audio"))).expanduser()
-#: Clip modes of <alice-chat> that may be kept for good. Fireside and table mode are not among
+#: Clip modes that may be kept for good: two of <alice-chat>, and the phone app's one. Fireside and table mode are not among
 #: them and must not be: others are in the room who haven't agreed. A clip that doesn't say its
 #: mode, or says one nobody here knows, may be from there.
-MODES = ("ptt", "conv")
+MODES = ("ptt", "conv", "conversation")
 #: What calls/keep.py calls its own. Only their list has such a clip: no voiceprint is made of it (clips.record).
 SPOKEN = ("call", "conversation")
 MARKER = ".alice-kept-audio"

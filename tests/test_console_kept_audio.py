@@ -448,6 +448,7 @@ def test_a_clip_that_is_on_its_way_when_the_call_is_deleted(nas, console, words,
             assert forget(console, id=CALL)["later"] is True
 
     monkeypatch.setattr(kept, "_write", and_he_deletes)
+    monkeypatch.setattr(kept._wake, "set", lambda: None)              # its thread is the one that is copying
     before = time.time()
     kept.sweep(time.time() + LATER)
     kept.sweep(time.time() + LATER)
@@ -807,6 +808,35 @@ def test_the_app(nas, house, enrolled, monkeypatch):  # noqa: F811
     # In real time a busy machine can hear a pause in it, and make two of it.
     assert {(r["client"], r["person"], r["mode"], r["text"]) for r in records()} == {
         ("app", "robin", "conversation", house.posts[0][0])}
+
+
+def test_the_app_as_it_is_on_the_phone(nas, console, enrolled):  # noqa: F811
+    """It sends its sentences to /api/voice/stream and calls them "conversation" (alice-ios, Wire.final)."""
+    def says(hz=ROBINS, mode="conversation"):
+        with console.websocket_connect("/api/voice/stream") as ws:
+            assert ws.receive_json()["type"] == "settings"
+            ws.send_json({"type": "start", "id": "a"})
+            ws.send_bytes(pcm(hz=hz).tobytes())
+            ws.send_json({"type": "final", "id": "a", "meta": {"mode": mode, "cut": "words"}})
+            while (got := ws.receive_json())["type"] != "final":
+                assert got["type"] == "partial"
+        return got["result"]
+
+    del console.headers["origin"]
+    assert says()["text"]
+    [rec] = records()
+    assert (rec["client"], rec["person"], rec["mode"]) == ("app", "robin", "conversation")
+    got = np.frombuffer(samples(sound_of(rec)), "<i2").astype(int)
+    assert np.abs(got - pcm()).max() <= 1
+    for not_kept in (dict(mode="fireside"), dict(mode="table"), dict(hz=KATES)):
+        says(**not_kept)
+    console.person = "kate"                                           # signed in herself: it isn't on for her
+    says(hz=KATES)
+    console.person = "robin"
+    switch(nas, people=())
+    says()
+    # And where it isn't kept for good, nothing is, as before: not in the clip log either.
+    assert len(records()) == 1 and not clips.CLIPS_DIR.exists() and not clips.people_dir().exists()
 
 
 def test_while_she_waits_for_her_name(nas, house, enrolled, monkeypatch, caplog):  # noqa: F811

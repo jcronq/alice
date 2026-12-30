@@ -116,4 +116,4 @@ hello, PCM stays); sound over UDP. The server says `v` in `ready`; a client that
 
 The server decides who may hear what, by one rule for the page, the app and calls ([private calls](signal_calls.md#private-calls)): for people on
 the private list a conversation is private from the first word, notes included, until they say that somebody is there, or greet them.
-The client needs to do nothing for it. No sound is stored, on the server or in the client.
+The client needs to do nothing for it. No sound is stored, on the server or in the client, unless `keep_audio` is on for them ([kept audio](kept_audio.md)).

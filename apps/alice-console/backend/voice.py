@@ -991,8 +991,10 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
                      "came" if naming.done() else "is missing", (time.perf_counter() - t0) * 1000)
         else:
             (text, ms), who = await asyncio.gather(_stt(), _who())
-        # Private: no clip (audio or text) is kept.
-        wav = path.read_bytes() if _clips_on() and not private else b""
+        # Private: no clip (audio or text) is kept. The app's conversations: only for good, or not at all.
+        me = _kept.signed_in(of) if of is not None else ""
+        for_good = of is not None and mode in _kept.MODES and _kept.on_for(me)
+        wav = path.read_bytes() if _clips_on() and (for_good or not private) else b""
     except HTTPException:
         raise
     except Exception as e:  # decode failure, model load failure
@@ -1033,12 +1035,11 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
             rec["speaker"] = {k: who[k] for k in ("speaker", "score", "speech_s") if k in who}
             if who.get("emb") is not None:
                 rec["emb"] = [round(float(v), 5) for v in who["emb"]]
-        me = _kept.signed_in(of or "")
-        good = (mode in _kept.MODES and raw_text and _kept.on_for(me)
-                and not _kept.somebody_else(who, _kept.enrolled_as(me)))
+        good = for_good and raw_text and not _kept.somebody_else(who, _kept.enrolled_as(me))
         if good:
             rec["person"] = me
-        clip_id = await asyncio.to_thread(_clips.save, wav, rec, of or "", for_good=bool(good))
+        if good or not private:
+            clip_id = await asyncio.to_thread(_clips.save, wav, rec, of or "", for_good=bool(good))
     if who is not None and _clips_on() and learns:        # only where clips are kept, and at the table
         try:
             # "Who is this?" plays a sample of a voice to the primary owner: only his own clips.
