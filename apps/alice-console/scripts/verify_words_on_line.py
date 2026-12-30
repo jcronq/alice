@@ -16,6 +16,7 @@ As verify_words_as_spoken.py, which does the same for the page's own engine.
   unsaid      a message that she doesn't say ("I've written it in the chat") → it is there soon
   dropped     the line breaks in the middle and is back → she goes on, no word twice
   calm        "reduce motion" → sentence by sentence
+  draft       she writes it as a draft first → held back like a stored message
   greeting    what isn't in the chat ("Hey there.") leaves nothing there
 
     python3 apps/alice-console/scripts/verify_words_on_line.py --out /tmp/words-line [--cases a,b-phone]
@@ -40,7 +41,7 @@ import verify_local_backends as vlb  # noqa: E402
 import verify_turn_taking as vtt  # noqa: E402
 from verify_words_as_spoken import ANSWER, ONE, SEEN, THREE, TWO, WATCH, tones  # noqa: E402
 
-CASES = ["offset", "first", "over", "after-all", "tap", "fails", "stuck", "unsaid", "dropped", "calm", "greeting"]
+CASES = ["offset", "first", "over", "after-all", "tap", "fails", "stuck", "unsaid", "dropped", "calm", "greeting", "draft"]
 PIECES = [ONE.rstrip(), " " + TWO.rstrip(), " " + THREE]
 RATE = 24000
 FAILS: list[str] = []
@@ -273,6 +274,18 @@ async def case(p, base: str, out: Path, run: str, wav: Path, rows: list) -> None
             want(run, await shown() == there, f"it went on by itself: {await shown()!r}")
             await chat.locator(".conv-end").click()
             await whole(3)
+    elif name == "draft":
+        for n in range(20, len(ANSWER) + 20, 20):
+            vtt.DRAFTS.append({"type": "chat.draft", "turn_id": f"t-{run}", "reply_index": 0, "text": ANSWER[:n]})
+        await page.wait_for_timeout(1000)
+        want(run, await shown() == "", f"the draft is there before her voice: {await shown()!r}")
+        task = asyncio.create_task(say_all())
+        await until(lambda: words(4), "the fourth word")
+        store(turn_id=f"t-{run}", reply_index=0)
+        await page.wait_for_timeout(300)
+        want(run, not await words(11), f"more than she has said: {await shown()!r}")
+        await task
+        await whole()
     elif name in ("fails", "stuck"):
         store()
         await server.piece(PIECES[0], f"r-{run}")

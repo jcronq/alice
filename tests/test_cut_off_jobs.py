@@ -14,6 +14,8 @@ import pytest
 
 from alice_speaking import _dispatch, session_fork, soul
 from alice_speaking.internal import open_jobs
+from alice_speaking.internal.background_task import BackgroundTaskCompleteEvent, job_from_json, job_to_json
+from alice_speaking.other_people import OtherPerson
 from alice_speaking.transports import ChannelRef
 from tests.house import OWNER, House
 
@@ -163,6 +165,15 @@ def test_jobs_of_different_people_are_told_apart(home) -> None:
 
     one, other = asyncio.run(go())
     assert "boats" in one and "present" not in one and "present" in other and "boats" not in other
+
+
+def test_a_job_of_somebody_else_stays_theirs() -> None:
+    """The lock of ``speaking.other_people`` holds for the turn that hears of it after the restart, too."""
+    for held in (True, False):
+        theirs = OtherPerson("sam", frozenset({"/tmp/a.png"}), "t-1", held)
+        event = BackgroundTaskCompleteEvent(handle="bg-1", description="Count the boats.", result_text="", is_error=True,
+                                            channel=None, principal_name="Sam", other=theirs)
+        assert job_from_json(json.loads(json.dumps(job_to_json(event)))).other == theirs
 
 
 def test_of_a_private_job_no_word_is_kept(home, monkeypatch) -> None:
