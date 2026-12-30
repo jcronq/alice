@@ -147,8 +147,8 @@ class Approvals:
 
     async def _maybe_text(self, r: Request) -> None:
         note = self.box.folder / r.id / "signal.json"
-        if r.id in self._texted or note.exists():
-            return
+        if r.kind not in self._kinds or r.id in self._texted or note.exists():
+            return       # another program asked: a 👍 heard here would never reach it, and it may have written to him itself
         due = core.due(r.created, r.urgent or r.night)
         if self._clock() < due or not r.urgent and (self.box.told(r.id) or self._clock() < due + GRACE_S):
             return
@@ -202,8 +202,11 @@ class Approvals:
         said = (text or "").strip().rstrip(".!👍 ")
         if _LIST.fullmatch(said):
             waiting = [r for r in self.box.open_ones() if r.for_ == person]
-            for r in waiting[-5:]:
+            elsewhere = [r for r in waiting if r.kind not in self._kinds]
+            for r in [r for r in waiting if r not in elsewhere][-5:]:
                 await self._text(r)
+            if elsewhere:
+                await self._say(person, "To answer in the app, under Tasks: " + " ".join(r.title for r in elsewhere))
             if not waiting:
                 await self._say(person, "Nothing needs your yes.")
             return True

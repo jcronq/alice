@@ -350,3 +350,19 @@ def test_a_handler_that_fails_is_told_and_not_tried_again(h):
     h.look()
     h.look()
     assert len(h.said) == 1 and "didn't work" in h.said[0][1] and "secret" not in h.said[0][1]
+
+
+def test_what_another_program_asks_isnt_texted_from_here(h):
+    """The file lock writes to him itself, and a thumb heard here wouldn't reach it: he would be asked twice, and one answer be lost."""
+    h.ask(kind="somebody-else", urgent=True)
+    h.look()
+    assert not h.said
+    assert asyncio.run(h.alice.answered("", "approvals", None, 0))
+    assert len(h.said) == 1 and "in the app" in h.said[0][1] and "👍" not in h.said[0][1]
+
+
+def test_another_program_takes_the_yes_itself(h):
+    r = h.ask(kind="somebody-else")
+    h.tap(r)
+    h.look()
+    assert h.box.take(r.id, kind="somebody-else").payload == {"to": "Kim"}

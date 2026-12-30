@@ -37,6 +37,8 @@ async def handler(req, outcome, yes):                       # "approved", "decli
 - `words` is called again before the yes counts. If it gives other words than he was shown, the request was written by something else, or the
   receiver is called differently now, and it is no yes. If it needs something looked up first (a group's name): `before=`.
 - Outside the daemon: `core.approvals.at().take(id, kind=…, words=…)`. It knows answers from the app, not those from Signal.
+- The daemon writes on Signal only for kinds it has a handler for. Another program that asks (the file lock in the Signal proxy) does that itself, or not:
+  `box.told(id)` says whether a phone has the notification already.
 - `ask` raises `Bad` when it is off, too long, or a file can't be read. Then nothing was asked: do what you do without a yes.
 - `once="key"`: an open request with the same kind and key is given back. `replaces=id`: that one is withdrawn.
 - A job or script: `bin/alice-approval ask … --does …`. The answer comes to Alice as a surface.
