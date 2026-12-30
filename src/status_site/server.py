@@ -1139,6 +1139,9 @@ class ReplyError(Exception):
 # valid name gets its own ``.chat-<name>.jsonl`` log and its own surfaces.
 CHAT_THREAD_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 DEFAULT_CHAT_THREAD = "jason"
+# ``.chat-<name>.jsonl`` of these is another file of the chat's, or its rows would pass for
+# hers. The console doesn't take them as ids either (backend/principals.py).
+NOT_A_THREAD = frozenset({"user", "alice", "trace", "status", "reactions"})
 
 
 def chat_thread(value: object) -> str | None:
@@ -1148,7 +1151,7 @@ def chat_thread(value: object) -> str | None:
     characters, upper case, too long)."""
     if value is None or value == "" or value == DEFAULT_CHAT_THREAD:
         return None
-    if not isinstance(value, str) or not CHAT_THREAD_RE.fullmatch(value):
+    if not isinstance(value, str) or not CHAT_THREAD_RE.fullmatch(value) or value in NOT_A_THREAD:
         raise ReplyError(400, "bad thread")
     return value
 

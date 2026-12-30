@@ -32,6 +32,17 @@ features, and the first one when an update needs real work from you.
   and it keeps your place on every device. She knows a book only as far as you have heard it. How to switch it on:
   `docs/components/conversation_audio.md`.
 
+### What changes for you
+
+- **Signing out of the console ends the alerts on that device.** They went on before, with the beginning of
+  every answer, whoever used the browser or phone next. "Sign out every other browser and device" and a new
+  password end them everywhere else. If you want them back, turn them on again under Account → Notifications.
+- **What was left in the browser stays with the person.** An unsent message, a voice clip or a picture of
+  somebody who was signed in before is gone when somebody else signs in there.
+- **Some names can't be a person's id in `principals.yaml`:** `jason`, `alice`, `user`, `trace`, `status` and
+  `reactions`, except for the main owner. They mean something else in the chat; `jason` opened the owner's.
+  If somebody has one of them, only the owner can sign in until you give them another.
+
 ## 0.43.0 - 2026-12-29
 
 Everything since 0.42.0, which came out in May 2026.

@@ -228,6 +228,15 @@ class SubscriptionStore:
             self._save(doc)
             return True
 
+    def keep_only(self, user: str, endpoint: str) -> None:
+        """Every other device of this user is signed out."""
+        with self._lock:
+            doc = self._load()
+            keep = [s for s in doc["subscriptions"] if s.get("user") != user or s.get("endpoint") == endpoint]
+            if len(keep) != len(doc["subscriptions"]):
+                doc["subscriptions"] = keep
+                self._save(doc)
+
     def prune(self, endpoint: str) -> None:
         """Push service said the subscription is gone (404/410)."""
         with self._lock:
@@ -414,6 +423,9 @@ class Notifier:
     clock: Callable[[], float] = time.monotonic
     #: Rows he has heard already, on the phone (backend/calls).
     heard: Callable[[dict[str, Any]], bool] = lambda _row: False
+    #: Whose chat the rows are from. Asked each time: somebody who has been removed, or isn't the
+    #: owner any more, still has a subscription in the file.
+    theirs: Callable[[str], bool] = lambda _user: True
     _dev: dict[str, _Device] = field(default_factory=dict)
 
     async def on_alice_row(self, row: dict[str, Any]) -> None:
@@ -423,7 +435,7 @@ class Notifier:
         now = self.clock()
         for sub in self.store.all():
             user = str(sub.get("user") or "")
-            if self.presence.watching(user):
+            if self.presence.watching(user) or not self.theirs(user):
                 continue
             ep = sub["endpoint"]
             d = self._dev.setdefault(ep, _Device(user=user))
@@ -445,7 +457,8 @@ class Notifier:
         for ep, d in due:
             payload, d.pending = d.pending, None
             sub = subs.get(ep)
-            if sub is None or self.presence.watching(str(sub.get("user") or "")):
+            user = str((sub or {}).get("user") or "")
+            if sub is None or self.presence.watching(user) or not self.theirs(user):
                 continue
             await self._deliver(sub, payload)
             d.last_sent = now
@@ -528,6 +541,15 @@ async def watch_loop(
 # ─── wiring ──────────────────────────────────────────────────────────
 
 
+async def endpoint_in(request: Request) -> str:
+    """``endpoint`` of an optional JSON body; "" without one."""
+    try:
+        body = await request.json()
+    except ValueError:
+        return ""
+    return str(body.get("endpoint") or "") if isinstance(body, dict) else ""
+
+
 def device_label(ua: str) -> str:
     ua = ua or ""
     if "iPhone" in ua:
@@ -566,7 +588,13 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path, sender: Sender | N
 
     store = SubscriptionStore(lambda: m.AUTH_FILE.with_name("push-subscriptions.json"))
     presence = Presence()
-    notifier = Notifier(store=store, presence=presence, sender=sender or webpush_sender, vapid=vapid)
+
+    def primary(user: str) -> bool:
+        """``push_recent_rows`` reads the primary owner's chat: nobody else gets alerts from it."""
+        p = m._principal_for_username(user)
+        return p is not None and p.primary
+
+    notifier = Notifier(store=store, presence=presence, sender=sender or webpush_sender, vapid=vapid, theirs=primary)
     app.state.push = notifier
 
     @app.get("/sw.js", include_in_schema=False)

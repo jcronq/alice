@@ -79,6 +79,12 @@ elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
   `config/principals.yaml.example`): `jason` = primary owner (the original
   `auth.json`/`passkeys.json`), `katie` = household (chat in her own
   status-site thread + her own account; everything else 403 server-side).
+- **A new route needs a line** in the table of `tests/test_alice_console_isolation_routes.py`:
+  who may use it. The test reads the routes from the running console and status site and fails
+  without one. If household accounts may use it, try it with somebody else's ids in
+  `tests/test_alice_console_isolation_data.py` (a real console and status site, made-up people).
+- What a browser keeps is the person's: `app.js` clears it when somebody else signs in, files are
+  cached per session cookie, and signing out ends that browser's alerts.
 - Add a person: `scripts/add_principal.py katie --email <her CF Access email>`
   → prints a one-time **setup link**. More links / recovery:
   `scripts/setup_link.py <id> [--append ~/.alice-secrets/console-setup-links.txt]`.

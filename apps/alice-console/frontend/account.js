@@ -24,7 +24,7 @@
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ current, new: next }),
+        body: JSON.stringify({ current, new: next, endpoint: await window.consolePushEndpoint() }),
       });
       let j = {};
       try { j = await r.json(); } catch {}
@@ -126,7 +126,10 @@
     revokeMsg.hidden = true;
     if (!confirm("Sign out every other browser and device?")) return;
     try {
-      const r = await fetch("/api/account/sessions/revoke", { method: "POST", credentials: "same-origin" });
+      const r = await fetch("/api/account/sessions/revoke", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: await window.consolePushEndpoint() }),
+      });
       if (r.status === 401) { location.href = "/login"; return; }
       let d = `failed (${r.status})`;
       if (!r.ok) { try { d = (await r.json()).detail || d; } catch {} }
