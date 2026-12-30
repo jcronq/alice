@@ -192,7 +192,7 @@ def test_update_leaves_soul_pages_to_their_owner(world: World, has_pages: bool) 
     world.publish("0.43.0")
     ok(world.update_from_outside("--yes", "--switch-to-releases"))
 
-    assert "speaking" not in json.loads((world.mind / "config/alice.config.json").read_text())
+    assert not (world.mind / "config/alice.config.json").exists()
     pages = {p.name: p.read_text() for p in (world.mind / "soul").rglob("*.md*")}
     expected = {"core.md": "my own\n", "sam.md": "Sam likes puns.\n"}
     assert pages == (expected if has_pages else {})

@@ -91,7 +91,7 @@ JSONS = [
 
 
 @pytest.mark.parametrize("text", JSONS)
-@pytest.mark.parametrize("path, value", [(("memory_worker", "enabled"), True), (("memory_worker", "tidying"), "full")])
+@pytest.mark.parametrize("path, value", [(("memory_worker", "enabled"), True), (("memory_worker", "cadence_minutes"), 7)])
 def test_json_keeps_its_looks(text, path, value) -> None:
     new = parts.json_set(text, path, value)
     want = json.loads(text)

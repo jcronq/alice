@@ -337,8 +337,8 @@ def test_select_decay_pair_threshold_boundary_rejects_0_44_accepts_0_46(
     """
     vault = mind / "cortex-memory"
     a = _write_note(mind, "research/2026-04-01-foo-validation.md", title="foo validation")
-    b = _write_note(mind, "research/2026-04-02-bar-experiment.md", title="bar experiment")
-    title_idf = stage_d._precompute_title_idf([a, b])
+    b = _write_note(mind, "research/2026-04-02-bar-validation.md", title="foo validation")
+    title_idf = {"foo": 1.0, "validation": 1.0}
 
     # 0.44 < 0.45 -> rejected, no pair selected.
     monkeypatch.setattr(stage_d, "_cosine_similarity", lambda v1, v2: 0.44)

@@ -275,7 +275,6 @@ def test_stage_d_writes_synthesis_with_mock_synthesizer(
             ),
         )
 
-    _write_config(mind, {"memory_worker": {"tidying": "full"}})
     report = stage_d.run(
         mind,
         journal_path=journal_path,
@@ -348,7 +347,6 @@ def test_stage_d_null_result_does_not_pollute_research(
     def _null_synth(*args, **kwargs) -> SynthesizerOutput:
         return SynthesizerOutput(null=True, reason="no real connection")
 
-    _write_config(mind, {"memory_worker": {"tidying": "full"}})
     report = stage_d.run(
         mind,
         journal_path=journal_path,

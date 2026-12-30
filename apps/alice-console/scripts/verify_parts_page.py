@@ -123,7 +123,7 @@ async def visit(p, base: str, root: Path, out: Path, label: str, phone: bool, sc
     await part("memory").locator("[role=switch]").click()
     await shows("memory", False, "Off", "3 notes are waiting to be filed")
     await snap("memory-off")
-    bad(json.loads((config / "alice.config.json").read_text())["memory_worker"] == {"enabled": False, "tidying": "light"}, "memory's setting is wrong")
+    bad(json.loads((config / "alice.config.json").read_text())["memory_worker"] == {"enabled": False, "stage_d": {"enabled": False}}, "memory's setting is wrong")
     await part("memory").locator("[role=switch]").press("Space")            # with the keyboard
     await shows("memory", True, "Running")
 
@@ -177,7 +177,7 @@ async def run(out: Path) -> list[str]:
                 mind = root / "mind"
                 (mind / "config/model.yml").write_text(MODEL_YML)
                 (mind / "config/alice.config.json").write_text(
-                    '{\n  "memory_worker": {\n    "enabled": true,\n    "tidying": "light"\n  }\n}\n')
+                    '{\n  "memory_worker": {\n    "enabled": true,\n    "stage_d": {"enabled": false}\n  }\n}\n')
                 (mind / "inner/notes").mkdir(parents=True, exist_ok=True)
                 for n in range(3):
                     (mind / f"inner/notes/2026-12-30-{n}.md").write_text("made up")

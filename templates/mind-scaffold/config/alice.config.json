@@ -4,6 +4,8 @@
   },
   "memory_worker": {
     "enabled": true,
-    "tidying": "light"
+    "stage_d": {
+      "enabled": false
+    }
   }
 }

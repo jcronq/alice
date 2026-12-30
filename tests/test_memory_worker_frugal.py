@@ -12,11 +12,12 @@ import time
 import pytest
 
 from alice_speaking.retrieval import note_search
-from alice_thinking.memory_worker import stage_b, stage_c, stage_d, today, wake
+from alice_thinking.memory_worker import stage_b, stage_d, today, wake
 from core.note_fields import NoteFields
 from indexer import build_index
 
-HER_TAGS = ("decision", "design-decision", "garden", "correction", "observation", "idea", "signal-calls", "two words", "")
+REPO = pathlib.Path(__file__).resolve().parents[1]
+HER_TAGS = ("decision", "design-decision", "garden", "correction", "observation", "idea", "signal-calls", "two words")
 
 
 @pytest.fixture
@@ -71,7 +72,7 @@ def test_whatever_she_notes_is_filed_and_found_without_a_turn(mind, monkeypatch)
     assert beat["stage_b_routed_concept"] == len(HER_TAGS) and beat["stage_b_unclassified"] == 0
     assert surfaces(mind) == [] and not list((mind / "inner/notes").glob("*.md"))
     assert any("x.md" in name for name in found(mind, "quince marmalade hedge"))
-    filed = (mind / "cortex-memory/reference/2026-12-30-100000-x.md").read_text()
+    filed = next((mind / "cortex-memory").rglob("2026-12-30-100000-x.md")).read_text()
     assert "tags: [decision]" in filed
 
 
@@ -79,7 +80,7 @@ def test_whose_a_note_is_goes_with_it(mind, monkeypatch) -> None:
     mine = NoteFields(of=("sam",), heard="alone", ring="personal", between_us=True)
     note(mind, "2026-12-30-100000-gift", "garden", "The surprise quince tree is for the birthday", more=mine.lines())
     run(mind, monkeypatch)
-    filed = (mind / "cortex-memory/reference/2026-12-30-100000-gift.md").read_text()
+    filed = next((mind / "cortex-memory").rglob("2026-12-30-100000-gift.md")).read_text()
     for line in mine.lines().splitlines():
         assert line in filed
     assert found(mind, "surprise quince birthday") == []             # the owner didn't tell it
@@ -145,31 +146,14 @@ def research(mind: pathlib.Path, n: int = 24) -> None:
             f"---\ntitle: {word}\ntags: [{word}]\ncreated: {now}\nupdated: {now}\nlast_accessed: {now}\n---\n\nText of {word}.\n")
 
 
-@pytest.mark.parametrize("said, asked", [({}, 0), ({"tidying": "light"}, 0), ({"tidying": "full"}, today.MODEL_CALLS)])
-def test_the_model_is_asked_only_if_wanted_and_so_often_a_day(mind, said, asked) -> None:
-    (mind / "config/alice.config.json").write_text(json.dumps({"memory_worker": said}))
-    research(mind)
-    calls = []
-
-    def answer(*args):
-        calls.append(args)
-        return stage_d.SynthesizerOutput(null=True, reason="made up")
-    reports = [stage_d.run(mind, synthesizer=answer) for _ in range(today.MODEL_CALLS + 5)]
-    assert len(calls) == asked
-    assert reports[-1].skipped_reason == ("as often as allowed today" if asked else "combining notes is off")
-    if asked:                                                         # and the next day goes on
-        stage_d.run(mind, synthesizer=answer, today=datetime.date.today() + datetime.timedelta(days=1))
-        assert len(calls) == asked + 1
-
-
-@pytest.mark.parametrize("tidying, left", [("light", 2), ("full", 1)])
-def test_similar_titles_are_merged_only_in_full(mind, tidying, left) -> None:
-    (mind / "config/alice.config.json").write_text(json.dumps({"memory_worker": {"tidying": tidying}}))
-    (mind / "cortex-memory/people").mkdir()
-    for name in ("Dentist of Anna", "Dentist of Hanna"):
-        (mind / f"cortex-memory/people/{name.replace(' ', '-')}.md").write_text(f"---\ntitle: {name}\ncreated: 2026-12-01\n---\n\nAt four.\n")
-    stage_c.run(mind)
-    assert len(list((mind / "cortex-memory/people").glob("*.md"))) == left
+def test_a_new_install_asks_no_model(mind) -> None:
+    (mind / "config/alice.config.json").write_text((REPO / "templates/mind-scaffold/config/alice.config.json").read_text())
+    now = datetime.date.today().isoformat()
+    (mind / "cortex-memory/research").mkdir(exist_ok=True)
+    for word in ("barn", "kiln", "quince"):
+        (mind / f"cortex-memory/research/{word}.md").write_text(
+            f"---\ntitle: {word}\ntags: [{word}]\ncreated: {now}\nupdated: {now}\nlast_accessed: {now}\n---\n\nText.\n")
+    assert stage_d.run(mind).skipped_reason == "combining is switched off"     # else the fixture's model complains
 
 
 def test_the_count_of_a_day(tmp_path) -> None:

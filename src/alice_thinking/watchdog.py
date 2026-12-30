@@ -840,6 +840,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             f"alice-thinker-watchdog: inbox stall check failed: {exc}",
             file=sys.stderr,
         )
+    try:
+        from alice_thinking import memory_worker_stall
+
+        memory_worker_stall.check(pathlib.Path(args.mind), pathlib.Path(args.state_dir))
+    except Exception as exc:  # noqa: BLE001 — advisory; never fail the tick
+        print(f"alice-thinker-watchdog: memory worker check failed: {exc}", file=sys.stderr)
 
     if args.echo:
         sys.stderr.write(

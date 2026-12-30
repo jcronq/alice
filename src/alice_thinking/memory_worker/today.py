@@ -1,8 +1,8 @@
-"""What the memory worker may do only so often a day.
+"""How often a day the memory worker may do what costs something.
 
-It files and tidies with plain code. Two things cost something: asking a model (:mod:`.stage_d`), and
-a file in ``inner/surface/``, which is a full turn of Alice's, paid like an answer to her owner. Both
-are counted here, before they happen, so that a run that breaks off doesn't get another try for free.
+It files and tidies with plain code. But a file in ``inner/surface/`` is a full turn of Alice's, paid like an
+answer to her owner. Those are counted here, before they happen. (How often it asks a model: ``max_per_day`` in
+:mod:`.stage_d`.)
 """
 
 from __future__ import annotations
@@ -12,8 +12,6 @@ import json
 import pathlib
 from typing import Optional
 
-#: As many as there are runs in a day, one each half hour.
-MODEL_CALLS = 48
 #: Turns of Alice's for what was found while tidying.
 TURNS = 1
 

@@ -58,6 +58,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
+import difflib
 import hashlib
 import json
 import logging
@@ -67,20 +68,22 @@ import time
 from collections import defaultdict
 from typing import Any, Optional
 
-from indexer.yaml_lite import _strip_code, split_frontmatter
+from indexer.yaml_lite import split_frontmatter
 
 from alice_thinking import vault_lock
 from core import note_fields
 from alice_thinking._frontmatter import (
     render_frontmatter as _fm_render_frontmatter,
     render_kv as _fm_render_kv,
+    with_fields,
 )
 
 from . import journal as journal_mod
 from . import correction_cascade as cascade_mod
 from . import correction_cascade_auto_propagate as autoprop_mod
-from . import tidying
 from . import today as today_mod
+from . import vault_index
+from .vault_index import WIKILINK_RE, Note, VaultIndex
 
 
 logger = logging.getLogger(__name__)
@@ -112,6 +115,18 @@ DEFAULT_MAX_ITEMS_PER_CATEGORY = 20
 #: A note above this length (in lines) is an atomize candidate. Matches
 #: :func:`metrics.vault_health.count_stage_c_candidates`'s default.
 BLOATED_LINE_THRESHOLD = 250
+
+#: What a section needs to become a note of its own.
+MIN_CHILD_LINES = 15
+
+#: Sections that belong to their note, however long they are.
+_STAY_IN_PARENT = frozenset(
+    {"abstract", "backlinks", "changelog", "linked notes", "references", "related", "related notes", "see also",
+     "sources", "status", "sub-notes", "summary", "tl;dr", "tldr"}
+)
+
+#: A file name has 255 bytes, and ``.md``, a number and the lock's name have to fit in too.
+_MAX_SLUG = 200
 
 #: Daily older than this many days is an archive candidate.
 STALE_DAILY_DAYS = 90
@@ -150,6 +165,11 @@ DEFAULT_ATOMIZE_DISAMBIGUATE_ON_COLLISION = False
 #: a duplicate group. Slug-equality is checked independently and always
 #: dedupes regardless of distance.
 FUZZY_TITLE_DISTANCE = 3
+
+#: So much of the text has to be the same as well, word for word, before two
+#: notes are merged. On a vault of 7,700 notes the real copy had 0.99, and
+#: every other pair with a near title 0.41 or less.
+SAME_TEXT = 0.9
 
 #: Decay window in days. Matches the design's "7-day window" callout.
 DECAY_WINDOW_DAYS = 7
@@ -255,21 +275,18 @@ def _is_groomable(rel_parts: tuple[str, ...], name: str) -> bool:
     return True
 
 
-def _iter_groomable_notes(vault: pathlib.Path) -> list[pathlib.Path]:
-    """All ``cortex-memory/*.md`` paths eligible for grooming.
+def _groomable(note: Note) -> bool:
+    return _is_groomable(note.parts, note.path.name)
 
-    Deterministic order (sorted) so a partial cycle is reproducible.
-    """
-    if not vault.is_dir():
-        return []
-    out: list[pathlib.Path] = []
-    for md in vault.rglob("*.md"):
-        rel_parts = md.relative_to(vault).parts
-        if not _is_groomable(rel_parts, md.name):
-            continue
-        out.append(md)
-    out.sort()
-    return out
+
+def _inbound_from_groomable(index: VaultIndex) -> dict[str, set[str]]:
+    """``{slug in lower case: {who links to it}}``, of the notes that are groomed."""
+    return index.inbound("groomable", lambda n: (t.lower() for t in n.links), _groomable)
+
+
+def _inbound(index: VaultIndex) -> dict[str, set[str]]:
+    """The same of all notes, dailies and archive too. A slug is there as written and in lower case."""
+    return index.inbound("everywhere", lambda n: (x for t in n.links for x in (t, t.lower())))
 
 
 def _today() -> datetime.date:
@@ -291,12 +308,8 @@ def _sha256_of_text(text: str) -> str:
 # ---------- vault state collection ----------
 
 
-def _line_count(path: pathlib.Path) -> int:
-    try:
-        with path.open("r", encoding="utf-8", errors="ignore") as fh:
-            return sum(1 for _ in fh)
-    except OSError:
-        return 0
+def _line_count(note: Note) -> int:
+    return note.raw.count(b"\n") + (0 if note.raw.endswith(b"\n") or not note.raw else 1)
 
 
 def _count_bloated(vault: pathlib.Path, mind: pathlib.Path | None = None) -> int:
@@ -342,59 +355,7 @@ def _count_stale_dailies(vault: pathlib.Path, today: datetime.date) -> int:
     return n
 
 
-_WIKILINK_RE = re.compile(r"\[\[([^\]|#]+?)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
-
-
-def _extract_wikilink_targets(body: str) -> list[str]:
-    """Pull every ``[[target]]`` (or aliased / anchored variant)
-    target slug out of ``body``. Strips fenced code blocks and inline
-    code spans via ``_strip_code`` to suppress false positives from
-    bash ``[[ -d ]]`` tests, markdown examples, and backtick spans."""
-    cleaned = _strip_code(body)
-    return [m.group(1).strip() for m in _WIKILINK_RE.finditer(cleaned)]
-
-
-def _slug_of(md: pathlib.Path, vault: pathlib.Path) -> str:
-    """Slug used by wikilinks. The vault convention is filename stem;
-    explicit ``slug:`` frontmatter overrides if present."""
-    try:
-        text = md.read_text(encoding="utf-8")
-    except OSError:
-        return md.stem
-    fm, _body = split_frontmatter(text)
-    raw = fm.get("slug")
-    if isinstance(raw, str) and raw.strip():
-        return raw.strip()
-    return md.stem
-
-
-def _build_inbound_index(vault: pathlib.Path) -> dict[str, set[str]]:
-    """Map ``slug -> {source-rel-paths}`` — every note that links to it.
-
-    Source paths are relative to ``vault``. The slug key is the bare
-    filename stem of the target (no folder); wikilinks address by
-    basename in this vault.
-    """
-    inbound: dict[str, set[str]] = defaultdict(set)
-    if not vault.is_dir():
-        return inbound
-    for md in vault.rglob("*.md"):
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        _fm, body = split_frontmatter(text)
-        rel = str(md.relative_to(vault))
-        for target in _extract_wikilink_targets(body):
-            # Normalize: strip folder prefix and lowercase. We track
-            # both forms so callers can look up either.
-            base = target.rsplit("/", 1)[-1]
-            inbound[base].add(rel)
-            inbound[base.lower()].add(rel)
-    return inbound
-
-
-def _count_orphans(vault: pathlib.Path) -> int:
+def _count_orphans(index: VaultIndex) -> int:
     """Notes with zero inbound wikilinks, excluding dailies/archive/gh-state.
 
     This is a Stage C-specific orphan count (matching what
@@ -402,123 +363,67 @@ def _count_orphans(vault: pathlib.Path) -> int:
     :func:`metrics.vault_health.count_orphans` because that one also
     considers aliases, which inflates the count above what Stage C can
     actually resolve via tags."""
-    inbound = _build_inbound_index(vault)
-    n = 0
-    for md in _iter_groomable_notes(vault):
-        if md.stem in inbound or md.stem.lower() in inbound:
-            continue
-        n += 1
-    return n
+    return sum(1 for n in index if _groomable(n) and _is_orphan(n, index))
 
 
-def _count_broken_wikilinks(vault: pathlib.Path) -> int:
+def _is_orphan(note: Note, index: VaultIndex) -> bool:
+    inbound = _inbound(index)
+    return note.stem not in inbound and note.stem.lower() not in inbound
+
+
+def _count_broken_wikilinks(index: VaultIndex) -> int:
     """Wikilink target slugs that don't resolve to any vault file.
 
     Slug = basename. We resolve case-insensitively and only count
     targets coming from groomable source files — broken links inside
     archived dailies aren't Stage C's problem."""
-    if not vault.is_dir():
-        return 0
-    by_slug: set[str] = set()
-    for md in vault.rglob("*.md"):
-        by_slug.add(md.stem.lower())
-    broken = 0
-    for md in _iter_groomable_notes(vault):
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        _fm, body = split_frontmatter(text)
-        for target in _extract_wikilink_targets(body):
-            base = target.rsplit("/", 1)[-1].lower()
-            if base and base not in by_slug:
-                broken += 1
-    return broken
+    stems = index.stems()
+    return sum(1 for n in index if _groomable(n) for t in n.links if t and t.lower() not in stems)
 
 
-def _count_decayed_in_window(vault: pathlib.Path, today: datetime.date) -> int:
+def _decay(note: Note, in_degree: int, index: VaultIndex, today: datetime.date) -> float:
+    """The note's decay score, 0.0 if it is under the threshold or exempt (phase 2.5: isolated by
+    structure, but linked from many notes)."""
+    # Lazy import — :mod:`metrics.vault_health` imports stage_d at module load.
+    from metrics.vault_health import DEFAULT_DECAY_SCORE_THRESHOLD, compute_decay_score
+    from alice_thinking.memory_worker.stage_d import _phase_2_5_exempt
+
+    score = compute_decay_score(
+        fm=note.fm, body=note.body, in_degree=in_degree, vault_dir=index.vault, note_path=note.path, today=today
+    )
+    if score < DEFAULT_DECAY_SCORE_THRESHOLD:
+        return 0.0
+    if in_degree < 10 and _phase_2_5_exempt(in_degree, index.all_links_degree(note.path)):
+        return 0.0
+    return score
+
+
+def _count_decayed_in_window(index: VaultIndex, today: datetime.date) -> int:
     """Phase 2: count groomable notes with continuous decay score
     ``D >= 0.20`` (cortex-memory/research/2026-06-10-decay-phase-2-
     implementation-spec.md).
 
-    Replaces the binary ``last_accessed > 7d AND access_count <= 1``
-    check with the continuous scoring formula from
-    :func:`metrics.vault_health.compute_decay_score`. Phase 2.5 all-
-    links exemption is applied for structurally-isolated notes that
-    would otherwise be flagged.
-
     Excludes ``dailies/``, ``archive/``, ``gh-state/``, ``decisions/``,
-    ``feedback/`` per :data:`_EXCLUDED_TOP_DIRS`. Returns an ``int`` so
-    the Stage C trigger logic (``state.decayed_notes_in_window >
-    config.decay_threshold``) is unchanged.
+    ``feedback/`` per :data:`_EXCLUDED_TOP_DIRS`.
     """
-    # Lazy import — :mod:`metrics.vault_health` imports
-    # :func:`alice_thinking.memory_worker.stage_d._is_fitness_domain`
-    # at module load. Importing :mod:`metrics.vault_health` at the top
-    # of this file would form an import cycle through stage_d.
-    from metrics.vault_health import (
-        DEFAULT_DECAY_SCORE_THRESHOLD,
-        compute_all_links_degree,
-        compute_decay_score,
+    inbound = _inbound_from_groomable(index)
+    return sum(
+        1 for n in index
+        if _groomable(n) and _decay(n, len(inbound.get(n.stem.lower(), ())), index, today) > 0
     )
-    from alice_thinking.memory_worker.stage_d import _phase_2_5_exempt
-
-    if not vault.is_dir():
-        return 0
-
-    # Build structural inbound index once for the whole pass.
-    inbound: dict[str, set[str]] = defaultdict(set)
-    for md in _iter_groomable_notes(vault):
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        _fm, body = split_frontmatter(text)
-        source_rel = str(md.relative_to(vault))
-        for target in _extract_wikilink_targets(body):
-            base = target.rsplit("/", 1)[-1]
-            if base:
-                inbound[base.lower()].add(source_rel)
-
-    n = 0
-    for md in _iter_groomable_notes(vault):
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        fm, body = split_frontmatter(text)
-        in_deg = len(inbound.get(md.stem.lower(), set()))
-        score = compute_decay_score(
-            fm=fm,
-            body=body,
-            in_degree=in_deg,
-            vault_dir=vault,
-            note_path=md,
-            today=today,
-        )
-        if score < DEFAULT_DECAY_SCORE_THRESHOLD:
-            continue
-        # Phase 2.5: pay the all-links walk only on notes that would
-        # otherwise be counted. Keeps the worst-case bounded; on a typical
-        # vault only ~12% of notes trip the threshold.
-        if in_deg < 10:
-            all_deg = compute_all_links_degree(vault, md)
-            if _phase_2_5_exempt(in_deg, all_deg):
-                continue
-        n += 1
-    return n
 
 
-def compute_state(mind: pathlib.Path) -> StageCState:
+def compute_state(mind: pathlib.Path, index: Optional[VaultIndex] = None) -> StageCState:
     """Snapshot the five trigger signals."""
     vault = _vault_dir(mind)
+    index = vault_index.of(vault, index)
     today = _today()
     return StageCState(
         bloated_notes=_count_bloated(vault, mind),
         stale_dailies=_count_stale_dailies(vault, today),
-        decayed_notes_in_window=_count_decayed_in_window(vault, today),
-        orphans=_count_orphans(vault),
-        broken_wikilinks=_count_broken_wikilinks(vault),
+        decayed_notes_in_window=_count_decayed_in_window(index, today),
+        orphans=_count_orphans(index),
+        broken_wikilinks=_count_broken_wikilinks(index),
     )
 
 
@@ -526,6 +431,8 @@ def compute_state(mind: pathlib.Path) -> StageCState:
 class StageCConfig:
     decay_threshold: int = DEFAULT_DECAY_THRESHOLD
     max_items_per_category: int = DEFAULT_MAX_ITEMS_PER_CATEGORY
+    #: A cap of its own for some of :data:`STEPS`; the others go by ``max_items_per_category``. 0: not at all.
+    max_items: dict[str, int] = dataclasses.field(default_factory=dict)
     #: Dry-run gate for :func:`archive_stale_open`. Ships True; flip to
     #: False to enable real archival after Speaking reviews the dry-run
     #: log of candidate slugs.
@@ -538,8 +445,14 @@ class StageCConfig:
     atomize_disambiguate_on_collision: bool = (
         DEFAULT_ATOMIZE_DISAMBIGUATE_ON_COLLISION
     )
-    #: :func:`dedupe_merge` too (``memory_worker.tidying: "full"``). It goes by the title alone.
-    merge_similar: bool = False
+
+
+    def cap(self, step: str) -> int:
+        return max(0, self.max_items.get(step, self.max_items_per_category))
+
+
+#: What Stage C does, each with a cap in ``memory_worker.stage_c.max_items``.
+STEPS = ("atomize", "archive", "corrections", "archive_stale_open", "dedupe_merge", "orphan_resolve")
 
 
 def should_run_c(state: StageCState, config: StageCConfig) -> bool:
@@ -578,86 +491,51 @@ def _decay_priority_score(
     path: pathlib.Path,
     *,
     vault: pathlib.Path | None = None,
+    index: VaultIndex | None = None,
 ) -> float:
     """Phase 2: priority boost for a decayed note in :func:`atomize`
-    selection. Returns the continuous decay score from
-    :func:`metrics.vault_health.compute_decay_score`, scaled to
-    ``[0.0, 10.0]`` so the existing sort key (decay-boosted notes
-    first, regular bloated notes second) still works.
+    selection: its decay score, scaled to ``[0.0, 10.0]`` so that decayed
+    notes sort before regular bloated ones (which score 0).
 
-    Returns ``0.0`` for fitness-domain notes (fixed-schedule writes,
-    not behavioral decay — see :data:`FITNESS_TAGS`). Also returns 0.0
-    when the score is below the decay threshold, so the atomize
-    selection only boosts notes that are actually decayed.
+    ``0.0`` for fitness-domain notes (fixed-schedule writes, not
+    behavioral decay — see :data:`FITNESS_TAGS`), below the decay
+    threshold, and for the well-connected (phase 2.5).
 
-    Phase 2.5 (all-links exemption) is applied via
-    :func:`alice_thinking.memory_worker.stage_d._phase_2_5_exempt`:
-    well-connected isolated notes get no boost.
-
-    ``vault`` may be passed for accurate ``in_degree`` lookup; without
-    it the in_degree defaults to 0 (worst-case for the candidate, but
-    folder_resistance still dominates the formula for stable folders).
+    Without ``vault`` nothing is known of who links to it (worst case for
+    the candidate; the folder still dominates for stable folders).
     """
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return 0.0
-    fm, body = split_frontmatter(text)
-    tags = set(_tags_of(fm))
-    if tags & FITNESS_TAGS:
-        return 0.0
-
-    # Lazy import — see _count_decayed_in_window for cycle rationale.
-    from metrics.vault_health import (
-        DEFAULT_DECAY_SCORE_THRESHOLD,
-        compute_all_links_degree,
-        compute_decay_score,
-    )
-    from alice_thinking.memory_worker.stage_d import _phase_2_5_exempt
-
-    # in_degree: 0 unless ``vault`` is supplied; even with vault we keep
-    # the lookup cheap (one walk over groomable notes).
-    in_deg = 0
-    if vault is not None and vault.is_dir():
-        stem_key = path.stem.lower()
-        for md in _iter_groomable_notes(vault):
-            try:
-                if md.resolve() == path.resolve():
-                    continue
-            except OSError:
-                if md == path:
-                    continue
-            try:
-                t = md.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            _fm, b = split_frontmatter(t)
-            for target in _extract_wikilink_targets(b):
-                base = target.rsplit("/", 1)[-1].lower()
-                if base == stem_key:
-                    in_deg += 1
-                    break
-
-    score = compute_decay_score(
-        fm=fm,
-        body=body,
-        in_degree=in_deg,
-        vault_dir=vault if vault is not None else path.parent,
-        note_path=path,
-        today=_today(),
-    )
-    if score < DEFAULT_DECAY_SCORE_THRESHOLD:
-        return 0.0
-
-    # Phase 2.5: zero out if the all-links exemption applies.
-    if vault is not None and vault.is_dir() and in_deg < 10:
-        all_deg = compute_all_links_degree(vault, path)
-        if _phase_2_5_exempt(in_deg, all_deg):
+    note = index.get(path) if index is not None else None
+    if note is None:
+        try:
+            note = Note(path, path.relative_to(vault or path.parent).as_posix(), path.read_bytes())
+        except OSError:
             return 0.0
+    if set(_tags_of(note.fm)) & FITNESS_TAGS:
+        return 0.0
+    if vault is None and index is None:
+        index = VaultIndex(path.parent / ".nothing")
+    index = index if index is not None else VaultIndex(vault)
+    linked_from = _inbound_from_groomable(index).get(note.stem.lower(), set()) - {note.rel}
+    return round(_decay(note, len(linked_from), index, _today()) * 10.0, 4)
 
-    # Scale [0.0, 1.0] → [0.0, 10.0] so the boost slots above non-decay
-    # bloated candidates (which score 0) in the atomize sort.
-    return round(score * 10.0, 4)
+
+def _own_note(title: str, section: str) -> bool:
+    return title.strip().lower() not in _STAY_IN_PARENT and section.count("\n") + 1 >= MIN_CHILD_LINES
+
+
+def _heading_lines(lines: list[str]) -> set[int]:
+    """Which lines are ``## `` headings. Not those in a code block: a note split there falls apart."""
+    out: set[int] = set()
+    fence = ""
+    for i, line in enumerate(lines):
+        mark = line.lstrip()[:3]
+        if fence:
+            fence = "" if mark == fence else fence
+        elif mark in ("```", "~~~"):
+            fence = mark
+        elif line.startswith("## "):
+            out.add(i)
+    return out
 
 
 def _split_on_headings(body: str) -> list[tuple[str, str]]:
@@ -673,8 +551,9 @@ def _split_on_headings(body: str) -> list[tuple[str, str]]:
     sections: list[tuple[str, str]] = []
     cur_title: Optional[str] = None
     cur_lines: list[str] = []
-    for line in lines:
-        if line.startswith("## ") and not line.startswith("### "):
+    headings = _heading_lines(lines)
+    for i, line in enumerate(lines):
+        if i in headings:
             if cur_title is not None:
                 sections.append((cur_title, "\n".join(cur_lines)))
             cur_title = line[3:].strip()
@@ -698,37 +577,11 @@ def _slugify(title: str) -> str:
     return s.strip("-") or "section"
 
 
-def _build_vault_slug_index(vault: pathlib.Path) -> dict[str, pathlib.Path]:
-    """Map of ``slug.lower() -> first .md path found`` across the whole
-    vault. Used by :func:`atomize` as a pre-flight against shadow-orphan
-    duplicates — wikilinks resolve by slug regardless of folder, so a
-    new note that re-uses an existing slug becomes unreachable.
-
-    Includes ``dailies/``, ``archive/``, and ``gh-state/`` (slug-
-    resolution doesn't respect groomability), but is otherwise
-    best-effort: if the same stem appears twice (which is exactly the
-    bug class this guards against), only the first wins. The caller
-    treats this index as mutable — newly-written children should be
-    added so subsequent sub-notes in the same atomize pass see them.
-    """
-    out: dict[str, pathlib.Path] = {}
-    if not vault.is_dir():
-        return out
-    for md in vault.rglob("*.md"):
-        key = md.stem.lower()
-        if key not in out:
-            out[key] = md
-    return out
-
-
 def vault_has_slug(vault: pathlib.Path, slug: str) -> bool:
     """Best-effort check: does any ``.md`` file under ``vault`` have a
     stem that matches ``slug`` case-insensitively?
 
-    Used by :func:`atomize` as a pre-flight to detect cross-vault slug
-    collisions before creating new child notes. The check is
-    O(vault) — for hot paths that need many lookups, build a slug
-    index once with :func:`_build_vault_slug_index` instead.
+    The check is O(vault): inside a run, ask :meth:`VaultIndex.stems`.
     """
     if not vault.is_dir():
         return False
@@ -781,6 +634,7 @@ def atomize(
     journal_path: Optional[pathlib.Path],
     *,
     disambiguate_on_collision: bool = DEFAULT_ATOMIZE_DISAMBIGUATE_ON_COLLISION,
+    index: Optional[VaultIndex] = None,
 ) -> int:
     """Split bloated notes on top-level ``## `` boundaries.
 
@@ -791,27 +645,30 @@ def atomize(
     :data:`DEFAULT_ATOMIZE_DISAMBIGUATE_ON_COLLISION` for the
     rationale behind the SKIP-by-default policy.
     """
+    if max_items <= 0:
+        return 0
     vault = _vault_dir(mind)
+    index = vault_index.of(vault, index)
     today_iso = _today().isoformat()
     processed = 0
 
-    # Vault-wide slug index built once per atomize() call. We mutate
-    # it as new children are written so two source notes processed in
-    # the same tick can't collide with each other's freshly-written
-    # children. (Within one source note the existing same-dir clobber
-    # loop already serializes sibling sections.)
-    slug_index = _build_vault_slug_index(vault)
+    # Who has which slug. We mutate it as new children are written so two
+    # source notes processed in the same tick can't collide with each
+    # other's freshly-written children. (Within one source note the
+    # existing same-dir clobber loop already serializes sibling sections.)
+    slug_index = dict(index.stems())
 
     # Phase 3: decay-priority ordering. Zero-access notes get a boost
     # so they sort ahead of regular bloated notes within one tick's
     # cap, and they qualify at a relaxed line-count threshold (the
     # feedback-loop bet: surfacing decayed content as standalone notes
     # is worth atomizing slightly-shorter parents).
-    candidates = _iter_groomable_notes(vault)
-    scored = [(md, _decay_priority_score(md, vault=vault)) for md in candidates]
-    scored.sort(key=lambda t: (-t[1], str(t[0])))
+    candidates = [n for n in index if _groomable(n) and _line_count(n) > BLOATED_LINE_THRESHOLD * _DECAY_ATOMIZE_FRACTION]
+    scored = [(n, _decay_priority_score(n.path, index=index)) for n in candidates]
+    scored.sort(key=lambda t: (-t[1], str(t[0].path)))
 
-    for md, decay_boost in scored:
+    for note, decay_boost in scored:
+        md = note.path
         if processed >= max_items:
             break
         # Per-note experiment-anchor exemption. Notes flagged with
@@ -820,22 +677,15 @@ def atomize(
         # wikilinks. See 2026-08-03 higher-dose-erosion-prevention
         # protocol. String compare because ``split_frontmatter`` does
         # not YAML-coerce booleans.
-        try:
-            _fm_anchor, _ = split_frontmatter(md.read_text(encoding="utf-8"))
-        except OSError:
-            continue
-        if str(_fm_anchor.get("experiment_anchor") or "").lower() == "true":
+        if note.fm.get("derived_from"):
+            continue                              # a piece already
+        if str(note.fm.get("experiment_anchor") or "").lower() == "true":
             logger.info(
                 "stage_c atomize-exempt-experiment-anchor: %s",
                 md.relative_to(vault),
             )
             continue
-        threshold = (
-            BLOATED_LINE_THRESHOLD * _DECAY_ATOMIZE_FRACTION
-            if decay_boost > 0
-            else BLOATED_LINE_THRESHOLD
-        )
-        if _line_count(md) <= threshold:
+        if not decay_boost and _line_count(note) <= BLOATED_LINE_THRESHOLD:
             continue
 
         # Hold the source EXCLUSIVE lock from read through parent
@@ -864,10 +714,11 @@ def atomize(
                     journal_path=journal_path,
                     slug_index=slug_index,
                     disambiguate_on_collision=disambiguate_on_collision,
+                    index=index,
                 ):
                     processed += 1
-        except vault_lock.VaultLockTimeout as exc:
-            logger.warning("stage_c atomize: lock timeout for %s: %s", md, exc)
+        except (OSError, vault_lock.VaultLockTimeout) as exc:
+            logger.warning("stage_c atomize: %s left as it is: %s", md, exc)
             continue
     return processed
 
@@ -880,6 +731,7 @@ def _atomize_one(
     journal_path: Optional[pathlib.Path],
     slug_index: dict[str, pathlib.Path],
     disambiguate_on_collision: bool,
+    index: Optional[VaultIndex] = None,
 ) -> bool:
     """Atomize a single note. Caller holds the EXCLUSIVE lock on
     ``md``. Returns True on a successful split, False on read failure
@@ -901,10 +753,13 @@ def _atomize_one(
         logger.warning("stage_c atomize: read failed for %s: %s", md, exc)
         return False
     fm, body = split_frontmatter(text)
-    sections = _split_on_headings(body)
-    if not sections:
+    every_section = _split_on_headings(body)
+    sections = [(title, part) for title, part in every_section if _own_note(title, part)]
+    if not sections or len(every_section) < 2:
+        # One section is the note itself: split off, it would be split again
+        # in the next run, and again.
         logger.info(
-            "stage_c atomize-skipped-no-headings: %s has no ## sections",
+            "stage_c atomize-skipped-no-headings: %s has no ## sections to split off",
             md.relative_to(vault),
         )
         return False
@@ -922,15 +777,18 @@ def _atomize_one(
     # where ``disambiguate_on_collision`` is False. We keep them inline
     # in the parent rather than atomize them out — losing their
     # content would be the worst possible failure mode.
-    skipped_sections: list[tuple[str, str]] = []
+    # They stay in the order they had, with the sections that belong to it.
+    stay = {i for i, (title, part) in enumerate(every_section) if not _own_note(title, part)}
     # Build child files first so we can journal them with their final paths.
-    for title, section_text in sections:
-        child_slug = f"{parent_slug}-{_slugify(title)}"
+    for at, (title, section_text) in enumerate(every_section):
+        if at in stay:
+            continue
+        child_slug = f"{parent_slug}-{_slugify(title)}"[:_MAX_SLUG].rstrip("-")
         child_path = md.parent / f"{child_slug}.md"
         # Don't clobber an existing file; suffix until unique.
         suffix = 2
         while child_path.exists() and child_path.resolve() != md.resolve():
-            child_slug = f"{parent_slug}-{_slugify(title)}-{suffix}"
+            child_slug = f"{f'{parent_slug}-{_slugify(title)}'[:_MAX_SLUG].rstrip('-')}-{suffix}"
             child_path = md.parent / f"{child_slug}.md"
             suffix += 1
 
@@ -978,11 +836,11 @@ def _atomize_one(
                     title,
                     md.relative_to(vault),
                 )
-                skipped_sections.append((title, section_text))
+                stay.add(at)
                 continue
 
         child_fm: dict[str, Any] = {
-            "title": title,
+            "title": f"{parent_title}: {title}",
             "tags": fm.get("tags", []),
             "created": fm.get("created", today_iso),
             "updated": today_iso,
@@ -1023,17 +881,11 @@ def _atomize_one(
 
     # Parent rewrite — replace the body with wikilinks. Keep the original
     # frontmatter intact (atomize is structural, not editorial); bump ``updated``.
-    new_fm = dict(fm)
-    new_fm["updated"] = today_iso
     parent_body_lines: list[str] = []
     # Preserve any pre-first-heading prologue from the original body —
     # that content has nowhere else to live.
-    prologue_lines: list[str] = []
-    for line in body.splitlines():
-        if line.startswith("## ") and not line.startswith("### "):
-            break
-        prologue_lines.append(line)
-    prologue = "\n".join(prologue_lines).strip()
+    body_lines = body.splitlines()
+    prologue = "\n".join(body_lines[:min(_heading_lines(body_lines))]).strip()
     if prologue:
         parent_body_lines.append(prologue)
         parent_body_lines.append("")
@@ -1055,16 +907,12 @@ def _atomize_one(
     ]
     for bullet in sorted(sub_note_bullets):
         parent_body_lines.append(bullet)
-    # Inline-preserved sections (slug-collision SKIPs) — append after
-    # the Sections list so the parent still reads top-to-bottom.
-    for title, section_text in skipped_sections:
+    # What stays, after the list, so the parent still reads top-to-bottom.
+    for _name, section_text in (every_section[i] for i in sorted(stay)):
         parent_body_lines.append("")
         parent_body_lines.append(section_text.rstrip("\n"))
-    new_parent_text = (
-        _frontmatter_render(new_fm)
-        + "\n"
-        + "\n".join(parent_body_lines)
-        + "\n"
+    new_parent_text = with_fields(
+        text, {"updated": today_iso}, body="\n" + "\n".join(parent_body_lines) + "\n"
     )
 
     # Journal BEFORE the write.
@@ -1102,6 +950,8 @@ def _atomize_one(
         logger.warning("stage_c atomize: write failed for %s: %s", md, exc)
         return False
 
+    if index is not None:
+        index.refresh(md, *(child for child, _text in child_writes))
     if journal_path is not None and entry is not None:
         journal_mod.commit(journal_path, entry.journal_id)
     return True
@@ -1149,7 +999,7 @@ def _rewrite_wikilinks_in_file(
                 full = match.group(0)
                 return full.replace(target, new_slug, 1)
 
-            new_text = _WIKILINK_RE.sub(repl, text)
+            new_text = WIKILINK_RE.sub(repl, text)
             if new_text != text:
                 path.write_text(new_text, encoding="utf-8")
                 return True
@@ -1166,6 +1016,7 @@ def archive(
     max_items: int,
     journal_path: Optional[pathlib.Path],
     today: Optional[datetime.date] = None,
+    index: Optional[VaultIndex] = None,
 ) -> int:
     """Move stale dailies into ``archive/dailies/<year>/`` and rewrite
     wikilinks that pointed at them.
@@ -1174,9 +1025,10 @@ def archive(
     """
     vault = _vault_dir(mind)
     dailies = vault / "dailies"
-    if not dailies.is_dir():
+    if max_items <= 0 or not dailies.is_dir():
         return 0
 
+    index = vault_index.of(vault, index)
     today = today or _today()
     cutoff = today - datetime.timedelta(days=STALE_DAILY_DAYS)
     cutoff_str = cutoff.isoformat()
@@ -1205,24 +1057,11 @@ def archive(
             continue
 
         # Find inbound wikilinks across the vault that point at this slug.
-        wikilink_updates: list[dict[str, str]] = []
         new_slug = f"archive/dailies/{year}/{md.stem}"
-        for source in vault.rglob("*.md"):
-            if source.resolve() == md.resolve():
-                continue
-            try:
-                text = source.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            if f"[[{md.stem}" not in text:
-                continue
-            wikilink_updates.append(
-                {
-                    "file": str(source.relative_to(vault)),
-                    "old": md.stem,
-                    "new": new_slug,
-                }
-            )
+        wikilink_updates = [
+            {"file": n.rel, "old": md.stem, "new": new_slug}
+            for n in index.saying(f"[[{md.stem}") if n.path != md
+        ]
 
         original_text = ""
         try:
@@ -1277,6 +1116,7 @@ def archive(
         for upd in wikilink_updates:
             target_path = vault / upd["file"]
             _rewrite_wikilinks_in_file(target_path, upd["old"], upd["new"])
+        index.refresh(md, dst, *(vault / upd["file"] for upd in wikilink_updates))
 
         if journal_path is not None and entry is not None:
             journal_mod.commit(journal_path, entry.journal_id)
@@ -1335,6 +1175,7 @@ def archive_stale_open(
     *,
     today: Optional[datetime.date] = None,
     dry_run: bool = DEFAULT_ARCHIVE_STALE_OPEN_DRY_RUN,
+    index: Optional[VaultIndex] = None,
 ) -> int:
     """Flip ``status: open`` to ``status: archived`` on stale, unread notes.
 
@@ -1356,22 +1197,19 @@ def archive_stale_open(
     dry-run; mutated, in apply). Capped at ``max_items``.
     """
     vault = _vault_dir(mind)
-    if not vault.is_dir():
+    if max_items <= 0 or not vault.is_dir():
         return 0
 
+    index = vault_index.of(vault, index)
     today = today or _today()
     cutoff = today - datetime.timedelta(days=STALE_OPEN_AGE_DAYS)
     today_iso = today.isoformat()
 
     processed = 0
-    for md in _iter_groomable_notes(vault):
+    for note in filter(_groomable, index):
         if processed >= max_items:
             break
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        fm, body = split_frontmatter(text)
+        md, fm = note.path, note.fm
         status = str(fm.get("status") or "").strip().lower()
         if status != "open":
             continue
@@ -1397,11 +1235,7 @@ def archive_stale_open(
             processed += 1
             continue
 
-        new_fm = dict(fm)
-        new_fm["status"] = "archived"
-        new_fm["updated"] = today_iso
-        new_text = _frontmatter_render(new_fm) + "\n" + body.lstrip("\n")
-        original_sha = _sha256_of_text(text)
+        original_sha = _sha256_of_text(note.text)
 
         entry = None
         if journal_path is not None:
@@ -1424,7 +1258,8 @@ def archive_stale_open(
                 mode=vault_lock.LockMode.EXCLUSIVE,
                 timeout=_LOCK_TIMEOUT_SECONDS,
             ):
-                md.write_text(new_text, encoding="utf-8")
+                text = md.read_text(encoding="utf-8")
+                md.write_text(with_fields(text, {"status": "archived", "updated": today_iso}), encoding="utf-8")
         except (OSError, vault_lock.VaultLockTimeout) as exc:
             logger.warning(
                 "stage_c archive-stale-open: write failed for %s: %s",
@@ -1449,6 +1284,7 @@ def archive_stale_open(
 
         if journal_path is not None and entry is not None:
             journal_mod.commit(journal_path, entry.journal_id)
+        index.refresh(md, _daily_path_for(mind, today))
         processed += 1
 
     return processed
@@ -1492,75 +1328,93 @@ def _parse_created_date(raw: Any) -> Optional[datetime.date]:
         return None
 
 
-def _dedupe_groups(
-    notes: list[pathlib.Path],
-) -> list[list[pathlib.Path]]:
-    """Group notes by (a) exact slug-stem match and (b) fuzzy title.
+def _near(titles: list[str]) -> dict[int, list[int]]:
+    """``{i: [j, ...]}``, ``i < j``, for all titles less than :data:`FUZZY_TITLE_DISTANCE` edits apart.
 
-    Returns a list of groups, each of length >= 2. Singletons are
-    dropped. A note belongs to at most one group; slug-stem groups
-    are formed first, then remaining singletons are pairwise compared
-    for fuzzy-title proximity.
+    Compared each with each, this alone took longer than a run may. So: cut a title into as many
+    parts as the distance. Fewer edits leave one part whole, and at most so far from its place. Only
+    titles that share a part there are compared.
     """
-    by_stem: dict[str, list[pathlib.Path]] = defaultdict(list)
-    for md in notes:
-        by_stem[md.stem.lower()].append(md)
+    reach = FUZZY_TITLE_DISTANCE - 1
+    parts: dict[tuple[int, int, str], list[int]] = defaultdict(list)
 
-    groups: list[list[pathlib.Path]] = []
-    leftover: list[pathlib.Path] = []
-    for stem_key, group in by_stem.items():
-        if len(group) >= 2:
-            groups.append(group)
-        else:
-            leftover.extend(group)
+    def cuts(length: int) -> list[tuple[int, int]]:
+        at = [length * k // FUZZY_TITLE_DISTANCE for k in range(FUZZY_TITLE_DISTANCE + 1)]
+        return list(zip(at, at[1:]))
 
-    # Title-fuzzy pass: O(n^2) — fine for n in the hundreds.
-    titles: list[tuple[pathlib.Path, str]] = []
-    for md in leftover:
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
+    out: dict[int, list[int]] = defaultdict(list)
+    for i in sorted(range(len(titles)), key=lambda i: len(titles[i])):
+        title = titles[i]
+        maybe: set[int] = set()
+        for length in range(max(0, len(title) - reach), len(title) + 1):
+            for k, (start, end) in enumerate(cuts(length)):
+                for off in range(-reach, reach + 1):
+                    if 0 <= start + off and end + off <= len(title):
+                        maybe.update(parts.get((length, k, title[start + off:end + off]), ()))
+        for j in maybe:
+            if _levenshtein(title, titles[j]) < FUZZY_TITLE_DISTANCE:
+                out[min(i, j)].append(max(i, j))
+        for k, (start, end) in enumerate(cuts(len(title))):
+            parts[(len(title), k, title[start:end])].append(i)
+    return out
+
+
+def _dedupe_groups(notes: list[Note]) -> list[list[Note]]:
+    """Notes that may be the same: (a) of one file name, (b) with nearly one title.
+
+    Returns a list of groups, each of length >= 2. A note belongs to at
+    most one group. Whether they *are* the same is for :func:`_same_note`.
+    """
+    by_stem: dict[str, list[Note]] = defaultdict(list)
+    for note in notes:
+        by_stem[note.stem.lower()].append(note)
+
+    groups = [group for group in by_stem.values() if len(group) >= 2]
+    titled = [(group[0], title) for group in by_stem.values()
+              if len(group) == 1 and (title := _title(group[0]))]
+
+    near = _near([title for _note, title in titled])
+    used: set[int] = set()
+    for i in range(len(titled)):
+        if i in used:
             continue
-        fm, _body = split_frontmatter(text)
-        title = str(fm.get("title") or md.stem).strip().lower()
-        if title:
-            titles.append((md, title))
-
-    used: set[pathlib.Path] = set()
-    for i, (md_i, title_i) in enumerate(titles):
-        if md_i in used:
-            continue
-        cluster: list[pathlib.Path] = [md_i]
-        for md_j, title_j in titles[i + 1 :]:
-            if md_j in used:
-                continue
-            if title_i == title_j or _levenshtein(title_i, title_j) < FUZZY_TITLE_DISTANCE:
-                cluster.append(md_j)
+        cluster = [i, *sorted(j for j in near.get(i, ()) if j not in used)]
         if len(cluster) >= 2:
-            for m in cluster:
-                used.add(m)
-            groups.append(cluster)
+            used.update(cluster)
+            groups.append([titled[k][0] for k in cluster])
     return groups
 
 
+def _title(note: Note) -> str:
+    return str(note.fm.get("title") or note.stem).strip().lower()
+
+
+def _same_note(a: Note, b: Note) -> bool:
+    """Is it the same thing written down twice? A like title says little: "night 7" and "night 9", the
+    same report of two days, and any two sections called "Open questions" are near as well. So the
+    numbers in the titles have to be equal, the texts nearly, and the rings too: a note never becomes
+    part of one that others may see, or fewer (``docs/components/note_owner.md``)."""
+    if not note_fields.read(a.fm).same_ring(note_fields.read(b.fm)):
+        return False
+    if re.findall(r"\d+", _title(a)) != re.findall(r"\d+", _title(b)):
+        return False
+    texts = difflib.SequenceMatcher(None, a.body.split(), b.body.split(), autojunk=False)
+    return texts.quick_ratio() >= SAME_TEXT and texts.ratio() >= SAME_TEXT
+
+
 def _pick_canonical(
-    group: list[pathlib.Path],
+    group: list[Note],
     inbound: dict[str, set[str]],
-) -> pathlib.Path:
+) -> Note:
     """Canonical = oldest ``created:``; tie-break on inbound link count;
     final tie-break on alphabetical slug."""
 
-    def sort_key(md: pathlib.Path) -> tuple[str, int, str]:
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            text = ""
-        fm, _body = split_frontmatter(text)
-        created = _parse_created_date(fm.get("created"))
+    def sort_key(note: Note) -> tuple[str, int, str]:
+        created = _parse_created_date(note.fm.get("created"))
         created_str = created.isoformat() if created else "9999-99-99"
         # Negative inbound count so MORE inbound sorts earlier (canonical).
-        inbound_count = len(inbound.get(md.stem, set()) | inbound.get(md.stem.lower(), set()))
-        return (created_str, -inbound_count, md.stem)
+        inbound_count = len(inbound.get(note.stem, set()) | inbound.get(note.stem.lower(), set()))
+        return (created_str, -inbound_count, note.stem)
 
     return sorted(group, key=sort_key)[0]
 
@@ -1569,31 +1423,31 @@ def dedupe_merge(
     mind: pathlib.Path,
     max_items: int,
     journal_path: Optional[pathlib.Path],
+    *,
+    index: Optional[VaultIndex] = None,
 ) -> int:
-    """Merge duplicate notes (slug-equal OR fuzzy title-equal).
+    """Merge notes that were written down twice (:func:`_same_note`).
 
     Returns the count of duplicate notes consumed (not the number of
     groups). Each group of N produces N-1 deletes.
     """
+    if max_items <= 0:
+        return 0
     vault = _vault_dir(mind)
+    index = vault_index.of(vault, index)
     today_iso = _today().isoformat()
-    notes = _iter_groomable_notes(vault)
-    if not notes:
-        return 0
-
-    inbound = _build_inbound_index(vault)
-    groups = _dedupe_groups(notes)
-    if not groups:
-        return 0
+    inbound = _inbound(index)
 
     processed = 0
-    for group in groups:
+    for group in _dedupe_groups(list(filter(_groomable, index))):
         if processed >= max_items:
             break
-        canonical = _pick_canonical(group, inbound)
-        duplicates = [m for m in group if m != canonical]
+        first = _pick_canonical(group, inbound)
+        duplicates = [n.path for n in group if n is not first and _same_note(first, n)]
+        duplicates = duplicates[: max_items - processed]
         if not duplicates:
             continue
+        canonical = first.path
 
         # Acquire EXCLUSIVE locks on canonical + every duplicate up
         # front, in path order. This prevents another writer (thinking,
@@ -1630,8 +1484,6 @@ def dedupe_merge(
                 wikilink_updates: list[dict[str, str]] = []
 
                 for dup in duplicates:
-                    if processed >= max_items:
-                        break
                     try:
                         dup_text = dup.read_text(encoding="utf-8")
                     except OSError as exc:
@@ -1640,8 +1492,8 @@ def dedupe_merge(
                         )
                         continue
                     dup_fm, dup_body = split_frontmatter(dup_text)
-                    if not whose.may_join(note_fields.read(dup_fm)):
-                        continue                  # personal, and not of the same people
+                    if not whose.same_ring(note_fields.read(dup_fm)):
+                        continue                  # changed meanwhile
                     dup_created = str(dup_fm.get("created", "unknown"))
                     section = (
                         f"\n## Merged from {dup.stem} ({dup_created})"
@@ -1653,47 +1505,24 @@ def dedupe_merge(
                     merged_slugs.append(dup.stem)
 
                     # Wikilinks across vault pointing at duplicate → canonical.
-                    for source in vault.rglob("*.md"):
-                        if source.resolve() in (
-                            canonical.resolve(),
-                            dup.resolve(),
-                        ):
-                            continue
-                        try:
-                            text = source.read_text(encoding="utf-8")
-                        except OSError:
-                            continue
-                        if f"[[{dup.stem}" not in text:
-                            continue
-                        wikilink_updates.append(
-                            {
-                                "file": str(source.relative_to(vault)),
-                                "old": dup.stem,
-                                "new": canonical.stem,
-                            }
-                        )
+                    wikilink_updates += [
+                        {"file": n.rel, "old": dup.stem, "new": canonical.stem}
+                        for n in index.saying(f"[[{dup.stem}") if n.path not in (canonical, dup)
+                    ]
 
                 if not merged_slugs:
                     continue
 
                 # Bump canonical frontmatter, append merged sections.
-                new_canon_fm = {k: v for k, v in canon_fm.items() if k not in note_fields.KEYS}
-                new_canon_fm.update(whose.as_dict())
-                new_canon_fm["updated"] = today_iso
-                new_canon_fm["last_accessed"] = today_iso
                 try:
-                    ac = int(new_canon_fm.get("access_count") or 0)
+                    ac = int(canon_fm.get("access_count") or 0)
                 except (TypeError, ValueError):
                     ac = 0
-                new_canon_fm["access_count"] = ac + 1
-                new_canon_body = (
-                    canon_body.rstrip() + "\n" + "".join(merged_sections)
+                new_canon_text = with_fields(
+                    note_fields.stamped(canon_text, whose) if whose else canon_text,
+                    {"updated": today_iso, "last_accessed": today_iso, "access_count": ac + 1},
+                    body="\n" + canon_body.strip("\n") + "\n" + "".join(merged_sections),
                 )
-                new_canon_text = (
-                    _frontmatter_render(new_canon_fm) + "\n" + new_canon_body
-                )
-                if not new_canon_text.endswith("\n"):
-                    new_canon_text += "\n"
 
                 entry = None
                 if journal_path is not None:
@@ -1733,6 +1562,7 @@ def dedupe_merge(
         for upd in wikilink_updates:
             target_path = vault / upd["file"]
             _rewrite_wikilinks_in_file(target_path, upd["old"], upd["new"])
+        index.refresh(canonical, *duplicates, *(vault / upd["file"] for upd in wikilink_updates))
 
         if journal_path is not None and entry is not None:
             journal_mod.commit(journal_path, entry.journal_id)
@@ -1754,6 +1584,9 @@ def _tags_of(fm: dict[str, Any]) -> list[str]:
 
 
 _PARENT_FOLDERS = ("projects", "reference", "people")
+
+#: So many orphans wait in ``inner/orphans-pending.md`` for somebody to look at them, not more.
+MAX_PENDING = 100
 
 
 def _parent_candidates(vault: pathlib.Path, tag: str) -> list[pathlib.Path]:
@@ -1826,34 +1659,44 @@ def orphan_resolve(
     mind: pathlib.Path,
     max_items: int,
     journal_path: Optional[pathlib.Path],
+    *,
+    index: Optional[VaultIndex] = None,
 ) -> int:
     """Auto-link tag-matched orphans to a single parent; queue
     ambiguous ones to ``inner/orphans-pending.md``.
 
+    At most ``max_items`` are linked and as many queued, each orphan
+    once: the queue is read first, or the same few would fill it on every
+    run and those behind them never have their turn. It ends at
+    :data:`MAX_PENDING`; nobody goes through more.
+
     Returns the count of orphans resolved (linked + queued) this cycle.
     """
+    if max_items <= 0:
+        return 0
     vault = _vault_dir(mind)
-    inbound = _build_inbound_index(vault)
+    index = vault_index.of(vault, index)
     processed = 0
     pending_lines: list[str] = []
+    try:
+        queued = set(re.findall(r"^- \[\[(.+?)\]\]", _orphans_pending_path(mind).read_text(encoding="utf-8"), re.M))
+    except (OSError, UnicodeDecodeError):
+        queued = set()
+    room = min(max_items, MAX_PENDING - len(queued))
+    linked: list[pathlib.Path] = []
 
-    for md in _iter_groomable_notes(vault):
+    orphans = [n for n in index if _groomable(n) and _is_orphan(n, index)]
+    for note in orphans:
         if processed >= max_items:
             break
-        if md.stem in inbound or md.stem.lower() in inbound:
-            continue
+        md = note.path
         # Skip notes that *are* parent candidates themselves — they
         # legitimately have no inbound link until first reference.
         rel_parts = md.relative_to(vault).parts
         if rel_parts and rel_parts[0] in _PARENT_FOLDERS:
             continue
 
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        fm, _body = split_frontmatter(text)
-        tags = _tags_of(fm)
+        tags = _tags_of(note.fm)
 
         # Find parent candidates: tag → projects/<tag>.md OR reference/<tag>.md OR people/<tag>.md.
         all_candidates: list[pathlib.Path] = []
@@ -1865,6 +1708,9 @@ def orphan_resolve(
 
         if len(unique) == 1:
             parent = unique[0]
+            page = index.get(parent)
+            if page is None or not note_fields.read(note.fm).may_go_on(note_fields.read(page.fm)):
+                continue                          # its name alone may say too much there
             link_line = f"- [[{md.stem}]]"
             changed = _append_linked_notes_section(parent, link_line)
             if not changed:
@@ -1884,13 +1730,14 @@ def orphan_resolve(
                     },
                 )
                 journal_mod.commit(journal_path, entry.journal_id)
+            linked.append(parent)
             processed += 1
-        else:
+        elif md.stem not in queued and len(pending_lines) < room:
             # Zero or multiple parents — queue.
             tag_repr = ", ".join(tags) if tags else "(none)"
             pending_lines.append(f"- [[{md.stem}]] (tags: {tag_repr})")
-            processed += 1
 
+    index.refresh(*linked)
     if pending_lines:
         path = _orphans_pending_path(mind)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1921,7 +1768,7 @@ def orphan_resolve(
                 path,
                 exc,
             )
-    return processed
+    return processed + len(pending_lines)
 
 
 # ---------- verifiers ----------
@@ -2092,7 +1939,6 @@ def _load_stage_c_config(mind: pathlib.Path) -> StageCConfig:
         blob = json.loads(cfg_path.read_text())
     except (OSError, json.JSONDecodeError):
         return cfg
-    cfg.merge_similar = tidying.is_full((blob or {}).get("memory_worker"))
     section = ((blob or {}).get("memory_worker") or {}).get("stage_c") or {}
     if not isinstance(section, dict):
         return cfg
@@ -2106,6 +1952,8 @@ def _load_stage_c_config(mind: pathlib.Path) -> StageCConfig:
             cfg.max_items_per_category = int(section["max_items_per_category"])
         except (TypeError, ValueError):
             pass
+    if isinstance(own := section.get("max_items"), dict):
+        cfg.max_items = {k: v for k, v in own.items() if k in STEPS and type(v) is int}
     if "archive_stale_open_dry_run" in section:
         val = section["archive_stale_open_dry_run"]
         if isinstance(val, bool):
@@ -2136,6 +1984,7 @@ def run(
     *,
     journal_path: Optional[pathlib.Path] = None,
     config: Optional[StageCConfig] = None,
+    index: Optional[VaultIndex] = None,
 ) -> StageCReport:
     """One Stage C tick.
 
@@ -2147,7 +1996,8 @@ def run(
     """
     cfg = config or _load_stage_c_config(mind)
     report = StageCReport()
-    state = compute_state(mind)
+    index = vault_index.of(_vault_dir(mind), index)
+    state = compute_state(mind, index)
     if not should_run_c(state, cfg):
         logger.info(
             "stage_c: trigger inactive — bloated=%d stale=%d decayed=%d orphans=%d broken=%d (threshold=%d)",
@@ -2164,11 +2014,12 @@ def run(
     started = time.monotonic()
     report.atomize = atomize(
         mind,
-        cfg.max_items_per_category,
+        cfg.cap("atomize"),
         journal_path,
+        index=index,
         disambiguate_on_collision=cfg.atomize_disambiguate_on_collision,
     )
-    report.archive = archive(mind, cfg.max_items_per_category, journal_path)
+    report.archive = archive(mind, cfg.cap("archive"), journal_path, index=index)
     # Link audit phase: correction cascade detection (after atomize,
     # before dedupe). Runs even if no grooming mutations occurred —
     # detection is read-only and provides observability into the
@@ -2179,6 +2030,7 @@ def run(
     first_today = today_mod.take(mind, "correction_lines", 1)
     cascade_report = cascade_mod.run(
         mind,
+        index=index,
         journal_path=journal_path,
         surface_path=_cascade_report_path(mind),
         daily_path=_vault_dir(mind) / "dailies" / f"{_today().isoformat()}.md" if first_today else None,
@@ -2191,19 +2043,21 @@ def run(
     # dry-run-mode event WITHOUT mutating the vault. Only fires when there
     # is something to propagate; the returned ``changes`` dict maps
     # referencing_slug -> corrections_added.
-    if cascade_report.total_unpropagated > 0:
-        autoprop_changes = autoprop_mod.auto_propagate(mind, cascade_report)
+    if cascade_report.total_unpropagated > 0 and cfg.cap("corrections"):
+        autoprop_changes = autoprop_mod.auto_propagate(
+            mind, cascade_report, index=index, max_notes=cfg.cap("corrections")
+        )
         report.auto_propagate_added = sum(autoprop_changes.values())
         report.auto_propagate_pairs = len(autoprop_changes)
     report.archive_stale_open = archive_stale_open(
         mind,
-        cfg.max_items_per_category,
+        cfg.cap("archive_stale_open"),
         journal_path,
+        index=index,
         dry_run=cfg.archive_stale_open_dry_run,
     )
-    if cfg.merge_similar:
-        report.dedupe_merge = dedupe_merge(mind, cfg.max_items_per_category, journal_path)
-    report.orphan_resolve = orphan_resolve(mind, cfg.max_items_per_category, journal_path)
+    report.dedupe_merge = dedupe_merge(mind, cfg.cap("dedupe_merge"), journal_path, index=index)
+    report.orphan_resolve = orphan_resolve(mind, cfg.cap("orphan_resolve"), journal_path, index=index)
     elapsed = time.monotonic() - started
 
     total_recovered = (
