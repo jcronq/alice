@@ -66,3 +66,28 @@ eSpeak says something else; notation and accents ("marry" as "merry") are not co
 are in the list, with misaki's phonemes: "handsome" with its d and "some", "species" as "spee-seez", "coup" as
 "coop". Compounds were compared with their parts: "stagehand" had one syllable too many ("stage-i-hand"),
 "shipowner" was "ship-ouner".
+
+## Another way from text to phonemes: misaki (off)
+
+Kokoro was trained with misaki, not with eSpeak. `ALICE_CONSOLE_G2P=misaki` in `console.env` switches
+to it at the next start. It isn't in `requirements.txt`; in the console's venv:
+
+```bash
+pip install misaki num2words spacy espeakng-loader phonemizer-fork
+pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+```
+
+Not `misaki[en]`: that brings PyTorch, over 4 GB, for a part that isn't used. If misaki can't be loaded, eSpeak goes on.
+
+| 2026-12-29 | eSpeak | misaki |
+|---|---|---|
+| Parakeet hears the word, 200 words in which eSpeak differs from two dictionaries | 122 | 167 |
+| the same, 100 ordinary words | 94 | 93 |
+| time for a sentence | 0.1 ms | 1.2 ms |
+| memory | 11 MB | 205 MB |
+| start | 0.1 s | 1.6 s |
+| licence | GPL-3.0 | Apache-2.0, and eSpeak for unknown words |
+
+It also gets "I read the book you read" and "$5.20" right, but in "$5.20, two mms" it made "two dollars" of the two. It does not get "hitchhiker" or "shh" right, and "mm"
+becomes a bare "m", which Kokoro says with an open mouth: the list is needed either way. The 200 words were
+picked where eSpeak is weak, so they say nothing about how often it is wrong; the everyday ones of them are in the list.

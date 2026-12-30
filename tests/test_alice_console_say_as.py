@@ -266,6 +266,14 @@ def test_a_text_without_such_words_is_as_it_was(tts):
     assert tts._k.got == ["Dinner is at seven."] and r["speed"].shape == (1,)
 
 
+def test_misaki_instead_of_espeak(tts):
+    """Then every text goes through it, and the list still holds."""
+    tts._misaki = lambda t: t.lower().replace("read", "ɹˈɛd").replace(say_as.STAND_IN[0], "zˈub")
+    sound(tts, "I read it.")
+    sound(tts, "Mm, yes.")
+    assert tts._k.got == ["i ɹˈɛd it.", f"{say_as.MARK}mm, yes."]
+
+
 def test_a_model_file_it_doesnt_know(tts):
     tts._own = None
     sound(tts, "Mm, yes.")

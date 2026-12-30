@@ -73,6 +73,9 @@ STT_RATE = 16000
 PAD_S = 0.5             # silence added on each side of a clip
 SILENCE_RMS = 0.003     # loudest 30 ms window below this = no speech (~-50 dBFS)
 TTS_VOICE = "af_sarah"
+# What turns text into phonemes: ``espeak``, or ``misaki``, which Kokoro was trained with. That
+# one has to be installed by hand (docs/components/say_as.md); without it eSpeak goes on.
+G2P = os.environ.get("ALICE_CONSOLE_G2P", "espeak").strip().lower()
 CPU_THREADS = 8                     # leave the rest of the box alone
 MAX_AUDIO_BYTES = 20 * 1024 * 1024  # ~10 min of opus; PTT clips are seconds
 MAX_SPEAK_CHARS = 2000              # longer replies are cut at a sentence
@@ -512,6 +515,7 @@ class KokoroTTS:
         self._voice = voice  # None = follow the live setting (current_voice())
         self._k = None
         self._own: _say_as.Session | None = None
+        self._misaki: Callable[[str], str] | None = None
         self._lock = threading.Lock()
         self._run = threading.Lock()  # one synth at a time (warm-up previews vs /speak)
 
@@ -539,6 +543,11 @@ class KokoroTTS:
                 self._k = Kokoro.from_session(session, str(d / "voices-v1.0.bin"))
                 if self._own:
                     self._own.vocab = self._k.tokenizer.vocab
+                if G2P == "misaki":
+                    try:
+                        self._misaki = _say_as.misaki()
+                    except Exception as e:  # not installed, or not whole
+                        log.warning("voice: no misaki (%s): eSpeak goes on", type(e).__name__)
         return self._k
 
     def synth(self, text: str, voice: str | None = None) -> bytes:
@@ -546,11 +555,11 @@ class KokoroTTS:
         words = _say_as.words(SETTINGS_FILE.with_name("say-as.json"))
         how = {"voice": voice or self._voice or current_voice(), "speed": 1.0, "lang": "en-us"}
         text_, own = words.respelt(text)
-        if not own:
+        if not own and self._misaki is None:
             with self._run:
                 samples, rate = k.create(text_, **how)
             return wav_bytes(samples, rate)
-        phonemes, sounds = words.phonemes(text, lambda t: k.tokenizer.phonemize(t, "en-us"))
+        phonemes, sounds = words.phonemes(text, self._misaki or (lambda t: k.tokenizer.phonemize(t, "en-us")))
         with self._run:
             if self._own is None:
                 phonemes = phonemes.replace(_say_as.MARK, "")

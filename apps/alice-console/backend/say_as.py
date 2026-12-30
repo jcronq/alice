@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
@@ -34,7 +35,7 @@ log = logging.getLogger("alice-console.say_as")
 
 SHIPPED = Path(__file__).resolve().parents[1] / "assets" / "say-as.json"
 MARK = "↓"               # before a word that something is done to; Kokoro knows it, eSpeak never writes it
-STAND_IN = "zoob", re.compile(r"(?<![^\s;:,.!?—…\"“”()])z[ˈˌ]?uːb(?![^\s;:,.!?—…\"“”()])")      # a word no text has, and what eSpeak makes of it
+STAND_IN = "zoob", re.compile(r"(?<![^\s;:,.!?—…\"“”()])z[ˈˌ]?uː?b(?![^\s;:,.!?—…\"“”()])")      # a word no text has, and what eSpeak makes of it
 #: A hum that is all there is to say comes out open and wavering. So it is said as the
 #: beginning of this, and the rest is cut off in the pause.
 AFTER = ", ðæt smˈɛlz ɡˈʊd."
@@ -161,6 +162,20 @@ def words(own: Path) -> Words:
             made = Words(shipped)
         _now = (seen, made)
     return _now[1]
+
+
+def misaki() -> Callable[[str], str]:
+    """Kokoro's own way from text to phonemes: a dictionary that also looks at the sentence
+    ("I read it", "to read"), and eSpeak for what isn't in it."""
+    from misaki import en, espeak
+
+    g2p = en.G2P(trf=False, british=False, fallback=espeak.EspeakFallback(british=False))
+    lock = threading.Lock()
+
+    def phonemize(text: str) -> str:
+        with lock:
+            return g2p(text)[0]
+    return phonemize
 
 
 # ─── in the model ────────────────────────────────────────────────────────
