@@ -1616,6 +1616,12 @@ table.channels-table select {
 .menu-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-dim); padding: 0.6rem 0.65rem 0.25rem; }
 .menu-sep { height: 1px; background: var(--border-soft); margin: 0.3rem 0; }
 .menu-signout { color: var(--text-muted); }
+/* Pages menu + phone sheet: review pages above and below the pages */
+#pagesMoreMenu { width: 360px; max-height: calc(100vh - 90px); max-height: calc(100dvh - 90px); overflow-y: auto; overscroll-behavior: contain; }
+a.menu-item { text-decoration: none; }
+.review-entry-title { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.review-entry .dim, .review-entry .status { flex: none; }
+.menu-more { display: block; padding: 0.5rem 0.65rem; }
 
 .usage { padding: 0.55rem 0.65rem 0.65rem; border-bottom: 1px solid var(--border-soft); margin-bottom: 0.3rem; }
 .usage-line { display: flex; justify-content: space-between; font-size: 0.85rem; }
@@ -1717,6 +1723,40 @@ table.channels-table select {
 .talk-reveal p { margin: 0.6rem 0 0; }
 .review-box label { display: block; margin: 0.9rem 0 0.3rem; }
 .review-box textarea { width: 100%; min-height: 4.5rem; padding: 0.6rem; font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
+/* Many files, a verdict for each (review.js, each.txt). */
+.each-card { border: 1px solid var(--border); border-radius: 8px; padding: 0.8rem 1rem; scroll-margin-top: 4rem; }
+.each-head, .each-grouphead, .each-steps { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.review-page .each-name { margin: 0; }
+.each-name .dim { font-weight: 400; }
+.each-left { flex: none; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.each-card progress { display: block; width: 100%; height: 6px; margin: 0.5rem 0 0.9rem; appearance: none; border: 0; border-radius: 3px; overflow: hidden; background: var(--bg-elev-2); }
+.each-card progress::-webkit-progress-bar { background: var(--bg-elev-2); }
+.each-card progress::-webkit-progress-value { background: var(--accent); }
+.each-card progress::-moz-progress-bar { background: var(--accent); }
+.each-stage .review-file { margin: 0; }
+.each-stage .review-file img, .each-stage .review-file video { max-height: 50vh; margin: 0 auto; }
+.each-card audio { width: 100%; height: 44px; margin-top: 0.6rem; }
+.each-play { width: 100%; min-height: 68px; font-size: 1.15rem; }
+.each-play.on { background: var(--accent-soft); color: var(--accent); }
+.each-question { margin: 0.8rem 0 0; }
+.each-verdicts { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.8rem 0; }
+.each-verdicts .review-btn { flex: 1 1 5rem; min-height: 60px; padding: 0.5rem; }
+.each-card label { display: block; margin-bottom: 0.3rem; font-size: 0.9rem; color: var(--text-muted); }
+.each-card input { width: 100%; min-height: 44px; padding: 0.4rem 0.6rem; font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
+.each-steps .btn-link, .each-grouphead .btn-link, .each-now .btn-link { min-height: 44px; min-width: 44px; color: var(--accent); }
+.each-steps .btn-link:disabled { opacity: 0.4; cursor: default; }
+.each-last { margin: 0; min-height: 1.6em; text-align: center; }
+.each-all summary { min-height: 44px; display: list-item; padding: 0.6rem 0; color: var(--accent); cursor: pointer; }
+.each-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(5rem, 1fr)); gap: 0.4rem; }
+.each-cell { min-height: 48px; padding: 0.2rem; font: inherit; font-size: 0.9rem; line-height: 1.3; color: var(--text); background: transparent; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.each-cell small { display: block; font-size: 0.75rem; color: var(--text-muted); }
+.each-cell.done, .each-cell[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-dim); }
+.each-cell[aria-pressed="true"] { border-color: var(--accent); font-weight: 600; }
+.each-cell[aria-current="true"], .each-cell.now { outline: 2px solid var(--accent); outline-offset: 1px; }
+.each-grouphead h4 { margin: 0; }
+.each-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1rem; margin-top: 1rem; }
+.each-row .review-btn { min-width: 10rem; }
+.each-now { display: flex; align-items: center; gap: 0.6rem; }
 .review-technical { font-size: 0.8rem; color: var(--text-dim); }
 .review-technical a { color: inherit; text-decoration: underline; }
 .btn-sm { padding: 0.3rem 0.7rem; font-size: 0.82rem; }
@@ -1827,10 +1867,12 @@ table.channels-table select {
   html:not(.ac-fit-viewport) .bottom-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 900; }
   html:not(.ac-fit-viewport) .app-main { padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
   html:not(.ac-fit-viewport) { scroll-padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
-  .sheet-scrim:not([hidden]) { display: flex; position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,0.5); align-items: flex-end; }
-  .sheet { width: 100%; background: var(--bg-elev); border-radius: 14px 14px 0 0; padding: 0.4rem 0.6rem max(1rem, env(safe-area-inset-bottom, 0px)); }
+  .sheet-scrim:not([hidden]) { display: flex; position: fixed; inset: 0; z-index: 950 /* over the bottom bar */; background: rgba(0,0,0,0.5); align-items: flex-end; }
+  .sheet { max-height: 85vh; max-height: 85dvh; overflow-y: auto; overscroll-behavior: contain; width: 100%; background: var(--bg-elev); border-radius: 14px 14px 0 0; padding: 0.4rem 0.6rem max(1rem, env(safe-area-inset-bottom, 0px)); }
   .sheet-grip { width: 38px; height: 4px; border-radius: 2px; background: var(--border); margin: 0.3rem auto 0.4rem; }
   .sheet-item { min-height: 48px; font-size: 1rem; }
+  .menu-more { min-height: 44px; }
+  .sheet > .menu-label:has(+ #pagesSheetList > .menu-label) { display: none; }   /* the groups have their own */
   .task-card { flex-direction: column; align-items: stretch; }
   /* Belt and braces: no single element may make a phone page scroll
      sideways (that shrinks and smears the whole layout incl. the header). */

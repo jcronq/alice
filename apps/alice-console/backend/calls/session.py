@@ -19,6 +19,8 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 import numpy as np
 
 from .. import listening, stream_stt, vad, voice
+from ..playing.library import Library
+from ..playing.player import Player
 from .answer import Answer, Speech, heard, sentences
 from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt, wav_to_call, without_lead
 from .delay import Clock, Way, voice_end
@@ -28,7 +30,7 @@ from .journal import Talk
 from .live import Draft
 from .names import her_name
 from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting, is_goodbye, is_hello
-from .private import NEUTRAL, SAID, Texts, said, surely_not
+from .private import NEUTRAL, SAID, Texts, said, somebody_else, surely_not
 from .turns import Turns, now_ms
 from .quick import model as quick_model
 from .voices import Voices
@@ -84,6 +86,7 @@ class Caller:
     signal: tuple[str, ...]            # numbers and account ids
     path: str = "relay"                # how the sound may go: PATHS
     private: bool = False              # may a text of theirs make a call private?
+    audio: bool = False                # may files be played to them? (backend/playing)
 
 
 @dataclass(frozen=True)
@@ -146,7 +149,7 @@ class Call:
                  call_id: int | None = None, opening: str = "", max_s: float = 3600.0,
                  answer_s: float = ANSWER_TIMEOUT_S, phrases: Phrases | None = None,
                  tell: Callable[..., bool] = lambda **_d: False, quick: str = "",
-                 texts: Texts | None = None) -> None:
+                 texts: Texts | None = None, library: Library | None = None) -> None:
         self.who, self.call_id = who, call_id
         self._max_s = max_s
         self._warned = False
@@ -237,6 +240,8 @@ class Call:
         self._greeted = 0              # so many people they have greeted, and not said goodbye to
         self._last_look = ""
         self._real: dict[int, dict[str, Any]] = {}      # turn → what was private about it, for her alone
+        #: Books, music and other files, if that is on for them.
+        self.player = Player(self, library if who.audio else None)
         #: Answers at once, while Alice herself thinks (``quick``: with which model).
         self.duo: Duo | None = Duo(self, quick) if quick else None
 
@@ -334,7 +339,7 @@ class Call:
             self._audio = await CallAudio.connect(self._audio_path(self._connected.result()))
             self._listening = self._spawn(self._listen(), self._ears)
             self._spawn(self._read_chat(), self._ears)
-            for part in (self._speak(), self._mind()):
+            for part in (self._speak(), self._mind(), self.player.begin()):
                 self._spawn(part)
             if self.duo is not None:
                 self.duo.start("" if self.outgoing else first)
@@ -371,6 +376,7 @@ class Call:
 
     async def _clean_up(self, *, hang_up: bool) -> None:
         self._talk.over(self.reason)
+        self.player.close()                    # before the line is
         self.private = False
         for t in self._tasks:
             t.cancel()
@@ -593,8 +599,13 @@ class Call:
             self._late = max(self._late, self._clock.late)
             if self._way.hear(part, self._audio.saying(due, len(part))):
                 self._way.learn()
-            hers = self._speaking and not self._held
+            hers = self._speaking and not self._held or self._audio.rolling
+            if ear is not None:
+                ear.careful = self._audio.rolling
             began = ear is not None and ear.hear(part, self._audio.level)
+            self.player.voices += began
+            if self.player.playing and (ear.talking if ear is not None else self._turns.onset):
+                self.player.he_speaks()        # to her or to anybody
             if ear is not None and self._stream is not None:
                 self._pause(self._stream, ear.paused)
             if len(parts) < FRAMES and not began:
@@ -747,12 +758,15 @@ class Call:
                     await self._said_last(e["text"], e["turn"], e.get("tokens") or [], bool(e.get("open")))
             elif do == "send":
                 self._over_her = False
+                self.player.turn = e["turn"]
                 if self._end_at is not None and _BYE.fullmatch(e["text"].strip()):
                     self._active_at = time.monotonic()     # and she hangs up
                 elif self._first is not None and is_hello(e["text"], self.who.name):
                     await self._begin(e["text"])
                 else:
                     who = self._voices.who(e.get("tokens") or [], e["text"], e["turn"])
+                    if await self._to_the_player(e["text"], e["turn"], who):
+                        continue
                     if self._turns.sounds:         # they are for one person only
                         await self._turns.ask("who", speaker=who.get("speaker", "short"))
                     self._who_is_there(e["text"], who)
@@ -799,9 +813,27 @@ class Call:
                     self._ear.was_hers()
         self._wake.set()
 
+    async def _to_the_player(self, text: str, turn: int, who: dict[str, str]) -> bool:
+        """Was that only "go on" or "pause"? Then it is done, and nobody has to answer it."""
+        wish = self.player.understand(text, self._saying, self._answering)
+        if wish is None or somebody_else(who.get("speaker"), self._voices.owner()):
+            return False
+        if self._answering:                    # "yes, yes, go on with the book"; what was promised still comes
+            promised = self._owed & (self.duo.owed.keys() if self.duo is not None else set())
+            self._owed -= promised
+            self._overtake()
+            self._owed |= promised
+        if self.duo is not None:
+            self.duo.lines.append(Line("them", text, turn, who, posted=True))      # both of her have to know
+        self._spawn(self._note_hello(text, who))
+        await self._turns.ask("unsaid", turn=turn)
+        self.player.obey(wish)
+        return True
+
     async def _aside(self, sound: str) -> None:
         pcm = await asyncio.to_thread(lambda: wav_to_call((listening.FOLDER / f"{sound}.wav").read_bytes()))
-        await self._audio.aside(pcm)
+        if not self._audio.rolling:
+            await self._audio.aside(pcm)
 
     # ── she has called, and they speak first ──
 
@@ -873,6 +905,8 @@ class Call:
     async def deliver(self, text: str, client_id: str, about: dict[str, Any]) -> None:
         """Into the chat, in order. During a call they hear that it failed; afterwards it
         is tried again."""
+        if line := self.player.news:
+            about = {**about, "audio": line}
         async with self._posting:
             for wait in (*AGAIN_S, None):
                 # Two messages in the chat are told apart by the second they came in.
@@ -1189,7 +1223,7 @@ class Call:
         return self._turns.onset if self._ear is None else self._ear.talking
 
     def _may_say(self, sp: Speech) -> bool:
-        if not self._turns.can_speak:
+        if not self._turns.can_speak or self.player.alone:
             return False
         # A sound that has just begun may be them. If she started now, they would
         # stop her and never hear it. Any noise will do for that, so not for long.
@@ -1209,6 +1243,7 @@ class Call:
                 continue
             self._speaking, self._began_to = True, time.monotonic()
             gen, answered = self._gen, False
+            self.player.under(True)
             await self._do(fx)
             while gen == self._gen and (sp := self._next()) is not None:
                 if sp is not self._now:
@@ -1234,6 +1269,7 @@ class Call:
                     await self._woken()
             self._now = None
             self._speaking = False
+            self.player.under(False)
             self._active_at = time.monotonic()
             if answered:                           # she may have said that she'll look something up
                 self._quiet_since, self._filled = self._active_at, 1
@@ -1301,6 +1337,7 @@ class Call:
             await asyncio.sleep(0.1)
             now = time.monotonic()
             self._voices.mind(self._say_and_know)
+            self.player.mind()
             for a in self._answers.values():
                 if not a.settled and a.said:
                     self._settle(a, "said")

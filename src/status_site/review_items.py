@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator, Sequence
 
@@ -309,6 +310,32 @@ def row(item: dict, page_url: Callable[[str], str]) -> dict:
         "asked_at": item.get("asked_at") or "",
         "link": page_url(f"review-{item['slug']}"),
     }
+
+
+def _epoch(at: object) -> int:
+    try:
+        return int(datetime.strptime(str(at), "%Y-%m-%dT%H:%M:%S%z").timestamp())
+    except ValueError:
+        return 0
+
+
+def listing(status_dir: Path) -> list[dict]:
+    """Every item in one line, settled ones too, newest first: ``slug, title,
+    state, at``. ``state`` is ``waiting`` or how it ended (an answer counts even
+    if the item was closed later); ``at`` (epoch seconds) is when he was asked,
+    or when it was settled."""
+    out = []
+    for i in all_items(status_dir):
+        given = i.get("answer") or {}
+        if i.get("status") == "open":
+            state, at = "waiting", i.get("asked_at")
+        elif given:
+            state, at = "approved" if given.get("action") == "approve" else "changes", given.get("at")
+        else:
+            last = (i.get("history") or [{}])[-1]
+            state, at = str(i.get("status") or "closed"), last.get("at")
+        out.append({"slug": i["slug"], "title": i.get("title") or i["slug"], "state": state, "at": _epoch(at)})
+    return sorted(out, key=lambda r: (r["at"], r["slug"]), reverse=True)
 
 
 def page(item: dict) -> dict:

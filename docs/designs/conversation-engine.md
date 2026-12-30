@@ -78,7 +78,7 @@ like a question to her. To be measured on that stretch, on this machine only, wi
 
 ## Any audio file: sounds, recordings, music, books
 
-*Not built yet.* One **player** in the engine for all of it, whatever the length: MP3 (also a book in several files), M4A, M4B, WAV and
+*Built, off: [how it works](../components/conversation_audio.md). Where that differs from this section, it is said there.* One **player** in the engine for all of it, whatever the length: MP3 (also a book in several files), M4A, M4B, WAV and
 what else ffmpeg reads. Play, pause, resume, skip, "where are we". The position is saved on the server per person and file, so it goes on
 tomorrow or on another device. She starts it with a command like `status-chat`, with files from her own machine; what was played stands in the chat as an
 attachment. She can speak before and after it, and over it with the file turned down.
@@ -89,7 +89,7 @@ attachment. She can speak before and after it, and over it with the file turned 
 - **He speaks**, to anybody: the voice detection says so within 0.1 s, before any word (`Ear.talking`). The file pauses, really, never only
   quieter, book and music alike. It stays paused until he tells her to go on, and resumes exactly where it stopped.
 - **The system interrupts** (a call, a spoken notification): the client reports it with the exact position, and its end.
-  Only then it goes on by itself, unless he spoke meanwhile.
+  It stays paused then, too: it goes on only when he says so.
 - **Its own voices aren't him.** A narrator is a voice for the detector. The client's echo cancelling, the learned level and, on a call, the known
   sound have to keep the two apart. This is the risky part, to be measured first: a book that pauses for itself is useless.
 - She knows title and position, so she can talk about a book up to there and no further.

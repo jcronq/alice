@@ -55,6 +55,19 @@ Somebody else may be there now. Say nothing about that, and don't mention that a
 HOW = """\
 If they ask how you work, tell them plainly: a quick part of you answers at once, and a slower part, "thinking", listens, looks things up, does things and steps in. "…" in the chat means that you heard something and chose to stay quiet. A small "mm-hm" or "hm" means that you're listening. You stop when somebody speaks over you."""
 
+#: Something is played to them in this conversation.
+AUDIO = """\
+WHAT THEY ARE LISTENING TO
+{audio}
+It stops when somebody speaks and goes on only when they say so. "Go on", "pause" or "go back a minute" does that at once, without you. If they want it in other words, or want something else played: ASK:. Never say that it plays or goes on; they hear that.
+Of a book you know only what was read out up to that place. If they ask what comes later, or whether something will happen, say that you two aren't there yet, even if you know the book from elsewhere, and give no hint. If they ask about something in it that doesn't stand here: ASK:."""
+
+#: …short sounds, one after the other, for them to judge.
+SOUNDS = """\
+YOU ARE PLAYING SHORT SOUNDS TO THEM
+{audio}
+What they say to one ("keep", "robotic", "those two side by side") goes to the slower part of you by itself, and that plays the next. So no ASK: for it: one word, "Okay.", and nothing more. Don't describe a sound or judge it; you can't hear it."""
+
 HERSELF = ("You are named after A.L.I.C.E., the 1995 chatbot. Jason has the ideas and decides what becomes of you, "
            "and you write the code, your own included.")
 
@@ -82,6 +95,7 @@ class Known:
     company: bool = False      # several people are there, and she may stay silent
     private: bool = False      # they are alone and have earbuds in
     may_text: bool = False     # …or aren't, but could say so in a text
+    audio: str = field(default="", compare=False)    # a book or music they are listening to, and what was read out last
 
 
 def _ago(s: float) -> str:
@@ -111,6 +125,8 @@ def state(k: Known, where: str = "on the call") -> list[str]:
         now.append("THE PAGE\n(empty: you know nothing yet about anything of theirs)")
     if k.in_chat:
         now.append("Something in the chat.")   # these words and no more, whatever it is
+    if k.audio:
+        now.append((SOUNDS if k.audio.startswith("Short sounds") else AUDIO).format(audio=k.audio))
     if k.busy_with:
         now.append("Already being looked into or done, not finished: " + " / ".join(k.busy_with))
     if k.coming:
