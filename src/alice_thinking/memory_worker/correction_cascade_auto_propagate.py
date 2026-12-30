@@ -55,57 +55,34 @@ from zoneinfo import ZoneInfo
 from indexer.yaml_lite import split_frontmatter
 
 from alice_thinking import vault_lock
-from alice_thinking._frontmatter import render_frontmatter as _fm_render_frontmatter
+from alice_thinking._frontmatter import with_fields
 from alice_thinking.memory_worker.correction_cascade import (
     CascadeReport,
     _frontmatter_read,
+    _looked_at,
     _slug_of,
     _try_resolve_slug,
 )
-
-# Lazy cache: slug -> pathlib.Path, built on first miss from _try_resolve_slug
-_slug_cache: dict[str, pathlib.Path] = {}
-
-
-def _resolve_slug_by_frontmatter(slug: str, vault: pathlib.Path) -> Optional[pathlib.Path]:
-    """Fallback: search all vault notes for one whose frontmatter ``slug:`` matches.
-
-    Called only when the fast-path (filename match) fails. O(vault) but
-    cached after first lookup.
-    """
-    global _slug_cache
-    if slug in _slug_cache:
-        return _slug_cache[slug]
-
-    clean = slug.strip()
-    # Strip wikilink / YAML syntax (defensive)
-    if clean.startswith("[[") and clean.endswith("]]"):
-        clean = clean[2:-2].strip()
-    elif clean.startswith("[") and clean.endswith("]"):
-        clean = clean[1:-1].strip()
-
-    for md in vault.rglob("*.md"):
-        rel_parts = md.relative_to(vault).parts
-        if rel_parts and rel_parts[0] in ("dailies", "archive", "gh-state", "experiments"):
-            continue
-        if any(part.startswith(".") for part in rel_parts):
-            continue
-        if md.name in ("index.md", "README.md", "unresolved.md"):
-            continue
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        fm, _body = split_frontmatter(text)
-        raw = fm.get("slug")
-        if isinstance(raw, str) and raw.strip().lower() == clean.lower():
-            _slug_cache[slug] = md
-            return md
-
-    _slug_cache[slug] = None  # memoize miss
-    return None
+from alice_thinking.memory_worker import vault_index
+from alice_thinking.memory_worker.vault_index import VaultIndex
+from core import note_fields
 
 logger = logging.getLogger(__name__)
+
+
+def _named_so(slug: str, vault: pathlib.Path, index: VaultIndex) -> Optional[pathlib.Path]:
+    """The note of this slug: by its file's name, else by its ``slug:``."""
+
+    def make() -> dict[str, pathlib.Path]:
+        out: dict[str, pathlib.Path] = {}
+        for note in filter(_looked_at, index):
+            if note.slug != note.stem:
+                out.setdefault(note.slug.lower(), note.path)
+        return out
+
+    clean = slug.strip().strip("[]").strip().lower()
+    return _try_resolve_slug(slug, vault) or index.once("by slug", make).get(clean)
+
 
 #: Max correction links to add per note in a single run.
 _MAX_CORRECTIONS_PER_NOTE = 10
@@ -194,18 +171,17 @@ def _already_references(
     return False
 
 
-def _write_updated_frontmatter(fm: dict, body: str) -> str:
-    """Render frontmatter + body back to text, bumping ``updated:``.
+def _stamped(text: str, **fields: object) -> str:
+    """``text`` with these fields and ``updated:`` set, the rest of its frontmatter as it was."""
+    now = datetime.now(_EDT).strftime("%Y-%m-%d %H:%M %Z")
+    return with_fields(text, {**fields, "updated": now}, list_style="block")
 
-    Uses :mod:`alice_thinking._frontmatter` so scalars with an internal
-    ``:`` are quoted, empty list items filtered, and the closing
-    ``---`` fence always follows a newline (lint-safe per task-0617).
-    Preserves this site's block-style list rendering
-    (``key:\\n  - item``) since correction-cascade notes use it.
-    """
-    fm["updated"] = time.strftime("%Y-%m-%d %H:%M EDT")
-    rendered = _fm_render_frontmatter(fm, list_style="block")
-    return rendered + "\n" + body
+
+def _may_name(page: pathlib.Path, correction: Optional[pathlib.Path]) -> bool:
+    """Not a correction that is meant for fewer people than the page: its title would stand there."""
+    if correction is None:
+        return True
+    return note_fields.read(_frontmatter_read(correction)[0]).may_go_on(note_fields.read(_frontmatter_read(page)[0]))
 
 
 def _add_backlink(
@@ -235,7 +211,7 @@ def _add_backlink(
     have no marker (they are quantitative and unambiguous).
     """
     text = md.read_text(encoding="utf-8")
-    fm, body = split_frontmatter(text)
+    _fm, body = split_frontmatter(text)
 
     # Idempotency: already has the link (slug or stem form)?
     if f"[[{correction_slug}" in body:
@@ -271,9 +247,7 @@ def _add_backlink(
                 suffix += "\n"
             new_text = suffix + new_backlinks
 
-    # Bump updated timestamp
-    new_fm, new_body = split_frontmatter(new_text)
-    new_text = _write_updated_frontmatter(new_fm, new_body)
+    new_text = _stamped(new_text)
 
     if dry_run:
         logger.info(
@@ -306,22 +280,21 @@ def _update_corrected_by(
     if already present.
     """
     text = corrected_md.read_text(encoding="utf-8")
-    fm, body = split_frontmatter(text)
+    fm, _body = split_frontmatter(text)
 
     corrected_by = fm.get("corrected_by")
     if isinstance(corrected_by, list):
         if any(str(s).strip() == correction_slug for s in corrected_by):
             return False  # already present
-        corrected_by.append(correction_slug)
-        fm["corrected_by"] = corrected_by
+        corrected_by = [*corrected_by, correction_slug]
     elif isinstance(corrected_by, str):
         if corrected_by.strip() == correction_slug:
             return False
-        fm["corrected_by"] = [corrected_by.strip(), correction_slug]
+        corrected_by = [corrected_by.strip(), correction_slug]
     else:
-        fm["corrected_by"] = [correction_slug]
+        corrected_by = [correction_slug]
 
-    new_text = _write_updated_frontmatter(fm, body)
+    new_text = _stamped(text, corrected_by=corrected_by)
 
     if dry_run:
         logger.info(
@@ -348,6 +321,8 @@ def auto_propagate(
     *,
     dry_run: Optional[bool] = None,
     trigger: str = "stage_c",
+    index: Optional[VaultIndex] = None,
+    max_notes: Optional[int] = None,
 ) -> dict[str, int]:
     """Auto-propagate corrections from a detection report.
 
@@ -370,6 +345,9 @@ def auto_propagate(
         call site is identifiable. Defaults to ``"stage_c"`` (the
         original nightly call site). The per-wake hook passes
         ``"periodic_wake"``.
+    max_notes
+        At most so many notes get a link in this run; the rest are found
+        again in the next.
 
     Returns
     -------
@@ -377,6 +355,8 @@ def auto_propagate(
         Mapping of ``referencing_slug → corrections_added``.
     """
     vault = mind / "cortex-memory"
+    index = vault_index.of(vault, index)
+    written: list[pathlib.Path] = []
     global _DRY_RUN
     if dry_run is not None:
         _DRY_RUN = dry_run
@@ -407,6 +387,8 @@ def auto_propagate(
         corrected_targets[u.corrected_slug] = u.correction_slug
 
     for ref_slug, corrections in by_ref.items():
+        if max_notes is not None and len(changes) >= max_notes:
+            break
         # Apply per-note limit
         if len(corrections) > _MAX_CORRECTIONS_PER_NOTE:
             logger.warning(
@@ -418,10 +400,7 @@ def auto_propagate(
             skipped += 1
             continue
 
-        # Resolve path: fast path (filename) then frontmatter fallback
-        ref_md = _try_resolve_slug(ref_slug, vault)
-        if ref_md is None:
-            ref_md = _resolve_slug_by_frontmatter(ref_slug, vault)
+        ref_md = _named_so(ref_slug, vault, index)
         if ref_md is None:
             logger.warning("auto-propagate: %s not found, skipping", ref_slug)
             skipped += 1
@@ -431,9 +410,9 @@ def auto_propagate(
         for corr_slug, corr_title, _corrected_slug, corr_severity in corrections:
             # Resolve the correction note to get its filename stem,
             # matching the dual-form pattern from detect_corrections.
-            corr_md = _try_resolve_slug(corr_slug, vault)
-            if corr_md is None:
-                corr_md = _resolve_slug_by_frontmatter(corr_slug, vault)
+            corr_md = _named_so(corr_slug, vault, index)
+            if not _may_name(ref_md, corr_md):
+                continue
             corr_stem: str | None = None
             if corr_md is not None:
                 stem = corr_md.stem
@@ -454,9 +433,12 @@ def auto_propagate(
         if added > 0:
             changes[ref_slug] = added
             total_added += added
+            written.append(ref_md)
 
     # Update corrected_by: on corrected notes
     for corrected_slug, correction_slug in corrected_targets.items():
+        if max_notes is not None and corrected_by_updates >= max_notes:
+            break
         corrected_md = _try_resolve_slug(corrected_slug, vault)
         if corrected_md is None:
             logger.warning(
@@ -464,8 +446,13 @@ def auto_propagate(
                 corrected_slug,
             )
             continue
+        if not _may_name(corrected_md, _named_so(correction_slug, vault, index)):
+            continue
         if _update_corrected_by(corrected_md, correction_slug, dry_run=_DRY_RUN):
             corrected_by_updates += 1
+            written.append(corrected_md)
+    if not _DRY_RUN:
+        index.refresh(*written)
 
     wall_elapsed = time.time() - wall_start
 
