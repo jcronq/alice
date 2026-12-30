@@ -21,8 +21,8 @@ is running then ends normally. Works on Claude Code and on pi.
    answers, group gate, audience, what may be looked up) is its own: `beside()` makes a shallow
    copy of the daemon with these fields empty. A new such field must go into `idle_turn_state()`;
    a test says so.
-4. Its last text is the **record**: what it did, decided, told whom, what is open. Code adds what it
-   sent and which jobs it left running.
+4. Its last text is the **record**: what it did and decided, what is open, and what it thinks
+   somebody should hear. Code adds which jobs it left running.
 
 ## The record
 
@@ -31,11 +31,33 @@ Claude Code, if that turn is read by one person alone and the work was for that 
 silent turn of its own as soon as the session is free. So a record from a group never
 turns up in somebody's chat, and the other way round.
 
+## Only one of her talks
+
+A fork informs the main session and reaches nobody (`only_informs.py`). It can't write, react, call, play something, post
+into the console chat or a thread, mail, or comment on GitHub. That is refused where these ways end, so also in a
+shell command, in a script it runs, and in background commands and workers it starts. Those have `ALICE_FORK` in their environment, by which
+`status-chat` and `status-reply` say no themselves. A review page it puts on somebody's list alerts nobody.
+
+What it wanted to say goes into the record: `TELL robin [soon]: The boats are counted.`, with `now`, `soon` or `later`. If it only
+tried to send it, the attempt is kept as a suggestion. The main session gets a turn for it, with the channel, bounds and quiet hours of the
+work itself, and decides whether, when and how it is said: news like "it's ready" by message, not into the chat of a conversation.
+
+- **While somebody talks with her by voice** the record waits until nobody has spoken for 10 seconds, for something urgent or after three
+  minutes for 2. It never joins an answer she is speaking. How long that takes is reckoned from the length of the answer, because the
+  daemon doesn't hear when the console has played it to its end.
+- **Once, and not lost.** The record stays in the fork's file until a turn of the main session with it has come to its end. If that breaks off, or
+  after a restart, she gets it again, with what she had told whom by then.
+
+What gets past it: a command put together in the shell, a program that sends by itself, and what a worker does on another machine.
+
+A conversation's own session (`talk_session.md`) is the one that talks there, so none of this is for it. That there are copies is
+no secret: asked about it, she says how it works.
+
 ## Two of her
 
-- **Said twice** (`said.py`). Every message is noted before it goes out: `send_message`, and
-  `status-chat` in a shell command. If the session has told that person something the fork
-  doesn't know, the fork's message is held back once, with those words; it may send it again. The
+- **Said twice** (`said.py`). This is for a conversation's own session, which talks. Every message is noted before it goes out: `send_message`, and
+  `status-chat` in a shell command. If the main session has told that person something the other
+  doesn't know, its message is held back once, with those words; it may send it again. The main
   session answers people who are waiting, so it is held back only if it is about to say nearly
   the same. Each learns only what was said to the very person it is writing to.
 - **Merge, push to master, deploy, reload, restart** (`one_at_a_time.py`): whoever begins has the
@@ -71,7 +93,7 @@ point or the rewind backup names (`session_fork_copy_kept` says so).
 One copy can remain: if the process is killed in the moment between the beginning of the file and hearing its id.
 The token statistics (`alice_resources`) don't count the turns a copy begins with a second time.
 
-Events: `session_fork_start`, `_end`, `_record`, `_held_back`, `_lock_refused`, `_recovered`, `_copy_deleted`, `_copy_kept`.
+Events: `session_fork_start`, `_end`, `_record`, `_not_sent`, `_held_back`, `_lock_refused`, `_recovered`, `_copy_deleted`, `_copy_kept`.
 
 ## Measured
 

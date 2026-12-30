@@ -69,7 +69,8 @@ features, and the first one when an update needs real work from you.
   `docs/components/conversation_audio.md`.
 - **She answers while she works on something else (off).** When a background job is done, or a thought of hers
   needs doing, she used to deal with it first, and whoever wrote to her meanwhile waited. Now a copy of her can do that
-  beside her, and she gets a short record of it. Set `session_fork` to `true` under `speaking` in
+  beside her, and she gets a short record of it. The copy talks to nobody: she herself decides what you hear of it, and
+  in a conversation by voice she waits for a pause. Set `session_fork` to `true` under `speaking` in
   `alice.config.json`. How it works, and what it costs: `docs/components/session_fork.md`.
 - **On a call, all of her listens from the first second (off).** So far a quick part of her answered, and she herself
   came in only when she had finished what she was doing, sometimes minutes later. Now she can have a session of her own for each conversation,
