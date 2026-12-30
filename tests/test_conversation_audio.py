@@ -613,10 +613,10 @@ def test_what_she_says_after_a_sound_is_heard_after_it(house, no_fillers, media,
         async with Desk(house) as d:
             await desk_with(d, media)
             talk = d.talk()
-            talk.say("Before the sound. " + "x" * 60)
+            talk.say("Before the sound. " + "x" * 300)
             await until(lambda: talk._speaking)
             asked = asyncio.create_task(ask(d.h, do="play", sounds=["hm 1"]))
-            await asyncio.sleep(0.15 + wait)
+            await asyncio.sleep(0.8 + wait)                      # the file is read
             early = asked.done()                                  # is it said to be over before it was heard?
             talk.say("After the sound.")
             got = await asked
@@ -839,7 +839,7 @@ def test_her_sentences_and_sounds_in_the_order_she_asked_for_them(house, media, 
             await d.says_("let me hear the first one")
             _, a = await d.big("<say>This is clip one.</say>", end=False)
             asked = asyncio.create_task(plays(d, a.at, sounds=["hm 1"]))
-            await asyncio.sleep(0.1)
+            await until(lambda: d.call.player._rows)
             assert not asked.done()
             await a.on_text("<say>That was clip one.</say>")
             got = await asked
