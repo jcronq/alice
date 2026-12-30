@@ -10,9 +10,11 @@ One item is one directory in the status data, never in the repo::
     STATUS_DIR/review-items/<slug>/files/<revision>-<nn>-<name>
 
 ``item.json``: ``slug, title, summary, ask, approve_does, changes_does, link,
-technical, files, status, rev, created, asked_at, answer, history``. ``status`` is
-``open`` (on his list), ``approved``, ``changes`` (he asked for changes; an update
-puts it back on the list) or ``closed`` (withdrawn).
+technical, files, status, rev, news, urgent, created, asked_at, answer, history``.
+``status`` is ``open`` (on his list), ``approved``, ``changes`` (he asked for
+changes; an update puts it back on the list) or ``closed`` (withdrawn). ``news``
+goes up only when there is something new for him to look at (see :func:`save`):
+the console notifies him again by it. ``urgent``: at night too.
 
 The command and the site write from different containers, so every change holds
 an ``flock`` on ``review-items/.lock`` and replaces ``item.json`` in one step.
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -185,18 +188,33 @@ def _check_files(files: Sequence[dict]) -> list[dict]:
 # ---- changes ------------------------------------------------------------------
 
 
+def _shown(f: dict, path: Path) -> tuple:
+    """What he sees of a file: its words and its content, not where it is kept."""
+    return (f["name"], *(f.get(k) or "" for k in ("group", "caption", "text")), hashlib.sha256(path.read_bytes()).digest())
+
+
+def _same_files(old: list[dict], folder: Path, fresh: list[dict]) -> bool:
+    try:
+        return [_shown(f, folder / str(f["id"])) for f in old] == [_shown(f, f["src"]) for f in fresh]
+    except (OSError, KeyError):
+        return False
+
+
 def save(status_dir: Path, slug: str, spec: dict, *, new: bool) -> dict:
     """Add an item, or update one and put it back on his list.
 
     ``spec`` keys: ``title, summary, ask, approve_does, changes_does, link,
-    technical, files``. An update changes only the keys it has; ``files`` replaces
-    the whole set. Raises :class:`ItemError` and changes nothing when the result
-    would not be fit to show him.
+    technical, files, urgent``. An update changes only the keys it has; ``files``
+    replaces the whole set; ``urgent`` counts for this time only. ``news`` goes up
+    when the item is new, was settled, or has other files, another link or another
+    question than before; not for a corrected title or summary. Raises
+    :class:`ItemError` and changes nothing when the result would not be fit to
+    show him.
     """
     slug = str(slug or "")
     if not SLUG_RE.fullmatch(slug) or RESERVED_RE.fullmatch(slug):
         raise ItemError(f"bad name {slug!r}: a-z, 0-9 and dashes, 60 at most, not starting with bug-, todo-, ghi-, task- or ask-")
-    unknown = set(spec) - {"title", "summary", "ask", "approve_does", "changes_does", "link", "technical", "files"}
+    unknown = set(spec) - {"title", "summary", "ask", "approve_does", "changes_does", "link", "technical", "files", "urgent"}
     if unknown:
         raise ItemError(f"unknown: {', '.join(sorted(unknown))}")
     with _locked(status_dir):
@@ -227,6 +245,10 @@ def save(status_dir: Path, slug: str, spec: dict, *, new: bool) -> dict:
 
         item["rev"] = int(item.get("rev") or 0) + 1
         folder = root(status_dir) / slug / "files"
+        if (old is None or old.get("status") != "open" or any(item[k] != old.get(k) for k in ("ask", "link"))
+                or (fresh is not None and not _same_files(old["files"], folder, fresh))):
+            item["news"] = int(item.get("news") or (0 if old is None else 1)) + 1
+        item["urgent"] = spec.get("urgent") is True
         folder.mkdir(parents=True, exist_ok=True)
         for d in (folder.parent, folder):
             os.chmod(d, 0o755)
@@ -308,6 +330,8 @@ def row(item: dict, page_url: Callable[[str], str]) -> dict:
         "title": item.get("title") or item["slug"],
         "summary": item.get("summary") or "",
         "asked_at": item.get("asked_at") or "",
+        "news": int(item.get("news") or 0),
+        "urgent": item.get("urgent") is True,
         "link": page_url(f"review-{item['slug']}"),
     }
 
@@ -340,7 +364,7 @@ def listing(status_dir: Path) -> list[dict]:
 
 def page(item: dict) -> dict:
     """The item as ``GET /api/review`` returns it."""
-    keys = ("slug", "title", "summary", "ask", "approve_does", "changes_does", "link", "technical", "status", "rev", "asked_at", "answer")
+    keys = ("slug", "title", "summary", "ask", "approve_does", "changes_does", "link", "technical", "status", "rev", "news", "asked_at", "answer")
     return {
         "kind": "item",
         **{k: item.get(k) for k in keys},

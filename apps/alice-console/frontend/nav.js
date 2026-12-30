@@ -350,6 +350,7 @@
     woyItems = new Map(d.waiting.filter(t => t.id).map(t => [`${t.kind === "ask" ? "ask" : "woy"}:${t.id}`, t]));
     document.body.classList.toggle("has-own-tasks", d.waiting.length > 0);
     $("#woyList").innerHTML = d.waiting.map(woyCard).join("") || `<li class="empty">Nothing waiting on you.</li>`;
+    todoCard(lit)?.classList.add("flash");
     $("#reviewGroup").hidden = !d.reviews.length; setCount("#reviewCount", d.reviews.length);
     $("#reviewList").innerHTML = d.reviews.map(reviewCard).join("");
     $("#notesGroup").hidden = !d.notes.length; setCount("#notesCount", d.notes.length);
@@ -369,21 +370,23 @@
     const about = { kind: t.kind === "ask" ? "ask" : "task", id: t.id, title: plain(t.title) || t.id };
     if (window.consoleActivateTab("chat", "", { about })) chat.setAbout(about);
   }
-  // A chip in a sent bubble → back to that item on the Tasks tab.
+  // The line that is lit just now: a console that has only started loads its list more than once.
+  let lit = null;
+  const todoCard = (t) => t && [...document.querySelectorAll("#woyList .task-card")].find(c => c.dataset.kind === t.kind && c.dataset.id === t.id);
+  // A chip in a sent bubble, or a notification → that item on the Tasks tab.
   async function openTodo(kind, id) {
     if (!window.consoleActivateTab("tasks", "", { todo: { kind, id } })) return;
     await loadTasks();
-    const k = kind === "ask" ? "ask" : "woy";
-    const card = [...document.querySelectorAll("#woyList .task-card")]
-      .find(c => c.dataset.kind === k && c.dataset.id === id);
+    const it = { kind: kind === "ask" ? "ask" : "woy", id }, card = todoCard(it);
     if (!card) {
       $("#tasksErr").hidden = false;
       $("#tasksErr").textContent = `${id} isn't on your list any more (done or snoozed).`;
       return;
     }
     card.scrollIntoView({ block: "center", behavior: "smooth" });
+    lit = it;
     card.classList.add("flash");
-    setTimeout(() => card.classList.remove("flash"), 1600);
+    setTimeout(() => { if (lit === it) lit = null; todoCard(it)?.classList.remove("flash"); }, 1600);
   }
   window.consoleOpenTodo = openTodo;
   async function taskAction(btn) {

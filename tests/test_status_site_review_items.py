@@ -157,6 +157,41 @@ def test_update_keeps_the_rest_replaces_files_and_puts_it_back(tmp_path, clip):
     assert review_items.load(tmp_path, "voice") == item
 
 
+def test_news_counts_only_what_is_new_to_look_at(tmp_path, clip):
+    def save(new=False, **kw):
+        return review_items.save(tmp_path, "voice", kw, new=new)["news"]
+
+    one = {"path": str(clip), "caption": "One"}
+    assert save(new=True, **spec(files=[one])) == 1
+    assert save(title="Hear her again", summary=SUMMARY + " Again.", technical=[PR]) == 1
+    assert save(files=[one]) == 1                                  # the same file, sent again
+    assert save(files=[{**one, "caption": "Another"}]) == 2
+    clip.write_bytes(clip.read_bytes() + b"\0\0")
+    assert save(files=[{**one, "caption": "Another"}]) == 3
+    assert save(ask="Is this really her?") == 4
+    assert save(link="https://game.example/play") == 5
+    review_items.answer(tmp_path, "voice", "modify", "Slower", None, lambda _i: None)
+    assert save(title="Hear her a third time") == 6                # it needs him once more
+    assert review_items.page(review_items.load(tmp_path, "voice"))["news"] == 6
+
+
+def test_news_of_an_item_from_before_it_was_counted(tmp_path, clip):
+    item = review_items.save(tmp_path, "voice", spec(files=[{"path": str(clip)}]), new=True)
+    del item["news"]
+    review_items._write(tmp_path, item)
+    assert review_items.save(tmp_path, "voice", {"ask": "Is it?"}, new=False)["news"] == 2
+
+
+def test_urgent_counts_for_one_time(tmp_path, clip, monkeypatch):
+    monkeypatch.setenv("STATUS_DIR", str(tmp_path))
+    args = ["--title", "Hear her", "--summary", SUMMARY, "--ask", "Is it?", "--approve-does", "Used.", "--file", str(clip)]
+    assert main_review(["add", "voice", *args, "--urgent"]) == 0
+    row = lambda: review_items.row(review_items.load(tmp_path, "voice"), str)  # noqa: E731
+    assert row()["urgent"] is True and row()["news"] == 1
+    assert main_review(["update", "voice", "--ask", "Or not?"]) == 0
+    assert row()["urgent"] is False and row()["news"] == 2
+
+
 # ---- GitHub stays small print ------------------------------------------------------
 
 

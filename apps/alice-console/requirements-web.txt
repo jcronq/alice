@@ -2,7 +2,7 @@
 # those). CI installs only this: the voice stack is large and downloads models.
 fastapi
 uvicorn[standard]
-httpx
+httpx[http2]     # HTTP/2 for Apple's push service (backend/apns.py)
 pyyaml
 ruamel.yaml
 python-multipart

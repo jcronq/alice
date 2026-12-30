@@ -376,6 +376,14 @@ page of his is in view. `backend/push.py` + `frontend/push.js` + `frontend/sw.js
   visible. **At most one push per device per 30 s.** Replies inside the window
   replace the pending one, which goes out when the window closes if he still
   isn't looking. Send test skips both gates.
+- **Tasks** (`backend/task_alerts.py`): every new review page, ask and waiting-on-you task gives one notification, by web push
+  and to the iPhone app: by Apple's push (`backend/apns.py`) once the owner has put his key there (`<auth dir>/apns/AuthKey_<key id>.p8`, as Apple gives
+  it, mode 600; nothing else to set, no restart), and until then by `GET /api/tasks/alerts` (the app asks and raises its own). The rules are at the top of that
+  file: told once; again only after he has seen it and `news` went up; due after a minute; 23:00 to 8:00 waits unless `--urgent`;
+  opened or settled, it goes. Memory: `task-alerts.json` next to the auth file. One phone is told in one way: Apple's push to the app, else web push to the
+  console on its home screen, else the app by itself (`show`). A chat alert that opens the same page, within that minute, counts as the notification.
+  Web push can't take a notification away on a closed iPhone app: that happens when the console is next opened there; the app is told by a push without a sound.
+  Browser pass: `python3 apps/alice-console/scripts/verify_task_alerts.py --out /tmp/task-alert-shots`.
 - **Per host:** each console is its own push origin with its own key and
   devices. Push needs https. On a plain-http URL (Bazzite LAN, aimax1
   `http://10.20.30.177:8089`) the section says so and shows no button. The

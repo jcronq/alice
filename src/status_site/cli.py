@@ -357,6 +357,7 @@ show that.
   status-review add NAME --title T --summary S --ask Q --approve-does A
                          [--changes-does C] [--link [LABEL=]ADDRESS]
                          [--file PATH]... [--technical [LABEL=]ADDRESS]...
+                         [--urgent]
   status-review add NAME --from item.json
   status-review update NAME ...    change what you give, keep the rest; puts it
                                    back on his list (new --file replace the old)
@@ -365,6 +366,13 @@ show that.
   status-review show NAME
 
 NAME is short, a-z 0-9 and dashes, and is in the page's address.
+
+His phone tells him by itself, with the title, and a tap opens the page: don't
+send him a message only to say that it is there. So the title is all that
+stands on a locked screen: plain, and nothing private in it. An update tells him
+again only when he has seen the page and the files, the link or the question
+are new, or when it was settled. Between 23:00 and 8:00 it waits for the morning;
+--urgent (for this time only) doesn't wait.
 
 Every item needs a title, a plain summary, what he is asked, what approving
 does, and something to look at: a file (audio, picture, video, PDF, text) or a
@@ -438,7 +446,7 @@ def _review_spec(args: argparse.Namespace) -> dict:
         for f in spec.get("files") or []:
             if isinstance(f, dict) and f.get("path"):
                 f["path"] = str(src.parent / Path(str(f["path"])).expanduser())
-    for k in ("title", "summary", "ask", "approve_does", "changes_does", "link", "technical"):
+    for k in ("title", "summary", "ask", "approve_does", "changes_does", "link", "technical", "urgent"):
         if getattr(args, k) is not None:
             spec[k] = getattr(args, k)
     if args.file is not None:
@@ -461,6 +469,7 @@ def main_review(argv: list[str] | None = None) -> int:
             sp.add_argument(f"--{opt}")
         sp.add_argument("--technical", action="append")
         sp.add_argument("--file", action="append")
+        sp.add_argument("--urgent", action="store_true", default=None)
     sp = sub.add_parser("close")
     sp.add_argument("name")
     sp.add_argument("--note", default="")
