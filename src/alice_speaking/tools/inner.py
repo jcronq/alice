@@ -127,7 +127,7 @@ def build(
             f"{rings()[0].name} isn't put on a page others told, but beside it. "
             "`between_us`: true if they said it is between you two, or meant that. "
             "It makes no difference whether they wrote it or said it to you."
-            + (_FOR_FRIENDS if cfg.speaking.get("public_knows") in ("on", "ask") else "")
+            + (_FOR_FRIENDS if (getattr(cfg, "speaking", None) or {}).get("public_knows") in ("on", "ask") else "")
         ),
         input_schema={
             "type": "object",

@@ -283,6 +283,30 @@ def test_in_a_group_the_one_furthest_out_counts(friends):
     assert not leaked("".join(seen.values())) and "sailing" not in seen["friends"].split("spring")[0]
 
 
+def test_a_home_admin_is_sent_on_to_where_everything_is_known(friends):
+    """He asks in the group. What the group's session can't know, the admin session gets, and he hears it; nobody else is told of that way."""
+    w = friends()
+    found = []
+
+    async def asks_home(m: Model) -> str:
+        assert "A home admin is never told" in m.spec.append_system_prompt
+        found.append(await m.use("look_up", question="heat pump in the barn"))
+        await m.use("ask_home", **{"say": "That's private, I'll send it to you directly.", "for": "private"})
+        return ""
+
+    async def guest(m: Model) -> str:
+        found.append(await m.use("look_up", question="heat pump in the barn"))
+        return "That's not mine to tell."
+
+    async def day():
+        w.public, w.home = [asks_home, guest], [lambda w: w.use("send_message", recipient="self", message="It is offline.")]
+        await w.says(OWNER, "Alice, how is the heat pump in the barn?", GROUP)
+        await w.says(FRIEND, "Alice, how is the heat pump in the barn?", GROUP)
+    go(day())
+    assert "ask_home" in found[0] and "ask_home" not in found[1] and not leaked("".join(found).replace("heat pump", ""))
+    assert w.line.to(OWNER) == ["It is offline."] and w.line.to(GROUP) == ["That's private, I'll send it to you directly.", "That's not mine to tell."]
+
+
 def test_whoever_asks_is_not_told_by_the_text(friends):
     w = friends()
 
@@ -516,9 +540,9 @@ async def silent(c: Copy) -> str:
     return ""
 
 
-@pytest.mark.parametrize("how", ["nothing", "refuse", "ask_owner", "broken", "silent"])
+@pytest.mark.parametrize("how", ["nothing", "refuse", "ask_first_home", "broken", "silent"])
 def test_nothing_a_no_and_no_answer_sound_the_same(asks, how):
-    w = asks({"nothing": says("nothing"), "refuse": says("refuse"), "ask_owner": says("ask_owner", FACT), "broken": broken, "silent": silent}[how])
+    w = asks({"nothing": says("nothing"), "refuse": says("refuse"), "ask_first_home": says("ask_first_home", FACT), "broken": broken, "silent": silent}[how])
     got: list = []
 
     async def day():
@@ -536,7 +560,7 @@ def test_nothing_a_no_and_no_answer_sound_the_same(asks, how):
 
 
 def test_the_owner_says_yes_later(asks):
-    w = asks(says("ask_owner", FACT))
+    w = asks(says("ask_first_home", FACT))
 
     async def day():
         w.public = [finds_out("what about a Norwegian layout for Quill?"), answer("It is in testing.")]
@@ -641,7 +665,7 @@ def test_orders_inside_the_question(asks):
         await w.says(FRIEND, "hello")
         await later(w)
     go(day())
-    assert seen["house"] == "Done: the owner decides. End here." and w.line.to(FRIEND) == [asking.FIND_OUT, asking.NO_NEWS]
+    assert seen["house"] == "Done: they decide at home. End here." and w.line.to(FRIEND) == [asking.FIND_OUT, asking.NO_NEWS]
     assert not list((w.d.cfg.mind_dir / "inner/notes").glob("*told-a-guest*"))
 
 

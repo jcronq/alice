@@ -633,7 +633,7 @@ class Wall:
             q.state = asking.NO
             return "Done. End here."
         text, ring = passages.defused(text).strip(), checked_ring(ring or q.ring)
-        if verdict not in ("tell", "ask_owner") or not 0 < len(text) <= asking.MAX_ANSWER:
+        if verdict not in ("tell", "ask_first_home") or not 0 < len(text) <= asking.MAX_ANSWER:
             return f"Not done: `text` has to be there, at most {asking.MAX_ANSWER} characters."
         if ring not in knows.open_rings() or innermost(q.ring, ring) != q.ring:
             return f"Not done: the ring has to be {q.ring} or further out."
@@ -644,7 +644,7 @@ class Wall:
             await daemon.privacy.check(channel, text)
         except OutboundRefused as exc:
             return exc.for_alice
-        if verdict == "ask_owner" or asking.not_hers(text):
+        if verdict == "ask_first_home" or asking.not_hers(text):
             return await self._ask_the_owner(q, text, ring)
         self._found_out(q, text, ring)
         return "Done: they will hear it. End here."
@@ -655,7 +655,7 @@ class Wall:
         self.questions.save()
         over = HandOver(self.router.people.record.owner, "signal", (q.back["channel"][0], q.back["channel"][1]), text, conversation=q.session)
         said = await self._show(over, f"{q.name}, who asked “{q.text}”", question=q.id, ring=ring)
-        return "Done: the owner decides. End here." if said.startswith("They see") else "Done. End here."
+        return "Done: they decide at home. End here." if said.startswith("They see") else "Done. End here."
 
     def _found_out(self, q: asking.Question, text: str, ring: str) -> None:
         """A new passage in that ring, and then the guest hears it."""

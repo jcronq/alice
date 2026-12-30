@@ -296,6 +296,11 @@ def widens(before: str, after: str, *, daily: bool = False) -> str:
     return ""
 
 
+def refuses(before: str, after: str, *, daily: bool = False) -> str:
+    """For an edit of a file: :func:`widens` where there are marks. On a page without any, only the page's own fields count, as ever."""
+    return widens(before, after, daily=daily) if _ANY_MARK.search(before + after) else note_fields.widens(before, after)
+
+
 def no_wider(now: Optional[NoteFields], was: Optional[NoteFields]) -> bool:
     if now is None or now == was:
         return True
@@ -329,4 +334,4 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["CLOSED", "KIND", "Passage", "block", "defused", "for_the_page", "innermost_fields", "is_open", "page_fields", "read", "tighter", "widens"]
+__all__ = ["CLOSED", "KIND", "Passage", "block", "defused", "for_the_page", "innermost_fields", "is_open", "page_fields", "read", "refuses", "tighter", "widens"]

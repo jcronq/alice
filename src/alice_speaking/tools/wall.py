@@ -47,8 +47,8 @@ def build(wall: Wall) -> list[SdkMcpTool[Any]]:
         "answer_guest",
         "Only for a copy of you that was made to answer a guest's question; it says so at its beginning. Call it once.",
         {"type": "object", "required": ["verdict"], "properties": {
-            "verdict": {"type": "string", "enum": ["tell", "nothing", "refuse", "ask_owner"]},
-            "text": {"type": "string", "description": "For tell and ask_owner: the fact, complete and plain"},
+            "verdict": {"type": "string", "enum": ["tell", "nothing", "refuse", "ask_first_home"]},
+            "text": {"type": "string", "description": "For tell and ask_first_home: the fact, complete and plain"},
             "ring": {"type": "string", "description": "How far out the answer may go"}}},
     )
     async def answer_guest(args: dict) -> dict:

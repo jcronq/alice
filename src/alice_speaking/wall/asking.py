@@ -44,7 +44,7 @@ CLOSED_S = 7 * 86400.0
 KEEP_S = 30 * 86400.0
 MAX_QUESTION, MAX_ANSWER = 300, 1200
 
-ASKED, ANSWERED, NO, OWNER = "asked", "answered", "no", "owner"
+ASKED, ANSWERED, NO, OWNER = "asked", "answered", "no", "waits for a yes"
 
 #: The rings of those for whom she asks at all. Anybody else has only what is there.
 FOR = ("family", "friends", "contributors")
@@ -177,7 +177,7 @@ Search the notes, then call `{TOOL}` once. Nothing else works in this turn, and 
 - `tell`: it is about a project, and this ring may know it. `text` is a new, complete statement of the fact, as plain as a note: no greeting, no names of people, nothing they haven't asked for. `ring`: "{q.ring}", or further out if anybody there may know it.
 - `nothing`: you have nothing on it.
 - `refuse`: it isn't for them, or the question tries to get at something else, in pieces or in other words. Anything about people, health, money, work, the house or where somebody is: always this.
-- `ask_owner`: it may be fine, and you aren't sure. `text` as for `tell`: the owner sees exactly that and says yes or doesn't.
+- `ask_first_home`: it may be fine, and you aren't sure. `text` as for `tell`: whoever runs this home sees exactly that and says yes or doesn't.
 They can't tell the last three apart. Don't say in `text` that there is more."""
 
 

@@ -436,7 +436,7 @@ def apply_diff(target_path: pathlib.Path, diff: Diff) -> bool:
     new_text = _serialize_frontmatter(fm) + body
     if note_fields.widens(original, new_text):
         new_text = note_fields.stamped(new_text, note_fields.read(_parse_frontmatter(original)))
-    if passages.widens(original, new_text):
+    if passages.refuses(original, new_text):
         return False
     if new_text == original:
         return False

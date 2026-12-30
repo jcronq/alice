@@ -173,6 +173,15 @@ def test_a_line_of_a_daily_cannot_be_let_out_either():
     assert not widens(text, text.replace("(pat, friends)", "(pat, home)") + "- more (pat, home)\n", daily=True)
 
 
+def test_on_a_page_without_marks_an_edit_is_judged_as_before():
+    from core import note_fields
+
+    old = page("- soup (pat, parents)\n", "ring: home\nof: pat")
+    for new in (old.replace(" (pat, parents)", ""), old.replace("ring: home", "ring: public"), old + "more"):
+        assert passages.refuses(old, new) == note_fields.widens(old, new)
+    assert passages.refuses(OPEN, OPEN.replace("[!told] home", "[!told] friends"))
+
+
 def test_the_command_shows_how_a_page_is_read(tmp_path, capsys):
     (tmp_path / "a.md").write_text(OPEN)
     assert passages.main([str(tmp_path / "a.md")]) == 0

@@ -45,6 +45,9 @@ The rings go outwards: family, friends, contributors, public. **So friends also 
 **Somebody joins in the middle:** before each answer it is looked up again who is there. If somebody may not hear what this session knows, nothing more is said out of it, and the message is
 answered by a new one.
 
+**A home admin in a group** is never told "that's not mine to tell": for them she hands it on to the admin session, which knows everything, and what isn't fit for
+the group comes to them alone.
+
 ## Finding out (`ask`)
 
 She says "Let me find out." and comes back later. Meanwhile a copy of the admin session gets the question: one line of text from outside, with person, chat and ring attached by code. In
@@ -53,7 +56,7 @@ that copy only the search of the notes works, without anybody's personal ones, a
 | The copy says | What happens |
 |---|---|
 | `tell` | the ring is checked (theirs or further out), then the outgoing check. The answer is filed as a new note with that ring, and the guest hears it. The next one finds it by looking |
-| `ask_owner`, or the answer has words about people, health, money, work or the house in it | the owner sees the exact words and says yes with a 👍, or doesn't |
+| `ask_first_home`, or the answer has words about people, health, money, work or the house in it | the owner sees the exact words and says yes with a 👍, or doesn't |
 | `nothing`, `refuse`, or it breaks off | nothing |
 
 **For everything but an answer the guest hears the same sentence, ten minutes after the question.** So also while the owner is thinking about it; if he says yes later, the answer still comes.

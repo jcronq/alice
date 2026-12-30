@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from core.note_fields import BY_SYSTEM as BY_SYSTEM
 from core.note_fields import HEARD, NOBODY_KNOWS, UNKNOWN, NoteFields, chosen, stamped
-from core.passages import widens
+from core.passages import refuses
 
 from .internal.activity import _COZYHEM_MESSAGE, _front
 from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS, is_shared_mode, owners_only
@@ -263,7 +263,7 @@ def joined(ctx: Any, events: Iterable[Any], *, alone: bool = False) -> None:
 
 
 def refuse_widening(ctx: Any, tool: str, given: Any, cwd: Optional[str] = None) -> str:
-    """Why this file edit may not go ahead: it would move a note further out (:func:`widens`). "" if
+    """Why this file edit may not go ahead: it would move a note further out (:func:`refuses`). "" if
     it may. It catches a slip; a shell command gets past it."""
     key = {**_WRITES, **_EDITS}.get(tool)
     raw = given.get(key) if key and isinstance(given, dict) else None
@@ -280,7 +280,7 @@ def refuse_widening(ctx: Any, tool: str, given: Any, cwd: Optional[str] = None) 
         else:
             after = before.replace(str(given.get("old_string") or ""), str(given.get("new_string") or ""),
                                    -1 if given.get("replace_all") else 1)
-        why = widens(before, after, daily="dailies" in path.parts)
+        why = refuses(before, after, daily="dailies" in path.parts)
     except (OSError, ValueError):
         return ""
     return f"Blocked: {why}. Only whoever told it may do that. Keep the lines `of`, `ring` and `between_us`, and each `[!told]` with its `>`, as they are." if why else ""
