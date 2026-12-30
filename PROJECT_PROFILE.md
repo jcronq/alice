@@ -153,6 +153,12 @@ The site (`alice-status` container) mounts `src/status_site` from the live
 checkout: `static/` is live after a pull, Python needs
 `docker restart alice-status`, which touches nothing else.
 
+## Secrets
+
+Keys and passwords are files in `~/.alice-secrets`, saved in the console under Secrets. Never `cat`,
+print or copy one. Give it to the command that needs it, and only to that:
+`bin/alice-secret use github-token --env GH_TOKEN -- gh api user`. More: `docs/components/secrets.md`.
+
 ## Notes on AI models
 
 `inner/models/` in the mind holds one YAML file per model we have tried;
