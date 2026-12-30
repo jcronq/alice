@@ -10,6 +10,9 @@ message.
 Thinking never leaves this process. If the console can't take the answer (no call
 any more, calls switched off), all of it goes into the chat instead, where the
 browser reads it from.
+
+More than a sentence or two right before a tool call reaches us only as a summary
+(``on_update``), and that is said then. The prompt asks her to use her tools first.
 """
 
 from __future__ import annotations
@@ -159,9 +162,9 @@ class CallAnswer(NullHandler):
         if not self._elsewhere:
             self._send(text=text)
 
-    def _pause(self) -> None:
+    def _pause(self, **more: Any) -> None:
         self._messages[-1] += " "
-        self._send(pause=True)
+        self._send(pause=True, **more)
 
     def elsewhere(self) -> None:
         """Something typed has joined the turn. What she writes from here on may
@@ -209,11 +212,17 @@ class CallAnswer(NullHandler):
             self._say(text[len(got):])
             self._pause()
 
+    async def on_update(self, text: str) -> None:
+        """She wrote this to them, but the model hands over only a summary of it. Better than nothing."""
+        self._say(text)
+        self._pause()
+
     async def on_user_message(self, content: Any) -> None:
         self._whole = True
 
     async def on_tool_use(self, name: str, input: Any, id: str) -> None:
-        self._pause()
+        # In conversation mode the client says "Still looking." if this takes long; a call has its own words for it.
+        self._pause(**({"tool": True} if self.mode == "conversation" else {}))
         if name.rsplit("__", 1)[-1] not in _ONLY_LOOKS:
             self._tools[id] = describe_tool(name, input)[0]
 

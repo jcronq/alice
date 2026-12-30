@@ -1,11 +1,13 @@
-# Keeping what somebody says to Alice
+# Keeping what somebody says to Alice, and she to them
 
 **Off by default.** Switched on for a person, the sound of what they say to Alice is kept for good on
 their own storage, in a folder of their own that nobody else can list, hear or delete through the console: lossless (FLAC, 16 kHz, 16-bit, the very samples the server heard), each clip with its
-words, speaker, time and client. Alice's side is only the text in the chat.
+words, speaker, time and client. What Alice says to them lies beside it ([her side](#her-side)).
 
-`backend/kept_audio.py` has the rules, the buffer and the way to the NAS; `backend/calls/keep.py` what of a
+`backend/kept_audio.py` has the rules (`may` is the one question every line asks), the buffer and the way to the NAS; `backend/calls/keep.py` what of a
 call or conversation counts; `tests/test_console_kept_audio.py` holds both to it.
+The app on the phone sends its sentences to `/api/voice/stream` and calls their mode `conversation`; the page says `conv`,
+and `fireside` or `table` for those. A mode that isn't in `MODES` is never kept.
 
 ## Switching it on
 
@@ -32,6 +34,7 @@ or "Delete all clips" can't reach what is there.
 | A book or music that she plays, heard by the microphone | no. See below |
 | A voice she knows to be somebody else's | no. On the page such a clip goes to the clip log, as before |
 | The sentences of a voice lesson on a call | no: she says that she has kept no recording |
+| What the app sends while it isn't switched on, or a voice she knows to be somebody else's says there | nothing at all, not in the clip log either |
 | Transcribe sessions, clips without words | as before: the clip log on this machine, 2 GB, oldest out first |
 
 Voice ID decides who it is, and it isn't always sure: a sentence it can't place is kept. Not kept because they never become a
@@ -45,6 +48,22 @@ some of the book in it. What another device plays can't be told apart: it is a v
 **Calls with others** can be added later with `"calls_with_notice": ["<person>"]`. She then says "Before we start: I'm recording
 this call.", and only what begins two seconds after they have heard that to the end is kept. If they talk over it, nothing of that
 call is. Being in `for` doesn't count for their calls. Ask them first.
+
+## Her side
+
+What she says to them is kept by the same rules, in the same folder, one clip per sentence, so that a wrong pronunciation or speech that breaks
+off can be listened to. In the record `by` is `alice`, and `conversation` is the same as in theirs (on calls it is `call`); put in order by `ts` it is the conversation.
+
+| | the sound | how much of it was heard |
+|---|---|---|
+| Calls, conversations by the engine | the samples that went out, 48 kHz; if she was stopped and began the sentence again, both | `outcome`: `played` or `cut`; then `heard_ms`, and `heard`, the words |
+| The page | the sentence as it was made, 24 kHz | the page says it: `outcome` and `heard_ms`. None: it was never played (or the page was gone) |
+| The app | the same | not said yet: the app would have to post it like the page (`X-Voice-Clip` in the answer of `/api/voice/speak`, then `/api/voice/clips/<id>/outcome`) |
+
+Not kept: what she says where theirs isn't. That is Fireside and table mode (the page says so with every sentence, and the server also keeps none of hers after
+one of theirs from there, until they speak to her again), what she answers to a voice she knows to be somebody else's, what she says while she waits for her name or learns a voice,
+and what she reads out if nobody has spoken to her for ten minutes. Nor the hello with which she begins, books, music, pages read out on a call, her "mm-hm", or Read aloud.
+Nothing learns a voice from it.
 
 ## Where it goes, and when the NAS is away
 
@@ -67,8 +86,8 @@ Somebody on `calls_with_notice` who has no sign-in can't delete theirs here. The
 ## Who can read it
 
 The words lie next to the sound, `<id>.json` beside `<id>.flac`: for ten minutes in the buffer (longer if the NAS is away), then on the
-NAS. Folders are 0700 and files 0600, for the account the console runs as. **Also of a private call**: the words they
-said in it are here in plain text (what *she* said isn't). So whoever is that account or root on this machine, or root on the
+NAS. Folders are 0700 and files 0600, for the account the console runs as. **Also of a private call**: the words of
+both are here in plain text. So whoever is that account or root on this machine, or root on the
 NAS, can read them, and Alice, if she can sign in there. NFS asks for no password: export the folder to this machine's address only.
 
 In the console only that person's own list leads to them. `GET /api/voice/clips` only counts, and a clip of a call or conversation
@@ -79,7 +98,7 @@ doesn't exist for the routes that learn from a clip (`clips.record`; a test trie
 Nothing is deleted by itself.
 
 **One private call, or all of them.** Who deletes a private call in the console, in the chat or under Account → Private calls, deletes with its
-words every clip of that call, also what they said in it after somebody had come in. The record of a clip says which call it is from (`call`), whose it is
+words every clip of that call, hers too, also what they said in it after somebody had come in. The record of a clip says which call it is from (`call`), whose it is
 (`whose`, as they sign in) and whether it was said in private; "all" also takes private clips of calls that aren't in the list. If the NAS is away, what is there
 goes as soon as it answers, before anything new is moved, also after a restart (`gone` in the `state.json` of their buffer: ids, no words). A single
 message deleted in the chat keeps its sound: a message can be several clips. One recording can be deleted under Account → Your recordings.
@@ -99,5 +118,4 @@ Written before this existed, and left as they are. The first group stays true wi
 These are only true while it is off (for the owner's calls and the app):
 
 - `signal_calls.md`, Privacy: "Nothing is recorded"; `docs/user/optional-features.md` and `CHANGELOG.md` (0.43.0), on phone calls
-- `conversation.md`, Privacy: "No sound is stored, on the server or in the client"
 - `docs/designs/conversation-engine.md`: "nothing is recorded here"; the head of `backend/calls/__init__.py`

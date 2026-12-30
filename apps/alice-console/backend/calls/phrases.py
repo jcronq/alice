@@ -10,6 +10,7 @@ import asyncio
 import logging
 import random
 import re
+from datetime import datetime
 from typing import Iterable
 
 import numpy as np
@@ -17,13 +18,15 @@ import numpy as np
 from .. import voice
 from .audio import wav_to_call
 from .private import NEUTRAL
+from .quick import HOME
 
 log = logging.getLogger("alice-console.calls")
 
-#: While they wait for an answer: the first, and a different one later.
+#: While they wait for an answer: the first, a different one later, and all that come after that.
 FILLERS = (
     ("Mm, let me think.", "One moment.", "Let me see.", "Hmm, give me a second."),
     ("I'm still on it.", "Bear with me, this takes a little longer.", "Just a bit longer, I'm still here."),
+    ("Still looking.", "Still working on it.", "This is taking a little longer.", "Not done yet, bear with me."),
 )
 #: "Can you hear me?" gets this and nothing else: no promise that more is coming.
 CHECKS = ("Yes, I can hear you.", "I can hear you.", "Yes, I'm here.")
@@ -32,8 +35,17 @@ PAUSED = ("Paused.", "Got it, paused.", "Right, paused.")
 ELSEWHERE = "I've written the answer in the chat."
 
 
-def greeting(name: str) -> str:
-    return f"Hi {name}, I'm here. What's up?"
+#: They have begun: she says hello, wherever it is. No name and nothing private, others may be in the room.
+HELLOS = ("Hey, what's up?", "Hi, I'm here.", "Hey there.", "Hi, go ahead.")
+#: …and these as well from one hour until another.
+HELLOS_AT = ((5, 12, ("Good morning.", "Morning, what's up?")), (12, 17, ("Good afternoon.",)),
+             (17, 22, ("Good evening.", "Evening, what's up?")))
+#: She has called, they have picked up and say nothing.
+THERE = ("Are you there?", "Can you hear me?")
+
+
+def hellos(hour: int) -> tuple[str, ...]:
+    return (*HELLOS, *(h for since, until, some in HELLOS_AT if since <= hour < until for h in some))
 
 
 def ring_back(name: str) -> str:
@@ -43,6 +55,7 @@ def ring_back(name: str) -> str:
 _HELLO = (r"hello|hallo|hi|hiya|hey|yo|howdy|yes|yeah|yep|yup|ok|okay|oh|um|uh|well|so|alice|good (?:morning|afternoon|evening)|"
           r"(?:this is|its|it is) (?:me|he|she|@)|speaking|\w+ speaking|\w+ here|"
           r"whats up|sup|who is (?:this|it|there)|whos (?:this|it|there|calling)|"
+          r"(?:im|i am) (?:right |still )?here|i can(?: hear you)?|"
           r"(?:is )?(?:anybody|anyone) there|(?:are )?you there|can you hear me")
 _NO_HELLO = {"no", "nope", "stop", "wait", "hold", "help", "bye", "goodbye", "later", "dont"}
 
@@ -77,6 +90,7 @@ class Phrases:
     def __init__(self) -> None:
         self._sounds: dict[tuple[str, str], np.ndarray] = {}
         self._last = ""
+        self._last_hello: dict[str, str] = {}
 
     def sound(self, text: str) -> np.ndarray | None:
         return self._sounds.get((voice.current_voice(), text))
@@ -86,6 +100,12 @@ class Phrases:
         self._last = random.choice([p for p in phrases if p != self._last])
         return self._last
 
+    def hello(self, person: str) -> str:
+        """Her greeting for them, now: not the one from last time, and one that is ready, if any is."""
+        some = [h for h in hellos(datetime.now(HOME).hour) if h != self._last_hello.get(person)]
+        self._last_hello[person] = random.choice([h for h in some if self.sound(h) is not None] or some)
+        return self._last_hello[person]
+
     async def make(self, sentence: str) -> np.ndarray:
         async with voice._TTS_SEM:
             wav = await asyncio.to_thread(voice.engines()[1].synth, sentence)
@@ -93,8 +113,8 @@ class Phrases:
 
     async def prepare(self, names: Iterable[str]) -> None:
         """Have everything ready for calls with these people."""
-        want = [*(p for ps in (*FILLERS, CHECKS, PAUSED, (NEUTRAL,)) for p in ps),
-                *(f(n) for n in sorted(set(names)) for f in (greeting, ring_back))]
+        want = [*(p for ps in (HELLOS, *(some for _, _, some in HELLOS_AT), THERE, *FILLERS, CHECKS, PAUSED, (NEUTRAL,)) for p in ps),
+                *(ring_back(n) for n in sorted(set(names)))]
         now = voice.current_voice()
         for text in want:
             if (now, text) not in self._sounds:

@@ -1,4 +1,4 @@
-"""What somebody has said to Alice, kept for good: lossless, on their own storage.
+"""What somebody has said to Alice and she to them, kept for good: lossless, on their own storage.
 
 Off by default. In voice.json, next to auth.json::
 
@@ -7,7 +7,10 @@ Off by default. In voice.json, next to auth.json::
 
 Who and what, all of it decided here (docs/components/kept_audio.md):
 
-* only for the people in ``for``: what they say on the page, in the app and on their own calls;
+* :func:`may` is the one question. The page's own engine, the app's, and :class:`calls.keep.Keep` for every
+  line into the conversation on the server and for calls ask it, and nobody decides anything else;
+* only for the people in ``for``: what they say on the page, in the app and on their own calls, and what
+  she says to them there (``by``: "alice" in the record);
 * never Fireside or table mode (:data:`MODES`), whatever the settings say;
 * never a sentence that voice ID takes for somebody else it knows (:func:`somebody_else`);
 * calls with anybody but the owner only for ``calls_with_notice``, and then only what is said
@@ -22,7 +25,8 @@ and the settings page says so.
     <buffer or folder>/<person>/<YYYY-MM-DD>/<id>.flac    16-bit, exactly the samples the server heard
     <buffer or folder>/<person>/<YYYY-MM-DD>/<id>.json    words, speaker, time, client (web / app / call); of a
                                                           call or conversation also which one, whose, and
-                                                          whether it was private just then
+                                                          whether it was private just then. ``conversation``
+                                                          is the same for both sides of one
 
 ``<person>`` is who was signed in, or whose call it was, as they sign in to the console. Only they can
 list, hear or delete what is in it (clips.py), and every function here that reads or deletes takes that
@@ -41,6 +45,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import threading
 import time
@@ -54,10 +59,10 @@ log = logging.getLogger("alice-console.kept")
 BUFFER = Path(os.environ.get(
     "ALICE_CONSOLE_KEPT_AUDIO_DIR",
     str(Path.home() / ".local/share/alice-console/kept-audio"))).expanduser()
-#: Clip modes of <alice-chat> that may be kept for good. Fireside and table mode are not among
+#: Clip modes that may be kept for good: two of <alice-chat>, and the phone app's one. Fireside and table mode are not among
 #: them and must not be: others are in the room who haven't agreed. A clip that doesn't say its
 #: mode, or says one nobody here knows, may be from there.
-MODES = ("ptt", "conv")
+MODES = ("ptt", "conv", "conversation")
 #: What calls/keep.py calls its own. Only their list has such a clip: no voiceprint is made of it (clips.record).
 SPOKEN = ("call", "conversation")
 MARKER = ".alice-kept-audio"
@@ -122,6 +127,16 @@ def signed_in(of: str) -> str:
     return of or principals.primary(principals.REGISTRY.load(voice.SETTINGS_FILE.with_name("auth.json"))).id
 
 
+def may(person: str, mode: Any, who: "dict[str, Any] | None" = None, me: "str | None" = None, *,
+        among: tuple[str, ...] = MODES, with_notice: bool = False) -> bool:
+    """May this be kept for good, as said by ``person``, or to them? ``mode``: as what, one of ``among``: what a
+    page or an app may say of itself (:data:`MODES`), or what the engine knows (:data:`SPOKEN`). ``who``: what
+    voice ID says, if it has said anything; ``me``: under which name they are enrolled. ``with_notice``: it is
+    a call with somebody else, who has to have heard the notice."""
+    on = on_with_notice if with_notice else on_for
+    return mode in among and on(person) and not (who and somebody_else(who, enrolled_as(person) if me is None else me))
+
+
 def owner(called: str) -> str:
     """Under which name the owner's own calls are kept: as they sign in to the console, if it is on for
     that. On calls they may go by another one (``called``)."""
@@ -152,6 +167,33 @@ def enrolled_as(person: str) -> str:
     want = person.lower()
     return next((k for k, p in speaker.enrolled().items()
                  if want and want in (k, str(p.get("display") or "").lower())), "")
+
+
+# ── which of her sentences belong to a conversation that is kept ──
+
+PAUSE_S = 600.0              # so long nobody says anything: what comes then is another conversation
+#: (person, client) → the conversation, when something was last said in it, and whether what they said last may be kept.
+_talks: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def they_spoke(person: str, client: str, may: bool) -> str:
+    """They have said something on the page or in the app. ``may``: it is kept. Not in Fireside, say, or
+    if it was somebody else: then what she answers isn't either. Returns which conversation it is."""
+    t, now = _talks.get((person, client)), time.time()
+    if t is None or now - t["at"] > PAUSE_S:
+        t = _talks[person, client] = {"id": secrets.token_hex(8)}
+    t |= {"at": now, "may": may}
+    return t["id"]
+
+
+def she_speaks(person: str, client: str, mode: str) -> str:
+    """In which conversation she says this, on the page or in the app. "": it isn't kept. Only an answer
+    to something that is kept is, so nothing she reads out before they have spoken, or after Fireside."""
+    t, now = _talks.get((person, client)), time.time()
+    if not may(person, mode) or t is None or not t["may"] or now - t["at"] > PAUSE_S:
+        return ""
+    t["at"] = now
+    return t["id"]
 
 
 def client_of(conn: Any) -> str:

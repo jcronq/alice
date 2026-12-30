@@ -11,7 +11,7 @@ pytest.importorskip("numpy")
 
 from tests import simulated_time  # noqa: E402
 from tests.test_alice_console_calls import KATES, ROBINS, enrolled, house, run, session, tone, until, voice  # noqa: E402,F401
-from tests.test_console_conversation import Desk  # noqa: E402
+from tests.test_console_conversation import Desk, greeted  # noqa: E402
 from backend import speaker  # noqa: E402
 from backend.calls import called  # noqa: E402
 from backend.conversation import waiting  # noqa: E402
@@ -48,6 +48,11 @@ def test_waiting_for_her_name(house, enrolled, monkeypatch, tmp_path, caplog):
             c = await d.client()
             talk = d.talk()
             chat = d.h.log(None)
+            await greeted(d, c)
+            spoken.clear()
+            shown, tell = [], talk.sound.tell
+            talk.sound.tell = lambda **m: (shown.append(m) if m["type"] == "heard" else None, tell(**m))
+            del c.states[:-1]
 
             async def they_say(text, secs=3.0, hz=ROBINS):
                 monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", text)
@@ -62,6 +67,7 @@ def test_waiting_for_her_name(house, enrolled, monkeypatch, tmp_path, caplog):
             await they_say("Alice what is the time", hz=KATES)       # somebody it isn't on for
             assert d.h.posts == d.asked == spoken == [] and not c.loud and not chat.exists() and talk.waiting
             assert "sound" not in c.first and set(c.states) <= {"listening", "waiting"}
+            assert not shown                                          # nor sent to a screen
             await until(lambda: not talk._finals)
             assert [k for k, v in {**vars(talk), **vars(talk.duo), **vars(talk._voices)}.items() if "birthday" in repr(v)] == []
             after = speaker.SCORES_LOG.read_bytes() if speaker.SCORES_LOG.exists() else b""

@@ -33,7 +33,7 @@
 //
 // Answer: {fx: [...], can_speak, hearing, onset, waiting}. ``onset``: a sound has
 // just begun that may turn out to be the caller speaking. ``fx``: the machine's own
-// send / stop_tts / duck / unduck / reply / check / cut / go_on effects, plus
+// send / stop_tts / duck / unduck / reply / check / cut / go_on / bubble effects, plus
 //   {do: "stream_start", id, samples}    open a stream with the last ``samples``
 //                                        samples received, then all that follow
 //   {do: "ahead", text}                  they have paused: their message, if that was all
@@ -74,7 +74,7 @@ const VOICE_MS = 130;
 const PAUSE_MS = 160;           // …and so much silence when it is known to be over (calls/ear.py)
 const VOICE_PREROLL_MS = 300;   // more would be her own words coming back
 
-const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply", "check", "cut", "go_on"]);
+const PASS_ON = new Set(["send", "stop_tts", "duck", "unduck", "reply", "check", "cut", "go_on", "bubble"]);
 
 // The browser's listening sounds, all of them: when, and what of them comes back as an echo. This
 // is the AudioContext they play in; what they play is an effect for the session.

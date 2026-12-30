@@ -457,6 +457,11 @@ class Voices:
             if self._lesson is not None:
                 self._lesson.mind(say)
 
+    @property
+    def learning(self) -> bool:
+        """Is a voice lesson going on?"""
+        return self._lesson is not None and self._lesson.going_on
+
     def teaches(self, sentence: Any) -> bool:
         """Is, or was, her voice lesson listening to this sentence?"""
         with self._lock:

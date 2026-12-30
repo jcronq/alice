@@ -1134,6 +1134,35 @@ def test_staying_silent_is_shown_and_handled(phone, folder):
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("mode", ["conversation", "call"])
+def test_an_answer_in_front_of_a_tool_call_is_heard_and_in_the_chat(phone, folder, mode):
+    """30 December, 08:50, block by block: he heard the first line and the last, and not the answer."""
+    async def act(on, kernel):
+        await write(on, "a1", "Let me check.")
+        await on.on_tool_use("Bash", {"command": "ls"}, "t1")
+        await on.on_tool_result("t1", "x", True)
+        await on.on_user_message([])
+        await on.on_stream_delta(delta("thinking_start", "a2:0"))
+        await on.on_thinking("")
+        await on.on_stream_delta(delta("thinking_start", "a2:1"))
+        await on.on_thinking("It isn't switched on yet.")
+        await on.on_update("It isn't switched on yet.")
+        await on.on_tool_use("Agent", {}, "t2")
+        await on.on_stream_delta(delta("message_end", "a2:"))
+        await on.on_tool_result("t2", "x", False)
+        await on.on_user_message([])
+        await write(on, "a3", "I'll be quiet.")
+
+    async def go():
+        async with Console(folder) as c:
+            k = await phone(act, more=f"voice_mode: {mode}\n")
+            assert c.text == "Let me check.It isn't switched on yet.I'll be quiet."
+            assert [r["text"] for r in phone.chat()] == ["Let me check. It isn't switched on yet. I'll be quiet."]
+            assert "all tools come first" in k.prompt and "after your answer" not in k.prompt
+
+    asyncio.run(go())
+
+
 def test_a_typed_message_is_answered_as_always(phone, folder):
     async def act(on, kernel):
         assert on is None and not kernel.spec.stream_partial and "your own thought" in kernel.prompt
@@ -1174,6 +1203,14 @@ def test_the_browsers_conversation_mode_gets_the_same(phone, alice, folder):
         alice._calls.close()
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("mode", ["conversation", "call"])
+def test_only_the_browser_is_told_of_a_tool(mode):
+    on, sent = CallAnswer(bridge=None, chat_log=None, at=AT, mode=mode), []
+    on._send = lambda **m: sent.append(m)
+    asyncio.run(on.on_tool_use("Bash", {"command": "secret"}, "t1"))
+    assert sent == [{"pause": True, "tool": True} if mode == "conversation" else {"pause": True}]
 
 
 @pytest.mark.parametrize("console", ["none", "no call any more"])

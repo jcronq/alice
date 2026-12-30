@@ -28,14 +28,14 @@ Dir 700, files 600, outside the deployed tree (default
 the oldest clips go first.
 
     GET    /api/voice/clips            → {count, bytes, cap_bytes, oldest, newest, kept} (+ path for the primary owner)
-    GET    /api/voice/clips/list       → {clips: [{id, at, text, private?}], older, more, on, away}: the newest first,
+    GET    /api/voice/clips/list       → {clips: [{id, at, text, private?, by?}], older, more, on, away}: the newest first,
                                          what is kept for good among them, calls too; ``older``
                                          counts those without ``of``, from before folders were per
                                          person: some were said by somebody else, so only counted;
                                          ``more`` those left out; ``away``: the NAS doesn't answer
     GET    /api/voice/clips/<id>/audio → the sound, of the clips in that list
     DELETE /api/voice/clips/<id>       → delete one of them; ``later``: on the NAS as soon as it answers
-    POST   /api/voice/clips/<id>/outcome  {outcome, reason}
+    POST   /api/voice/clips/<id>/outcome  {outcome, reason, heard_ms?}
     DELETE /api/voice/clips            → delete everything in the caller's folder
 """
 from __future__ import annotations
@@ -68,7 +68,8 @@ CLIPS_DIR = Path(os.environ.get(
     str(Path.home() / ".local/share/alice-console/voice-clips"))).expanduser()
 CAP_BYTES = 2 * 1024 ** 3
 ID_RE = re.compile(r"^\d{8}T\d{6}-[0-9a-f]{8}$")
-OUTCOMES = {"sent", "held", "dropped", "tap-sent", "discarded", "intro", "transcribed"}
+OUTCOMES = {"sent", "held", "dropped", "tap-sent", "discarded", "intro", "transcribed",
+            "played", "cut"}           # of what she said: to the end, or not (``heard_ms``)
 META_KEYS = {"mode": str, "speech_ms": int, "preroll_ms": int, "trail_ms": int,
              "total_ms": int, "cut": str, "merge_at_ms": int,
              # streamed utterances (stream_stt.py): partials run, when the
@@ -165,7 +166,7 @@ def save(wav: bytes, meta: dict[str, Any], of: str = "", *, for_good: bool = Fal
         return None
 
 
-def set_outcome(clip_id: str, outcome: str, reason: str, of: str = "") -> bool:
+def set_outcome(clip_id: str, outcome: str, reason: str, of: str = "", heard_ms: Any = None) -> bool:
     if not ID_RE.match(clip_id or "") or outcome not in OUTCOMES:
         return False
     path = _path_of(clip_id, of).with_suffix(".json")
@@ -180,15 +181,17 @@ def set_outcome(clip_id: str, outcome: str, reason: str, of: str = "") -> bool:
         d.setdefault("outcomes", []).append({"ts": time.time(), "outcome": outcome,
                                              "reason": str(reason or "")[:80]})
         d["outcome"] = outcome
+        if type(heard_ms) in (int, float) and 0 <= heard_ms < 10 ** 7:
+            d["outcomes"][-1]["heard_ms"] = d["heard_ms"] = round(heard_ms)
         _write_600(path, json.dumps(d).encode())
     return True
 
 
 def record(clip_id: str, of: str = "") -> dict[str, Any] | None:
     """What was noted about a clip of theirs, wherever it is. ``None``: there is none, or it is from a call
-    or a conversation: only their list has those. Raises kept_audio.Away if it is on a NAS that doesn't answer."""
+    or a conversation, or it is Alice who speaks: only their list has those. Raises kept_audio.Away if it is on a NAS that doesn't answer."""
     rec = _record(clip_id, of)
-    return None if rec is None or rec.get("mode") in _kept.SPOKEN else rec
+    return None if rec is None or rec.get("mode") in _kept.SPOKEN or rec.get("by") == "alice" else rec
 
 
 def _record(clip_id: str, of: str) -> dict[str, Any] | None:
@@ -290,7 +293,8 @@ def listing(of: str) -> dict[str, Any]:
         own += _kept.here(who)
     own = sorted(own, key=lambda d: d["id"], reverse=True)[:LIST_MAX]
     return {"clips": [{"id": d["id"], "at": d.get("ts"), "text": str(d.get("lines") or d.get("text") or ""),
-                       **({"private": True} if d.get("private") is True else {})} for d in own],
+                       **({"private": True} if d.get("private") is True else {}),
+                       **({"by": "alice"} if d.get("by") == "alice" else {})} for d in own],
             "older": older, "more": max(0, total - len(own)), "on": k["on"], "away": away}
 
 
@@ -375,7 +379,7 @@ async def clip_outcome(clip_id: str, request: Request) -> JSONResponse:
     except ValueError:
         raise HTTPException(status_code=400, detail="json body required")
     if not set_outcome(clip_id, str((body or {}).get("outcome") or ""), str((body or {}).get("reason") or ""),
-                       whose(request)):
+                       whose(request), (body or {}).get("heard_ms")):
         raise HTTPException(status_code=404, detail="unknown clip or outcome")
     return JSONResponse({"ok": True})
 

@@ -12,15 +12,30 @@ privacy holds here. Why it is built this way: [the design](../designs/conversati
 
 It counts from the next conversation. `GET /api/voice/conversation` says `{"on": true}` when both hold.
 
-What differs from a call: nobody rings and nobody is greeted; no minutes afterwards, because all of it stands in the
+What differs from a call: nobody rings; no minutes afterwards, because all of it stands in the
 chat; no time limit, and quiet doesn't end it; one conversation per person, the newest wins, and a Signal call from them
-ends it. To try it without a page: `apps/alice-console/scripts/conversation_client.py`.
+ends it. The page has a client (`web_components/alice_chat/src/conversation-line.js`), and so has the phone app; what each line can do and what not:
+[the table](conversation_lines.md). To try it without either: `apps/alice-console/scripts/conversation_client.py`.
 
 | | |
 |---|---|
 | `backend/calls/` | the conversation |
 | `backend/conversation/door.py`, `sound.py`, `talk.py` | the socket, the sound, what differs |
 | `tests/test_console_conversation.py` | a real socket, the real engine, stand-ins for the models |
+
+## Who says hello
+
+Whoever answers, as on the phone, and wherever the conversation is. The engine sees to it (`Call._first_words`); a client does nothing.
+
+- **You have begun it** (a button, a call to her): she says hello, about 0.2 seconds after the line stands. One of "Hey, what's up?",
+  "Hi, I'm here.", "Hey there.", "Hi, go ahead."; in the morning also "Good morning." and "Morning, what's up?", in the afternoon "Good
+  afternoon.", in the evening "Good evening." and "Evening, what's up?" (`phrases.py`). Never the one you got last time, and never a name:
+  others may be in the room. The sound is made beforehand. If you are quicker, she leaves it out; if you speak over it, she stops.
+- **She has begun it** (she rings you): she waits for your hello and then says why. If you say nothing for 2.5 seconds, she asks
+  "Are you there?" or "Can you hear me?".
+- Her greeting isn't in the chat, answers nothing and begins no turn of hers. She knows that she said it, and doesn't greet you again.
+- Not after a dropped line: `resume` goes on as if nothing had been. A client that has to begin anew by itself says `"again":true`.
+- A wake word is a request, not a hello: whoever builds that doesn't call `_first_words`.
 
 ## Leaving it on: waiting for her name
 
@@ -48,7 +63,7 @@ Text frames are JSON, binary frames are sound. Unknown `type`s are ignored, by b
 
 | Frame | When |
 |---|---|
-| `{"type":"hello","v":1}` | first. Again after a dropped line: `{"type":"hello","v":1,"resume":"<id>"}` |
+| `{"type":"hello","v":1}` | first. Again after a dropped line: `{"type":"hello","v":1,"resume":"<id>"}`. `"again":true`: the client begins anew by itself, nobody has pressed anything, so nobody is greeted |
 | binary | the microphone: PCM, 16-bit little endian, mono, **16000 Hz**, 20 to 100 ms a frame. **All the time**: silence too, and while she speaks. The server's clock for "he has finished" runs on it |
 | `{"type":"mute","on":true}` / `false` | the microphone is off. Send no sound meanwhile. What was being said is still answered |
 | `{"type":"stop"}` | he tapped "stop": she is quiet at once, and the rest of that answer isn't said |
@@ -66,6 +81,7 @@ Text frames are JSON, binary frames are sound. Unknown `type`s are ignored, by b
 | binary | her voice: PCM, 16-bit little endian, mono, **24000 Hz**. Queue it and play it without gaps. It comes about 0.5 s ahead of real time, no faster |
 | `{"type":"stop"}` | throw away everything not played yet, with a 10 ms fade. Sound after this frame is new: play it |
 | `{"type":"state","state":"listening"}` | what to show. Also `hearing`, `thinking`, `speaking`, `waiting` (only her name counts; nothing is kept) |
+| `{"type":"heard","text":"how was","state":"hearing"}` | what he is saying, so far: all of it each time, about every 0.4 s. `hearing`, `listening` (a pause, she waits), `sent` (now it comes in the chat). An empty text: it was nothing. Never while she waits for her name |
 | `{"type":"over","why":"…"}` | it is over; close. `bye`, `goodbye` (she said it), `elsewhere` (begun on another device), `on_the_phone`, `not_allowed`, `off`, `unavailable`, `error` |
 
 The words, his and hers, are ordinary chat messages and come over `GET /api/chat/stream` as always. What was said in private stands there only
@@ -89,9 +105,10 @@ gone (signed out everywhere, person removed, other role) it ends, a socket with 
 3. **`stop` at once**, from the socket's own thread, not after the queue has been worked through.
 4. **Playing:** begin when 100 ms are there (200 on a mobile network). If it runs dry, wait for 100 ms
    again; never speed up, never skip.
+   For a tap on "End" that can be undone, say `interrupted` first and `bye` when it is too late for that.
 5. **Dropped line:** connect again by itself after 0.3, 1, 2, 4 s, with `resume`. For 20 s she goes on
    where she was; sound from the gap is lost, don't send it later. An `id` that is too old gets
-   `over`/`unavailable`: begin anew if the device still shows that it listens, and never silently with an open microphone.
+   `over`/`unavailable`: begin anew, with `"again":true`, if the device still shows that it listens, and never silently with an open microphone.
    A `resume` replaces the old connection at once, also when the server still takes that for alive.
 6. **"Listening" is shown only while sound really goes out** and the last `state` allows it.
 
@@ -116,4 +133,4 @@ hello, PCM stays); sound over UDP. The server says `v` in `ready`; a client that
 
 The server decides who may hear what, by one rule for the page, the app and calls ([private calls](signal_calls.md#private-calls)): for people on
 the private list a conversation is private from the first word, notes included, until they say that somebody is there, or greet them.
-The client needs to do nothing for it. No sound is stored, on the server or in the client.
+The client needs to do nothing for it. No sound is stored, on the server or in the client, unless `keep_audio` is on for them ([kept audio](kept_audio.md)).

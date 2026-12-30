@@ -802,6 +802,16 @@ export function resampleTo(x, inRate, outRate = STT_UPLOAD_RATE) {
   return out;
 }
 
+// Float32 [-1, 1] → little-endian int16 bytes (what goes over a socket).
+export function pcm16(x) {
+  const out = new Int16Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    const v = Math.max(-1, Math.min(1, x[i]));
+    out[i] = v < 0 ? v * 32768 : v * 32767;
+  }
+  return out.buffer;
+}
+
 export function encodeWav16(x, rate) {
   const buf = new ArrayBuffer(44 + x.length * 2);
   const v = new DataView(buf);
@@ -1400,6 +1410,10 @@ export const CONV_LABELS = {
   speaking: "Speaking · tap to stop",
   paused: "Tap here to keep talking",
   muted: "Muted",
+  // The conversation is on the server (conversation-line.js):
+  waiting: "Say “Alice”, or tap",
+  taken: "Sound taken · tap",
+  reconnecting: "Reconnecting…",
 };
 // ``soft``: nothing of her answer was heard yet, so carrying on adds to it.
 export function convLabel(state, {soft = false} = {}) {
@@ -2028,4 +2042,15 @@ export function historyRefreshEvent(payload) {
       && (payload.name === "chat" || payload.name.startsWith("page:chat"));
   }
   return payload.section === "chat" || payload.page === "chat";
+}
+
+// Conversation mode: she looks something up and nothing has been said for a while. So long
+// after the last sound, and then after each of these lines; the last pause repeats.
+export const STILL_MS = [8000, 20000, 40000, 60000];
+export const STILL_LINES = ["Still looking.", "I'm still on it.", "This is taking a little longer.",
+  "Still working on it.", "Not done yet, bear with me."];
+
+// Is it time for one? ``said``: how many there were during this lookup.
+export function stillDue(quietMs, said) {
+  return quietMs >= STILL_MS[Math.min(said, STILL_MS.length - 1)];
 }

@@ -62,6 +62,9 @@ class NullHandler:
     # runtime-checkable for existing handlers): incremental deltas,
     # delivered only when ``KernelSpec.stream_partial`` is set.
     async def on_stream_delta(self, delta: StreamDelta) -> None: ...
+    # Optional too, and only with thinking "off": what she wrote right before
+    # a tool call, where the model gives a summary instead of the text.
+    async def on_update(self, text: str) -> None: ...
 
 
 async def dispatch_stream_delta(handlers: list, delta: StreamDelta) -> None:

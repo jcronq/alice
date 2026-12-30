@@ -20,7 +20,7 @@ pytest.importorskip("websockets")
 from tests.test_alice_console_calls import (  # noqa: E402,F401
     KATES, POLICY, ROBIN, ROBINS, enrolled, hears, house, no_fillers, run, session, tone, until, voice, words)
 from tests.test_calls_quick import Duo  # noqa: E402
-from tests.test_console_conversation import Desk  # noqa: E402
+from tests.test_console_conversation import Desk, greeted  # noqa: E402
 
 from backend.calls import duo as duo_module, pair, quick  # noqa: E402
 from backend.calls.audio import RATE, CallAudio  # noqa: E402
@@ -100,7 +100,9 @@ def allow(h, m, people=("robin",)):
 async def desk_with(d, m, **hello):
     allow(d.h, m)
     await until(lambda: d.h.bridge.library is not None and d.h.bridge.person_of(None).audio)
-    return await d.client(**hello)
+    c = await d.client(**hello)
+    await greeted(d, c)
+    return c
 
 
 async def ask(h, **req):
@@ -590,7 +592,7 @@ def order(monkeypatch):
 
     def sentence(self, sp):
         if not sp.begun:
-            heard.append(sp.text.strip())
+            heard.extend([sp.text.strip()] if sp.kind != "greeting" else [])
         first(self, sp)
 
     async def file(self, tape, at):

@@ -27,7 +27,7 @@ from tests.test_alice_console_calls import (  # noqa: E402,F401
 from tests.test_console_conversation import Desk  # noqa: E402
 from tests.test_conversation_waiting import SECRET  # noqa: E402
 from backend import clips, clusters, kept_audio as kept, main  # noqa: E402
-from backend.calls import audio, keep, learn  # noqa: E402
+from backend.calls import audio, keep, learn, phrases  # noqa: E402
 from backend.conversation import waiting  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -106,8 +106,10 @@ def there(folder):
     return sorted(p.name for p in folder.rglob("*") if p.is_file() and p.name != kept.MARKER)
 
 
-def records(root=None):
-    return sorted((json.loads(p.read_text()) for p in (root or kept.BUFFER).glob("*/*/*.json")), key=lambda r: r["ts"])
+def records(root=None, by=None):
+    """Theirs; ``by="alice"``: hers (test_kept_audio_hers.py)."""
+    rows = (json.loads(p.read_text()) for p in (root or kept.BUFFER).glob("*/*/*.json"))
+    return sorted((r for r in rows if r.get("by") == by), key=lambda r: r["ts"])
 
 
 def samples(path):
@@ -448,6 +450,7 @@ def test_a_clip_that_is_on_its_way_when_the_call_is_deleted(nas, console, words,
             assert forget(console, id=CALL)["later"] is True
 
     monkeypatch.setattr(kept, "_write", and_he_deletes)
+    monkeypatch.setattr(kept._wake, "set", lambda: None)              # its thread is the one that is copying
     before = time.time()
     kept.sweep(time.time() + LATER)
     kept.sweep(time.time() + LATER)
@@ -713,7 +716,7 @@ def test_with_a_notice_first(nas, house, monkeypatch, calls):  # noqa: F811
     real = session.Call.say
     monkeypatch.setattr(session.Call, "say", lambda self, t, *a: (spoken.append(t), real(self, t, *a))[1])
     monkeypatch.setattr(keep, "HEARD_S", 0.5)
-    monkeypatch.setattr(session, "greeting", lambda _n: "x" * 200)    # long: they talk over this, not over the notice
+    monkeypatch.setattr(phrases, "hellos", lambda _hour: ("x" * 200, "y" * 200))    # long: they talk over this, not over the notice
     during = tone(1.8, ROBINS)
 
     async def go():
@@ -732,11 +735,11 @@ def test_with_a_notice_first(nas, house, monkeypatch, calls):  # noqa: F811
             await until(lambda: call._keep._heard_at, 20)
             await until(lambda: not call._speaking and not call._finals, 20)
             await asyncio.sleep(0.8)
-            assert not keep._jobs and not here()
+            assert not keep._jobs and not records()
             n = len(h.posts)
             line.say(tone(2.2, ROBINS))
             await until(lambda: len(h.posts) > n, 20)
-            await until(lambda: here())
+            await until(lambda: records())
             line.close()
 
     run(go())
@@ -807,6 +810,35 @@ def test_the_app(nas, house, enrolled, monkeypatch):  # noqa: F811
     # In real time a busy machine can hear a pause in it, and make two of it.
     assert {(r["client"], r["person"], r["mode"], r["text"]) for r in records()} == {
         ("app", "robin", "conversation", house.posts[0][0])}
+
+
+def test_the_app_as_it_is_on_the_phone(nas, console, enrolled):  # noqa: F811
+    """It sends its sentences to /api/voice/stream and calls them "conversation" (alice-ios, Wire.final)."""
+    def says(hz=ROBINS, mode="conversation"):
+        with console.websocket_connect("/api/voice/stream") as ws:
+            assert ws.receive_json()["type"] == "settings"
+            ws.send_json({"type": "start", "id": "a"})
+            ws.send_bytes(pcm(hz=hz).tobytes())
+            ws.send_json({"type": "final", "id": "a", "meta": {"mode": mode, "cut": "words"}})
+            while (got := ws.receive_json())["type"] != "final":
+                assert got["type"] == "partial"
+        return got["result"]
+
+    del console.headers["origin"]
+    assert says()["text"]
+    [rec] = records()
+    assert (rec["client"], rec["person"], rec["mode"]) == ("app", "robin", "conversation")
+    got = np.frombuffer(samples(sound_of(rec)), "<i2").astype(int)
+    assert np.abs(got - pcm()).max() <= 1
+    for not_kept in (dict(mode="fireside"), dict(mode="table"), dict(hz=KATES)):
+        says(**not_kept)
+    console.person = "kate"                                           # signed in herself: it isn't on for her
+    says(hz=KATES)
+    console.person = "robin"
+    switch(nas, people=())
+    says()
+    # And where it isn't kept for good, nothing is, as before: not in the clip log either.
+    assert len(records()) == 1 and not clips.CLIPS_DIR.exists() and not clips.people_dir().exists()
 
 
 def test_while_she_waits_for_her_name(nas, house, enrolled, monkeypatch, caplog):  # noqa: F811

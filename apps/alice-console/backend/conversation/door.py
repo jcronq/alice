@@ -90,7 +90,8 @@ def build_router(session: Callable[..., dict[str, Any]], thread_of: Callable[[di
             talk.again()
         else:
             talk = await b.converse(caller, functools.partial(
-                Conversation, person=str(who.get("p") or ""), client=kept_audio.client_of(ws)))
+                Conversation, person=str(who.get("p") or ""), client=kept_audio.client_of(ws),
+                again=hello.get("again") is True))
             if talk is None:
                 return await no("unavailable")
             line = talk.sound.attach()

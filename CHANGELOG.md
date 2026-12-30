@@ -75,14 +75,22 @@ features, and the first one when an update needs real work from you.
 - **Private calls: you see all of it, nobody else anything.** In your own login the chat now shows both halves of
   a private call. In the chat log, in messages to Alice and everywhere else stands "(said in private)", now also for
   what you said. You can delete the words of one call or of all, and the sound with them if that is kept (see below).
-- **Keep what you say to her (off).** The sound of your voice messages, app conversations and your own calls can be
+- **Keep what you say to her, and she to you (off).** The sound of your voice messages, app conversations and your own calls can be
   kept for good in a private folder on your NAS, lossless, with the words, who spoke and when. Everybody has a folder of
   their own there, and only they can list, hear or delete what is in it. Never Fireside, table mode, calls
   with others, or what wasn't meant for her while she waits for her name (`docs/components/kept_audio.md`).
 - **Table mode's audio isn't kept any more**, not even for finding out why something was misheard.
+- **Whoever answers says hello first.** Begin a conversation with her, by phone or through the conversation engine,
+  and she opens it with two to four words, "Hey, what's up?" or "Good morning."; no longer with your name and two sentences. When she
+  rings you, she waits for your hello, and asks whether you are there if none comes (`docs/components/conversation.md#who-says-hello`).
 - **An Alice who helps in somebody else's house** can change the pages of its Home Assistant, go through setup screens and
   start repairs, when somebody there asks: `tools/household-ha`. Everything is shown first, written down and, except for
   repairs, can be taken back. Passwords stay with the people. Nothing is installed by itself.
+- **The web page can use the same conversation as phone calls** (off by default): with `"conversation": {"for": ["<you>"]}` in the console's
+  `voice.json`, conversation mode on the page is the one on the server. She says hello, plays files, knows when somebody is in the room, and
+  a short break of the network doesn't end it.
+- **She says so when a lookup takes long.** In conversation mode by voice you hear a short "Still looking." after
+  eight quiet seconds while she uses a tool, and now and then after that. It isn't written in the chat. The phone app needs its own update.
 
 ### Fixed
 
@@ -90,6 +98,9 @@ features, and the first one when an update needs real work from you.
   while it found out who had spoken. What was said next came late, or never in the phone app. It goes on now meanwhile.
 - **A page of the console that is open while you talk with Alice in the phone app stays quiet.** It read her answers out as
   well, and on an iPhone that took the microphone away from the app. What you write or say on the page itself is read out as before.
+- **Part of a spoken answer could vanish.** What Alice wrote right before she used a tool, if it was longer than a
+  sentence or two, was neither heard nor in the chat. The newest models hand that over only as a summary, in a
+  place she didn't look. Now the summary is said, and she is told to use her tools first and answer last.
 - The same short answer to two people within half a minute ("Good night") reached only the first of them.
 - **Alice's voice says "mm", "mm-hm", "hm", "shh" and "pff" as sounds.** It used to spell them ("em-em"). "5 mm" is
   now "five millimeters", and "hitchhiker" has its long i. If she says another word wrong, you can teach her without a

@@ -37,7 +37,7 @@ and `state`. [The protocol, and what a client has to get right](../components/co
 1. The engine takes any line; calls as before. The socket and a test client. *Built.*
 2. Listening sounds in the engine: the browser's own file, run by the turn driver. *Built*, off for calls.
 3. Waiting for her name, first step. *Built*, off.
-4. The page, behind the same switch (`"conversation": {"for": [...]}` in `voice.json`). Off, it is as today.
+4. The page, behind the same switch (`"conversation": {"for": [...]}` in `voice.json`). Off, it is as before. *Built*, off. [What each line can do](../components/conversation_lines.md).
 5. The app. Then the Echo, which has a line of its own already.
 6. When nobody has switched back for a month, the page's own engine goes.
 
