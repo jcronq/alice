@@ -104,7 +104,7 @@ def build(agent: "SubjectAgent") -> dict[str, Any]:
         agent.looked.add(topic, outcome)
         return _ok("Written down.")
 
-    @tool("tell_household", "One or two sentences for the household's Alice, only if it changes something for them.", {"text": str})
+    @tool("tell_household", "One or two sentences for the household, only if it changes something for them.", {"text": str})
     async def tell_household(args: dict) -> dict:
         text = " ".join(str(args.get("text") or "").split())
         if not text or len(text) > MAX_NEWS:

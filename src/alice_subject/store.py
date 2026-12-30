@@ -22,7 +22,7 @@ import pathlib
 import re
 import time
 import uuid
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from a2a.helpers import get_message_text, new_text_message
 from a2a.server.context import ServerCallContext
@@ -58,6 +58,8 @@ def about(task: Task) -> dict[str, Any]:
 class Requests(TaskStore):
     def __init__(self, folder: pathlib.Path) -> None:
         self._folder = folder
+        #: Called when a request has been accepted and is on disk.
+        self.on_new: Callable[[], None] = lambda: None
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._tasks: dict[str, Task] = {}
         old = time.time() - KEEP_DAYS * 86400
@@ -78,6 +80,7 @@ class Requests(TaskStore):
         # The server saves a moment later what was accepted. She may have begun by then.
         if task.id not in self._tasks:
             self.put(task)
+            self.on_new()
 
     async def get(self, task_id: str, context: Optional[ServerCallContext] = None) -> Optional[Task]:
         task = self._tasks.get(task_id)

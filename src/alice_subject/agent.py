@@ -40,8 +40,9 @@ class Current:
 
     id: str
     kind: Kind
-    person: str
+    asked_by: str
     way: str
+    agent: str
     ring: str
     owner: bool
 
@@ -60,14 +61,14 @@ Turn = Callable[[str, KernelSpec, bool], Any]
 
 
 class SubjectAgent:
-    def __init__(self, subject: Subject, requests: Requests, records: Records, events: EventEmitter, *, model: str,
+    def __init__(self, subject: Subject, requests: Requests, records: Records, events: EventEmitter, *, model: str, name: str,
                  repo: Optional[Repo] = None, turn: Optional[Turn] = None, clock: Callable[[], float] = time.time) -> None:
         self.subject, self.requests, self.records, self.events = subject, requests, records, events
         self.box = Box(subject)
         self.repo = repo or Repo(subject, self.box)
         self.looked = Looked(subject.kept / "looked.jsonl")
         self.current: Optional[Current] = None
-        self._model, self._clock = subject.model or model, clock
+        self._model, self._name, self._clock = subject.model or model, name, clock
         self._run_turn = turn or self._kernel_turn
         self._session = subject.kept / "session.json"
         self._own = subject.kept / "own-turns.json"
@@ -81,7 +82,7 @@ class SubjectAgent:
 
     def refused(self, now: Current) -> str:
         """Asked again before anything counts: somebody may have been removed meanwhile."""
-        return self.records.refusal(now.person, now.way, now.kind.needs, self.subject.may_at_all)
+        return self.records.refusal(now.asked_by, now.way, now.kind.needs, self.subject.may_at_all, now.agent)
 
     def finish(self, state: int, answer: str) -> None:
         if self.current is not None:
@@ -95,7 +96,7 @@ class SubjectAgent:
         """The owner's first, then whoever has waited longest."""
         now = self._clock()
         waiting = [t for t in self.requests.open() if self._not_before.get(t.id, 0) <= now]
-        return min(waiting, key=lambda t: not self.records.is_owner(about(t)["person"], about(t)["way"]), default=None)
+        return min(waiting, key=lambda t: not self.records.is_owner(about(t)["asked_by"], about(t)["way"]), default=None)
 
     async def do(self, task: Any) -> None:
         who = about(task)
@@ -104,8 +105,8 @@ class SubjectAgent:
         if kind is None:
             self.requests.move(task.id, FAILED, "that can't be asked here any more")
             return
-        now = Current(task.id, kind, who["person"], who["way"], self.records.ring(who["person"], who["way"]),
-                      self.records.is_owner(who["person"], who["way"]))
+        now = Current(task.id, kind, who["asked_by"], who["way"], who["agent"], self.records.ring(who["asked_by"], who["way"]),
+                      self.records.is_owner(who["asked_by"], who["way"]))
         if why := self.refused(now):
             self.requests.move(task.id, FAILED, why)
             return
@@ -141,7 +142,7 @@ class SubjectAgent:
         kept = session.read(self._session)
         spec = KernelSpec(
             model=self._model, cwd=self.box.root, resume=kept.session_id if kept else None,
-            max_seconds=self.subject.max_minutes * 60, append_system_prompt=prompts.system(self.subject),
+            max_seconds=self.subject.max_minutes * 60, append_system_prompt=prompts.system(self.subject, self._name),
             mcp_servers=tools.build(self), permission_mode="bypassPermissions",
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[tools.gate])]})
         try:

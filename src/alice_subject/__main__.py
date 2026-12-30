@@ -22,6 +22,7 @@ from typing import Optional
 import uvicorn
 
 from core.config import model as model_config
+from core.config import personae
 from core.config.auth import ensure_auth_env
 from core.events import EventLogger
 
@@ -47,7 +48,7 @@ def model_for(mind: pathlib.Path) -> str:
     """The household's model, and its login put where Claude Code finds it."""
     spec = model_config.load(mind).speaking
     if spec.harness != "claude-code":
-        raise BoxError(f"subject agents run on Claude Code only so far, and this Alice runs on {spec.harness}")
+        raise BoxError(f"subject agents run on Claude Code only so far, and this household runs on {spec.harness}")
     ensure_auth_env(mode_hint=spec.backend, aws_region=spec.region, aws_profile=spec.profile, base_url=spec.base_url)
     if not any(os.environ.get(n) for n in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")):
         raise BoxError("there is no login for the model that could be passed on (CLAUDE_CODE_OAUTH_TOKEN or an API key)")
@@ -77,8 +78,9 @@ async def serve(subject: Subject, all_of_them: Settings, mind: pathlib.Path) -> 
     events = EventLogger(subject.kept / "log.jsonl")
     await box.test(out_of_reach(mind, subject, all_of_them))
     requests, records = Requests(subject.kept / "requests"), people.Records(mind)
-    agent = SubjectAgent(subject, requests, records, events, model=model_for(mind))
-    app = server.app(subject, requests, records, ticket.Checker(ticket.key(subject.kept), subject.name), wake=agent.wake, events=events)
+    agent = SubjectAgent(subject, requests, records, events, model=model_for(mind), name=personae.load(mind).agent.name)
+    requests.on_new = agent.wake
+    app = server.app(subject, requests, records, ticket.Checker(ticket.key(subject.kept), subject.name), events=events)
     web = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="off"))
     web.capture_signals = contextlib.nullcontext  # type: ignore[method-assign]  — stopping is decided here
     sock = listen(subject.socket)

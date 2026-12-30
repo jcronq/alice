@@ -85,7 +85,7 @@ class Box:
         return {
             "command": list(command),
             "write": [str(p) for p in (*write, *([self.repo] if changes else []))],
-            "read": [*_SYSTEM, sys.base_prefix, sys.prefix, str(self.root), str(self.mirror), str(self._bin),
+            "read": [*_SYSTEM, command[0], sys.base_prefix, sys.prefix, str(self.root), str(self.mirror), str(self._bin),
                      *(os.path.realpath(p) for p in self._bin.glob("*"))],
             "ports": sorted(ports),
             "keep": list(_KEEP),
@@ -93,8 +93,8 @@ class Box:
                 "PATH": ":".join(path), "HOME": str(self.root / "home"), "TMPDIR": str(self.root / "tmp"),
                 "CLAUDE_CONFIG_DIR": str(self.config_dir), "CLAUDE_CODE_TMPDIR": str(self.root / "tmp"),
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1", "TERM": "dumb",
-                "GIT_AUTHOR_NAME": f"Alice ({self.subject.name})", "GIT_AUTHOR_EMAIL": "alice@localhost",
-                "GIT_COMMITTER_NAME": f"Alice ({self.subject.name})", "GIT_COMMITTER_EMAIL": "alice@localhost",
+                "GIT_AUTHOR_NAME": f"agent for {self.subject.name}", "GIT_AUTHOR_EMAIL": "agent@localhost",
+                "GIT_COMMITTER_NAME": f"agent for {self.subject.name}", "GIT_COMMITTER_EMAIL": "agent@localhost",
                 "GIT_TERMINAL_PROMPT": "0",
             },
         }

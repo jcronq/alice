@@ -50,9 +50,10 @@ def _mac(secret: bytes, claims: bytes, body: bytes) -> str:
     return hmac.new(secret, hashlib.sha256(claims).digest() + hashlib.sha256(body).digest(), "sha256").hexdigest()
 
 
-def sign(secret: bytes, body: bytes, *, agent: str, person: str = "", way: str = "", conversation: str = "",
+#: ``to``: the subject agent. ``agent``: the program that asks for ``asked_by``, if it isn't they themselves.
+def sign(secret: bytes, body: bytes, *, to: str, asked_by: str = "", way: str = "", agent: str = "", conversation: str = "",
          kind: str = "", now: Optional[float] = None) -> str:
-    claims = json.dumps({"agent": agent, "person": person, "way": way, "conversation": conversation, "kind": kind,
+    claims = json.dumps({"to": to, "asked_by": asked_by, "way": way, "agent": agent, "conversation": conversation, "kind": kind,
                          "at": time.time() if now is None else now, "once": secrets.token_hex(8)}).encode()
     return f"{base64.urlsafe_b64encode(claims).decode()}.{_mac(secret, claims, body)}"
 
@@ -73,7 +74,7 @@ class Checker:
         if not hmac.compare_digest(mac.encode(), _mac(self._secret, claims, body).encode()):
             raise Refused("the ticket isn't genuine")
         got = json.loads(claims)
-        if got["agent"] != self._agent:
+        if got["to"] != self._agent:
             raise Refused("the ticket is for somebody else")
         if abs(now - got["at"]) > MAX_AGE_S:
             raise Refused("the ticket is too old")

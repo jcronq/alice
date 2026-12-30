@@ -53,7 +53,7 @@ class StandIn:
             book = principals.load(yaml_path=self._mind / "config" / "principals.yaml")
             return owner_principal_id(book, personae.load(self._mind).user.name)
         except Exception:  # noqa: BLE001 — then nobody is the owner
-            log.exception("subject agents: can't tell who the owner is")
+            log.exception("subject agents: can't tell who runs the household")
             return None
 
     def again(self, person_id: str, way: str, agent: str = "") -> StandInWho:
@@ -82,13 +82,10 @@ class Records:
     def _now(self) -> Any:
         return self._real if self._real is not None and self._real.mode == "on" else self._stand_in
 
-    def again(self, person_id: str, way: str) -> Any:
-        return self._now().again(person_id, way)
-
-    def refusal(self, person_id: str, way: str, permission: str, within: Iterable[str]) -> str:
+    def refusal(self, person_id: str, way: str, permission: str, within: Iterable[str], agent: str = "") -> str:
         """"" if this person may, else why not in plain words."""
         now = self._now()
-        why = now.why_not(now.again(person_id, way), permission, within)
+        why = now.why_not(now.again(person_id, way, agent), permission, within)
         return WHY.get(why, why)
 
     def ring(self, person_id: str, way: str) -> str:

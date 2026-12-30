@@ -34,7 +34,7 @@ person ─ Signal / app ─► household's Alice ─ A2A + ticket ─► service
 
 1. Alice calls `ask_subject_agent(agent, kind, request)`. **Who asks is taken from the running turn**, not from anything she writes. A turn of several people,
    of nobody (a timer, a thought), a private call or a command line can't ask.
-2. The request is an A2A message over a unix socket. The **ticket** in its header names person, way in, conversation and kind; it is signed together with
+2. The request is an A2A message over a unix socket. The **ticket** in its header names who asks (and the program that asks for them, if one does), way in, conversation and kind; it is signed together with
    the body, holds two minutes and once. It says who asks, not what they may do.
 3. The service looks that up itself: `why_not(again(person, way), permission, within)` in the one record of people, `within` being what the agent may do at all.
    It does so when the request arrives, when work begins, and before anything is put up. A no is **declined** at once, with the reason.

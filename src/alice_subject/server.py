@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Callable
+from typing import Any
 
 from a2a.helpers import get_message_text, new_task_from_user_message
 from a2a.server.agent_execution import AgentExecutor, RequestContext
@@ -40,21 +40,21 @@ MAX_WAITING = 20
 
 
 class _Take(AgentExecutor):
-    def __init__(self, subject: Subject, requests: Requests, records: Records, wake: Callable[[], None], events: EventEmitter) -> None:
+    def __init__(self, subject: Subject, requests: Requests, records: Records, events: EventEmitter) -> None:
         self._subject, self._requests, self._records = subject, requests, records
-        self._wake, self._events = wake, events
+        self._events = events
 
     def _refusal(self, asker: dict[str, Any], text: str) -> str:
         kind = self._subject.kinds.get(asker["kind"])
         if kind is None:
             return f"nothing of the kind {asker['kind']!r} can be asked here, only {', '.join(self._subject.kinds)}"
-        if why := self._records.refusal(asker["person"], asker["way"], kind.needs, self._subject.may_at_all):
+        if why := self._records.refusal(asker["asked_by"], asker["way"], kind.needs, self._subject.may_at_all, asker["agent"]):
             return why
         if not text:
             return "there is nothing in the request"
         if len(text) > MAX_TEXT:
             return f"the request is too long (over {MAX_TEXT} characters)"
-        theirs = [t for t in self._requests.open() if about(t).get("person") == asker["person"]]
+        theirs = [t for t in self._requests.open() if about(t).get("asked_by") == asker["asked_by"]]
         if len(theirs) >= MAX_WAITING:
             return f"{len(theirs)} requests of theirs are waiting already"
         return ""
@@ -66,13 +66,10 @@ class _Take(AgentExecutor):
         why = self._refusal(asker, text)
         task.status.CopyFrom(status(DECLINED, why) if why else status(WAITING, "accepted"))
         task.metadata.Clear()       # what the caller put there counts for nothing
-        task.metadata.update({k: asker[k] for k in ("person", "way", "conversation", "kind")} | {"at": time.time()})
-        self._events.emit("subject_request", agent=self._subject.name, request=task.id, person=asker["person"],
+        task.metadata.update({k: asker[k] for k in ("asked_by", "way", "agent", "conversation", "kind")} | {"at": time.time()})
+        self._events.emit("subject_request", agent=self._subject.name, request=task.id, person=asker["asked_by"],
                           kind=asker["kind"], outcome="declined" if why else "accepted", why=why)
-        await event_queue.enqueue_event(task)
-        await self._requests.save(task)         # the server does it, too, but later
-        if not why:
-            self._wake()
+        await event_queue.enqueue_event(task)       # the server saves it, and that wakes her
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
         raise NotImplementedError("a request can't be taken back yet")
@@ -113,16 +110,15 @@ class _Checked:
 
 def card(subject: Subject) -> AgentCard:
     return AgentCard(
-        name=f"alice-{subject.name}", description=f"{subject.title}. Answers only the household's Alice.", version="1",
+        name=f"alice-{subject.name}", description=f"{subject.title}. Answers only its own household.", version="1",
         capabilities=AgentCapabilities(streaming=False), default_input_modes=["text/plain"], default_output_modes=["text/plain"],
         supported_interfaces=[AgentInterface(url="http://subject/", protocol_binding="JSONRPC", protocol_version="1.0")],
         skills=[AgentSkill(id=k.name, name=k.name, description=k.about or k.needs, tags=[k.needs]) for k in subject.kinds.values()])
 
 
-def app(subject: Subject, requests: Requests, records: Records, checker: Checker, *, wake: Callable[[], None],
-        events: EventEmitter) -> Any:
+def app(subject: Subject, requests: Requests, records: Records, checker: Checker, *, events: EventEmitter) -> Any:
     this = card(subject)
-    handler = DefaultRequestHandler(agent_executor=_Take(subject, requests, records, wake, events), task_store=requests, agent_card=this)
+    handler = DefaultRequestHandler(agent_executor=_Take(subject, requests, records, events), task_store=requests, agent_card=this)
     return _Checked(Starlette(routes=[*create_agent_card_routes(this), *create_jsonrpc_routes(handler, "/")]), checker, events)
 
 

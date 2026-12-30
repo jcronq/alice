@@ -22,7 +22,7 @@ async def call(subject: Subject, method: str, params: dict[str, Any], *, transpo
                **asker: str) -> dict[str, Any]:
     body = json.dumps({"jsonrpc": "2.0", "id": uuid.uuid4().hex, "method": method, "params": params}).encode()
     headers = {"content-type": "application/json", "a2a-version": "1.0",
-               ticket.HEADER: ticket.sign(ticket.key(subject.kept), body, agent=subject.name, **asker)}
+               ticket.HEADER: ticket.sign(ticket.key(subject.kept), body, to=subject.name, **asker)}
     try:
         async with httpx.AsyncClient(transport=transport or httpx.AsyncHTTPTransport(uds=str(subject.socket)), timeout=TIMEOUT_S,
                                      base_url="http://subject", trust_env=False) as client:
@@ -36,11 +36,11 @@ async def call(subject: Subject, method: str, params: dict[str, Any], *, transpo
     return got["result"]
 
 
-async def ask(subject: Subject, text: str, *, person: str, way: str, conversation: str, kind: str, **kw: Any) -> dict[str, Any]:
+async def ask(subject: Subject, text: str, *, asked_by: str, way: str, conversation: str, kind: str, **kw: Any) -> dict[str, Any]:
     """The task, accepted or declined."""
     message = {"messageId": uuid.uuid4().hex, "role": "ROLE_USER", "parts": [{"text": text}]}
     got = await call(subject, "SendMessage", {"message": message, "configuration": {"returnImmediately": True}},
-                     person=person, way=way, conversation=conversation, kind=kind, **kw)
+                     asked_by=asked_by, way=way, conversation=conversation, kind=kind, **kw)
     return got["task"]
 
 

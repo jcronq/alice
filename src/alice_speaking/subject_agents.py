@@ -91,7 +91,7 @@ class SubjectDesk:
         if kind not in subject.kinds:
             raise CantAsk(f"{name} can be asked: {', '.join(subject.kinds)}")
         try:
-            task = await self._line.ask(subject, text, person=who.person, way=who.way, conversation=who.conversation, kind=kind)
+            task = await self._line.ask(subject, text, asked_by=who.person, way=who.way, conversation=who.conversation, kind=kind)
         except client.Unreachable as exc:
             raise CantAsk(f"the agent for {name} doesn't answer ({exc}). Nothing was handed over") from exc
         state = task["status"]["state"]
@@ -121,11 +121,11 @@ class SubjectDesk:
             except client.Unreachable as exc:
                 out.append(f"{subject.name} ({subject.title}): doesn't answer ({exc})")
                 continue
-            theirs = [t for t in tasks if t.get("contextId") != "news" and (everybody or (t.get("metadata") or {}).get("person") == person)]
+            theirs = [t for t in tasks if t.get("contextId") != "news" and (everybody or (t.get("metadata") or {}).get("asked_by") == person)]
             out.append(f"{subject.name} ({subject.title}): " + ("" if theirs else "nothing yet"))
             for t in theirs[:10]:
                 about, state = t.get("metadata") or {}, t["status"]["state"]
-                line = f"- {t['id']} [{_STATES.get(state, state)}] {about.get('kind')} for {about.get('person')}: {' '.join(client.asked(t).split())[:120]}"
+                line = f"- {t['id']} [{_STATES.get(state, state)}] {about.get('kind')} for {about.get('asked_by')}: {' '.join(client.asked(t).split())[:120]}"
                 out.append(line + (f" → {client.said(t)[:300]}" if state in _OVER else ""))
         return "\n".join(out) or "There are no subject agents."
 
