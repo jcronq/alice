@@ -7,6 +7,10 @@ notes, and no run came to its end. Now one :class:`VaultIndex` is made at the st
 It is for *finding*. Whoever changes a note reads it again from disk under its lock, writes, and then
 says so with :meth:`VaultIndex.refresh`; the questions after that are answered from the new state.
 Something another program writes meanwhile is seen in the next run.
+
+The pages of the second folder (:mod:`indexer.folders`) are read too: their links count, and links to them
+are not broken. Going through the index gives only the notes of the vault itself, which are those grooming
+may change; :meth:`VaultIndex.everywhere` gives all.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from collections import defaultdict
 from functools import cached_property
 from typing import Any, Callable, Iterable, Iterator, Optional
 
+from indexer import folders
 from indexer.yaml_lite import _strip_code, split_frontmatter
 
 WIKILINK_RE = re.compile(r"\[\[([^\]|#]+?)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
@@ -32,7 +37,10 @@ class Note:
 
     def __init__(self, path: pathlib.Path, rel: str, raw: bytes) -> None:
         self.path, self.rel, self.raw = path, rel, raw
-        self.parts: tuple[str, ...] = tuple(rel.split("/"))
+        #: In the second folder: to be read, not to be changed.
+        self.elsewhere = rel.startswith("../")
+        #: Below the folder it is in.
+        self.parts: tuple[str, ...] = tuple(rel.split("/")[2 if self.elsewhere else 0:])
         self.fm, body = split_frontmatter(self.text)
         #: Links in the body, code left out.
         self.links: tuple[str, ...] = tuple(_targets(_strip_code(body))) if "[[" in body else ()
@@ -82,12 +90,13 @@ class VaultIndex:
         self.vault = vault
         self._notes: dict[str, Note] = {}
         self._made: dict[Any, Any] = {}
-        if vault.is_dir():
-            for path in vault.rglob("*.md"):
-                self._read(path)
+        for root in (vault, folders.second_of(vault)):
+            if root is not None and root.is_dir():
+                for path in root.rglob("*.md"):
+                    self._read(path)
 
     def _read(self, path: pathlib.Path) -> None:
-        rel = path.relative_to(self.vault).as_posix()
+        rel = folders.rel(path, self.vault)
         self._notes.pop(rel, None)
         try:
             self._notes[rel] = Note(path, rel, path.read_bytes())
@@ -102,17 +111,18 @@ class VaultIndex:
             self._made.clear()
 
     def __iter__(self) -> Iterator[Note]:
-        """By path, so that a run that breaks off can be repeated."""
-        return iter(self.once("sorted", lambda: sorted(self._notes.values(), key=lambda n: n.path)))
+        """The vault's own notes, by path, so that a run that breaks off can be repeated."""
+        return iter(self.once("own", lambda: [n for n in self.everywhere() if not n.elsewhere]))
+
+    def everywhere(self) -> list[Note]:
+        """Those of the second folder too, after the vault's own."""
+        return self.once("sorted", lambda: sorted(self._notes.values(), key=lambda n: (n.elsewhere, n.path)))
 
     def __len__(self) -> int:
-        return len(self._notes)
+        return sum(1 for _ in self)
 
     def get(self, path: pathlib.Path) -> Optional[Note]:
-        try:
-            return self._notes.get(path.relative_to(self.vault).as_posix())
-        except ValueError:
-            return None
+        return self._notes.get(folders.rel(path, self.vault))
 
     def once(self, key: Any, make: Callable[[], Any]) -> Any:
         """What ``make`` finds, kept until a note changes."""
@@ -146,13 +156,17 @@ class VaultIndex:
         return len(by.get(path.stem.lower(), set()) - ({note.rel} if note else set()))
 
     def stems(self) -> dict[str, pathlib.Path]:
-        """``{file name in lower case: a file of that name}``, hidden folders too."""
-        return self.once("stems", lambda: {n.stem.lower(): n.path for n in reversed(list(self))})
+        """``{file name in lower case: a file of that name}``, hidden folders too. The vault's own comes first."""
+        return self.once("stems", lambda: {n.stem.lower(): n.path for n in reversed(self.everywhere())})
 
     def saying(self, needle: str) -> list[Note]:
-        """The notes that have ``needle`` in them, by path."""
+        """The notes that have ``needle`` in them, by path, those of the second folder too."""
         raw = needle.encode()
-        return [n for n in self if raw in n.raw]
+        return [n for n in self.everywhere() if raw in n.raw]
+
+    def named_elsewhere(self, note: Note) -> bool:
+        """Does a page of the second folder link to it? Those links can't be changed."""
+        return note.stem.lower() in self.inbound("elsewhere", lambda n: n.all_links, lambda n: n.elsewhere)
 
 
 def of(vault: pathlib.Path, index: Optional[VaultIndex]) -> VaultIndex:

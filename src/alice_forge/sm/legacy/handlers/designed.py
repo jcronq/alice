@@ -6,6 +6,7 @@ On entry, drops the ``compact.signal`` into the per-issue thinking spawn dir; on
 from __future__ import annotations
 
 from alice_forge.sm.legacy.handlers._common import *  # noqa: F401, F403
+from indexer import folders
 
 
 _DESIGN_READY_NOTE_RE = re.compile(r"note=\[\[([^\]\s]+)\]\]")
@@ -21,7 +22,8 @@ def _resolve_design_note_path(slug: str) -> pathlib.Path | None:
 
     Returns the first existing path under :data:`DESIGNS_DIR` then
     :data:`RESEARCH_NOTES_DIR` (pre-cutover designs landed in
-    research/). Returns ``None`` if neither location holds the file —
+    research/), each also in the second folder of notes
+    (:mod:`indexer.folders`). Returns ``None`` if none holds the file —
     the caller should surface that as a ``[SM] design-ready-invalid``
     audit rather than silently spawning a doomed build.
 
@@ -29,13 +31,7 @@ def _resolve_design_note_path(slug: str) -> pathlib.Path | None:
     globals at call time (not as ``def``-time default args), so test
     monkeypatching of the module attribute propagates here.
     """
-    candidate = DESIGNS_DIR / f"{slug}.md"
-    if candidate.is_file():
-        return candidate
-    candidate = RESEARCH_NOTES_DIR / f"{slug}.md"
-    if candidate.is_file():
-        return candidate
-    return None
+    return folders.find(DESIGNS_DIR / f"{slug}.md") or folders.find(RESEARCH_NOTES_DIR / f"{slug}.md")
 
 
 def _find_design_ready_slug(

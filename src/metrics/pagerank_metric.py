@@ -197,6 +197,17 @@ def _weighted_sum_from_graph(
     return scores
 
 
+def _elsewhere(db_path: Path) -> set[str]:
+    """The notes of the second folder: they are in the graph, but the index isn't about them."""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return {slug for (slug,) in conn.execute("SELECT slug FROM elsewhere")}
+    except sqlite3.OperationalError:              # an index from before there was such a table
+        return set()
+    finally:
+        conn.close()
+
+
 def compute_weighted_sum(db_path: Path) -> dict[str, float]:
     """Return ``{slug: pr_ws}`` for every note in ``cortex-index.db``.
 
@@ -208,7 +219,10 @@ def compute_weighted_sum(db_path: Path) -> dict[str, float]:
     if not nodes:
         return {}
     pagerank = _pagerank_power_iteration(nodes, forward)
-    return _weighted_sum_from_graph(nodes, forward, reverse, pagerank)
+    scores = _weighted_sum_from_graph(nodes, forward, reverse, pagerank)
+    for slug in _elsewhere(db_path):
+        scores.pop(slug, None)
+    return scores
 
 
 def linkedness_tier(score: float) -> LinkednessTier:

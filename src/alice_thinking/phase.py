@@ -40,6 +40,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+from indexer import folders
 
 __all__ = [
     "Phase",
@@ -347,13 +348,10 @@ def _has_orphan_stubs(mind: pathlib.Path) -> bool:
 def _has_recent_research(
     mind: pathlib.Path, *, now: _dt.datetime, window_days: int, min_count: int
 ) -> bool:
-    research = mind / "cortex-memory" / "research"
-    if not research.is_dir():
-        return False
     cutoff = (now - _dt.timedelta(days=window_days)).timestamp()
     fresh = 0
     try:
-        for entry in research.rglob("*.md"):
+        for entry in (f for d in folders.places(mind / folders.MAIN / "research") for f in d.rglob("*.md")):
             try:
                 if entry.stat().st_mtime >= cutoff:
                     fresh += 1

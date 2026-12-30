@@ -69,6 +69,7 @@ from typing import Any, Callable, Optional
 
 from alice_thinking import note_event, vault_lock
 from core import note_fields
+from indexer import folders
 from indexer.yaml_lite import split_frontmatter
 
 
@@ -405,41 +406,39 @@ def _resolve_target(vault: pathlib.Path, target_str: str) -> Optional[pathlib.Pa
        the O(1) DB lookup (already a stage B dependency via predicate
        extraction — no new dependency added).
 
+    Each step looks in the second folder of notes too (:mod:`indexer.folders`):
+    what was noted for a page goes on that page, wherever it is.
+
     Returns the absolute path on success, ``None`` if the target does
     not resolve to an existing file. A non-resolving target is the safe
     failure mode — the caller falls through to unclassified so thinking
     (not the deterministic worker) makes the "create-or-not" call.
     """
     normalized = (target_str or "").strip()
-    if not normalized:
-        return None
-    if normalized.startswith("cortex-memory/"):
-        normalized = normalized[len("cortex-memory/"):]
+    for folder in (folders.MAIN, folders.SECOND):
+        normalized = normalized.removeprefix(f"{folder}/")
     normalized = normalized.rstrip("/")
     if not normalized:
         return None
+    root = vault / folders.MAIN
     # Path-style target: contains a folder segment.
     if "/" in normalized:
-        base = vault / "cortex-memory" / normalized
-        candidates = [base]
-        if not normalized.endswith(".md"):
-            candidates.append(base.with_suffix(base.suffix + ".md"))
-        for candidate in candidates:
-            try:
-                if candidate.is_file():
-                    return candidate
-            except OSError:
-                continue
-        return None
+        names = [normalized] if normalized.endswith(".md") else [normalized, f"{normalized}.md"]
+        try:
+            return next((found for name in names if (found := folders.find(root / name))), None)
+        except OSError:
+            return None
     # Slug-style target: search the vault for a matching filename.
     slug = normalized[:-3] if normalized.endswith(".md") else normalized
-    # Prefer cortex-index.db when present — O(1) lookup vs an rglob.
+    # Prefer the index when present — O(1) lookup vs an rglob.
     db_path = vault / "inner" / "state" / "cortex-index.db"
-    if db_path.is_file():
+    for db, place in zip((db_path, folders.second_index(db_path)), folders.places(root)):
+        if not db.is_file():
+            continue
         try:
             import sqlite3
 
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
             try:
                 row = conn.execute(
                     "SELECT path FROM notes WHERE slug = ? LIMIT 1", (slug,)
@@ -447,7 +446,7 @@ def _resolve_target(vault: pathlib.Path, target_str: str) -> Optional[pathlib.Pa
             finally:
                 conn.close()
             if row and row[0]:
-                candidate = vault / "cortex-memory" / row[0]
+                candidate = place / row[0]
                 if candidate.is_file():
                     return candidate
         except Exception as exc:  # noqa: BLE001 — DB is best-effort
@@ -457,34 +456,28 @@ def _resolve_target(vault: pathlib.Path, target_str: str) -> Optional[pathlib.Pa
                 exc,
             )
     # Fallback: walk the vault. Cheap for a few-thousand-note vault.
-    vault_root = vault / "cortex-memory"
-    if not vault_root.is_dir():
-        return None
     try:
-        for md in vault_root.rglob(f"{slug}.md"):
-            if md.is_file():
-                return md
+        return next((md for place in folders.places(root) for md in place.rglob(f"{slug}.md") if md.is_file()), None)
     except OSError:
         return None
-    return None
 
 
 def _inside(page: pathlib.Path, vault: pathlib.Path) -> bool:
-    return page.resolve().is_relative_to((vault / "cortex-memory").resolve())
+    return any(page.resolve().is_relative_to(root.resolve()) for root in folders.places(vault / folders.MAIN))
 
 
 def _only_page(vault: pathlib.Path, name: str) -> Optional[pathlib.Path]:
     """The one page of this name or path, not one put away in ``archive/``. ``None`` if there are several."""
-    name = name.rstrip("./").removeprefix("cortex-memory/").removesuffix(".md")
-    root = vault / "cortex-memory"
+    name = name.rstrip("./").removeprefix(f"{folders.MAIN}/").removeprefix(f"{folders.SECOND}/").removesuffix(".md")
     if not name or ".." in name.split("/"):
         return None
-    if "/" in name:
-        found = [root / f"{name}.md"]
-    else:
-        found = [md for md in root.rglob(f"{name}.md") if md.relative_to(root).parts[0] != "archive"]
-    found = [md for md in found if md.is_file() and not any(p.startswith(".") for p in md.relative_to(root).parts)]
-    return found[0] if len(found) == 1 and _inside(found[0], vault) else None
+    found = []
+    for root in folders.places(vault / folders.MAIN):
+        pages = [root / f"{name}.md"] if "/" in name else [
+            md for md in root.rglob(f"{name}.md") if md.relative_to(root).parts[0] != "archive"]
+        found += [md for md in pages if md.is_file() and not any(p.startswith(".") for p in md.relative_to(root).parts)
+                  and _inside(md, vault)]
+    return found[0] if len(found) == 1 else None
 
 
 def _page_before_text(vault: pathlib.Path, declared: str) -> Optional[pathlib.Path]:
@@ -1019,12 +1012,13 @@ def _free_slug(folder: pathlib.Path, slug: str) -> str:
 
 
 def _write_beside(vault: pathlib.Path, fm: dict[str, Any], body: str, filename: str, page: pathlib.Path) -> str:
-    """The note was meant for ``page`` and may not go on it: a note of its own that names the page.
-    Returns its slug."""
+    """The note was meant for ``page`` and may not go on it: a note of its own that names the page, always in the
+    vault itself. Returns its slug."""
+    folder = vault / folders.MAIN / page.parent.name if folders.SECOND in page.parts else page.parent
     slug = f"{page.stem}-{_slug_from_filename(filename)}"
-    if (page.parent / f"{slug}.md").exists():
-        slug = _free_slug(page.parent, slug)
-    _atomic_write_text(page.parent / f"{slug}.md", _new_note(fm, slug, page.parent.name, f"{body.strip()}\n\nAbout [[{page.stem}]]."))
+    if (folder / f"{slug}.md").exists():
+        slug = _free_slug(folder, slug)
+    _atomic_write_text(folder / f"{slug}.md", _new_note(fm, slug, page.parent.name, f"{body.strip()}\n\nAbout [[{page.stem}]]."))
     return slug
 
 
@@ -1525,6 +1519,7 @@ def run_predicate_extraction(
     schema_path: Optional[pathlib.Path] = None,
     state_path: Optional[pathlib.Path] = None,
     db_path: Optional[pathlib.Path] = None,
+    vault_root: Optional[pathlib.Path] = None,
     force_full: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Extract GBrain-style typed edges from vault notes.
@@ -1547,6 +1542,8 @@ def run_predicate_extraction(
     db_path
         Override for the cortex-index DB. Defaults to
         ``mind_root/inner/state/cortex-index.db``.
+    vault_root
+        The folder that DB was built from. Defaults to ``mind_root/cortex-memory``.
     force_full
         Force a full-vault sweep, ignoring ``last_run_at``.
 
@@ -1561,7 +1558,9 @@ def run_predicate_extraction(
     schema_path = schema_path or mind_root / "config" / "typed_edges_schema.yaml"
     state_path = state_path or mind_root / "config" / "typed_edges_state.json"
     db_path = db_path or mind_root / "inner" / "state" / "cortex-index.db"
-    vault_root = mind_root / "cortex-memory"
+    vault_root = vault_root or mind_root / folders.MAIN
+    if vault_root != mind_root / folders.MAIN:
+        state_path = None                         # how far the worker has got is about the vault itself
 
     if not schema_path.exists():
         logger.info(

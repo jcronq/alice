@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from core.note_fields import BY_SYSTEM as BY_SYSTEM
 from core.note_fields import HEARD, NOBODY_KNOWS, UNKNOWN, NoteFields, chosen, stamped, widens
+from indexer import folders
 
 from .internal.activity import _COZYHEM_MESSAGE, _front
 from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS, is_shared_mode
@@ -271,7 +272,7 @@ def refuse_widening(ctx: Any, tool: str, given: Any, cwd: Optional[str] = None) 
     try:
         path = pathlib.Path(cwd or "", str(raw)).expanduser().resolve()
         mind = pathlib.Path(ctx.cfg.mind_dir).resolve()
-        if not any(path.is_relative_to(mind / d) for d in ("cortex-memory", "inner/notes")) or not path.is_file():
+        if not any(path.is_relative_to(mind / d) for d in (folders.MAIN, folders.SECOND, "inner/notes")) or not path.is_file():
             return ""
         before = path.read_text(encoding="utf-8")
         if tool in _WRITES:

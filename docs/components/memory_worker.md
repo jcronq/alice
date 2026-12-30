@@ -27,6 +27,32 @@ tick) tells Alice, again after a day.
 comma, colon, dash or bracket: `Target: barn. 2026-01-02: it is red`. Then only if there is exactly one page of that name
 outside `archive/`, and no second page is named with it. Otherwise the note goes the way of its tag.
 
+## Two folders of notes
+
+`cortex-memory/` holds what Alice looks things up in. `cortex-memory-research/`, beside it, holds the pages in which she studies
+her own memory: decay, links, measurements of her searches, notes made by combining two. There are thousands of those, and in
+the everyday lookup they are in the way. The second folder is optional: without it everything works as if there were no
+such thing, and as soon as it is there it is used. `src/indexer/folders.py` is the one place that knows the names; everybody
+else asks it.
+
+| Who | First folder | Second folder |
+|---|---|---|
+| automatic lookup before a turn | yes | never |
+| `search_notes`, `read_memory` | yes | on request (`self_study`, a path that begins with the folder), or when the first has nothing. The same rules on who may see a note |
+| thinking | reads and writes | reads, and writes new self-study there |
+| tidying | changes | only reads: its links count, links to it aren't broken. `corrections` finds a corrected note there |
+| an addition noted for a page (`Target:`) | goes on the page | goes on the page |
+| `stage_d` (combining two notes) | reads | reads, and writes the new note there |
+| viewer, design and workflow checks | yes | yes |
+| `metrics.vault_health` | counts its notes | its links count. The rate of new research and the tier-1 ratio are over both. `notes_elsewhere` says how many are there |
+
+* Links go by a page's name and work across the two. If both have a page of one name, the first folder's is meant.
+* A copy that a page of the second folder links to isn't merged away: that link couldn't be changed.
+* Each folder has an index of its own, `inner/state/cortex-index.db` and `cortex-research-index.db`. `indexer.build_index` makes both
+  in one run. The `links` table of each has the links of all notes, so counts of who links to a note are right in both; the
+  table `elsewhere` lists the notes of the other folder. If the folder goes away, so does its index.
+* To move a page, move the file, and keep its times: thinking takes a new time for a note that was worked on.
+
 ## Settings
 
 In `alice.config.json` under `memory_worker`; read at each run.
@@ -43,9 +69,11 @@ In `alice.config.json` under `memory_worker`; read at each run.
 
 * `archive`: dailies older than 90 days go to `archive/dailies/<year>/`.
 * `atomize`: a note of more than 250 lines (200 if decayed) with at least two sections comes apart into notes of its
-  sections. Short ones, and "Related", "Summary" and the like, stay. A piece isn't split again.
+  sections. Short ones, and "Related", "Summary" and the like, stay. A piece isn't split again. It keeps whose the note is and
+  what it says of itself: `topics`, `kind`, `state`, `replaced_by`, `summary`.
 * `dedupe_merge`: two notes become one if the title is nearly the same, the numbers in it are, and so are nine words in
-  ten of the text. A like title alone means little: "night 7" and "night 9" are two reports.
+  ten of the text. A like title alone means little: "night 7" and "night 9" are two reports. The page that stays gets the
+  topics of both, and what it doesn't say of itself from the other.
 * `orphan_resolve`: a note nothing links to is listed on the one page its tags name. If there is none, it goes once on
   `inner/orphans-pending.md`, up to 100.
 * `corrections`: who cites a note that was corrected gets a link to the correction.

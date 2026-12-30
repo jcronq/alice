@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional
 
 from core import secret_net
+from indexer import folders
 
 from ..call_answer import SAID
 from .rules import plain
@@ -232,13 +233,14 @@ def _note_paths(read: Iterable[str], slugs: set[str], mind: pathlib.Path) -> set
     for name in set(read):
         # A path, or a pattern as ``read_memory`` takes it.
         found: list[pathlib.Path] = [pathlib.Path(name)] if os.path.isabs(name) else []
-        for folder in (root, root / "cortex-memory", root / "memory") if not found else ():
+        for folder in (root, *folders.places(root / folders.MAIN), root / "memory") if not found else ():
             with contextlib.suppress(ValueError):
                 found += itertools.islice(folder.glob(name), _MATCHES)
         out.update(p for f in found if (p := f.resolve()).suffix == ".md" and p.is_relative_to(root) and p.is_file())
     if slugs:       # the lookup's records have only the file's name
-        for folder, _dirs, files in os.walk(root / "cortex-memory"):
-            out.update(pathlib.Path(folder, f) for f in files if f.endswith(".md") and f[:-3] in slugs)
+        for place in folders.places(root / folders.MAIN):
+            for folder, _dirs, files in os.walk(place):
+                out.update(pathlib.Path(folder, f) for f in files if f.endswith(".md") and f[:-3] in slugs)
     return out
 
 

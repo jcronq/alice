@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from indexer import folders
 from indexer.build_index import _meta_built_at_and_count
 from indexer.yaml_lite import extract_wikilinks, split_frontmatter
 from metrics.pagerank_metric import compute_weighted_sum, tier_counts
@@ -203,6 +204,19 @@ def _iter_notes(vault_dir: Path) -> list[Path]:
     return out
 
 
+def _iter_notes_everywhere(vault_dir: Path) -> list[Path]:
+    """The vault's notes and then those of the second folder (:mod:`indexer.folders`): for whoever asks where
+    links come from. What is counted and complained about are the vault's own."""
+    second = folders.second_of(vault_dir)
+    return _iter_notes(vault_dir) + (_iter_notes(second) if second else [])
+
+
+def _research_notes(vault_dir: Path) -> list[Path]:
+    """All pages of research, in both folders: what thinking has written, wherever it is."""
+    return [md for root in folders.places(vault_dir / "research") for md in sorted(root.rglob("*.md"))
+            if md.name not in EXCLUDED_NAMES]
+
+
 def _read_text(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
@@ -260,15 +274,13 @@ def _iter_resolution_targets(vault_dir: Path) -> list[Path]:
     (e.g. ``[[index]]``, ``[[unresolved]]``); they should resolve as
     wikilink targets even though they don't count toward ``total_notes``
     or appear in the orphan candidate set.
+
+    The pages of the second folder come after them: they can be linked
+    to, and their links count.
     """
-    if not vault_dir.exists():
-        return []
     out: list[Path] = []
-    for md in vault_dir.rglob("*.md"):
-        if any(part.startswith(".") for part in md.relative_to(vault_dir).parts):
-            continue
-        out.append(md)
-    out.sort()
+    for root in folders.places(vault_dir):
+        out += sorted(md for md in root.rglob("*.md") if not any(part.startswith(".") for part in md.relative_to(root).parts))
     return out
 
 
@@ -315,9 +327,9 @@ def _build_resolution_index(
     # and aren't a source for outbound wikilink scanning, so they only
     # need to land in by_slug — under both the bare stem and the
     # extension-qualified form to match either link style.
-    if vault_dir.exists():
-        for canvas in vault_dir.rglob("*.canvas"):
-            if any(part.startswith(".") for part in canvas.relative_to(vault_dir).parts):
+    for root in folders.places(vault_dir):
+        for canvas in root.rglob("*.canvas"):
+            if any(part.startswith(".") for part in canvas.relative_to(root).parts):
                 continue
             by_slug.setdefault(canvas.stem, canvas)
             by_slug.setdefault(f"{canvas.stem}.canvas", canvas)
@@ -347,7 +359,7 @@ def _resolve_rel(
             resolved = by_slug.get(resolved_slug)
     if resolved is None:
         return None
-    return str(resolved.relative_to(vault_dir))
+    return folders.rel(resolved, vault_dir)
 
 
 def _extract_targets(body: str, *, rescue_inline: bool = True) -> list[str]:
@@ -735,7 +747,7 @@ def count_research_decay(
                 if resolved_slug:
                     resolved = by_slug.get(resolved_slug)
             if resolved is not None:
-                rel = str(resolved.relative_to(vault_dir))
+                rel = folders.rel(resolved, vault_dir)
                 if rel.startswith("research/"):
                     research_rel_to_inbound[rel] += 1
 
@@ -1387,7 +1399,7 @@ def compute_decay_coverage(
     # cue-runner path) touched this note in the window, not that a
     # grooming pass rewrote its frontmatter.
     struct_links_slugs: set[str] = set()
-    for md in _iter_notes(vault_dir):
+    for md in _iter_notes_everywhere(vault_dir):
         text = _read_text(md)
         fm, body = split_frontmatter(text)
         speaking_accessed_at = _parse_speaking_accessed(
@@ -1654,7 +1666,7 @@ def compute_rolling_pool_coverage(
 
     # Structural reachability: for each recently-accessed note, follow its
     # wikilink targets to find rolling pool notes it links to.
-    for md in _iter_notes(vault_dir):
+    for md in _iter_notes_everywhere(vault_dir):
         text = _read_text(md)
         fm, body = split_frontmatter(text)
         last_accessed = _parse_last_accessed(fm.get("last_accessed"))
@@ -1841,7 +1853,7 @@ def count_inbound_links(
                 resolved = by_slug.get(resolved_slug)
         if resolved is None:
             return None
-        return str(resolved.relative_to(vault_dir))
+        return folders.rel(resolved, vault_dir)
 
     # Count one inbound per wikilink occurrence per source file. Two links
     # from different sources to the same target → 2 inbound. Multiple links
@@ -1849,7 +1861,7 @@ def count_inbound_links(
     # references hub three times shouldn't triple-count itself as a hub fan).
     inbound: dict[str, int] = defaultdict(int)
     for md in _iter_resolution_targets(vault_dir):
-        if str(md.relative_to(vault_dir)) in exclude:
+        if folders.rel(md, vault_dir) in exclude:
             continue
         text = _read_text(md)
         _fm, body = split_frontmatter(text)
@@ -1881,7 +1893,8 @@ def count_tier1_ratio(
     **Tier 1 ratio** = fraction of 7-day-old research/ notes that have
     ≥ 10 inbound links from other vault notes.
 
-    Only notes in the ``research/`` subdirectory count toward the metric.
+    Only notes in the ``research/`` subdirectory count toward the metric,
+    in both folders of notes.
     Notes younger than 7 days are excluded (they haven't had time to
     accumulate inbound links).
 
@@ -1896,12 +1909,7 @@ def count_tier1_ratio(
     # not mtime — bulk backfills (e.g. trigger_keyword) rewrite every file and
     # would zero out the mtime-based age signal.
     old_notes: list[Path] = []
-    research_dir = vault_dir / "research"
-    if not research_dir.exists():
-        return {"ratio": 0.0, "hubs": 0, "total": 0}
-    for md in sorted(research_dir.rglob("*.md")):
-        if md.name in EXCLUDED_NAMES:
-            continue
+    for md in _research_notes(vault_dir):
         text = _read_text(md)
         fm, _body = split_frontmatter(text)
         created = _parse_created_date(fm.get("created"))
@@ -1922,7 +1930,7 @@ def count_tier1_ratio(
 
     hubs = 0
     for md in old_notes:
-        rel = str(md.relative_to(vault_dir))
+        rel = folders.rel(md, vault_dir)
         count = inbound.get(rel, 0)
         if count >= 10:
             hubs += 1
@@ -1977,19 +1985,15 @@ def count_output_rate_slope(
 
     # Bucket notes by calendar day of `created:` frontmatter date.
     daily: dict[datetime, int] = defaultdict(int)
-    research_dir = vault_dir / "research"
-    if research_dir.exists():
-        for md in research_dir.rglob("*.md"):
-            if md.name in EXCLUDED_NAMES:
-                continue
-            text = _read_text(md)
-            fm, _body = split_frontmatter(text)
-            created = _parse_created_date(fm.get("created"))
-            if created is None:
-                continue
-            day = created.replace(hour=0, minute=0, second=0, microsecond=0)
-            if ws <= day < we:
-                daily[day] += 1
+    for md in _research_notes(vault_dir):
+        text = _read_text(md)
+        fm, _body = split_frontmatter(text)
+        created = _parse_created_date(fm.get("created"))
+        if created is None:
+            continue
+        day = created.replace(hour=0, minute=0, second=0, microsecond=0)
+        if ws <= day < we:
+            daily[day] += 1
 
     if not daily:
         return {"slope": 0.0, "days": 0, "counts": []}
@@ -3016,15 +3020,10 @@ def _parse_created_date(raw: Any) -> datetime | None:
 
 
 def count_research_notes_created_on(vault_dir: Path, day: datetime) -> int:
-    """Count research/ notes whose `created:` frontmatter equals ``day``."""
-    research_dir = vault_dir / "research"
-    if not research_dir.exists():
-        return 0
+    """Count research/ notes whose `created:` frontmatter equals ``day``, in both folders of notes."""
     target = day.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
     count = 0
-    for md in research_dir.rglob("*.md"):
-        if md.name in EXCLUDED_NAMES:
-            continue
+    for md in _research_notes(vault_dir):
         text = _read_text(md)
         fm, _body = split_frontmatter(text)
         created = _parse_created_date(fm.get("created"))
@@ -3340,6 +3339,8 @@ def _check_decay_coverage_spike(
         return None
     direction = "up" if new_pct > old_pct else "down"
     structural_pct = new_dc.get("decay_coverage_structural_pct")
+    moved = abs((new_event.get("notes_elsewhere") or 0) - (last_event.get("notes_elsewhere") or 0))
+    why = f"{moved} notes were moved between the folders" if moved >= 100 else "likely window-position artifact"
     return {
         "decay_coverage_pct_spike": True,
         "spike_direction": direction,
@@ -3348,7 +3349,7 @@ def _check_decay_coverage_spike(
         "delta_pct_points": round(delta, 2),
         "note": (
             f"decay_coverage_pct changed {delta:.1f}pts "
-            f"({old_pct}% → {new_pct}%) — likely window-position artifact. "
+            f"({old_pct}% → {new_pct}%) — {why}. "
             f"Use decay_coverage_structural_pct ({structural_pct}%) "
             f"as the primary health indicator."
         ),
@@ -4122,6 +4123,11 @@ def build_vault_health_event(
             "adr": _aggregate_adr_template_adherence(vault_dir),
         },
     }
+
+    # How many pages are in the second folder. The other counts are about the vault: when this one
+    # jumps, pages were moved, and theirs jump too.
+    if second := folders.second_of(vault_dir):
+        event["notes_elsewhere"] = count_total_notes(second)
 
     # Birth signal — zero-access notes >= 30d, classified into burst
     # artifacts (Bucket A) and useful-but-poorly-linked (Bucket B). The

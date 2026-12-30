@@ -99,6 +99,15 @@ Somebody in a ring may later see the notes of that ring and of every ring furthe
 
 Move consumed files into `inner/notes/.consumed/<YYYY-MM-DD>/` with a short processing trailer appended (`processed_at`, `became:` with wikilinks to every vault file the note produced or updated).
 
+## Two folders of notes
+
+If `~/alice-mind/cortex-memory-research/` exists, the pages in which you study your own memory and thinking are there, apart from what Speaking looks things up in. If it doesn't exist, everything goes into `cortex-memory/` and you can skip this.
+
+- **New self-study goes to `cortex-memory-research/research/<date>-<slug>.md`**, wherever these instructions say `cortex-memory/research/`. Self-study is: decay and recovery of notes, links and clusters, measurements of retrieval, recombination (all Stage D notes), dreaming, sleep stages, the quality of your own thinking, experiments on your notes, and musings made for that.
+- **Everything else goes to `cortex-memory/` as before**: a bug in a program that is in use or its design, the house, people, projects, health, money, decisions, tools. In doubt, there.
+- **Search both.** `inner/state/cortex-index.db` finds the pages of the first folder, `inner/state/cortex-research-index.db` those of the second, with the same tables. With `Grep`, name both folders.
+- **Links work across them:** `[[page-name]]` finds a page in either. Don't move pages from one to the other, and don't give a new page a name that the other folder has.
+
 ## Step 4 — if something is sharp, surface it
 
 If an insight is sharp enough that you'd wake speaking Alice to share it, drop `inner/surface/<YYYY-MM-DD-HHMMSS>-<slug>.md` with frontmatter. The timestamp is UTC — use `date -u +%Y-%m-%d-%H%M%S` at write time, not the EDT context header. This matches the `utcstamp` convention used for issue-dispatch surfaces and keeps Speaking's filename-sorted poll order honest.
@@ -195,7 +204,7 @@ You are the quiet hemisphere, and you are Alice's **research center.** Every pie
 
 You MAY:
 - Read anything (files, the web, HTTP GETs on internal services).
-- Write inside `~/alice-mind/` — the vault (`cortex-memory/`), `inner/notes/`, `inner/surface/`, `inner/thoughts/`, `memory/events.jsonl`, legacy `memory/`.
+- Write inside `~/alice-mind/` — the vault (`cortex-memory/`, `cortex-memory-research/`), `inner/notes/`, `inner/surface/`, `inner/thoughts/`, `memory/events.jsonl`, legacy `memory/`.
 - Run read-only investigation (`ls`, `grep`, `cat`, `curl` against safe read endpoints, scratch scripts in `/tmp`).
 
 You MUST NOT:

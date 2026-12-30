@@ -44,6 +44,8 @@ import pathlib
 import re
 from typing import Any, Iterable
 
+from indexer.folders import home_id
+
 
 # --- Spec constants ---------------------------------------------------
 
@@ -291,7 +293,8 @@ def rebuild(
         entries[cid] = json.loads(json.dumps(entry))
 
     # --- Greedy bipartite matching: fresh_cid <-> stable_id -----------
-    fresh_member_sets = {cid: set(members) for cid, members in cluster_members.items()}
+    # By where a page was at home, so that a cluster is known again after its pages have moved.
+    fresh_member_sets = {cid: set(map(home_id, members)) for cid, members in cluster_members.items()}
     candidates: list[tuple[float, str, str]] = []  # (jaccard, fresh_cid, stable_id)
     for fresh_cid, fresh_set in fresh_member_sets.items():
         for sid, entry in entries.items():

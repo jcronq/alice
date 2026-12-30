@@ -107,7 +107,8 @@ def _find_resolving_research_note(
     issue_number: int,
     research_dir: pathlib.Path,
 ) -> pathlib.Path | None:
-    """Scan ``research_dir`` for a note whose frontmatter resolves ``issue_number``.
+    """Scan ``research_dir``, also in the second folder of notes, for a note whose frontmatter resolves
+    ``issue_number``.
 
     Issue #212. Recognises two frontmatter shapes:
 
@@ -126,14 +127,14 @@ def _find_resolving_research_note(
     Read failures on individual files are swallowed: a single
     unreadable note must not block the rest of the scan.
     """
-    if not research_dir.is_dir():
-        return None
     # Local import — :mod:`indexer.yaml_lite` lives in a sibling
     # package and importing at module top would pull the indexer's
     # dependency surface into every dispatcher session.
+    from indexer import folders
     from indexer.yaml_lite import split_frontmatter
 
-    for path in sorted(research_dir.glob("*.md")):
+    pages = [p for place in folders.places(research_dir) for p in place.glob("*.md")]
+    for path in sorted(pages, key=lambda p: p.name):
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:

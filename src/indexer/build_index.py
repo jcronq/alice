@@ -17,6 +17,11 @@ Design constraints:
     index.md at vault root. Links into these folders mark is_structural=1.
   - Wikilink resolution: (1) exact slug match, (2) alias from frontmatter,
     (3) display-title match. Unresolved → resolved=0 (repair queue).
+  - The second folder of notes (folders.py), if there is one, gets an index of its
+    own beside this one, in the same run. Each index finds only the notes of its own
+    folder; links between the two are resolved in both, and the links table has
+    those of all notes, so that counts of who links to a note stay right. The notes
+    of the other folder are listed in the table `elsewhere`.
 
 Usage:
     python3 build_index.py                  # rebuild against default paths
@@ -38,6 +43,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import folders  # noqa: E402
 from yaml_lite import extract_wikilinks, split_frontmatter  # noqa: E402
 
 
@@ -116,6 +122,13 @@ CREATE INDEX idx_links_source ON links(source_slug);
 CREATE INDEX idx_links_target ON links(target_slug);
 CREATE INDEX idx_links_structural ON links(is_structural);
 CREATE INDEX idx_links_resolved ON links(resolved);
+
+-- The notes of the other folder: they can be linked to, a search here doesn't find them.
+CREATE TABLE elsewhere (
+    slug TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    folder TEXT NOT NULL
+);
 
 -- Class B: operational telemetry. Resets on rebuild.
 CREATE TABLE note_metrics (
@@ -229,6 +242,14 @@ def _meta_built_at_and_count(db_path: Path) -> tuple[float | None, int | None]:
 
 
 def needs_rebuild(vault: Path, db_path: Path, max_stale_seconds: int = 86400) -> bool:
+    """True if the index of the vault, or the one of its second folder of notes, has to be built again."""
+    second, second_db = folders.second_of(vault), folders.second_index(db_path)
+    if _is_stale(vault, db_path, max_stale_seconds) or second_db.exists() != (second is not None):
+        return True
+    return second is not None and _is_stale(second, second_db, max_stale_seconds)
+
+
+def _is_stale(vault: Path, db_path: Path, max_stale_seconds: int) -> bool:
     """True if the index DB is stale relative to the vault, or missing.
 
     We compare ``meta.built_at`` (recorded when the rebuild last completed)
@@ -468,17 +489,32 @@ def _save_manual_edges(db_path: Path) -> list[tuple]:
 
 
 def build(vault: Path, db_path: Path) -> dict:
-    """Rebuild the index. Returns stats dict."""
+    """Rebuild the index, and that of the second folder of notes if there is one. Returns stats dict."""
     if not vault.exists():
         raise SystemExit(f"vault not found: {vault}")
+    second, second_db = folders.second_of(vault), folders.second_index(db_path)
+    records = collect_notes(vault)
+    others = collect_notes(second) if second else []
+    stats = _build_one(vault, db_path, records, second, others)
+    if second:
+        stats["second"] = _build_one(second, second_db, others, vault, records)
+    else:
+        second_db.unlink(missing_ok=True)         # the folder is gone, or never was
+    return stats
+
+
+def _build_one(vault: Path, db_path: Path, records: list[dict], other: Path | None, others: list[dict]) -> dict:
+    """The index of ``vault``, whose notes are ``records``. ``others``: the notes of the folder ``other``."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = db_path.with_suffix(db_path.suffix + ".tmp")
     if tmp_path.exists():
         tmp_path.unlink()
 
     started = time.time()
-    records = collect_notes(vault)
-    by_slug, by_alias, by_title = build_resolution_maps(records)
+    own = {r["slug"] for r in records}
+    names = {r["path"]: r["slug"] if r["slug"] not in own else f"{other.name}/{r['slug']}" for r in others}
+    others = [{**r, "slug": names[r["path"]]} for r in others]
+    by_slug, by_alias, by_title = build_resolution_maps([*records, *others])
 
     conn = sqlite3.connect(str(tmp_path))
     try:
@@ -514,11 +550,14 @@ def build(vault: Path, db_path: Path) -> dict:
         # Resolve links and insert.
         unresolved_count = 0
         link_count = 0
-        for r in records:
+        for r in [*records, *others]:
+            ours = r["slug"] in own
             seen: set[tuple[str, str]] = set()
             for raw in r["_wikilink_targets"] + r.get("_fm_references", []):
                 target_record = resolve_link(raw, by_slug, by_alias, by_title)
                 if target_record is None:
+                    if not ours:
+                        continue                  # for the other index to say
                     target_slug = raw.rsplit("/", 1)[-1]
                     is_structural = 0
                     resolved = 0
@@ -527,7 +566,9 @@ def build(vault: Path, db_path: Path) -> dict:
                     target_slug = target_record["slug"]
                     is_structural = (
                         1
-                        if is_structural_target(target_record["_path_obj"], vault)
+                        if is_structural_target(
+                            target_record["_path_obj"], vault if target_record["slug"] in own else other
+                        )
                         else 0
                     )
                     resolved = 1
@@ -544,6 +585,9 @@ def build(vault: Path, db_path: Path) -> dict:
                     (r["slug"], target_slug, raw, is_structural, resolved),
                 )
                 link_count += 1
+
+        conn.executemany("INSERT INTO elsewhere(slug, path, folder) VALUES(?, ?, ?)",
+                         [(r["slug"], r["path"], r["folder"]) for r in others])
 
         # Seed note_metrics from frontmatter. Frontmatter is canonical;
         # the cue runner bumps both frontmatter and DB on each retrieval,
@@ -593,6 +637,7 @@ def build(vault: Path, db_path: Path) -> dict:
         from alice_thinking.memory_worker.stage_b import run_predicate_extraction
         run_predicate_extraction(
             mind_root=vault.parent,
+            vault_root=vault,
             db_path=db_path,
             force_full=True,
         )
