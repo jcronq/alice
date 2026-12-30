@@ -7,6 +7,15 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
+## 0.44.0 - not released yet
+
+### What's new
+
+- **Books, music and sounds in a conversation (off).** While you talk with Alice by voice, she can play an
+  audiobook or music from folders you name. It stops when anybody speaks and goes on only when you say "go on",
+  and it keeps your place on every device. She knows a book only as far as you have heard it. How to switch it on:
+  `docs/components/conversation_audio.md`.
+
 ## 0.43.0 - 2026-12-29
 
 Everything since 0.42.0, which came out in May 2026.
