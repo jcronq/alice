@@ -48,6 +48,8 @@ class CallAnswer(NullHandler):
     def __init__(self, *, bridge: pathlib.Path, chat_log: Optional[pathlib.Path], at: str,
                  thread: Optional[str] = None, mode: str = "call") -> None:
         self.at, self.thread, self.mode = at, thread, mode
+        #: The last of their messages that this turn answers: more may have joined it.
+        self.last = at
         #: The caller has said more, so this turn is to end.
         self.stopped = asyncio.Event()
         #: What the turn did, for the one that takes its place.

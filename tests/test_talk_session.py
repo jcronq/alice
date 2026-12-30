@@ -484,6 +484,41 @@ def test_what_he_says_in_private_joins_with_its_words(told, short) -> None:
     assert "red lantern" in joined[0]
 
 
+def test_what_is_played_is_for_what_they_said_last(told, short) -> None:
+    """The console refuses to play something for a sentence that isn't the last. One that has joined is."""
+    t = told(audio={"for": ["robin"], "sounds": ["/s"]})
+
+    async def act(view, prompt, on_call) -> None:
+        if "question one" in prompt:
+            says(t.home, 2, "question two")
+            talk = t.d.talks.live[0]
+            await until(lambda: talk.waiting)
+            assert await t.d.talks.take_in(talk, talk.waiting[0])
+            await view._conversation_audio(do="play", sounds=["bell"])
+
+    async def go() -> None:
+        t.on_talk = act
+        async with Console(short) as console, awake(t.home) as d:
+            d._calls.on_talk()
+            await until(lambda: t.talk)
+            says(t.home, 1, "question one")
+            await until(lambda: any(a["op"] == "audio" for a in console.asked))
+            [played] = [a for a in console.asked if a["op"] == "audio"]
+            assert played["at"][-7] == "2" and played["person"] == "robin"
+
+    asyncio.run(go())
+
+
+def test_what_cannot_wait_is_said_at_once_also_before_the_first_word() -> None:
+    a = talk_session.Opening(person="robin", bridge=pathlib.Path("x"), chat_log=None, at="", owed=False, thread=None, private=lambda: [])
+    b = talk_session.Direction(bridge=pathlib.Path("x"), chat_log=None, at="2", owed=True, thread=None, private=lambda: [])
+    spoken = []
+    b._speak = lambda text, *, now=False: spoken.append((text, now))
+    a.takes_in(b)
+    a._say("<say now>The kettle is boiling over.</say>")
+    assert spoken == [("The kettle is boiling over.", True)]
+
+
 def test_a_careful_turn_takes_in_nothing_that_was_private(told, short) -> None:
     """Somebody has come in: she is told what he had said in private, but in a turn without words in
     the chat, so it can't join one that has them."""

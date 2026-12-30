@@ -13,7 +13,7 @@ from claude_agent_sdk import SdkMcpTool, tool
 
 Ask = Callable[..., Awaitable[dict[str, Any]]]
 
-ACTIONS = ("find", "play", "pause", "resume", "stop", "seek", "again", "status", "text")
+ACTIONS = ("find", "play", "prepare", "pause", "resume", "stop", "seek", "again", "status", "text")
 _WHY = {
     "off": "it isn't switched on for them",
     "not_theirs": "it only works for somebody it is switched on for, in a turn that is theirs and not in a group",
@@ -22,6 +22,8 @@ _WHY = {
     "not_found": "nothing like that is in the media folders. Try other words, or find with fewer",
     "not_asked": "it only starts or goes on when they have just said so themselves",
     "spoke_again": "they have said something else since, so it stays paused. Their newer message comes to you",
+    "not_heard": "they said something before it began, so nothing of it was heard. Their newer message comes to you",
+    "no_announcement": "every row in `next_up` needs an `announce`",
     "speaking": "they began to speak, so it stays paused",
     "echo": "their device doesn't cancel its echo, so you wouldn't hear them over it",
     "not_short": "only short sounds (up to 15 seconds each) from the sounds folders can be played in a row",
@@ -46,9 +48,16 @@ def build(ask: Ask) -> list[SdkMcpTool[Any]]:
             "Short sounds, to compare or judge them: `play` with `sounds`, one or up to 12 ids or names, played as they are, "
             'in that order, `gap_seconds` apart. `again` repeats them; when they say "again" that happens without you. You are silent '
             "while they play. What they say afterwards comes to you as a message that names the sounds.\n"
-            "It pauses by itself when anybody speaks, and goes on only when they say so: resume only if they have just "
-            'asked for it, never because you have finished talking. "Go on", "pause" and "go back a minute" '
-            "work without you. Don't announce what they hear anyway.\n"
+            "They don't want a sound without being told what is coming. So give `announce`, a few words for the ear (\"Number three, the "
+            'lower one."): it is spoken first and the sound follows at once. Don\'t announce it in any other way.\n'
+            "More than one to go through: put all that come after it into `next_up` right away, each with its own `announce`, or have all of them "
+            'ready with `prepare` and tell them to say "go". Then "go", "next" or "keep. Next." starts the next one at once; without '
+            "that they wait eight seconds for each, for your turn. You still hear what they say to each. Change what is left with `prepare`.\n"
+            "All you say and play is heard in the order in which you ask for it. This returns when it has been heard (a book: when it has "
+            "begun), or says that it still waits. What you want to say about a sound afterwards, you say after that.\n"
+            "A book pauses by itself when anybody speaks, and goes on only when they say so: resume only if they have just "
+            'asked for it. If it was you who spoke, it goes on without you. "Go on", "pause" and "go back a minute" '
+            "work without you.\n"
             "You know a book only as far as they have heard it, and `text` has just that. Never tell or hint at what comes later, "
             "also not from what you know of the book yourself: say that you two aren't there yet."
         ),
@@ -61,6 +70,23 @@ def build(ask: Ask) -> list[SdkMcpTool[Any]]:
                 "gap_seconds": {
                     "type": "number",
                     "description": "Between the sounds. Default 0.6",
+                },
+                "announce": {
+                    "type": "string",
+                    "description": "For `play`: spoken right before it, as if that were you",
+                },
+                "next_up": {
+                    "type": "array",
+                    "description": 'For `play` and `prepare`: short sounds that stand ready, a row for each "next". Replaces what stood ready before',
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "announce": {"type": "string"},
+                            "sounds": {"type": "array", "items": {"type": "string"}},
+                            "gap_seconds": {"type": "number"},
+                        },
+                        "required": ["announce", "sounds"],
+                    },
                 },
                 "kind": {"type": "string", "enum": ["books", "music", "sounds"]},
                 "from_start": {"type": "boolean"},
@@ -89,8 +115,18 @@ def build(ask: Ask) -> list[SdkMcpTool[Any]]:
             )
         elif chapter is not None:
             chapter = str(chapter)
-        sounds = args.get("sounds")
+        sounds, rows = args.get("sounds"), args.get("next_up")
+        if action == "prepare" and not rows:
+            return _ok("Say what: `next_up`.")
         req = {
+            "announce": args.get("announce"),
+            "next_up": [
+                {"announce": r.get("announce"), "sounds": r.get("sounds"), "gap_s": r.get("gap_seconds")}
+                for r in rows
+                if isinstance(r, dict)
+            ]
+            if isinstance(rows, list) and rows and action in ("play", "prepare")
+            else None,
             "sounds": [str(s) for s in sounds]
             if isinstance(sounds, list) and sounds
             else None,
@@ -113,9 +149,12 @@ def build(ask: Ask) -> list[SdkMcpTool[Any]]:
         got = await ask(do=action, **{k: v for k, v in req.items() if v is not None})
         now = str(got.get("now") or "")
         if got.get("ok") is not True:
+            if n := got.get("n"):
+                now = f"That was row {n} of `next_up`; nothing was made ready. {now}"
             if got.get("error") == "which":
                 return _ok(
-                    "Several could be meant. Ask them, or play one by its id:\n"
+                    f"{now}\n".lstrip()
+                    + "Several could be meant. Ask them, or play one by its id:\n"
                     + "\n".join(got.get("items") or [])
                 )
             why = _WHY.get(str(got.get("error")), "the console didn't answer")

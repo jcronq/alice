@@ -81,7 +81,7 @@ like a question to her. To be measured on that stretch, on this machine only, wi
 *Built, off: [how it works](../components/conversation_audio.md). Where that differs from this section, it is said there.* One **player** in the engine for all of it, whatever the length: MP3 (also a book in several files), M4A, M4B, WAV and
 what else ffmpeg reads. Play, pause, resume, skip, "where are we". The position is saved on the server per person and file, so it goes on
 tomorrow or on another device. She starts it with a command like `status-chat`, with files from her own machine; what was played stands in the chat as an
-attachment. She can speak before and after it, and over it with the file turned down.
+attachment. She can speak before and after it. When she speaks in the middle, it stops and goes on after her.
 
 - **The wire.** Speech stays as it is. A page or app gets an address and plays the file itself, streamed, in the quality it has,
   told by the engine: `player: load / play / pause / seek / volume`. It reports the position it has really played. It must go through the same audio engine

@@ -65,6 +65,11 @@ def test_what_the_tool_asks_and_says():
     use(action="play", sounds=["a", "b"], gap_seconds=0.5)
     assert asked == [{"do": "seek", "chapter": 1}, {"do": "seek", "chapter": "12"}, {"do": "play", "sounds": ["a", "b"], "gap_s": 0.5}]
     assert "Say where" in use(action="seek") and "has to be" in use(action="delete") and len(asked) == 3
+    assert "next_up" in use(action="prepare") and len(asked) == 3
+    use(action="prepare", next_up=[{"announce": "One.", "sounds": ["a"], "gap_seconds": 1}])
+    assert asked.pop() == {"do": "prepare", "next_up": [{"announce": "One.", "sounds": ["a"], "gap_s": 1}]}
+    answer = {"ok": False, "error": "no_announcement", "n": 2}
+    assert "needs an `announce`" in use(action="prepare", next_up=[{}]) and "row 2" in use(action="prepare", next_up=[{}])
     answer = {"ok": False, "error": "which", "items": ["books/A", "books/B"]}
     assert "books/A\nbooks/B" in use(action="play", what="a")
     answer = {"ok": False, "error": "spoke_again", "now": "Paused."}

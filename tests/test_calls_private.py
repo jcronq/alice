@@ -19,12 +19,14 @@ import pytest
 np = pytest.importorskip("numpy")
 
 from alice_speaking import call_minutes, call_private, calls as daemon_calls  # noqa: E402
+from alice_speaking.call_private import real_words  # noqa: E402
 from alice_speaking.infra.signal_rpc import _parse_envelope  # noqa: E402
 from core.kernel import StreamDelta  # noqa: E402
 from tests.test_alice_console_calls import (  # noqa: E402,F401
     KATES, NOBODYS, ROBINS, SAM, STRANGER, audio, hears, house, run, session, speaker, tone, until, voice)
 from tests.test_calls_quick import Duo, pause  # noqa: E402
 from backend.calls import bridge, private, quick  # noqa: E402
+from backend.playing.words import Wish  # noqa: E402
 
 LONG = "The marzipan is hidden behind the lighthouse painting, and nobody else knows about any of it yet. "
 CANARIES = ("marzipan", "lighthouse")
@@ -785,6 +787,26 @@ async def hang_up(d) -> None:
 
 def his_and_hers(d) -> set:
     return {t for _, t in d.chat()}
+
+
+def test_keep_next_about_a_sound_is_private_as_well(house):
+    """What he thinks of a sound goes to her without an answer, and the next one begins by itself. Neither
+    his words nor what was played is written down."""
+    async def go():
+        async with alone(house, "Fine.") as d:
+            p, did = d.call.player, []
+            p.understand = lambda *_a: Wish("next", more=True)
+            p.news_and_next = lambda: "Short sounds, played just now: marzipan.wav."
+            p.obey = did.append
+            await d.says_("The lighthouse one is nice, keep it. Next.", speaker="sam")
+            doc, a = await d.big("-")
+            assert did == [Wish("next", more=True)] and clean(doc) and private.SAID in doc
+            assert a.private and "lighthouse" in a.real["text"] and "marzipan" in a.real["audio"]
+            assert "marzipan" in real_words(a.real)
+            assert "lighthouse" in dict(seen(d))["sam"] and his_and_hers(d) == {private.SAID}
+            assert clean(on_paper(d))
+
+    run(go())
 
 
 @pytest.mark.parametrize("quick_one", [True, False])

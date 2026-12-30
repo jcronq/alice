@@ -573,6 +573,7 @@ class Call:
         waiting = self.duo is not None and self.duo.careful()
         self.forget_ahead()
         self._tell(op="careful")
+        self.player.forget()
         if (waiting or broken_off) and not silent:
             self._say_and_know(NEUTRAL)
 
@@ -797,6 +798,8 @@ class Call:
                         # Has nothing been heard since? Else it is done again.
                         self._spawn(self._final(s, early[1] if early and early[0] == s.words else None), self._finals)
             elif do == "ahead":
+                if self.player.on and not somebody_else(self._likely.get("speaker"), self._voices.owner()) and self.player.ahead(e["text"]):
+                    continue                   # "pause": done, and she has said so
                 if self.duo is not None and self._first is None:     # else she says first why she calls
                     self.duo.ahead(e["text"], self._likely)
             elif self.ended and do in ("send", "check"):       # nobody is there to be told that she hears them
@@ -807,7 +810,7 @@ class Call:
                     self._unwritten.add(e["turn"])
                 self._begun_private = self._heard_some = False
                 self._over_her = False
-                self.player.turn = e["turn"]
+                self.player.they_said(e["turn"])
                 if self._end_at is not None and _BYE.fullmatch(e["text"].strip()):
                     self._active_at = time.monotonic()     # and she hangs up
                 elif self._first is not None and is_hello(e["text"], self.who.name):
@@ -864,17 +867,23 @@ class Call:
 
     async def _to_the_player(self, text: str, turn: int, who: dict[str, str]) -> bool:
         """Was that only "go on" or "pause"? Then it is done, and nobody has to answer it."""
-        wish = self.player.understand(text, self._saying, self._answering)
+        wish = self.player.understand(text, self._saying, self._being_heard)
         if wish is None or somebody_else(who.get("speaker"), self._voices.owner()):
+            return False
+        if wish.more and self.duo is None:     # she answers that herself
             return False
         if self._answering:                    # "yes, yes, go on with the book"; what was promised still comes
             promised = self._owed & (self.duo.owed.keys() if self.duo is not None else set())
             self._owed -= promised
             self._overtake()
             self._owed |= promised
-        if self.duo is not None:
-            self.duo.lines.append(Line("them", text, turn, who, posted=True, hidden=turn in self._unwritten))      # both of her have to know
-        self._spawn(self._note_hello(text, who, private=turn in self._unwritten))
+        if wish.more:                          # "keep. next": what they think of it is for the big one
+            self.duo.pass_on(text, turn, who, self.player.news_and_next())
+        else:
+            hidden = turn in self._unwritten
+            if self.duo is not None:
+                self.duo.lines.append(Line("them", text, turn, who, posted=True, hidden=hidden))      # both of her have to know
+            self._spawn(self._note_hello(text, who, private=hidden))
         await self._turns.ask("unsaid", turn=turn)
         self.player.obey(wish)
         return True
@@ -970,11 +979,12 @@ class Call:
         """Into the chat, in order. During a call they hear that it failed; afterwards it
         is tried again. ``private``: only the marker, and the words where nobody else reads them.
         ``real``: for her, when her turn on it begins."""
-        if line := self.player.news:
+        about = dict(about)
+        if line := about.pop("audio", "") or self.player.news:
             if real is not None and (private or self.private):
                 real["audio"] = line
             elif not private:
-                about = {**about, "audio": line}
+                about["audio"] = line
         if private:
             self.words.put(client_id, text, "them")
             text = SAID
@@ -1201,6 +1211,21 @@ class Call:
     def _busy(self) -> bool:
         return self._speaking or any(not sp.over for sp in self._speech)
 
+    def in_turn(self, items: list[Speech], *, at_once: bool = False, first: bool = False) -> None:
+        """A sound or a book, and what is said before it, takes its place in the one queue for all
+        they hear: after what was asked for before it, and before what is asked for later. ``at_once``:
+        they have just said so, and nothing that she is only writing comes before it.
+        ``first``: nor anything that the big one still wants to say."""
+        if first or self.duo is None or not self.duo.holds(items, at_once=at_once):
+            self._speech.extend(items)
+        self._wake.set()
+
+    @property
+    def _being_heard(self) -> bool:
+        """Is she in the middle of an answer? One that is ready, but of which they have heard nothing, isn't one."""
+        return (any(any(sp.begun for sp in a.parts) and not a.settled and not a.said for a in self._answers.values())
+                or any(sp.kind == "answer" and sp.begun and not sp.dropped and not sp.said for sp in self._speech))
+
     @property
     def _answering(self) -> bool:
         """Is part of an answer still to be said?"""
@@ -1285,7 +1310,7 @@ class Call:
         """What comes next, if its sound is there."""
         while self._speech and self._speech[0].over:
             self._speech.popleft()
-        return self._speech[0] if self._speech and self._speech[0].sound else None
+        return self._speech[0] if self._speech and (self._speech[0].sound or self._speech[0].run) else None
 
     @property
     def _onset(self) -> bool:
@@ -1293,7 +1318,9 @@ class Call:
         return self._turns.onset if self._ear is None else self._ear.talking
 
     def _may_say(self, sp: Speech) -> bool:
-        if not self._turns.can_speak or self.player.alone:
+        if sp.run is not None:                 # not in the middle of a word of theirs, nor before it is clear what they said
+            return not (self._over_her or self._turns.hearing or self._finals)
+        if not self._turns.can_speak:
             return False
         # A sound that has just begun may be them. If she started now, they would
         # stop her and never hear it. Any noise will do for that, so not for long.
@@ -1307,15 +1334,21 @@ class Call:
             if sp is None or not self._may_say(sp):
                 await self._woken()
                 continue
+            if sp.run is not None:             # a sound: she says nothing until it is over
+                try:
+                    await sp.run()
+                finally:
+                    sp.dropped = True
+                continue
             fx = await self._turns.ask("tts_started")
             if any(f["do"] == "stop_tts" for f in fx):      # the caller was quicker
                 await self._woken()
                 continue
             self._speaking, self._began_to = True, time.monotonic()
             gen, answered = self._gen, False
-            self.player.under(True)
+            self.player.hold()                 # a book stops for her
             await self._do(fx)
-            while gen == self._gen and (sp := self._next()) is not None:
+            while gen == self._gen and (sp := self._next()) is not None and sp.run is None:
                 if sp is not self._now:
                     self._saying = f"{self._now.text if self._now else ''} {sp.text}"
                     self._asked = sp.kind == "answer" and sp.text.rstrip().endswith("?")
@@ -1339,7 +1372,6 @@ class Call:
                     await self._woken()
             self._now = None
             self._speaking = False
-            self.player.under(False)
             self._active_at = time.monotonic()
             if answered:                           # she may have said that she'll look something up
                 self._quiet_since, self._filled = self._active_at, 1
@@ -1427,7 +1459,7 @@ class Call:
             elif left <= min(WARN_S, self._max_s / 2) and not self._warned:
                 self._warned = True
                 self.say("We've been talking for a long time. I'll have to hang up soon.")
-            elif (self._owed and not busy and not self._writing and self._filled < len(FILL_AFTER_S)
+            elif (self._owed and not busy and not self._writing and not self.player.playing and self._filled < len(FILL_AFTER_S)
                   and now - self._quiet_since > FILL_AFTER_S[self._filled]):
                 # Not said and not used up either while they are talking.
                 if self._turns.can_speak and not self._turns.hearing and not self._onset:

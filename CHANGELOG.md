@@ -17,7 +17,9 @@ features, and the first one when an update needs real work from you.
   in `~/.alice-secrets`; how her container gets to see that folder: `docs/components/secrets.md`.
 - **Books, music and sounds in a conversation (off).** While you talk with Alice by voice, she can play an
   audiobook or music from folders you name. It stops when anybody speaks and goes on only when you say "go on",
-  and it keeps your place on every device. She knows a book only as far as you have heard it. How to switch it on:
+  and it keeps your place on every device. She knows a book only as far as you have heard it. "Pause" gets a word from
+  her at once; when she has something to say, the book stops for it and goes on by itself. Short sounds to compare are
+  announced, and "next" plays the next one without a wait. How to switch it on:
   `docs/components/conversation_audio.md`.
 - **She answers while she works on something else (off).** When a background job is done, or a thought of hers
   needs doing, she used to deal with it first, and whoever wrote to her meanwhile waited. Now a copy of her can do that

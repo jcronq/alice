@@ -730,7 +730,7 @@ class Calls:
             return {"ok": False, "error": "not_theirs"}
         if a is not None and a.stopped.is_set() and req.get("do") in ("play", "resume", "seek"):
             return {"ok": False, "error": "spoke_again"}
-        return await self._ask(**req, op="audio", person=turn.person, live=turn.live, at=a.at if a is not None else "")
+        return await self._ask(**req, op="audio", person=turn.person, live=turn.live, at=a.last if a is not None else "")
 
     async def _ask(self, **req: Any) -> dict[str, Any]:
         try:
@@ -738,7 +738,7 @@ class Calls:
             try:
                 writer.write(json.dumps(req).encode() + b"\n")
                 await writer.drain()
-                got = json.loads(await asyncio.wait_for(reader.readline(), 40 if req.get("op") == "audio" else 5))
+                got = json.loads(await asyncio.wait_for(reader.readline(), 60 if req.get("op") == "audio" else 5))
                 return got if isinstance(got, dict) else {}
             finally:
                 writer.close()

@@ -494,10 +494,10 @@ class Opening(Direction):
         super().takes_in(other)
         self._first = other
 
-    def _speak(self, text: str) -> None:
+    def _speak(self, text: str, *, now: bool = False) -> None:
         """They have begun to speak meanwhile, so it is part of the answer to that."""
         if self._first is not None:
-            self._first._speak(text)
+            self._first._speak(text, now=now)
         else:
             log.info("calls: something to be said before the first word was left out")
 
