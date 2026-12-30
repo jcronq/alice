@@ -24,6 +24,7 @@ the LAN).
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -38,6 +39,9 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
+
+from .push import endpoint_in
+from .still_here import StillHere, socket_while_here
 
 # ─── request facts ───────────────────────────────────────────────────
 
@@ -394,8 +398,11 @@ class SecurityMiddleware:
         prefix_caps: tuple[tuple[str, int], ...] = (),
         authorize: Callable[[str | None, str, str], bool] | None = None,
         plain_http: Callable[[Request], Response | None] | None = None,
+        holder: Callable[[str | None, str], Any] | None = None,
     ) -> None:
         self.app = app
+        # Whose session a cookie is, for a path; asked again while a socket is open.
+        self.holder = holder
         self.session_ok = session_ok
         # Role gate (principals.route_allowed): a valid session that may
         # not reach this route (a household member on /api/config) → 403.
@@ -417,8 +424,8 @@ class SecurityMiddleware:
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
         if scope["type"] == "websocket":
-            # No WebSocket routes today; any added later must not skip the
-            # gate. Refuse unless same-origin with a valid session.
+            # Every WebSocket route: refuse unless same-origin with a valid
+            # session, and close it when that session is gone.
             ws = Request({**scope, "type": "http", "method": "GET"})
             cookie = ws.cookies.get(self.cookie_name)
             origin = ws.headers.get("origin")
@@ -436,7 +443,11 @@ class SecurityMiddleware:
             ):
                 await send({"type": "websocket.close", "code": 1008})
                 return
-            await self.app(scope, receive, send)
+            if self.holder is None or self.bypass():
+                await self.app(scope, receive, send)
+                return
+            here = StillHere(functools.partial(self.holder, cookie, scope.get("path") or "/"))
+            await socket_while_here(self.app, scope, receive, send, here)
             return
         if scope["type"] != "http":
             await self.app(scope, receive, send)
@@ -445,6 +456,7 @@ class SecurityMiddleware:
         path = scope.get("path") or "/"
         https = is_https(request)
         attachment = path.startswith(ATTACHMENT_PREFIX) or REVIEW_FILE_RE.fullmatch(path) is not None
+        public = path_is_public(path)
         started = False
 
         async def send_wrapped(message: dict) -> None:
@@ -466,11 +478,14 @@ class SecurityMiddleware:
                     k.lower() == b"cache-control" for k, _ in headers
                 ):
                     headers.append((b"cache-control", b"no-store"))
+                if not public:
+                    # What a browser keeps, it keeps for this sign-in: the next person there
+                    # asks for the same address.
+                    headers.append((b"vary", b"Cookie"))
                 message = {**message, "headers": headers}
                 started = True
             await send(message)
 
-        public = path_is_public(path)
         limit = PUBLIC_MAX_BODY if public else self.max_body
         for prefix, cap in self.prefix_caps:
             if path.startswith(prefix):
@@ -721,6 +736,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         auth["session_key"] = m._b64e(secrets.token_bytes(32))
         auth["password_changed"] = _now_iso()
         write_private_json(m._auth_file_for(p), auth)
+        app.state.push.store.keep_only(str(_s.get("u") or ""), str(body.get("endpoint") or ""))
         resp = JSONResponse({"ok": True})
         m._issue_session(request, resp, auth, p, auth_at=time.time())
         return resp
@@ -728,13 +744,16 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
     @app.post("/api/account/sessions/revoke")
     async def sessions_revoke(request: Request, _s: dict[str, Any] = Depends(require_session)) -> Response:
         """Sign out everywhere else: a new session key kills every cookie
-        (a stolen one included); this browser gets a fresh one."""
+        (a stolen one included); this browser gets a fresh one. The others get no
+        alerts any more either. Body (optional): ``{"endpoint"}``, this browser's
+        push subscription, which stays."""
         require_fresh(_s)
         p = m._session_principal(_s)
         auth = m._load_auth_for(p)
         auth["session_key"] = m._b64e(secrets.token_bytes(32))
         auth["sessions_revoked"] = _now_iso()
         write_private_json(m._auth_file_for(p), auth)
+        app.state.push.store.keep_only(str(_s.get("u") or ""), await endpoint_in(request))
         resp = JSONResponse({"ok": True})
         m._issue_session(request, resp, auth, p, auth_at=_s.get("at"))
         return resp

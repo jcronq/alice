@@ -18,14 +18,14 @@ import time
 
 import pytest
 
-from alice_speaking import session_fork, soul, talk_session
+from alice_speaking import other_people, session_fork, soul, talk_session
 from alice_speaking.call_answer import SAID
 from alice_speaking.internal import SurfaceEvent
 from alice_speaking.tools import messaging
 from alice_speaking.transports.base import DaemonContext
 from tests import claude_fake_anthropic as claude
 from tests.house import House
-from tests.test_session_fork import SPEAKING, Told, job, know, on_disk, running, until, write
+from tests.test_session_fork import SPEAKING, Told, job, know, locked, on_disk, running, tries, until, write
 
 needs_claude = pytest.mark.skipif(claude.real_claude() is None, reason="needs the Claude CLI")
 NOTE = "mcp__alice__append_note"
@@ -439,9 +439,9 @@ def test_private_words_are_in_no_file_of_ours(told, short) -> None:
     asyncio.run(go())
 
 
-async def _join(t, n: int, **kw) -> str:
+async def _join(t, n: int, text: str = SAID, **kw) -> str:
     talk = t.d.talks.live[0]
-    path = says(t.home, n, SAID, **kw)
+    path = says(t.home, n, text, **kw)
     await until(lambda: any(e.path == path for e in talk.waiting))
     event = next(e for e in talk.waiting if e.path == path)
     talk.waiting.remove(event)
@@ -675,3 +675,31 @@ def test_the_opening_is_for_whoever_is_on_the_line(told, short, private) -> None
     assert was is private and search is False
     assert (audience.person == "robin") if private else audience == soul.PUBLIC
     assert ("THIS CONVERSATION IS PRIVATE" in t.talk[0]) is private
+
+
+def test_a_guests_conversation_is_theirs_from_the_first_page_to_the_record(told, short) -> None:
+    """With the lock for other people on: the page nobody asked for, their sentences, the record, and its turn."""
+    t = told(allow=["robin", "sam"])
+    locked(t, "sam")
+    line(short, person="sam", began=time.time())
+    seen = []
+
+    async def act(view, _prompt, _on_call) -> None:
+        seen.append((await tries(view), getattr(view._turn_other, "person", None)))
+        if len(seen) == 1:
+            joined = await _join(t, 1, text="hello from Sam", more="chat_thread: sam\n", speaker="sam")
+            assert "hello from Sam" in joined and view._turn_other.person == "sam"
+
+    async def go() -> None:
+        t.on_talk = act
+        async with Console(short), awake(t.home) as d:
+            d._calls.on_talk()
+            await until(lambda: seen)
+            hang_up(t.home, short)
+            await until(lambda: t.main)
+
+    asyncio.run(go())
+    assert all("commands can't be run for them" in refused and who == "sam" for refused, who in seen)
+    # The page, the record at its end, and the turn it comes back in: all begin with the notice.
+    assert RECORD in t.talk[-1] and len(t.talk) >= 2 and "hello from Sam" not in t.main[0]
+    assert all(other_people.NOTICE.strip() in p for p in [*t.talk, *t.main])

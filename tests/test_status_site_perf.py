@@ -186,7 +186,7 @@ def _get(port, path, headers=None):
     return r.status, {k.lower(): v for k, v in r.getheaders()}, body
 
 
-@pytest.mark.parametrize("path", ["/api/chat?k=k", "/", "/pages.json"])
+@pytest.mark.parametrize("path", ["/api/chat?k=k", "/", "/pages.json?k=k"])
 def test_gzip_and_304(site, path):
     _cfg_, port = site
     status, h, plain = _get(port, path)
@@ -215,5 +215,5 @@ def test_chat_etag_changes_when_chat_does(site):
 
 def test_api_errors_stay_uncached(site):
     _cfg_, port = site
-    status, h, _ = _get(port, "/api/note?slug=missing")
+    status, h, _ = _get(port, "/api/note?slug=missing&k=k")
     assert status == 404 and h["cache-control"] == "no-store" and "etag" not in h

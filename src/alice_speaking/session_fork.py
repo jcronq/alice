@@ -30,6 +30,7 @@ import asyncio
 import contextlib
 import copy
 import dataclasses
+import functools
 import json
 import logging
 import os
@@ -48,7 +49,7 @@ from core import send_log
 from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent
 from prompts import load as load_prompt
 
-from . import context_rewind, soul, text_talk
+from . import context_rewind, other_people, soul, text_talk
 from .call_answer import SAID
 from .call_private import JOB
 from .internal import activity as activity_module
@@ -100,6 +101,7 @@ def idle_turn_state() -> dict[str, Any]:
         "_turn_may_search": False,
         "_turn_began_with": None,
         "_turn_audience": None,
+        "_turn_other": None,
         "_turn_last_outbound": None,
         "_turn_reacted_ts": None,
         "_turn_unanswered_ask": False,
@@ -180,6 +182,8 @@ class Fork:
         if isinstance(self.event, SurfaceEvent):
             return doc | {"surface": str(self.event.path)}
         job = dataclasses.asdict(self.event)
+        if self.event.other is not None:
+            job["other"]["files"] = sorted(self.event.other.files)
         if self.event.description in PRIVATE_JOBS:
             # Begun in a private conversation: nothing of it stands on the disk. After a restart its
             # own session still has it; if it had none yet, she knows that there was something.
@@ -194,11 +198,12 @@ class Fork:
             event = SurfaceEvent(path=pathlib.Path(doc.pop("surface")))
         else:
             job = doc.pop("job")
-            channel, audience = job.pop("channel"), job.pop("audience")
+            channel, audience, other = job.pop("channel"), job.pop("audience"), job.pop("other", None)
             event = BackgroundTaskCompleteEvent(
                 **job,
                 channel=ChannelRef(**channel) if channel else None,
                 audience=soul.Audience(**audience) if audience else None,
+                other=other_people.OtherPerson(**{**other, "files": frozenset(other["files"])}) if other else None,
             )
         doc["sent"] = [tuple(x) for x in doc.get("sent", ())]
         return cls(event=event, **doc)
@@ -335,6 +340,7 @@ class Forks:
         d._subagent_meta[fork.handle] = {
             "handle": fork.handle, "description": f"a copy of yourself, on {fork.about}",
             "principal": "", "started_at": time.time(), "steerable": self._open_inbox(fork),
+            "other": other.person if (other := self.other(fork)) is not None else None,
         }
         d.events.emit("session_fork_start", handle=fork.handle, work=fork.key, run=fork.runs,
                       from_running_turn=self._mark is not None)
@@ -447,6 +453,14 @@ class Forks:
     def _person(self, fork: Fork) -> str:
         return fork.for_whom(self._d._calls)
 
+    def other(self, fork: Fork) -> Optional[other_people.OtherPerson]:
+        """Whose work it was, if they may not see the owner's things. A turn with its record is theirs, too."""
+        if fork.event is not None:
+            return getattr(fork.event, "other", None)
+        person = getattr(fork, "person", "")             # a conversation
+        return other_people.for_chat(DaemonContext(self._d), status_dir=self._d._calls._chat_dir(),
+                                     thread=None if person == self._d._calls.owner_id else person)
+
     def _take(self, fork: Fork) -> str:
         self._records.remove(fork)
         self._taken.append(fork)
@@ -503,6 +517,7 @@ class Forks:
         end = "Nothing to do. Answer only: noted."
         if any(f.unsent for f in self._records):
             end = "Do they still need to hear what was held back? Then send it to them now, by name. Else answer only: noted."
+        other = functools.reduce(other_people.joined, map(self.other, self._records), None)
         text = "\n\n".join(self._take(f) for f in list(self._records))
         kind, ctx._current_turn_kind = ctx._current_turn_kind, "fork_record"
         try:
@@ -513,6 +528,7 @@ class Forks:
                 # A session that begins with it has to be kept.
                 silent=ctx.session_id is not None,
                 **soul.kwargs(ctx, soul.NOBODY),
+                **other_people.kwargs(other),
             )
         finally:
             ctx._current_turn_kind = kind

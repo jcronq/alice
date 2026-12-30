@@ -42,6 +42,7 @@ from .calls import spoken_name
 from .domain.turn_log import new_turn
 from .internal import activity as activity_module
 from .pipeline.quiet_hours import is_quiet_hours
+from . import other_people
 from . import soul
 from .retrieval import cue_query
 from .transports import ChannelRef, DaemonContext, OutboundMessage
@@ -734,6 +735,11 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 transport="signal",
                 native_id=source,
             ),
+            **other_people.kwargs(
+                None if is_group else other_people.for_message(
+                    ctx, transport="signal", native_id=source, attachments=all_attachments
+                )
+            ),
         )
         if ctx._turn_did_send or getattr(ctx, "_answered_by_ringing", bool)():
             terminal_state = "replied"
@@ -1034,6 +1040,9 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
                 native_id=msg.principal.native_id,
                 voice_mode=msg.metadata.get("voice_mode"),
             ),
+            **other_people.kwargs(
+                other_people.for_message(ctx, transport="cli", native_id=msg.principal.native_id)
+            ),
         )
         await _deliver_unsent_final_text(ctx, final_text, turn_id=turn_id, kind="cli")
     except Exception as exc:  # noqa: BLE001
@@ -1250,6 +1259,9 @@ async def handle_discord(ctx: DaemonContext, event: "DiscordEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"discord:{msg.principal.native_id}",
+            **other_people.kwargs(
+                other_people.for_message(ctx, transport="discord", native_id=msg.principal.native_id)
+            ),
             **soul.kwargs(
                 ctx,
                 soul.PUBLIC
@@ -1359,6 +1371,9 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"gmail:{msg.principal.native_id}",
+            **other_people.kwargs(
+                other_people.for_message(ctx, transport="gmail", native_id=msg.principal.native_id)
+            ),
             **soul.kwargs(
                 ctx,
                 soul.for_message,
@@ -1612,6 +1627,9 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"a2a:{msg.origin.address}",
+            **other_people.kwargs(
+                other_people.for_message(ctx, transport="a2a", native_id=msg.principal.native_id)
+            ),
             **soul.kwargs(ctx, soul.PUBLIC),
         )
     except Exception as exc:  # noqa: BLE001
@@ -1748,7 +1766,8 @@ def _about_surface(ctx: DaemonContext, turn_id: str, name: str, body: str) -> No
 def _answered_by_voice(ctx: DaemonContext, answer: CallAnswer) -> bool:
     """She has said something, or written it in the chat, or was interrupted."""
     return answer.answered or answer.stopped.is_set() or any(
-        "status-chat" in str((c.get("input") or {}).get("command")) for c in _tool_calls_with_input_snapshot(ctx)
+        "status-chat" in str((c.get("input") or {}).get("command"))
+        or str(c.get("name")).endswith("__answer_in_chat") for c in _tool_calls_with_input_snapshot(ctx)
     )
 
 
@@ -1900,7 +1919,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         # A Chat-tab message is looked up by what the person typed. Alice's
         # own thoughts already carry their context, so they get no lookup.
         # Nobody knows yet whom a thought will be told to, if anyone.
-        query, audience = None, soul.kwargs(ctx, soul.NOBODY)
+        query, audience, other = None, soul.kwargs(ctx, soul.NOBODY), None
         if _is_chat_surface(body):
             chat = dict(
                 status_dir=getattr(ctx.turn_runner, "chat_status_dir", None),
@@ -1911,6 +1930,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             # The chat has only the marker for what they said in private.
             query = cue_query.for_chat_surface(ctx, **chat, said=str(known.get("text") or "") if private else "")
             audience = soul.kwargs(ctx, soul.for_chat_surface, ctx, **chat)
+            other = other_people.for_chat(ctx, thread=chat["thread"], status_dir=chat["status_dir"])
         await ctx._run_turn(
             prompt,
             turn_id=turn_id,
@@ -1918,6 +1938,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             **_voice_mode_kw(voice_mode),
             **_cue_kw(query),
             **audience,
+            **other_people.kwargs(other),
             **({"on_call": on_call} if on_call is not None else {}),
         )
         turn_ok = True
@@ -2335,6 +2356,7 @@ async def handle_background_task_complete(
             turn_id=turn_id,
             outbound_recipient=(event.channel.address if event.channel else None),
             **soul.kwargs(ctx, soul.for_job, event),
+            **other_people.kwargs(getattr(event, "other", None)),
             # Look up the job's short subject, not its report.
             **_cue_kw(
                 cue_query.for_job(

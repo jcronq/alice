@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from core.config.model_aliases import resolve_model
 
-from . import signal_outbound, soul
+from . import other_people, signal_outbound, soul
 from .call_director import Direction, _rows, _runs
 from .call_private import noted_text
 from .domain.principals import AddressBook, PrincipalRecord
@@ -487,7 +487,8 @@ class TextTalks:
             await ctx._run_turn(
                 prompt, turn_id=turn_id, outbound_recipient=None, voice_mode=KIND, on_call=a,
                 **({"cue_query": query} if query is not None else {}),
-                **soul.kwargs(ctx, soul.for_message, ctx, transport="signal", native_id=address))
+                **soul.kwargs(ctx, soul.for_message, ctx, transport="signal", native_id=address),
+                **other_people.kwargs(other_people.for_message(ctx, transport="signal", native_id=address)))
             failed = a.broke
         finally:
             for k, v in before.items():

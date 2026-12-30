@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Optional
 from ..transports.base import ChannelRef, DaemonContext
 
 if TYPE_CHECKING:
+    from ..other_people import OtherPerson
     from ..soul import Audience
 
 
@@ -93,6 +94,9 @@ class BackgroundTaskCompleteEvent:
     #: Who would read or hear that turn's reply (soul pages; ``None`` = off
     #: or not known).
     audience: Optional[Audience] = None
+    #: Whose turn that was, if they may not see the owner's things
+    #: (:mod:`..other_people`). The turn with the result is theirs too.
+    other: Optional[OtherPerson] = None
 
 
 class BackgroundTaskCompletionSource:

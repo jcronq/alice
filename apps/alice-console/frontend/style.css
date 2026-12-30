@@ -1511,6 +1511,10 @@ table.channels-table select {
   display: flex; justify-content: space-between; align-items: center;
   padding: 0.4rem 0; border-bottom: 1px solid var(--border-soft);
 }
+.recordings { max-height: 24rem; overflow-y: auto; }
+.recordings li { flex-wrap: wrap; gap: 0.3rem 0.8rem; }
+.recordings li span { flex: 1 1 100%; overflow-wrap: anywhere; }
+.recordings audio { flex: 1 1 12rem; min-width: 0; height: 36px; }
 .notify-state { font-weight: 600; margin: 0.4rem 0 0.2rem; }
 .notify-state[data-state="on"] { color: var(--accent); }
 .notify-state[data-state="denied"] { color: var(--err); }

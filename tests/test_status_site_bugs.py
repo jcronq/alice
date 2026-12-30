@@ -235,7 +235,7 @@ def site(tmp_path):
 
 def _get(port, path):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    c.request("GET", path)
+    c.request("GET", path, headers={"X-Status-Key": KEY})
     r = c.getresponse()
     out = r.status, r.read(), dict(r.getheaders())
     c.close()
@@ -277,7 +277,7 @@ def test_http_head_bugs_md(site):
     cfg, port = site
     write_bug(cfg.status_dir, 1, status="open", title="t")
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    c.request("HEAD", "/bugs.md")
+    c.request("HEAD", "/bugs.md", headers={"X-Status-Key": KEY})
     r = c.getresponse()
     assert r.status == 200
     assert r.read() == b""

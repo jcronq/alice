@@ -35,7 +35,7 @@ import httpx
 
 from core.kernel import NullHandler
 
-from . import soul
+from . import other_people, soul
 from .call_answer import SAID
 from .call_director import _rows
 from .domain.principals import PrincipalRecord
@@ -271,7 +271,8 @@ class CallMinutes:
         try:
             text = await ctx._run_turn(
                 prompt, turn_id=turn_id, outbound_recipient=None, on_call=w,
-                **soul.kwargs(ctx, soul.for_message, ctx, transport="signal", native_id=address))
+                **soul.kwargs(ctx, soul.for_message, ctx, transport="signal", native_id=address),
+                **other_people.kwargs(other_people.for_message(ctx, transport="signal", native_id=address)))
         except Exception as e:  # noqa: BLE001
             log.exception("calls: writing the minutes failed")
             error = type(e).__name__

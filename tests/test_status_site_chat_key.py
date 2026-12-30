@@ -74,7 +74,8 @@ def test_no_other_address_has_anything_of_it(talked):
 def test_what_waits_for_her_is_shown_only_with_the_key(talked):
     _, port = talked
     assert b"walrus" in req(port, "GET", f"/index.md?k={KEY}")[1]
-    assert b"**chat**" in req(port, "GET", "/index.md")[1]
+    status, body, _ = req(port, "GET", "/index.md")
+    assert status == 403 and b"walrus" not in body
 
 
 def test_what_is_playing_is_told_as_before():

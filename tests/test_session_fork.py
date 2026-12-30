@@ -17,7 +17,7 @@ import uuid
 import pytest
 
 from alice_speaking import daemon as daemon_module
-from alice_speaking import call_private, context_rewind, one_at_a_time, said, session_fork, signal_group, soul, text_talk
+from alice_speaking import call_private, context_rewind, one_at_a_time, other_people, said, session_fork, signal_group, soul, text_talk
 from alice_speaking.call_answer import SAID
 from alice_speaking.internal import BackgroundTaskCompleteEvent, SurfaceEvent
 from alice_speaking.domain.principals import AddressBook, PrincipalChannel, PrincipalRecord
@@ -408,6 +408,63 @@ def test_a_fork_that_fails_is_taken_over_by_the_session(told) -> None:
     assert len(t.forks) == 1 and len(t.main) == 1
     assert "[Begun already]" in t.main[0] and "overloaded" in t.main[0] and "gh pr create" in t.main[0]
     assert "I have begun with the boats" in t.main[0] and "JOB-RESULT" in t.main[0]
+
+
+def locked(t, *others: str) -> None:
+    """The lock for other people's turns is on, and these live here, too."""
+    d = t.d
+    d.address_book = AddressBook([
+        PrincipalRecord(id=p, display_name=p.title(), channels=[PrincipalChannel("signal", n, preferred=True)])
+        for p, n in (("robin", OWNER), *zip(others, (GUEST,)))])
+    d._others_locked = True
+    know(t.home)
+
+
+async def tries(view, tool: str = "Bash", **given) -> str:
+    out = await view._pretooluse_hook({"tool_name": tool, "tool_input": given or {"command": "ls"}, "cwd": "/"}, "t", None)
+    return out.get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+
+
+def test_a_copy_may_do_no_more_for_somebody_else_than_she_may(told, tmp_path) -> None:
+    """Their job is reviewed in a copy, and its record comes back: both turns are theirs."""
+    t = told()
+    locked(t, "sam")
+    mine = tmp_path / "sent.txt"
+    sams = job(asked_by="sam", channel=ChannelRef("signal", GUEST, durable=True), audience=soul.Audience("person", "sam", False),
+               other=other_people.OtherPerson("sam", files=frozenset({str(mine)})))
+    seen: dict[str, list] = {"fork": [], "main": []}
+
+    def turn(kind):
+        async def do(view, prompt) -> None:
+            seen[kind].append((await tries(view), view._turn_other, other_people.NOTICE.strip() in prompt))
+            if kind == "fork":
+                assert t.d._turn_other is None                         # the session's own turn is another matter
+                assert "answer_in_chat" in " ".join(view.custom_tool_names)
+                assert view._theirs(view._fork.handle)
+        return do
+
+    async def go() -> None:
+        t.on_fork, t.on_main = turn("fork"), turn("main")
+        async with running(t.home) as d:
+            d._queue.put_nowait(sams)
+            await until(lambda: seen["main"] and d.forks.running is None)
+            d._queue.put_nowait(job("bg-2"))                            # and the owner's is free
+            await until(lambda: len(seen["main"]) == 2 and d.forks.running is None)
+
+    asyncio.run(go())
+    for kind in ("fork", "main"):
+        (refused, other, notice), (free, nobody, none) = seen[kind]
+        assert "commands can't be run for them" in refused and other.person == "sam" and notice
+        assert free == "" and nobody is None and not none
+    assert seen["fork"][0][1].files == {str(mine)}
+
+
+def test_whose_it_was_is_still_known_after_a_restart(tmp_path) -> None:
+    other = other_people.OtherPerson("sam", files=frozenset({"/a", "/b"}), thread="sam")
+    fork = session_fork.Fork("fork-1", job(other=other))
+    again = session_fork.Fork.from_json(json.loads(json.dumps(fork.to_json())))
+    assert again.event == fork.event and again.event.other == other
+    assert session_fork.Fork.from_json(json.loads(json.dumps(session_fork.Fork("fork-2", job()).to_json()))).event.other is None
 
 
 def test_neither_says_what_the_other_has_said(told) -> None:

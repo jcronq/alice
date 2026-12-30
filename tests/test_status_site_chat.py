@@ -173,8 +173,8 @@ def test_chat_log_is_not_served_as_content(site):
     cfg, port = site
     assert post(port, {"key": KEY, "text": "secret"})[0] == 200
     # Dotfile prefix means the generic content handler won't serve it.
-    assert req(port, "GET", "/.chat.jsonl")[0] == 404
-    assert req(port, "GET", "/chat.jsonl")[0] == 404
+    assert req(port, "GET", f"/.chat.jsonl?k={KEY}")[0] == 404
+    assert req(port, "GET", f"/chat.jsonl?k={KEY}")[0] == 404
 
 
 # ---------------------------------------------------------------- CLI

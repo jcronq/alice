@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import dataclasses
+import functools
 import json
 import logging
 import os
@@ -43,6 +44,9 @@ def nas(monkeypatch, tmp_path, house):  # noqa: F811
     monkeypatch.setattr(kept, "MIN_FREE", 0)
     monkeypatch.setattr(kept, "DELETE_WAIT_S", 0.05)
     monkeypatch.setattr(kept, "FETCH_S", 0.5)
+    monkeypatch.delenv("ALICE_CONSOLE_PRINCIPALS", raising=False)
+    voice.SETTINGS_FILE.with_name("auth.json").write_text('{"username": "robin"}')     # he signs in under that name
+    monkeypatch.setattr(session, "Deps", functools.partial(session.Deps, whose=lambda thread: kept.signed_in(thread or "")))
     switch(folder)
     return folder
 
@@ -63,13 +67,18 @@ def console(house):  # noqa: F811
         request.state.person = c.person
         return {"p": c.person, "u": "t", "exp": 9 ** 12}
 
+    def whose(request: main.HTTPConnection):
+        request.state.recordings_of = "" if c.person == "robin" else c.person
+
     main.app.dependency_overrides[main.require_session] = signed_in
+    main.app.dependency_overrides[main._whose_recordings] = whose
     try:
         with TestClient(main.app, headers={"origin": "http://testserver"}) as c:
             c.person = "robin"
             yield c
     finally:
         main.app.dependency_overrides.pop(main.require_session, None)
+        main.app.dependency_overrides.pop(main._whose_recordings, None)
 
 
 def pcm(secs=2.0, hz=ROBINS):
@@ -84,7 +93,11 @@ def say(c, mode="conv", x=None, **meta):
 
 
 def here():
-    return sorted(p.name for p in kept._files(kept.BUFFER))
+    return sorted(p.name for p in buffered())
+
+
+def buffered():
+    return [p for one in kept._people_here() for p in kept._files(kept.BUFFER / one)]
 
 
 def there(folder):
@@ -92,7 +105,7 @@ def there(folder):
 
 
 def records(root=None):
-    return sorted((json.loads(p.read_text()) for p in (root or kept.BUFFER).glob("*/*.json")), key=lambda r: r["ts"])
+    return sorted((json.loads(p.read_text()) for p in (root or kept.BUFFER).glob("*/*/*.json")), key=lambda r: r["ts"])
 
 
 def samples(path):
@@ -102,7 +115,7 @@ def samples(path):
 
 
 def sound_of(rec, root=None):
-    [p] = [p for p in (root or kept.BUFFER).glob(f"*/{rec['id']}.*") if p.suffix != ".json"]
+    [p] = [p for p in (root or kept.BUFFER).glob(f"*/*/{rec['id']}.*") if p.suffix != ".json"]
     return p
 
 
@@ -127,9 +140,9 @@ def test_a_clip_from_the_page(nas, console, enrolled):  # noqa: F811
     assert (rec["client"], rec["person"], rec["mode"]) == ("web", "robin", "ptt") and abs(rec["ts"] - time.time()) < 60
     assert samples(sound_of(rec)) == x.tobytes()
     assert not clips._all_wavs()                                      # not in the log that throws the oldest out
-    for p in (kept.BUFFER, sound_of(rec).parent):
+    for p in (kept.BUFFER, kept.BUFFER / "robin", sound_of(rec).parent):
         assert stat.S_IMODE(p.stat().st_mode) == 0o700
-    for p in kept._files(kept.BUFFER):
+    for p in buffered():
         assert stat.S_IMODE(p.stat().st_mode) == 0o600
     assert console.post(f"/api/voice/clips/{j['clip_id']}/outcome", json={"outcome": "sent"}).status_code == 200
     assert records()[0]["outcome"] == "sent"
@@ -183,9 +196,10 @@ def test_other_people_and_transcripts_stay_as_they_were(nas, console, enrolled):
     console.person = "kate"
     say(console, "ptt", pcm(hz=KATES))
     console.person = "robin"
+    assert len(clips._all_wavs("kate")) == 1
     say(console, "transcript")
     say(console, "conv", pcm(hz=KATES))                               # a voice she knows, on Robin's page
-    assert not here() and len(clips._all_wavs()) == 3
+    assert not here() and len(clips._all_wavs()) == 2
     say(console, "conv", pcm(hz=NOBODYS))                             # may be Robin with a cold
     assert len(records()) == 1
 
@@ -208,7 +222,7 @@ def test_it_moves_to_the_nas(nas, console, enrolled):  # noqa: F811
     assert kept.sweep(time.time() + LATER) == 1
     [rec] = records(nas)
     assert not here() and rec["id"] == cid and samples(sound_of(rec, nas)) == x.tobytes() and rec["text"]
-    assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in nas.glob("*/*"))
+    assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in nas.glob("*/*/*"))
     kept.look_after()
     k = console.get("/api/voice/clips").json()["kept"]
     assert (k["on"], k["count"], k["there"], k["away"], k["missed"]) == (True, 0, 1, False, 0) and k["there_bytes"] > 1000
@@ -246,7 +260,7 @@ def test_it_disappears_in_the_middle(nas, console, monkeypatch, at):
     x = [pcm(1.5 + n / 4) for n in range(3)]
     for y in x:
         say(console, x=y)
-    before = {p.name: p.read_bytes() for p in kept._files(kept.BUFFER)}
+    before = {p.name: p.read_bytes() for p in buffered()}
     real, n = os.write, [0]
 
     def write(fd, data):
@@ -270,13 +284,13 @@ def test_it_disappears_in_the_middle(nas, console, monkeypatch, at):
         with pytest.raises(OSError):
             kept.sweep(time.time() + LATER)
     monkeypatch.setattr(kept.os, "write", real)
-    assert len(here()) == 4 and {k: before[k] for k in here()} == {p.name: p.read_bytes() for p in kept._files(kept.BUFFER)}
+    assert len(here()) == 4 and {k: before[k] for k in here()} == {p.name: p.read_bytes() for p in buffered()}
     if at == "unmounted":
         assert not list(nas.iterdir())
         nas.rmdir()
         nas.with_name("gone").rename(nas)
     assert kept.sweep(time.time() + LATER) == 2                       # back: the rest, once each and whole
-    assert not here() and {p.name: p.read_bytes() for p in nas.glob("*/*")} == before
+    assert not here() and {p.name: p.read_bytes() for p in nas.glob("*/*/*")} == before
 
 
 def test_nobody_waits_for_it(nas, console, monkeypatch):
@@ -331,13 +345,14 @@ def test_a_broken_buffer_costs_nobody_a_word(nas, console, monkeypatch):
 
 def test_what_was_kept_before_is_not_thrown_out_any_more(nas, console, monkeypatch):
     old = [clips.save(b"x" * 1000, {"text": "old"}) for _ in range(3)]
+    for p in clips._all_wavs():                                       # from before anything said whose it is
+        (rec := p.with_suffix(".json")).write_text(json.dumps({**json.loads(rec.read_text()), "of": None}))
     monkeypatch.setattr(clips, "CAP_BYTES", 1500)
     clips._enforce_cap()
-    console.person = "kate"
     for _ in range(2):
-        say(console)
+        say(console, "transcript")
     left = {p.stem for p in clips._all_wavs()}
-    assert left >= set(old) and len(left) <= 4                        # only what others said since then
+    assert left >= set(old) and len(left) <= 4                        # only what was said since then, and isn't kept for good
     switch(nas, people=())
     clips._enforce_cap()
     assert len(clips._all_wavs()) <= 1                                # off: as it was
@@ -411,13 +426,13 @@ def test_a_call_is_deleted_while_the_nas_is_away(nas, console, words):
     (nas / kept.MARKER).rename(nas / "x")
     clip()
     assert forget(console, id=CALL)["later"] is True and not here()
-    assert "plum" not in (kept.BUFFER / "state.json").read_text()
+    assert "plum" not in (kept.BUFFER / "robin/state.json").read_text()
     kept._gone.clear()                                                # the console is restarted
     new = clip()                                                      # the call goes on
     assert left(nas) >= {old}
     (nas / "x").rename(nas / kept.MARKER)
     kept.sweep(time.time() + LATER)
-    assert left(kept.BUFFER, nas) == {new} and kept._note()["gone"] == []
+    assert left(kept.BUFFER, nas) == {new} and kept._note("robin")["gone"] == []
 
 
 def test_a_clip_that_is_on_its_way_when_the_call_is_deleted(nas, console, words, monkeypatch):
@@ -442,9 +457,10 @@ def test_a_clip_that_is_on_its_way_when_the_call_is_deleted(nas, console, words,
 def test_a_clip_whose_record_never_arrived(nas, console, words):
     """The NAS went away between the sound and its record."""
     cid = clip()
-    [sound] = [p for p in kept._files(kept.BUFFER) if p.suffix == ".flac"]
-    (nas / sound.parent.name).mkdir(mode=0o700)
-    (nas / sound.parent.name / sound.name).write_bytes(sound.read_bytes())
+    [sound] = [p for p in buffered() if p.suffix == ".flac"]
+    there = nas / sound.relative_to(kept.BUFFER)
+    there.parent.mkdir(parents=True, mode=0o700)
+    there.write_bytes(sound.read_bytes())
     forget(console, id=CALL)
     kept.sweep()
     assert cid not in left(kept.BUFFER, nas)
@@ -459,7 +475,7 @@ def test_the_words_stay_if_the_sound_cannot_be_deleted(nas, console, words, monk
     """Else the call would be gone from the list, and its sound could never be deleted."""
     clip()
 
-    def broken(**_change):
+    def broken(*_a, **_change):
         raise PermissionError
 
     monkeypatch.setattr(kept, "_note", broken)
@@ -475,11 +491,12 @@ def test_delete_all_covers_the_nas(nas, console, monkeypatch):
     say(console)
     console.person = "kate"
     say(console)
-    day = next(p for p in nas.iterdir() if p.is_dir())
+    console.person = "robin"
+    [day] = nas.glob("robin/*")
     (day / "somebody's notes.txt").write_text("not ours")
     monkeypatch.setattr(kept._wake, "set", kept.look_after)           # the thread, at once
-    assert console.delete("/api/voice/clips").json() == {"ok": True, "deleted": 3, "later": False}
-    assert not here() and not clips._all_wavs() and there(nas) == ["somebody's notes.txt"]
+    assert console.delete("/api/voice/clips").json() == {"ok": True, "deleted": 2, "later": False}
+    assert not here() and not clips._all_wavs() and len(clips._all_wavs("kate")) == 1 and there(nas) == ["somebody's notes.txt"]
     k = console.get("/api/voice/clips").json()["kept"]
     assert (k["there"], k["count"], k["deleting"]) == (0, 0, False)
 
@@ -499,9 +516,106 @@ def test_delete_all_while_the_nas_is_away(nas, console):
     assert console.get("/api/voice/clips").json()["kept"]["deleting"] is False
 
 
-def test_only_an_owner_may_delete():
-    from backend import principals
-    assert not principals.route_allowed({"p": "kate", "role": "household"}, "DELETE", "/api/voice/clips")
+# ── everybody has their own ──
+
+def mine(console, who):
+    console.person = who
+    r = console.get("/api/voice/clips/list")
+    assert r.status_code == 200
+    return {c["id"] for c in r.json()["clips"]}
+
+
+@pytest.fixture
+def three(nas, console, monkeypatch):
+    """Robin, Kate and Sam each have one clip on the NAS and one that isn't there yet."""
+    switch(nas, people=("robin", "kate", "sam"))
+    said = collections.defaultdict(set)
+    for old in (True, False):
+        for who in ("robin", "kate", "sam"):
+            console.person = who
+            said[who].add(say(console)["clip_id"])
+        if old:
+            kept.sweep(time.time() + LATER)
+    kept.look_after()
+    monkeypatch.setattr(kept._wake, "set", kept.look_after)           # the thread, at once
+    return said
+
+
+def test_a_folder_per_person_here_and_there(nas, three):
+    for root in (kept.BUFFER, nas):
+        assert {p.name for p in root.iterdir() if p.is_dir()} == {"robin", "kate", "sam"}
+        for who, said in three.items():
+            files = [p for p in (root / who).glob("*/*")]
+            assert len(files) == 2 and {p.name.partition(".")[0] for p in files} < said
+            assert stat.S_IMODE((root / who).stat().st_mode) == 0o700
+
+
+def test_only_they_can_list_hear_or_delete_it(nas, console, three):
+    for who, said in three.items():
+        assert mine(console, who) == said
+        for whose, ids in three.items():
+            for cid in ids if whose != who else ():
+                assert console.get(f"/api/voice/clips/{cid}/audio").status_code == 404
+                assert console.delete(f"/api/voice/clips/{cid}").status_code == 404
+                assert console.post(f"/api/voice/clips/{cid}/outcome", json={"outcome": "sent"}).status_code == 404
+                assert console.post(f"/api/voice/clips/{cid}/speaker", json={"display": "Pat"}).status_code == 404
+        for cid in said:
+            got = console.get(f"/api/voice/clips/{cid}/audio")
+            assert got.status_code == 200 and got.headers["content-type"] in ("audio/flac", "audio/wav") and len(got.content) > 1000
+    for who, said in three.items():                                   # one, there and here
+        console.person = who
+        for cid in list(said):
+            assert console.delete(f"/api/voice/clips/{cid}").json() == {"ok": True, "later": False}
+            said.discard(cid)
+            assert {w: mine(console, w) for w in three} == three
+            console.person = who
+    assert not there(nas) and not here() and not [p for p in nas.iterdir() if p.is_dir()]
+
+
+def test_deleting_all_is_about_ones_own(nas, console, three):
+    for who in ("kate", "robin"):
+        console.person = who
+        assert console.delete("/api/voice/clips").json() == {"ok": True, "deleted": 2, "later": False}
+        three[who] = set()
+        assert {w: mine(console, w) for w in three} == three
+    assert left(nas, kept.BUFFER) == three["sam"]
+
+
+def test_the_owner_sees_how_many_the_others_have_and_nobody_else_does(nas, console, three):
+    console.person = "robin"
+    k = console.get("/api/voice/clips").json()["kept"]
+    assert (k["count"], k["there"], k["others"]) == (1, 1, 4)
+    console.person = "kate"
+    r = console.get("/api/voice/clips").json()
+    assert "others" not in r["kept"] and "path" not in r and (r["kept"]["count"], r["kept"]["there"]) == (1, 1)
+
+
+def test_the_list_while_the_nas_is_away(nas, console, three):
+    [old] = left(nas) & three["kate"]
+    (nas / kept.MARKER).rename(nas / "x")
+    console.person = "kate"
+    j = console.get("/api/voice/clips/list").json()
+    assert {c["id"] for c in j["clips"]} == three["kate"] - {old} and (j["away"], j["more"], j["on"]) == (True, 1, True)
+    assert console.get(f"/api/voice/clips/{old}/audio").status_code == 503
+    assert console.delete(f"/api/voice/clips/{old}").json()["later"] is True
+    (nas / "x").rename(nas / kept.MARKER)
+    assert mine(console, "kate") == three["kate"] - {old}             # gone at once, for her
+    assert console.get(f"/api/voice/clips/{old}/audio").status_code == 404
+    kept.look_after()
+    assert old not in left(nas) and mine(console, "sam") == three["sam"]
+
+
+def test_a_long_list_is_cut_and_says_so(nas, console, three, monkeypatch):
+    monkeypatch.setattr(clips, "LIST_MAX", 1)
+    console.person = "sam"
+    j = console.get("/api/voice/clips/list").json()
+    assert [c["id"] for c in j["clips"]] == [max(three["sam"])] and j["more"] == 1
+
+
+def test_a_clip_of_nobody_is_not_kept(nas):
+    for who in ("", "../robin", "Robin", "a/b"):
+        assert not kept.save(b"x", ".wav", {"person": who}, clips.new_id())
+    assert not here() and not there(nas)
 
 
 # ── calls ──
@@ -535,7 +649,7 @@ def test_his_own_call(nas, house, enrolled, caplog):  # noqa: F811
     assert (a["client"], a["person"], a["mode"], a["speaker"]["speaker"]) == ("call", "robin", "call", "robin")
     assert a["text"] == b["text"] == house.posts[0][0] and a["text"] not in caplog.text
     # Who deletes that call deletes these.
-    assert a["call"] == b["call"] != "" and a["whose"] == "owner" and a["private"] is False
+    assert a["call"] == b["call"] != "" and a["whose"] == "robin" and a["private"] is False
     x = np.frombuffer(samples(sound_of(a)), "<i2")
     assert abs(len(x) / 16000 - a["secs"]) < 0.01 and a["secs"] > 1.8 and np.abs(x).max() > 5000
     assert not clips.CLIPS_DIR.exists()

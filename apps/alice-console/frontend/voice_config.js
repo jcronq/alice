@@ -529,7 +529,7 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
   const keptNote = (k, cap) => "What you say to Alice on this page, in the app and on your own calls is kept until you "
     + "delete it: the sound, its words, whose voice it was, when, and where you said it. Nothing of it is deleted by "
     + "itself. Of Alice there is only the text. Never kept: Fireside, table mode, "
-    + (k.others ? "calls with others before she has told them, " : "calls with anybody else, ")
+    + (k.with_notice ? "calls with others before she has told them, " : "calls with anybody else, ")
     + "the sentences she learns your voice from on a call, and what isn't meant for her while she waits for her name. On calls and in the app, a voice she knows to be "
     + "somebody else's isn't kept either; on this page it stays on this machine, like Transcribe sessions, up to "
     + `${fmtBytes(cap)}, and there the oldest go first.`;
@@ -539,10 +539,11 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
       out.push(`Kept until you delete them: ${clipCount(k.there)} on the NAS (${fmtBytes(k.there_bytes)}), `
         + `${clipCount(k.count)} still on this machine (${fmtBytes(k.bytes)} of ${fmtBytes(k.limit_bytes)})`);
     }
-    if (k.deleting) out.push("Everything on the NAS will be deleted as soon as it answers.");
+    if (k.deleting) out.push("Everything of yours on the NAS will be deleted as soon as it answers.");
     else if (k.on && k.away) {
       out.push("The NAS doesn't answer. New clips wait on this machine; once that is full, nothing new is kept until it is back.");
     }
+    if (k.others) out.push(`Others have ${clipCount(k.others)} of their own. Only they can hear or delete them.`);
     if (k.missed) out.push(`${clipCount(k.missed)} couldn't be kept because this machine had no room left for them.`);
     return out;
   }
@@ -570,7 +571,7 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
     }
   }
   $("#clipsDeleteBtn")?.addEventListener("click", async () => {
-    if (!window.confirm(`Delete every stored voice clip${clipsKept ? ", on the NAS too" : ""}? This can't be undone.`)) return;
+    if (!window.confirm(`Delete every stored voice clip of yours${clipsKept ? ", on the NAS too" : ""}? This can't be undone.`)) return;
     const r = await fetch("/api/voice/clips", { method: "DELETE", credentials: "same-origin" });
     let j = {};
     try { j = await r.json(); } catch {}

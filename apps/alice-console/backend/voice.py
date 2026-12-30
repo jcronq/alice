@@ -894,13 +894,13 @@ async def voice_transcribe(request: Request, audio: UploadFile, meta: str | None
                 path.unlink(missing_ok=True)
                 raise HTTPException(status_code=413, detail="recording too long")
             tmp.write(chunk)
-    return JSONResponse(await transcribe_file(path, suffix, n, meta, person=getattr(request.state, "person", ""),
+    return JSONResponse(await transcribe_file(path, suffix, n, meta, of=_clips.whose(request),
                                               client=_kept.client_of(request)))
 
 
 async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
                           judge: Callable[[Any, float], dict[str, Any] | None] | None = None, *,
-                          person: str = "", client: str = "") -> dict[str, Any]:
+                          of: str | None = None, client: str = "") -> dict[str, Any]:
     """The whole /transcribe pipeline on a clip already on disk (deleted
     after): Silero gate + trim, STT, speaker ID / diarization, names, clip
     log, voice token. Also conversation mode's final pass on a streamed
@@ -908,7 +908,9 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
 
     ``judge``: a call says whose voice it is (calls/voices.py): the trimmed sound and
     its seconds of speech → what ``_identify_and_diarize`` returns.
-    ``person``, ``client``: who is signed in, and with what (kept_audio.py)."""
+
+    ``of``: who is signed in, so in whose folder the clip goes ("" = the primary
+    owner's; None = nobody knows, then it isn't kept). ``client``: with what (kept_audio.py)."""
     stt, _ = _require()
     stt_path = path
     x = vinfo = None
@@ -916,8 +918,8 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
     mode = _clips.client_meta(meta).get("mode")
     # Fireside talks and phone calls: nothing is kept, nothing is learned. The
     # same for a mode this version doesn't know (a page from another version).
-    private = mode not in KEPT_MODES
-    learns = not private or mode == "table"
+    private = mode not in KEPT_MODES or of is None
+    learns = not private or mode == "table" and of is not None
     on_call = mode == "call"
     try:
         # Silero first (~20-30 ms): a squeal / laugh / TV clip never reaches
@@ -1016,7 +1018,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
     if wav:
         rec: dict[str, Any] = {"text": raw_text, "stt_ms": ms, "suffix": suffix,
                                "stt_model": getattr(stt, "_name", None), **_clips.client_meta(meta),
-                               "person": person, "client": client}
+                               "client": client}
         if who is not None and who.get("diar"):
             rec["diar"] = {k: who["diar"][k] for k in ("segments", "overlaps", "ms") if k in who["diar"]}
             if who.get("sep"):
@@ -1029,12 +1031,16 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
             rec["speaker"] = {k: who[k] for k in ("speaker", "score", "speech_s") if k in who}
             if who.get("emb") is not None:
                 rec["emb"] = [round(float(v), 5) for v in who["emb"]]
-        good = (mode in _kept.MODES and raw_text and _kept.on_for(person)
-                and not _kept.somebody_else(who, _kept.enrolled_as(person)))
-        clip_id = await asyncio.to_thread(_clips.save, wav, rec, for_good=bool(good))
+        me = _kept.signed_in(of or "")
+        good = (mode in _kept.MODES and raw_text and _kept.on_for(me)
+                and not _kept.somebody_else(who, _kept.enrolled_as(me)))
+        if good:
+            rec["person"] = me
+        clip_id = await asyncio.to_thread(_clips.save, wav, rec, of or "", for_good=bool(good))
     if who is not None and _clips_on() and learns:        # only where clips are kept, and at the table
         try:
-            await asyncio.to_thread(_learn, who, clip_id, _clips.client_meta(meta).get("mode"))
+            # "Who is this?" plays a sample of a voice to the primary owner: only his own clips.
+            await asyncio.to_thread(_learn, who, None if of else clip_id, _clips.client_meta(meta).get("mode"))
         except Exception as e:  # learning never costs the message
             log.warning("voice: clustering failed: %s", e)
     # ``ms``: model time only (no upload / queueing) — the browser's

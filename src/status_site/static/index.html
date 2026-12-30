@@ -1240,6 +1240,10 @@ if (kParam) {
   history.replaceState(null, "", url.pathname + (url.search ? "?" + url.search : "") + url.hash);
 }
 const KEY = localStorage.getItem("alice-key") || "";
+// The site gives nothing but this page to who doesn't have the key.
+// In a header, so that it doesn't end up in a log of addresses.
+const withKey = (init) => ({...init, headers: {"X-Status-Key": KEY}});
+const NO_KEY = "This browser doesn't have the key. Open the link Alice sent you once, then it works here.";
 
 // ── 0b. presence heartbeat (slice-presence-aware-notifs) ─────────
 // Tell the server whenever this tab is visible AND focused, so Alice
@@ -1531,9 +1535,18 @@ function useEventStream(dispatch) {
 }
 
 // ── 6. helpers: markdown, freshness, ages ─────────────────────────
+// Pictures and pages of this site named in a text: an <img> or a link can't send
+// a header, so they get the key in their address. Only this site's own flat
+// names, assets/ and the full list of surfaces, never another host.
+function keyedFiles(html, key) {
+  if (!key) return html;
+  return html.replace(
+    /(<(?:img|a)\b[^>]*?\s(?:src|href)=")(\/api\/surfaces|\/?(?:assets\/[^"?#:]+|[A-Za-z0-9][A-Za-z0-9_-]*)\.(?:png|jpe?g|gif|webp|md|txt|json))(\?[^"#]*)?(#[^"]*)?"/gi,
+    (_, head, file, q, hash) => head + file + (q ? q + "&amp;" : "?") + "k=" + encodeURIComponent(key) + (hash || "") + '"');
+}
 function renderMarkdown(md) {
   if (!md) return "";
-  try { return window.marked.parse(md, {gfm: true, breaks: false}); }
+  try { return keyedFiles(window.marked.parse(md, {gfm: true, breaks: false}), KEY); }
   catch (e) {
     return "<pre>" + (md || "").replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])) + "</pre>";
   }
@@ -2311,7 +2324,7 @@ function TimelineDots({slug, refreshKey}) {
     setState(s => ({...s, loading: true}));
     (async () => {
       try {
-        const r = await fetch("/api/item-timeline/" + encodeURIComponent(slug));
+        const r = await fetch("/api/item-timeline/" + encodeURIComponent(slug), withKey());
         const body = await r.json().catch(() => ({}));
         if (cancelled) return;
         if (!r.ok) {
@@ -2404,10 +2417,11 @@ function ExpandedCard({title, slug, externalLink, isPr, onClose, onDismissed}) {
     setData({loading: true});
     (async () => {
       try {
-        const r = await fetch("/api/history?slug=" + encodeURIComponent(slug));
+        const r = await fetch("/api/history?slug=" + encodeURIComponent(slug), withKey());
         const body = await r.json().catch(() => ({}));
         if (cancelled) return;
-        if (!r.ok) setData({error: body.error || ("HTTP " + r.status)});
+        if (r.status === 403) setData({error: NO_KEY});
+        else if (!r.ok) setData({error: body.error || ("HTTP " + r.status)});
         else setData({payload: body});
       } catch (e) {
         if (!cancelled) setData({error: String(e && e.message || e)});
@@ -2421,7 +2435,7 @@ function ExpandedCard({title, slug, externalLink, isPr, onClose, onDismissed}) {
     let cancelled = false;
     (async () => {
       try {
-        const r = await fetch("/api/pages");
+        const r = await fetch("/api/pages", withKey());
         if (!r.ok) return;
         const body = await r.json().catch(() => []);
         if (!cancelled && Array.isArray(body)) setPages(body);
@@ -2443,7 +2457,7 @@ function ExpandedCard({title, slug, externalLink, isPr, onClose, onDismissed}) {
     let cancelled = false;
     (async () => {
       try {
-        const r = await fetch("/api/effort");
+        const r = await fetch("/api/effort", withKey());
         if (!r.ok) return;
         const body = await r.json().catch(() => ({}));
         if (cancelled) return;
@@ -3462,7 +3476,7 @@ function useItemHistoryFetch(itemId, {limit, enabled}) {
         const qs = limit
           ? ("?item=" + encodeURIComponent(itemId) + "&limit=" + limit)
           : ("?item=" + encodeURIComponent(itemId) + "&limit=0");
-        const r = await fetch("/api/pipeline-history" + qs);
+        const r = await fetch("/api/pipeline-history" + qs, withKey());
         const payload = await r.json().catch(() => ({}));
         if (cancelled) return;
         if (!r.ok) {
@@ -4044,7 +4058,8 @@ function ReviewPage({slug, nowMs}) {
     let cancelled = false, timer = null, last = null;
     const load = async () => {
       try {
-        const r = await fetch("/api/review?slug=" + encodeURIComponent(slug), {cache: "no-store"});
+        const r = await fetch("/api/review?slug=" + encodeURIComponent(slug), withKey({cache: "no-store"}));
+        if (!cancelled && r.status === 403) setDoc({review: null, missing: false, noKey: true});
         if (cancelled || (!r.ok && r.status !== 404)) return;
         const text = r.ok ? await r.text() : "";
         if (cancelled || text === last) return;
@@ -4069,7 +4084,7 @@ function ReviewPage({slug, nowMs}) {
   if (!review) {
     return h("article", {className: "review-page"}, back,
       h("p", {"data-testid": "review-settled"}, answered ? reviewSettledText({}, answered)
-        : doc.missing ? "There is nothing to review here any more." : "Loading…"));
+        : doc.noKey ? NO_KEY : doc.missing ? "There is nothing to review here any more." : "Loading…"));
   }
   const mine = answered && answered.rev === review.rev ? answered : null;
   const settled = reviewSettledText(review, mine);
@@ -4129,8 +4144,9 @@ function MarkdownPage({slug}) {
     let cancelled = false, timer = null, last = null;
     const load = async () => {
       try {
-        const r = await fetch(encodeURIComponent(slug) + ".md", {cache: "no-cache"});
+        const r = await fetch(encodeURIComponent(slug) + ".md", withKey({cache: "no-cache"}));
         if (cancelled) return;
+        if (r.status === 403) { last = null; setDoc({slug, md: null, missing: false, noKey: true}); return; }
         if (r.status === 404) {
           if (last !== "\0missing") { last = "\0missing"; setDoc({slug, md: null, missing: true}); }
           return;
@@ -4157,6 +4173,7 @@ function MarkdownPage({slug}) {
     [doc, slug],
   );
   if (doc.slug !== slug) return h("div", {className: "md-page loading"}, "Loading…");
+  if (doc.noKey) return h("div", {className: "notice"}, NO_KEY);
   if (doc.missing) {
     return h("div", {className: "notice"},
       "No page called “" + slug + "”. ", h("a", {href: "#overview"}, "Back to Overview"));
@@ -4200,7 +4217,7 @@ function NavTabs() {
     let cancelled = false, timer = null, sig = null;
     const load = async () => {
       try {
-        const r = await fetch("pages.json?" + Date.now());
+        const r = await fetch("pages.json?" + Date.now(), withKey());
         if (!r.ok) return;
         const raw = await r.json();
         if (cancelled || !Array.isArray(raw)) return;

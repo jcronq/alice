@@ -39,8 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
-from starlette.background import BackgroundTask
+from fastapi.responses import JSONResponse
 
 from . import clips as _clips
 from . import kept_audio as _kept
@@ -287,12 +286,12 @@ def apply_relabels(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return msgs
 
 
-def _clip_embedding(clip_id: str):
+def _clip_embedding(clip_id: str, of: str = ""):
     """The clip's stored embedding, or computed now from its audio (clips
     kept before embeddings were stored)."""
     try:
-        rec = _clips.record(clip_id)
-        found = _clips.sound(clip_id) if rec and not rec.get("emb") else None
+        rec = _clips.record(clip_id, of)
+        found = _clips.sound(clip_id, of) if rec and not rec.get("emb") else None
     except _kept.Away:
         raise HTTPException(status_code=503, detail="that clip's storage doesn't answer right now")
     if rec is None or not rec.get("emb") and found is None:
@@ -318,7 +317,7 @@ def _clip_embedding(clip_id: str):
     return emb_.embed(x), rec
 
 
-def label_clip(clip_id: str, display: str) -> dict[str, Any]:
+def label_clip(clip_id: str, display: str, of: str = "") -> dict[str, Any]:
     if not _clips.ID_RE.match(clip_id or ""):
         raise HTTPException(status_code=404, detail="clip not found")
     display = " ".join((display or "").split())
@@ -327,7 +326,7 @@ def label_clip(clip_id: str, display: str) -> dict[str, Any]:
     slug = _slug(display)
     if not _speaker.person_slug_ok(slug):
         raise HTTPException(status_code=400, detail="name must start with a letter (and not be reserved)")
-    emb, rec = _clip_embedding(clip_id)
+    emb, rec = _clip_embedding(clip_id, of)
     existing = _speaker.load_store()["speakers"].get(slug)
     shown = (existing or {}).get("display") or display
     if rec.get("lines"):
@@ -350,7 +349,8 @@ relabel_router = APIRouter(prefix="/api/voice/clips")
 @relabel_router.post("/{clip_id}/speaker")
 async def clip_speaker(clip_id: str, request: Request) -> JSONResponse:
     body = await request.json()
-    return JSONResponse(await asyncio.to_thread(label_clip, clip_id, str((body or {}).get("display") or "")))
+    return JSONResponse(await asyncio.to_thread(label_clip, clip_id, str((body or {}).get("display") or ""),
+                                                _clips.whose(request)))
 
 
 router = APIRouter(prefix="/api/voice/clusters")
@@ -379,10 +379,7 @@ async def cluster_sample(cid: str):
         raise HTTPException(status_code=503, detail="that clip's storage doesn't answer right now")
     if found is None:
         raise HTTPException(status_code=404, detail="sample deleted")
-    path, copy = found
-    return FileResponse(path, media_type="audio/flac" if path.suffix == ".flac" else "audio/wav",
-                        background=BackgroundTask(path.unlink, missing_ok=True) if copy else None,
-                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+    return _clips.as_file(found)
 
 
 @router.post("/{cid}/confirm")

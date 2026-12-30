@@ -35,7 +35,7 @@ from claude_agent_sdk import HookMatcher
 
 from prompts import load as load_prompt
 
-from . import _dispatch, soul
+from . import _dispatch, other_people, soul
 from .call_answer import SAID, CallAnswer
 from .call_director import Direction, private_texts
 from .call_minutes import CallMinutesEvent, _call_turns_left
@@ -332,6 +332,7 @@ class Talks:
                 **soul.kwargs(ctx, soul.PUBLIC if not a.private else soul.Audience(
                     "person", talk.person, cue_query.may_see_chat(
                         ctx, None if talk.person == d._calls.owner_id else talk.person))),
+                **other_people.kwargs(d.forks.other(talk)),
             )
         except Exception as exc:  # noqa: BLE001 — they are talking already; the next turn may work
             log.exception("the first page of a conversation")
@@ -393,7 +394,10 @@ class Talks:
         talk.waiting.popleft()
         calls.take_ready(at)
         talk.joined.append((event, b, a, a.says))
+        talk.turns += 1                          # also if it joined the first page, and nothing more was said
         a.takes_in(b)
+        view._turn_other = other_people.joined(
+            view._turn_other, other_people.for_chat(ctx, thread=thread, status_dir=calls._chat_dir()))
         view.turn_runner.mark_chat_read(at)
         self._d.events.emit("talk_session_joined", handle=talk.handle, surface_id=event.path.name)
         return load_prompt(
@@ -430,6 +434,7 @@ class Talks:
             await talk.view._run_turn(
                 load_prompt("speaking.talk_record", name=talk.name), turn_id=uuid.uuid4().hex[:12],
                 outbound_recipient=None, silent=True, **soul.kwargs(ctx, soul.NOBODY),
+                **other_people.kwargs(self._d.forks.other(talk)),
             )
         finally:
             calls.answering(None)

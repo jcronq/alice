@@ -313,7 +313,7 @@ async def voice_stream(ws: WebSocket) -> None:
                 path = Path(tmp.name)
             m = _merge_meta(meta, {"total_ms": int(len(x) / RATE * 1000), **s.stats()})
             res = await _voice.transcribe_file(path, ".wav", path.stat().st_size, m, client=_kept.client_of(ws),
-                                               person=getattr(ws.state, "person", ""))
+                                               of=_voice._clips.whose(ws))
             await send({"type": "final", "id": s.id, "result": res})
         except Exception as ex:
             detail = getattr(ex, "detail", None) or type(ex).__name__

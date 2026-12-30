@@ -80,7 +80,7 @@ def write_surface(
 
 def req(port, method, path, headers=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    c.request(method, path, headers=headers or {})
+    c.request(method, path, headers={"X-Status-Key": KEY, **(headers or {})})
     r = c.getresponse()
     out = r.status, r.read(), dict(r.getheaders())
     c.close()

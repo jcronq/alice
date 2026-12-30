@@ -78,8 +78,10 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import HTTPConnection
 
+from . import ended as _ended
 from . import security as _security
 from . import principals as _principals
+from .still_here import StillHere, while_here
 
 # ─────────────────────────────────────────────────────────────────────
 # 1. Config
@@ -442,7 +444,7 @@ def _session_payload(cookie: str | None) -> dict[str, Any] | None:
             return None
         auth = _load_auth_for(p)
         payload = _verify_session(_b64d(auth["session_key"]), cookie)
-        if payload is None or payload.get("u") != auth.get("username"):
+        if payload is None or payload.get("u") != auth.get("username") or _ended.is_ended(AUTH_FILE, payload):
             return None
         payload["p"], payload["role"] = p.id, p.role
         return payload
@@ -478,6 +480,22 @@ def _session_route_allowed(cookie: str | None, method: str, path: str) -> bool:
     return _principals.route_allowed(_session_payload(cookie), method, path)
 
 
+def _session_holder(cookie: str | None, path: str) -> tuple[str, str, str] | None:
+    """Whose session it is and what it sees there: what an open stream is held to."""
+    s = _session_payload(cookie)
+    if s is None or not _principals.route_allowed(s, "GET", path):
+        return None
+    return s["p"], s["role"], _session_principal(s).chat_thread
+
+
+def _while_signed_in(request: Request | None, stream: Any) -> Any:
+    """``stream``, ended when the session that opened it is gone."""
+    cookie = getattr(request, "cookies", {}).get(SESSION_COOKIE)
+    if not cookie or require_session in app.dependency_overrides:
+        return stream                          # only in tests: require_session wants a cookie
+    return while_here(stream, StillHere(lambda: _session_holder(cookie, request.url.path)))
+
+
 def _issue_session(
     request: Request,
     resp: Response,
@@ -493,6 +511,9 @@ def _issue_session(
     (password / passkey / setup link) → ``at`` claim, for the actions
     that need a fresh sign-in (security.require_fresh). A re-issued
     cookie carries the old value; None = 0 (never fresh).
+    A cookie for somebody who is signed in here already goes on with their
+    session (one sign-out ends all its cookies); anybody else's session in
+    this browser ends.
     Passkey-only mode: never a session over plain http (localhost tests
     excepted)."""
     if passkey_only() and not _session_transport_ok(request):
@@ -500,12 +521,16 @@ def _issue_session(
     if principal is None:
         principal = _principals.primary(_principals_map())
     now = int(time.time())
+    before = _session_payload(getattr(request, "cookies", {}).get(SESSION_COOKIE))
+    same = before is not None and before["p"] == principal.id and bool(before.get("nonce"))
+    if before is not None and not same:
+        _ended.end(AUTH_FILE, before, SESSION_TTL_SECONDS)
     payload = {
         "u": auth["username"],
         "p": principal.id,
         "iat": now,
         "exp": now + SESSION_TTL_SECONDS,
-        "nonce": secrets.token_urlsafe(8),
+        "nonce": before["nonce"] if same else secrets.token_urlsafe(8),
         "at": int(auth_at or 0),
     }
     resp.set_cookie(
@@ -3084,6 +3109,8 @@ app.add_middleware(
     bypass=lambda: require_session in app.dependency_overrides,
     # Role gate: household principals reach only principals.HOUSEHOLD_ROUTES.
     authorize=_session_route_allowed,
+    # Open sockets are held to the same, every few seconds.
+    holder=_session_holder,
     plain_http=_plain_http_gate,
     # Same ceiling _parse_chat_post enforces for the biggest legit body.
     max_body=CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000,
@@ -3226,6 +3253,14 @@ async def alice_chat_module(request: Request) -> Response:
 app.router.routes.insert(0, app.router.routes.pop())
 
 
+def _app_page(session: str | None) -> Response:
+    """The app, and whose sign-in it is: what the browser still has of somebody else's goes first
+    (frontend/app.js)."""
+    who = (_session_payload(session) or {}).get("p", "")
+    html = versioned_html("index.html").replace("<html ", f'<html data-person="{who}" ', 1)
+    return HTMLResponse(html, headers={"Cache-Control": _NO_CACHE})
+
+
 @app.get("/", include_in_schema=False)
 async def index(
     m: str = "",
@@ -3237,7 +3272,7 @@ async def index(
         # ``?m=<row>``: a tapped alert; the sign-in comes back to that message.
         back = f"?next=/%3Fm%3D{m}%23chat" if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", m) else ""
         return RedirectResponse(url=f"/login{back}", status_code=302)
-    return HTMLResponse(versioned_html("index.html"), headers={"Cache-Control": _NO_CACHE})
+    return _app_page(session)
 
 
 @app.get("/review/{slug}", include_in_schema=False)
@@ -3252,7 +3287,7 @@ async def review_page(
     if not _session_ok(session):
         return RedirectResponse(url=f"/login?next=/review/{slug}", status_code=302,
                                 headers={"Cache-Control": "no-store"})
-    return HTMLResponse(versioned_html("index.html"), headers={"Cache-Control": _NO_CACHE})
+    return _app_page(session)
 
 
 @app.get("/login", include_in_schema=False)
@@ -3405,8 +3440,23 @@ async def login_post(
 
 
 @app.post("/logout")
-async def logout(request: Request) -> Response:
+async def logout(
+    request: Request,
+    session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> Response:
+    """Ends this session, here and for every copy of its cookie; other devices stay signed in.
+    Body (optional): ``{"endpoint"}``, this browser's push subscription. It ends with the
+    session: the next one at this browser may be somebody else."""
+    s = _session_payload(session)
     resp = JSONResponse({"ok": True})
+    if s is not None:
+        if endpoint := await _push.endpoint_in(request):
+            app.state.push.store.delete_endpoint(str(s.get("u") or ""), endpoint)
+        try:
+            _ended.end(AUTH_FILE, s, SESSION_TTL_SECONDS)
+        except OSError as e:     # the browser forgets it all the same
+            log.error("sign-out: the session couldn't be ended (%s)", type(e).__name__)
+            resp = JSONResponse({"detail": "Signed out here, but not on the server."}, status_code=500)
     resp.delete_cookie(
         SESSION_COOKIE, path="/", httponly=True, samesite="strict",
         secure=_security.is_https(request),
@@ -5842,6 +5892,7 @@ async def chat_send_now(
     ``{requested: true}``; 409 ``{delivered: true}`` when she already has
     it. Never drops the message: with no turn to inject into it stays
     queued and becomes the next turn."""
+    _require_default_thread(_s)
     try:
         body = await request.json()
     except ValueError:
@@ -6082,7 +6133,7 @@ async def chat_stream(
                             yield _frame_with_words(_s, out) if shows else out
 
         return StreamingResponse(
-            _with_link(_with_drafts(thread_gen(), thread), _activity_feed(_s)),
+            _while_signed_in(request, _with_link(_with_drafts(thread_gen(), thread), _activity_feed(_s))),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
         )
@@ -6108,7 +6159,7 @@ async def chat_stream(
                 _CHAT_HUB.unsubscribe(q)
 
         return StreamingResponse(
-            _with_link(live(), _activity_feed(_s)),
+            _while_signed_in(request, _with_link(live(), _activity_feed(_s))),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache, no-transform",
@@ -6137,7 +6188,8 @@ async def chat_stream(
                             yield _frame_with_words(_s, out) if shows else out
 
     return StreamingResponse(
-        _with_link(_with_drafts(_with_status_trace(gen()) if CHAT_TRACE else gen(), None), _activity_feed(_s)),
+        _while_signed_in(request, _with_link(
+            _with_drafts(_with_status_trace(gen()) if CHAT_TRACE else gen(), None), _activity_feed(_s))),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
@@ -6666,7 +6718,13 @@ _PUSH = _push.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 from . import voice as _voice  # noqa: E402
 from . import speaker as _speaker  # noqa: E402
 
-app.include_router(_voice.router, dependencies=[Depends(require_session)])
+def _whose_recordings(conn: HTTPConnection, s: dict[str, Any] = Depends(require_session)) -> None:
+    """In whose folder a recording of this request goes, and whose it may see (clips.py)."""
+    p = _session_principal(s)
+    conn.state.recordings_of = "" if p.primary else p.id
+
+
+app.include_router(_voice.router, dependencies=[Depends(require_session), Depends(_whose_recordings)])
 from . import stream_stt as _stream_stt  # noqa: E402
 
 
@@ -6679,18 +6737,18 @@ async def _note_activity(request: Request, call_next):
 
 # WS /api/voice/stream: streaming partial STT for conversation mode. The
 # SecurityMiddleware also refuses any socket without a session / same origin.
-app.include_router(_stream_stt.router, dependencies=[Depends(require_session)])
+app.include_router(_stream_stt.router, dependencies=[Depends(require_session), Depends(_whose_recordings)])
 app.include_router(_speaker.router, dependencies=[Depends(require_session)])
 from . import listening as _listening  # noqa: E402
 
 app.include_router(_listening.build_router(require_session, _asset_path, asset_version))
 from . import clips as _clips  # noqa: E402
 
-app.include_router(_clips.router, dependencies=[Depends(require_session)])
+app.include_router(_clips.router, dependencies=[Depends(require_session), Depends(_whose_recordings)])
 from . import clusters as _clusters  # noqa: E402
 
 app.include_router(_clusters.router, dependencies=[Depends(require_session)])
-app.include_router(_clusters.relabel_router, dependencies=[Depends(require_session)])
+app.include_router(_clusters.relabel_router, dependencies=[Depends(require_session), Depends(_whose_recordings)])
 # Table mode (rules classifier) + transcript mode (sessions, cleanup):
 # small calls to the local model through alice-llm-proxy.
 from . import local_llm as _local_llm  # noqa: E402
@@ -6719,8 +6777,8 @@ app.include_router(_review.build_router(
 # The swipe-keyboard page (/swipe/), built from its own repository.
 from . import swipe_page as _swipe_page  # noqa: E402
 
-app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE))
-app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE, "move"))
+app.include_router(_swipe_page.build_router(require_session, _session_payload, ALICE_MIND, SESSION_COOKIE))
+app.include_router(_swipe_page.build_router(require_session, _session_payload, ALICE_MIND, SESSION_COOKIE, "move"))
 app.on_event("startup")(_voice.start_warmup)
 from . import kept_audio as _kept_audio  # noqa: E402
 
@@ -6884,12 +6942,12 @@ async def _with_drafts(upstream: Any, thread: str | None) -> Any:
 async def _calls_known() -> bool:
     """A status page from before calls ignores ``voice_mode: call`` and would
     have the turn run like a private one."""
-    r = await (await _chat_client()).get("/api/chat/voice-modes", timeout=5)
+    r = await (await _chat_client()).get("/api/chat/voice-modes", headers=_reading(), timeout=5)
     return r.status_code == 200 and "call" in r.json()["voice_modes"]
 
 
 async def _quick_known() -> bool:
-    r = await (await _chat_client()).get("/api/chat/voice-modes", timeout=5)
+    r = await (await _chat_client()).get("/api/chat/voice-modes", headers=_reading(), timeout=5)
     return r.status_code == 200 and r.json().get("quick") is True
 
 

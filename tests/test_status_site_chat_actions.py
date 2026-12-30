@@ -224,7 +224,7 @@ def test_reactions_sidecar_is_not_served(site):
     seed_chat(cfg)
     react(port)
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    c.request("GET", "/.chat-reactions.jsonl")
+    c.request("GET", "/.chat-reactions.jsonl", headers={"X-Status-Key": KEY})
     assert c.getresponse().status == 404
 
 

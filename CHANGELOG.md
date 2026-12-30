@@ -9,6 +9,24 @@ features, and the first one when an update needs real work from you.
 
 ## 0.44.0 - not released yet
 
+### Safer
+
+- **The status page** gives nothing to who doesn't have its key, also on the home network. Opened with the link
+  Alice sent you it works as before. A program of yours that reads anything from it (pages, lists, pictures) has to
+  send the key, as `?k=` or in the header `X-Status-Key`; only `/api/health` is open.
+  Create its container again instead of only restarting it, or Docker will call it unhealthy (it works all the
+  same): the command is under "Operations" in `docs/designs/status-site.md`.
+- **Signed out means signed out.** A chat or a voice conversation that is still open somewhere ends within seconds
+  when you sign out everywhere else or remove that person. Before, it went on until it was closed.
+- **Sign out** ends the session on the server too, so a copy of its cookie is worth nothing. Your other devices stay
+  signed in.
+- **Recordings from the microphone button** are kept in a folder of whoever is signed in. Under Profile & sign-in
+  everybody can listen to and delete their own, and nobody else's. Older ones stay where they are, in yours:
+  `apps/alice-console/scripts/count_foreign_clips.py` counts how many of them came from somebody else's sign-in.
+- **An ask for somebody else** (`waiting-ask "…" --for katie`) is on that person's list and yours. The mark got lost.
+- **Prepared, and off:** keeping your notes, private files and commands out of turns for other people.
+  See `docs/components/other_people.md`.
+
 ### What's new
 
 - **Longer texts stand on their review page, and can be listened to.** A file called `page.txt` (Markdown) is shown
@@ -38,7 +56,8 @@ features, and the first one when an update needs real work from you.
   a private call. In the chat log, in messages to Alice and everywhere else stands "(said in private)", now also for
   what you said. You can delete the words of one call or of all, and the sound with them if that is kept (see below).
 - **Keep what you say to her (off).** The sound of your voice messages, app conversations and your own calls can be
-  kept for good in a private folder on your NAS, lossless, with the words, who spoke and when. Never Fireside, table mode, calls
+  kept for good in a private folder on your NAS, lossless, with the words, who spoke and when. Everybody has a folder of
+  their own there, and only they can list, hear or delete what is in it. Never Fireside, table mode, calls
   with others, or what wasn't meant for her while she waits for her name (`docs/components/kept_audio.md`).
 - **Table mode's audio isn't kept any more**, not even for finding out why something was misheard.
 
@@ -51,9 +70,14 @@ features, and the first one when an update needs real work from you.
 
 ### What changes for you
 
-- The status page gives the chat only to who has its key, also on the home network. The page itself, opened with
-  the link Alice sent you, works as before. A program of yours that reads `/api/chat` there has to send the key, as `?k=` or in
-  the header `X-Status-Key`.
+- **Signing out of the console ends the alerts on that device.** They went on before, with the beginning of
+  every answer, whoever used the browser or phone next. "Sign out every other browser and device" and a new
+  password end them everywhere else. If you want them back, turn them on again under Account → Notifications.
+- **What was left in the browser stays with the person.** An unsent message, a voice clip or a picture of
+  somebody who was signed in before is gone when somebody else signs in there.
+- **Some names can't be a person's id in `principals.yaml`:** `jason`, `alice`, `user`, `trace`, `status` and
+  `reactions`, except for the main owner. They mean something else in the chat; `jason` opened the owner's.
+  If somebody has one of them, only the owner can sign in until you give them another.
 
 ### What you have to do
 

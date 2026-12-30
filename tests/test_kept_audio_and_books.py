@@ -251,8 +251,8 @@ def test_the_owner_has_another_name_on_calls(nas, house, enrolled, monkeypatch, 
     assert kept.owner("robin") == "robin" and not kept.on_for("robin")
 
 
-def test_no_address_leads_to_the_words_of_a_call(nas, house, console, enrolled, hears):  # noqa: F811
-    """A call may be private. Its words and its sound are for whoever can read the folder, and for no page."""
+def test_only_ones_own_list_leads_to_the_words_of_a_call(nas, house, console, enrolled, hears):  # noqa: F811
+    """A call may be private. Its words and its sound are for whose call it was, and nothing learns from them."""
     hears(SECRET)
 
     async def go():
@@ -265,7 +265,7 @@ def test_no_address_leads_to_the_words_of_a_call(nas, house, console, enrolled, 
     for root in (kept.BUFFER, nas):
         if root == nas:
             assert kept.sweep(time.time() + LATER) == 1
-        files = [p for p in root.glob("*/*")]
+        files = [p for p in root.glob("robin/*/*")]
         assert len(files) == 2 and all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in files)
         assert stat.S_IMODE(files[0].parent.stat().st_mode) == 0o700
         for who in ("robin", "kate"):
@@ -276,3 +276,6 @@ def test_no_address_leads_to_the_words_of_a_call(nas, house, console, enrolled, 
                 assert "birthday" not in r.text and rec["id"] not in r.text
             r = console.post(f"/api/voice/clips/{rec['id']}/speaker", json={"display": "Robin"})
             assert r.status_code == 404                               # nor is a voiceprint made of it
+            mine, sound = console.get("/api/voice/clips/list"), console.get(f"/api/voice/clips/{rec['id']}/audio")
+            assert (SECRET in mine.text, rec["id"] in mine.text, sound.status_code) == (
+                (True, True, 200) if who == "robin" else (False, False, 404))
