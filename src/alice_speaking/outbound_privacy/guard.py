@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import os
 import pathlib
@@ -88,6 +89,17 @@ class PrivacyGuard:
         self._told_down = False
         self._news: list[str] = []
         self._tasks: set[asyncio.Task] = set()
+
+    def beside(self, daemon: Any) -> "PrivacyGuard":
+        """For another turn at the same time: its stops are its own, the notices are the same."""
+        new = copy.copy(self)
+        new._d, new._news = daemon, []
+        new.new_turn()
+        return new
+
+    def back(self, other: "PrivacyGuard") -> None:
+        """That turn is over; what it didn't hear any more, the next one does."""
+        self._news += other._news
 
     # -- settings and people -------------------------------------------------
 

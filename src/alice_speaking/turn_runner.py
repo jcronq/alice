@@ -49,7 +49,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from core import send_log
 from core.config.model import BackendSpec
-from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent, ThinkingLevel, make_kernel
+from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent, ThinkingLevel, TurnSummary, make_kernel
 from core.sdk_compat import (
     looks_like_missing_session as _looks_like_missing_session,
 )
@@ -437,6 +437,9 @@ class TurnRunner:
         # DraftStreamer into the ``.chat-trace.jsonl`` sidecar.
         self.chat_trace: Optional[ChatTraceWriter] = None
         self.session_id: Optional[str] = None
+        # ``(session id, its last entry)`` after the last turn. Claude Code
+        # writes its file a moment later. ``None``: the file has to tell.
+        self.last_entry: Optional[tuple[str, str]] = None
         self._pending_preamble: Optional[str] = None
         # Cut-off requests the NEXT real turn should be told about (one
         # shot): turns the stall watchdog / ceiling stopped, and inbound
@@ -956,6 +959,7 @@ class TurnRunner:
                 persist=not silent,
             ),
         ]
+        handlers.append(LastEntryHandler(self))
         if not silent:
             threshold = int(
                 self._cfg.speaking.get(
@@ -1645,6 +1649,17 @@ class CompactBoundaryHandler(NullHandler):
     async def on_system(self, event: SystemEvent) -> None:
         if event.subtype == "compact_boundary":
             self._on_compacted()
+
+
+class LastEntryHandler(NullHandler):
+    """Remembers where the session ends, for a copy of it."""
+
+    def __init__(self, runner: TurnRunner) -> None:
+        self._runner = runner
+
+    async def on_result(self, summary: TurnSummary) -> None:
+        if summary.session_id and summary.last_entry:
+            self._runner.last_entry = (summary.session_id, summary.last_entry)
 
 
 class ActivityHandler(NullHandler):

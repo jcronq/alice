@@ -605,9 +605,11 @@ class ActivityTracker:
     # ── background jobs ──────────────────────────────────────────────
 
     @_safe
-    def job_start(self, handle: str, description: str, *, started_at: Optional[float] = None) -> None:
-        """A job inherits its privacy from the turn that starts it."""
-        shareable = self._turn is not None and self._origin.detail
+    def job_start(self, handle: str, description: str, *, started_at: Optional[float] = None,
+                  origin: Optional[Origin] = None, text: Optional[str] = None) -> None:
+        """A job inherits its privacy from the turn that starts it. ``origin``: that turn's,
+        when it isn't the one running here. ``text``: the line, instead of the description."""
+        shareable = origin.detail if origin is not None else self._turn is not None and self._origin.detail
         label = self._text.clean(description) if shareable else None
         if shareable:
             self._open_jobs.add(handle)
@@ -615,7 +617,7 @@ class ActivityTracker:
         while len(self._job_labels) > 200:
             self._job_labels.pop(next(iter(self._job_labels)))
         self._jobs[handle] = {
-            "text": doing(label) if label else PRIVATE_JOB,
+            "text": text or (doing(label) if label else PRIVATE_JOB),
             "since": started_at if started_at is not None else self._now(),
         }
         self._publish()

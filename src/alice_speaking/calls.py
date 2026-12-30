@@ -34,6 +34,7 @@ at once while she thinks (:mod:`.call_director`); ``true`` or a model's name.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -215,6 +216,25 @@ class Calls:
         self._left: dict[Optional[str], list[tuple[list[str], list[str]]]] = {}
         self.minutes = CallMinutes(self)
         self.private = Private(self)
+
+    def beside(self) -> "Calls":
+        """For another turn at the same time, in which nobody is on the phone. What was said
+        in private, whom she has rung and the settings are the same."""
+        new = copy.copy(self)
+        new._expected = new._turn = new._answering = None
+        new.minutes = copy.copy(self.minutes)
+        new.minutes.writing = None
+        new.private = copy.copy(self.private)
+        new.private._calls = new
+        return new
+
+    @property
+    def owner_id(self) -> Optional[str]:
+        return self._owner_id
+
+    def person(self, transport: str, native_id: Optional[str]) -> Optional[str]:
+        """Principal id of whoever that address belongs to; ``None``: nobody she knows."""
+        return self._person(transport, native_id)
 
     # -- who may call ------------------------------------------------------
 
