@@ -321,11 +321,12 @@ class Box:
     def state(self, rid: str) -> str:
         return self.states[rid]
 
-    def take(self, rid: str, kind: str) -> Any:
-        if self.states[rid] != "approved" or kind != self.asked[rid]["kind"]:
+    def take(self, rid: str, *, kind: str, words: Any) -> Any:
+        q = self.asked[rid]
+        if self.states[rid] != "approved" or kind != q["kind"] or words(q["payload"], q["text"], []) != (q["title"], q["does"]):
             return None
         self.states[rid] = "used"
-        return SimpleNamespace(payload=self.asked[rid]["payload"], files=self.asked[rid]["files"], folder=self.folder / rid)
+        return SimpleNamespace(payload=q["payload"], text=q["text"], files=q["files"], folder=self.folder / rid)
 
     def withdraw(self, rid: str) -> None:
         self.gone.append(rid)
@@ -357,7 +358,7 @@ def test_a_tap_in_the_app(tmp_path, monkeypatch):
         await phone.comes_in(thumb(at))
         assert len(phone.sent(FRIEND)) == 2 and box.gone[-1] == next(reversed(box.asked))
         # What he saw there isn't this file, or was for somebody else.
-        for change in ({"payload": {"to": OTHER, "sha256": "x"}}, {"files": []}):
+        for change in ({"payload": {"to": OTHER, "sha256": "x"}}, {"files": []}, {"text": "other words"}, {"does": "The owner gets it."}):
             await w.file()
             rid = next(reversed(box.asked))
             box.asked[rid].update(change)

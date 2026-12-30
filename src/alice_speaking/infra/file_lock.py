@@ -293,12 +293,17 @@ class FileLock:
                 path = os.path.join(folder, held.name)
                 with open(path, "xb") as f:
                     f.write(held.data)
-                return self._box.ask(kind=RPC_ID, title="May I send a file?", does=f"{held.who} gets “{held.name}” on Signal, once.", text=held.params.get("message") or "",
+                title, does = self._shown(held)
+                return self._box.ask(kind=RPC_ID, title=title, does=does, text=held.params.get("message") or "",
                                      files=[path], payload={"to": held.to, "sha256": held.sha256}, minutes=int(OPEN_S // 60), look_first=True).id
         try:
             held.request = await asyncio.to_thread(ask)
         except Exception as exc:  # noqa: BLE001
             log.warning("not asked in the app: %s", type(exc).__name__)
+
+    @staticmethod
+    def _shown(held: Held) -> tuple[str, str]:
+        return "May I send a file?", f"{held.who} gets “{held.name}” on Signal, once."
 
     async def watch(self) -> None:
         """His answers in the app. Its box says whether one is really his; here it must also fit the file."""
@@ -316,11 +321,11 @@ class FileLock:
         state = self._box.state(held.request)
         if state == "declined":
             return False
-        if state != "approved" or (yes := self._box.take(held.request, kind=RPC_ID)) is None:
+        if state != "approved" or (yes := self._box.take(held.request, kind=RPC_ID, words=lambda *_: self._shown(held))) is None:
             return None
         try:
             shown = [hashlib.sha256(pathlib.Path(f).read_bytes()).hexdigest() for f in yes.files]
-            fits = shown == [held.sha256] and yes.payload == {"to": held.to, "sha256": held.sha256}
+            fits = shown == [held.sha256] and yes.payload == {"to": held.to, "sha256": held.sha256} and yes.text == (held.params.get("message") or "")
         finally:
             shutil.rmtree(yes.folder, ignore_errors=True)
         return True if fits else None
