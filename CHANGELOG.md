@@ -86,6 +86,9 @@ features, and the first one when an update needs real work from you.
 - **An Alice who helps in somebody else's house** can change the pages of its Home Assistant, go through setup screens and
   start repairs, when somebody there asks: `tools/household-ha`. Everything is shown first, written down and, except for
   repairs, can be taken back. Passwords stay with the people. Nothing is installed by itself.
+- **The web page can use the same conversation as phone calls** (off by default): with `"conversation": {"for": ["<you>"]}` in the console's
+  `voice.json`, conversation mode on the page is the one on the server. She says hello, plays files, knows when somebody is in the room, and
+  a short break of the network doesn't end it.
 - **She says so when a lookup takes long.** In conversation mode by voice you hear a short "Still looking." after
   eight quiet seconds while she uses a tool, and now and then after that. It isn't written in the chat. The phone app needs its own update.
 

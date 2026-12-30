@@ -9,7 +9,7 @@
 * While she waits for her name: only what turns out to be for her (conversation/waiting.py).
 
 Her own side is kept by the same rules: the samples that went out to them, one clip per sentence, up to
-where she was cut off (:meth:`Keep.hers`). Not a book, music or a sound that she plays, nor what she
+where she was cut off (:meth:`Keep.hers`). Not her hello, which comes before they have said anything, not a book, music or a sound that she plays, nor what she
 answers to somebody whose sentence isn't kept because it is somebody else's.
 """
 from __future__ import annotations
@@ -50,7 +50,7 @@ class Keep:
 
     def _may(self, *who: Any) -> bool:
         """Settings may change meanwhile."""
-        return kept_audio.may(self.person, self.mode, *who, with_notice=self._needs_notice)
+        return kept_audio.may(self.person, self.mode, *who, among=kept_audio.SPOKEN, with_notice=self._needs_notice)
 
     def announce(self, say: Callable[[str], Speech]) -> None:
         """The call begins."""
@@ -71,7 +71,7 @@ class Keep:
 
     def hers(self, sp: Speech, pcm: Any, *, private: bool = False, skip: bool = False) -> None:
         """So much of a piece of ``sp`` has just been heard. ``skip``: she is learning a voice."""
-        if skip or self._someone_else or not len(pcm) or not self.from_here():
+        if skip or sp.kind == "greeting" or self._someone_else or not len(pcm) or not self.from_here():
             return
         it = self._hers.setdefault(sp, {"ts": time.time() - len(pcm) / RATE, "sound": [], "private": False})
         it["sound"].append(pcm)

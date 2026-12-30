@@ -50,6 +50,8 @@ def test_waiting_for_her_name(house, enrolled, monkeypatch, tmp_path, caplog):
             chat = d.h.log(None)
             await greeted(d, c)
             spoken.clear()
+            shown, tell = [], talk.sound.tell
+            talk.sound.tell = lambda **m: (shown.append(m) if m["type"] == "heard" else None, tell(**m))
             del c.states[:-1]
 
             async def they_say(text, secs=3.0, hz=ROBINS):
@@ -65,6 +67,7 @@ def test_waiting_for_her_name(house, enrolled, monkeypatch, tmp_path, caplog):
             await they_say("Alice what is the time", hz=KATES)       # somebody it isn't on for
             assert d.h.posts == d.asked == spoken == [] and not c.loud and not chat.exists() and talk.waiting
             assert "sound" not in c.first and set(c.states) <= {"listening", "waiting"}
+            assert not shown                                          # nor sent to a screen
             await until(lambda: not talk._finals)
             assert [k for k, v in {**vars(talk), **vars(talk.duo), **vars(talk._voices)}.items() if "birthday" in repr(v)] == []
             after = speaker.SCORES_LOG.read_bytes() if speaker.SCORES_LOG.exists() else b""

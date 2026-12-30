@@ -14,7 +14,8 @@ It counts from the next conversation. `GET /api/voice/conversation` says `{"on":
 
 What differs from a call: nobody rings; no minutes afterwards, because all of it stands in the
 chat; no time limit, and quiet doesn't end it; one conversation per person, the newest wins, and a Signal call from them
-ends it. To try it without a page: `apps/alice-console/scripts/conversation_client.py`.
+ends it. The page has a client (`web_components/alice_chat/src/conversation-line.js`), and so has the phone app; what each line can do and what not:
+[the table](conversation_lines.md). To try it without either: `apps/alice-console/scripts/conversation_client.py`.
 
 | | |
 |---|---|
@@ -80,6 +81,7 @@ Text frames are JSON, binary frames are sound. Unknown `type`s are ignored, by b
 | binary | her voice: PCM, 16-bit little endian, mono, **24000 Hz**. Queue it and play it without gaps. It comes about 0.5 s ahead of real time, no faster |
 | `{"type":"stop"}` | throw away everything not played yet, with a 10 ms fade. Sound after this frame is new: play it |
 | `{"type":"state","state":"listening"}` | what to show. Also `hearing`, `thinking`, `speaking`, `waiting` (only her name counts; nothing is kept) |
+| `{"type":"heard","text":"how was","state":"hearing"}` | what he is saying, so far: all of it each time, about every 0.4 s. `hearing`, `listening` (a pause, she waits), `sent` (now it comes in the chat). An empty text: it was nothing. Never while she waits for her name |
 | `{"type":"over","why":"…"}` | it is over; close. `bye`, `goodbye` (she said it), `elsewhere` (begun on another device), `on_the_phone`, `not_allowed`, `off`, `unavailable`, `error` |
 
 The words, his and hers, are ordinary chat messages and come over `GET /api/chat/stream` as always. What was said in private stands there only
@@ -103,6 +105,7 @@ gone (signed out everywhere, person removed, other role) it ends, a socket with 
 3. **`stop` at once**, from the socket's own thread, not after the queue has been worked through.
 4. **Playing:** begin when 100 ms are there (200 on a mobile network). If it runs dry, wait for 100 ms
    again; never speed up, never skip.
+   For a tap on "End" that can be undone, say `interrupted` first and `bye` when it is too late for that.
 5. **Dropped line:** connect again by itself after 0.3, 1, 2, 4 s, with `resume`. For 20 s she goes on
    where she was; sound from the gap is lost, don't send it later. An `id` that is too old gets
    `over`/`unavailable`: begin anew, with `"again":true`, if the device still shows that it listens, and never silently with an open microphone.

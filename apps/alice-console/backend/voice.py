@@ -993,7 +993,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
             (text, ms), who = await asyncio.gather(_stt(), _who())
         # Private: no clip (audio or text) is kept. The app's conversations: only for good, or not at all.
         me = _kept.signed_in(of) if of is not None else ""
-        for_good = of is not None and not on_call and _kept.may(me, mode)      # a call decides for itself (calls/keep.py)
+        for_good = of is not None and _kept.may(me, mode)
         wav = path.read_bytes() if _clips_on() and (for_good or not private) else b""
     except HTTPException:
         raise

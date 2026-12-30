@@ -62,7 +62,7 @@ BUFFER = Path(os.environ.get(
 #: Clip modes that may be kept for good: two of <alice-chat>, and the phone app's one. Fireside and table mode are not among
 #: them and must not be: others are in the room who haven't agreed. A clip that doesn't say its
 #: mode, or says one nobody here knows, may be from there.
-MODES = ("ptt", "conv", "conversation", "call")
+MODES = ("ptt", "conv", "conversation")
 #: What calls/keep.py calls its own. Only their list has such a clip: no voiceprint is made of it (clips.record).
 SPOKEN = ("call", "conversation")
 MARKER = ".alice-kept-audio"
@@ -128,12 +128,13 @@ def signed_in(of: str) -> str:
 
 
 def may(person: str, mode: Any, who: "dict[str, Any] | None" = None, me: "str | None" = None, *,
-        with_notice: bool = False) -> bool:
-    """May this be kept for good, as said by ``person``, or to them? ``mode``: as what (:data:`MODES`). ``who``: what
+        among: tuple[str, ...] = MODES, with_notice: bool = False) -> bool:
+    """May this be kept for good, as said by ``person``, or to them? ``mode``: as what, one of ``among``: what a
+    page or an app may say of itself (:data:`MODES`), or what the engine knows (:data:`SPOKEN`). ``who``: what
     voice ID says, if it has said anything; ``me``: under which name they are enrolled. ``with_notice``: it is
     a call with somebody else, who has to have heard the notice."""
     on = on_with_notice if with_notice else on_for
-    return mode in MODES and on(person) and not (who and somebody_else(who, enrolled_as(person) if me is None else me))
+    return mode in among and on(person) and not (who and somebody_else(who, enrolled_as(person) if me is None else me))
 
 
 def owner(called: str) -> str:

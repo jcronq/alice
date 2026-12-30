@@ -504,8 +504,8 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
   quarter of a second to start speaking. She speaks the first sentence while she is
   writing the next.
 - If there is no answer 3.5 seconds after that, she says something short ("One
-  moment."), and something else after 9 seconds; never while you are talking.
-  Conversation mode on the page and in the app has its own: while a tool runs and you have heard nothing for
+  moment."), something else after 9 seconds, and "Still looking." or the like 20, 40, 60 and again 60 seconds later; never while you are talking.
+  The page's and the app's own engine have theirs: while a tool runs and you have heard nothing for
   8 seconds, "Still looking." or the like, again 20 and 40 seconds later, and then every 60. That is only sound:
   not in the chat, not known to her, and gone as soon as she goes on or you speak.
 - **She answers what you are saying, not what you said.** Speak while she is

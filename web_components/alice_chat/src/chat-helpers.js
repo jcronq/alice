@@ -1406,9 +1406,9 @@ export const CONV_LABELS = {
   paused: "Tap here to keep talking",
   muted: "Muted",
   // The conversation is on the server (conversation-line.js):
-  waiting: "Only listening for her name · tap to talk",
-  taken: "Something else is using the sound · tap to go on",
-  reconnecting: "No connection to Alice · trying again",
+  waiting: "Say “Alice”, or tap",
+  taken: "Sound taken · tap",
+  reconnecting: "Reconnecting…",
 };
 // ``soft``: nothing of her answer was heard yet, so carrying on adds to it.
 export function convLabel(state, {soft = false} = {}) {

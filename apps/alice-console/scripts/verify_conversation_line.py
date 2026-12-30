@@ -47,7 +47,6 @@ AudioBufferSourceNode.prototype.start = function (at = 0) {
   if (this.buffer.length > 1) L.sounds.push(now() + Math.max(0, at - this.context.currentTime) * 1000);
   return start.apply(this, arguments);
 };
-document.addEventListener('playing', () => {}, true);
 const play = HTMLMediaElement.prototype.play;
 HTMLMediaElement.prototype.play = function () {
   if (String(this.src).startsWith('blob:')) this.addEventListener('playing', () => L.sounds.push(now()), {once: true});
@@ -183,6 +182,7 @@ async def main_(out: Path, only: str) -> list[str]:
             "ALICE_CONSOLE_CALLS_DIR": str(td / "calls"), "ALICE_CONSOLE_STATUS_DIR": str(td / "status")})
         settings = td / "console/home/.config/alice-console/voice.json"
         wav, quiet = td / "he.wav", td / "quiet.wav"
+        vtt.PERIOD_S = 40.0
         vtt.make_wav(wav, BURSTS)
         vtt.make_wav(quiet, [(9.0, 1.5, 1)])
 
@@ -242,9 +242,10 @@ async def main_(out: Path, only: str) -> list[str]:
                         want(any(on["live"]), f"{name}: his words while he says them {on['live'][:3]}")
                         want({"listening", "hearing", "thinking", "speaking"} <= {s for s, _ in on["states"]}, f"{name}: the states are shown")
                         want(not [t for t in on["texts"] if "voice-live" in t], f"{name}: no bubble is left over")
-                        late = [s for s in on["sounds"] if on["loud"][-1] - 700 < s < on["loud"][-1]]
-                        want(not late, f"{name}: she is silent when he talks over her")
-                        want(sum(SHORT in t for t in on["texts"]) >= 2, f"{name}: her answers stand in the chat")
+                        began = min(t for t in on["loud"] if t > on["loud"][-1] - 1600)
+                        want(any(began - 1500 < s < began for s in on["sounds"]), f"{name}: she was speaking when he began to talk over her")
+                        want(not [s for s in on["sounds"] if began + 700 < s < on["loud"][-1]], f"{name}: and stops for it")
+                        want(sum(SHORT in t for t in on["texts"]) >= 2 and any("Sentence number 12" in t for t in on["texts"]), f"{name}: her answers stand in the chat")
                 if only in ("", "buttons"):
                     print("on: buttons, a broken line, somebody who may not")
                     switch(True)

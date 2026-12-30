@@ -4,7 +4,7 @@
 their own storage, in a folder of their own that nobody else can list, hear or delete through the console: lossless (FLAC, 16 kHz, 16-bit, the very samples the server heard), each clip with its
 words, speaker, time and client. What Alice says to them lies beside it ([her side](#her-side)).
 
-`backend/kept_audio.py` has the rules, the buffer and the way to the NAS; `backend/calls/keep.py` what of a
+`backend/kept_audio.py` has the rules (`may` is the one question every line asks), the buffer and the way to the NAS; `backend/calls/keep.py` what of a
 call or conversation counts; `tests/test_console_kept_audio.py` holds both to it.
 The app on the phone sends its sentences to `/api/voice/stream` and calls their mode `conversation`; the page says `conv`,
 and `fireside` or `table` for those. A mode that isn't in `MODES` is never kept.
@@ -62,7 +62,7 @@ off can be listened to. In the record `by` is `alice`, and `conversation` is the
 
 Not kept: what she says where theirs isn't. That is Fireside and table mode (the page says so with every sentence, and the server also keeps none of hers after
 one of theirs from there, until they speak to her again), what she answers to a voice she knows to be somebody else's, what she says while she waits for her name or learns a voice,
-and what she reads out if nobody has spoken to her for ten minutes. Nor books, music, pages read out on a call, her "mm-hm", or Read aloud.
+and what she reads out if nobody has spoken to her for ten minutes. Nor the hello with which she begins, books, music, pages read out on a call, her "mm-hm", or Read aloud.
 Nothing learns a voice from it.
 
 ## Where it goes, and when the NAS is away

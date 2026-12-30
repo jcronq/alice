@@ -159,7 +159,7 @@ export class EngineLine {
       if (this.ws !== ws) return;
       const back = this.id && this.now() - this.downAt < this.resumeMs;
       if (!back) this.id = "";
-      this._say({type: "hello", v: 1, client: "web", ...(back ? {resume: this.id} : this.stood ? {again: true} : {}),
+      this._say({type: "hello", v: 1, ...(back ? {resume: this.id} : this.stood ? {again: true} : {}),
         ...(this.echoes ? {echo: "none"} : {})});
     };
     ws.onmessage = (ev) => { if (this.ws === ws) this._got(ev.data); };

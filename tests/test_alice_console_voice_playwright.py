@@ -170,3 +170,17 @@ def test_listening_sounds_in_browser(tmp_path):
     if "Executable doesn't exist" in out or "playwright install" in out:
         pytest.skip("chromium not installed for playwright")
     assert r.returncode == 0, out[-4000:]
+
+
+LINE_SCRIPT = SCRIPT.parent / "verify_conversation_line.py"
+
+
+@pytest.mark.parametrize("part", ["off", "on", "buttons"])
+def test_the_page_as_a_line_in_browser(tmp_path, part):
+    """The conversation on the server: switched off nothing changes, switched on the page only carries sound."""
+    r = subprocess.run([sys.executable, str(LINE_SCRIPT), "--out", str(tmp_path), "--only", part],
+                       capture_output=True, text=True, timeout=300)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]
