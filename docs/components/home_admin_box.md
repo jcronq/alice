@@ -76,8 +76,7 @@ Events: `home_box_room` (whose, how long it took to make, whether there is a she
 
 **Read this before `on`.** Nothing here is decided; each line says what would avoid it.
 
-Measured against what such a turn can do today. In the turns of the other home admin of the first household there was up to now, by names of programs: `ssh` in 16 of 52 turns, `curl` on another machine in 9,
-programs of her own (mostly in `~/alice-tools`) in about 15, jobs in 4; the calendar program in none.
+Measured against what such a turn can do without the room.
 
 **A. Stops, unless the owner says yes each time (`ask-owner`) or somebody builds a step**
 
@@ -99,7 +98,7 @@ programs of her own (mostly in `~/alice-tools`) in about 15, jobs in 4; the cale
 | A14 | Reading Alice's logs, settings, thoughts and unsorted notes ("why didn't you answer me?") | a step that says how the last turns of that person went |
 | A15 | Seeing or steering a job the owner has started ("how far is it?") | a step that shows names and age only |
 | A16 | Files the owner has sent, and any file on the machine that isn't in the room ("the picture he sent yesterday") | a ring for files that are sent; the owner's Alice puts it in the room |
-| A17 | Reading the notes as files, for nearly all of them: 13 of 7,687 say who may know them. `search_notes` and `read_memory` still find the old ones, `read_memory` shows at most 4,000 characters | give the old notes a ring, or decide that home admins may see notes without one |
+| A17 | Reading the notes as files, for every note that doesn't say who may know it, and that is nearly all the old ones. `search_notes` and `read_memory` still find the old ones, `read_memory` shows at most 4,000 characters | give the old notes a ring, or decide that home admins may see notes without one |
 | A18 | A browser: screenshots, filling in a page, sites with a sign-in | a step that opens a page outside of the room and gives back a picture and the text |
 | A19 | Programs that listen or talk over a local socket: a test server, a preview, `tmux`, Python's process pools | the room could be given a network of its own; that needs more rights for the container |
 | A20 | Making a script a program (`chmod +x` says it worked and does nothing), changing owners and dates of files | run it with `bash x.sh`. The guard outside could do it for files in the work folder |
