@@ -130,6 +130,7 @@ def build(
     private_note: Callable[[dict[str, Any]], Optional[str]] = lambda given: None,
     current_acl: Optional[messaging.CurrentACL] = None,
     reply_to: Optional[messaging.ReplyTo] = None,
+    open_files: Optional[messaging.OpenFiles] = None,
     may_see_notes: Optional[search_notes.MaySeeNotes] = None,
     is_private: search_notes.IsPrivate = lambda: False,
     notes_found: Callable[[Iterable[str]], None] = lambda paths: None,
@@ -192,6 +193,7 @@ def build(
                 reactor=reactor,
                 current_acl=current_acl,
                 reply_to=reply_to,
+                open_files=open_files,
             )
         )
     if worker_steer is not None and worker_lister is not None:

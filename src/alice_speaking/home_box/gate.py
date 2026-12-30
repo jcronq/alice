@@ -112,6 +112,8 @@ class Room:
         tool, given = input_data.get("tool_name") or "", input_data.get("tool_input")
         if tool in ("Agent", "Task") or tool == "Bash" and isinstance(given, dict) and given.get("run_in_background"):
             return said("Not done: a job can't start another. Do it in this one, in the foreground.")
+        if tool.startswith("mcp__"):
+            return said("Not done: a job has none of these. Put what somebody should hear into your report.")
         return await self.judge(tool, given) or {}
 
     def over(self) -> None:

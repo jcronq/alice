@@ -1118,6 +1118,7 @@ class SpeakingDaemon:
             private_note=self._private_note,
             current_acl=lambda: self._current_group_acl,
             reply_to=lambda: self._current_reply_channel,
+            open_files=self._files_to_send,
             may_see_notes=self._may_see_notes,
             is_private=lambda: self._calls.wordless_turn,
             notes_found=lambda paths: self.privacy.notes_found(paths),
@@ -1218,6 +1219,7 @@ class SpeakingDaemon:
                 sender=self._send_message,
                 current_acl=lambda: self._current_group_acl,
                 reply_to=lambda: self._current_reply_channel,
+                open_files=self._files_to_send,
             ),
             # Plan-pi Phase C: kernel cwd swaps to the per-hemisphere
             # rendered skills dir; the agent retains read access to
@@ -2966,6 +2968,15 @@ class SpeakingDaemon:
         box.compare(whose, tool, given, self)
         return None
 
+    async def _files_to_send(self, paths: list[str]) -> list[str]:
+        """What she attaches in a turn that isn't the owner's has to be in the closed room."""
+        whose = getattr(self, "_turn_whose", None)
+        if whose is None or whose.free or not self._box_on:
+            return paths
+        if self._turn_room is None:
+            raise PermissionError("no file can be sent from this turn")
+        return await self.home_box.out_of(self._turn_room, paths)
+
     async def _room_for_job(self, handle: str, noted: Any) -> Any:
         """A job may do what the turn may that began it, in a room of its own. ``None``: it was begun in one of the owner's, or in nobody's."""
         whose = getattr(self, "_turn_whose", None)
@@ -4069,8 +4080,6 @@ class SpeakingDaemon:
             if refused := _from_a_fork(self, "a message", self.forks.who(to) if isinstance(to, ChannelRef) else "",
                                        text + "".join(f"\n(with the file {a})" for a in attachments or [])):
                 raise refused
-        if attachments and getattr(self, "_turn_room", None) is not None:
-            attachments = await self.home_box.out_of(self._turn_room, attachments)
         calls = getattr(self, "_calls", None)
         if calls is not None and calls.minutes.writing is not None:
             await calls.minutes.send(self, recipient, text, attachments)
