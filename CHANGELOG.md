@@ -11,6 +11,9 @@ features, and the first one when an update needs real work from you.
 
 ### Safer
 
+- **Films, series and books for people who only talk with her.** With the lock for direct messages on, somebody you name can still look up and
+  add a film or a series, and have a book sent to their own reading device: three a day, nothing else, and you get one line in the evening.
+  Off until you write `speaking.media` and name them under `speaking.other_people.allow`. See `docs/components/media_wishes.md`.
 - **A personal note is shown only to whoever told it.** Alice's lookups now ask who will read the answer. You and the people in `private_principals` share the
   notes that concern the house; what one of you told her for themselves alone is used only for them. Old notes, which don't say whose they are, are
   found as before. Who counts as what: `people_rings` in the settings. The index of the notes is built again on the first start, which takes

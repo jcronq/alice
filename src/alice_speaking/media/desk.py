@@ -186,7 +186,7 @@ class Desk:
             raise No("I can't keep track of wishes right now. The owner has to look at it")
         now = self._clock()
         self._offers = {k: o for k, o in self._offers.items() if now - o["at"] < OFFER_S}
-        self.wishes = [w for w in self.wishes if w.open or now - w.at < WATCH_S]
+        self.wishes = [w for w in self.wishes if w.open or now - w.since < WATCH_S]
         self._folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = self._path.with_suffix(".tmp")
         tmp.unlink(missing_ok=True)
