@@ -111,6 +111,38 @@ def link_jobs(rows: Iterable[dict[str, Any]], *, guess: bool) -> dict[str, str]:
     return links
 
 
+def make_neutral(tasks_root: pathlib.Path, tool_use_id: str, name: str, *, start_log: pathlib.Path = START_LOG) -> bool:
+    """The hook's task for this tool call, and its row in the log, get ``name`` instead of what the job
+    was called: it was begun in a private conversation. ``False``: the hook hasn't written its row yet."""
+    try:
+        with start_log.open("r+b") as fh:
+            at, found = 0, None
+            for line in fh:
+                if tool_use_id.encode() in line:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        row = {}
+                    if row.get("tool_call_id") == tool_use_id and row.get("task_id") and not row.get("handle"):
+                        found = at, len(line), row
+                at += len(line)
+            if found is None:
+                return False
+            at, size, row = found
+            row |= {"tags": [JOB_TAG], "description": name, "title": name}
+            new = json.dumps(row).encode()
+            if len(new) >= size:                 # it had a shorter name than that
+                new = json.dumps(row | {"tags": [], "description": "", "title": ""}).encode()
+            # In place and of the same length: others append to this file meanwhile.
+            if len(new) < size:                  # else there was no name to take out
+                fh.seek(at)
+                fh.write(new.ljust(size - 1) + b"\n")
+    except FileNotFoundError:
+        return False
+    TaskStore(tasks_root).rename(str(row["task_id"]), name, tags=[JOB_TAG])
+    return True
+
+
 def open_job_tasks(store: TaskStore) -> list[dict[str, Any]]:
     return [
         t for t in store.list(tag=JOB_TAG)

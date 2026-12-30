@@ -16,8 +16,9 @@ private about it must not be found anywhere a careful call leaves nothing privat
   to her when a turn of hers needs them, over ``bridge.sock`` (:meth:`Private.words`);
 * the event log, the working status and the trace get no words (:class:`Quiet`);
 * a finished job of hers starts careful, under a neutral name;
-* a note, or a message in the console, that copies something private is refused
-  (:meth:`Private.refuse`). Retelling in other words isn't caught by that;
+* nothing of it is noted, in whatever words, unless they ask for it (:mod:`.private_notes`);
+* a message in the console that copies something private is refused (:meth:`Private.refuse`).
+  Retelling in other words isn't caught by that;
 * once the call is careful again, sentences that copy something private are taken out of what
   she wants said and of the page.
 """
@@ -29,6 +30,7 @@ import json
 import logging
 import re
 import time
+from collections import deque
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from core import secret_net
@@ -50,6 +52,9 @@ JOB = "something from a phone call"
 #: So many runs of words are kept in memory, the newest.
 MAX_RUNS = 200_000
 MAX_TEXT = 100_000
+MAX_SENTENCES = 2000
+#: Without the console's note of when a call began, what comes so long after a private turn belongs to it.
+LATER_S = 3600.0
 OFF_TRIES = 3
 OFF_WAIT_S = 1.0
 #: The console may be restarting: waits before each try to reach it.
@@ -83,7 +88,7 @@ _NOTES = frozenset({
 _WRITES = re.compile(r"\bstatus-\w+|\bwaiting-ask\b|\btask\b|inner/|soul/|memory/")
 _REFUSED = (
     "Blocked: this copies something private from the phone call, and it would stand where a careful call "
-    "leaves nothing. Leave it out, or note only what they said themselves. What they should have in "
+    "leaves nothing. Leave it out. What they should have in "
     "writing goes to them with send_message, in their own Signal chat."
 )
 
@@ -126,6 +131,11 @@ class Private:
         self._calls = calls
         self._hers: dict[str, None] = {}       # what she read, wrote and said in private turns
         self._theirs: dict[str, None] = {}     # what was said to her in them
+        #: The last things they said, as words with single spaces: is a sentence really theirs?
+        self._sentences: deque[str] = deque(maxlen=MAX_SENTENCES)
+        #: Person → when they last had a private turn; channel → when it last went quiet.
+        self._was: dict[str, float] = {}
+        self._quiet: dict[tuple[str, str], float] = {}
 
     # -- the switch ----------------------------------------------------------
 
@@ -182,10 +192,39 @@ class Private:
 
     def keep(self, text: Any, *, theirs: bool = False) -> None:
         """Something of a private turn. In memory only."""
+        if theirs:
+            self.heard(text)
         runs = self._theirs if theirs else self._hers
         runs.update(dict.fromkeys(_runs(str(text or "")[:MAX_TEXT])))
         for old in list(runs)[:max(0, len(runs) - MAX_RUNS)]:
             del runs[old]
+
+    def heard(self, text: Any) -> None:
+        """They have said this, in private or not. In memory only."""
+        if words := _spoken(text):
+            self._sentences.append(words)
+
+    def said(self, sentence: str, also: Iterable[str] = ()) -> bool:
+        """Have they said that, word for word? ``also``: what has come into the running turn."""
+        words = _spoken(sentence)
+        return bool(words) and any(words in s for s in (*self._sentences, *map(_spoken, also)))
+
+    def was(self, person: str) -> None:
+        """This person has a private turn now, or she has just been told of one."""
+        self._was[person] = time.time()
+
+    def same_call(self, person: str) -> bool:
+        """Was the call that this person is on, or has just ended, private at some time?"""
+        was = self._was.get(person)
+        if was is None:
+            return False
+        began = [t for t in (_began(p, person) for p in self._calls._folder.glob("talk-*.json")) if t is not None]
+        return was >= (max(began) if began else time.time() - LATER_S)
+
+    def went_quiet(self, person: Optional[str], channel: tuple[str, str]) -> bool:
+        """This conversation has gone quiet: has the person had a private turn since the last time it did?"""
+        before, self._quiet[channel] = self._quiet.get(channel, 0.0), time.time()
+        return self._was.get(person or "", 0.0) > before
 
     async def words(self, **what: Any) -> Optional[dict[str, Any]]:
         """What was said in private: of the message from ``at``, or on ``calls``. The console has it.
@@ -226,10 +265,26 @@ class Private:
 
     def refuse(self, tool: str, given: Any) -> str:
         """Why this tool call may not go ahead in a turn that knows something private, or ""."""
-        if not self._calls.wordless_turn:
-            return ""
-        text = noted_text(tool, given)
-        return _REFUSED if (self._hers.keys() - self._theirs.keys()) & set(_runs(text)) else ""
+        copied = set(_runs(noted_text(tool, given)))
+        return _REFUSED if (self._hers.keys() - self._theirs.keys()) & copied else ""
+
+    def refuse_copy(self, tool: str, given: Any) -> str:
+        """…in a turn about something else that has the record of a private call in its prompt. There, what
+        they said themselves isn't copied into a note either."""
+        return _REFUSED if self.runs() & set(_runs(noted_text(tool, given))) else ""
+
+
+def _spoken(text: Any) -> str:
+    words = re.findall(r"\w+", str(text or "")[:MAX_TEXT].lower())
+    return f" {' '.join(words)} " if words else ""
+
+
+def _began(path: Any, person: str) -> Optional[float]:
+    try:
+        doc = json.loads(path.read_text())
+        return float(doc["began"]) if doc.get("person") == person else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def noted_text(tool: str, given: Any) -> str:

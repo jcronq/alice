@@ -75,6 +75,8 @@ class CallAnswer(NullHandler):
         #: She is told something private, though the turn isn't a private one: the call is over,
         #: or somebody has come in since it was said.
         self.discreet = False
+        #: She is told nothing private, but this call was at some time: nothing is noted (:mod:`.private_notes`).
+        self.unnoted = False
         #: What they said in private on a call that is careful now (instead of ``real``).
         self.theirs: dict[str, Any] = {}
         #: Where the words go for which the chat shows ``SAID``: id of the row, text.

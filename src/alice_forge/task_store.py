@@ -728,6 +728,15 @@ class TaskStore:
             self._rewrite_index_replacing(record)
         return record
 
+    def rename(self, task_id: str, title: str, *, tags: Iterable[str]) -> TaskRecord:
+        """Another title and other tags, and no trace of the old ones: neither is in the transitions."""
+        with self._locked():
+            record = self.load(task_id)
+            record.title, record.tags = title, sorted(set(tags))
+            self._atomic_write_text(self._task_dir(task_id) / "task.yaml", self._yaml_dump(record.to_yaml_dict()))
+            self._rewrite_index_replacing(record)
+        return record
+
     def close(
         self,
         task_id: str,

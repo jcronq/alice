@@ -158,6 +158,7 @@ from .transports.modern_mud import (
 from .transports.viewer_chat import ViewerChatEvent
 from . import context_rewind
 from . import note_owner as note_owner_module
+from . import private_notes as private_notes_module
 from . import other_people as other_people_module
 from . import soul as soul_module
 from .transports.ws import resolve_token as resolve_ws_token
@@ -1042,6 +1043,7 @@ class SpeakingDaemon:
                 else None
             ),
             note_fields=lambda: self.noted.now(),
+            private_note=self._private_note,
             current_acl=lambda: self._current_group_acl,
             reply_to=lambda: self._current_reply_channel,
             may_see_notes=self._may_see_notes,
@@ -1054,6 +1056,12 @@ class SpeakingDaemon:
             answer_in_chat=self._answer_in_chat if self._others_locked else None,
             refuses=self._refuse_for_other if self._others_locked else None,
         )
+
+    def _private_note(self, given: dict[str, Any]) -> Optional[str]:
+        """May ``append_note`` write this? As :func:`.private_notes.check` says; not every harness has a gate before it."""
+        why = private_notes_module.check(self, "append_note", given)
+        private_notes_module.told(self, "append_note", given, why)
+        return why
 
     def _hooks(self) -> dict[str, list[HookMatcher]]:
         # Native Task interception via PreToolUse hook. The hook
@@ -1245,6 +1253,7 @@ class SpeakingDaemon:
         owners = getattr(self, "noted", None)
         if owners is not None:
             owners.begin(turn_id)
+        private_notes_module.began(self)
         # A live (non-silent) kernel run is what a Send-now chat correction
         # may be injected into — any turn kind, incl. a background-task
         # completion with no channel; never compaction / idle flush.
@@ -2659,9 +2668,18 @@ class SpeakingDaemon:
             refusal = note_owner_module.refuse_widening(
                 self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
             )
-        if not refusal and _knows_private(self):
+        # Nothing private is noted, unless they ask for it ("": they have).
+        noting = None if refusal else private_notes_module.check(
+            self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
+        )
+        if noting:
+            private_notes_module.told(self, tool_name, input_data.get("tool_input"), noting)
+            refusal = noting
+        if not refusal and noting is None and private_notes_module.knows(self):
             refusal = self._calls.private.refuse(tool_name, input_data.get("tool_input"))
-        if not refusal and getattr(self, "_text_talks", None) is not None:
+        if not refusal and noting is None and getattr(getattr(self, "forks", None), "told_private", False) is True:
+            refusal = self._calls.private.refuse_copy(tool_name, input_data.get("tool_input"))
+        if not refusal and noting is None and getattr(self, "_text_talks", None) is not None:
             refusal = self._text_talks.refuse(tool_name, input_data.get("tool_input"))
         if not refusal and getattr(self, "_turn_other", None) is not None:
             refusal = self._refuse_for_other(
@@ -2774,7 +2792,7 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
-        private = _knows_private(self)
+        private = private_notes_module.knows(self)
         if private:
             # Its end is a turn of its own, when the call may long be careful or over.
             description, may_look_up, may_search = self._calls.private_job, False, False
@@ -3035,7 +3053,7 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
-        private = _knows_private(self)
+        private = private_notes_module.knows(self)
         if private:
             # Its end is a turn of its own, when the call may long be careful or over.
             description, may_look_up, may_search = self._calls.private_job, False, False
@@ -3123,6 +3141,8 @@ class SpeakingDaemon:
         except Exception:  # noqa: BLE001 — never block dispatch on steering
             log.exception("bg-inbox open failed for %s; unsteerable", handle)
             steerable = False
+        if private and tool_use_id:
+            private_notes_module.hide_task(self, tool_use_id, description)
         started_wall = time.time()
         subagent_meta = getattr(self, "_subagent_meta", None)
         if subagent_meta is not None:
@@ -3271,6 +3291,12 @@ class SpeakingDaemon:
                         **(sub_hooks or {}),
                         "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
                                        HookMatcher(matcher=None, hooks=[self._make_other_gate(other)])],
+                    }
+                if private:
+                    sub_hooks = {
+                        **(sub_hooks or {}),
+                        "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
+                                       HookMatcher(matcher=None, hooks=[private_notes_module.job_gate(self)])],
                     }
                 sub_spec = KernelSpec(
                     model=self._worker_model(),

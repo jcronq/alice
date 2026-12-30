@@ -411,6 +411,7 @@ class Calls:
                 real = await self.private.words(person=who.id, at=message_at)
                 a.real, a.lost = (real or {}).get("real") or {}, not (real or {}).get("real")
                 self.private.keep_real(a.real)
+        a.unnoted = who is not None and (a.was_private or self.private.same_call(who.id))
         self._answering = a
         self._see_through(a, thread)
         if self.taken_over(message_at):        # just now

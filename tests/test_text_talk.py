@@ -16,7 +16,7 @@ import pytest
 
 pytest.importorskip("alice_speaking")
 
-from alice_speaking import call_private, soul, text_talk  # noqa: E402
+from alice_speaking import call_private, private_notes, soul, text_talk  # noqa: E402
 from alice_speaking import turn_runner as turn_runner_module  # noqa: E402
 from alice_speaking.call_answer import CallAnswer  # noqa: E402
 from alice_speaking.transports.base import DaemonContext  # noqa: E402
@@ -559,9 +559,9 @@ def test_what_was_shown_and_what_wasnt():
 @pytest.mark.parametrize("tool, given, ok", [
     ("mcp__alice__append_note", {"text": "He said the spare key hangs behind the blue marzipan barrel"}, False),
     ("mcp__alice__append_note", {"text": "please water the seven tall plants on Sunday, he says"}, False),
-    ("mcp__alice__append_note", {"text": "Plants: Sunday."}, True),
     ("Write", {"file_path": "/x.md", "content": SECRET}, False),
     ("Bash", {"command": f"status-chat '{SECRET}'"}, False),
+    ("Bash", {"command": "status-chat 'Plants: Sunday.'"}, True),
     ("Bash", {"command": "ls"}, True),
     ("mcp__alice__send_message", {"recipient": "owner", "message": SECRET}, True)])
 @pytest.mark.parametrize("when", ["during", "after"])
@@ -587,6 +587,23 @@ def test_she_cant_copy_it_into_notes_now_or_later(whole, tool, given, ok, when):
             assert verdict == [ok]
             # Whose the notes of the turn are is known. It makes none by itself.
             assert not list((h.alice.cfg.mind_dir / "inner").rglob("notes/*")) and h.alice.noted._spoke == {}
+
+    run(go())
+
+
+def test_nothing_of_it_is_noted_in_whatever_words(whole):
+    async def go():
+        async with whole() as h:
+            async def act(_on, _k):
+                for tool, given in (("mcp__alice__append_note", {"content": "Plants: Sunday."}), ("Skill", {"skill": "log-meal"})):
+                    out = await h.alice._pretooluse_hook({"tool_name": tool, "tool_input": given}, "t", None)
+                    seen.append(out["hookSpecificOutput"]["permissionDecisionReason"])
+
+            seen = []
+            h.acts = [act]
+            await opened(h)
+            await until(lambda: len(seen) == 2)
+            assert set(seen) == {private_notes.REFUSED}
 
     run(go())
 

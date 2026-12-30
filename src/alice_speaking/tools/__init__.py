@@ -124,6 +124,7 @@ def build(
     worker_lister: Optional[workers.ListCallable] = None,
     note_principal: Optional[Callable[[], Optional[str]]] = None,
     note_fields: Callable[[], NoteFields] = lambda: NOBODY_KNOWS,
+    private_note: Callable[[dict[str, Any]], Optional[str]] = lambda given: None,
     current_acl: Optional[messaging.CurrentACL] = None,
     reply_to: Optional[messaging.ReplyTo] = None,
     may_see_notes: Optional[search_notes.MaySeeNotes] = None,
@@ -165,7 +166,8 @@ def build(
     if personae is None:
         personae = placeholder_personae()
     tool_list: list[Any] = [
-        *inner.build(cfg, personae=personae, note_principal=note_principal, note_fields=note_fields),
+        *inner.build(cfg, personae=personae, note_principal=note_principal, note_fields=note_fields,
+                     private_note=private_note),
         *memory.build(cfg, personae=personae, is_private=is_private),
         *config_tools.build(cfg, personae=personae),
         *fs.build(cfg, personae=personae),

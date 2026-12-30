@@ -477,6 +477,9 @@ class Forks:
         for line in self.said.by(fork.handle):
             line.known.add(MAIN)
         person = self._person(fork)
+        if is_private(fork):
+            self._d._calls.private.keep(fork.words)
+            self._d._calls.private.was(person)
         audience = getattr(fork.event, "audience", None)
         if fork.group is not None:
             readers = "It came from a group chat; what is said in private stays out of there."
@@ -499,6 +502,11 @@ class Forks:
             late=fork.late,
             readers=readers,
         ).strip()
+
+    @property
+    def told_private(self) -> bool:
+        """Has the running main turn a private record in its prompt?"""
+        return any(map(is_private, self._taken))
 
     def turn_over(self, ok: bool) -> None:
         """The main turn is over. ``ok``: its prompt is in the session now."""
@@ -529,7 +537,8 @@ class Forks:
             end = "Do they still need to hear what was held back? Then send it to them now, by name. Else answer only: noted."
         other = functools.reduce(other_people.joined, map(self.other, self._records), None)
         turn_id = uuid.uuid4().hex[:12]
-        note_owner.expect(ctx, turn_id, functools.reduce(note_owner.together, map(self.noted, self._records)))
+        note_owner.expect(ctx, turn_id, functools.reduce(note_owner.together, map(self.noted, self._records)),
+                          private=any(map(is_private, self._records)))
         text = "\n\n".join(self._take(f) for f in list(self._records))
         kind, ctx._current_turn_kind = ctx._current_turn_kind, "fork_record"
         try:
@@ -708,6 +717,11 @@ class _Sent:
 
     def __str__(self) -> str:
         return self.line
+
+
+def is_private(fork: Fork) -> bool:
+    """Is its record about something that was said in private?"""
+    return getattr(fork, "private", False) is True or getattr(fork.event, "description", "") in PRIVATE_JOBS
 
 
 def _may_fork(event: Any) -> bool:
