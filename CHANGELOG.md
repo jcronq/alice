@@ -11,6 +11,9 @@ features, and the first one when an update needs real work from you.
 
 ### Safer
 
+- **One record for each person** (off): who somebody is on Signal, in the console, on a call or by voice, what they may
+  know and what they may do, in one file that only the owner changes. Nothing changes until you make that file and switch it on; `bin/alice-people`
+  shows what it would hold from your present lists. See `docs/components/people.md`.
 - **A personal note is shown only to whoever told it.** Alice's lookups now ask who will read the answer. You and the people in `private_principals` share the
   notes that concern the house; what one of you told her for themselves alone is used only for them. Old notes, which don't say whose they are, are
   found as before. Who counts as what: `people_rings` in the settings. The index of the notes is built again on the first start, which takes

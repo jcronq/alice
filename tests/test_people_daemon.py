@@ -194,7 +194,7 @@ def test_she_can_read_the_file_and_not_write_it(turn, tool, given, refused):  # 
     # In the owner's own turn too, and in a job.
     for hook in (d._pretooluse_hook, d._job_pretooluse_hook):
         got = asyncio.run(hook(call, "t", None))
-        assert ("by the owner alone" in json.dumps(got)) is refused
+        assert ("never from here" in json.dumps(got)) is refused
 
 
 def test_in_a_group_only_the_owner_of_the_record_starts_something(turn, people_in):  # noqa: F811

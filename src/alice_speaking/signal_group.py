@@ -598,7 +598,7 @@ def owner_principal_id(address_book, owner_name: Optional[str]) -> Optional[str]
     rec = address_book.lookup_by_id(owner_name) if owner_name else None
     old = rec.id if rec is not None else None
     people = getattr(address_book, "people", None)
-    return people.settle("the owner", old, lambda: people.record.owner or None, None) if people is not None else old
+    return people.settle("whose household it is", old, lambda: people.record.owner or None, None) if people is not None else old
 
 
 def is_owner_source(

@@ -267,7 +267,7 @@ def refuse_people_file(ctx: Any, tool: str, given: Any, cwd: Optional[str] = Non
     folder = os.path.realpath(people_file.file_in(mind).parent)
     for key in _PATH_KEYS:
         if isinstance(raw := given.get(key), str) and any(_inside(p, folder) for p in _real(raw, cwd) or ()):
-            return ("Blocked: who may do what is changed by the owner alone, in the console after a fresh sign-in. "
+            return ("Blocked: who may do what is changed in the console after a fresh sign-in, never from here. "
                     "You can read it. Tell them what you would change.")
     return ""
 

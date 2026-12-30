@@ -332,7 +332,7 @@ def owner_names(mind: pathlib.Path) -> frozenset[str]:
     except (OSError, yaml.YAMLError, AttributeError):
         pass
     owner = record.record.people.get(record.record.owner)
-    return record.settle("the owner's names", frozenset(names), lambda: frozenset({owner.id, owner.name.lower()}), frozenset())
+    return record.settle("who isn't named in notes", frozenset(names), lambda: frozenset({owner.id, owner.name.lower()}), frozenset())
 
 
 _SOMEBODY = "somebody unknown"
