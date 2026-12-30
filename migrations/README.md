@@ -15,6 +15,12 @@ def migrate(ctx):
     ctx.add_settings({"NEW_KEY": "value"}, "What it is for")
 ```
 
+If a release changes what a setting means when it isn't there, say in the
+owner's file what it meant before: `ctx.write_down("config/model.yml",
+"thinking", "enabled", True)`. It never changes a value that is there. A new
+install has to have the new value written out from the start, or its first update
+takes it for an old one.
+
 Rules:
 
 - Use only the methods on `ctx`. They save the old content first, so a failed

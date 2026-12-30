@@ -25,12 +25,6 @@ def _err(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": f"error: {text}"}], "isError": True}
 
 
-OWNERS_SWITCH = (
-    "thinking and memory are switched on and off only by the owner: in the console under "
-    "Config → Background, or with `alice-parts` on the computer you run on. Tell them where it is."
-)
-
-
 def _switches_a_part(patch: dict[str, Any]) -> bool:
     return any(
         block in patch and (not isinstance(patch[block], dict) or "enabled" in patch[block])
@@ -75,7 +69,7 @@ def build(cfg: Config, *, personae: Personae | None = None) -> list[SdkMcpTool[A
             f"a JSON string in `patch`. Changes take effect on {agent}'s next turn "
             f"for hot-reloadable fields (model, quiet_hours, allowed_tools); "
             f"other fields may require a daemon restart. Thinking and memory aren't "
-            f"switched here: only the owner does that, in the console under Config → Background."
+            f"switched here: only {p.user.name} does that, in the console under Config → Background."
         ),
         input_schema={"patch": str, "reason": str},
     )
@@ -90,7 +84,10 @@ def build(cfg: Config, *, personae: Personae | None = None) -> list[SdkMcpTool[A
         if not isinstance(patch, dict):
             return _err("patch must be a JSON object")
         if _switches_a_part(patch):
-            return _err(OWNERS_SWITCH)
+            return _err(
+                f"only {p.user.name} switches thinking and memory on and off: in the console under "
+                f"Config → Background, or with `alice-parts` on the computer you run on. Say where it is."
+            )
 
         current: dict[str, Any] = {}
         if config_path.is_file():

@@ -66,7 +66,7 @@
       <button class="menu-item tab" role="menuitem" data-tab="model-notes" data-owner-only>Model notes <span class="dim">what we've tried</span></button>
       <button class="menu-item menu-chat-only" role="menuitem" id="clearChatBtn">Clear chat view <span class="dim">hide older messages</span></button>
       <div class="menu-label" data-owner-only>System</div>
-      <button class="menu-item tab" role="menuitem" data-tab="config">Config <span class="dim">models · providers · voice</span></button>
+      <button class="menu-item tab" role="menuitem" data-tab="config">Config <span class="dim">models · background · voice</span></button>
       <button class="menu-item tab" role="menuitem" data-tab="services">Services <span class="dim">s6 state</span></button>
       <button class="menu-item tab" role="menuitem" data-tab="inference">Inference <span class="dim">llama-server live</span></button>
       <button class="menu-item tab" role="menuitem" data-tab="models">Models <span class="dim">LiteLLM</span></button>
@@ -111,6 +111,9 @@
         <button class="config-section-btn active" data-section="models">
           Models <span class="dim">· model.yml</span>
         </button>
+        <button class="config-section-btn" data-section="parts">
+          Background <span class="dim">· thinking, memory</span>
+        </button>
         <button class="config-section-btn" data-section="providers">
           Providers <span class="dim">· pi-models.json</span>
         </button>
@@ -139,6 +142,17 @@
             <pre class="raw-view" id="modelsRaw"></pre>
           </details>
         </div>
+      </section>
+
+      <!-- BACKGROUND: thinking and memory, a switch each (backend/parts_page.py) -->
+      <section class="config-section" data-section="parts">
+        <header class="config-section-head">
+          <div>
+            <h2>What Alice does in the background</h2>
+            <p class="muted">A switch takes effect within a minute. Nothing is restarted.</p>
+          </div>
+        </header>
+        <div id="partsList" class="parts"></div>
       </section>
 
       <!-- PROVIDERS (pi-models.json) -->

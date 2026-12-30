@@ -60,6 +60,18 @@ Rules:
   relevant memory file.
 - When you learn a lesson — save it as a feedback memory.
 
+## Thinking and memory: the owner's switches
+
+Two parts of me work in the background. **Memory** files my notes; it is on
+unless switched off, and uses no model. **Thinking** is me thinking by myself; it
+runs only if it was switched on, and uses the subscription also when nobody talks
+to me. If someone asks, or wonders why I don't come up with things by myself, I
+say what it does and costs and where the switch is: in the web console under
+Config → Background, or `alice-parts thinking on` on the computer I run on.
+
+I never flip them myself, whoever asks in a chat: not with a tool, a command or
+by editing `config/model.yml` or `config/alice.config.json`.
+
 ## Skills
 
 For recurring workflows I use Claude Code skills in `.claude/skills/`. Each

@@ -368,7 +368,7 @@ SAYS = {"off": "off", "starting": "on, starting", "running": "on, running", "fai
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    ap = argparse.ArgumentParser(prog="alice-parts", description="Switch Alice's thinking and memory on or off.")
+    ap = argparse.ArgumentParser(prog="alice-parts", description="Switch her thinking and memory on or off.")
     ap.add_argument("part", nargs="?", choices=PARTS)
     ap.add_argument("to", nargs="?", choices=("on", "off"))
     ap.add_argument("--mind", type=Path, default=os.environ.get("ALICE_MIND"), help=argparse.SUPPRESS)
@@ -377,7 +377,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--as-before", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.mind is None:
-        ap.error("where is Alice's mind? Set ALICE_MIND")
+        ap.error("where is her mind? Set ALICE_MIND")
     if args.is_on:
         return 0 if is_on(args.mind, args.part) else 3
     try:
@@ -385,7 +385,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             as_before(args.mind)
         elif args.to:
             switch(args.mind, args.part, args.to == "on")
-            print({"thinking on": "Thinking is on. It begins within a few minutes, and uses your subscription also when you aren't talking to Alice.",
+            print({"thinking on": "Thinking is on. It begins within a few minutes, and uses your subscription also when you aren't talking to her.",
                    "thinking off": "Thinking is off. A thought that has begun is finished first.",
                    "memory on": "Memory is on. Notes that waited are filed within a few minutes.",
                    "memory off": "Memory is off. New notes aren't filed until you switch it on again; they are kept until then.",

@@ -7,7 +7,38 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
-## 0.43.0 - 2026-12-29
+## 0.43.1 - not released yet
+
+### What's new
+
+- **Thinking is off in a new install, and yours to switch on.** It uses the subscription also when nobody is talking
+  to Alice, about 230 times a day. Memory, which files her notes, stays on: it uses no AI model.
+- **Two switches**, for thinking and for memory: in the web console under Config → Background, or with `alice-parts`.
+  Each says what it does, what it costs and how it is. They take effect within a minute, without a restart.
+
+### Fixed
+
+- **Memory no longer uses up your subscription by the back door.** It woke Alice for a report about its tidying, up to 48 times
+  a day, and for every note of a kind it didn't know. Each time was as dear as an answer to you. On a simulated day with
+  100 notes that was 78 times; now it is 4.
+- **Notes of every kind are found again.** About a third of what Alice noted down, decisions for example, was put aside
+  instead of filed, and her lookup didn't find it.
+- **Notes that waited keep their date** when they are filed later.
+- **Switched off is no longer reported as broken**: not by the alarm about unfiled notes, nor by the nightly check.
+
+### What changes for you
+
+- Nothing is switched on or off by the update. What ran without your having said so is now written down in
+  `config/model.yml` and `config/alice.config.json`. `alice-update --rollback` puts both files back.
+
+### What you have to do
+
+Nothing. If thinking uses more of your subscription than you like, there is now a switch.
+
+If you follow `master` instead of releases: write `enabled: true` below `thinking:` in `config/model.yml`, or run
+`alice-parts thinking on`, if you want to keep it.
+
+## 0.43.0 - 2026-12-30
 
 Everything since 0.42.0, which came out in May 2026.
 

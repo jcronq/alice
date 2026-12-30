@@ -14,10 +14,40 @@ After changing `alice.env`, restart her: `alice-down --rm && alice-up`.
 | **Models on your own hardware** | List them in `sandbox/litellm/config.yaml`; the ones in there now are examples from the author's network. Then point `config/model.yml` at them |
 | **Your own app talking to her** | Set a long random `ALICE_WS_GATEWAY_TOKEN`; she then listens on port 8765 |
 | **Another Alice or agent talking to her** | `ALICE_A2A_ENABLED=true` and `config/a2a-peers.yaml` |
+| **Thinking by herself** | One switch. See below |
 | **Soul pages: how she is with whom** | See below |
 | **Status page** | See below |
 | **Web console with chat and voice** | See below |
 | **Phone calls with her on Signal** | See below |
+
+## Thinking and memory
+
+Two parts of Alice work in the background.
+
+| | Thinking | Memory |
+|---|---|---|
+| What it does | She thinks by herself: goes over what she knows, follows up ideas, and tells you what she found | Files what she notes down, so that she finds it again, and keeps the notes tidy |
+| In a new install | **Off** | **On** |
+| What it costs | Your subscription, **also when you aren't talking to her**. About 230 runs a day; at list prices that was some 185 dollars a day with Sonnet on the author's install in April 2026 | Nothing from your subscription: it uses no AI model. A moment of computing every half hour |
+| Without it | She answers, works and remembers as before | New notes aren't filed until you switch it on again. They wait in `inner/notes`, and nothing is lost, but she doesn't find them when she looks something up |
+
+Switch them in the web console under **Config → Background**, if you have it, or on
+the computer she runs on:
+
+```bash
+alice-parts                 # how they are
+alice-parts thinking on
+alice-parts thinking off
+alice-parts memory off
+```
+
+It takes effect within a minute, without a restart. Alice can tell you where the
+switch is, but is told not to use it herself. An install from before 0.43.1 keeps what it had.
+
+Memory does what keeping and finding notes needs. With `"tidying": "full"` under
+`memory_worker` in `config/alice.config.json` it also merges notes with nearly
+the same title, and asks a model of your own (`LITELLM_NARRATOR_MODEL`) what two
+distant notes have in common, at most 48 times a day.
 
 ## Status page
 
