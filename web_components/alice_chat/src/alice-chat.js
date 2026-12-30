@@ -85,6 +85,8 @@
 // Live replies (optional, backend-driven): SSE events
 //   {type:"chat.draft", turn_id, reply_index, text}   whole reply text so far
 //   {type:"chat.draft_cancel", turn_id, reply_index}
+//   {type:"chat.looking", turn_id, on}                conversation mode: a tool has begun
+//                       since her last words; "Still looking." if that takes long
 //   {type:"chat.step", turn_id, tool, phase, detail?}  "working…" label
 //                       (phase "progress": detail = tool status line)
 //   {type:"chat.activity", turn_id, state}            "thinking…" / "writing…"
@@ -284,6 +286,8 @@ import {
   sendNowView,
   composerTyping,
   historyRefreshEvent,
+  STILL_LINES,
+  stillDue,
 } from "./chat-helpers.js";
 import {
   tmInit,
@@ -2556,6 +2560,10 @@ export class AliceChatElement extends HTMLElement {
     if (!payload) return;
     if (payload.type === "alice.activity") { this._onActivity(payload); return; }
     if (payload.type === "chat.draft") { this._onDraft(payload); return; }
+    if (payload.type === "chat.looking") {
+      if (payload.on) this._convLooking(String(payload.turn_id)); else this._convLooked(String(payload.turn_id));
+      return;
+    }
     if (payload.type === "chat.trace") { this._onTraceStep(payload); return; }
     if (payload.type === "chat.draft_cancel") {
       this._dropDraft(draftKey(payload));
@@ -2787,6 +2795,7 @@ export class AliceChatElement extends HTMLElement {
     d.el.classList.toggle("silent", isSilentText(text));
     d.dirty = true;
     this._scheduleDraftPaint();
+    if (!isSilentText(text)) this._convLooked(d.turnId);
     if (this._conv) this._convOnDraft(k, text);
   }
 
@@ -5606,6 +5615,7 @@ export class AliceChatElement extends HTMLElement {
     while (this._speakQ.length && gen === this._speakGen) {
       const item = this._speakQ.shift();
       if (conv && !item.check) conv.playing = item;
+      if (conv) conv.still = !!item.still;
       let url = "";
       try {
         if (!this._conv) this._setVoiceStatus(this._rec ? this._voiceStatus.textContent : "Alice is speaking…");
@@ -5644,7 +5654,7 @@ export class AliceChatElement extends HTMLElement {
           });
         });
       } catch (err) {
-        if (gen === this._speakGen) this._showComposerError(`Couldn't speak the reply (${err.message || err}).`);
+        if (gen === this._speakGen && !item.still) this._showComposerError(`Couldn't speak the reply (${err.message || err}).`);
       } finally {
         if (url) URL.revokeObjectURL(url);
         if (conv && conv.playing === item) { conv.playing = null; conv.said.push(item.text); }
@@ -5697,7 +5707,7 @@ export class AliceChatElement extends HTMLElement {
       c.part = words.slice(0, Math.round(words.length * part)).join(" ");
       this._speakQ.unshift(c.playing);
     }
-    if (c) c.playing = null;
+    if (c) { c.playing = null; c.still = false; }
     if (!hold) { this._fillGen += 1; this._speakQ = []; }
     if (a) {
       try { a.volume = 1; } catch {}
@@ -5749,10 +5759,14 @@ export class AliceChatElement extends HTMLElement {
       unheard: new Map(), stopped: new Set(), playing: null, said: [], part: "", done: new Set(),
       clipRes: new Map(), inflight: 0, idle: 0, metric: null, micPaused: false, note: "",
       lastEndAt: 0, muted: false,
+      // She is looking something up: which turn, how many lines were said about it
+      // (``stills``: in the whole conversation), and when there was last something to hear.
+      looking: null, stills: 0, quietAt: performance.now(), still: false, stillTimer: 0,
       // Streaming STT (word mode): one socket per conversation, one open stream.
       ws: null, wsOpen: false, wantWords: false, stream: null, streamSeq: 0, finals: new Map(),
     };
     this._conv = c;
+    c.stillTimer = setInterval(() => this._convStill(c), 500);
     // Headset mute (AirPods crown / stem) → togglemicrophone, where supported.
     const ms = globalThis.navigator && navigator.mediaSession;
     micSessionBind(ms, () => this._convSetMuted(!(this._conv && this._conv.muted)));
@@ -6088,6 +6102,33 @@ export class AliceChatElement extends HTMLElement {
     return !!(c.playing || this._speakQ.some(i => !i.check) || this._convMidReply());
   }
 
+  // ── she looks something up, and that takes a while ──
+  // "Still looking." is only sound: no row, no part of her answer, and nothing of it
+  // reaches her. It never begins while he is talking, and goes as soon as there is more.
+
+  _convLooking(turn) {
+    const c = this._conv;
+    if (c && c.turnClient.size && !(c.looking && c.looking.turn === turn)) c.looking = {turn, said: 0};
+  }
+
+  // ``turn``: only if it is that one.
+  _convLooked(turn = "") {
+    const c = this._conv;
+    if (!c || !c.looking || (turn && turn !== c.looking.turn)) return;
+    c.looking = null;
+    if (c.still) this._stopSpeaking();
+  }
+
+  _convStill(c) {
+    if (this._conv !== c) return;
+    const now = performance.now();
+    if (this._speakingNow || this._speakQ.length) c.quietAt = now;
+    if (!c.looking || !stillDue(now - c.quietAt, c.looking.said) || !tmCanSpeak(c.tm) || tmHearing(c.tm)) return;
+    c.looking.said += 1;
+    const text = STILL_LINES[c.stills++ % STILL_LINES.length];
+    this._enqueueSpeech(text, {text, check: true, still: true});
+  }
+
   // Nothing came of it: she carries on, with the sentence she was in.
   _convGoOn(c) {
     c.part = "";
@@ -6106,6 +6147,8 @@ export class AliceChatElement extends HTMLElement {
   // He has said more: whatever she was thinking or saying is over. What she has to
   // know about it for the one answer that follows.
   _convOvertake(c) {
+    this._convLooked();
+    c.quietAt = performance.now();
     const about = {before: [...c.unheard.values()]};
     const cutOff = this._convAnswering(c);
     const heard = [...c.said, c.part].filter(Boolean).join(" ");
@@ -6253,6 +6296,7 @@ export class AliceChatElement extends HTMLElement {
     const c = this._conv;
     if (!c) return;
     for (const t of c.timers) clearTimeout(t);
+    clearInterval(c.stillTimer);
     if (c.sounds) c.sounds.close();
     // Never lose a heard utterance on the way out: what's transcribed goes.
     const u = c.tm.utt;
@@ -6561,6 +6605,7 @@ export class AliceChatElement extends HTMLElement {
     this._spoken.add(spokenKey(row));
     if (v === "superseded") { this._convMarkSuperseded(key); return; }
     if (v !== "speak") return;
+    this._convLooked();
     let from = 0;
     if (r) {
       c.replies.delete(key);

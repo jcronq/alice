@@ -105,7 +105,7 @@ TURN_RUNS = [
     "pause_merge", "unfinished", "capture_order", "adds", "adds-iphone", "short_sent", "unknown_sent",
     "inherit", "status_quiet", "barge_user", "barge_user-iphone", "barge_noise", "barge_noise-iphone",
     "clatter", "noise_thinking", "echo_quiet", "echo_quiet-iphone", "squeal_gap", "live_draft",
-    "reply_before_rest", "reply_before_rest-iphone", "baby_cry", "baby_cry-iphone", "end_undo",
+    "reply_before_rest", "reply_before_rest-iphone", "baby_cry", "baby_cry-iphone", "still", "still_over", "end_undo",
 ]
 
 

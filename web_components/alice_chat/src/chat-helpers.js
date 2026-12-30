@@ -2024,3 +2024,14 @@ export function historyRefreshEvent(payload) {
   }
   return payload.section === "chat" || payload.page === "chat";
 }
+
+// Conversation mode: she looks something up and nothing has been said for a while. So long
+// after the last sound, and then after each of these lines; the last pause repeats.
+export const STILL_MS = [8000, 20000, 40000, 60000];
+export const STILL_LINES = ["Still looking.", "I'm still on it.", "This is taking a little longer.",
+  "Still working on it.", "Not done yet, bear with me."];
+
+// Is it time for one? ``said``: how many there were during this lookup.
+export function stillDue(quietMs, said) {
+  return quietMs >= STILL_MS[Math.min(said, STILL_MS.length - 1)];
+}

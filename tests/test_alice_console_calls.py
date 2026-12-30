@@ -1638,6 +1638,55 @@ def test_the_browser_sees_her_answer_grow(house, console):
     run(go())
 
 
+def test_the_browser_is_told_while_she_looks_something_up(house, console):
+    async def go():
+        async with house as h:
+            h.bridge._deps = session.Deps(None, h.log, h._server_ready, live=console._live_answer)
+            early, late = [], []
+            readers = [asyncio.create_task(stream(console, None, early))]
+            r, w = await asyncio.open_unix_connection(str(h.folder / "bridge.sock"))
+            v = Voice(r, w)
+            v.send(op="speak", at="T1", id="row-1", mode="conversation", thread=None)
+            assert await v.got() == {"ok": True}
+            v.send(text="Let me look.")
+            for _ in range(2):                                     # two tools at once: said once
+                v.send(pause=True, tool=True)
+            await until(lambda: len(early) == 3)
+            readers.append(asyncio.create_task(stream(console, None, late)))       # the line had dropped
+            await until(lambda: len(late) == 2)
+            assert late[0] == early[2] == {"type": "chat.looking", "turn_id": "row-1", "on": True}
+            for m in ({"text": "Found it."}, {"pause": True, "tool": True}, {"end": True}):
+                v.send(**m)
+            assert (await v.got())["why"] == "said"
+            v.send(noted=True)
+            await until(lambda: len(early) == 7)
+            assert [e.get("text", e.get("on")) for e in early[1:]] == [
+                "Let me look.", True, False, "Let me look. Found it.", True, False]
+            for t in readers:
+                t.cancel()
+
+    run(go())
+
+
+@pytest.mark.parametrize("mode", ["conversation", "table", None])
+def test_without_a_status_page_only_conversation_mode_is_told_too(console, monkeypatch, mode):
+    got = []
+    monkeypatch.setattr(console, "_CHAT_HUB", types.SimpleNamespace(
+        publish=lambda e: got.append(e) if e["type"] == "chat.looking" else None, open_drafts=lambda _t: []))
+    monkeypatch.setattr(console, "_store_alice_row", lambda *a, **k: {})
+    monkeypatch.setattr(console, "_store_trace", lambda *a: None)
+    st = console._TurnState()
+    st.turn_id, st.done = "t", True
+    was = console._VOICE_MODE.set(mode)
+    try:
+        for name in ("Bash", "mcp__alice__send_message"):
+            console._handle_client_event({"type": "tool_call_start", "name": name}, st)
+        console._finish_turn(st, 0, "")
+    finally:
+        console._VOICE_MODE.reset(was)
+    assert [e["on"] for e in got] == ([True, False] if mode == "conversation" else [])
+
+
 @pytest.mark.parametrize("heard", ["", "It is …"])
 def test_he_speaks_again_in_the_browser(console, monkeypatch, tmp_path, heard):
     told = []

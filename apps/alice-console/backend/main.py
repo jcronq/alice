@@ -3733,6 +3733,7 @@ def _podman_client_cmd() -> list[str]:
 #   {"type": "chat.activity", "turn_id", "state": "thinking"|"writing"}
 #   {"type": "chat.draft", "turn_id", "reply_index", "text"}   # whole text so far
 #   {"type": "chat.draft_cancel", "turn_id", "reply_index"}
+#   {"type": "chat.looking", "turn_id", "on"}   # conversation mode only: a tool has begun since her last words
 #   {"type": "chat.message", "row": {..., "turn_id", "reply_index"}}  # final, stored
 #   {"type": "chat.trace", "turn_id", "step": {id, kind, ...}}   # CHAT_TRACE only
 #
@@ -4318,6 +4319,8 @@ def _handle_client_event(ev: dict[str, Any], st: _TurnState) -> None:
             "tool": str(name)[:64] if name else None,
             "phase": "start" if t == "tool_call_start" else "end",
         })
+        if t == "tool_call_start" and _VOICE_MODE.get() == "conversation" and not str(name).endswith("send_message"):
+            _CHAT_HUB.publish({"type": "chat.looking", "turn_id": tid, "on": True})     # until her next words
     elif t == "tool_progress":
         # Metadata only: tool name + the tool's own short status line.
         name = ev.get("name")
@@ -4605,6 +4608,8 @@ def _finish_turn(st: _TurnState, returncode: int | None, err: str) -> None:
         with contextlib.suppress(Exception):
             _store_trace(st, outcome)
     finally:
+        if _VOICE_MODE.get() == "conversation":
+            _CHAT_HUB.publish({"type": "chat.looking", "turn_id": st.turn_id, "on": False})
         _CHAT_HUB.publish({
             "type": "chat.turn", "turn_id": st.turn_id, "phase": "end", "outcome": outcome,
         })
@@ -6990,6 +6995,9 @@ async def _with_drafts(upstream: Any, thread: str | None) -> Any:
 
     task = asyncio.create_task(pump())
     try:
+        for (whose, _at), draft in list(_LIVE.items()):      # it may have begun while this client was away
+            if whose == thread and draft.looking:
+                yield _sse_frame(draft.looks())
         while (item := await q.get()) is not done:
             yield _sse_frame(item) if isinstance(item, dict) else item
     finally:

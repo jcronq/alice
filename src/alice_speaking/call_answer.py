@@ -159,9 +159,9 @@ class CallAnswer(NullHandler):
         if not self._elsewhere:
             self._send(text=text)
 
-    def _pause(self) -> None:
+    def _pause(self, **more: Any) -> None:
         self._messages[-1] += " "
-        self._send(pause=True)
+        self._send(pause=True, **more)
 
     def elsewhere(self) -> None:
         """Something typed has joined the turn. What she writes from here on may
@@ -213,7 +213,8 @@ class CallAnswer(NullHandler):
         self._whole = True
 
     async def on_tool_use(self, name: str, input: Any, id: str) -> None:
-        self._pause()
+        # In conversation mode the client says "Still looking." if this takes long; a call has its own words for it.
+        self._pause(**({"tool": True} if self.mode == "conversation" else {}))
         if name.rsplit("__", 1)[-1] not in _ONLY_LOOKS:
             self._tools[id] = describe_tool(name, input)[0]
 
