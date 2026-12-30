@@ -277,6 +277,9 @@ SERVICE_NAMES = [
     "signal-daemon",
 ]
 
+if _parts.home():
+    SERVICE_NAMES = [n for n in SERVICE_NAMES if n in _parts.SERVICES]
+
 # Credential keys surfaced on the Credentials tab. Masked values only;
 # writes always go through the Change dialog with confirmation.
 KNOWN_CREDENTIALS = [

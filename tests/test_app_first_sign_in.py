@@ -155,7 +155,7 @@ def test_pages_name_nobody(app) -> None:
     for html in pages:
         visible = re.sub(r"<!--.*?-->", "", html, flags=re.S)
         assert "jason" not in visible.lower() and "jcronq" not in visible.lower()
-        assert "/home.css" in html
+        assert "/home.css" in html and 'voice-url="' not in html          # no buttons for what is off
 
 
 def test_the_authors_consoles_are_as_before(app, monkeypatch) -> None:
