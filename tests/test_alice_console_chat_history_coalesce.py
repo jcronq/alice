@@ -31,7 +31,7 @@ def test_concurrent_identical_polls_coalesce(monkeypatch):
     calls = []
 
     class C:
-        async def get(self, url, params=None):
+        async def get(self, url, params=None, headers=None):
             calls.append(dict(params))
             await asyncio.sleep(0.05)
             return FakeResp({"messages": [{"from": "alice", "at": "2026-12-19T10:00:00Z", "text": "hi"}]})
@@ -59,7 +59,7 @@ def test_upstream_error_reaches_every_waiter(monkeypatch):
     import httpx
 
     class C:
-        async def get(self, url, params=None):
+        async def get(self, url, params=None, headers=None):
             await asyncio.sleep(0.02)
             raise httpx.ConnectError("down")
 

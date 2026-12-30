@@ -248,8 +248,9 @@ class Kept:
 
     def calls(self, person: str) -> list[dict[str, Any]]:
         """What there is to delete, the newest first. When and how much, no words."""
-        return sorted(({"id": c, "began": round(f.began), "ended": round(f.last), "messages": len(f.words)}
-                       for c, f in self._all(person).items() if f.words or f.owed), key=lambda c: -c["began"])
+        files = sorted(self._all(person).items(), key=lambda x: -x[1].began)
+        return [{"id": c, "began": round(f.began), "ended": round(f.last), "messages": len(f.words)}
+                for c, f in files if f.words or f.owed]
 
     def forget(self, person: str, key: str) -> None:
         """This one message."""

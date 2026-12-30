@@ -5348,8 +5348,8 @@ async def chat_post(
 def _without_private_quote(meta: dict[str, str], person: str, thread: str | None, reply_to: str) -> dict[str, str]:
     """He answers something from a private call: the quote is written down as the marker."""
     if meta.get("reply_quote") and CHAT_MODE == "statussite":
-        row = next((r for r in reversed(_last_rows(_chat_log_of(thread))) if r.get("at") == reply_to), None)
-        if (row.get("text") == _SAID) if row is not None else _KEPT.quoted(person, meta["reply_quote"]):
+        there = [r.get("text") for r in _last_rows(_chat_log_of(thread)) if r.get("at") == reply_to]
+        if (_SAID in there or not there) and _KEPT.quoted(person, meta["reply_quote"]):
             meta["reply_quote"] = _SAID
     return meta
 

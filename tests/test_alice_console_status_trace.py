@@ -56,7 +56,7 @@ class _FakeStatusSite:
     def __init__(self, messages):
         self.messages = messages
 
-    async def get(self, path, params=None):
+    async def get(self, path, params=None, headers=None):
         assert path == "/api/chat"
         msgs = self.messages
 
