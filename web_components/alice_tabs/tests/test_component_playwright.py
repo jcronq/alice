@@ -24,6 +24,7 @@ pattern as web_components/alice_chat/tests/test_component_playwright.py.
 
 from __future__ import annotations
 
+import os
 import socket
 import threading
 import time
@@ -116,14 +117,14 @@ def test_host():
     thread.join(timeout=5)
 
 
-def test_component_boots_and_handles_events(test_host):
+def test_component_boots_and_handles_events(test_host, tmp_path):
     pytest.importorskip("playwright.sync_api")
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:  # pragma: no cover
         pytest.skip("playwright not installed")
 
-    out = Path(__file__).resolve().parent.parent / "screenshots"
+    out = Path(os.environ.get("ALICE_CHAT_SHOTS") or tmp_path)      # not into the repo
     out.mkdir(parents=True, exist_ok=True)
 
     try:
