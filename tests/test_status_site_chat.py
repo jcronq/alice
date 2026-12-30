@@ -41,7 +41,7 @@ def site(tmp_path):
 def req(port, method, path, body=None, headers=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     data = json.dumps(body).encode() if isinstance(body, dict) else body
-    c.request(method, path, body=data, headers={"X-Status-Key": KEY, **(headers or {})})
+    c.request(method, path, body=data, headers=headers or {})
     r = c.getresponse()
     out = r.status, r.read(), dict(r.getheaders())
     c.close()
@@ -173,8 +173,8 @@ def test_chat_log_is_not_served_as_content(site):
     cfg, port = site
     assert post(port, {"key": KEY, "text": "secret"})[0] == 200
     # Dotfile prefix means the generic content handler won't serve it.
-    assert req(port, "GET", "/.chat.jsonl")[0] == 404
-    assert req(port, "GET", "/chat.jsonl")[0] == 404
+    assert req(port, "GET", f"/.chat.jsonl?k={KEY}")[0] == 404
+    assert req(port, "GET", f"/chat.jsonl?k={KEY}")[0] == 404
 
 
 # ---------------------------------------------------------------- CLI
