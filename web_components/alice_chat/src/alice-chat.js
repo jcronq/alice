@@ -1869,6 +1869,8 @@ export class AliceChatElement extends HTMLElement {
     guardAppNavigation(this._shadow);
     this._rendered = new Map(); // key -> element
     this._pending = [];         // optimistic echoes awaiting their server row
+    this._sentHere = new Set(); // client ids of what this page has sent
+    this._elsewhereAt = 0;      // when he last spoke to her somewhere else (shouldSpeakRow)
     this._cutoff = 0;           // epoch-seconds for "clear view"
     this._es = null;
     this._pollTimer = null;
@@ -2680,6 +2682,12 @@ export class AliceChatElement extends HTMLElement {
       return;
     }
     const key = chatRowKey(row);
+    if (row.from === "jason" && row.client_id && !this._rendered.has(key)) {      // each once, not at every look
+      if (row._pending) { this._sentHere.add(row.client_id); this._elsewhereAt = 0; }
+      else if (row.input === "voice" && raw.voice_mode !== "call" && !prepend && !this._sentHere.has(row.client_id)) {
+        this._elsewhereAt = Math.max(this._elsewhereAt, parseAt(row.at) || 0);
+      }
+    }
     // The server row confirming one of our optimistic echoes replaces the
     // echo in place (server ``at`` / attachment URLs win) instead of
     // rendering a second bubble — echo and row are stamped by different
@@ -5515,7 +5523,7 @@ export class AliceChatElement extends HTMLElement {
     const voice = this._voiceSentAt > this._speakSince;
     if (!shouldSpeakRow(row, {speakOn: this._speakOn,
         voiceSentAt: voice ? this._voiceSentAt : this._speakSince,
-        spoken: this._spoken, slackSec: voice ? 10 : 0})) return;
+        spoken: this._spoken, slackSec: voice ? 10 : 0, elsewhereAt: this._elsewhereAt})) return;
     this._spoken.add(spokenKey(row));
     this._speakMessage(row.text, spokenKey(row));
   }

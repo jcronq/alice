@@ -51,6 +51,7 @@ out.old = ux.shouldSpeakRow(row({at: "2026-12-19T19:00:00Z"}), base);
 out.skew = ux.shouldSpeakRow(row({at: "2026-12-19T19:59:55Z"}), base);
 out.empty = ux.shouldSpeakRow(row({text: "  "}), base);
 out.repeat = ux.shouldSpeakRow(row({}), {...base, spoken: new Set([ux.spokenKey(row({}))])});
+out.elsewhere = [1, 599, 601].map(d => ux.shouldSpeakRow(row({at: sent + d}), {...base, elsewhereAt: sent}));
 console.log(JSON.stringify(out));
 """
 
@@ -72,6 +73,7 @@ def test_voice_helpers():
     assert (o["rs48"], o["rs44"], o["rs16"]) == (1600, 16000, 160)
     assert abs(o["rsVal"] - 0.5) < 1e-6
     assert o["wav"] == ["RIFF", "WAVE", 16000, 1, 8, 52, 0, 32767, -32768, 32767]
+    assert o["elsewhere"] == [False, False, True]          # he talks to her in the phone app: not a second time here
     assert o["sigZero"] is False and o["sig"] is True
     assert 300 <= o["preroll"] <= 1000
     assert "https" in o["insecure"] and o["noRec"] and o["ok"] == ""
