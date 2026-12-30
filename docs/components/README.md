@@ -7,6 +7,7 @@ Per-package documentation. One file per top-level package under `src/alice_*`. T
 - `alice_speaking.md` — the Speaking hemisphere (user-facing daemon, turn handling, MCP tooling).
 - `alice_thinking.md` — the Thinking hemisphere (background reasoning, vault grooming, wake loop).
 - `listening_sounds.md` — small listening sounds in conversation mode (an experiment, off): when, for whom, what was measured.
+- `say_as.md` — words the voice would say wrong ("mm", "shh", "hitchhiker"): the list, how to add one, how a hum is made.
 - `outbound_privacy.md` — the check on what Alice sends to others: rules, model, notices, limits.
 - `secrets.md` — keys and passwords for the server: how one gets there, who can read it, `alice-secret`.
 - `session_fork.md` — finished jobs and thoughts run in a copy of Alice's session (off): record, lock, restarts, what was measured.

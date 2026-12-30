@@ -42,6 +42,7 @@ from . import diarize as _diarize
 from . import vad as _vad
 from . import speaker as _speaker
 from . import speakable as _speakable
+from . import say_as as _say_as
 
 log = logging.getLogger("alice-console.voice")
 
@@ -510,6 +511,7 @@ class KokoroTTS:
     def __init__(self, voice: str | None = None) -> None:
         self._voice = voice  # None = follow the live setting (current_voice())
         self._k = None
+        self._own: _say_as.Session | None = None
         self._lock = threading.Lock()
         self._run = threading.Lock()  # one synth at a time (warm-up previews vs /speak)
 
@@ -525,15 +527,38 @@ class KokoroTTS:
                         log.info("voice: downloading %s", name)
                         _fetch(url, d / name)
 
-                self._k = Kokoro.from_session(rt.InferenceSession(
-                    str(d / "kokoro-v1.0.onnx"), _cpu(), providers=["CPUExecutionProvider"]), str(d / "voices-v1.0.bin"))
+                path = str(d / "kokoro-v1.0.onnx")
+                model = _say_as.with_lengths(Path(path).read_bytes())
+                session = rt.InferenceSession(model or path, _cpu(), providers=["CPUExecutionProvider"])
+                if model:
+                    session._model_path = path                # kokoro_onnx looks whether it exists
+                    session._model_bytes = None               # else 325 MB are kept for nothing
+                    session = self._own = _say_as.Session(session)
+                else:
+                    log.warning("voice: an unknown Kokoro file: a hum is said as it comes")
+                self._k = Kokoro.from_session(session, str(d / "voices-v1.0.bin"))
+                if self._own:
+                    self._own.vocab = self._k.tokenizer.vocab
         return self._k
 
     def synth(self, text: str, voice: str | None = None) -> bytes:
         k = self._load()
+        words = _say_as.words(SETTINGS_FILE.with_name("say-as.json"))
+        how = {"voice": voice or self._voice or current_voice(), "speed": 1.0, "lang": "en-us"}
+        text_, own = words.respelt(text)
+        if not own:
+            with self._run:
+                samples, rate = k.create(text_, **how)
+            return wav_bytes(samples, rate)
+        phonemes, sounds = words.phonemes(text, lambda t: k.tokenizer.phonemize(t, "en-us"))
         with self._run:
-            samples, rate = k.create(text, voice=voice or self._voice or current_voice(),
-                                     speed=1.0, lang="en-us")
+            if self._own is None:
+                phonemes = phonemes.replace(_say_as.MARK, "")
+            else:
+                self._own.sounds, self._own.cut = sounds, _say_as.only_hums(phonemes, sounds)
+                if self._own.cut:
+                    phonemes = phonemes.rstrip(" " + _say_as.MARKS) + _say_as.AFTER
+            samples, rate = k.create(phonemes, is_phonemes=True, **how)
         return wav_bytes(samples, rate)
 
 

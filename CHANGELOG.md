@@ -49,6 +49,12 @@ features, and the first one when an update needs real work from you.
 - Nothing if the console runs from its systemd unit: `scripts/deploy.sh` installs the new one. If you start it another way
   and want to see private calls, set `ALICE_CONSOLE_PRIVATE_DIR` to a folder outside Alice's mind.
 
+### Fixed
+
+- **Alice's voice says "mm", "mm-hm", "hm", "shh" and "pff" as sounds.** It used to spell them ("em-em"). "5 mm" is
+  now "five millimeters", and "hitchhiker" has its long i. If she says another word wrong, you can teach her without a
+  restart: `apps/alice-console/scripts/say-as.sh aimax1 hitchhiker hitch-hiker`. See `docs/components/say_as.md`.
+
 ## 0.43.0 - 2026-12-29
 
 Everything since 0.42.0, which came out in May 2026.
