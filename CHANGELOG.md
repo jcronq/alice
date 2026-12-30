@@ -73,6 +73,9 @@ features, and the first one when an update needs real work from you.
   their own there, and only they can list, hear or delete what is in it. Never Fireside, table mode, calls
   with others, or what wasn't meant for her while she waits for her name (`docs/components/kept_audio.md`).
 - **Table mode's audio isn't kept any more**, not even for finding out why something was misheard.
+- **An Alice who helps in somebody else's house** can change the pages of its Home Assistant, go through setup screens and
+  start repairs, when somebody there asks: `tools/household-ha`. Everything is shown first, written down and, except for
+  repairs, can be taken back. Passwords stay with the people. Nothing is installed by itself.
 
 ### Fixed
 

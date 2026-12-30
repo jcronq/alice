@@ -1,0 +1,2 @@
+{"domain": "made_up", "name": "Made-up device", "version": "1.0.0", "config_flow": true, "codeowners": [],
+ "documentation": "https://example.com", "iot_class": "local_polling", "integration_type": "device", "requirements": []}
