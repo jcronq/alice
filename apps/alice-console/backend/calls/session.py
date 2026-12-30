@@ -1311,7 +1311,7 @@ class Call:
                         self._add_sound(sp, pcm, sentence, last=sentence is them[-1])
             except Exception as e:  # noqa: BLE001 — the text is in the chat; the call goes on
                 log.warning("calls: speaking failed: %s", type(e).__name__)
-                if not sp.dropped and (rest := sp.text[sp.shown:].strip()):      # a screen shows it all the same
+                if not sp.dropped and (rest := sp.text[sp.shown:].rstrip()):      # a screen shows it all the same
                     sp.shown = len(sp.text)
                     sp.words.append(Words(rest, [0] * len(rest.split()), "none", -id(sp)))
                     sp.sound.append(np.zeros(RATE // 50, "<i2"))

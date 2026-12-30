@@ -48,9 +48,11 @@ _count = itertools.count(1)
 
 def as_written(text: str, at: int, sentence: str, *, last: bool) -> tuple[str, int]:
     """What of ``text`` is on the screen when ``sentence`` is said, and up to where that goes. What isn't
-    said comes with what is said after it, or with the last sentence."""
+    said comes with what is said after it, or with the last sentence. One after the other they are the text:
+    the space between two of them, or the empty line, stands before the second."""
     to = len(text) if last else word_times.reach(text, at, sentence)
-    return text[at:to].strip(), to
+    shown = text[at:to].rstrip()
+    return shown if at and shown else shown.lstrip(), to
 
 
 def words(shown: str, said: word_times.Said, late: float = 0.0) -> Words:

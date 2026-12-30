@@ -62,6 +62,15 @@ export function visible(text, n) {
   return s + code + open.reverse().join("");
 }
 
+/** The place ``n`` of ``old`` in ``text``. As it is stored, a text differs from its draft as a rule only in the
+ *  spaces: so the letters before it are counted. */
+export function placeIn(text, old, n) {
+  if (text.startsWith(old.slice(0, n))) return n;
+  let ink = old.slice(0, n).replace(/\s+/g, "").length, i = 0;
+  for (; ink > 0 && i < text.length; i++) if (/\S/.test(text[i])) ink--;
+  return i;
+}
+
 export class AsSaid {
   /** ``draw(t)``: the visible part of ``t`` has changed. ``line(text)``: she begins this sentence. ``frame``: requestAnimationFrame. */
   constructor({draw, line = () => {}, now = () => performance.now(), frame = f => requestAnimationFrame(f), calm = () => false}) {
@@ -77,19 +86,33 @@ export class AsSaid {
   open(key, text) {
     let t = this.all.get(key);
     if (!t) {
-      t = {key, text, upto: 0, next: 0, waiting: 0, final: false, stopped: false};
+      t = {key, text, upto: 0, next: 0, waiting: 0, parts: [], final: false, stopped: false};
       this.all.set(key, t);
     }
     return t;
   }
 
-  write(t, text, final = false) { t.text = text; t.final = t.final || final; this._over(t); }
+  /** The same message, as it is written now. */
+  retext(t, text) {
+    const old = t.text;
+    if (text === old) return;
+    t.text = text;
+    for (const x of t.parts) {
+      if (x.done) continue;
+      for (const k of ["from", "to", "asked"]) if (x[k] != null) x[k] = placeIn(text, old, x[k]);
+      if (x.sound) x.ends = wordsOf(text, x.from, x.asked ?? x.to);
+    }
+    t.next = placeIn(text, old, t.next);
+    t.upto = placeIn(text, old, t.upto);
+  }
+  write(t, text, final = false) { this.retext(t, text); t.final = t.final || final; this._over(t); }
 
   /** A piece of it is going to be said, up to ``to``. What isn't said in between comes with it. */
   add(t, to) {
     const part = {t, from: t.next, to: Math.max(t.next, Math.min(to, t.text.length)), ends: [], at: [], sound: null, since: 0};
     t.next = part.to;
     t.waiting++;
+    t.parts.push(part);
     return part;
   }
   /** What stands on the screen for it: that is what the console is asked about. */

@@ -6199,7 +6199,7 @@ export class AliceChatElement extends HTMLElement {
       this._holdBack(el, row.text);
     } else if (row.from === "alice" && this._conv) {
       const t = this._told && this._told.get(draftKeyOf(row) || spokenKey(row));
-      if (t) { t.el = el; t.text = String(row.text || ""); this._drawSaid(t); }
+      if (t) { t.el = el; this._told.retext(t, String(row.text || "")); this._drawSaid(t); }
       const v = this._conv.verdicts.get(draftKeyOf(row) || spokenKey(row));
       if (v === "superseded") this._collapseSuperseded(el);
     }
@@ -6276,7 +6276,8 @@ export class AliceChatElement extends HTMLElement {
     const x = this._elsewhere, was = el.classList.contains("as-said");
     let upto = text.length;
     if (x) {
-      const at = x.full.indexOf(text.trim().slice(0, 40));
+      const head = (s) => s.trim().slice(0, 40), full = head(x.full);
+      const at = full && text.trim().startsWith(full) ? 0 : x.full.indexOf(head(text));    // it may only have its beginning
       if (at >= 0) upto = Math.max(0, x.said - at); else if (live) upto = 0;       // the app hasn't got it yet
     }
     if (upto < text.length || was) this._drawSaid({key: "", el, text, upto, whole: upto >= text.length});
@@ -6670,7 +6671,7 @@ export class AliceChatElement extends HTMLElement {
     }
     this._convGotReply();
     const t = this._asSaid(key, row.text);
-    t.text = row.text;
+    this._told.retext(t, row.text);
     if (from === 0) this._speakMessage(row.text, spokenKey(row), "", {t, from: 0, to: row.text.length});
     else this._speakDraftItems(draftSpeech(row.text, from, {final: true, first: false}), t, from);
     this._told.write(t, row.text, true);

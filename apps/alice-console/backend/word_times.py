@@ -129,7 +129,11 @@ def fit(text: str, groups: list[tuple[str, float]]) -> list[tuple[str, float]] |
 def from_voice(text: str, runs: list[tuple[str, Any, Any]], samples: int) -> Said | None:
     """``runs``: what the model was asked for one after the other: phonemes, where each begins (samples),
     and the sound. ``samples``: how much came out of it, with the silence at the ends taken away."""
-    from kokoro_onnx.trim import trim
+    try:
+        from kokoro_onnx.trim import trim
+    except ImportError:                        # no Kokoro here, only a stand-in, which cuts nothing off
+        def trim(x: Any) -> Any:
+            return x, (0, len(x))
 
     cut = []
     for phonemes, edges, sound in runs:
@@ -198,8 +202,13 @@ def reach(written: str, at: int, sentence: str) -> int:
     """She says ``sentence``, which may be reworded: up to where in ``written`` is that, from ``at`` on?
     ``at``, if nothing of it is there."""
     want = [b for w in sentence.split() if (b := _bare(w))]
-    here = [(m.end(), _bare(m[0])) for m in re.finditer(r"\S+", written[at:])]
+    here = [(m.end(), _bare(m[0]), m[0]) for m in re.finditer(r"\S+", written[at:])]
     here = [x for x in here if x[1]][:len(want) * 2 + 12]
-    blocks = SequenceMatcher(None, want, [b for _, b in here], autojunk=False).get_matching_blocks()
+    blocks = SequenceMatcher(None, want, [x[1] for x in here], autojunk=False).get_matching_blocks()
     good = [b for b in blocks if b.size > 1 or b.size and len(want[b.a]) > 3 or b.size == len(want) > 0]
-    return at + here[good[-1].b + good[-1].size - 1][0] if good else at
+    if not good:
+        return at
+    last, over = good[-1].b + good[-1].size - 1, len(want) - good[-1].a - good[-1].size
+    if over and _ends(here[last][2]) not in tuple(".!?…"):      # it ends in other words ("five dollars" for "$5."): to the end of the sentence
+        last = next((k for k in range(last + 1, min(len(here), last + over + 3)) if _ends(here[k][2]) in tuple(".!?…")), last)
+    return at + here[last][0]
