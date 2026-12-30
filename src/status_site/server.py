@@ -414,14 +414,7 @@ def spoken_over_note(name: str, spoken_over: object, on_call: bool) -> str:
     if on_call and spoken_over.get("place") == "console":
         out.append("(Not on the phone this time but in the console's conversation mode, on the page or in an app. "
                    "Everything said here about a call holds for it.)")
-    audio = spoken_over.get("audio") if on_call else None
-    if isinstance(audio, str) and audio.startswith("Short sounds"):
-        out.append(f"({audio.strip()[:600]} What they say now may be about that.)")
-    elif isinstance(audio, str) and audio.strip():
-        out.append(f"(They are listening to something in this conversation. {audio.strip()[:600]} It stopped when they spoke, "
-                   "and goes on only when they say so; the tool conversation_audio does that, unless it says above that it plays "
-                   "already. Of a book you know only what was read out up to that place, and that tool has the words: never tell or "
-                   "hint at what comes later, also not from what you know of the book yourself.)")
+    out += _call_quick.audio_note(spoken_over.get("audio")) if on_call else []
     if spoken_over.get("stayed"):
         out.append("(You haven't hung up: this came before you had finished saying goodbye.)")
     if spoken_over.get("ended"):

@@ -34,6 +34,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
+from ..call_answer import SAID
+
 log = logging.getLogger(__name__)
 
 #: Transports only the owner can reach (their own socket or token), so
@@ -101,7 +103,8 @@ def _last_chat_reply(rows: Iterable[dict], message_at: str) -> str:
     except ValueError:
         return ""
     recent = (asked - sent).total_seconds() <= _REPLY_MAX_AGE_S
-    return str(reply.get("text") or "") if recent else ""
+    text = str(reply.get("text") or "")
+    return text if recent and text != SAID else ""
 
 
 def is_stranger(speaker: Any) -> bool:
@@ -208,8 +211,10 @@ def for_chat_surface(
     message_at: str,
     thread: Optional[str],
     voice_mode: Optional[str] = None,
+    said: str = "",
 ) -> Optional[CueQuery]:
-    """The lookup query for a console Chat-tab message.
+    """The lookup query for a console Chat-tab message. ``said``: its real words, if the chat
+    shows only that it was said in private (:mod:`alice_speaking.call_private`).
 
     Reads the message from the chat-log row it came from (``message_at``),
     not from the rendered surface document. ``message_at`` has one-second
@@ -223,8 +228,8 @@ def for_chat_surface(
         rows, messages = chat_messages(status_dir, thread, message_at)
         if others_in_room(messages, voice_mode):
             return None
-        text = "\n".join(str(row.get("text") or "") for row in messages).strip()
-        if not text:
+        text = said.strip() or "\n".join(str(row.get("text") or "") for row in messages).strip()
+        if not text or text == SAID:
             return None
         return CueQuery(
             text,

@@ -36,6 +36,7 @@ be played to them in a conversation (``apps/alice-console/backend/playing``).
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -342,11 +343,12 @@ class Calls:
 
     async def answer(
         self, message_at: str, thread: Optional[str], chat_dir: Optional[pathlib.Path], mode: str = "call",
-        quick: str = "", over: bool = False,
+        quick: str = "", over: bool = False, hidden: bool = False,
     ) -> CallAnswer:
         """The turn on what was said at ``message_at`` begins: its answer.
         ``quick``: the quick one has ``answered`` already, or ``owed`` one. ``over``: they
-        have hung up. If they have and it isn't known here, the console says so."""
+        have hung up. If they have and it isn't known here, the console says so. ``hidden``: what
+        they said was private, so the message has only the marker."""
         about = dict(bridge=self._folder / BRIDGE, chat_log=_chat_log(chat_dir, thread), at=message_at,
                      thread=thread, mode=mode)
         a = CallAnswer(**about) if not quick else Direction(
@@ -354,17 +356,24 @@ class Calls:
         who = self._whose(thread) if mode == "call" else None
         a.may_be_private = who is not None and who.id in private_people(self._speaking)
         a.keep = self.private.keep
+        if who is not None:
+            a.hide = functools.partial(self.private.hide, who.id, message_at)
         if isinstance(a, Direction):
             a.clean = self.private.clean
         if not (over and who):
             self._answering = a
             await a.open()
-            if a.private:
-                self.private.keep_real(a.real)
+            if a.private or a.theirs:
+                self.private.keep_real(a.real or a.theirs)
             if a.over and who:
                 a.close()
         if (over or a.over) and who:
             a = Afterwards(who=who, addresses=signal_ids(who), **about)
+            a.hide = functools.partial(self.private.hide, who.id, message_at)
+            if hidden:
+                real = await self.private.words(person=who.id, at=message_at)
+                a.real, a.lost = (real or {}).get("real") or {}, not (real or {}).get("real")
+                self.private.keep_real(a.real)
         self._answering = a
         if a._task is not None:
             self._tasks.add(a._task)
@@ -442,8 +451,15 @@ class Calls:
         """That turn is over."""
         a.close(failed=failed)
         self._answering = None
+        if (a.real or a.theirs) and a.answered and not failed and not a.stopped.is_set() and (who := self._whose(thread)):
+            self._soon(self._ask(op="told", person=who.id, at=a.at))
         if a.stopped.is_set() and (a.did or a.busy):
             self._left[thread] = [*self._left.get(thread, []), (a.did, a.unsure())]
+
+    def _soon(self, coro: Any) -> None:
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def left_behind(self, thread: Optional[str]) -> str:
         """What the turns did that were stopped since their last answer."""

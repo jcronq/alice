@@ -213,6 +213,9 @@ HOUSEHOLD_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     # both the list and Done / Snooze to the caller's own items).
     (frozenset({"GET"}), _R(r"/api/nav/tasks")),
     (frozenset({"POST"}), _R(r"/api/nav/task-action")),
+    # The words of their own private calls: what there is, and deleting it.
+    (frozenset({"GET"}), _R(r"/api/calls/private")),
+    (frozenset({"POST"}), _R(r"/api/calls/private/delete")),
     # Push-to-talk in chat: speech → text, replies read aloud.
     (frozenset({"GET"}), _R(r"/api/voice/status")),
     (frozenset({"POST"}), _R(r"/api/voice/(?:transcribe|speakable|speak)")),

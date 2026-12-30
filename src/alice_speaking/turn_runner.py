@@ -489,9 +489,9 @@ class TurnRunner:
 
     @property
     def _private(self) -> bool:
-        """The turn is for somebody alone with her, on the phone or in a text conversation: no
-        words of it in logs or status."""
-        return getattr(getattr(self, "_on_call", None), "private", False)
+        """The turn is for somebody alone with her, on the phone or in a text conversation, or is
+        about what was said there: no words of it in logs or status."""
+        return getattr(getattr(self, "_on_call", None), "wordless", False)
 
     @property
     def chat_status_dir(self) -> Optional[pathlib.Path]:

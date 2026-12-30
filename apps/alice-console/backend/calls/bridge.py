@@ -30,6 +30,7 @@ from .phrases import Phrases, ring_back
 from .private import Texts
 from .session import ELSEWHERE, PATHS, Call, Caller, Deps
 from .signal_cli import SignalCli, SignalError
+from .tail import _rows
 
 log = logging.getLogger("alice-console.calls")
 
@@ -40,6 +41,7 @@ RING_BACK_AGAIN_S = 180.0    # …and not again this soon after
 LINE_CHECK_S = (0.0, 0.5, 2.0)   # before she dials: is signal-cli's own connection alive? waits between tries
 LINE_CHECK_TIMEOUT_S = 5.0
 ANSWER_NOTED_S = 5.0         # her daemon puts what was heard in the chat
+MAX_WORDS = 120_000          # characters, for the minutes: twice what goes into them
 
 
 @dataclass(frozen=True)
@@ -486,6 +488,8 @@ class Bridge:
             elif req.get("op") == "audio":
                 c = next((c for c in self._live() if c.who.id == req.get("person") and c.answered and not c.ended), None)
                 await say(**(await c.player.ask(req) if c is not None else {"ok": False, "error": "no_conversation"}))
+            elif req.get("op") in ("words", "told", "keep"):
+                await say(**self._words(req))
             elif req.get("op") == "private":
                 error = self._private(str(req.get("person") or ""), req.get("on") is True, req.get("at"))
                 await say(ok=not error, **({"error": error} if error else {}))
@@ -507,6 +511,47 @@ class Bridge:
             pass
         finally:
             w.close()
+
+    def _words(self, req: dict[str, Any]) -> dict[str, Any]:
+        """What stands as the marker in the chat, between Alice's daemon and :mod:`.kept`.
+
+        ``words``: she wants to know it, of the message from ``at``, for a turn after the call, or
+        of ``calls``, for the minutes. Only what she isn't done with. ``told``: now she is.
+        ``keep``: she has put a message of hers (``id``) into the chat as the marker."""
+        who = self._policy.people.get(str(req.get("person") or "")) if self._policy else None
+        if who is None:
+            return {"ok": False, "error": "not_allowed"}
+        kept, person, op = self._deps.kept, self._deps.whose(who.thread), req["op"]
+        if op != "keep" and isinstance(calls := req.get("calls"), list):
+            if op == "told":
+                kept.done(person, calls)
+                return {"ok": True}
+            words, left = {}, MAX_WORDS
+            for key, text in reversed(kept.of_calls(person, calls).items()):      # the last ones matter most
+                if (left := left - len(text)) < 0:
+                    break
+                words[key] = text
+            return {"ok": True, "words": words}
+        key = self._client_id(who, str(req.get("at") or ""))
+        if op == "words":
+            real = kept.owed(person, key) if key else None
+            return {"ok": True, "real": real} if real is not None else {"ok": False, "error": "nothing"}
+        if op == "told":
+            if key:
+                kept.told(person, key)
+            return {"ok": True}
+        call = kept.call_of(person, key) or next((c.words.id for c in (*self._live(), self._last) if c is not None and c.who.id == who.id), "")
+        row, text = str(req.get("id") or ""), str(req.get("text") or "")
+        if not call or not row or not text:
+            return {"ok": False, "error": "nothing"}
+        kept.put(person, call, row, text, "alice")
+        self._deps.changed(who.thread)         # the row may be on their screen already
+        return {"ok": True}
+
+    def _client_id(self, who: Caller, at: str) -> str:
+        """The message of a call from ``at``, by the name it was given here."""
+        return next((str(r.get("client_id") or "") for r in reversed(_rows(self._deps.chat_log(who.thread)))
+                     if at and r.get("at") == at and r.get("from") != "alice" and r.get("voice_mode") == "call"), "")
 
     def _private(self, person: str, on: bool, at: Any) -> str:
         """They have texted that it is private, or isn't: for the call that is going on or

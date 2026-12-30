@@ -48,6 +48,8 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
+from .calls.private import SAID
+
 log = logging.getLogger("alice-console.push")
 
 PRESENCE_TTL_S = 40.0  # page heartbeat is 15 s; two missed beats = gone
@@ -306,6 +308,8 @@ _MD_SUBS = [
 def preview(row: dict[str, Any], limit: int = PREVIEW_CHARS) -> str:
     """Plain-text, single-line, truncated reply preview."""
     text = str(row.get("text") or "")
+    if text.strip() == SAID:                   # a lock screen needn't know that there was a private call
+        return "New message"
     for rx, rep in _MD_SUBS:
         text = rx.sub(rep, text)
     text = re.sub(r"\s+", " ", text).strip()
