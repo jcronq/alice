@@ -10,6 +10,10 @@ It sent:
 - to {{ line.to }}, {{ line }}
 {%- endfor %}
 {%- endif %}
+{%- for to, text in unsent.items() %}
+
+It was about to tell {{ to }} this and didn't, because you had just told them something: "{{ text }}" If they don't know it yet, it is up to you.
+{%- endfor %}
 {%- if jobs %}
 
 Still running, begun by it: {{ jobs | join(", ") }}. You get their results.

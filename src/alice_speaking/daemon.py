@@ -269,7 +269,11 @@ def _about_to_say(daemon: Any, to: str, text: str) -> Optional[said_module.Line]
             audience.kind == "public" if audience is not None else bool(daemon._turn_voice) and not _private_call(daemon)
         )
         daemon.events.emit("session_fork_held_back", who=daemon._who, lines=len(lines))
+        if daemon._fork is not None:
+            daemon._fork.unsent[to] = text
         raise OutboundRefused("the other one has said something", said_module.refusal(lines, quote=not in_company))
+    if daemon._fork is not None:
+        daemon._fork.unsent.pop(to, None)
     return forks.said.add(daemon._who, to, "(something private)" if _private_call(daemon) else text)
 
 

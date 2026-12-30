@@ -139,6 +139,8 @@ class Fork:
     #: Why it ended before its time, else ``""``.
     problem: str = ""
     sent: list[tuple[str, str]] = field(default_factory=list)
+    #: Held back, and then never sent: to whom, and what.
+    unsent: dict[str, str] = field(default_factory=dict)
     jobs: list[str] = field(default_factory=list)
     late: list[str] = field(default_factory=list)
 
@@ -450,6 +452,7 @@ class Forks:
             steps=fork.steps_text(),
             words=fork.words.strip()[:MAX_WORDS] or "(It left no words. " + "Its last steps: " + "; ".join(fork.steps) + ")",
             sent=[_Sent(to, line) for to, line in fork.sent],
+            unsent=fork.unsent,
             jobs=fork.jobs,
             late=fork.late,
             readers=readers,
@@ -479,11 +482,14 @@ class Forks:
         """No turn has taken the record so far: it gets a silent one of its own."""
         if not self._records:
             return
+        end = "Nothing to do. Answer only: noted."
+        if any(f.unsent for f in self._records):
+            end = "Do they still need to hear what was held back? Then send it to them now, by name. Else answer only: noted."
         text = "\n\n".join(self._take(f) for f in list(self._records))
         kind, ctx._current_turn_kind = ctx._current_turn_kind, "fork_record"
         try:
             await ctx._run_turn(
-                f"{text}\n\nNothing to do. Answer only: noted.",
+                f"{text}\n\n{end}",
                 turn_id=uuid.uuid4().hex[:12],
                 outbound_recipient=None,
                 # A session that begins with it has to be kept.

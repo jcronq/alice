@@ -99,8 +99,9 @@ class Said:
 def refusal(lines: Iterable[Line], *, quote: bool) -> str:
     """The tool's answer when a message was held back."""
     said = "\n".join(f"- {x}" for x in lines) if quote else "- (not shown here, because others may be listening)"
-    return ("Not sent yet. Meanwhile the other part of you has told the same person:\n" + said +
-            "\nIf yours still says something new, send it again without what they know already. If not, leave it.")
+    return ("Not sent yet: they have NOT got your message. Meanwhile the other part of you has told the same person:\n" + said +
+            "\nIf that isn't what you were about to say, send yours again now, without what they know already. "
+            "Leave it only if they have been told all of it.")
 
 
 def in_command(command: str) -> Optional[tuple[Optional[str], str]]:

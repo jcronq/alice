@@ -439,6 +439,27 @@ def test_neither_says_what_the_other_has_said(told) -> None:
     assert answers[1] == "sent"
 
 
+def test_what_was_held_back_and_never_sent_is_in_the_record(told) -> None:
+    t = told()
+
+    async def fork(view, _prompt) -> None:
+        assert await t.send(t.d, "The kettle is on") == "sent"
+        assert "have NOT got your message" in await t.send(view, "There are twelve boats")
+
+    async def main(view, _prompt) -> None:
+        assert await t.send(view, "There are twelve boats") == "sent"
+
+    async def go() -> None:
+        t.on_fork, t.on_main = fork, main
+        async with running(t.home) as d:
+            d._queue.put_nowait(job())
+            await until(lambda: t.main and d.forks.running is None)
+
+    asyncio.run(go())
+    assert "and didn't" in t.main[0] and "There are twelve boats" in t.main[0] and "send it to them now" in t.main[0]
+    assert [x for _, x in t.home.signal.sent] == ["The kettle is on", "There are twelve boats"]
+
+
 def test_only_one_merges_at_a_time(told) -> None:
     t = told()
     merge = {"tool_name": "Bash", "tool_input": {"command": "gh pr merge 12 --admin"}}
