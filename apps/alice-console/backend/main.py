@@ -3286,6 +3286,11 @@ async def model_notes_js() -> Response:
     return FileResponse(FRONTEND_DIR / "model_notes.js", media_type="application/javascript")
 
 
+@app.get("/in_app.js", include_in_schema=False)
+async def in_app_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "in_app.js", media_type="application/javascript")
+
+
 @app.get("/connection.js", include_in_schema=False)
 async def connection_js() -> Response:
     return FileResponse(FRONTEND_DIR / "connection.js", media_type="application/javascript")

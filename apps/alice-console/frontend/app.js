@@ -47,14 +47,17 @@
   const tabs = $$(".tab[data-tab]");   // not the "More" button, which only opens a menu
   const panels = $$(".tab-panel");
   // ``url``: the view's own address (a review page); default ``/#<name>``.
-  function activateTab(name, url) {
+  // ``hand``: see in_app.js. False: the iPhone app opens it as its next screen.
+  function activateTab(name, url, hand) {
     if (meRole && meRole !== "owner" && !LIMITED_TABS.includes(name)) name = "chat";
+    if (window.consoleApp?.opens(url || `/#${name}`, hand)) return false;
     tabs.forEach(t => t.classList.toggle("active", t.dataset.tab === name));
     panels.forEach(p => p.classList.toggle("active", p.dataset.panel === name));
     const hook = TAB_HOOKS[name];
     if (hook) hook();
     history.replaceState(null, "", url || (location.pathname === "/" ? `#${name}` : `/#${name}`));
     document.dispatchEvent(new CustomEvent("console-tab", { detail: { name } }));
+    return true;
   }
   window.consoleActivateTab = activateTab;
   tabs.forEach(t => t.addEventListener("click", () => activateTab(t.dataset.tab)));
@@ -1924,5 +1927,5 @@
   const initial = (location.hash || "#chat").slice(1);
   const reviewSlug = window.consoleReviewPath();
   if (reviewSlug) window.consoleOpenReview(reviewSlug, false);
-  else activateTab(["chat","tasks","activity","about","config","services","inference","models","credentials","account","model-notes","secrets"].includes(initial) ? initial : "chat");
+  else activateTab(!["review", "page"].includes(initial) && panels.some(p => p.dataset.panel === initial) ? initial : "chat");   // those two need an address of their own
 })();

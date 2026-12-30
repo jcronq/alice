@@ -16,6 +16,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Alice">
+<script src="/in_app.js"></script>
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/inference_cache.css">
 </head>
@@ -492,6 +493,12 @@
       <ul class="card-list" id="doneList"></ul>
       <p class="muted backlog-line" id="activityFoot"></p>
     </div>
+  </section>
+
+  <!-- PAGES: the list by itself. In a browser it is the More menu / the phone's sheet;
+       the iPhone app (in_app.js) opens it as a view. -->
+  <section class="tab-panel" data-panel="pages">
+    <div class="nav-panel" id="pagesView"><p class="dim">Loading…</p></div>
   </section>
 
   <!-- PAGE — one Alice-published status-site page (markdown) -->

@@ -251,6 +251,7 @@ PUBLIC_PATHS = frozenset(
         "/favicon.ico",
         "/style.css",
         "/app.js",
+        "/in_app.js",
         "/nav.js",
         "/review.js",
         "/model_notes.js",   # the code only; the notes are behind /api/nav/

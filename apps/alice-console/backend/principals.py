@@ -212,6 +212,8 @@ HOUSEHOLD_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     # Their own to-dos (items marked ``for: <id>``; backend/nav.py scopes
     # both the list and Done / Snooze to the caller's own items).
     (frozenset({"GET"}), _R(r"/api/nav/tasks")),
+    # The iPhone app's menu: only the views named above.
+    (frozenset({"GET"}), _R(r"/api/nav/app")),
     (frozenset({"POST"}), _R(r"/api/nav/task-action")),
     # The words of their own private calls: what there is, and deleting it.
     (frozenset({"GET"}), _R(r"/api/calls/private")),

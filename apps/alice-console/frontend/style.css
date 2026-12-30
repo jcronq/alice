@@ -1961,3 +1961,22 @@ body.role-limited #notifySection { display: none !important; }
 .sec-list li { display: flex; align-items: center; gap: 0.5rem; border-bottom: 1px solid var(--border-soft); }
 .sec-list .sec-what { flex: 1; min-width: 0; padding: 0.4rem 0; }
 .sec-list .sec-name { display: block; font-family: var(--mono); overflow-wrap: anywhere; }
+
+/* ─── Inside the iPhone app (in_app.js) ───
+   The app has the title bar and the way back; here is only the view, in its
+   colours: black, as its own screen. */
+html.in-app {
+  --bg: #000; --bg-elev: #141416; --bg-elev-2: #1f1f22; --border: #2c2c30; --border-soft: #232326;
+  --surface: #000; --bubble-alice: #1a1a1d;
+  color-scheme: dark; -webkit-text-size-adjust: 100%;
+}
+html.in-app #aliceChat::part(shell) { border: 0; border-radius: 0; }
+html.in-app .app-header, html.in-app .bottom-bar, html.in-app .sheet-scrim, html.in-app .panel-head h2,
+html.in-app .review-back, html.in-app #aliceChat::part(header) { display: none !important; }
+html.in-app-starting .app-main { visibility: hidden; }   /* not the chat for a moment before a page */
+html.in-app .app-main { padding: 0.5rem 0.9rem calc(1.5rem + env(safe-area-inset-bottom, 0px)); }
+html.in-app.ac-fit-viewport .app-main { padding: 0 0 env(safe-area-inset-bottom, 0px); }
+html.in-app.ac-fit-viewport.ac-keyboard-open .app-main { padding-bottom: 0; }
+html.in-app:not(.ac-fit-viewport) { scroll-padding-bottom: 1rem; }
+/* A passkey needs a web address this app is registered for, and alerts need a home-screen page. */
+html.in-app #passkeyAddBtn, html.in-app #notifySection { display: none !important; }

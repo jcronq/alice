@@ -13,7 +13,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (t) => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const MAX_TOP_PAGES = 4;
-  const TITLES = { chat: "Chat", tasks: "Tasks", activity: "Activity", about: "About you",
+  const TITLES = { chat: "Chat", tasks: "Tasks", activity: "Activity", pages: "Pages", about: "About you",
                    review: "Review", config: "Config", services: "Services", inference: "Inference",
                    models: "Models", "model-notes": "Model notes", credentials: "Credentials", account: "Profile", secrets: "Secrets" };
   // Review pages in the menu: so many of each kind at first, then more on request.
@@ -165,7 +165,10 @@
     const inMenu = menuEntries(rest, "menu-item"), inSheet = menuEntries(pages, "menu-item sheet-item");
     more.hidden = inMenu.length === 0;
     fillMenu(moreMenu, inMenu);
-    fillMenu(sheet, inSheet.length ? inSheet : [Object.assign(document.createElement("p"), { className: "dim", textContent: "No pages published." })]);
+    const none = () => [Object.assign(document.createElement("p"), { className: "dim", textContent: "No pages published." })];
+    fillMenu(sheet, inSheet.length ? inSheet : none());
+    const inView = menuEntries(pages, "menu-item sheet-item");
+    fillMenu($("#pagesView"), inView.length ? inView : none());
     markActivePage();
   }
   function markActivePage() {
@@ -222,7 +225,7 @@
   let pageMarkdown = null;  // markdown last rendered into #pageBody (live refresh diff)
   async function openPage(slug) {
     // The full address in one step: a refresh that caught a bare #page opened Chat.
-    window.consoleActivateTab("page", `/#page/${slug}`);
+    if (!window.consoleActivateTab("page", `/#page/${slug}`)) return;
     currentPage = slug;
     pageMarkdown = null;
     const title = (pages.find(p => p.slug === slug) || {}).title || slug;
@@ -360,12 +363,12 @@
     const t = woyItems.get(`${card.dataset.kind}:${card.dataset.id}`);
     const chat = $("#aliceChat");
     if (!t || !chat || typeof chat.setAbout !== "function") return;
-    window.consoleActivateTab("chat");
-    chat.setAbout({ kind: t.kind === "ask" ? "ask" : "task", id: t.id, title: plain(t.title) || t.id });
+    const about = { kind: t.kind === "ask" ? "ask" : "task", id: t.id, title: plain(t.title) || t.id };
+    if (window.consoleActivateTab("chat", "", { about })) chat.setAbout(about);
   }
   // A chip in a sent bubble → back to that item on the Tasks tab.
   async function openTodo(kind, id) {
-    window.consoleActivateTab("tasks");
+    if (!window.consoleActivateTab("tasks", "", { todo: { kind, id } })) return;
     await loadTasks();
     const k = kind === "ask" ? "ask" : "woy";
     const card = [...document.querySelectorAll("#woyList .task-card")]
@@ -715,7 +718,11 @@
   }
   window.consoleSetAvatar = setAvatar;
 
-  { const chat = $("#aliceChat"); if (chat) chat.linkFixer = window.consoleFixAnchor; }
+  {
+    const chat = $("#aliceChat");
+    if (chat) chat.linkFixer = window.consoleFixAnchor;
+    if (chat && window.consoleApp) chat.removeAttribute("voice-url");   // the app itself listens and speaks
+  }
 
   document.addEventListener("DOMContentLoaded", async () => {
     wireMenu($("#profileBtn"), $("#profileMenu"));
@@ -736,6 +743,9 @@
       if (String(window.getSelection?.() || "").trim()) return;              // selecting text isn't a tap
       askAbout(card);
     });
+    const handed = window.consoleApp?.handed();   // the app opened this page for something
+    if (handed?.about) $("#aliceChat")?.setAbout?.(handed.about);
+    if (handed?.todo) openTodo(handed.todo.kind, handed.todo.id);
     document.addEventListener("alice-chat-about-open", (e) => {
       const d = e.detail || {};
       if (d.id) openTodo(d.kind, d.id);
