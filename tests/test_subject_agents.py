@@ -536,13 +536,29 @@ async def test_only_a_draft_only_her_branch_only_allowed_files(subject: Subject,
     git("commit", "-qm", "y", cwd=up.box.repo)
     with pytest.raises(RepoError, match="server"):
         await up.repo.publish("code", "t", "x", ("dialogue/*",))
+    # A merge of what is on the server isn't a change of hers; what she slips into one is.
+    first = tmp_path / "first"
+    (first / "server.py").write_text("theirs\n")
+    git("add", "-A", cwd=first)
+    git("commit", "-qm", "theirs", cwd=first)
+    git("push", "-q", str(up.bare), "HEAD:main", cwd=first)
+    await up.repo.refresh()
+    up.commit("merged", dialogue__d="x\n")
+    git("fetch", "-q", "origin", cwd=up.box.repo)
+    git("merge", "-q", "--no-edit", "origin/main", cwd=up.box.repo)
+    await up.repo.publish("merged", "t", "x", ("dialogue/*",))
+    git("checkout", "-q", "-B", "evil", "merged", cwd=up.box.repo)
+    (up.box.repo / "server.py").write_text("hers\n")
+    git("commit", "-qa", "--amend", "--no-edit", cwd=up.box.repo)
+    with pytest.raises(RepoError, match="server.py"):
+        await up.repo.publish("evil", "t", "x", ("dialogue/*",))
     up.commit("ci", **{".github__workflows__x.yml": "on: push\n"})
     with pytest.raises(RepoError, match=".github"):
         await up.repo.publish("ci", "t", "x", ("*",))
     for name in ("main:refs", "../x", "--force", "a b"):
         with pytest.raises(RepoError):
             await up.repo.publish(name, "t", "x", ("*",))
-    assert up.branches().split() == ["agent/game/talk", "main"]
+    assert up.branches().split() == ["agent/game/merged", "agent/game/talk", "main"]
 
 
 @pytest.mark.asyncio

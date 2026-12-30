@@ -94,7 +94,7 @@ class Records:
     def ring(self, person_id: str, way: str) -> str:
         """The person's ring, "" if there is none to be had."""
         who = self._now().again(person_id, way)
-        return getattr(who, "ring", "") or (home_admins() if who.is_owner else "")
+        return checked_ring(getattr(who, "ring", "")) or (home_admins() if who.is_owner else "")
 
     def is_owner(self, person_id: str, way: str) -> bool:
         return bool(self._now().again(person_id, way).is_owner)

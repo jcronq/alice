@@ -92,8 +92,9 @@ class Repo:
         changed = [p for p in (await self._git("diff", "--name-only", "--no-renames", "-z", f"{base}...{ref}")).split("\0") if p]
         if not changed:
             raise RepoError("there is nothing new on that branch")
-        # Every commit, not only the sum: what one adds and the next takes away would go up, too.
-        log = await self._git("log", "--format=", "--name-only", "--no-renames", "-m", "-z", f"{base}..{ref}")
+        # Every commit, not only the sum: what one adds and the next takes away would go up, too. Of a merge, what it
+        # took from neither side (-c): the rest is in the commits themselves, or on the server already.
+        log = await self._git("log", "--format=", "--name-only", "--no-renames", "-c", "-z", f"{base}..{ref}")
         touched = sorted({p for p in log.split("\0") if p} | set(changed))
         if odd := [p for p in touched if fits(p, self._subject.never) or not fits(p, allowed)]:
             raise RepoError("this request may not change " + ", ".join(odd[:10]) + (" and more" if len(odd) > 10 else ""))
