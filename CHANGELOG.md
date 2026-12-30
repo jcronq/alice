@@ -9,6 +9,11 @@ features, and the first one when an update needs real work from you.
 
 ## 0.44.0 - not released yet
 
+### New
+
+- **What needs your yes, in one place** (off): Alice's requests are on the app's first screen and come as a notification, with a plain sentence on what
+  happens after a yes, the words or files, Approve and Decline. No answer is a no. How to switch it on: `docs/components/approvals.md`.
+
 ### Safer
 
 - **A personal note is shown only to whoever told it.** Alice's lookups now ask who will read the answer. You and the people in `private_principals` share the

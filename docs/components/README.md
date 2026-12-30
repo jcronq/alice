@@ -10,6 +10,7 @@ Per-package documentation. One file per top-level package under `src/alice_*`. T
 - `say_as.md` — words the voice would say wrong ("mm", "shh", "hitchhiker"): the list, how to add one, how a hum is made; words said two ways ("live", "read").
 - `other_people.md` — what a turn for somebody who isn't the owner may reach (off by default).
 - `note_owner.md` — whose a note is, where it was heard and how far out it may go: the fields, who sets them, how they get into the vault.
+- `approvals.md` — asking for a yes: the interface for other code, who can answer, Signal, how to switch it on (off by default).
 - `outbound_privacy.md` — the check on what Alice sends to others: rules, model, notices, limits.
 - `secrets.md` — keys and passwords for the server: how one gets there, who can read it, `alice-secret`.
 - `session_fork.md` — finished jobs and thoughts run in a copy of Alice's session (off): record, lock, restarts, what was measured.

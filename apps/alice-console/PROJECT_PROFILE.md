@@ -1114,3 +1114,9 @@ its own. `backend/security.py`:
   `scripts/verify_litellm_links.py` checks table + tile links.
 - `scripts/verify_inference_attribution.py` — read-only Playwright pass
   (sends no inference requests).
+
+## What needs a yes
+
+`backend/approvals.py` + `frontend/approvals.js`: requests of Alice's code from a shared folder, answered here and signed with a key only this console has. Off without
+`ALICE_CONSOLE_APPROVALS_DIR`. Notifications go through `task_alerts.py`, in a book of their own (`yes-`). Check: `scripts/verify_approvals.py --out DIR`.
+Who can answer and why that holds: `docs/components/approvals.md`.

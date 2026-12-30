@@ -2048,3 +2048,6 @@ html.in-app .yes-bar { display: none; }   /* the app has it on its own first scr
 /* Always in reach, however long the text is. */
 .yes-answer { position: sticky; bottom: 0; margin-top: 1.5rem; padding: 0.7rem 0 0.4rem; background: var(--bg); border-top: 1px solid var(--border); }
 .yes-answer .review-btn { min-height: 52px; }
+@media (max-width: 720px) {   /* above the bar at the bottom, which the app doesn't have */
+  html:not(.in-app) .yes-answer { bottom: calc(59px + env(safe-area-inset-bottom, 0px)); }
+}
