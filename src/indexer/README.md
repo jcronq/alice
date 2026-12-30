@@ -58,7 +58,16 @@ note_metrics(slug, access_count, last_queried, speaking_accessed_at)
 notes_fts (FTS5 external-content over notes.title + notes.body)
   -- Full-text search; populated via AFTER INSERT/UPDATE/DELETE triggers.
   -- Contentless table: join via rowid back to notes for slug retrieval.
+
+elsewhere(slug, path, folder)
+  -- The notes of the other folder, see below. A search doesn't find them.
 ```
+
+## The second folder of notes
+
+If there is a `cortex-memory-research/` beside the vault (`folders.py`), the
+same run builds `cortex-research-index.db` from it. Links between the two
+folders are resolved in both, and `links` holds those of all notes.
 
 ## Atomic rebuild
 

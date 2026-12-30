@@ -43,6 +43,7 @@ from alice_thinking.workflow.schema import (
     WorkflowEvent,
     WorkflowItem,
 )
+from indexer import folders
 
 
 __all__ = [
@@ -287,18 +288,16 @@ class Harness:
 
 def _research_note_resolves(item: WorkflowItem, mind_dir: Path) -> bool:
     """True iff any ``cortex-memory/research/*.md`` carries
-    ``resolves_workflow_item: <item.id>`` in its frontmatter.
+    ``resolves_workflow_item: <item.id>`` in its frontmatter, or one of
+    the second folder of notes (:mod:`indexer.folders`).
 
     Frontmatter is the YAML block between the first two ``---`` lines.
     We don't parse YAML — a literal-line match is enough for V1, and
     keeps the dep surface to stdlib.
     """
-    research_dir = mind_dir / "cortex-memory" / "research"
-    if not research_dir.is_dir():
-        return False
     needle_key = "resolves_workflow_item"
     target = item.id
-    for path in research_dir.glob("*.md"):
+    for path in (p for d in folders.places(mind_dir / folders.MAIN / "research") for p in d.glob("*.md")):
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:

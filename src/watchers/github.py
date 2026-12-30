@@ -44,6 +44,7 @@ from alice_forge.sm.states import SMState
 from alice_state_db.schema import apply_schema
 from alice_state_db.sm_seed import gh_issue_id
 from core.note_fields import BY_SYSTEM
+from indexer import folders
 
 # ---------------------------------------------------------------------------
 # Defaults + paths
@@ -1012,8 +1013,8 @@ def _read_design_note(mind_dir: pathlib.Path, slug: str) -> str | None:
     if not _DESIGN_NOTE_SLUG_RE.match(slug):
         return None
     for rel in _DESIGN_NOTE_DIRS:
-        candidate = mind_dir / rel / f"{slug}.md"
-        if candidate.is_file():
+        candidate = folders.find(mind_dir / rel / f"{slug}.md")
+        if candidate is not None:
             try:
                 return candidate.read_text(errors="replace")
             except OSError:

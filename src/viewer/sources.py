@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Iterator
 
+from indexer import folders
 from .settings import Paths
 
 
@@ -947,12 +948,13 @@ def _research_paper_source_dirs(
     """
     return [
         ("experiment", _experiment_card_dir(mind_dir)),
-        ("research", _research_dir(mind_dir)),
+        *(("research", rdir) for rdir in _research_dirs(mind_dir)),
     ]
 
 
-def _research_dir(mind_dir: pathlib.Path) -> pathlib.Path:
-    return mind_dir / "cortex-memory" / "research"
+def _research_dirs(mind_dir: pathlib.Path) -> list[pathlib.Path]:
+    """Also in the second folder of notes (:mod:`indexer.folders`)."""
+    return folders.places(mind_dir / folders.MAIN / "research")
 
 
 def _research_paper_signal(fm: dict[str, str]) -> str | None:
@@ -1174,18 +1176,20 @@ def read_canvas(
 def read_research_note(
     mind_dir: pathlib.Path, slug: str
 ) -> dict[str, Any] | None:
-    """Read any research note under ``cortex-memory/research/`` by slug,
+    """Read any research note of either folder of notes by slug,
     regardless of the ``canvas_paper`` flag.
 
     Used as the fallback for ``/canvas/{slug}`` (issue #175) so links to
     research notes that didn't opt into canvas-paper presentation still
     render as plain markdown rather than 404ing. The slug regex restricts
-    the readable surface to ``cortex-memory/research/*.md``, so this can't
+    the readable surface to ``research/*.md`` there, so this can't
     be abused to read arbitrary vault content.
     """
     if not _CANVAS_SLUG_RE.match(slug):
         return None
-    rdir = _research_dir(mind_dir)
+    rdir = next((d for d in _research_dirs(mind_dir) if (d / f"{slug}.md").is_file()), None)
+    if rdir is None:
+        return None
     path = rdir / f"{slug}.md"
     try:
         path_resolved = path.resolve()
@@ -1435,6 +1439,8 @@ class _MemoryGraphCache:
 _memory_graph_cache: _MemoryGraphCache | None = None
 
 
+_MEMORY_ROOTS = (folders.MAIN, folders.SECOND, "memory")
+
 _FINGERPRINT_EXCLUDE_PREFIXES = ("cortex-memory/dailies/",)
 
 
@@ -1459,7 +1465,7 @@ def memory_graph_signature(mind: pathlib.Path) -> tuple:
     the absolute path (prepend ``mind``) without restatting.
     """
     items: list[tuple[str, int, int]] = []
-    for root_name in ("cortex-memory", "memory"):
+    for root_name in _MEMORY_ROOTS:
         root = mind / root_name
         if not root.is_dir():
             continue
@@ -1491,9 +1497,10 @@ def _topical_subset(signature: tuple) -> tuple:
 def _folder_from_rel(rel: str) -> str:
     """Folder of a rel path like ``cortex-memory/people/alice.md`` → ``cortex-memory/people``.
 
-    Matches the ``folder`` field that ``MemoryNode`` stores.
+    Matches the ``folder`` field that ``MemoryNode`` stores. A page of the second folder counts to the
+    same one, so it has its colour, its filter and its part in the clusters.
     """
-    parts = rel.split("/")
+    parts = folders.home_id(rel).split("/")
     if len(parts) == 1:
         return parts[0]
     return "/".join(parts[:-1])
@@ -1620,7 +1627,7 @@ def _update_memory_graph_cache(
 
     # Label → first node_id lookup, for wikilink resolution.
     by_label: dict[str, str] = {}
-    for nid, n in nodes_by_id.items():
+    for nid, n in sorted(nodes_by_id.items(), key=lambda kv: kv[0].startswith(folders.SECOND + "/")):
         by_label.setdefault(n.label.lower(), nid)
 
     # Materialize edges + ghost nodes from the cached wikilink labels.
@@ -2019,7 +2026,7 @@ def search_memory(
         return []
 
     results: list[dict[str, Any]] = []
-    for root_name in ("cortex-memory", "memory"):
+    for root_name in _MEMORY_ROOTS:
         root = mind / root_name
         if not root.is_dir():
             continue

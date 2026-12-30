@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
+from indexer import folders
 
 # Stage D's nightly synthesis cap. Mirrored from
 # ``inner/directive.md`` Step 0; kept here as a constant so tests +
@@ -194,12 +195,9 @@ def _has_recent_research_corpus(
 ) -> tuple[bool, Optional[float]]:
     """≥2 research notes in the last ``window_hours``. Returns
     ``(eligible, age_days_of_oldest_qualifying_note)``."""
-    research = mind / "cortex-memory" / "research"
-    if not research.is_dir():
-        return (False, None)
     cutoff = (now - datetime.timedelta(hours=window_hours)).timestamp()
     fresh: list[float] = []
-    for f in research.rglob("*.md"):
+    for f in (f for d in folders.places(mind / folders.MAIN / "research") for f in d.rglob("*.md")):
         try:
             mt = f.stat().st_mtime
         except OSError:

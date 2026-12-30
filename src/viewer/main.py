@@ -24,6 +24,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sse_starlette.sse import EventSourceResponse
 
+from indexer import folders
+
 from . import (
     aggregators,
     cluster_registry,
@@ -1601,6 +1603,8 @@ def create_app(paths: Paths | None = None) -> FastAPI:
             candidate.relative_to(p.mind_dir.resolve())
         except ValueError:
             return JSONResponse({"error": "path escape"}, status_code=400)
+        # A page may have moved to the second folder since the link was made.
+        candidate = folders.find(candidate) or candidate
         if not candidate.is_file():
             return JSONResponse({"error": "not found", "id": id}, status_code=404)
         body = candidate.read_text(errors="replace")

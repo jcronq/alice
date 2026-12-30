@@ -32,6 +32,8 @@ from claude_agent_sdk import SdkMcpTool, tool
 
 from core.config.personae import Personae, placeholder as placeholder_personae
 
+from indexer import folders
+
 from ..infra.config import Config
 from ..retrieval.readers import Sight, closed
 
@@ -49,7 +51,7 @@ def _err(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": f"error: {text}"}], "isError": True}
 
 
-_ROOTS = ("cortex-memory", "memory")
+_ROOTS = (folders.MAIN, "memory")
 
 
 def build(
@@ -72,7 +74,8 @@ def build(
             f"'2026-04-24.md', folder-scoped ('people/*'), or globs across "
             f"subtrees ('*/<keyword>*'). Single-match returns verbatim "
             f"content and bumps last_accessed + access_count. Multi-match "
-            f"returns a listing of first lines."
+            f"returns a listing of first lines. Pages about {agent}'s own memory are in "
+            f"`{folders.SECOND}/`: looked at if nothing else matches, or if the pattern begins with that."
         ),
         input_schema={"pattern": str},
     )
@@ -82,11 +85,16 @@ def build(
             return _err("pattern required")
 
         matches: list[Path] = []
-        for root_name in _ROOTS:
+        for root_name in (*_ROOTS, folders.SECOND):
             root = mind_dir / root_name
+            within = pattern
+            if root_name == folders.SECOND:
+                if matches:
+                    break
+                within = pattern.removeprefix(f"{folders.MAIN}/")     # by where it was before
             if not root.is_dir():
                 continue
-            matches.extend(sorted(root.glob(pattern)))
+            matches.extend(sorted(root.glob(within)))
             # Also allow the pattern to be prefixed with the root name itself.
             if pattern.startswith(f"{root_name}/"):
                 matches.extend(sorted(mind_dir.glob(pattern)))
@@ -236,7 +244,7 @@ def _log_access_event(
         try:
             rel = path.relative_to(mind_dir)
             rel_path = str(rel)
-            if rel.suffix == ".md" and rel.parts and rel.parts[0] in _ROOTS:
+            if rel.suffix == ".md" and rel.parts and rel.parts[0] in (*_ROOTS, folders.SECOND):
                 slug = str(rel.with_suffix(""))
         except ValueError:
             rel_path = str(path)

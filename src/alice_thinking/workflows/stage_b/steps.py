@@ -34,6 +34,7 @@ from alice_thinking._frontmatter import (
 )
 
 from core import note_fields
+from indexer import folders
 
 from .scoring import score_candidates
 from .subroutines import (
@@ -620,7 +621,9 @@ async def conflict_scan(
         if slug in seen:
             continue
         seen.add(slug)
-        for candidate in (state.mind_dir / "cortex-memory").rglob(f"{slug}.md"):
+        for candidate in (
+            md for root in folders.places(state.mind_dir / folders.MAIN) for md in root.rglob(f"{slug}.md")
+        ):
             if "/dailies/" in str(candidate) or "/conflicts/" in str(candidate):
                 continue
             try:

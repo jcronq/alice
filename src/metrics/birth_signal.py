@@ -52,6 +52,7 @@ from indexer.yaml_lite import extract_wikilinks, split_frontmatter
 
 from metrics.vault_health import (
     EXCLUDED_NAMES,
+    _iter_notes_everywhere,
     _local_now,
     _parse_access_count,
     _parse_created_date,
@@ -451,12 +452,7 @@ def compute_inbound_from_later(
     inbound: dict[str, int] = defaultdict(int)
     # Walk every note in the vault — even candidates can link to each
     # other; the "from later" date check is the gate that matters.
-    for md in vault_dir.rglob("*.md"):
-        rel_parts = md.relative_to(vault_dir).parts
-        if any(part.startswith(".") for part in rel_parts):
-            continue
-        if md.name in EXCLUDED_NAMES:
-            continue
+    for md in _iter_notes_everywhere(vault_dir):
         text = _read_text(md)
         if not text:
             continue

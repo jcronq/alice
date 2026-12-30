@@ -47,8 +47,9 @@ behind :func:`asyncio.run`.
 Outputs
 -------
 
-- ``cortex-memory/research/YYYY-MM-DD-recombination-<short-slug>.md``
-  on a successful synthesis. Frontmatter includes ``source: stage-d``,
+- ``research/YYYY-MM-DD-recombination-<short-slug>.md`` on a successful
+  synthesis, in the second folder of notes if there is one
+  (:mod:`indexer.folders`), else in ``cortex-memory/``. Frontmatter includes ``source: stage-d``,
   ``note_a``, ``note_b``, ``created``, ``updated``, ``last_accessed``,
   ``access_count: 0``, ``tags: [recombination, ...]``. This is the same
   ``source: stage-d`` marker that :mod:`stage_d_invariant` uses, so
@@ -87,6 +88,7 @@ import re
 from collections import Counter, defaultdict
 from typing import Any, Callable, Iterable, Optional
 
+from indexer import folders
 from indexer.yaml_lite import split_frontmatter
 
 from alice_thinking import vault_lock
@@ -218,10 +220,6 @@ def _vault_dir(mind: pathlib.Path) -> pathlib.Path:
     return mind / "cortex-memory"
 
 
-def _research_dir(mind: pathlib.Path) -> pathlib.Path:
-    return _vault_dir(mind) / "research"
-
-
 def _state_dir(mind: pathlib.Path) -> pathlib.Path:
     return mind / DEFAULT_STATE_DIR_REL
 
@@ -313,7 +311,7 @@ def _recently_touched_research(
     """
     cutoff = today - datetime.timedelta(days=window_days)
     return [
-        n.path for n in vault_index.of(vault, index)
+        n.path for n in vault_index.of(vault, index).everywhere()
         if n.parts[0] == "research" and len(n.parts) == 2
         and (touch := _most_recent_touch(n.fm)) is not None and touch >= cutoff
     ]
@@ -797,7 +795,7 @@ def commit_stage_d_synthesis(
     vault = _vault_dir(mind)
     audit_hash = _sha256_of_text(note_content)
     ts = _utc_iso()
-    rel_path = str(synthesis_path.relative_to(vault))
+    rel_path = folders.rel(synthesis_path, vault)
 
     entry = None
     if journal_path is not None:
@@ -1544,7 +1542,7 @@ def run(
         note_a_stem=note_a.stem,
         note_b_stem=note_b.stem,
     )
-    synthesis_path = _research_dir(mind) / filename
+    synthesis_path = folders.self_study(mind) / filename
     note_content = _build_synthesis_note(
         title=out.title,
         body=out.body,

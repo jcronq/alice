@@ -468,6 +468,38 @@ def should_run_c(state: StageCState, config: StageCConfig) -> bool:
 # ---------- atomize ----------
 
 
+#: What a page says of itself for finding it. A part keeps them all, a merged page its own.
+LABELS = ("topics", "kind", "state", "replaced_by", "summary")
+
+
+def _labels(fm: dict[str, Any]) -> dict[str, Any]:
+    """The :data:`LABELS` in ``fm``. The parser leaves the backslash of an escaped quote standing."""
+    return {key: v.replace('\\"', '"') if isinstance(v, str) else v for key in LABELS if (v := fm.get(key))}
+
+
+def _labels_together(pages: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    """What has to change in the :data:`LABELS` of the first of ``pages`` (name, frontmatter) when the others
+    become part of it. It gets what it doesn't say itself, and all topics; if it was replaced by one of them,
+    it is now what that one is. ``None``: the line goes."""
+    names = {name.lower() for name, _fm in pages}
+    out: dict[str, Any] = {}
+    topics: list[Any] = []
+    for _name, fm in pages:
+        labels = _labels(fm)
+        if str(labels.get("replaced_by") or "").strip("[]").rsplit("/", 1)[-1].lower() in names:
+            del labels["replaced_by"]
+            labels.pop("state", None)
+        if "state" in out:                        # by whom, belongs to it
+            labels.pop("replaced_by", None)
+        said = labels.pop("topics", [])
+        topics += said if isinstance(said, list) else [said]
+        out = {**labels, **out}
+    if topics:
+        out["topics"] = list(dict.fromkeys(topics))
+    before = _labels(pages[0][1])
+    return {key: out.get(key) for key in LABELS if out.get(key) != before.get(key)}
+
+
 #: Fitness domain notes are fixed-schedule skill-path writes, not
 #: behavioral decay. Exempt from the decay-priority boost so a weekly
 #: workout log doesn't get atomized just for sitting at access_count=0.
@@ -844,6 +876,7 @@ def _atomize_one(
             "created": fm.get("created", today_iso),
             "updated": today_iso,
             "derived_from": parent_slug,
+            **_labels(fm),
             **note_fields.read(fm).as_dict(),
         }
         if isinstance(child_fm["tags"], str):
@@ -1059,7 +1092,7 @@ def archive(
         new_slug = f"archive/dailies/{year}/{md.stem}"
         wikilink_updates = [
             {"file": n.rel, "old": md.stem, "new": new_slug}
-            for n in index.saying(f"[[{md.stem}") if n.path != md
+            for n in index.saying(f"[[{md.stem}") if n.path != md and not n.elsewhere
         ]
 
         original_text = ""
@@ -1442,7 +1475,8 @@ def dedupe_merge(
         if processed >= max_items:
             break
         first = _pick_canonical(group, inbound)
-        duplicates = [n.path for n in group if n is not first and _same_note(first, n)]
+        # One that a page of the second folder names stays: that link would lead nowhere.
+        duplicates = [n.path for n in group if n is not first and not index.named_elsewhere(n) and _same_note(first, n)]
         duplicates = duplicates[: max_items - processed]
         if not duplicates:
             continue
@@ -1480,6 +1514,7 @@ def dedupe_merge(
                 merged_slugs: list[str] = []
                 whose = note_fields.read(canon_fm)
                 merged_sections: list[str] = []
+                pages = [(canonical.stem, canon_fm)]
                 wikilink_updates: list[dict[str, str]] = []
 
                 for dup in duplicates:
@@ -1502,11 +1537,12 @@ def dedupe_merge(
                     whose = note_fields.added_to(whose, note_fields.read(dup_fm))
                     merged_sections.append(section)
                     merged_slugs.append(dup.stem)
+                    pages.append((dup.stem, dup_fm))
 
                     # Wikilinks across vault pointing at duplicate → canonical.
                     wikilink_updates += [
                         {"file": n.rel, "old": dup.stem, "new": canonical.stem}
-                        for n in index.saying(f"[[{dup.stem}") if n.path not in (canonical, dup)
+                        for n in index.saying(f"[[{dup.stem}") if n.path not in (canonical, dup) and not n.elsewhere
                     ]
 
                 if not merged_slugs:
@@ -1519,7 +1555,8 @@ def dedupe_merge(
                     ac = 0
                 new_canon_text = with_fields(
                     note_fields.stamped(canon_text, whose) if whose else canon_text,
-                    {"updated": today_iso, "last_accessed": today_iso, "access_count": ac + 1},
+                    {**_labels_together(pages),
+                     "updated": today_iso, "last_accessed": today_iso, "access_count": ac + 1},
                     body="\n" + canon_body.strip("\n") + "\n" + "".join(merged_sections),
                 )
 

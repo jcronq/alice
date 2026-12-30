@@ -704,7 +704,7 @@ def extract_all(
     vault_root: pathlib.Path,
     db_path: pathlib.Path,
     schema_path: pathlib.Path,
-    state_path: pathlib.Path,
+    state_path: Optional[pathlib.Path],
     *,
     force_full: bool = False,
 ) -> ExtractionReport:
@@ -714,7 +714,7 @@ def extract_all(
     ``last_run_at`` (or all notes when ``force_full=True`` or state is
     empty), extracts typed edges, and batch-writes them into the
     ``typed_edges`` table. Updates ``typed_edges_state.json`` on
-    success.
+    success (``state_path=None``: every note, and nothing is kept).
 
     Returns an :class:`ExtractionReport` with per-verb counts and
     timing.
@@ -723,7 +723,7 @@ def extract_all(
     report = ExtractionReport()
 
     pack = load_schema_pack(schema_path)
-    state = load_state(state_path)
+    state = load_state(state_path) if state_path else {}
     since_epoch: Optional[float]
     if force_full or state.get("last_run_at") is None:
         since_epoch = None
@@ -757,6 +757,11 @@ def extract_all(
         for (slug, folder) in conn.execute("SELECT slug, folder FROM notes"):
             vault_slugs.add(slug)
             slug_folder[slug] = folder or ""
+        # A link into the other folder of notes is one to a note as well.
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'elsewhere'").fetchone():
+            for (slug, folder) in conn.execute("SELECT slug, folder FROM elsewhere"):
+                vault_slugs.add(slug)
+                slug_folder.setdefault(slug, folder or "")
 
         def slug_exists(slug: str) -> bool:
             return slug in vault_slugs or _slug_exists(vault_root, slug)
@@ -834,6 +839,7 @@ def extract_all(
     state["total_edges_extracted"] = (
         int(state.get("total_edges_extracted") or 0) + report.edges_written
     )
-    save_state(state_path, state)
+    if state_path:
+        save_state(state_path, state)
 
     return report

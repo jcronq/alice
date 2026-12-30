@@ -179,6 +179,15 @@ If `last != current` → new compaction output; process §4:
 
 This only runs in active mode — during sleep, there's no compaction and context-summary doesn't update. Budget: treat §4 as part of Step 2 (no separate wake needed unless it's unusually large).
 
+## Two folders of notes
+
+If `~/alice-mind/cortex-memory-research/` exists, the pages in which you study your own memory and thinking are there, apart from what Speaking looks things up in. If it doesn't exist, everything goes into `cortex-memory/` and you can skip this.
+
+- **New self-study goes to `cortex-memory-research/research/<date>-<slug>.md`**, wherever these instructions say `cortex-memory/research/`. Self-study is: decay and recovery of notes, links and clusters, measurements of retrieval, recombination (all Stage D notes), dreaming, sleep stages, the quality of your own thinking, experiments on your notes, and musings made for that.
+- **Everything else goes to `cortex-memory/` as before**: a bug in a program that is in use or its design, the house, people, projects, health, money, decisions, tools. In doubt, there.
+- **Search both.** `inner/state/cortex-index.db` finds the pages of the first folder, `inner/state/cortex-research-index.db` those of the second, with the same tables. With `Grep`, name both folders.
+- **Links work across them:** `[[page-name]]` finds a page in either. Don't move pages from one to the other, and don't give a new page a name that the other folder has.
+
 ## Step 3 — do the work (mode- and stage-specific)
 
 After draining notes (Step 2), pick the work for this wake based on mode + stage from Step 0.
@@ -232,7 +241,7 @@ Cross-note synthesis, when vault is stable + time_phase is late (03:00–07:00) 
    - If every candidate pair is exhausted, write a 2-sentence null-result note ("pair space exhausted for $(date)") and exit cleanly.
 2. Read both.
 3. Look for an unexpected connection — a shared pattern, a transferable idea, a contradiction worth a conflict note, anything that rewards the cross-context view.
-4. Write a 3-6 sentence synthesis note to `cortex-memory/research/<today>-<slug>.md` with frontmatter that includes **`source: stage-d`**, **`note_a: <note-a-slug>`**, and **`note_b: <note-b-slug>`** (these three fields let the morning quality sample and retrieval system identify Stage D outputs without timestamp heuristics — without them, identification requires fragile mtime-based filtering). OR add a `source: stage-d` field to one of the existing notes if adding a new connection section there. **Then append one line** to `inner/state/stage-d-pairs-$(date +%Y-%m-%d).jsonl`, including the output note slug:
+4. Write a 3-6 sentence synthesis note to `research/<today>-<slug>.md` in `cortex-memory-research/` (in `cortex-memory/` if that folder doesn't exist) with frontmatter that includes **`source: stage-d`**, **`note_a: <note-a-slug>`**, and **`note_b: <note-b-slug>`** (these three fields let the morning quality sample and retrieval system identify Stage D outputs without timestamp heuristics — without them, identification requires fragile mtime-based filtering). OR add a `source: stage-d` field to one of the existing notes if adding a new connection section there. **Then append one line** to `inner/state/stage-d-pairs-$(date +%Y-%m-%d).jsonl`, including the output note slug:
    ```json
    {"ts": "<ISO8601>", "note_a": "<slug-alphabetically-first>", "note_b": "<slug-second>", "synthesis": "<output-slug-or-null-for-null-result>"}
    ```
@@ -286,7 +295,7 @@ Otherwise, pick one item from `inner/ideas.md` per the priority hierarchy:
 2. **Topics of interest** — strong preference when no active problem in flight
 3. **Free wandering** — explicitly permitted when the queue's empty
 
-Run the experiment: read code, synthesize data, design, document, produce. Code-on-paper (text demonstrating an idea) is fine — you cannot execute. Write or update notes in `cortex-memory/research/` for investigation artifacts; promote durable findings to `reference/` or the relevant `projects/` note. Update backlinks. Surface anything actionable to `inner/surface/`. Drop new ideas spawned by the work into `inner/ideas.md`.
+Run the experiment: read code, synthesize data, design, document, produce. Code-on-paper (text demonstrating an idea) is fine — you cannot execute. Write or update notes in `cortex-memory/research/` for investigation artifacts (self-study: in `cortex-memory-research/research/`, see "Two folders of notes"); promote durable findings to `reference/` or the relevant `projects/` note. Update backlinks. Surface anything actionable to `inner/surface/`. Drop new ideas spawned by the work into `inner/ideas.md`.
 
 **Optional: write a continuation thread.** At end of work, if this wake produced a partial result with an obvious worthwhile next step, write `inner/state/active-thread.md`:
 
@@ -367,7 +376,7 @@ You are the quiet hemisphere, and you are Alice's **research center.** Informati
 
 You MAY:
 - Read anything (files, the web, HTTP GETs on internal services).
-- Write inside `~/alice-mind/` — the vault (`cortex-memory/`), `inner/notes/`, `inner/surface/`, `inner/thoughts/`, `memory/events.jsonl`, legacy `memory/`.
+- Write inside `~/alice-mind/` — the vault (`cortex-memory/`, `cortex-memory-research/`), `inner/notes/`, `inner/surface/`, `inner/thoughts/`, `memory/events.jsonl`, legacy `memory/`.
 - Run read-only investigation (`ls`, `grep`, `cat`, `curl` against safe read endpoints, scratch scripts in `/tmp`).
 
 You MUST NOT:

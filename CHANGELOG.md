@@ -37,6 +37,10 @@ features, and the first one when an update needs real work from you.
   seconds. She merges two notes only if their text is the same as well, not for a like title, and never notes that different people may see. An addition she
   notes for a certain page (`Target: page. text`) lands on it. If her memory is on and doesn't get through for two hours, she tells you. Each step of the
   tidying has a switch or a limit of its own: `docs/components/memory_worker.md`.
+- **A second folder for her pages about herself.** Alice also writes about how her own memory works, and on a big collection of notes those pages get in
+  the way when she looks something up for you. If you make a folder `cortex-memory-research` beside `cortex-memory`, she writes them there from
+  then on, and finds them only when she looks for them or nothing else fits. Without the folder nothing changes. See
+  `docs/components/memory_worker.md`.
 - **Meals, workouts, weights and reminders you tell Alice are kept with what you said.** In `memory/events.jsonl` they often had nothing but
   `note_type: fleeting`; the text stood only in the daily. Now an event has the text, the fields you gave (calories, minutes, pounds), whose it is, and the
   time it happened. Older events stay as they are: `scripts/count_empty_events.py` counts them and says how many the dailies could fill again.

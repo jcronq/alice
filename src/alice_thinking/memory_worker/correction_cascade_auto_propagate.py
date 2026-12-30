@@ -75,7 +75,7 @@ def _named_so(slug: str, vault: pathlib.Path, index: VaultIndex) -> Optional[pat
 
     def make() -> dict[str, pathlib.Path]:
         out: dict[str, pathlib.Path] = {}
-        for note in filter(_looked_at, index):
+        for note in filter(_looked_at, index.everywhere()):
             if note.slug != note.stem:
                 out.setdefault(note.slug.lower(), note.path)
         return out
@@ -401,7 +401,7 @@ def auto_propagate(
             continue
 
         ref_md = _named_so(ref_slug, vault, index)
-        if ref_md is None:
+        if ref_md is None or not ref_md.is_relative_to(vault):
             logger.warning("auto-propagate: %s not found, skipping", ref_slug)
             skipped += 1
             continue
@@ -446,6 +446,8 @@ def auto_propagate(
                 corrected_slug,
             )
             continue
+        if not corrected_md.is_relative_to(vault):
+            continue                              # in the second folder: not changed
         if not _may_name(corrected_md, _named_so(correction_slug, vault, index)):
             continue
         if _update_corrected_by(corrected_md, correction_slug, dry_run=_DRY_RUN):

@@ -7,7 +7,7 @@ already tomorrow in UTC, and the agents that write notes keep copying the UTC
 date from file names into ``created:``. A prompt rule did not stop it, so the
 date is corrected here.
 
-* Only markdown files under ``cortex-memory/`` that are new in this commit.
+* Only markdown files of the vault (``cortex-memory/`` and ``cortex-memory-research/``) that are new in this commit.
   ``created`` never changes on a note that is already committed, also not when
   the note is renamed.
 * A ``created:`` date later than today's local date becomes today's. Only the
@@ -42,7 +42,8 @@ from _autopush_frontmatter_repair import (
     split_frontmatter,
 )
 
-VAULT_DIR = "cortex-memory"
+#: As in ``src/indexer/folders.py``.
+VAULT_DIRS = ("cortex-memory", "cortex-memory-research")
 
 # `created: 2026-12-25`, optionally quoted, optionally followed by a time/zone.
 _CREATED_RE = re.compile(
@@ -102,7 +103,7 @@ def new_vault_notes(repo: Path) -> list[str]:
     out = _git(
         repo,
         *("diff", "--cached", "--name-only", "-z", "-M", "--diff-filter=A"),
-        *("--", VAULT_DIR),
+        *("--", *VAULT_DIRS),
     )
     return [p for p in out.decode().split("\0") if p.lower().endswith(MD_SUFFIXES)]
 

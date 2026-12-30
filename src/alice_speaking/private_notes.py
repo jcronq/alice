@@ -24,6 +24,7 @@ import re
 from typing import Any, Optional
 
 from alice_forge import job_tasks
+from indexer import folders
 
 from .internal import steerable_dispatch as dispatch_row
 
@@ -41,7 +42,7 @@ REFUSED_JOB = (
 FILES = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
           "write_file": "path", "edit_file": "path"}
 #: Where in the mind memory is.
-_PLACES = ("cortex-memory", "memory", "inner/notes", "inner/thoughts", "inner/surface", "inner/tasks", "inner/ideas.md",
+_PLACES = (folders.MAIN, folders.SECOND, "memory", "inner/notes", "inner/thoughts", "inner/surface", "inner/tasks", "inner/ideas.md",
            "inner/directive.md")
 _SKILLS = {"log-meal": "meal", "log-workout": "workout", "update-weight": "weight", "log-journal": "note"}
 _EVENTS = {"meal": "meal", "workout": "workout", "lift": "workout", "lift-change": "weight", "weight": "weight",

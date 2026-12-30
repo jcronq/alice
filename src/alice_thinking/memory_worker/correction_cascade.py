@@ -30,6 +30,10 @@ Algorithm
 4. Classify severity (high/medium/low).
 5. Output flagged pairs.
 
+Corrections and corrected notes are found in the second folder of notes too
+(:mod:`indexer.folders`); only notes of the vault itself are flagged, because
+only those may be changed.
+
 Limitations
 -----------
 
@@ -43,6 +47,7 @@ Limitations
 from __future__ import annotations
 
 import dataclasses
+import glob
 import json
 import logging
 import pathlib
@@ -50,6 +55,7 @@ import re
 import time
 from typing import Any, Optional
 
+from indexer import folders
 from indexer.yaml_lite import _strip_code, split_frontmatter
 
 from core import note_fields
@@ -387,7 +393,7 @@ def _find_correction_notes(vault: pathlib.Path, index: Optional[VaultIndex] = No
     2. Its filename contains ``-correction-`` (case-insensitive).
     """
     corrections: list[pathlib.Path] = []
-    for note in filter(_looked_at, vault_index.of(vault, index)):
+    for note in filter(_looked_at, vault_index.of(vault, index).everywhere()):
         # Meta-correction hubs (reference notes ABOUT corrections, not
         # corrections themselves) are explicitly marked with
         # ``is_meta_correction: true``. Skip them regardless of filename
@@ -413,7 +419,7 @@ def _corrected_by(index: VaultIndex) -> dict[str, pathlib.Path]:
 
     def make() -> dict[str, pathlib.Path]:
         out: dict[str, pathlib.Path] = {}
-        for note in filter(_looked_at, index):
+        for note in filter(_looked_at, index.everywhere()):
             by = note.fm.get("corrected_by")
             for slug in by if isinstance(by, list) else [by] if isinstance(by, str) else []:
                 out.setdefault(str(slug).strip(), note.path)
@@ -494,13 +500,12 @@ def _find_corrected_note(
     targets = _extract_wikilink_targets(body)
     for target_slug in targets:
         base = target_slug.rsplit("/", 1)[-1]
-        target = vault / f"{base}.md"
-        if target.is_file() and target != correction_md:
-            return target
+        for target in folders.places(vault / f"{base}.md"):
+            if target.is_file() and target != correction_md:
+                return target
         for folder in ("projects", "reference", "research"):
-            candidate = vault / folder / f"{base}.md"
-            if candidate.is_file():
-                return candidate
+            if found := folders.find(vault / folder / f"{base}.md"):
+                return found
 
     return None
 
@@ -551,39 +556,31 @@ def _try_resolve_slug(slug: str, vault: pathlib.Path) -> Optional[pathlib.Path]:
     if "|" in clean:
         clean = clean.split("|")[0].strip()
 
-    # Try root-level
-    target = vault / f"{clean}.md"
-    if target.is_file():
-        return target
-    # Try known folders
-    for folder in ("projects", "reference", "research"):
-        candidate = vault / folder / f"{clean}.md"
-        if candidate.is_file():
-            return candidate
+    # Root-level, then the known folders; each in the second folder of notes too.
+    for folder in (".", "projects", "reference", "research"):
+        if found := folders.find(vault / folder / f"{clean}.md"):
+            return found
     # Date-prefixed fallback — many research notes are stored as
     # YYYY-MM-DD-<slug>.md but referenced as just <slug>. Prior art:
     # cortex-memory/research/2026-06-12-slug-resolution-date-prefix-bug.md
-    date_glob = f"[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-{clean}.md"
+    date_glob = f"[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-{glob.escape(clean)}.md"
     for folder in ("projects", "reference", "research"):
-        folder_path = vault / folder
-        if not folder_path.is_dir():
-            continue
-        matches = sorted(folder_path.glob(date_glob))
+        matches = [m for place in folders.places(vault / folder) if place.is_dir() for m in place.glob(date_glob)]
         if matches:
-            return matches[-1]
+            return max(matches, key=lambda m: m.name)
     return None
 
 
 def _build_reference_index(
     vault: pathlib.Path, index: Optional[VaultIndex] = None
 ) -> dict[str, list[pathlib.Path]]:
-    """``{slug in lower case: [the notes that link to it]}``.
+    """``{slug in lower case: [the vault's own notes that link to it]}``.
 
     A note that links the same target several times is there once. Without
     that, the unpropagated counts were ~30% too high on this vault.
     """
     index = vault_index.of(vault, index)
-    found = index.inbound("corrections", lambda n: n.text_links, _looked_at)
+    found = index.inbound("corrections", lambda n: n.text_links, lambda n: _looked_at(n) and not n.elsewhere)
     return {slug: [index.vault / rel for rel in rels] for slug, rels in found.items()}
 
 

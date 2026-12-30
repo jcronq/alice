@@ -30,7 +30,7 @@ Cross-note synthesis procedure:
    - If every candidate pair is exhausted, write a 2-sentence null-result note ("pair space exhausted for $(date)") and exit cleanly.
 2. Read both.
 3. Look for an unexpected connection — a shared pattern, a transferable idea, a contradiction worth a conflict note, anything that rewards the cross-context view.
-3b. **Coverage check before writing** (FTS, ~30 tokens). Before drafting the synthesis, query `~/alice-mind/inner/state/cortex-index.db` for the proposed conceptual ground:
+3b. **Coverage check before writing** (FTS, ~30 tokens). Before drafting the synthesis, query `~/alice-mind/inner/state/cortex-index.db`, and `cortex-research-index.db` beside it if there is one, for the proposed conceptual ground:
    ```sql
    SELECT n.slug, n.title, n.status FROM notes n
    JOIN notes_fts ON notes_fts.rowid = n.rowid
@@ -40,7 +40,7 @@ Cross-note synthesis procedure:
    ORDER BY rank LIMIT 3;
    ```
    If a closed synthesis already covers the same ground, write a null-result note that cites the existing synthesis (`"covered by [[<existing-slug>]]"`) instead of restating it. This is the dedup mechanism for Stage D — pair-level dedup catches identical pairs, but coverage check catches the same conclusion arriving from different pairs. Stat the vault dir mtime first; if `vault_mtime > db_mtime` run `python3 ~/alice/src/indexer/build_index.py --check && python3 ~/alice/src/indexer/build_index.py`. If the DB is missing entirely, skip the coverage check and proceed; flag via `append_note(tag='infra-degraded')`.
-4. Write a 3-6 sentence synthesis note to `cortex-memory/research/<today>-<slug>.md` with frontmatter that includes **`source: stage-d`**, **`note_a: <note-a-slug>`**, **`note_b: <note-b-slug>`**, and **`domain: <primary-domain>`** (these fields let the morning quality sample and retrieval system identify Stage D outputs without timestamp heuristics). OR add a `source: stage-d` field to one of the existing notes if adding a new connection section there.
+4. Write a 3-6 sentence synthesis note to `research/<today>-<slug>.md` in `cortex-memory-research/` (in `cortex-memory/` if that folder doesn't exist) with frontmatter that includes **`source: stage-d`**, **`note_a: <note-a-slug>`**, **`note_b: <note-b-slug>`**, and **`domain: <primary-domain>`** (these fields let the morning quality sample and retrieval system identify Stage D outputs without timestamp heuristics). OR add a `source: stage-d` field to one of the existing notes if adding a new connection section there.
 
    **Self-tier.** Apply the [[2026-04-26-stage-d-quality-rubric]] to your own output cold. Add to frontmatter: `stage_d_self_tier: T1 | T2 | T3` and `stage_d_self_tier_reason: <one sentence applying the rubric — why this is or isn't non-obvious>`. T1 = changes how you'd approach either domain; T2 = real but predictable; T3 = forced or abstract-only. Honest assessment: the morning quality sample is the calibration anchor.
 

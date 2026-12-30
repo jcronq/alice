@@ -4,6 +4,9 @@ Same index and ranking as the automatic lookup (:mod:`.cue_runner`), but with
 words Alice chose, so nothing from the conversation is mixed in. This module
 doesn't decide whether there may be a search; :mod:`alice_speaking.tools.search_notes`
 does, before it calls in here. Which notes may be shown, ``sight`` says (:mod:`.readers`).
+
+The second folder of notes (:mod:`indexer.folders`: she studies her own memory there) is searched
+when she asks for it, or when the first has nothing. The automatic lookup never goes there.
 """
 
 from __future__ import annotations
@@ -15,8 +18,10 @@ import os
 import pathlib
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
+
+from indexer import folders
 
 from . import cue_runner
 from .readers import Sight, closed
@@ -56,6 +61,8 @@ class SearchResult:
     stale_since: str = ""
     #: That some notes may not be shown to whoever reads the answer, for her.
     left_out: str = ""
+    #: The hits are from the second folder.
+    self_study: bool = False
 
 
 def index_path(cfg: dict[str, Any], mind_dir: pathlib.Path) -> pathlib.Path:
@@ -123,6 +130,20 @@ def _run(
     return SearchResult("found" if hits else "nothing", tuple(hits), stale, sight.left_out())
 
 
+def _look(
+    words: list[str], cfg: dict[str, Any], limit: int, mind_dir: pathlib.Path, sight: Sight, self_study: bool
+) -> SearchResult:
+    db, vault = index_path(cfg, mind_dir), mind_dir / folders.MAIN
+    second, second_db = folders.second_of(vault), folders.second_index(db)
+    there = second is not None and second_db.is_file()
+    if not (self_study and there):
+        first = _run(words, cfg, limit, db, vault, sight)
+        if first.hits or not there:
+            return first
+    found = _run(words, cfg, limit, second_db, second, sight)
+    return replace(found, self_study=True) if found.hits or self_study else first
+
+
 async def search_notes(
     query: str,
     cfg: dict[str, Any],
@@ -130,8 +151,10 @@ async def search_notes(
     mind_dir: pathlib.Path,
     limit: Optional[int] = None,
     sight: Optional[Sight] = None,
+    self_study: bool = False,
 ) -> SearchResult:
-    """Search for ``query``. ``cfg`` is ``speaking.cue_runner``. Never raises."""
+    """Search for ``query``. ``cfg`` is ``speaking.cue_runner``. ``self_study``: only in the second folder;
+    without it that one is searched if the first has nothing. Never raises."""
     start = time.monotonic()
     words = cue_runner._tokenize_query(query)[: cue_runner._MAX_QUERY_WORDS]
     limit = DEFAULT_LIMIT if limit is None else max(1, min(MAX_LIMIT, limit))
@@ -139,9 +162,8 @@ async def search_notes(
         result = SearchResult("no_words")
     else:
         try:
-            db = index_path(cfg, mind_dir)
             result = await asyncio.wait_for(
-                asyncio.to_thread(_run, words, cfg, limit, db, mind_dir / "cortex-memory", sight or closed()),
+                asyncio.to_thread(_look, words, cfg, limit, mind_dir, sight or closed(), self_study),
                 timeout=_TIMEOUT_S,
             )
         except Exception as exc:  # noqa: BLE001 — no index, a locked or broken one
@@ -158,6 +180,7 @@ async def search_notes(
                 "query_tokens": len(words),
                 "latency_ms": int((time.monotonic() - start) * 1000),
                 "candidates": [{"slug": h.slug} for h in result.hits],
+                "self_study": result.self_study,
             }
         )
     return result

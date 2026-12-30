@@ -61,6 +61,8 @@ def render(query: str, result: note_search.SearchResult, vault: Any) -> str:
             f"or say you have nothing written down about it.{stale}"
         )
     parts = ["Best match first. These matched on words, so some may be off the subject."]
+    if result.self_study:
+        parts.append("They are from the pages about your own memory, not from the everyday notes.")
     for n, hit in enumerate(result.hits, start=1):
         parts.append(f"{n}. {hit.title} ({_dates(hit)})\n   {hit.path}")
         parts.extend(f"   > {line}" for line in hit.lines)
@@ -83,7 +85,8 @@ def build(
             f"message leans on something from before, or before stating a fact about "
             f"the person, their house or their projects. Search with 2 to 6 words the "
             f"note itself would contain, not the person's phrasing. At most two "
-            f"searches per message."
+            f"searches per message. Pages in which {agent} studies her own memory and thinking "
+            f"are apart: they come up only if nothing else fits, or with self_study."
         ),
         input_schema={
             "type": "object",
@@ -95,6 +98,10 @@ def build(
                         f"How many notes (default {note_search.DEFAULT_LIMIT}, "
                         f"at most {note_search.MAX_LIMIT})"
                     ),
+                },
+                "self_study": {
+                    "type": "boolean",
+                    "description": "Search only the pages about her own memory and thinking (default false)",
                 },
             },
             "required": ["query"],
@@ -112,6 +119,7 @@ def build(
         result = await note_search.search_notes(
             query, {**cue_cfg, "observability": False} if is_private() else cue_cfg,
             mind_dir=cfg.mind_dir, limit=limit, sight=(seen := sight()),
+            self_study=args.get("self_study") is True or str(args.get("self_study")).lower() == "true",
         )
         # Someone else may have joined the conversation during the search.
         if not may_see_notes() or sight().readers != seen.readers:
