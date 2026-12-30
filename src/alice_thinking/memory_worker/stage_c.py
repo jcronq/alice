@@ -883,11 +883,8 @@ def _atomize_one(
     parent_body_lines: list[str] = []
     # Preserve any pre-first-heading prologue from the original body —
     # that content has nowhere else to live.
-    prologue_lines: list[str] = []
     body_lines = body.splitlines()
-    first = min(_heading_lines(body_lines), default=len(body_lines))
-    prologue_lines += body_lines[:first]
-    prologue = "\n".join(prologue_lines).strip()
+    prologue = "\n".join(body_lines[:min(_heading_lines(body_lines))]).strip()
     if prologue:
         parent_body_lines.append(prologue)
         parent_body_lines.append("")

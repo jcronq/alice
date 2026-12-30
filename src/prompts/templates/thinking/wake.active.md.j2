@@ -171,7 +171,7 @@ Somebody in a ring may later see the notes of that ring and of every ring furthe
 - Carry `ring:`, `between_us:` and `confidential:` on as they are. The last two stay together.
 - You may move a note inwards, never outwards. Only whoever told it can do that. In doubt, the inner ring.
 - A note without a ring, or with one that isn't in the list: `parents` if it is of `system` or `unknown`, else `personal`. An old note without `of:` stays without both.
-- When notes come together, the innermost ring wins. What is `personal` never goes into a note of other people, nor on a page without `of:`: make it a note of its own that links to the page.
+- Nothing goes on a page that more people may see than it (a page without `ring:` counts as `parents`): make it a note of its own that links to the page. The page keeps its ring. What is `personal` never goes into a note of other people, nor on a page without `of:`. Notes in different rings are never merged.
 - Behind a line in a daily the ring always stands, beside the name: `— pancakes on Sunday (pat, home)`, `— (home)` or `— (personal)` for {{ user.name }}'s own. For `between_us`: `(pat, between us)`. A line without it is taken for an old one, which everybody who may use the notes gets to see.
 
 Move consumed files into `inner/notes/.consumed/<YYYY-MM-DD>/` with a short processing trailer appended (`processed_at`, `became:` with wikilinks to every vault file the note produced or updated).
