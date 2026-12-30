@@ -152,7 +152,7 @@ def _read_frames_until(
 
 def _get(port: int, path: str) -> tuple[int, bytes, dict]:
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    c.request("GET", path)
+    c.request("GET", path, headers={"X-Status-Key": KEY})
     r = c.getresponse()
     out = r.status, r.read(), {k.lower(): v for k, v in r.getheaders()}
     c.close()

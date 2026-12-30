@@ -39,6 +39,8 @@ class Afterwards(CallAnswer):
         self.who, self._addresses = who, addresses
         #: They have got a message.
         self.sent = False
+        #: What they said last was private, and the console can't say what it was.
+        self.lost = False
         self._failed = False
 
     async def open(self) -> None:

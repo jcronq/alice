@@ -73,16 +73,24 @@ versions), the server uses the text before the first `:` of `item`, then
 
 | Route | Auth | Notes |
 |-------|------|-------|
-| `GET /`, `/index.html`, `/marked.min.js` | none | Packaged static assets |
-| `GET /index.md` | none | Live render: the on-disk `index.md` is a splice container — six sections are spliced in between sentinel marker comments on every request. Five are auto-rendered from ground truth (**Running now**, **Ready for Review**, **Waiting on you**'s structured-ask sub-list, **Alice's queue**, **Done today**) and two are hand-edit zones (`waiting-on-you.md`'s prose, `known-issues.md`). Expensive sources (`gh pr/issue list`, `git worktree`, `ps aux`) are kept warm in a background TTL cache so the request path never blocks on the network. `Last-Modified = max(index.md mtime, newest surface mtime)`. See the section-source table below. |
-| `GET /<name>.(md\|json\|png\|jpg\|jpeg\|gif\|webp\|txt)` | none | Top-level files in `STATUS_DIR` only. The name must match `[A-Za-z0-9][A-Za-z0-9_-]*` before the extension |
-| `GET /api/threads` | none | `{thread_id: [message, …]}` |
-| `GET /api/surfaces` | none | `{"count": N, "surfaces": [{slug, type, source, created, age_seconds, link?}, …]}` — full unresolved-surface list oldest-first, no cap, no bodies, no attachment paths. Backs the "full list" link that the Alice's queue section shows on overflow. |
-| `GET /api/reviews` | none | Slugs of `notes/*.md` whose frontmatter has `kind: decide` or `needs: review`; drives the "Review plan →" button on *Waiting on you* items |
-| `GET /api/review?slug=` | none | One review page: a review item, `bug-<n>`, `todo-<id>` or a plan note. Rendered at `?p=review-<slug>`. GitHub links are only in `technical` |
+| `GET /`, `/index.html`, `/marked.min.js`, `/history/<item>`, `/shared/alice-chat/*` | none | Packaged static assets |
+| `GET /index.md` | key | Live render: the on-disk `index.md` is a splice container — six sections are spliced in between sentinel marker comments on every request. Five are auto-rendered from ground truth (**Running now**, **Ready for Review**, **Waiting on you**'s structured-ask sub-list, **Alice's queue**, **Done today**) and two are hand-edit zones (`waiting-on-you.md`'s prose, `known-issues.md`). Expensive sources (`gh pr/issue list`, `git worktree`, `ps aux`) are kept warm in a background TTL cache so the request path never blocks on the network. `Last-Modified = max(index.md mtime, newest surface mtime)`. See the section-source table below. |
+| `GET /<name>.(md\|json\|png\|jpg\|jpeg\|gif\|webp\|txt)` | key | Top-level files in `STATUS_DIR` only. The name must match `[A-Za-z0-9][A-Za-z0-9_-]*` before the extension |
+| `GET /api/health` | none | `{"ok": true}`; for the container's health check |
+| `GET /api/threads` | key | `{thread_id: [message, …]}` |
+| `GET /api/surfaces` | key | `{"count": N, "surfaces": [{slug, type, source, created, age_seconds, link?}, …]}` — full unresolved-surface list oldest-first, no cap, no bodies, no attachment paths. Backs the "full list" link that the Alice's queue section shows on overflow. |
+| `GET /api/reviews` | key | Slugs of `notes/*.md` whose frontmatter has `kind: decide` or `needs: review`; drives the "Review plan →" button on *Waiting on you* items |
+| `GET /api/note?slug=` | key | The write-up of one item (`notes/<slug>.md`) |
+| `GET /api/history?slug=` | key | `{events, thread, extra}` of one item |
+| `GET /api/review?slug=` | key | One review page: a review item, `bug-<n>`, `todo-<id>` or a plan note. Rendered at `?p=review-<slug>`. GitHub links are only in `technical` |
 | `GET /review-file/<slug>/<id>?k=` | key | A file attached to a review item. Only ids listed in its `item.json`; byte ranges supported |
 | `POST /api/review-action` | key | JSON `{key, slug, action: approve\|modify, rev?, notes?}` → drops a `type: status-review-<action>` surface (a bug fix: `status-bug-<action>`). `modify` requires notes. 409 when the item is settled or `rev` is not the current version. Plan notes also take `reject` |
 | `POST /api/reply` | key | JSON `{key, item, thread?, text, page, files?: [{name, data(base64)}]}` → `{ok, thread}` |
+
+"key" on a `GET` is the shared key as `?k=` or in an `X-Status-Key` header, which stays out of a
+client's log of addresses (attachments, review files, `/api/review-items`, `/api/activity` and the
+streams take only `?k=`). Without it: 403, the same for what is there and what isn't, and for an
+address that doesn't exist.
 
 Everything else returns 404. The server never serves dotfiles, `threads/`,
 uploads, the key, or anything outside `STATUS_DIR`.
@@ -189,8 +197,13 @@ double-append on restart.
 ## Security model
 
 - **LAN-only.** Port 8095 is published on aimax1's LAN address with no TLS
-  and no tunnel. Reads are unauthenticated: anyone on the LAN can read the
-  pages and threads, so nothing secret goes on a page.
+  and no tunnel.
+- **Shared key for every read.** Without it there is only the site's own code (the page
+  has to load to take the key from its address) and `/api/health`: `open_to_all` in
+  `server.py`. A new address needs the key by itself. Who reads: the site's own page
+  (`withKey`; pictures and links in a text get `?k=`, `keyedFiles`), the console
+  (`_reading` in `main.py`, `reading` in `nav.py`, `review.py`), Alice's daemon
+  (`infra/presence.py`) and CozyHem's chat.
 - **Shared key for writes.** `POST /api/reply` requires the key
   (`hmac.compare_digest`). Wrong or missing key → 403, and nothing is written.
   Jason's link carries `?k=<key>` once. The page stores it in `localStorage` and
@@ -258,5 +271,5 @@ only if the reply is urgent.
 ssh cronqj@aimax1 'cd ~/dev/alice/runtime/sandbox && ALICE_ROOT=.. . ../bin/_alice-env.sh \
   && docker compose up -d --no-deps --force-recreate status-site'
 # tests
-uv run pytest tests/test_status_site.py
+uv run pytest tests/test_status_site.py tests/test_status_site_keyed_reads.py
 ```

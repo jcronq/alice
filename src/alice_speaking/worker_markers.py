@@ -37,6 +37,8 @@ import tempfile
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
+from core.note_fields import NOBODY_KNOWS, NoteFields
+
 log = logging.getLogger(__name__)
 
 
@@ -98,6 +100,7 @@ def write_dispatch_marker(
     stdout_path: Optional[str] = None,
     worktree_path: Optional[str] = None,
     started_at: Optional[str] = None,
+    noted: NoteFields = NOBODY_KNOWS,
 ) -> Optional[pathlib.Path]:
     """Drop ``inner/notes/worker-<bg_id>.json``.
 
@@ -113,6 +116,7 @@ def write_dispatch_marker(
         "bg_id": bg_id,
         "description": description,
         "started_at": started_at or _utc_now_iso(),
+        **noted.as_dict(),
     }
     if kind is not None:
         payload["kind"] = kind
@@ -152,6 +156,7 @@ def write_done_marker(
     commit_sha: Optional[str] = None,
     finished_at: Optional[str] = None,
     error: Optional[str] = None,
+    noted: NoteFields = NOBODY_KNOWS,
 ) -> Optional[pathlib.Path]:
     """Drop ``inner/notes/worker-<bg_id>-done.json``.
 
@@ -168,6 +173,7 @@ def write_done_marker(
         "bg_id": bg_id,
         "outcome": outcome,
         "finished_at": finished_at or _utc_now_iso(),
+        **noted.as_dict(),
     }
     if pr_url is not None:
         payload["pr_url"] = pr_url

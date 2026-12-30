@@ -121,11 +121,14 @@ _SEND_DEDUP_TTL_S = 30.0
 _recent_sends: dict[tuple[str, str], float] = {}
 
 
-def _dedup_key(resolved: ResolvedRecipient, message: str) -> tuple[str, str]:
+def _dedup_key(resolved: ResolvedRecipient, message: str, reply_to: Optional[ChannelRef] = None) -> tuple[str, str]:
+    """``reply_to``: whom ``self`` is at the moment. Two people may get the same words."""
     if isinstance(resolved, ChannelRef):
         addr = f"{resolved.transport}:{resolved.address}"
     else:
         addr = str(resolved)
+        if reply_to is not None:
+            addr += f"@{reply_to.transport}:{reply_to.address}"
     return (addr, message)
 
 
@@ -140,9 +143,8 @@ def _seen_recently(key: tuple[str, str], now: float) -> bool:
 def forget_self_sends() -> None:
     """Drop remembered ``self`` sends from the idempotency guard.
 
-    ``self`` is keyed without its channel, so across a turn boundary the
-    same text to a different person would look like a replay."""
-    for key in [k for k in _recent_sends if k[0] == SELF_RECIPIENT]:
+    Across a turn boundary the same text is a new answer and no replay."""
+    for key in [k for k in _recent_sends if k[0].partition("@")[0] == SELF_RECIPIENT]:
         del _recent_sends[key]
 
 
@@ -235,6 +237,8 @@ SendCallable = Callable[[ResolvedRecipient, str, Optional[list[str]]], Awaitable
 
 # The tool gate of the group turn in flight, ``None`` outside one.
 CurrentACL = Callable[[], Optional[GroupTurnACL]]
+# The channel ``self`` stands for in the turn in flight.
+ReplyTo = Callable[[], Optional[ChannelRef]]
 
 
 async def send_message_from_args(
@@ -244,6 +248,7 @@ async def send_message_from_args(
     sender: SendCallable,
     outbox_dir: Optional[pathlib.Path] = None,
     current_acl: Optional[CurrentACL] = None,
+    reply_to: Optional[ReplyTo] = None,
 ) -> dict:
     """Execute a ``send_message`` call from a backend-native tool payload.
 
@@ -263,7 +268,7 @@ async def send_message_from_args(
             "E.164 number (+...), or 'group:<groupId>'."
         )
 
-    dedup_key = _dedup_key(resolved, message)
+    dedup_key = _dedup_key(resolved, message, reply_to() if reply_to is not None else None)
     now = time.monotonic()
     if _seen_recently(dedup_key, now):
         log.warning(
@@ -272,7 +277,7 @@ async def send_message_from_args(
             _SEND_DEDUP_TTL_S,
         )
         return _ok(
-            f"duplicate suppressed (identical message to {dedup_key[0]} "
+            f"duplicate suppressed (identical message to {raw_recipient} "
             f"within {_SEND_DEDUP_TTL_S:.0f}s); not re-sent"
         )
     # Mark before sending so a concurrent/replayed call is suppressed even
@@ -404,6 +409,7 @@ def build(
     personae: Optional[Personae] = None,
     reactor: Optional[ReactCallable] = None,
     current_acl: Optional[CurrentACL] = None,
+    reply_to: Optional[ReplyTo] = None,
 ) -> list[SdkMcpTool[Any]]:
     """Build the messaging tool list.
 
@@ -472,6 +478,7 @@ def build(
             sender=actual_sender,
             outbox_dir=outbox_dir,
             current_acl=current_acl,
+            reply_to=reply_to,
         )
 
     if reactor is None:

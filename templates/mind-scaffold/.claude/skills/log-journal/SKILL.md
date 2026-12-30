@@ -24,6 +24,8 @@ Example skill. Captures free-form observations the user wants remembered.
    event-log note user topic=<short-topic> summary="<one-liner>"
    ```
 
+   `user` is {{ user.name }}. If somebody else said it, put their name instead.
+
 3. **Brief acknowledgement.** One line. "Logged." / "Noted." / "Got it."
 
 ## Don't

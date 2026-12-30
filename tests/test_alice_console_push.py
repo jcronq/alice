@@ -564,7 +564,7 @@ def test_push_recent_rows_uses_paged_statussite(monkeypatch):
             return {"messages": [alice(1)]}
 
     class C:
-        async def get(self, path, params=None):
+        async def get(self, path, params=None, headers=None):
             seen["path"], seen["params"] = path, params
             return R()
 
@@ -577,6 +577,15 @@ def test_push_recent_rows_uses_paged_statussite(monkeypatch):
     assert rows == [alice(1)]
     assert seen["path"] == "/api/chat" and seen["params"]["limit"] == push.WATCH_ROWS
     assert seen["params"]["before"].startswith("9999")
+
+
+def test_a_private_call_says_nothing_on_a_lock_screen():
+    """Not a word, nor that there was one, nor how much was said."""
+    from backend.calls.private import SAID
+
+    row = {"from": "alice", "id": "a", "at": "x", "text": SAID, "kind": "reply"}
+    assert push.payload_for(row)["body"] == push.payload_for({**row, "text": ""})["body"] == "New message"
+    assert "private" not in json.dumps(push.payload_for(row)).lower()
 
 
 # ─── real encryption round-trip (pywebpush, local fake push service) ──

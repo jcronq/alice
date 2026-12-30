@@ -10,7 +10,7 @@ guest the daemon's tool gate refuses the call before it gets here.
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from claude_agent_sdk import SdkMcpTool, tool
 
@@ -68,7 +68,7 @@ def render(query: str, result: note_search.SearchResult, vault: Any) -> str:
 
 def build(
     cfg: Config, *, may_see_notes: MaySeeNotes, personae: Personae | None = None,
-    is_private: IsPrivate = lambda: False,
+    is_private: IsPrivate = lambda: False, on_found: Callable[[Iterable[str]], None] = lambda paths: None,
 ) -> list[SdkMcpTool[Any]]:
     agent = (personae or placeholder_personae()).agent.name
 
@@ -113,6 +113,7 @@ def build(
         # Someone else may have joined the conversation during the search.
         if not may_see_notes():
             return _ok(REFUSAL)
+        on_found([str(hit.path) for hit in result.hits])
         return _ok(render(query, result, cfg.mind_dir / "cortex-memory"))
 
     return [search_notes]

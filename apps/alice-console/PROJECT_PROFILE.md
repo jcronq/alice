@@ -79,6 +79,12 @@ elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
   `config/principals.yaml.example`): `jason` = primary owner (the original
   `auth.json`/`passkeys.json`), `katie` = household (chat in her own
   status-site thread + her own account; everything else 403 server-side).
+- **A new route needs a line** in the table of `tests/test_alice_console_isolation_routes.py`:
+  who may use it. The test reads the routes from the running console and status site and fails
+  without one. If household accounts may use it, try it with somebody else's ids in
+  `tests/test_alice_console_isolation_data.py` (a real console and status site, made-up people).
+- What a browser keeps is the person's: `app.js` clears it when somebody else signs in, files are
+  cached per session cookie, and signing out ends that browser's alerts.
 - Add a person: `scripts/add_principal.py katie --email <her CF Access email>`
   → prints a one-time **setup link**. More links / recovery:
   `scripts/setup_link.py <id> [--append ~/.alice-secrets/console-setup-links.txt]`.
@@ -320,6 +326,19 @@ full-screen / no band / keyboard (390x844 + 430x932 with the iOS short-viewport 
 simulated for real — short painted viewport, vh/lvh = screen, grows once the document
 is screen-tall; screenshots composited on a black screen — + 1440):
 `python3 apps/alice-console/scripts/verify_ios_fullscreen.py --out /tmp/ios-fs-shots`.
+
+## Inside the iPhone app (jcronq/alice-ios)
+
+The app is a frame: one conversation screen, and behind its "More" button these same pages, each in a
+web view of its own. It is known by its user agent (`AliceApp/1`); nothing is allowed because of it.
+- `frontend/in_app.js` + `html.in-app` in `style.css`: no header, tab bar or second title, black, no
+  microphone in the chat (the app is the microphone). `activateTab()` returns false when the view opens
+  as the app's next screen; whoever calls it and then does something there passes that as `hand`.
+- `GET /api/nav/app`: what the app lists, with the numbers of what waits. **A new view appears in the
+  app by itself** when it is in `APP_MENU` / `APP_SETTINGS` (`backend/nav.py`) and `index.html` has its
+  `data-panel`. `secrets` is in the list already and waits for its panel.
+- Test: `python3 apps/alice-console/scripts/verify_in_app.py --out /tmp/in-app-shots`. Its fakes are also
+  what the app's simulator tests run against.
 
 ## Push notifications (Web Push)
 
@@ -565,8 +584,8 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
       mode went deaf after a send (live 2026-12-21). Fuzzed in `test_turn_machine_words.py`;
       browser pass: `python3 apps/alice-console/scripts/verify_conv_rearm.py --out /tmp/rearm-shots`.
     - Table and fireside modes still use their own open-mic loop (iOS pauses the mic there).
-  - **Listening sounds** (an experiment, off): a quiet "mm-hm" in a pause of his, a "hm" or a breath
-    before she answers, an "oh" for good news. For whom: `scripts/listening-sounds.sh <host> on jason`.
+  - **Listening sounds** (an experiment, off): once in a while a "mm-hm" where he
+    pauses in something long; never before an answer. For whom: `scripts/listening-sounds.sh <host> on jason`.
     [How it works, and what was measured](../../docs/components/listening_sounds.md).
   - **Noise gate** (`backend/vad.py`): every `/transcribe` clip goes through **Silero VAD**
     (MIT, sherpa-onnx, CPU, ~15-35 ms) before STT. Under 0.3 s of speech ⇒ `noise: true`, no STT,
@@ -576,13 +595,17 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     scores the trimmed clip. Silero threshold **0.2** (not 0.5: 0.5 lost real words under noise).
     `scripts/voice_noise_eval.py`: speech kept 23/24 (the one loss: a breathy voice at SNR 0 dB),
     squeal / laugh / noise gated 14/14. Synthetic squeals are a proxy for a real baby.
-  - **Clip log** (`backend/clips.py`): every `/transcribe` clip is kept with its transcript, STT
+  - **Clip log** (`backend/clips.py`): a `/transcribe` clip is kept with its transcript, STT
     ms, speaker verdict, the client's segment timings (mode, speech/preroll/trail ms, why it was
     cut) and its outcome (sent / held / dropped / tap-sent / discarded, reported by the client).
     `~/.local/share/alice-console/voice-clips/<date>/<id>.{wav,json}` (dir 700, files 600; knob
-    `ALICE_CONSOLE_VOICE_CLIPS_DIR`), capped at 2 GB (oldest first), behind the session, no
-    route serves the audio. Config → Voice → Voice clips shows the count/size and **Delete all
-    clips**. Fake backends keep none unless the knob is set.
+    `ALICE_CONSOLE_VOICE_CLIPS_DIR`), capped at 2 GB (oldest first), behind the session. That folder is
+    the primary owner's; anybody else's clips go to `voice-clips-people/<id>/`, by who is signed in.
+    Account → Your recordings lists, plays and deletes the caller's own; those from before the
+    folders per person are only counted (`scripts/count_foreign_clips.py`). Config → Voice → Voice
+    clips shows the count/size and **Delete all clips** (the owner's own). Fake backends keep none unless the knob is set.
+    Fireside and table mode keep none. For whom `keep_audio` is on (off by default), what they say to Alice goes to
+    their folder on the NAS for good instead: `backend/kept_audio.py`, `docs/components/kept_audio.md`.
   - **Latency** (end of speech → first audio) = end-of-turn wait (his window, 1.2–3.5 s; STT runs inside it) + upload
     (~0.1–0.15 s) + Alice's turn + first-sentence TTS (~0.25–0.3 s) + download. Each turn's
     breakdown is in `<alice-chat>._voiceMetrics`, the `alice-chat-voice-metrics` event, and a
@@ -597,6 +620,9 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   `-webkit-touch-callout: none` + `user-select: none` on touch so the hold opens the menu, not
   iOS's callout/selection. Browser pass:
   `python3 apps/alice-console/scripts/verify_read_aloud.py --out /tmp/read-shots`.
+- **Words the voice says wrong** ("mm", "shh", "hitchhiker"): `backend/say_as.py` puts them right in `KokoroTTS.synth`,
+  so everywhere and only in the sound. Teach it one: `scripts/say-as.sh <host> hitchhiker hitch-hiker`, no restart.
+  [How, and how a hum is made](../../docs/components/say_as.md).
 - **Speakable rewrite** (`backend/speakable.py`, `POST /api/voice/speakable` → NDJSON sentences):
   every whole-message read (Read aloud, spoken replies, conversation final reply, table,
   fireside) goes through it before `/speak`; on-screen text is unchanged. Plain prose → fast
@@ -1042,6 +1068,9 @@ its own. `backend/security.py`:
   type that isn't on the allowlist (`x.html` declared `image/png`) → 415. The status-site proxy path refuses `% ? # \`.
 - **Raw config routes** — `pi-models.json` `apiKey` values go out as
   `__redacted_apiKey_<n>__` tokens and are restored on diff/apply.
+- **Sign out** — `POST /logout` ends the session itself, so every copy of its cookie:
+  its nonce goes (hashed) into `ended-sessions.json` next to the auth file
+  (`backend/ended.py`). A renewed cookie keeps the nonce. Other devices stay signed in.
 - **Sign out everywhere** — Account tab → `POST /api/account/sessions/revoke`
   rotates `session_key` (kills stolen cookies without a password change).
 - **Headers** — strict CSP (`script-src 'self'`, no inline scripts — keep JS in

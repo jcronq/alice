@@ -150,7 +150,7 @@ jobs:
           mapfile -t files < <(git grep -lE 'alice-console|playwright' -- 'tests/test_*.py')
           uv run --frozen --python 3.12 \
             --with-requirements apps/alice-console/requirements-web.txt \
-            --with playwright==1.66.1 \
+            --with playwright==1.66.1 --with "av<18" \
             pytest -n 4 --dist worksteal -rs --durations=10 "${files[@]}" web_components | tee "$RUNNER_TEMP/console.log"
 
       # Skipping is how these tests went unrun for weeks: a skip for something

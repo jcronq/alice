@@ -40,6 +40,7 @@ class Lesson:
         self.person, self.voice = person, voice      # whose phone, and which voice of the call asked
         self.outcome = ""                            # what they are told in the end
         self._heard: dict[Any, tuple[Any, float]] = {}        # sentence → its sound, and seconds
+        self.used: set[Any] = set()                  # the sentences it has listened to
         self._since = time.monotonic()
         self._began = False                          # they have heard that it begins
         self._before: dict[str, Any] | None = None
@@ -58,6 +59,7 @@ class Lesson:
         """A sentence of that voice, and of nobody else."""
         if not self._began or self.outcome or speech_s < SENTENCE_S:
             return
+        self.used.add(sentence)
         self._heard[object() if sentence is None else sentence] = emb * min(speech_s, 6.0), speech_s
         if self.speech_s >= ENOUGH_S and len(self._heard) >= ENOUGH:
             self._finish()

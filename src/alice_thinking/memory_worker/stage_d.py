@@ -90,6 +90,7 @@ from typing import Any, Callable, Iterable, Optional
 from indexer.yaml_lite import _strip_code, split_frontmatter
 
 from alice_thinking import vault_lock
+from core import note_fields
 from alice_thinking._frontmatter import (
     render_frontmatter as _fm_render_frontmatter,
     render_kv as _fm_render_kv,
@@ -505,6 +506,8 @@ def _select_pair(
             if key in processed_pairs:
                 continue
             b_fm, b_body = cache[b]
+            if not note_fields.read(a_fm).may_join(note_fields.read(b_fm)):
+                continue                          # personal, and not of the same people
             if not _graph_distant(a, a_fm, a_body, b, b_fm, b_body, vault):
                 continue
             overlap = _tag_overlap(a_fm, b_fm)
@@ -715,6 +718,7 @@ def _build_synthesis_note(
         "updated": today.isoformat(),
         "last_accessed": today.isoformat(),
         "access_count": 0,
+        **note_fields.made_from(map(note_fields.read, (note_a_fm, note_b_fm))).as_dict(),
     }
     return _render_frontmatter(fm) + "\n" + body.strip() + "\n"
 
@@ -1372,6 +1376,7 @@ def _select_decay_pair(
         return None
 
     vectors: dict[pathlib.Path, dict[str, float]] = {}
+    whose: dict[pathlib.Path, note_fields.NoteFields] = {}
     for md in decayed_notes:
         try:
             text = md.read_text(encoding="utf-8")
@@ -1384,6 +1389,7 @@ def _select_decay_pair(
         vec = _title_tfidf_vector(title, title_idf)
         if vec:
             vectors[md] = vec
+            whose[md] = note_fields.read(fm)
 
     if len(vectors) < 2:
         return None
@@ -1394,6 +1400,8 @@ def _select_decay_pair(
         a = keys[i]
         for j in range(i + 1, len(keys)):
             b = keys[j]
+            if not whose[a].may_join(whose[b]):
+                continue
             score = _cosine_similarity(vectors[a], vectors[b])
             if score < TITLE_COSINE_STANDARD:
                 continue

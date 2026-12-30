@@ -585,6 +585,8 @@ def test_she_cant_copy_it_into_notes_now_or_later(whole, tool, given, ok, when):
             if when == "after":
                 verdict = [await ask()]
             assert verdict == [ok]
+            # Whose the notes of the turn are is known. It makes none by itself.
+            assert not list((h.alice.cfg.mind_dir / "inner").rglob("notes/*")) and h.alice.noted._spoke == {}
 
     run(go())
 
@@ -613,7 +615,7 @@ def test_what_comes_of_a_job_is_in_no_note_and_no_log(whole, monkeypatch, is_err
 
     async def go():
         async with whole() as h:
-            for name, there in ((text_talk.JOB, False), ("another job", True)):
+            for name, there in ((text_talk.JOB, False), (call_private.JOB, False), ("another job", True)):
                 h.events.clear()
                 await handle_background_task_complete(DaemonContext(h.alice), BackgroundTaskCompleteEvent(
                     handle="bg-1", description=name, result_text=f"Done. {SECRET}", is_error=is_error, channel=None,
@@ -621,6 +623,10 @@ def test_what_comes_of_a_job_is_in_no_note_and_no_log(whole, monkeypatch, is_err
                 assert SECRET in h.kernels[-1].prompt           # she gets it
                 files = "".join(p.read_text(errors="replace") for p in h.alice.cfg.mind_dir.rglob("*") if p.is_file())
                 assert ("marzipan" in json.dumps(h.events, default=str), "marzipan" in files) == (there, there)
+                box = h.alice.cfg.mind_dir / "inner/notes"
+                assert bool(list(box.glob("*.md"))) == (there and not is_error)
+                marks = [json.loads(p.read_text()) for p in box.glob("worker-*-done.json")]
+                assert marks and all(("of" in m) == there for m in marks)          # nor whose it was
 
     run(go())
     assert "marzipan" not in caplog.text

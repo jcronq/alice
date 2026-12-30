@@ -36,6 +36,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Sequence
 
+from core.note_fields import BY_SYSTEM
 from alice_state_db.backup import (
     BackupError,
     RemotePath,
@@ -134,6 +135,7 @@ def write_conflict_note(
         f"created: {now.replace(microsecond=0).isoformat()}Z\n"
         "tag: conflict-candidate\n"
         "source: alice_state_db.verify\n"
+        f"{BY_SYSTEM.lines()}"
         "---\n\n"
     )
     note.write_text(frontmatter + body, encoding="utf-8")

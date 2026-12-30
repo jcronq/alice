@@ -166,7 +166,7 @@ def test_chat_shim_endpoints_declared_once():
     status-site history endpoint and nothing else re-implements it.
     """
     html = (Path(STATIC_DIR) / "index.html").read_text()
-    assert "history=\"/api/chat\"" in html.replace("'", '"') or 'history: "/api/chat"' in html
+    assert 'history: "/api/chat?k=" + kq' in html
     # Infinite-scroll's old ``/api/chat?before=`` fetch call used to be
     # written inline — no longer. The shared component builds that URL
     # on its own.

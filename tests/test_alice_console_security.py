@@ -77,7 +77,7 @@ PUBLIC = {
     "/", "/login", "/login.js", "/passkey.js", "/login/passkey/options",
     "/login/passkey/verify", "/logout", "/healthz", "/favicon.ico",
     "/setup", "/setup.js", "/setup/passkey/options", "/setup/passkey/verify",
-    "/style.css", "/app.js", "/nav.js", "/review.js", "/model_notes.js", "/connection.js", "/account.js", "/secrets.js", "/voice_config.js", "/pi_models_form.js",
+    "/style.css", "/app.js", "/in_app.js", "/nav.js", "/review.js", "/read_aloud.js", "/model_notes.js", "/connection.js", "/account.js", "/secrets.js", "/voice_config.js", "/pi_models_form.js",
     "/inference_cache.js", "/inference_cache.css",
     "/manifest.webmanifest", "/apple-touch-icon.png", "/icons/icon-192.png",
     "/icons/icon-512.png", "/icons/icon-maskable-512.png",
@@ -92,7 +92,8 @@ def _flat_routes(routes):
     for r in routes:
         ctx = getattr(r, "effective_route_contexts", None)
         if callable(ctx):
-            yield from ((c.path, set(c.methods or ())) for c in ctx())
+            # A web socket's own path stands only on the route it was made from.
+            yield from ((c.path or getattr(getattr(c, "original_route", None), "path", ""), set(c.methods or ())) for c in ctx())
             continue
         sub = getattr(r, "routes", None)
         if sub and not hasattr(r, "methods"):  # Mount: static bundle

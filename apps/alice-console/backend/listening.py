@@ -31,7 +31,10 @@ from . import voice as _voice
 FOLDER = Path(__file__).resolve().parents[1] / "assets" / "listening"
 MODULE = "/shared/alice-chat/listening-sounds.js"
 MODES = ("conversation",)                     # what isn't named here has none
-USED = ("mm-hm", "mm", "hm", "oh", "breath")
+# The ones that are played, while he talks; they have to be beyond doubt, so few. The other files
+# are only kept: rougher ones, and kinds (hm, oh, breath) for right before an answer, where a sound
+# of its own is heard as glued on.
+USED = ("mm-hm-1", "mm-hm-10", "mm-2", "mm-4", "mm-7")
 
 
 def _names(x: Any) -> set[str]:
@@ -49,7 +52,7 @@ def sounds_for(person: str) -> list[dict[str, Any]]:
             or made["voice"] != _voice.current_voice() or _voice.stt_lang() != "en"):
         return []
     without = _names(want.get("without"))
-    return [s for s in made["sounds"] if s["kind"] in USED and s["id"] not in without]
+    return [s for s in made["sounds"] if s["id"] in USED and s["id"] not in without]
 
 
 def build_router(session: Callable[..., dict[str, Any]], asset: Callable[[str], "Path | None"],

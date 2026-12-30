@@ -31,7 +31,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import affected_tests  # noqa: E402
 
 PROCESSES = 8
-PLAYWRIGHT = "playwright==1.66.1"               # as in .github/workflows/ci.yml
+PLAYWRIGHT = "playwright==1.66.1"               # both as in .github/workflows/ci.yml
+AV = "av<18"                                    # decodes sound; without it five test files skip
 REMEMBER_S = 24 * 3600                          # tests may look at the date
 # The tests see these and nothing else of the caller's environment, so that it
 # can't matter who runs them.
@@ -54,7 +55,7 @@ def environment() -> dict[str, str]:
 def in_env(*cmd: str) -> list[str]:
     """``cmd`` with the project's own dependencies, the console's and a browser driver."""
     return ["uv", "run", "--quiet", "--frozen", "--python", "3.12",
-            "--with-requirements", "apps/alice-console/requirements-web.txt", "--with", PLAYWRIGHT, *cmd]
+            "--with-requirements", "apps/alice-console/requirements-web.txt", "--with", PLAYWRIGHT, "--with", AV, *cmd]
 
 
 def changed_files() -> list[str] | None:

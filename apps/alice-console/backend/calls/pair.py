@@ -99,7 +99,7 @@ class Writing:
 
 
 async def sentences_of(w: Writing, until: float, *, known: list[str], busy: Callable[[], bool], company: bool,
-                       said: Callable[[], str]) -> AsyncIterator[quick.Sentence]:
+                       said: Callable[[], str], plays: bool = False) -> AsyncIterator[quick.Sentence]:
     """What she writes, a sentence at a time, checked. The first has to be there at
     ``until``, else ``TimeoutError``; what went wrong with the model is raised too. ``said``:
     what has been given out of this answer. One marked QUIET is the last."""
@@ -125,8 +125,8 @@ async def sentences_of(w: Writing, until: float, *, known: list[str], busy: Call
             s = quick.Sentence(s.text, s.marks - {"QUIET"})      # nobody else is there
             if not s.text and not s.marks:
                 continue
-        s = quick.check(s, known=known, busy=busy())
-        again = s.text == quick.INSTEAD and quick.INSTEAD in said()      # once is enough
+        s = quick.check(s, known=known, busy=busy(), plays=plays)
+        again = s.text in (quick.INSTEAD, quick.MOMENT) and s.text in said()      # once is enough
         yield quick.Sentence("", s.marks) if again else s
         if s.text:
             until = time.monotonic() + GAP_S

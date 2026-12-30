@@ -159,6 +159,9 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         "allow": [],
         # After a call she writes them what was decided and what is open.
         "minutes": True,
+        # Behind the quick one she has a session of her own for each conversation, from the moment
+        # the line opens. Off until it has been tried. See docs/components/talk_session.md.
+        "own_session": False,
         # Ids of those whose calls are private until they say that somebody is there.
         "private": [],
         # Books, music and sounds in a conversation (docs/components/conversation_audio.md): for whom, and
@@ -182,6 +185,15 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         "quick": True,
         "numbers": {},
     },
+    # Finished jobs and thoughts of hers get a copy of her session, so that nobody waits for
+    # her meanwhile. Off until it has been tried. Counts from the next one on, also switched
+    # back. See docs/components/session_fork.md and alice_speaking.session_fork.
+    "session_fork": False,
+    # Everybody but the owner and the ``private_principals`` above. ``lock``: in a turn for
+    # one of them (and in jobs it starts) her notes, the private folders and all commands are
+    # refused. Off: nothing is refused, and the event log gets who and which tool. Read when
+    # the daemon starts. See alice_speaking.other_people.
+    "other_people": {"lock": False},
     # A small model reads what others will read before it goes out, and stops
     # it if it gives something private away. Each ``on``, ``watch`` (send it,
     # but tell the owner what would have been stopped) or ``off``: ``groups``;

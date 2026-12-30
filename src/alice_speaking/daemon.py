@@ -58,6 +58,7 @@ if TYPE_CHECKING:
 from core.config.auth import ensure_auth_env
 from core.config.model_aliases import CLAUDE_BACKENDS, resolve_model
 from core.kernel import KernelSpec, make_kernel
+from core.note_fields import NoteFields
 from claude_agent_sdk import HookMatcher
 from . import _dispatch as _dispatch_module
 from . import auto_fix as auto_fix_module
@@ -65,6 +66,10 @@ from . import calls as calls_module
 from .call_answer import CallAnswer
 from . import cron_hook as cron_hook_module
 from . import factory as factory_module
+from . import one_at_a_time as one_at_a_time_module
+from . import said as said_module
+from . import session_fork as session_fork_module
+from . import talk_session as talk_session_module
 from . import signal_group as signal_group_module
 from . import signal_outbound as signal_outbound_module
 from . import silent_ack as silent_ack_module
@@ -97,7 +102,7 @@ from .internal import (
 from .pipeline import compaction as compaction_module
 from .pipeline.dedup import DedupStore
 from .pipeline.drafts import persist_reply_attachments
-from .outbound_privacy import PrivacyGuard
+from .outbound_privacy import OutboundRefused, PrivacyGuard
 from .pipeline.outbox import OutboxRouter
 from .pipeline.quiet_hours import QuietQueue, is_quiet_hours
 from .pipeline.quiet_queue_runner import QuietQueueRunner
@@ -152,6 +157,8 @@ from .transports.modern_mud import (
 )
 from .transports.viewer_chat import ViewerChatEvent
 from . import context_rewind
+from . import note_owner as note_owner_module
+from . import other_people as other_people_module
 from . import soul as soul_module
 from .transports.ws import resolve_token as resolve_ws_token
 
@@ -207,17 +214,74 @@ def _a2a_outbound_tokens(
     return out
 
 
+def _more_context(blocks: list[str]) -> dict[str, Any]:
+    """PostToolUse hook output that puts ``blocks`` before the model's next step."""
+    if not blocks:
+        return {}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "\n\n".join(blocks),
+        }
+    }
+
+
 def _conversation_only(daemon: Any) -> bool:
     """True during a group turn driven by someone who isn't the owner."""
     acl = getattr(daemon, "_current_group_acl", None)
     return acl is not None and not acl.actionable
 
 
-def _private_call(daemon: Any) -> bool:
-    """True during a turn for somebody who is alone with her, on the phone
-    (:mod:`.call_private`) or in a text conversation (:mod:`.text_talk`)."""
+def _knows_private(daemon: Any) -> bool:
+    """True during a turn for somebody who is alone with her, on the phone (:mod:`.call_private`) or
+    in a text conversation (:mod:`.text_talk`), and during one that is told what was said there, when
+    somebody has come in since or the call is over."""
     calls = getattr(daemon, "_calls", None)
-    return calls is not None and calls.private_turn is True
+    return calls is not None and calls.wordless_turn is True
+
+
+def _as_one_of_two(daemon: Any, tool_name: str, tool_input: Any) -> str:
+    """Why this call may not go ahead while there are two of her, or ""."""
+    forks = getattr(daemon, "forks", None)
+    if forks is None or not forks.active:
+        return ""
+    if what := one_at_a_time_module.what_is_it(tool_name, tool_input):
+        if busy := forks.lock.take(daemon._who, what):
+            daemon.events.emit("session_fork_lock_refused", who=daemon._who, holder=forks.lock.holder, what=what)
+            return busy
+    if tool_name != "Bash" or not isinstance(tool_input, dict):
+        return ""
+    post = said_module.in_command(str(tool_input.get("command") or ""))
+    if post is None:
+        return ""
+    thread, text = post
+    try:
+        _about_to_say(daemon, forks.in_console(thread), text)
+    except OutboundRefused as exc:
+        return exc.for_alice
+    return ""
+
+
+def _about_to_say(daemon: Any, to: str, text: str) -> Optional[said_module.Line]:
+    """Every message of hers passes here first. Raises if the other one of her has told
+    ``to`` something she has to know before; else notes hers and returns it."""
+    forks = getattr(daemon, "forks", None)
+    if forks is None:
+        return None
+    if forks.active and (lines := forks.said.hold(daemon._who, to, text)):
+        audience = daemon._turn_audience
+        # Alone with them now, not only told what was private: somebody may have come in since.
+        alone = daemon._calls.private_turn is True
+        in_company = daemon._current_group_acl is None and (
+            audience.kind == "public" if audience is not None else bool(daemon._turn_voice) and not alone
+        )
+        daemon.events.emit("session_fork_held_back", who=daemon._who, lines=len(lines))
+        if daemon._fork is not None:
+            daemon._fork.unsent[to] = text
+        raise OutboundRefused("the other one has said something", said_module.refusal(lines, quote=not in_company))
+    if daemon._fork is not None:
+        daemon._fork.unsent.pop(to, None)
+    return forks.said.add(daemon._who, to, "(something private)" if _knows_private(daemon) else text)
 
 
 def _soul_page_for_joined(daemon: Any, *events: Any) -> str:
@@ -288,6 +352,8 @@ class SpeakingDaemon:
             if cfg.signal_account
             else None
         )
+        if self.signal:
+            self.signal.net_folder = cfg.mind_dir / "inner" / "status-server"
         # Inbound requests that haven't finished a turn yet (queued or
         # running). Leftovers at startup = cut off by a restart; see
         # :meth:`_recover_inbound_journal`.
@@ -387,30 +453,15 @@ class SpeakingDaemon:
             outbound=signal_outbound_module.DEFAULT_LOG_PATH,
         )
         self._text_talks.write_policy()
-        calls_on = calls_module.enabled(cfg.speaking)
-        self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = (
-            tools_module.build(
-                cfg,
-                address_book=self.address_book,
-                sender=self._send_message,
-                reactor=self._react,
-                personae=self._personae,
-                worker_steer=self._steer_worker,
-                worker_lister=self._list_workers,
-                note_principal=lambda: (
-                    self._current_principal_display_name
-                    if self._current_turn_kind == ModernMudTransport.name
-                    else None
-                ),
-                current_acl=lambda: self._current_group_acl,
-                may_see_notes=self._may_see_notes,
-                is_private=lambda: self._calls.private_turn,
-                place_call=self._place_call if calls_on else None,
-                hang_up=self._calls.hang_up if calls_on else None,
-                learn_voice=self._calls.learn_voice if calls_on else None,
-                conversation_audio=self._conversation_audio if calls_module.audio_for(cfg.speaking)[0] else None,
-            )
-        )
+        # Decided once: the tools stay the same for as long as this process lives.
+        self._calls_on = calls_module.enabled(cfg.speaking)
+        self._audio_on = bool(calls_module.audio_for(cfg.speaking)[0])
+        #: Whose turn it is, when they may not see the owner's things.
+        self._turn_other: Optional[other_people_module.OtherPerson] = None
+        self._others_locked = other_people_module.locked(cfg.speaking)
+        #: Whose the running turn's notes are.
+        self.noted = note_owner_module.NoteOwners()
+        self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = self._build_tools()
 
         # Compaction policy + state. Phase 6b of plan 01 replaced
         # the bare ``self._compaction_pending`` flag with a
@@ -573,6 +624,11 @@ class SpeakingDaemon:
         # stop diverting and the hook stops injecting for this turn.
         # Reset to False on turn entry.
         self._current_turn_replied: bool = False
+        # Whether the turn is spoken, and so perhaps heard by others (a voice
+        # mode), and what a fork had done of its work (``Forks.hand_over``).
+        self._turn_voice: Optional[str] = None
+        self._turn_preface: str = ""
+        self._emergency_bypass: bool = False
         # Live (non-silent) ``_run_turn`` calls in flight: the Send-now
         # chat injection window (see :meth:`inject_chat_message`).
         self._live_turns: int = 0
@@ -832,6 +888,11 @@ class SpeakingDaemon:
         )
         self._registry.register_internal(self._calls.minutes)
         self._registry.register_internal(self._text_talks)
+        # Copies of the session for finished jobs and thoughts (off by default).
+        self._fork: Optional[session_fork_module.Fork] = None
+        self.forks = session_fork_module.Forks(self, cfg.state_dir / "session-forks")
+        self._registry.register_internal(self.forks)
+        self.talks = talk_session_module.Talks(self)
         # Reads what others will read before it goes out (outbound_privacy).
         self.privacy = PrivacyGuard(
             self,
@@ -895,101 +956,7 @@ class SpeakingDaemon:
         # ``_prime_bootstrap_preamble`` through to it so existing
         # callers (the handlers in ``_dispatch.py``, the compaction
         # trigger reaching via ``ctx``) keep working.
-        self.turn_runner = TurnRunner(
-            cfg=cfg,
-            events=self.events,
-            turns=self.turns,
-            mcp_servers=self.mcp_servers,
-            custom_tool_names=self.custom_tool_names,
-            session_path=self._session_path,
-            summary_path=self._summary_path,
-            compaction=self.compaction,
-            cli_transport=self.cli_transport,
-            turn_did_send_getter=lambda: self._turn_did_send or self._answered_by_ringing(),
-            may_stay_silent_getter=lambda: (
-                self._current_turn_kind == "signal" and not self._turn_unanswered_ask
-            ),
-            current_reply_channel_getter=lambda: self._current_reply_channel,
-            # Resolve transport name → instance for the lifecycle handler.
-            # Same registry shape as the OutboxRouter above, evaluated
-            # at call time so transports added later (or replaced during
-            # a hot reload) are picked up.
-            transport_for=lambda name: {
-                "signal": self.signal_transport,
-                "cli": self.cli_transport,
-                "discord": self.discord_transport,
-                "gmail": self.gmail_transport,
-                "a2a": self.a2a_transport,
-                "viewer-chat": self.viewer_chat_transport,
-                "ws": self.ws_transport,
-                "modern-mud": self.modern_mud_transport,
-            }.get(name),
-            system_prompt=self._system_prompt,
-            # Plan 06 Phase 3: model.yml's speaking.model wins over
-            # alice.config.json's speaking.model when set; back-compat
-            # falls through to the legacy field when model.yml is
-            # missing or omits speaking.model.
-            model=factory_module.build_kernel_model(
-                cfg.speaking, self._model_config.speaking
-            ),
-            # Plan-pi Phase B: thread the BackendSpec through so the
-            # TurnRunner's per-turn make_kernel call picks the right
-            # impl (AnthropicKernel for subscription/api/bedrock,
-            # PiKernel for pi).
-            backend=self._model_config.speaking,
-            pi_send_message=lambda args: tools_module.messaging.send_message_from_args(
-                args,
-                address_book=self.address_book,
-                sender=self._send_message,
-                current_acl=lambda: self._current_group_acl,
-            ),
-            # Plan-pi Phase C: kernel cwd swaps to the per-hemisphere
-            # rendered skills dir; the agent retains read access to
-            # the mind via add_dirs so skill bodies referencing
-            # ~/alice-mind/... paths keep working.
-            skills_cwd=self._skills_cwd,
-            mind_dir=cfg.mind_dir,
-            # Native Task interception via PreToolUse hook. The hook
-            # fires before every Task/Agent call; we deny it (so the
-            # SDK doesn't run the blocking built-in) and dispatch the
-            # sub-agent into asyncio background work instead. The
-            # deny reason becomes the model-visible tool result.
-            # (PreToolUse rather than the SDK's can_use_tool callback,
-            # which only fires when the CLI sends a permission request
-            # — built-in tools in default mode never do — observed
-            # empirically on the b06d2f1 deploy.)
-            chat_status_dir=(
-                pathlib.Path(os.environ["STATUS_DIR"])
-                if os.environ.get("STATUS_DIR")
-                else cfg.mind_dir / "inner" / "status"
-            ),
-            pi_steer_factory=self._open_pi_steer,
-            # Pi watchdog / hard ceiling stopped a turn → short notice
-            # on that turn's reply channel (see TurnRunner).
-            turn_aborted_notifier=self._notify_turn_aborted,
-            activity=self._activity,
-            hooks={
-                "PreToolUse": [
-                    # Matcher None == every tool: the hook gates ALL
-                    # tools for conversation-only group turns, then
-                    # intercepts Task/Agent as before.
-                    HookMatcher(
-                        matcher=None,
-                        hooks=[self._pretooluse_hook],
-                    ),
-                ],
-                # PostToolUse fires after every tool result. We use
-                # it as the "next convenient point" for injecting
-                # mid-turn inbound messages into Alice's context.
-                # Matcher None == match every tool.
-                "PostToolUse": [
-                    HookMatcher(
-                        matcher=None,
-                        hooks=[self._posttooluse_hook],
-                    ),
-                ],
-            },
-        )
+        self.turn_runner = self._build_turn_runner()
         self.turn_runner.session_id = initial_session_id
         # Before any producer starts: requests a previous process died
         # holding become interrupted turn-log entries (so the bootstrap
@@ -1051,6 +1018,147 @@ class SpeakingDaemon:
         )
 
     # ------------------------------------------------------------------
+    # What a turn needs. Built once for the live session, and anew for each
+    # fork of it (:mod:`.session_fork`), whose ``self`` has a turn of its own.
+
+    @property
+    def _who(self) -> str:
+        """Which of her this is: the live session, or the handle of a fork."""
+        fork = getattr(self, "_fork", None)
+        return fork.handle if fork is not None else one_at_a_time_module.MAIN
+
+    def _build_tools(self) -> tuple[dict, list[str], dict]:
+        return tools_module.build(
+            self.cfg,
+            address_book=self.address_book,
+            sender=self._send_message,
+            reactor=self._react,
+            personae=self._personae,
+            worker_steer=self._steer_worker,
+            worker_lister=self._list_workers,
+            note_principal=lambda: (
+                self._current_principal_display_name
+                if self._current_turn_kind == ModernMudTransport.name
+                else None
+            ),
+            note_fields=lambda: self.noted.now(),
+            current_acl=lambda: self._current_group_acl,
+            reply_to=lambda: self._current_reply_channel,
+            may_see_notes=self._may_see_notes,
+            is_private=lambda: self._calls.wordless_turn,
+            notes_found=lambda paths: self.privacy.notes_found(paths),
+            place_call=self._place_call if self._calls_on else None,
+            hang_up=self._calls.hang_up if self._calls_on else None,
+            learn_voice=self._calls.learn_voice if self._calls_on else None,
+            conversation_audio=self._conversation_audio if self._audio_on else None,
+            answer_in_chat=self._answer_in_chat if self._others_locked else None,
+            refuses=self._refuse_for_other if self._others_locked else None,
+        )
+
+    def _hooks(self) -> dict[str, list[HookMatcher]]:
+        # Native Task interception via PreToolUse hook. The hook
+        # fires before every Task/Agent call; we deny it (so the
+        # SDK doesn't run the blocking built-in) and dispatch the
+        # sub-agent into asyncio background work instead. The
+        # deny reason becomes the model-visible tool result.
+        # (PreToolUse rather than the SDK's can_use_tool callback,
+        # which only fires when the CLI sends a permission request
+        # — built-in tools in default mode never do — observed
+        # empirically on the b06d2f1 deploy.)
+        return {
+            "PreToolUse": [
+                # Matcher None == every tool: the hook gates ALL
+                # tools for conversation-only group turns, then
+                # intercepts Task/Agent as before.
+                HookMatcher(
+                    matcher=None,
+                    hooks=[self._pretooluse_hook],
+                ),
+            ],
+            # PostToolUse fires after every tool result. We use
+            # it as the "next convenient point" for injecting
+            # mid-turn inbound messages into Alice's context.
+            # Matcher None == match every tool.
+            "PostToolUse": [
+                HookMatcher(
+                    matcher=None,
+                    hooks=[self._posttooluse_hook],
+                ),
+            ],
+        }
+
+    def _build_turn_runner(self, kind: type[TurnRunner] = TurnRunner, **changes: Any) -> TurnRunner:
+        cfg = self.cfg
+        settings: dict[str, Any] = dict(
+            cfg=cfg,
+            events=self.events,
+            turns=self.turns,
+            mcp_servers=self.mcp_servers,
+            custom_tool_names=self.custom_tool_names,
+            session_path=self._session_path,
+            summary_path=self._summary_path,
+            compaction=self.compaction,
+            cli_transport=self.cli_transport,
+            turn_did_send_getter=lambda: self._turn_did_send or self._answered_by_ringing(),
+            may_stay_silent_getter=lambda: (
+                self._current_turn_kind == "signal" and not self._turn_unanswered_ask
+            ),
+            current_reply_channel_getter=lambda: self._current_reply_channel,
+            # Resolve transport name → instance for the lifecycle handler.
+            # Same registry shape as the OutboxRouter above, evaluated
+            # at call time so transports added later (or replaced during
+            # a hot reload) are picked up.
+            transport_for=lambda name: {
+                "signal": self.signal_transport,
+                "cli": self.cli_transport,
+                "discord": self.discord_transport,
+                "gmail": self.gmail_transport,
+                "a2a": self.a2a_transport,
+                "viewer-chat": self.viewer_chat_transport,
+                "ws": self.ws_transport,
+                "modern-mud": self.modern_mud_transport,
+            }.get(name),
+            system_prompt=self._system_prompt,
+            # Plan 06 Phase 3: model.yml's speaking.model wins over
+            # alice.config.json's speaking.model when set; back-compat
+            # falls through to the legacy field when model.yml is
+            # missing or omits speaking.model.
+            model=factory_module.build_kernel_model(
+                cfg.speaking, self._model_config.speaking
+            ),
+            # Plan-pi Phase B: thread the BackendSpec through so the
+            # TurnRunner's per-turn make_kernel call picks the right
+            # impl (AnthropicKernel for subscription/api/bedrock,
+            # PiKernel for pi).
+            backend=self._model_config.speaking,
+            pi_send_message=lambda args: tools_module.messaging.send_message_from_args(
+                args,
+                address_book=self.address_book,
+                sender=self._send_message,
+                current_acl=lambda: self._current_group_acl,
+                reply_to=lambda: self._current_reply_channel,
+            ),
+            # Plan-pi Phase C: kernel cwd swaps to the per-hemisphere
+            # rendered skills dir; the agent retains read access to
+            # the mind via add_dirs so skill bodies referencing
+            # ~/alice-mind/... paths keep working.
+            skills_cwd=self._skills_cwd,
+            mind_dir=cfg.mind_dir,
+            chat_status_dir=(
+                pathlib.Path(os.environ["STATUS_DIR"])
+                if os.environ.get("STATUS_DIR")
+                else cfg.mind_dir / "inner" / "status"
+            ),
+            pi_steer_factory=self._open_pi_steer,
+            # Pi watchdog / hard ceiling stopped a turn → short notice
+            # on that turn's reply channel (see TurnRunner).
+            turn_aborted_notifier=self._notify_turn_aborted,
+            activity=self._activity,
+            hooks=self._hooks(),
+        )
+        return kind(**{**settings, **changes})
+
+    # ------------------------------------------------------------------
     # session_id / pending_preamble live on :class:`TurnRunner`
     # (Phase 6c of plan 01); proxy them so existing callers (the
     # handlers in ``_dispatch.py``, ``compaction.run()`` reaching
@@ -1083,8 +1191,12 @@ class SpeakingDaemon:
         cue_query: Optional[CueQuery] = None,
         audience: Optional[soul_module.Audience] = None,
         on_call: Optional[CallAnswer] = None,
+        other: Optional[other_people_module.OtherPerson] = None,
     ) -> str:
         """Facade so handlers / tests can keep calling ``ctx._run_turn``.
+
+        ``other``: whose turn it is, when that is somebody who may not see
+        the owner's things (see :mod:`.other_people`).
 
         ``voice_mode``: alice-console open-mic mode of this turn (lowers
         its thinking level; see ``turn_runner.thinking_for_voice_mode``).
@@ -1106,7 +1218,15 @@ class SpeakingDaemon:
         self._turn_may_look_up = bool(cue_query)
         self._turn_may_search = bool(cue_query) and not cue_query.stranger
         self._turn_began_with = self._turn_audience = audience
-        if not silent:
+        self._turn_voice = voice_mode
+        self._turn_other = other
+        if other is not None and self._others_locked:
+            prompt = other_people_module.NOTICE + prompt
+        # A fork deals with one thing; what is new goes to the live session.
+        forks = getattr(self, "forks", None) if getattr(self, "_fork", None) is None else None
+        if forks is not None:
+            forks.turn_begins()
+        if not silent and getattr(self, "_fork", None) is None:
             prompt = _with_unseen_group_context(self, prompt)
         self._turn_reacted_ts = None
         self._turn_rang_them = False
@@ -1118,6 +1238,13 @@ class SpeakingDaemon:
         calls = getattr(self, "_calls", None)
         if calls is not None:
             calls.new_turn(turn_id)
+        if forks is not None and not silent:
+            brief, preface = forks.brief(voice=bool(voice_mode)), self._turn_preface
+            self._turn_preface = ""
+            prompt = f"{brief}\n\n{preface}{prompt}" if brief else preface + prompt
+        owners = getattr(self, "noted", None)
+        if owners is not None:
+            owners.begin(turn_id)
         # A live (non-silent) kernel run is what a Send-now chat correction
         # may be injected into — any turn kind, incl. a background-task
         # completion with no channel; never compaction / idle flush.
@@ -1141,8 +1268,9 @@ class SpeakingDaemon:
                     self, silent=silent, voice_mode=voice_mode, prompt=prompt
                 ),
             )
+        went_through = False
         try:
-            return await self.turn_runner.run_turn(
+            text = await self.turn_runner.run_turn(
                 prompt,
                 turn_id=turn_id,
                 outbound_recipient=outbound_recipient,
@@ -1152,12 +1280,20 @@ class SpeakingDaemon:
                 **({"audience": audience} if audience else {}),
                 **({"on_call": on_call} if on_call else {}),
             )
+            went_through = True
+            return text
         finally:
+            if forks is not None:
+                forks.turn_over(went_through)
+                forks.lock.release(one_at_a_time_module.MAIN)
             self._turn_may_look_up = self._turn_may_search = False
             self._turn_began_with = self._turn_audience = None
+            self._turn_other = None
             self._turn_inbound = []
             if calls is not None:
                 calls.end_turn()
+            if owners is not None:
+                owners.end()
             if activity is not None:
                 activity.end_turn(turn_id)
             if not silent:
@@ -1174,6 +1310,51 @@ class SpeakingDaemon:
         calls = getattr(self, "_calls", None)
         return (self._turn_may_search and self._current_group_acl is None
                 and not (calls is not None and calls.private_over))
+
+    def _refuse_for_other(
+        self,
+        tool: str,
+        given: Any,
+        cwd: Optional[str] = None,
+        *,
+        other: Optional[other_people_module.OtherPerson] = None,
+    ) -> str:
+        """Why this tool call may not go ahead in a turn, or a job, for somebody
+        else (:mod:`.other_people`), or "". While that is switched off it is
+        always "", and only the log says what it would have been."""
+        other = other or getattr(self, "_turn_other", None)
+        if other is None:
+            return ""
+        try:
+            activity = other_people_module.needed(
+                tool, given, cwd=cwd, mind=self.cfg.mind_dir, files=other.files
+            )
+            if not activity or other_people_module.may(other.person, activity):
+                return ""
+        except Exception:  # noqa: BLE001 — a broken rule is a closed one
+            log.exception("the check for other people's turns failed")
+            activity = other_people_module.UNKNOWN
+        locked = getattr(self, "_others_locked", False)
+        with contextlib.suppress(Exception):
+            # No words, no path: who, and with which tool.
+            self.events.emit(
+                "other_person_tool", person=other.person, tool=tool, activity=activity, refused=locked
+            )
+        return other_people_module.refusal(activity) if locked else ""
+
+    def _answer_in_chat(self, text: str) -> str:
+        """``answer_in_chat``: into the console thread this turn came from."""
+        other = getattr(self, "_turn_other", None)
+        if other is None or not other.thread:
+            return "this turn didn't come from somebody else's console thread. Answer as you usually do there"
+        from status_site.cli import post_in_thread
+
+        try:
+            post_in_thread(self.turn_runner.chat_status_dir, other.thread, text, reply=True)
+        except OSError as exc:
+            log.exception("answer_in_chat failed")
+            return f"it couldn't be written ({type(exc).__name__})"
+        return ""
 
     async def _place_call(self, person: str, opening: str, urgent: bool) -> tuple[bool, str]:
         """``call_person``: ring somebody, if this turn may."""
@@ -1218,6 +1399,7 @@ class SpeakingDaemon:
     def _others_may_hear(self) -> None:
         """A message from a room with other people in it joined the running
         turn: no private notes for the rest of it, nor for jobs it starts."""
+        self._turn_voice = self._turn_voice or "joined"
         self._turn_may_look_up = self._turn_may_search = False
 
     def _set_session_id_from_editor(self, sid: Optional[str]) -> None:
@@ -1362,6 +1544,9 @@ class SpeakingDaemon:
             # Follow-ups that were sitting in the mid-turn inbox when
             # the previous process died: re-queue them as surfaces.
             self._recover_mid_turn_inbox()
+            # Work a fork was at when the previous process ended, and records.
+            self.forks.recover()
+            self.talks.look()
 
             ctx = _dispatch_module.DaemonContext(self)
             self._calls.listen()
@@ -1437,6 +1622,7 @@ class SpeakingDaemon:
                 cancel_set.extend(
                     t for t in self._subagent_tasks.values() if not t.done()
                 )
+                cancel_set.extend(t for t in (self.forks.task, *(x.task for x in self.talks.live)) if t is not None)
                 for task in cancel_set:
                     if not task.done():
                         task.cancel()
@@ -1518,6 +1704,9 @@ class SpeakingDaemon:
                             len(stragglers),
                             [t.get_name() for t in stragglers],
                         )
+
+                # A fork gets a moment. What isn't through goes on after the restart.
+                await asyncio.gather(self.forks.drain(), self.talks.drain())
 
                 log.info("drain: waiting for in-flight turn + queued events")
                 drain_timeout_env = os.environ.get(
@@ -1666,6 +1855,7 @@ class SpeakingDaemon:
         # reaches the dispatcher here, and Phase 3's registry routes
         # by ``type(event)`` instead of an isinstance ladder.
         ctx = _dispatch_module.DaemonContext(self)
+        forks = getattr(self, "forks", None)
         while True:
             event = await self._queue.get()
             try:
@@ -1676,6 +1866,17 @@ class SpeakingDaemon:
                     # a "cut-off request" on every later restart.
                     self._queue.finish([event])
                     continue
+                talks = getattr(self, "talks", None)
+                if talks is not None and talks.hand_in(event):
+                    self._queue.finish([event])
+                    continue
+                if forks is not None and forks.takes(event):
+                    # It runs beside the session; nobody waits for it.
+                    if not self._turn_lock.locked():
+                        self._maybe_reload_config()
+                    if forks.on:
+                        forks.submit(event)
+                        continue
                 self._consumer_waiting = event
                 async with self._turn_lock:
                     self._consumer_waiting = None
@@ -1687,8 +1888,12 @@ class SpeakingDaemon:
                     try:
                         self._queue.begin([event])
                         await self._pre_turn(event)
+                        self._turn_preface = forks.hand_over(event) if forks is not None else ""
                         await source.handle(ctx, event)
+                        if forks is not None:
+                            forks.handed_over(event)
                     finally:
+                        self._turn_preface = ""
                         # Send-now chat corrections the turn never drained
                         # fall back to their own queued turn.
                         with contextlib.suppress(Exception):
@@ -1702,6 +1907,12 @@ class SpeakingDaemon:
                 self._queue.finish([event])
             finally:
                 self._queue.task_done()
+
+    async def _hand_in(self, event: Any) -> None:
+        """Something that needs a turn. If it belongs to a conversation by voice that has a
+        session of its own, it doesn't stand in the queue behind what the main session does."""
+        if not self.talks.hand_in(event):
+            await self._queue.put(event)
 
     async def _pre_turn(self, event: object) -> None:
         """Pre-turn services run before any handler.
@@ -1847,6 +2058,10 @@ class SpeakingDaemon:
             "voice_mode"
         ):
             self._others_may_hear()
+        if getattr(self, "_current_group_acl", None) is None:
+            self._turn_other = other_people_module.joined(
+                getattr(self, "_turn_other", None), other_people_module.for_event(self, original_event)
+            )
         self._turn_inbound = [*getattr(self, "_turn_inbound", ()), text or ""]
         entry_id = uuid.uuid4().hex[:12]
         self._mid_turn_inbox.setdefault(cur_key, []).append(
@@ -2070,6 +2285,7 @@ class SpeakingDaemon:
         self, key: str, entries: list[tuple[str, Any, str]], transport: str
     ) -> None:
         """Shared post-delivery bookkeeping for both drains."""
+        note_owner_module.joined(self, (event for _text, event, _eid in entries))
         store = getattr(self, "_mid_turn_store", None)
         for text, event, eid in entries:
             if isinstance(event, chat_inject_module.ChatInject):
@@ -2143,13 +2359,16 @@ class SpeakingDaemon:
             reason = "no-turn"
         elif kind in chat_inject_module.NO_INJECT_TURN_KINDS:
             reason = f"turn-kind:{kind}"
-        elif _private_call(self):
+        elif _knows_private(self):
             # What she writes in such a turn isn't put in the console.
             reason = "private-call"
         elif _conversation_only(self):
             # Someone else's group turn: what the owner typed in private
             # must not land in it.
             reason = "group-turn"
+        elif getattr(self, "_others_locked", False) and getattr(self, "_turn_other", None) is not None:
+            # In somebody else's turn what the owner asks for would be refused.
+            reason = "other-person"
         elif self._current_turn_replied:
             # Same window rule as ``divert_to_mid_turn``.
             steer = getattr(self, "_pi_steer", None)
@@ -2436,10 +2655,18 @@ class SpeakingDaemon:
         refusal = soul_module.refuse_edit(
             self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
         )
-        if not refusal and _private_call(self):
+        if not refusal:
+            refusal = note_owner_module.refuse_widening(
+                self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
+            )
+        if not refusal and _knows_private(self):
             refusal = self._calls.private.refuse(tool_name, input_data.get("tool_input"))
         if not refusal and getattr(self, "_text_talks", None) is not None:
             refusal = self._text_talks.refuse(tool_name, input_data.get("tool_input"))
+        if not refusal and getattr(self, "_turn_other", None) is not None:
+            refusal = self._refuse_for_other(
+                tool_name, input_data.get("tool_input"), input_data.get("cwd")
+            )
         if refusal:
             return {
                 "hookSpecificOutput": {
@@ -2459,6 +2686,15 @@ class SpeakingDaemon:
                         "permissionDecisionReason": refusal,
                     }
                 }
+        refusal = _as_one_of_two(self, tool_name, input_data.get("tool_input"))
+        if refusal:
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": refusal,
+                }
+            }
         if tool_name == "Bash" and not input_data.get("agent_id"):
             bash_input = input_data.get("tool_input") or {}
             if bash_input.get("run_in_background") and bash_input.get("command"):
@@ -2538,13 +2774,15 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
-        private = _private_call(self)
+        private = _knows_private(self)
         if private:
             # Its end is a turn of its own, when the call may long be careful or over.
             description, may_look_up, may_search = self._calls.private_job, False, False
             audience = soul_module.PUBLIC if audience is not None else None
         asked_by = getattr(getattr(self, "_calls", None), "asker", None)
+        noted = note_owner_module.now(self)
         principal = self._current_principal_display_name or "?"
+        other = getattr(self, "_turn_other", None)
         try:
             running = await bg_command_module.BackgroundCommand.start(
                 tool_input["command"],
@@ -2567,7 +2805,11 @@ class SpeakingDaemon:
                 "principal": principal,
                 "started_at": time.time(),
                 "steerable": False,
+                "by": self._who,
             }
+            forks = getattr(self, "forks", None)
+            if forks is not None and one_at_a_time_module.what_is_it("Bash", tool_input):
+                forks.lock.pass_on(self._who, handle)
             self.events.emit(
                 "background_command_start",
                 handle=handle,
@@ -2582,6 +2824,8 @@ class SpeakingDaemon:
                 finally:
                     self._subagent_tasks.pop(handle, None)
                     self._subagent_meta.pop(handle, None)
+                    if forks is not None:
+                        forks.lock.release(handle)
                     self.events.emit(
                         "background_command_complete",
                         handle=handle,
@@ -2604,6 +2848,8 @@ class SpeakingDaemon:
                             may_search=may_search,
                             asked_by=asked_by,
                             audience=audience,
+                            other=other,
+                            noted=noted,
                         )
                     )
 
@@ -2657,6 +2903,7 @@ class SpeakingDaemon:
         model can't act on; better to let them queue as the next turn
         from the user's POV. (Alice's design call.)
         """
+        note_owner_module.stamp_written(self, input_data)
         # Cron sidecar mirror — fire regardless of channel / reply
         # state. Even a wakeup fired from an idle self-tick should
         # update active-crons.json.
@@ -2668,9 +2915,14 @@ class SpeakingDaemon:
                 tool_response=input_data.get("tool_response"),
             )
 
-        if self._current_turn_replied:
-            return {}
         blocks: list[str] = []
+        forks = getattr(self, "forks", None) if getattr(self, "_fork", None) is None else None
+        if forks is not None and self._live_turns > 0:
+            # A record, or that a fork has told the same person something.
+            if brief := forks.brief(voice=bool(self._turn_voice)):
+                blocks.append(brief)
+        if self._current_turn_replied:
+            return _more_context(blocks)
         # Send-now chat corrections (any in-flight turn, channel or not).
         inject_key = chat_inject_module.INJECT_KEY
         injected = self._mid_turn_inbox.pop(inject_key, [])
@@ -2707,15 +2959,7 @@ class SpeakingDaemon:
                     chars=len(block),
                 )
                 self._mid_turn_delivered(key, pending, "claude-posttooluse")
-        if not blocks:
-            return {}
-        additional_context = "\n\n".join(blocks)
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": additional_context,
-            }
-        }
+        return _more_context(blocks)
 
     # ------------------------------------------------------------------
     # Background-task dispatch (used by _intercept_task above)
@@ -2791,13 +3035,15 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
-        private = _private_call(self)
+        private = _knows_private(self)
         if private:
             # Its end is a turn of its own, when the call may long be careful or over.
             description, may_look_up, may_search = self._calls.private_job, False, False
             audience = soul_module.PUBLIC if audience is not None else None
         asked_by = getattr(getattr(self, "_calls", None), "asker", None)
+        noted = note_owner_module.now(self)
         principal = self._current_principal_display_name or "?"
+        other = getattr(self, "_turn_other", None)
         started = time.monotonic()
         self.events.emit(
             "background_task_dispatch_request",
@@ -2829,6 +3075,7 @@ class SpeakingDaemon:
                 getattr(self.cfg, "mind_dir", None),
                 bg_id=handle,
                 description=description,
+                noted=NoteFields() if private else noted,
             )
         except Exception:  # noqa: BLE001 — never block dispatch on this
             log.exception("worker dispatch marker write failed for %s", handle)
@@ -2885,6 +3132,8 @@ class SpeakingDaemon:
                 "principal": principal,
                 "started_at": started_wall,
                 "steerable": steerable,
+                "by": self._who,
+                "other": other.person if other is not None else None,
             }
         worker_state = getattr(self, "_worker_state", None)
         if worker_state is not None:
@@ -3003,10 +3252,11 @@ class SpeakingDaemon:
                         sub_kernel.attach_steer(self._open_bg_pi_steer(handle))
                     else:
                         sub_hooks = {
+                            "PreToolUse": [HookMatcher(matcher=None, hooks=[self._job_pretooluse_hook])],
                             "PostToolUse": [
                                 HookMatcher(
                                     matcher=None,
-                                    hooks=[self._make_bg_steer_hook(handle)],
+                                    hooks=[self._make_bg_steer_hook(handle, noted)],
                                 )
                             ]
                         }
@@ -3014,6 +3264,14 @@ class SpeakingDaemon:
                         self._bg_heartbeat_loop(handle),
                         name=f"bg-heartbeat-{handle}",
                     )
+                if other is not None and (self._others_locked or not hasattr(sub_kernel, "attach_steer")):
+                    # A job may do no more than the turn that started it. (On pi a
+                    # hook needs the tool bridge: not just for the log.)
+                    sub_hooks = {
+                        **(sub_hooks or {}),
+                        "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
+                                       HookMatcher(matcher=None, hooks=[self._make_other_gate(other)])],
+                    }
                 sub_spec = KernelSpec(
                     model=self._worker_model(),
                     allowed_tools=list(BUILTIN_TOOLS),
@@ -3149,6 +3407,8 @@ class SpeakingDaemon:
                             may_search=may_search,
                             asked_by=asked_by,
                             audience=audience,
+                            other=other,
+                            noted=noted,
                         )
                     )
                 except asyncio.QueueFull:
@@ -3175,16 +3435,29 @@ class SpeakingDaemon:
     # ------------------------------------------------------------------
     # Background-worker steering (mcp__alice__steer_worker / list_workers)
 
-    def _make_bg_steer_hook(self, handle: str):
+    async def _job_pretooluse_hook(self, input_data: dict[str, Any], _tool_use_id: Optional[str], _context: Any) -> dict[str, Any]:
+        """A job may not move a note further out either."""
+        why = note_owner_module.refuse_widening(
+            self, input_data.get("tool_name") or "", input_data.get("tool_input"), input_data.get("cwd")
+        )
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why,
+            }
+        } if why else {}
+
+    def _make_bg_steer_hook(self, handle: str, noted: Any = note_owner_module.NOBODY_KNOWS):
         """PostToolUse hook for one sub-kernel: drain ``handle``'s inbox
         and inject it as ``additionalContext`` for the next LLM round.
-        Mirrors :meth:`_posttooluse_hook`'s Jason-follow-up drain."""
+        Mirrors :meth:`_posttooluse_hook`'s Jason-follow-up drain.
+        A note the job writes as a file is stamped with ``noted``."""
 
         async def _hook(
             input_data: dict[str, Any],
             tool_use_id: Optional[str],
             context: Any,
         ) -> dict[str, Any]:
+            note_owner_module.stamp_written(self, input_data, noted)
             store = self._bg_inbox
             store.heartbeat(handle)
             pending = store.drain(handle)
@@ -3211,6 +3484,38 @@ class SpeakingDaemon:
             }
 
         return _hook
+
+    def _make_other_gate(self, other: other_people_module.OtherPerson):
+        """PreToolUse hook of a job that was started in somebody else's turn."""
+
+        async def _hook(
+            input_data: dict[str, Any], tool_use_id: Optional[str], context: Any
+        ) -> dict[str, Any]:
+            refusal = self._refuse_for_other(
+                input_data.get("tool_name") or "",
+                input_data.get("tool_input"),
+                input_data.get("cwd"),
+                other=other,
+            )
+            if not refusal:
+                return {}
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": refusal,
+                }
+            }
+
+        return _hook
+
+    def _theirs(self, handle: str) -> bool:
+        """May this turn know of that job? In a turn for somebody else only
+        the ones they started, once that is switched on."""
+        other = getattr(self, "_turn_other", None)
+        if other is None or not getattr(self, "_others_locked", False):
+            return True
+        return (self._subagent_meta.get(handle) or {}).get("other") == other.person
 
     def _open_bg_pi_steer(self, handle: str) -> PiSteerInbox:
         """Per-worker pi steer inbox (pi sub-kernels only)."""
@@ -3280,10 +3585,11 @@ class SpeakingDaemon:
         if not (message or "").strip():
             return {"ok": False, "error": "empty message"}
         task = self._subagent_tasks.get(handle)
-        if task is None or task.done():
+        fork = self.forks.running if getattr(self, "forks", None) is not None else None
+        if not self._theirs(handle) or (fork is None or fork.handle != handle) and (task is None or task.done()):
             status = None
             try:
-                status = self._bg_inbox.status(handle)
+                status = self._bg_inbox.status(handle) if self._theirs(handle) else None
             except ValueError:
                 status = None
             if status:
@@ -3331,9 +3637,11 @@ class SpeakingDaemon:
         """Backing for ``mcp__alice__list_workers``: running bg workers."""
         now = time.time()
         out: list[dict[str, Any]] = []
-        for handle, task in list(self._subagent_tasks.items()):
-            if task.done():
-                continue
+        running = [h for h, task in list(self._subagent_tasks.items()) if not task.done()]
+        fork = self.forks.running if getattr(self, "forks", None) is not None else None
+        if fork is not None and fork.handle != self._who:
+            running.append(fork.handle)
+        for handle in filter(self._theirs, running):
             meta = self._subagent_meta.get(handle) or {}
             started = float(meta.get("started_at") or now)
             out.append(
@@ -3416,6 +3724,23 @@ class SpeakingDaemon:
         if acl is not None and not acl.send_allowed(attachments):
             raise PermissionError(signal_group_module.ATTACHMENT_REFUSAL)
 
+        forks = getattr(self, "forks", None)
+        line = _about_to_say(self, forks.who(channel), text) if forks is not None else None
+        try:
+            return await SpeakingDaemon._deliver(self, recipient, channel, text, attachments)
+        except BaseException:
+            if line is not None:
+                forks.said.drop(line)
+            raise
+
+    async def _deliver(
+        self,
+        recipient: ResolvedRecipient,
+        channel: ChannelRef,
+        text: str,
+        attachments: Optional[list[str]],
+    ) -> str:
+        """The rest of :meth:`_send_message`, once she may write there."""
         # CLI deliverability is now decided at write time inside
         # CLITransport.send: if the address book's CLI channel (uid)
         # has any live connection, the send broadcasts to all of them;

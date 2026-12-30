@@ -24,7 +24,7 @@ from prompts import load as load_prompt  # noqa: E402
 from status_site import call_quick, server  # noqa: E402
 from tests.test_alice_console_calls import (  # noqa: E402,F401
     ROBINS, SAM, House, enrolled, house, run, session, speaker, stopping, tone, until)
-from backend.calls import bridge, duo, learn, pair, quick  # noqa: E402
+from backend.calls import bridge, duo, kept, learn, pair, quick  # noqa: E402
 
 
 class Duo:
@@ -72,6 +72,10 @@ class Duo:
         self.daemon.listen()
         self.signal = await _signal(folder)
 
+        #: What was said in private, for Sam alone. Not in the folder with everything else.
+        self.kept = kept.Kept(folder.parent / "private-calls")
+        self.changed = []
+
         async def yes():
             return True
 
@@ -81,7 +85,7 @@ class Duo:
         self.bridge = bridge.Bridge(folder, session.Deps(
             post=self._post, chat_log=lambda _t: self.status / ".chat-sam.jsonl", server_ready=yes,
             quick=self.model, quick_ready=ready, about_her=lambda: "PUBLIC PAGE", about_us=lambda who: f"PAGE FOR {who}",
-            lately=self.lately))
+            lately=self.lately, kept=self.kept, changed=self.changed.append))
         self._run = asyncio.create_task(self.bridge.run())
         await until(lambda: self.signal.did("listCalls") and self.bridge._quick_ok == self.ready)
         if self.before_the_call:
@@ -182,6 +186,26 @@ def test_the_quick_one_answers_and_the_big_one_hears_of_it(house):
             assert d.call.metrics[0]["total_ms"] < 2500
 
     run(go())
+
+
+def test_a_page_before_the_first_word(house):
+    """She has a session of her own for the call (alice_speaking/talk_session.py)."""
+    async def go():
+        async with Duo(house) as d:
+            nobody, _ = await house.request(op="direct", opening=True, person="kim", at="")
+            r, w = await asyncio.open_unix_connection(str(house.folder / "bridge.sock"))
+            for m in ({"op": "direct", "opening": True, "person": "sam", "at": ""}, {"page": "Sam moves on Friday."}, {"end": True}):
+                w.write(json.dumps(m).encode() + b"\n")
+            taken = json.loads(await r.readline())
+            await until(lambda: d.call.duo.page)
+            await d.says_("hello there")
+            await until(lambda: d.asked)
+            w.close()
+            return nobody, taken, d.asked[0][1]
+
+    nobody, taken, system = run(go())
+    assert nobody == {"ok": False} and taken == {"ok": True}
+    assert "Sam moves on Friday." in system
 
 
 def test_promised_and_put_in_the_chat(house, monkeypatch):

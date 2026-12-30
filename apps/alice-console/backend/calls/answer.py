@@ -38,7 +38,7 @@ class Speech:
     """Something she says."""
 
     text: str
-    kind: str = "notice"               # notice | answer | greeting | filler
+    kind: str = "notice"               # notice | answer | greeting | filler | sound
     turn: int = 0                      # the turn it answers
     sound: deque[np.ndarray] = field(default_factory=deque)    # sentence by sentence
     made: bool = False                 # nothing more to come
@@ -48,6 +48,7 @@ class Speech:
     length: int = 0                    # samples made
     done: int = 0                      # samples of whole pieces that were heard
     part: int = 0                      # …and of the piece she was stopped in
+    run: "Callable[[], Awaitable[None]] | None" = None      # no speech: a sound or a book, when its turn has come
 
     @property
     def over(self) -> bool:

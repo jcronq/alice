@@ -24,12 +24,15 @@ KEEP_S = 86400.0             # nobody has taken it for this long: her daemon is 
 
 class Talk:
     def __init__(self, folder: Path, person: str, tell: Callable[..., bool], *, opening: str = "") -> None:
-        self._path = folder / f"talk-{uuid.uuid4().hex}.json"
+        self.id = f"talk-{uuid.uuid4().hex}"
+        self._path = folder / f"{self.id}.json"
         self._tell = tell
-        self._doc: dict[str, Any] = {"id": self._path.stem, "person": person, "opening": opening}
+        self._doc: dict[str, Any] = {"id": self.id, "person": person, "opening": opening}
 
-    def begin(self) -> None:
-        """The two are connected."""
+    def begin(self, *, opening: "str | None" = None) -> None:
+        """The two are connected. ``opening``: what stands here for why she calls."""
+        if opening is not None:
+            self._doc["opening"] = opening
         self._doc["began"] = time.time()
         self._write()
 

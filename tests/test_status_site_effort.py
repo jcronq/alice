@@ -45,6 +45,7 @@ def _mk_cfg(tmp_path: Path) -> S.Config:
 
     class _C:
         status_dir = d
+        settings_dir = d
         threads_dir = d / "threads"
         surface_dir = surface
         reply_log = d / ".replies.jsonl"

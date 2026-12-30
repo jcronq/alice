@@ -327,7 +327,7 @@ def test_fireside_clip_gets_affect_per_line_and_is_not_kept(client, env, monkeyp
     assert len(calls) == 1 and len(calls[0]) == 2
     assert "clip_id" not in j and not list((env / "clips").glob("*/*.json"))   # private
     # Other modes keep their clip and get no affect.
-    j2 = say(client, x, mode="table")
+    j2 = say(client, x, mode="transcript")
     assert "affect" not in j2 and j2.get("clip_id")
 
 
@@ -341,7 +341,7 @@ def test_private_clips_leave_nothing_behind(client, env, mode):
     assert j["text"] and "clip_id" not in j
     after = {p.relative_to(env): p.read_bytes() for p in env.rglob("*") if p.is_file()}
     assert after == before
-    assert say(client, x, mode="table").get("clip_id")      # the check can tell
+    assert say(client, x, mode="conv").get("clip_id")       # the check can tell
 
 
 def test_fireside_affect_survives_ser_down(client, env, monkeypatch):

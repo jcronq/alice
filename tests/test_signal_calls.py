@@ -740,7 +740,7 @@ def test_the_status_page_says_which_modes_it_knows(site):
     srv = server.make_server(site)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_port}/api/chat/voice-modes", timeout=5) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_port}/api/chat/voice-modes?k={site.key}", timeout=5) as r:
             assert "call" in json.load(r)["voice_modes"]
     finally:
         srv.shutdown()

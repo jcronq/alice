@@ -24,10 +24,13 @@ import uuid
 from typing import TYPE_CHECKING, Any, Optional
 
 from core.mentions import own_mentions
+from core.note_fields import NoteFields
 from core.sdk_compat import _short
 
+from . import call_private
 from . import missed_reply as missed_reply_module
 from . import missed_reply_recovery as missed_reply_recovery_module
+from . import note_owner
 from . import signal_group
 from . import signal_outbound
 from . import silent_ack
@@ -42,6 +45,7 @@ from .calls import spoken_name
 from .domain.turn_log import new_turn
 from .internal import activity as activity_module
 from .pipeline.quiet_hours import is_quiet_hours
+from . import other_people
 from . import soul
 from .retrieval import cue_query
 from .transports import ChannelRef, DaemonContext, OutboundMessage
@@ -161,6 +165,14 @@ def _touch_inbound(ctx: DaemonContext, transport: str, address: str) -> None:
     key = (transport, address)
     ctx._last_inbound[key] = datetime.datetime.now().astimezone()
     ctx._idle_flushed.discard(key)
+
+
+def _notes_of(ctx: DaemonContext, turn_id: str, msg: Any, *, address: str = "", group: str = "") -> None:
+    """Whose the notes of the coming turn on ``msg`` are. ``address``: what :func:`_touch_inbound` got,
+    if it isn't the sender."""
+    who = msg.principal
+    note_owner.expect(ctx, turn_id, note_owner.of_message, who.transport, who.native_id, group=group,
+                      channel=(who.transport, address or who.native_id))
 
 
 # ---------------------------------------------------------------------------
@@ -635,6 +647,8 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         *(f"signal:{source}:{ev.envelope.timestamp}" for ev in batch),
         speaking_to=("signal", source),
     )
+    note_owner.expect(ctx, turn_id, note_owner.of_message, "signal", source, group=group_id or "",
+                      channel=("signal", channel.address))
     ctx._current_reply_channel = channel
     ctx._turn_inbound = [ev.envelope.body or "" for ev in batch]
     ctx._current_principal_display_name = sender_name
@@ -698,6 +712,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 stamp=stamp,
                 batch=batch,
                 own=_from_owner(ctx, "signal", source),
+                owner_name=getattr(getattr(getattr(ctx, "_personae", None), "user", None), "name", "") or "",
             )
             prompt = _with_outbound_awareness(ctx, prompt, source, turn_id)
             calls = getattr(ctx, "_calls", None)
@@ -733,6 +748,11 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 ctx,
                 transport="signal",
                 native_id=source,
+            ),
+            **other_people.kwargs(
+                None if is_group else other_people.for_message(
+                    ctx, transport="signal", native_id=source, attachments=all_attachments
+                )
             ),
         )
         if ctx._turn_did_send or getattr(ctx, "_answered_by_ringing", bool)():
@@ -988,6 +1008,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "cli"
     _about(ctx, turn_id, turn_id, speaking_to=("cli", msg.principal.native_id))
+    note_owner.expect(ctx, turn_id, note_owner.of_cli, msg, channel=("cli", msg.principal.native_id))
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1033,6 +1054,9 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
                 transport="cli",
                 native_id=msg.principal.native_id,
                 voice_mode=msg.metadata.get("voice_mode"),
+            ),
+            **other_people.kwargs(
+                other_people.for_message(ctx, transport="cli", native_id=msg.principal.native_id)
             ),
         )
         await _deliver_unsent_final_text(ctx, final_text, turn_id=turn_id, kind="cli")
@@ -1124,6 +1148,7 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "ws"
     _about(ctx, turn_id, turn_id, speaking_to=("ws", msg.principal.native_id))
+    _notes_of(ctx, turn_id, msg)
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1233,6 +1258,7 @@ async def handle_discord(ctx: DaemonContext, event: "DiscordEvent") -> None:
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "discord"
+    _notes_of(ctx, turn_id, msg, group=msg.origin.address if msg.origin.address.startswith("channel:") else "")
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1250,6 +1276,9 @@ async def handle_discord(ctx: DaemonContext, event: "DiscordEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"discord:{msg.principal.native_id}",
+            **other_people.kwargs(
+                other_people.for_message(ctx, transport="discord", native_id=msg.principal.native_id)
+            ),
             **soul.kwargs(
                 ctx,
                 soul.PUBLIC
@@ -1341,6 +1370,7 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "gmail"
+    _notes_of(ctx, turn_id, msg, address=thread_id)
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1359,6 +1389,9 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"gmail:{msg.principal.native_id}",
+            **other_people.kwargs(
+                other_people.for_message(ctx, transport="gmail", native_id=msg.principal.native_id)
+            ),
             **soul.kwargs(
                 ctx,
                 soul.for_message,
@@ -1454,6 +1487,7 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "viewer-chat"
     _about(ctx, turn_id, turn_id, speaking_to=("viewer-chat", msg.principal.native_id))
+    _notes_of(ctx, turn_id, msg)
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1594,6 +1628,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
     prev_display_name = ctx._current_principal_display_name
     prev_peer_inbox = getattr(ctx, "_current_a2a_peer_inbox", None)
     ctx._current_turn_kind = "a2a"
+    _notes_of(ctx, turn_id, msg)
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1612,6 +1647,9 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"a2a:{msg.origin.address}",
+            **other_people.kwargs(
+                other_people.for_message(ctx, transport="a2a", native_id=msg.principal.native_id)
+            ),
             **soul.kwargs(ctx, soul.PUBLIC),
         )
     except Exception as exc:  # noqa: BLE001
@@ -1748,8 +1786,14 @@ def _about_surface(ctx: DaemonContext, turn_id: str, name: str, body: str) -> No
 def _answered_by_voice(ctx: DaemonContext, answer: CallAnswer) -> bool:
     """She has said something, or written it in the chat, or was interrupted."""
     return answer.answered or answer.stopped.is_set() or any(
-        "status-chat" in str((c.get("input") or {}).get("command")) for c in _tool_calls_with_input_snapshot(ctx)
+        "status-chat" in str((c.get("input") or {}).get("command"))
+        or str(c.get("name")).endswith("__answer_in_chat") for c in _tool_calls_with_input_snapshot(ctx)
     )
+
+
+def _said_in_private(body: str) -> bool:
+    """Does this message say no more than that it was said in private?"""
+    return body.partition("new message:\n")[2].partition("\n\nAttachments")[0].endswith(SAID)
 
 
 def _claim_chat_surface(path: pathlib.Path, body: str) -> bool:
@@ -1827,13 +1871,15 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             quick = q.group(1)
         on_call = await calls.answer(said_at, said_by, getattr(ctx.turn_runner, "chat_status_dir", None),
                                      mode=voice_mode, quick=quick,
-                                     over=_CHAT_CALL_OVER.search(body.split("\n---", 1)[0]) is not None)
+                                     over=_CHAT_CALL_OVER.search(body.split("\n---", 1)[0]) is not None,
+                                     hidden=SAID in body)
     hung_up = on_call if isinstance(on_call, Afterwards) else None
     spoken = on_call is not None and not hung_up and on_call.taken
     #: Only they hear her: like their direct chat, for this turn.
     private = on_call is not None and on_call.private
     if hung_up:
         hung_up.discreet = SAID in body
+    known = (on_call.real or on_call.theirs) if on_call is not None and (private or on_call.discreet) else {}
     prompt = load_prompt(
         "speaking.turn.surface" if on_call is None else "speaking.turn.call_over" if hung_up
         else "speaking.turn.direct" if quick else "speaking.turn.call",
@@ -1845,7 +1891,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         private=private,
         was_private=on_call is not None and on_call.was_private,
         may_be_private=on_call is not None and on_call.may_be_private,
-        real=real_words(on_call.real) if private and on_call.real else "",
+        real="\n".join(filter(None, (real_words(known), call_private.secret_note(ctx, known, _chat_surface_thread(body))))) if known else "",
+        lost=hung_up is not None and hung_up.lost and _said_in_private(body),
         said_in_private=SAID in body,
         left_behind=calls.left_behind(said_by) if on_call is not None else "",
         body=_as_typed_in_console(ctx, body),
@@ -1868,6 +1915,10 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     thread = _chat_surface_thread(body) if _is_chat_surface(body) else None
     ctx._current_turn_kind = "surface"
     _about_surface(ctx, turn_id, path.name, body)
+    if _is_chat_surface(body):
+        note_owner.expect(ctx, turn_id, note_owner.of_chat, body, thread, alone=private)
+    else:
+        note_owner.expect(ctx, turn_id, note_owner.BY_SYSTEM)
     prev_origin = getattr(ctx, "_activity_origin", None)
     ctx._activity_origin = activity_module.surface_origin(
         body,
@@ -1892,7 +1943,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         # A Chat-tab message is looked up by what the person typed. Alice's
         # own thoughts already carry their context, so they get no lookup.
         # Nobody knows yet whom a thought will be told to, if anyone.
-        query, audience = None, soul.kwargs(ctx, soul.NOBODY)
+        query, audience, other = None, soul.kwargs(ctx, soul.NOBODY), None
         if _is_chat_surface(body):
             chat = dict(
                 status_dir=getattr(ctx.turn_runner, "chat_status_dir", None),
@@ -1900,8 +1951,10 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                 thread=_chat_surface_thread(body),
                 voice_mode=None if private else voice_mode,
             )
-            query = cue_query.for_chat_surface(ctx, **chat)
+            # The chat has only the marker for what they said in private.
+            query = cue_query.for_chat_surface(ctx, **chat, said=str(known.get("text") or "") if private else "")
             audience = soul.kwargs(ctx, soul.for_chat_surface, ctx, **chat)
+            other = other_people.for_chat(ctx, thread=chat["thread"], status_dir=chat["status_dir"])
         await ctx._run_turn(
             prompt,
             turn_id=turn_id,
@@ -1909,6 +1962,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             **_voice_mode_kw(voice_mode),
             **_cue_kw(query),
             **audience,
+            **other_people.kwargs(other),
             **({"on_call": on_call} if on_call is not None else {}),
         )
         turn_ok = True
@@ -2031,6 +2085,7 @@ async def handle_emergency(ctx: DaemonContext, event: "EmergencyEvent") -> None:
     ctx._emergency_bypass = True
     ctx._current_turn_kind = "emergency"
     _about(ctx, turn_id, f"emergency:{path.name}", emergency=True)
+    note_owner.expect(ctx, turn_id, note_owner.BY_SYSTEM)
     # Emergency reply channel = the address book's emergency
     # recipient. recipient='self' on an emergency turn routes here.
     ctx._current_reply_channel = emergency_channel
@@ -2116,8 +2171,10 @@ async def handle_background_task_complete(
     """
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
-    # Begun in a text conversation: what comes of it may say what that was about.
-    written_down = "(private)" if event.description == text_talk.JOB else event.result_text
+    noted = getattr(event, "noted", note_owner.NOBODY_KNOWS)
+    # Begun in private, on a call or in a text conversation: what comes of it may say what that was about.
+    private = event.description in (call_private.JOB, text_talk.JOB)
+    written_down = "(private)" if private else event.result_text
     ctx.events.emit(
         "background_task_dispatch",
         turn_id=turn_id,
@@ -2190,12 +2247,14 @@ async def handle_background_task_complete(
             "; ".join(report_issues),
         )
         mind_dir = getattr(getattr(ctx, "cfg", None), "mind_dir", None)
-        note_path = worker_report_module.write_pending_verify_note(
+        # What was private leaves no note, not even that there was something. Her turn hears of it below.
+        note_path = None if private else worker_report_module.write_pending_verify_note(
             mind_dir,
             handle=event.handle,
             description=event.description,
             reasons=report_issues,
             result_excerpt=written_down or "",
+            noted=noted,
         )
         ctx.events.emit(
             "background_task_pending_verify",
@@ -2250,6 +2309,7 @@ async def handle_background_task_complete(
                 pr_url=worker_markers_module.pr_url_from_report(report),
                 commit_sha=worker_markers_module.commit_sha_from_report(report),
                 error=(written_down or None) if event.is_error else None,
+                noted=NoteFields() if private else noted,
             )
     except Exception:  # noqa: BLE001 — never block the completion turn
         log.exception(
@@ -2310,6 +2370,7 @@ async def handle_background_task_complete(
         ctx._current_turn_kind = event.channel.transport
     ctx._current_principal_display_name = event.principal_name
     _about(ctx, turn_id, f"job:{event.handle}", started_by=getattr(event, "asked_by", None))
+    note_owner.expect(ctx, turn_id, noted)
     if group_id is not None:
         ctx._current_group_acl = signal_group.GroupTurnACL(
             group_id=group_id, actionable=True, sender_name=event.principal_name, job_report=True
@@ -2326,6 +2387,7 @@ async def handle_background_task_complete(
             turn_id=turn_id,
             outbound_recipient=(event.channel.address if event.channel else None),
             **soul.kwargs(ctx, soul.for_job, event),
+            **other_people.kwargs(getattr(event, "other", None)),
             # Look up the job's short subject, not its report.
             **_cue_kw(
                 cue_query.for_job(
@@ -2583,6 +2645,7 @@ async def handle_idle(ctx: DaemonContext, event: "IdleEvent") -> None:
     error: Optional[str] = None
     prev_kind = ctx._current_turn_kind
     ctx._current_turn_kind = "idle_flush"
+    note_owner.expect(ctx, turn_id, note_owner.of_flush, event)
     try:
         await ctx._run_turn(
             prompt,

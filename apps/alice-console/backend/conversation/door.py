@@ -14,7 +14,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
-from .. import voice
+from .. import kept_audio, voice
 from ..playing.library import TYPES
 from ..playing.player import from_disk
 from .talk import Conversation
@@ -89,7 +89,8 @@ def build_router(session: Callable[..., dict[str, Any]], thread_of: Callable[[di
             line = talk.sound.attach()
             talk.again()
         else:
-            talk = await b.converse(caller, functools.partial(Conversation, person=str(who.get("p") or "")))
+            talk = await b.converse(caller, functools.partial(
+                Conversation, person=str(who.get("p") or ""), client=kept_audio.client_of(ws)))
             if talk is None:
                 return await no("unavailable")
             line = talk.sound.attach()

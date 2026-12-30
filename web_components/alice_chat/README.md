@@ -37,6 +37,7 @@ upload + enter-send + autoscroll on its own.
 | `poll-ms`       | `3000`               | Belt-and-braces poll interval   |
 | `pending-from-history` | off          | Working bar for the newest unanswered question, for backends that don't report running turns (CozyHem) |
 | `activity`      | off                  | Reserve the "what Alice is doing" line from the start; it appears anyway once the backend sends `alice.activity` |
+| `private-url`   | *(empty — off)*      | The words of private calls: `POST <url>/delete {id}`. Rows with `private` are never read aloud by themselves |
 | `mutate-url`    | *(empty — off)*      | POST URL for rewind/edit/delete |
 | `fit-viewport`  | off                  | App-like page: lock page scroll while shown; host CSS sizes to `--ac-vvh` (see header comment in `alice-chat.js`) |
 

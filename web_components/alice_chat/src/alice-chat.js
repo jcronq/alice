@@ -13,6 +13,7 @@
 //   channel      channel / room name                   default "default"
 //   max-files    override MAX_FILES                    default 5
 //   poll-ms      fallback poll interval                default 5000
+//   private-url  the words of private calls: POST <url>/delete {id}      default "" (off)
 //   mutate-url   POST URL for rewind / edit / delete   default "" (off)
 //   fit-viewport boolean: app-like page layout          default off
 //   voice-url    voice API base (push-to-talk + hands-free conversation mode) default "" (off)
@@ -53,6 +54,7 @@
 //   alice-chat-error  detail: {phase, error}
 //   alice-chat-voice  detail: {text}                 a transcript about to be sent
 //   alice-chat-conversation detail: {on, reason?}    conversation mode toggled
+//   alice-chat-speaking detail: {who: "she"|"they"|"nobody"}   her voice; in conversation mode his, too
 //   alice-chat-voice-metrics detail: {total_ms, vad_ms, stt_ms, alice_ms, tts_ms, …}
 //   alice-chat-listen       detail: {kind: "table"|"transcript"|"fireside", on, reason?, game?, label?, names?}
 //   alice-chat-table-verdict detail: {verdict}         table mode's classifier answer
@@ -1501,6 +1503,7 @@ button.reaction[aria-pressed="true"] { border-color: var(--ac-primary); }
   border: 1px dashed var(--ac-muted);
   opacity: 0.72;
 }
+.chat-bubble .private-tag { margin-left: 6px; white-space: nowrap; }
 .chat-bubble .queued-tag {
   display: inline-flex; align-items: center; gap: 4px;
   margin-left: 6px; font-size: 0.7rem; color: var(--ac-muted); font-style: italic;
@@ -2190,6 +2193,7 @@ export class AliceChatElement extends HTMLElement {
   get _streamUrl() { return this.getAttribute("stream") || "/api/chat/stream"; }
   get _reactUrl() { return this.getAttribute("react-url") || ""; }
   get _mutateUrl() { return this.getAttribute("mutate-url") || ""; }
+  get _privateUrl() { return this.getAttribute("private-url") || ""; }
   get _sendNowUrl() {
     const a = this.getAttribute("send-now-url");
     if (a) return a;
@@ -2712,8 +2716,10 @@ export class AliceChatElement extends HTMLElement {
       // Queued → read: the backend clears ``queued`` on the same row once
       // Alice ingests it; swap that bubble in place (never a second one).
       const old = this._rendered.get(key);
-      if (old && old._row && row.from === "jason" && !row._pending
-          && !!old._row.queued !== !!row.queued) {
+      // The same with the words of a private call: they may come a moment after the marker, or be deleted.
+      if (old && old._row && !row._pending
+          && (row.from === "jason" && !!old._row.queued !== !!row.queued
+              || row.private && old._row.text !== row.text)) {
         const el = this._makeRowElement(row);
         el._row = row;
       this._convDecorateRow(el, row);
@@ -3109,6 +3115,18 @@ export class AliceChatElement extends HTMLElement {
       ts.appendChild(qt);
     } else if (this._sendNowState && row.from === "jason") {
       this._sendNowState.delete(chatRowKey(row));   // delivered: done
+    }
+    if (row.private) {
+      // From a private call. The words are here because this is the login of the one whose call it was.
+      el.classList.add("private");
+      const pt = document.createElement("span");
+      pt.className = "private-tag";
+      pt.setAttribute("part", "private-tag");
+      pt.textContent = row.private_call ? "🔒 only you see this" : "🔒 private";
+      pt.title = row.private_call
+        ? "Said while the call was private. The words are kept for you and shown to nobody else."
+        : "Said while the call was private. The words aren't kept, or can't be read right now.";
+      ts.appendChild(pt);
     }
     if (row.edited_at) {
       const ed = document.createElement("span");
@@ -4451,7 +4469,13 @@ export class AliceChatElement extends HTMLElement {
         this._sendNow(r, el);
       }, "send-now"));
     }
-    if (this._canMutate(row)) {
+    if (row.private_call && this._privateUrl) {
+      items.push(this._btn("🔒 Delete this call's words", "danger", () => this._sheetForgetCall(row), "forget-call"));
+    }
+    if (this._canMutate(row) && row.private) {
+      // Sent again or edited, its words would stand in the chat log as something typed.
+      items.push(this._btn("✕ Delete", "danger", () => this._sheetConfirm("delete"), "delete"));
+    } else if (this._canMutate(row)) {
       items.push(
         this._btn("↶ Rewind to here", "", () => this._sheetConfirm("rewind"), "rewind"),
         this._btn(mine ? "✎ Edit & resend" : "✎ Edit", "", () => {
@@ -4631,6 +4655,31 @@ export class AliceChatElement extends HTMLElement {
   _targetOf(row) {
     return {id: row.id || null, client_id: row.client_id || null,
             from: row.from, at: row.at, text: row.text || ""};
+  }
+
+  // The words of a private call, deleted for good; the messages stay, with the marker. Asks first.
+  _sheetForgetCall(row) {
+    const go = this._btn("Delete the words", "primary danger", async () => {
+      this._sheetBody(this._note("Deleting…"));
+      try {
+        const r = await fetch(this._privateUrl + "/delete", {
+          method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({id: row.private_call}),
+        });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "HTTP " + r.status);
+      } catch (e) {
+        this._sheetError(e);
+        return;
+      }
+      this._closeMenu();
+      await this._reloadAll();
+    }, "confirm");
+    const buttons = document.createElement("div");
+    buttons.className = "sheet-row";
+    buttons.append(this._btn("Back", "", () => this._sheetActions(), "back"), go);
+    this._sheetBody(this._note("Delete all that was said in private on this call, by you and by Alice? "
+      + "If the sound of the call was kept, it goes too. “(said in private)” stays in the chat. This can't be undone."), buttons);
+    go.focus({preventScroll: true});
   }
 
   async _sheetConfirm(action) {
@@ -5157,6 +5206,8 @@ export class AliceChatElement extends HTMLElement {
     this._stopBtn.addEventListener("click", () => this._convUserStop());
     this.addEventListener("alice-chat-reply", (e) => {
       const row = e.detail && e.detail.row;
+      // Said in private on a call, for one pair of ears: never out of this page's loudspeaker by itself.
+      if (row && row.private) return;
       if (this._conv) this._convOnReply(row);
       else if (this._listen && this._listen.kind === "table") this._tableOnReply(row);
       else if (this._listen && this._listen.kind === "fireside") this._firesideOnReply(row, this._listen);
@@ -5549,10 +5600,9 @@ export class AliceChatElement extends HTMLElement {
     if (conv) this._convDispatch({type: "tts_started"});
     else if (this._listen) { if (this._listen.pauseForPlay) this._lsnPauseMic(); }
     else if (!this._rec && navigator.audioSession) this._releaseMic();
-    if (conv && conv.sounds && conv.unheard.size && conv.tm.alice.state === "speaking") conv.sounds.answerSoon();
     this._speakingNow = true;
     this._stopBtn.hidden = false;
-    if (conv) this._convPaint();
+    if (conv) this._convPaint(); else this._whoSpeaks("she");
     while (this._speakQ.length && gen === this._speakGen) {
       const item = this._speakQ.shift();
       if (conv && !item.check) conv.playing = item;
@@ -5602,6 +5652,7 @@ export class AliceChatElement extends HTMLElement {
     }
     if (gen === this._speakGen) {
       this._speakingNow = false;
+      if (!this._conv) this._whoSpeaks("nobody");
       this._readAloudDone();
       if (this._stopBtn) this._stopBtn.hidden = true;
       if (this._conv) this._convAfterSpeech();
@@ -5655,11 +5706,20 @@ export class AliceChatElement extends HTMLElement {
     }
     const was = this._speakingNow;
     this._speakingNow = false;
+    if (!this._conv) this._whoSpeaks("nobody");
     this._readAloudDone();
     if (this._stopBtn) this._stopBtn.hidden = true;
     if (this._conv) { if (was) this._convAfterSpeech(); }
     else if (this._listen) { if (was) this._lsnAfterSpeech(); }
     else if (this._voiceStatus && !this._rec && !this._voiceBusy) this._setVoiceStatus("");
+  }
+
+  // For whatever else on the page makes a sound (the console's Read aloud).
+  stopSpeaking() { if (this._speakingNow) this._stopSpeaking(); }
+  _whoSpeaks(who) {
+    if (who === (this._whoSpoke || "nobody")) return;
+    this._whoSpoke = who;
+    this._emit("alice-chat-speaking", {who});
   }
 
   // ── conversation mode ──
@@ -6267,6 +6327,7 @@ export class AliceChatElement extends HTMLElement {
     const st = this._convState();
     if (c.state !== "paused") c.state = st;
     this._convBar.dataset.state = st;
+    this._whoSpeaks(st === "speaking" ? "she" : st === "hearing" || st === "pausing" ? "they" : "nobody");
     let label = convLabel(st, {soft: c.unheard.size > 0});
     if (c.note && st === "listening") label += ` · ${c.note}`;
     this._convLabelEl.textContent = label;

@@ -13,8 +13,9 @@ are gone, it stays careful. Whether a call is private is known here and nowhere 
 text it is (alice_speaking/call_private.py). "Not private", texted before a call, counts for the
 next one, for half an hour.
 
-What was private is never written down here: in the chat, and in what the status page gets,
-:data:`SAID` stands for it. Alice gets the words over ``bridge.sock``.
+What was private, of either of them, is written down in one place only, for the person whose call it
+was (:mod:`.kept`). In the chat, and in what the status page gets, :data:`SAID` stands for it. Alice
+gets the words over ``bridge.sock``.
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ from typing import Any
 
 ARMED_S = 1800.0             # so long a text counts before a call
 AHEAD_S = 60.0               # the phone's clock may be ahead of ours by this much
-#: Instead of what she said in private.
+#: Instead of what was said in private.
 SAID = "(said in private)"
 #: Said when it ends in the middle of a call. It tells nobody that there was anything.
 NEUTRAL = "Sorry, lost my thread for a second."

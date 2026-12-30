@@ -1,7 +1,7 @@
 """A scripted stand-in for the Anthropic API, for tests that drive the real
 Claude Code CLI the Agent SDK ships with. Same script format as
-:mod:`tests.pi_fake_openai`: each entry answers one request of the main
-conversation; the CLI's own side requests get a plain "ok".
+:mod:`tests.pi_fake_openai`: each entry, or what it returns for the request,
+answers one request of the main conversation; the CLI's own side requests get a plain "ok".
 """
 
 from __future__ import annotations
@@ -58,6 +58,8 @@ class FakeAnthropic:
                 if "mcp__alice__send_message" in names:
                     outer.requests.append(body)
                     step = outer.script.pop(0) if outer.script else {"text": "(script over)"}
+                    if callable(step):
+                        step = step(body)
                 if body.get("stream"):
                     self._answer(outer._sse(step), "text/event-stream")
                 else:
