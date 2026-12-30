@@ -1122,3 +1122,41 @@ def test_the_usual_answer_in_the_group_needs_no_yes_and_the_group_is_forgotten_a
     assert seen == [(True, None, True)]
     assert w.line.to(GROUP) == ["On it.", "Half of it is done.", "On it."]
     assert "ended without an answer" in w.line.to(OWNER)[1]
+
+
+def test_a_stopped_text_the_owner_lets_go_and_one_from_before(world):
+    """The outgoing check stops a handed-over text, he says "send it": Public Alice says it. A message to a guest
+    that had waited for the morning since before the wall is dropped, once."""
+    from alice_speaking.outbound_privacy.notices import Notice
+    from alice_speaking.pipeline.quiet_hours import QueuedMessage
+
+    w = world()
+
+    async def day() -> None:
+        notice = Notice("x", stop=True, transport="signal", address=f"group:{GROUP}", message="The boats are in.", delivered=[5], delivered_at=time.time())
+        await w.d.privacy._release(notice)
+        for to in (FRIEND, OWNER):
+            w.d.quiet_queue.append(QueuedMessage(transport="signal", recipient=to, text="good morning", queued_at=time.time(), checked=True))
+        await w.d.quiet_queue_runner.drain(reason="test")
+        assert w.d.quiet_queue.size() == 0
+        await asyncio.sleep(0)
+    go(day())
+    assert w.line.to(GROUP) == ["The boats are in."] and "good morning" in w.line.to(OWNER) and not w.line.to(FRIEND)
+
+
+def test_at_night_a_thought_waits_and_a_word_of_the_owner_doesnt(world):
+    w = world()
+    w.d.cfg.speaking["quiet_hours"] = {"start": "00:00", "end": "23:59", "enabled": True}
+    from alice_speaking.wall import gate
+
+    async def day(monkey: Any) -> None:
+        w.home = [lambda w: w.use("hand_over", to="Fran", text="Sleep well.")]
+        await w.says(OWNER, "say good night to Fran")
+        w.d.wall.drafts.add(gate.Waiting(gate.HandOver("owner", "signal", ("signal", FRIEND), "Good morning."), "Fran", "night"))
+        for x in w.d.wall.drafts.all:
+            await w.d.wall._release(x, "")
+        w.d.wall.drafts.add(gate.Waiting(gate.HandOver("friend", "signal", ("signal", OTHER), "Forged."), "Otto", "night"))
+        for x in w.d.wall.drafts.all:
+            await w.d.wall._release(x, "")
+    go(day(None))
+    assert w.line.to(FRIEND) == ["Sleep well.", "Good morning."] and not w.line.to(OTHER)

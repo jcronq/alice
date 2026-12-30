@@ -35,6 +35,8 @@ features, and the first one when an update needs real work from you.
   can only talk with Alice: no commands, files, notes, jobs, house or messages to others. See `docs/components/other_people.md`.
 - **Prepared, and off:** agents that look after one subject each (a game, say) with notes of their own, and can't see yours.
   See `docs/components/subject_agents.md`.
+- **Prepared, and off:** Public Alice. Guests and groups get sessions of their own that know nothing of your home, and the one you talk with can write to nobody but
+  home admins. What you ask for in a group is still done, and answered there. See `docs/components/public_alice.md`.
 
 ### What's new
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import logging
 import os
@@ -587,8 +588,10 @@ class PrivacyGuard:
                 self._ask_her_anew(label, owner)
                 return await self._say(f"{label[0].upper()}{label[1:]} has moved on since then. I'll write it anew.")
             try:
-                await self._d._dispatch_outbound(channel, notice.message, notice.files or None,
-                                                 bypass_quiet=True, cleared="released")
+                wall = getattr(self._d, "wall", None)
+                with wall.on_their_word(channel.transport, channel.address) if wall is not None else contextlib.nullcontext():
+                    await self._d._dispatch_outbound(channel, notice.message, notice.files or None,
+                                                     bypass_quiet=True, cleared="released")
             except Exception as exc:  # noqa: BLE001 — he can try again
                 log.warning("privacy check: a released message didn't go out: %s", type(exc).__name__)
                 return await self._say("It didn't go out, Signal didn't take it. You can try again.")

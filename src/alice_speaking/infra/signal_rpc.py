@@ -164,6 +164,11 @@ def _target_params(recipient: str, *, key: str = "recipients") -> dict[str, Any]
 
 
 class SignalRPC:
+    #: May whoever is speaking not write there (:meth:`alice_speaking.wall.Wall.refuses`)?
+    wall: Optional[Callable[[str, str], bool]] = None
+    #: Signs what goes to the Signal door (:mod:`.signal_door`), if there is one.
+    door_key: Optional[bytes] = None
+
     def __init__(
         self,
         api: str,
@@ -201,10 +206,6 @@ class SignalRPC:
             timeout=httpx.Timeout(connect=3, read=10, write=10, pool=10)
         )
         self._typing: dict[str, asyncio.Task[None]] = {}
-        #: May whoever is speaking not write there (:meth:`alice_speaking.wall.Wall.refuses`)?
-        self.wall: Optional[Callable[[str, str], bool]] = None
-        #: Signs what goes to the Signal door (:mod:`.signal_door`), if there is one.
-        self.door_key: Optional[bytes] = None
 
     async def aclose(self) -> None:
         for task in list(self._typing.values()):

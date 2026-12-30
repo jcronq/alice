@@ -8,7 +8,7 @@ every group gets one of its own that never had anything from home in it. Code: `
 | Session | For | Can reach | Where it is |
 |---|---|---|---|
 | `admin` | home admins, and what is nobody's: thoughts, timers, results of jobs | everything, as today; sends to home admins only | as today |
-| `public:person:<id>` | one guest | the list below, and only that person | `/state/public/<hash>/` |
+| `public:person:<id>` | one guest | the list below, and only that person | `public/sessions/<hash>/` in the daemon's state folder |
 | `public:group:<id>` | everybody in one group, home admins too | the list below, and only that group | the same, one each |
 
 **A public session can:** reply, react, search the web, read files sent to it, ask a subject agent, and hand a home admin's own words
@@ -54,11 +54,11 @@ The home admins work from groups. So nothing they write there is refused; it tak
 2. If it needs home, she calls `ask_home(say, for)`: `say` appears in the group at once ("On it." or "That's private, I'll send it to you.").
    `for` is `work` or `private`.
 3. **Code** takes that person's own messages of this turn, word for word, with the files they sent, and hands them to `admin`. Nothing the group's session
-   wrote crosses, so nobody in the group can put words into an order. The tool isn't there in anybody else's turn.
+   wrote crosses, so nobody in the group can put words into an order. In anybody else's turn it does nothing, and a 👍 isn't words either.
 4. `admin` gets it as a turn of that person, alone with them, joining a running turn of theirs like any message. It says from which group it came. What "that" refers to
    it can read (`read_outside`), as text from outside.
 5. The answer: `send_message` goes to them directly. `hand_over(to="group", text)` goes into that group, word for word. Jobs begun there remember the group,
-   so their results can go back the same way.
+   so their results can go back the same way. No notes are put before her for such an order; she can still search.
 
 **From private notes to the group.** If a turn has looked into notes or private files, `hand_over` to anybody outside doesn't send. Code sends the exact text to whoever asked,
 alone: "👍 or *yes*, and this goes to …". Their 👍 on it, or that one word, sends exactly that text; nobody else's counts, and a changed draft needs a new one.

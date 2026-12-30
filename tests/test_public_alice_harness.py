@@ -165,3 +165,21 @@ def test_a_sign_in_in_the_box_cant_be_renewed(place: Any, monkeypatch: pytest.Mo
     assert json.loads((there / "auth.json").read_text()) == {} and box.subject.ports == (8001,) and "MY_KEY" in (box.keep or ())
     assert os.stat(there / "auth.json").st_mode & 0o77 == 0
     assert asyncio.iscoroutinefunction(harness.run)
+
+
+@needs_box
+def test_the_daemon_tries_the_box_before_the_first_session(cfg: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from alice_speaking.daemon import SpeakingDaemon
+
+    cfg.signal_account = ""
+    wall = SpeakingDaemon(cfg).wall
+    asyncio.run(wall._ready())
+    assert wall._held is True and wall.public._ready == wall._ready and not wall.public.store.all()
+    wall._held = None
+
+    async def leaks(*_a: Any) -> None:
+        raise harness.BoxError("the box leaks")
+    monkeypatch.setattr(harness, "try_box", leaks)
+    for _ in range(2):
+        with pytest.raises(harness.BoxError):
+            asyncio.run(wall._ready())
