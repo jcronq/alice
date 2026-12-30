@@ -264,6 +264,7 @@ async def watch_loop(alerts: Alerts, snapshot: Callable[[], Awaitable[dict]], pe
                      interval: float = POLL_S) -> None:
     """``people()``: ``{user name: (id in the house, primary)}`` of those who have a console of their own."""
     while True:
+        await asyncio.sleep(interval)      # first of all: a console that a test starts for a moment asks no live status site
         try:
             snap = await snapshot()
             for user, (person, primary) in people().items():
@@ -275,7 +276,6 @@ async def watch_loop(alerts: Alerts, snapshot: Callable[[], Awaitable[dict]], pe
             log.debug("task alerts: %s", e)       # not known just now: nothing is new and nothing is gone
         except Exception:  # noqa: BLE001 — one bad round must not end the next ones
             log.warning("task alerts: a round failed", exc_info=True)
-        await asyncio.sleep(interval)
 
 
 def build_router(require_session: Callable, alerts: Alerts) -> APIRouter:

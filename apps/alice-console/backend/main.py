@@ -3296,7 +3296,7 @@ async def approve_page(
     session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
 ) -> Response:
     """The app, opened on one thing that needs a yes (frontend/approvals.js)."""
-    if not re.fullmatch(r"[0-9a-f-]{1,40}", rid):
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,40}", rid):
         raise HTTPException(status_code=404, detail="not found")
     if not _session_ok(session):
         return RedirectResponse(url=f"/login?next=/approve/{rid}", status_code=302,

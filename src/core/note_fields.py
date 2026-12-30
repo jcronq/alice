@@ -155,6 +155,14 @@ class NoteFields:
         """May the two become one note? Not what is personal, with anything of somebody else's."""
         return bool(self.of) and set(self.of) == set(other.of) or not (self.personal or other.personal)
 
+    def may_go_on(self, page: "NoteFields") -> bool:
+        """May it, or its name, stand on ``page``? Not if it is meant for fewer people than the page is."""
+        return page.may_join(self) and innermost(page.effective_ring, self.effective_ring) == page.effective_ring
+
+    def same_ring(self, other: "NoteFields") -> bool:
+        """May one of the two be made part of the other? An old note isn't in a ring yet."""
+        return self.may_join(other) and bool(self) == bool(other) and self.effective_ring == other.effective_ring
+
     def as_dict(self) -> dict[str, Any]:
         """For a frontmatter mapping or a JSON note."""
         found = {k: getattr(self, k) for k in _LISTS if getattr(self, k)}

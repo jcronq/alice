@@ -87,16 +87,19 @@ import re
 from collections import Counter, defaultdict
 from typing import Any, Callable, Iterable, Optional
 
-from indexer.yaml_lite import _strip_code, split_frontmatter
+from indexer.yaml_lite import split_frontmatter
 
 from alice_thinking import vault_lock
 from core import note_fields
 from alice_thinking._frontmatter import (
     render_frontmatter as _fm_render_frontmatter,
     render_kv as _fm_render_kv,
+    with_fields,
 )
 
 from . import journal as journal_mod
+from . import vault_index
+from .vault_index import Note, VaultIndex
 
 
 logger = logging.getLogger(__name__)
@@ -121,6 +124,12 @@ DEFAULT_STATE_DIR_REL = pathlib.Path("inner") / "state"
 #: ``"api"`` is reserved for a future opt-in cloud path.
 DEFAULT_MODEL_TIER = "local"
 
+#: At most so many decayed notes go to ``archive/`` in one run (``memory_worker.stage_d.max_archive``).
+DEFAULT_MAX_ARCHIVE = 20
+
+#: So often a day two notes are put before the model (``memory_worker.stage_d.max_per_day``): each run.
+DEFAULT_MAX_PER_DAY = 48
+
 #: NULL_RESULT sentinel the synthesizer emits when no real connection
 #: exists. Case-insensitive equality is the contract — the model
 #: sometimes capitalizes oddly.
@@ -131,11 +140,6 @@ NULL_RESULT_SENTINEL = "NULL_RESULT"
 #: than this many seconds, skip and retry next cycle rather than wedge
 #: the worker.
 _LOCK_TIMEOUT_SECONDS = 5.0
-
-#: Wikilink regex shared with stage_c (kept local so we don't take a
-#: cross-module dependency on a private helper).
-_WIKILINK_RE = re.compile(r"\[\[([^\]|#]+?)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
-
 
 # ---------- reports ----------
 
@@ -198,6 +202,13 @@ class StageDConfig:
     recent_window_days: int = DEFAULT_RECENT_WINDOW_DAYS
     pairs_dedup_lookback_days: int = DEFAULT_PAIRS_DEDUP_LOOKBACK_DAYS
     model_tier: str = DEFAULT_MODEL_TIER
+    #: Ask the model what two notes have in common, and how often a day.
+    enabled: bool = True
+    max_per_day: int = DEFAULT_MAX_PER_DAY
+    #: Put decayed notes away first (:func:`run_decay_prepass`), and how many in a run. A switch of its
+    #: own: it moves notes, and has nothing to do with the model.
+    archive_enabled: bool = True
+    max_archive: int = DEFAULT_MAX_ARCHIVE
 
 
 # ---------- path helpers ----------
@@ -294,47 +305,21 @@ def _recently_touched_research(
     today: datetime.date,
     *,
     window_days: int,
+    index: Optional[VaultIndex] = None,
 ) -> list[pathlib.Path]:
     """All research-folder notes whose latest touch is within ``window_days``.
 
     Sorted alphabetically so selection is reproducible across wakes.
     """
-    research = vault / "research"
-    if not research.is_dir():
-        return []
     cutoff = today - datetime.timedelta(days=window_days)
-    out: list[pathlib.Path] = []
-    for md in sorted(research.glob("*.md")):
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        fm, _body = split_frontmatter(text)
-        touch = _most_recent_touch(fm)
-        if touch is None:
-            continue
-        if touch < cutoff:
-            continue
-        out.append(md)
-    return out
+    return [
+        n.path for n in vault_index.of(vault, index)
+        if n.parts[0] == "research" and len(n.parts) == 2
+        and (touch := _most_recent_touch(n.fm)) is not None and touch >= cutoff
+    ]
 
 
 # ---------- selection: graph distance ----------
-
-
-def _extract_wikilink_targets(body: str) -> set[str]:
-    """All ``[[target]]`` slug-bases (case-preserved) from ``body``.
-    Strips fenced code blocks and inline code spans via ``_strip_code``
-    to suppress false positives from bash ``[[ -d ]]`` tests, markdown
-    examples, and backtick spans."""
-    cleaned = _strip_code(body)
-    out: set[str] = set()
-    for m in _WIKILINK_RE.finditer(cleaned):
-        raw = m.group(1).strip()
-        base = raw.rsplit("/", 1)[-1]
-        if base:
-            out.add(base)
-    return out
 
 
 def _read_note(md: pathlib.Path) -> tuple[dict[str, Any], str]:
@@ -355,20 +340,12 @@ def _tags_of(fm: dict[str, Any]) -> set[str]:
     return set()
 
 
-def _wikilink_neighbors(body: str) -> set[str]:
-    """Lower-cased neighbor slugs reachable in one hop from ``body``."""
-    return {t.lower() for t in _extract_wikilink_targets(body)}
+def _neighbors(note: Note) -> set[str]:
+    """Lower-cased neighbor slugs reachable in one hop."""
+    return {t.lower() for t in note.links if t}
 
 
-def _graph_distant(
-    a: pathlib.Path,
-    a_fm: dict[str, Any],
-    a_body: str,
-    b: pathlib.Path,
-    b_fm: dict[str, Any],
-    b_body: str,
-    vault: pathlib.Path,
-) -> bool:
+def _graph_distant(a: Note, b: Note) -> bool:
     """True if pair ``(a, b)`` satisfies at least one distance signal.
 
     Signals (any one is enough — prefer the strongest available):
@@ -383,14 +360,11 @@ def _graph_distant(
     a neighbor are too close — Stage D's value-add is finding pairs the
     graph hasn't already connected.
     """
-    rel_a = a.relative_to(vault).parts
-    rel_b = b.relative_to(vault).parts
-    if rel_a[:1] != rel_b[:1]:
+    if a.parts[:1] != b.parts[:1]:
         # Different top-level folders — distance signal #1.
         return True
 
-    a_neighbors = _wikilink_neighbors(a_body)
-    b_neighbors = _wikilink_neighbors(b_body)
+    a_neighbors, b_neighbors = _neighbors(a), _neighbors(b)
     a_stem = a.stem.lower()
     b_stem = b.stem.lower()
 
@@ -409,10 +383,6 @@ def _graph_distant(
     # Same folder, no direct link, no shared 1-hop neighbor — distance
     # signals #2 + #3 both fire.
     return True
-
-
-def _tag_overlap(a_fm: dict[str, Any], b_fm: dict[str, Any]) -> int:
-    return len(_tags_of(a_fm) & _tags_of(b_fm))
 
 
 # ---------- pair dedup ----------
@@ -469,6 +439,22 @@ def _load_processed_pairs(
     return out
 
 
+def _asked_on(mind: pathlib.Path, day: datetime.date) -> int:
+    """How many pairs the model was asked about that day."""
+    asked = 0
+    try:
+        lines = _pairs_log_path(mind).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    for line in lines:
+        try:
+            at = datetime.datetime.fromisoformat(str(json.loads(line)["timestamp"]).replace("Z", "+00:00"))
+        except (ValueError, KeyError, TypeError):
+            continue
+        asked += (at.astimezone() if at.tzinfo else at).date() == day
+    return asked
+
+
 # ---------- pair scoring + selection ----------
 
 
@@ -484,39 +470,33 @@ def _select_pair(
     *,
     vault: pathlib.Path,
     processed_pairs: set[tuple[str, str]],
+    index: Optional[VaultIndex] = None,
 ) -> Optional[tuple[pathlib.Path, pathlib.Path]]:
     """Choose the best pair: graph-distant, not already processed,
     smallest tag intersection.
 
     Returns ``None`` if no eligible pair exists.
     """
-    # Cache (fm, body) per file so we don't re-read the same note for
-    # every pair check — O(n) reads, O(n^2) comparisons.
-    cache: dict[pathlib.Path, tuple[dict[str, Any], str]] = {}
-    for md in candidates:
-        cache[md] = _read_note(md)
+    index = vault_index.of(vault, index)
+    notes = [n for md in candidates if (n := index.get(md)) is not None]
+    tags = [_tags_of(n.fm) for n in notes]
+    whose = [note_fields.read(n.fm) for n in notes]
 
     best: Optional[tuple[int, str, pathlib.Path, pathlib.Path]] = None
-    for i in range(len(candidates)):
-        a = candidates[i]
-        a_fm, a_body = cache[a]
-        for j in range(i + 1, len(candidates)):
-            b = candidates[j]
-            key = _pair_key(a.stem, b.stem)
-            if key in processed_pairs:
-                continue
-            b_fm, b_body = cache[b]
-            if not note_fields.read(a_fm).may_join(note_fields.read(b_fm)):
-                continue                          # personal, and not of the same people
-            if not _graph_distant(a, a_fm, a_body, b, b_fm, b_body, vault):
-                continue
-            overlap = _tag_overlap(a_fm, b_fm)
+    for i, a in enumerate(notes):
+        for j in range(i + 1, len(notes)):
+            b = notes[j]
             # Sort key: (tag_overlap asc, lexicographic ordering asc) so
             # ties are reproducible. Stem-sorted "<a_stem>::<b_stem>"
             # because tuples don't compare cleanly against the int.
-            tiebreak = f"{a.stem}::{b.stem}"
-            cand = (overlap, tiebreak, a, b)
-            if best is None or cand < best:
+            cand = (len(tags[i] & tags[j]), f"{a.stem}::{b.stem}", a.path, b.path)
+            if best is not None and cand >= best:
+                continue
+            if _pair_key(a.stem, b.stem) in processed_pairs:
+                continue
+            if not whose[i].may_join(whose[j]):
+                continue                          # personal, and not of the same people
+            if _graph_distant(a, b):
                 best = cand
     if best is None:
         return None
@@ -1076,43 +1056,21 @@ def _phase_2_5_exempt(in_degree: int, all_links_degree: int) -> bool:
     return False
 
 
-def _build_structural_inbound_index(
-    vault: pathlib.Path,
-) -> dict[str, set[str]]:
-    """``{slug_lower: {source_rel_path, ...}}`` over groomable notes.
+def _decays(note: Note) -> bool:
+    return note.parts[0] not in _DECAY_EXCLUDED_TOP_DIRS and not note.hidden
 
-    Single pass over the vault. Used by :func:`_iter_decay_candidates`
-    so the per-candidate ``in_degree`` lookup is O(1) instead of
-    O(vault). Excludes the same top-level dirs the decay walk excludes
-    — links from dailies don't count toward decay resistance.
-    """
-    inbound: dict[str, set[str]] = defaultdict(set)
-    if not vault.is_dir():
-        return inbound
-    for md in vault.rglob("*.md"):
-        rel = md.relative_to(vault).parts
-        if not rel or rel[0] in _DECAY_EXCLUDED_TOP_DIRS:
-            continue
-        if any(part.startswith(".") for part in rel):
-            continue
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        _fm, body = split_frontmatter(text)
-        source_rel = str(md.relative_to(vault))
-        for m in _WIKILINK_RE.finditer(body):
-            raw = m.group(1).strip()
-            base = raw.rsplit("/", 1)[-1]
-            if base:
-                inbound[base.lower()].add(source_rel)
-    return inbound
+
+def _structural_inbound(index: VaultIndex) -> dict[str, set[str]]:
+    """``{slug_lower: {source_rel_path, ...}}`` over the notes that can decay:
+    links from dailies don't count toward decay resistance."""
+    return index.inbound("decay", lambda n: (t.lower() for t in n.raw_links), _decays)
 
 
 def _iter_decay_candidates(
     vault: pathlib.Path,
     today: datetime.date,
     threshold: float = 0.20,
+    index: Optional[VaultIndex] = None,
 ) -> list[tuple[float, pathlib.Path]]:
     """Phase 2 + 2.5: all groomable notes with decay score >= ``threshold``.
 
@@ -1124,9 +1082,7 @@ def _iter_decay_candidates(
 
     Phase 2.5 exemption (per
     :func:`_phase_2_5_exempt`): structurally-isolated notes with high
-    all-links degree are pinned to D = 0.0 and excluded. The all-links
-    walk is only triggered for notes that would otherwise score above
-    threshold, keeping the cost bounded.
+    all-links degree are pinned to D = 0.0 and excluded.
 
     Excludes ``dailies/``, ``archive/``, ``gh-state/``, ``decisions/``,
     ``feedback/``, and dotfiles — same filter Stage C uses.
@@ -1134,52 +1090,26 @@ def _iter_decay_candidates(
     # Lazy import — vault_health imports from this module elsewhere
     # (``_is_fitness_domain``), so a top-level import would re-introduce
     # the circular dependency.
-    from metrics.vault_health import (
-        compute_all_links_degree,
-        compute_decay_score,
-    )
+    from metrics.vault_health import compute_decay_score
 
-    if not vault.is_dir():
-        return []
-
-    inbound = _build_structural_inbound_index(vault)
+    index = vault_index.of(vault, index)
+    inbound = _structural_inbound(index)
     scored: list[tuple[float, pathlib.Path]] = []
-    for md in vault.rglob("*.md"):
-        rel = md.relative_to(vault).parts
-        if not rel or rel[0] in _DECAY_EXCLUDED_TOP_DIRS:
-            continue
-        if any(part.startswith(".") for part in rel):
-            continue
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        fm, body = split_frontmatter(text)
-        stem_key = md.stem.lower()
-        in_deg = len(inbound.get(stem_key, set()))
-
+    for note in filter(_decays, index):
+        in_deg = len(inbound.get(note.stem.lower(), ()))
         score = compute_decay_score(
-            fm=fm,
-            body=body,
+            fm=note.fm,
+            body=note.body,
             in_degree=in_deg,
             vault_dir=vault,
-            note_path=md,
+            note_path=note.path,
             today=today,
         )
         if score < threshold:
             continue
-
-        # Phase 2.5: only pay the all-links walk when the note would
-        # otherwise be flagged. Spending O(vault) per candidate on the
-        # 70-80% of notes that don't trip the threshold would be ruinous;
-        # confining it to the small flagged set keeps the worst-case
-        # bounded.
-        if in_deg < _PHASE_2_5_ALL_LINKS_PRIMARY:
-            all_deg = compute_all_links_degree(vault, md)
-            if _phase_2_5_exempt(in_deg, all_deg):
-                continue
-
-        scored.append((score, md))
+        if in_deg < _PHASE_2_5_ALL_LINKS_PRIMARY and _phase_2_5_exempt(in_deg, index.all_links_degree(note.path)):
+            continue
+        scored.append((score, note.path))
 
     # Highest decay score first; stable tie-break on path so a partial
     # tick is reproducible.
@@ -1193,6 +1123,7 @@ def _iter_decayed_notes(
     *,
     window_days: int = DEFAULT_DECAY_WINDOW_DAYS,
     threshold: float = 0.20,
+    index: Optional[VaultIndex] = None,
 ) -> list[pathlib.Path]:
     """Phase 2 compatibility shim: returns only the paths from
     :func:`_iter_decay_candidates`, dropping the score.
@@ -1205,7 +1136,7 @@ def _iter_decayed_notes(
     archive/pair passes, which down-select further). Returns paths sorted
     by decay score descending.
     """
-    return [p for _score, p in _iter_decay_candidates(vault, today, threshold=threshold)]
+    return [p for _score, p in _iter_decay_candidates(vault, today, threshold=threshold, index=index)]
 
 
 def _is_archive_eligible(fm: dict[str, Any], body: str) -> bool:
@@ -1262,6 +1193,7 @@ def _archive_decayed_note(
     mind: pathlib.Path,
     note: pathlib.Path,
     journal_path: Optional[pathlib.Path],
+    index: Optional[VaultIndex] = None,
 ) -> bool:
     """Move a decayed, archive-eligible note to ``cortex-memory/archive/``.
 
@@ -1276,23 +1208,9 @@ def _archive_decayed_note(
     today_iso = _today().isoformat()
 
     # Inbound check — skip if anyone links to this slug.
-    stem = note.stem
-    needle = f"[[{stem}"
-    for source in vault.rglob("*.md"):
-        if source.resolve() == note.resolve():
-            continue
-        try:
-            text = source.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        if needle in text:
-            return False
-
-    try:
-        text = note.read_text(encoding="utf-8")
-    except OSError:
+    index = vault_index.of(vault, index)
+    if any(n.path != note for n in index.saying(f"[[{note.stem}")):
         return False
-    fm, body = split_frontmatter(text)
 
     archive_dir = vault / "archive"
     archive_dir.mkdir(parents=True, exist_ok=True)
@@ -1303,11 +1221,6 @@ def _archive_decayed_note(
             note.stem,
         )
         return False
-
-    new_fm = dict(fm)
-    new_fm["updated"] = today_iso
-    new_fm["archived"] = today_iso
-    new_text = _render_frontmatter(new_fm) + "\n" + body.strip() + "\n"
 
     entry = None
     if journal_path is not None:
@@ -1333,7 +1246,8 @@ def _archive_decayed_note(
             mode=vault_lock.LockMode.EXCLUSIVE,
             timeout=_LOCK_TIMEOUT_SECONDS,
         ):
-            dst.write_text(new_text, encoding="utf-8")
+            text = note.read_text(encoding="utf-8")
+            dst.write_text(with_fields(text, {"updated": today_iso, "archived": today_iso}), encoding="utf-8")
             note.unlink()
     except (OSError, vault_lock.VaultLockTimeout) as exc:
         logger.warning(
@@ -1342,6 +1256,7 @@ def _archive_decayed_note(
             exc,
         )
         return False
+    index.refresh(note, dst)
 
     if journal_path is not None and entry is not None:
         journal_mod.commit(journal_path, entry.journal_id)
@@ -1394,21 +1309,26 @@ def _select_decay_pair(
     if len(vectors) < 2:
         return None
 
+    # Only titles with a word in common have a cosine at all.
+    size = {md: math.sqrt(sum(x * x for x in vec.values())) for md, vec in vectors.items()}
+    with_word: dict[str, list[pathlib.Path]] = defaultdict(list)
     best: Optional[tuple[float, str, pathlib.Path, pathlib.Path]] = None
-    keys = list(vectors.keys())
-    for i in range(len(keys)):
-        a = keys[i]
-        for j in range(i + 1, len(keys)):
-            b = keys[j]
-            if not whose[a].may_join(whose[b]):
+    for b, vec in vectors.items():
+        dots: dict[pathlib.Path, float] = defaultdict(float)
+        for word, weight in vec.items():
+            for a in with_word[word]:
+                dots[a] += weight * vectors[a][word]
+            with_word[word].append(b)
+        floor = max(TITLE_COSINE_STANDARD, best[0] if best else 0.0) - 1e-9
+        for a, dot in dots.items():
+            if not size[a] or not size[b] or dot / (size[a] * size[b]) < floor or not whose[a].may_join(whose[b]):
                 continue
             score = _cosine_similarity(vectors[a], vectors[b])
             if score < TITLE_COSINE_STANDARD:
                 continue
             tiebreak = f"{a.stem}::{b.stem}" if a.stem <= b.stem else f"{b.stem}::{a.stem}"
-            cand = (score, tiebreak, a, b)
             if best is None or score > best[0] or (score == best[0] and tiebreak < best[1]):
-                best = cand
+                best = (score, tiebreak, a, b)
 
     return (best[2], best[3], best[0]) if best else None
 
@@ -1419,7 +1339,8 @@ def run_decay_prepass(
     journal_path: Optional[pathlib.Path] = None,
     today: Optional[datetime.date] = None,
     window_days: int = DEFAULT_DECAY_WINDOW_DAYS,
-    max_archive: int = 20,
+    max_archive: int = DEFAULT_MAX_ARCHIVE,
+    index: Optional[VaultIndex] = None,
 ) -> DecayPairingResult:
     """Run the three Phase 3 passes against the current vault.
 
@@ -1429,17 +1350,20 @@ def run_decay_prepass(
     """
     today = today or _today()
     vault = _vault_dir(mind)
+    index = vault_index.of(vault, index)
     result = DecayPairingResult()
 
-    decayed = _iter_decayed_notes(vault, today, window_days=window_days)
+    decayed = _iter_decayed_notes(vault, today, window_days=window_days, index=index)
     if not decayed:
         return result
 
     # Pass 1: archive low-signal notes.
     archive_candidates = _identify_archive_candidates(decayed)
     archived_paths: set[pathlib.Path] = set()
-    for path in archive_candidates[:max_archive]:
-        if _archive_decayed_note(mind, path, journal_path):
+    for path in archive_candidates:
+        if result.archived >= max_archive:
+            break
+        if _archive_decayed_note(mind, path, journal_path, index):
             archived_paths.add(path)
             result.archived += 1
 
@@ -1491,6 +1415,12 @@ def _load_stage_d_config(mind: pathlib.Path) -> StageDConfig:
             )
         except (TypeError, ValueError):
             pass
+    for key in ("enabled", "archive_enabled"):
+        if isinstance(section.get(key), bool):
+            setattr(cfg, key, section[key])
+    for key in ("max_per_day", "max_archive"):
+        if type(section.get(key)) is int:
+            setattr(cfg, key, max(0, section[key]))
     if "model_tier" in section:
         val = section["model_tier"]
         if isinstance(val, str) and val.strip():
@@ -1508,6 +1438,7 @@ def run(
     config: Optional[StageDConfig] = None,
     synthesizer: Optional[Synthesizer] = None,
     today: Optional[datetime.date] = None,
+    index: Optional[VaultIndex] = None,
 ) -> StageDReport:
     """One Stage D tick.
 
@@ -1537,12 +1468,23 @@ def run(
     # title-cosine pair for telemetry. The pre-pass is independent of the
     # recombination flow below — it runs whether or not we have a
     # recombination pair to ship.
-    report.decay_pairing = run_decay_prepass(
-        mind, journal_path=journal_path, today=today
-    )
+    if not cfg.archive_enabled and not cfg.enabled:
+        report.skipped_reason = "switched off"
+        return report
+    index = vault_index.of(vault, index)
+    if cfg.archive_enabled:
+        report.decay_pairing = run_decay_prepass(
+            mind, journal_path=journal_path, today=today, max_archive=cfg.max_archive, index=index
+        )
+    if not cfg.enabled:
+        report.skipped_reason = "combining is switched off"
+        return report
+    if _asked_on(mind, datetime.date.today()) >= cfg.max_per_day:
+        report.skipped_reason = "as often as allowed today"
+        return report
 
     candidates = _recently_touched_research(
-        vault, today, window_days=cfg.recent_window_days
+        vault, today, window_days=cfg.recent_window_days, index=index
     )
     if len(candidates) < 2:
         report.skipped_reason = "fewer than 2 recently-touched research notes"
@@ -1551,7 +1493,7 @@ def run(
     processed = _load_processed_pairs(
         mind, today=today, lookback_days=cfg.pairs_dedup_lookback_days
     )
-    pair = _select_pair(candidates, vault=vault, processed_pairs=processed)
+    pair = _select_pair(candidates, vault=vault, processed_pairs=processed, index=index)
     if pair is None:
         report.skipped_reason = (
             "no graph-distant pair available outside dedup window"

@@ -230,7 +230,7 @@ class Approvals:
         return True
 
     async def _answer(self, r: Request, action: str, person: str) -> None:
-        if not self.box.heard(r.id, r.digest, action, person or "owner"):
+        if not self.box.heard(r.id, r.digest, action, person):
             now = self.box.state(r.id)
             await self._say(person, "Too late: the time for that one is over, so it is a no." if now == "expired" else "That one is already settled.")
             return

@@ -115,8 +115,8 @@ def build(
             "Somebody in a ring may later see the notes of it and of every ring further out. In doubt, "
             f"take the inner one. Without a ring it is {rings()[0].name}, and it can't be moved out later "
             "except by whoever told it. What belongs in different rings goes into different notes. "
-            "Something for a page of the vault (`Target:`) needs a ring too: what is "
-            f"{rings()[0].name} isn't put on a page others told, but beside it. "
+            "Something for a page of the vault (`Target:`) needs a ring too: what is meant for fewer "
+            "people than the page isn't put on it, but beside it. "
             "`between_us`: true if they said it is between you two, or meant that. "
             "It makes no difference whether they wrote it or said it to you."
         ),
