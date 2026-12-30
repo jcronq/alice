@@ -585,6 +585,7 @@ def require_session(
     payload = _session_payload(session)
     if payload is None:
         raise HTTPException(status_code=401, detail="bad session")
+    request.state.person = str(payload.get("p") or "")     # for the voice routes, which don't see the payload
     return payload
 
 
@@ -6716,6 +6717,10 @@ from . import swipe_page as _swipe_page  # noqa: E402
 app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE))
 app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE, "move"))
 app.on_event("startup")(_voice.start_warmup)
+from . import kept_audio as _kept_audio  # noqa: E402
+
+if _voice.VOICE_BACKEND == "local":
+    app.on_event("startup")(_kept_audio.start)
 
 # Signal voice calls (backend/calls/): the same voice pipeline, with a phone at
 # the other end. Does nothing until Alice's daemon says who may call.

@@ -14,6 +14,7 @@ Per-package documentation. One file per top-level package under `src/alice_*`. T
 - `talk_session.md` — on a call, a copy of her session for that conversation, from the moment the line opens (off): the first page, sentences that join the running turn, private calls.
 - `signal_calls.md` — voice calls on Signal: how they work, switching them on, licence.
 - `conversation.md` — the same conversation over a web socket: for the page, an app, any device.
+- `kept_audio.md` — keeping the sound of what somebody says to Alice on their own NAS: what never is, where it goes (off by default).
 - `text_talk.md` — a text conversation for local apps: protocol, settings, what stays private.
 - `sm.md` — the idea state machine.
 - `status_site` — Jason's status page + per-item threads; design doc at [`../designs/status-site.md`](../designs/status-site.md).

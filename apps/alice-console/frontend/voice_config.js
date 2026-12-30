@@ -524,6 +524,30 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
   // ───────────── Voice clips (backend/clips.py) ─────────────
   const fmtBytes = (n) => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : n >= 1e6 ? (n / 1e6).toFixed(1) + " MB"
     : Math.round(n / 1e3) + " KB";
+  const clipCount = (n) => `${n} clip${n === 1 ? "" : "s"}`;
+  // Kept for good (backend/kept_audio.py): what is said there has to be what happens.
+  const keptNote = (k, cap) => "What you say to Alice on this page, in the app and on your own calls is kept until you "
+    + "delete it: the sound, its words, whose voice it was, when, and where you said it. Nothing of it is deleted by "
+    + "itself. Of Alice there is only the text. Never kept: Fireside, table mode, "
+    + (k.others ? "calls with others before she has told them, " : "calls with anybody else, ")
+    + "the sentences she learns your voice from on a call, and what isn't meant for her while she waits for her name. On calls and in the app, a voice she knows to be "
+    + "somebody else's isn't kept either; on this page it stays on this machine, like Transcribe sessions, up to "
+    + `${fmtBytes(cap)}, and there the oldest go first.`;
+  function keptLines(k) {
+    const out = [];
+    if (k.on || k.there || k.count) {
+      out.push(`Kept until you delete them: ${clipCount(k.there)} on the NAS (${fmtBytes(k.there_bytes)}), `
+        + `${clipCount(k.count)} still on this machine (${fmtBytes(k.bytes)} of ${fmtBytes(k.limit_bytes)})`);
+    }
+    if (k.deleting) out.push("Everything on the NAS will be deleted as soon as it answers.");
+    else if (k.on && k.away) {
+      out.push("The NAS doesn't answer. New clips wait on this machine; once that is full, nothing new is kept until it is back.");
+    }
+    if (k.missed) out.push(`${clipCount(k.missed)} couldn't be kept because this machine had no room left for them.`);
+    return out;
+  }
+  let clipNote = null;
+  let clipsKept = false;
   async function loadClips() {
     const box = $("#clipStats");
     if (!box) return;
@@ -531,20 +555,28 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
       const r = await fetch("/api/voice/clips", { credentials: "same-origin" });
       if (!r.ok) throw new Error(r.status + " " + r.statusText);
       const j = await r.json();
-      box.textContent = j.count
-        ? `${j.count} clip${j.count === 1 ? "" : "s"} · ${fmtBytes(j.bytes)} of ${fmtBytes(j.cap_bytes)} · ${j.path}`
-        : `No clips stored · cap ${fmtBytes(j.cap_bytes)} · ${j.path}`;
-      $("#clipsDeleteBtn").disabled = !j.count;
+      const k = j.kept || {};
+      clipsKept = !!(k.there || k.count);
+      const note = $("#clipNote");
+      clipNote ??= note.textContent;
+      note.textContent = k.on ? keptNote(k, j.cap_bytes) : clipNote;
+      box.replaceChildren(...[...keptLines(k), j.count
+        ? `${clipCount(j.count)} · ${fmtBytes(j.bytes)} of ${fmtBytes(j.cap_bytes)} · ${j.path}`
+        : `No ${k.on ? "other " : ""}clips stored · cap ${fmtBytes(j.cap_bytes)} · ${j.path}`]
+        .map((text) => el("div", { text })));
+      $("#clipsDeleteBtn").disabled = !j.count && !clipsKept;
     } catch (e) {
       box.textContent = "Clip log unavailable: " + e.message;
     }
   }
   $("#clipsDeleteBtn")?.addEventListener("click", async () => {
-    if (!window.confirm("Delete every stored voice clip? This can't be undone.")) return;
+    if (!window.confirm(`Delete every stored voice clip${clipsKept ? ", on the NAS too" : ""}? This can't be undone.`)) return;
     const r = await fetch("/api/voice/clips", { method: "DELETE", credentials: "same-origin" });
     let j = {};
     try { j = await r.json(); } catch {}
-    flash(r.ok, r.ok ? `Deleted ${j.deleted} clip(s).` : "Delete failed: " + r.status);
+    flash(r.ok, !r.ok ? "Delete failed: " + r.status
+      : j.later ? "Deleted here. The NAS doesn't answer; what is there is deleted as soon as it does."
+        : `Deleted ${j.deleted} clip(s).`);
     loadClips(); loadClusters();
   });
 

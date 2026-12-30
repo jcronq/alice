@@ -40,6 +40,7 @@
 //   {do: "sound", id} / {do: "sound_stop"}    a listening sound; it isn't speech, nothing waits for it
 //   {do: "stream_final", id} / {do: "stream_cancel", id}
 //   ``open`` with a send after hang_up: the sentence breaks off
+//   ``ids`` with a send: the streams it was said in
 import {createInterface} from "node:readline";
 import {pathToFileURL} from "node:url";
 
@@ -103,6 +104,7 @@ export class CallTurns {
     this.vad = H.vadInit();
     this.stream = null;       // {id, start, t0}
     this.finals = new Map();  // id → capture start, awaiting the final transcript
+    this.said = new Map();    // capture start → id, of the streams since the last send
     this.looks = {id: "", text: "", n: 0};   // what was heard last, and how often in a row
     this.timers = [];
     this.seq = 0;
@@ -141,6 +143,10 @@ export class CallTurns {
     const {st, effects} = T.tmStep(this.tm, {...ev, busy: this.busy, voice_since: this.voiceSince, quiet_since: this.quietSince});
     this.tm = st;
     for (const e of effects) {
+      if (e.do === "send") {
+        e.ids = (e.starts || []).map(x => this.said.get(x)).filter(Boolean);
+        this.said.clear();
+      }
       if (e.do === "arm") this.timers.push(e.at);
       else if (e.do === "finalize") this._close(e.capture_start, "stream_final");
       else if (e.do === "cancel_stream") this._close(e.capture_start, "stream_cancel");
@@ -155,7 +161,10 @@ export class CallTurns {
     this.stream = null;
     this.held = Infinity;     // the next stream may reach back into this one
     this.vad = {...this.vad, inSpeech: false, onsetMs: 0, onE: 0, onF: 0};
-    if (how === "stream_final") this.finals.set(s.id, s.start);
+    if (how === "stream_final") {
+      this.finals.set(s.id, s.start);
+      this.said.set(s.start, s.id);
+    }
     this.fx.push({do: how, id: s.id});
   }
 

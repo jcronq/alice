@@ -200,6 +200,10 @@ class Voices:
         """Under which name they have enrolled. "": they haven't, or nobody can tell voices apart."""
         if speaker.embedder() is None or diarize.diarizer() is None:
             return ""
+        return self.enrolled()
+
+    def enrolled(self) -> str:
+        """The same, also if nobody can tell voices apart just now."""
         return self._enrolled_as(speaker.enrolled()) or ""
 
     def _enrolled_as(self, people: dict[str, Any]) -> str | None:
@@ -452,6 +456,11 @@ class Voices:
         with self._lock:
             if self._lesson is not None:
                 self._lesson.mind(say)
+
+    def teaches(self, sentence: Any) -> bool:
+        """Is, or was, her voice lesson listening to this sentence?"""
+        with self._lock:
+            return self._lesson is not None and (self._lesson.going_on or sentence in self._lesson.used)
 
     def forget(self) -> None:
         """The call is over."""

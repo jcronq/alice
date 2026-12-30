@@ -55,6 +55,7 @@ from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from . import kept_audio as _kept
 from . import vad as _vad
 from . import voice as _voice
 
@@ -127,6 +128,8 @@ class StreamSession:
         self.busy = False
         self.partial_ms: list[float] = []
         self.closed = False
+        self.keep = False               # on a call: may its sound be kept for good (calls/keep.py)?
+        self.file_until = 0             # …and up to which sample may a file that was playing be heard in it?
 
     def add(self, pcm16: bytes) -> None:
         if self.closed or self.n >= MAX_STREAM_S * RATE:
@@ -309,7 +312,8 @@ async def voice_stream(ws: WebSocket) -> None:
                 tmp.write(_voice.wav_bytes(x, RATE))
                 path = Path(tmp.name)
             m = _merge_meta(meta, {"total_ms": int(len(x) / RATE * 1000), **s.stats()})
-            res = await _voice.transcribe_file(path, ".wav", path.stat().st_size, m)
+            res = await _voice.transcribe_file(path, ".wav", path.stat().st_size, m, client=_kept.client_of(ws),
+                                               person=getattr(ws.state, "person", ""))
             await send({"type": "final", "id": s.id, "result": res})
         except Exception as ex:
             detail = getattr(ex, "detail", None) or type(ex).__name__

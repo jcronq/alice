@@ -25,18 +25,23 @@ features, and the first one when an update needs real work from you.
   needs doing, she used to deal with it first, and whoever wrote to her meanwhile waited. Now a copy of her can do that
   beside her, and she gets a short record of it. Set `session_fork` to `true` under `speaking` in
   `alice.config.json`. How it works, and what it costs: `docs/components/session_fork.md`.
-
 - **On a call, all of her listens from the first second (off).** So far a quick part of her answered, and she herself
   came in only when she had finished what she was doing, sometimes minutes later. Now she can have a session of her own for each conversation,
   which begins when the line opens. Set `own_session` to `true` under `speaking.calls`: `docs/components/talk_session.md`.
+- **Private calls: you see all of it, nobody else anything.** In your own login the chat now shows both halves of
+  a private call. In the chat log, in messages to Alice and everywhere else stands "(said in private)", now also for
+  what you said. You can delete the words of one call or of all.
+- **Keep what you say to her (off).** The sound of your voice messages, app conversations and your own calls can be
+  kept for good in a private folder on your NAS, lossless, with the words, who spoke and when. Never Fireside, table mode, calls
+  with others, or what wasn't meant for her while she waits for her name (`docs/components/kept_audio.md`).
+- **Table mode's audio isn't kept any more**, not even for finding out why something was misheard.
 
 ### Fixed
 
 - The same short answer to two people within half a minute ("Good night") reached only the first of them.
-
-- **Private calls: you see all of it, nobody else anything.** In your own login the chat now shows both halves of
-  a private call. In the chat log, in messages to Alice and everywhere else stands "(said in private)", now also for
-  what you said. You can delete the words of one call or of all.
+- **Alice's voice says "mm", "mm-hm", "hm", "shh" and "pff" as sounds.** It used to spell them ("em-em"). "5 mm" is
+  now "five millimeters", and "hitchhiker" has its long i. If she says another word wrong, you can teach her without a
+  restart: `apps/alice-console/scripts/say-as.sh aimax1 hitchhiker hitch-hiker`. See `docs/components/say_as.md`.
 
 ### What changes for you
 
@@ -48,12 +53,6 @@ features, and the first one when an update needs real work from you.
 
 - Nothing if the console runs from its systemd unit: `scripts/deploy.sh` installs the new one. If you start it another way
   and want to see private calls, set `ALICE_CONSOLE_PRIVATE_DIR` to a folder outside Alice's mind.
-
-### Fixed
-
-- **Alice's voice says "mm", "mm-hm", "hm", "shh" and "pff" as sounds.** It used to spell them ("em-em"). "5 mm" is
-  now "five millimeters", and "hitchhiker" has its long i. If she says another word wrong, you can teach her without a
-  restart: `apps/alice-console/scripts/say-as.sh aimax1 hitchhiker hitch-hiker`. See `docs/components/say_as.md`.
 
 ## 0.43.0 - 2026-12-29
 

@@ -18,7 +18,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 import numpy as np
 
-from .. import listening, stream_stt, vad, voice
+from .. import kept_audio, listening, stream_stt, vad, voice
 from ..playing.library import Library
 from ..playing.player import Player
 from .answer import Answer, Speech, heard, sentences
@@ -27,6 +27,7 @@ from .delay import Clock, Way, voice_end
 from .duo import Duo, Line
 from .ear import Ear, without_hers
 from .journal import Talk
+from .keep import Keep
 from .kept import Kept
 from .live import Draft
 from .names import her_name
@@ -58,6 +59,7 @@ SURE_S = 1.0                 # she has only just begun: any voice silences her, 
 BRIEF_S = 1.0                # so little speech, and nobody can tell whose voice it is
 BIG_WAIT_MS = 800            # every turn of the big one's is work she begins: so long a pause at least
 PREROLL_S = 1.0
+FILE_BACK_S = 0.6            # a file that has just been stopped: so long it may still come back from their phone
 LATE_S = 0.1                 # what they say has waited longer than this for this process: worth noting
 AHEAD_S = 4.0                # so much of an answer is made into sound before it is needed
 STT_FAILURES = 3
@@ -208,6 +210,8 @@ class Call:
         self._early: tuple[list[Any], asyncio.Task] | None = None      # the words then, and their final transcript
         self._heard_text = ("", "")    # stream, what was heard in it so far
         self._voices = Voices(who.id, who.name)
+        mine = who.thread is None              # the owner's own
+        self._keep = Keep(kept_audio.owner(who.id) if mine else who.id, own=mine)      # their sound, for good: off by default
         self._ear: Ear | None = None
         self._likely: dict[str, str] = {}      # whose voice it probably is
         self._echoed = False           # what was heard last was her own voice
@@ -247,6 +251,9 @@ class Call:
         # times (ms), never words
         self._clock, self._way = Clock(), Way()
         self._late = 0.0               # what they said has waited for this process, at most (s)
+        self._samples = 0              # so many have come in
+        self._stream_from = 0          # …and this one was the first of the stream
+        self._file_until = 0           # …and up to this one a file may be heard in them
         self._waiting_since = 0.0      # the end of the first turn of theirs that got no answer yet
         self._heard_until = 0.0        # the caller's voice
         self._cut_at = 0.0             # their turn was over
@@ -344,6 +351,7 @@ class Call:
                 self._spawn(self._check_path())
             else:
                 self.say(first, "greeting")
+                self._keep.announce(self.say)
                 if not await self._check_path():
                     return
                 await self._signal.request("acceptCall", callId=self.call_id)
@@ -641,6 +649,9 @@ class Call:
             self._late = max(self._late, self._clock.late)
             if self._way.hear(part, self._audio.saying(due, len(part))):
                 self._way.learn()
+            self._samples += len(part)
+            if self._audio.rolling:            # what of it comes back is heard a little later than it is played
+                self._file_until = self._samples + int((FILE_BACK_S + self._clock.late) * RATE)
             hers = self._speaking and not self._held or self._audio.rolling
             if ear is not None:
                 ear.careful = self._audio.rolling
@@ -734,7 +745,12 @@ class Call:
         elif res is None:
             self.say("Sorry, I didn't catch that.")
         self._heard_some |= bool(res and res.get("text"))
+        if res is not None and s.keep and not self._voices.teaches(s.id):
+            self._keep_sound(s.id, s.audio(), res, s.file_until)
         await self._do(await self._turns.ask("final", id=s.id, res=res))
+
+    def _keep_sound(self, _sentence: str, sound: np.ndarray, res: dict[str, Any], file_until: int) -> None:
+        self._keep.sentence(sound, res, self._voices.enrolled(), file_until)
 
     async def _through(self, s: stream_stt.StreamSession) -> "dict[str, Any] | None":
         """The final transcript, made in a pause. The quick one has begun on what the
@@ -781,6 +797,8 @@ class Call:
                     self._begun_private = False
                 x = np.concatenate(self._ring)[-e["samples"]:]
                 self._stream = stream_stt.StreamSession(e["id"], voice.engines()[0], vad.vad())
+                self._stream.keep = self._keep.from_here()
+                self._stream_from = self._samples - len(x)
                 # The first word stops her, or is their hello.
                 self._stream.eager = (self._speaking or bool(self._owed) or self._answering
                                       or self._first is not None)
@@ -790,6 +808,7 @@ class Call:
                 early, self._early, self._pausing = self._early, None, False
                 if s is not None:
                     s.closed = True
+                    s.file_until = max(0, self._file_until - self._stream_from) * STT_RATE // RATE
                     if do == "stream_final":
                         self._active_at = time.monotonic()
                         self._cut_at = now_ms()
@@ -917,6 +936,7 @@ class Call:
         a = self._answers[0] = Answer(0, uuid.uuid4().hex, self._turns.split, lambda _raw: first)
         a.text, a.open = first.text, False
         a.parts.append(first)
+        self._keep.announce(self.say)
         self._speech.append(first)
         if self.duo is not None:
             self.duo.opened(a, hello, asked)
@@ -1439,6 +1459,7 @@ class Call:
             await asyncio.sleep(0.1)
             now = time.monotonic()
             self._voices.mind(self._say_and_know)
+            self._keep.mind()
             self.player.mind()
             for a in self._answers.values():
                 if not a.settled and a.said:
