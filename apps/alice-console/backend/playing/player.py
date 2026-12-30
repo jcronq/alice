@@ -500,6 +500,11 @@ class Player:
         if self.item is not None:
             _note(lambda i=self.item.id, p=self._place(): self._places.save(i, p, last=last))
 
+    @property
+    def news(self) -> str:
+        """For her, with every message: only if something was on in this conversation."""
+        return self.line() if self._here or self._short is not None else ""
+
     def line(self) -> str:
         """What there is, in a sentence, for Alice."""
         if self._short is not None:

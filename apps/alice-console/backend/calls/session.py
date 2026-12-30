@@ -905,7 +905,7 @@ class Call:
     async def deliver(self, text: str, client_id: str, about: dict[str, Any]) -> None:
         """Into the chat, in order. During a call they hear that it failed; afterwards it
         is tried again."""
-        if line := self.player.line():
+        if line := self.player.news:
             about = {**about, "audio": line}
         async with self._posting:
             for wait in (*AGAIN_S, None):

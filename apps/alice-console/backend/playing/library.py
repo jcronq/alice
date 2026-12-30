@@ -126,8 +126,9 @@ class Library:
     def pick(self, what: str, kind: str = "") -> tuple[Item | None, list[Item]]:
         """The one that is meant, if that is clear, and all it could be."""
         found = self.find(what, kind)
-        if len(found) < 2:
-            return (found[0] if found else None), found
+        if len(found) == 1:                    # only half of the words: better ask
+            all_ = {"the", "a", "an", "of", "by", "and", *_words(found[0].id)}
+            return (found[0] if what.strip() == found[0].id or all_.issuperset(_words(what)) else None), found
         want = " ".join(_words(what))
         same = [i for i in found if " ".join(_words(i.title)) == want]
         return (same[0] if len(same) == 1 else None), found

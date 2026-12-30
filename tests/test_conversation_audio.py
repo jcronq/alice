@@ -22,6 +22,7 @@ from tests.test_alice_console_calls import (  # noqa: E402,F401
 from tests.test_console_conversation import Desk  # noqa: E402
 
 from backend.calls.audio import RATE  # noqa: E402
+from backend.conversation import waiting  # noqa: E402
 from backend.playing import player as player_module  # noqa: E402
 from backend.playing.library import Library  # noqa: E402
 from backend.playing.places import Places, Said  # noqa: E402
@@ -127,6 +128,7 @@ def test_only_what_lies_in_the_folders(media):
     assert lib.pick("quiet songs")[0].id == "music/Quiet Songs"
     assert lib.pick("snow")[0].title == "02 Snow"
     assert lib.pick("something else")[1] == []
+    assert lib.pick("the long goodbye") == (None, [lib.get("books/Ann Author - The Long Walk")])      # half of it: ask
     # Swapped for a link after it was found:
     song = lib.get("music/Quiet Songs/01 Rain.wav")
     song.files[0].unlink()
@@ -541,5 +543,33 @@ def test_a_book_keeps_its_place_while_sounds_are_played(house, no_fillers, media
             assert p.understand("go on", "", False) is None      # that means the next sound
             assert p.understand("go on with the book", "", False) == Wish("resume")
             assert (await ask(d.h, do="resume"))["ok"] and p._from == at
+
+    run(go())
+
+
+def test_while_she_waits_for_her_name(house, enrolled, hears, monkeypatch, media):  # noqa: F811
+    """What is said in the room stops the book and goes nowhere; "Alice, go on" is enough."""
+    monkeypatch.setattr(waiting, "after_s", lambda _p: (1.0, ("robin",)))
+
+    async def go():
+        async with Desk(house) as d:
+            c = await desk_with(d, media)
+            talk = d.talk()
+            await ask(d.h, do="play", what="long walk")
+            p = talk.player
+            await until(lambda: p.playing and p._now > RATE and talk.waiting)
+
+            async def they_say(text):
+                hears(text)
+                c.say(tone(2.4, ROBINS)[::3].tobytes())
+                await until(lambda: not c.mic)
+                await asyncio.sleep(2.0)
+
+            await they_say("did you lock the garage door tonight")
+            assert not p.playing
+            await they_say("go on")
+            assert not p.playing
+            await they_say("Alice go on with the book")
+            assert p.playing and talk.waiting and d.h.posts == []
 
     run(go())
