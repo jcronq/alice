@@ -3,7 +3,8 @@
 This stands in the Signal door's proxy (:mod:`.signal_outbound_proxy`), the last place before signal-cli, so it doesn't
 matter who sends: the daemon, a job, a script, or somebody who talked the model into it.
 
-* A file for anybody else is kept here, in memory, and shown to the owner, alone, with who it is for.
+* A file for anybody else is kept here, in memory, and shown to the owner, alone, with who it is for: in the app, if there is one, and
+  on Signal if no phone of his had the notification in time.
 * His yes is a 👍 on that message, or a yes in answer to it. It is heard on signal-cli's own socket, where nothing we
   write can appear. Or he taps Approve in the app where he is signed in, once that is there (:mod:`core.approvals`).
 * It counts for those bytes and that one recipient, once, and for a day. What goes out are the bytes that were shown.
@@ -37,6 +38,8 @@ from .signal_rpc import FILE_LOCKED, _parse_envelope
 log = logging.getLogger("file_lock")
 
 OPEN_S = 24 * 3600.0
+#: So long the app has to reach a phone of his before he is asked on Signal.
+APP_FIRST_S = 90.0
 MAX_BYTES = 100 * 1024 * 1024
 MAX_OPEN, MAX_OPEN_BYTES = 20, 400 * 1024 * 1024
 #: Its own messages in the outbound log.
@@ -74,7 +77,8 @@ class Held:
     params: dict[str, Any] = field(repr=False)  # the message it belongs to, without files
     until: float
     members: Optional[frozenset[str]] = None    # of the group, when he was asked
-    asked: int = 0                              # the Signal time of the question
+    asked: int = 0                              # the Signal time of the question, if it was asked there
+    signal_at: float = float("inf")             # when it is asked there, if it wasn't
     request: str = ""                           # the same question in the app
 
 
@@ -214,18 +218,21 @@ class FileLock:
                 held.params["message"] = ""            # the words go with the first file
             self._open[held.id] = held
             try:
-                held.asked = _time_of(await self._say(self._question(held), held))
+                if not await self._ask_in_the_app(held):
+                    await self._ask_on_signal(held)
             except Exception:
                 del self._open[held.id]
                 raise Refused("the question about it couldn't be asked") from None
-            await self._ask_in_the_app(held)
-        return (f"Not sent yet. A file needs a yes first: it was shown on Signal, with the question whether it may go to {who}. After the yes it goes out by itself, "
+        return (f"Not sent yet. A file needs a yes first, and the question whether it may go to {who} has been asked. After the yes it goes out by itself, "
                 "together with the words of this message. Don't send it again.")
 
     @staticmethod
     def _question(held: Held) -> str:
         words = _plain(held.params.get("message") or "", 200)
         return f"May I send this to {held.who}{f', with the words “{words}”' if words else ''}? 👍 on this message, or answer yes to it."
+
+    async def _ask_on_signal(self, held: Held) -> None:
+        held.asked = _time_of(await self._say(self._question(held), held))
 
     async def _place(self, to: str) -> tuple[str, Optional[frozenset[str]]]:
         """What he is told about whom it is for, and who is in it if it is a group."""
@@ -255,14 +262,15 @@ class FileLock:
         """The owner's answer, from a caller that knows for certain it is his. True: the file went out."""
         self._sweep()
         held = self._open.get(held_id)
-        if held is None or not held.asked or held.sha256 != sha256 or held.to != to:
+        if held is None or not (held.asked or held.request) or held.sha256 != sha256 or held.to != to:
             return False
         del self._open[held_id]                        # before anything else, so it can't count twice
         if held.request:
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(self._box.withdraw, held.request)
         if yes is not True:
-            await self._tell(f"Not sent to {held.who}.")
+            if held.asked:                             # else he has only seen the app, which shows it
+                await self._tell(f"Not sent to {held.who}.")
             return False
         try:
             if held.members is not None and not (await self._place(to))[1] <= held.members:
@@ -273,7 +281,8 @@ class FileLock:
             log.error("a file with a yes didn't go out: %s", type(exc).__name__)
             await self._tell(f"I can't tell whether {held.name} got to {held.who}. I won't try again by myself.")
             return False
-        await self._tell(f"Sent to {held.who}.")
+        if held.asked:
+            await self._tell(f"Sent to {held.who}.")
         return True
 
     async def _tell(self, text: str) -> None:
@@ -284,51 +293,71 @@ class FileLock:
 
     # -- the same question in the app ----------------------------------------------------------
 
-    async def _ask_in_the_app(self, held: Held) -> None:
-        """Besides Signal. If that fails, Signal is enough."""
-        def ask() -> str:
+    async def _ask_in_the_app(self, held: Held) -> bool:
+        """False: he can't be asked there, so ask on Signal."""
+        def ask() -> Any:
             if self._box is None or not self._box.on:
-                return ""
+                return None
             with tempfile.TemporaryDirectory() as folder:
                 path = os.path.join(folder, held.name)
                 with open(path, "xb") as f:
                     f.write(held.data)
                 title, does = self._shown(held)
-                return self._box.ask(kind=RPC_ID, title=title, does=does, text=held.params.get("message") or "",
-                                     files=[path], payload={"to": held.to, "sha256": held.sha256}, minutes=int(OPEN_S // 60), look_first=True).id
+                return self._box.ask(kind=RPC_ID, title=title, does=does, text=held.params.get("message") or "", files=[path],
+                                     payload={"to": held.to, "sha256": held.sha256}, minutes=int(OPEN_S // 60), look_first=True)
         try:
-            held.request = await asyncio.to_thread(ask)
+            request = await asyncio.to_thread(ask)
         except Exception as exc:  # noqa: BLE001
             log.warning("not asked in the app: %s", type(exc).__name__)
+            return False
+        if request is None:
+            return False
+        # At night nobody is told, and the time begins in the morning. The same here.
+        held.until, held.signal_at = request.expires, request.expires - OPEN_S + APP_FIRST_S
+        held.request = request.id
+        return True
 
     @staticmethod
     def _shown(held: Held) -> tuple[str, str]:
         return "May I send a file?", f"{held.who} gets “{held.name}” on Signal, once."
 
     async def watch(self) -> None:
-        """His answers in the app. Its box says whether one is really his; here it must also fit the file."""
+        """His answers in the app, and who has to be asked on Signal after all."""
         while True:
             await asyncio.sleep(2)
-            for held in [h for h in self._open.values() if h.request]:
+            self._sweep()
+            for held in list(self._open.values()):
                 try:
-                    yes = await asyncio.to_thread(self._answered_in_the_app, held)
-                    if yes is not None:
-                        await self.answer(held.id, held.sha256, held.to, yes)
+                    if held.id in self._open:
+                        await self._look(held)
                 except Exception as exc:  # noqa: BLE001
-                    log.error("an answer in the app didn't count: %s", type(exc).__name__)
+                    log.error("a file that waits couldn't be looked after: %s", type(exc).__name__)
 
-    def _answered_in_the_app(self, held: Held) -> Optional[bool]:
-        state = self._box.state(held.request)
-        if state == "declined":
+    async def _look(self, held: Held) -> None:
+        if held.request:
+            state = await asyncio.to_thread(self._box.state, held.request)
+            yes = state == "approved" and await asyncio.to_thread(self._approved, held)
+            if yes or state == "declined":
+                await self.answer(held.id, held.sha256, held.to, yes)
+                return
+            if state != "open" or not self._box.on:        # nothing that counts comes from there any more
+                held.request, held.signal_at = "", 0.0
+        now = self._clock()
+        if held.asked or now < held.signal_at or held.request and await asyncio.to_thread(self._box.told, held.request):
+            return
+        held.signal_at = now + 60                          # if Signal doesn't take it, again then
+        await self._ask_on_signal(held)
+
+    def _approved(self, held: Held) -> bool:
+        """The box says whether the yes is really his; here it must also fit the file, and what he was shown."""
+        yes = self._box.take(held.request, kind=RPC_ID, words=lambda *_: self._shown(held))
+        if yes is None:
             return False
-        if state != "approved" or (yes := self._box.take(held.request, kind=RPC_ID, words=lambda *_: self._shown(held))) is None:
-            return None
         try:
             shown = [hashlib.sha256(pathlib.Path(f).read_bytes()).hexdigest() for f in yes.files]
-            fits = shown == [held.sha256] and yes.payload == {"to": held.to, "sha256": held.sha256} and yes.text == (held.params.get("message") or "")
+            return shown == [held.sha256] and yes.payload == {"to": held.to, "sha256": held.sha256} and yes.text == (held.params.get("message") or "")
         finally:
             shutil.rmtree(yes.folder, ignore_errors=True)
-        return True if fits else None
 
     # -- hearing it on Signal ----------------------------------------------------------------
 

@@ -303,12 +303,12 @@ def test_nobody_named_and_nobody_there(tmp_path):
 
 
 class Box:
-    """What ``core.approvals`` promises (its INTERFACE.md of Dec 30 2026)."""
+    """What ``core.approvals`` promises (``docs/components/approvals.md``)."""
 
     on = True
 
-    def __init__(self, folder: pathlib.Path) -> None:
-        self.folder, self.asked, self.states, self.gone = folder, {}, {}, []
+    def __init__(self, folder: pathlib.Path, clock: Any) -> None:
+        self.folder, self.clock, self.asked, self.states, self.phones = folder, clock, {}, {}, set()
 
     def ask(self, **q: Any) -> Any:
         assert len(q["title"]) <= 80 and len(q["does"]) <= 200 and 5 <= q["minutes"] <= 10080
@@ -316,10 +316,13 @@ class Box:
         (self.folder / rid).mkdir(parents=True)
         q["files"] = [shutil.copy(f, self.folder / rid) for f in q["files"]]
         self.asked[rid], self.states[rid] = q, "open"
-        return SimpleNamespace(id=rid)
+        return SimpleNamespace(id=rid, expires=self.clock() + q["minutes"] * 60)
 
     def state(self, rid: str) -> str:
         return self.states[rid]
+
+    def told(self, rid: str) -> bool:
+        return rid in self.phones
 
     def take(self, rid: str, *, kind: str, words: Any) -> Any:
         q = self.asked[rid]
@@ -329,52 +332,131 @@ class Box:
         return SimpleNamespace(payload=q["payload"], text=q["text"], files=q["files"], folder=self.folder / rid)
 
     def withdraw(self, rid: str) -> None:
-        self.gone.append(rid)
+        if self.states[rid] == "open":
+            self.states[rid] = "withdrawn"
 
 
-def test_a_tap_in_the_app(tmp_path, monkeypatch):
+def stand_in(tmp_path: pathlib.Path, w: World) -> tuple[Any, Any, Any]:
+    box = Box(tmp_path / "box", lambda: w.now)
+    return box, box.states.__setitem__, box.phones.add
+
+
+def the_real_one(tmp_path: pathlib.Path, w: World) -> tuple[Any, Any, Any]:
+    core = pytest.importorskip("core.approvals", exc_type=ImportError)
+    keys = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
+    (tmp_path / "box").mkdir()
+    (tmp_path / "key").write_text(keys.Ed25519PrivateKey.generate().public_key().public_bytes_raw().hex())
+    box = core.Box(tmp_path / "box", key=tmp_path / "key", clock=lambda: w.now, writable=lambda p: False)
+
+    def say(rid: str, state: str) -> None:
+        if state == "withdrawn":
+            box.withdraw(rid)
+        else:
+            assert box.heard(rid, box.get(rid).digest, {"approved": "approve", "declined": "decline"}[state], "owner")
+    return box, say, lambda rid: (tmp_path / "box" / rid / "told.json").write_text('{"at": 1}')
+
+
+@pytest.mark.parametrize("which", [stand_in, the_real_one])
+def test_the_question_in_the_app(tmp_path, monkeypatch, which):
     sleep = asyncio.sleep
-    box = Box(tmp_path / "box")
 
     async def story(w: World, phone: Phone) -> None:
+        w.now = 1_798_646_400.0                                                  # noon at home, whatever the season
+        box, say, tell = which(tmp_path, w)
         w.lock._box = box
         monkeypatch.setattr(file_lock.asyncio, "sleep", lambda s: sleep(min(s, 0.01)))
         watching = asyncio.create_task(w.lock.watch())
 
-        async def ask(state: str) -> str:
-            await w.file()
-            rid = next(reversed(box.asked))
-            box.states[rid] = state
-            await sleep(0.15)
-            return rid
-        first = await ask("approved")
-        assert phone.files(FRIEND) == [b"an invented paper"] and box.states[first] == "used" and not (tmp_path / "box" / first).exists()
-        assert box.asked[first]["does"] == f"Fran ({FRIEND}) gets “paper.pdf” on Signal, once." and "Fran" not in box.asked[first]["title"]
-        await phone.comes_in(thumb(phone.at - 2))                                # and a yes on Signal after it
-        for state in ("declined", "expired", "withdrawn", "", "odd"):
-            await ask(state)
-        assert len(phone.sent(FRIEND)) == 1
-        at = w.asked                                                             # not answered in the app: Signal still counts, and the app forgets it
-        await phone.comes_in(thumb(at))
-        assert len(phone.sent(FRIEND)) == 2 and box.gone[-1] == next(reversed(box.asked))
-        # What he saw there isn't this file, or was for somebody else.
-        for change in ({"payload": {"to": OTHER, "sha256": "x"}}, {"files": []}, {"text": "other words"}, {"does": "The owner gets it."}):
-            await w.file()
-            rid = next(reversed(box.asked))
-            box.asked[rid].update(change)
-            box.states[rid] = "approved"
-            await sleep(0.15)
-            await phone.comes_in(thumb(w.asked, "👎"))
-        assert len(phone.sent(FRIEND)) == 2
-        box.on = False
-        await w.file()
-        assert w.lock._open and not next(iter(w.lock._open.values())).request
-        [held] = w.lock._open.values()                                           # two answers at the same moment
+        async def ask() -> Any:
+            assert "has been asked" in (await w.file(message="hi"))["error"]["message"]
+            return next(reversed(w.lock._open.values()))
+        # Asked there only, and a phone has it: nothing on Signal, not after 90 seconds either.
+        held = await ask()
+        tell(held.request)
+        w.now += file_lock.APP_FIRST_S + 5
+        await sleep(0.1)
+        assert not phone.sent(OWNER) and not phone.sent(FRIEND)
+        say(held.request, "approved")
+        await sleep(0.2)
+        assert phone.files(FRIEND) == [b"an invented paper"] and phone.sent(FRIEND)[0]["message"] == "hi" and not phone.sent(OWNER)
+        assert box.state(held.request) == "used" and not w.lock._open
+        # No.
+        say((await ask()).request, "declined")
+        await sleep(0.2)
+        assert not w.lock._open and not phone.sent(OWNER)
+        # No phone had it: on Signal after 90 seconds, once, and a yes there takes it out of the app.
+        held = await ask()
+        w.now += file_lock.APP_FIRST_S - 5
+        await sleep(0.1)
+        assert not phone.sent(OWNER)
+        w.now += 10
+        await sleep(0.2)
+        assert len(phone.sent(OWNER)) == 1 and held.asked
+        await phone.comes_in(thumb(held.asked))
+        assert len(phone.sent(FRIEND)) == 2 and box.state(held.request) == "withdrawn"
+        # Taken back there: then on Signal at once.
+        held = await ask()
+        rid = held.request
+        say(rid, "withdrawn")
+        await sleep(0.2)
+        assert held.asked and not held.request
+        await phone.comes_in(thumb(held.asked, "👎"))
+        # A yes there and one on Signal: it goes once.
+        held = await ask()
+        w.now += file_lock.APP_FIRST_S + 5
+        await sleep(0.2)
+        say(held.request, "approved")
+        await phone.comes_in(thumb(held.asked))
+        await sleep(0.2)
+        assert len(phone.sent(FRIEND)) == 3
+        # Off, or it doesn't take the question: on Signal at once.
+        monkeypatch.setattr(type(box), "on", False)
+        held = await ask()
+        assert held.asked and not held.request
         for wrong in (("x", held.sha256, held.to), (held.id, "0" * 64, held.to), (held.id, held.sha256, OTHER)):
             assert not await w.lock.answer(*wrong, True)
         assert await asyncio.gather(*(w.lock.answer(held.id, held.sha256, held.to, True) for _ in range(2))) == [True, False]
-        assert len(phone.sent(FRIEND)) == 3
+        assert len(phone.sent(FRIEND)) == 4
         watching.cancel()
+    play(tmp_path, story)
+
+
+def test_what_he_saw_in_the_app_must_be_this_file(tmp_path, monkeypatch):
+    sleep = asyncio.sleep
+
+    async def story(w: World, phone: Phone) -> None:
+        box, say, _ = stand_in(tmp_path, w)
+        w.lock._box = box
+        monkeypatch.setattr(file_lock.asyncio, "sleep", lambda s: sleep(min(s, 0.01)))
+        watching = asyncio.create_task(w.lock.watch())
+        for change in ({"payload": {"to": OTHER, "sha256": "x"}}, {"files": []}, {"text": "other words"}, {"does": "The owner gets it."}, {"title": "May I?"}):
+            await w.file()
+            [held] = w.lock._open.values()
+            box.asked[held.request].update(change)
+            say(held.request, "approved")
+            await sleep(0.2)
+            assert not phone.sent(FRIEND) and held.asked                         # it doesn't count, and he is asked on Signal
+            await phone.comes_in(thumb(held.asked, "👎"))
+        watching.cancel()
+    play(tmp_path, story)
+
+
+def test_nobody_is_woken(tmp_path):
+    """The app tells nobody at night and counts from the morning."""
+    async def story(w: World, phone: Phone) -> None:
+        box, _, _ = stand_in(tmp_path, w)
+        ask = box.ask
+        box.ask = lambda **q: SimpleNamespace(id=ask(**q).id, expires=w.now + 6 * 3600 + q["minutes"] * 60)
+        w.lock._box = box
+        await w.file()
+        [held] = w.lock._open.values()
+        for hours, asked in ((3, False), (3, False), (0.1, True)):
+            w.now += hours * 3600
+            await w.lock._look(held)
+            assert bool(held.asked) is asked
+        w.now += file_lock.OPEN_S - 3600
+        w.lock._sweep()
+        assert w.lock._open
     play(tmp_path, story)
 
 

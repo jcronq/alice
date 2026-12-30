@@ -19,17 +19,20 @@ signal-cli isn't started, and with nobody named no file goes to anybody.
 ## What happens
 
 1. A file for somebody else, or for a group, isn't sent. The lock keeps a copy in its memory.
-2. The owner gets the file, alone, with one sentence: *May I send this to Fran (+15550000003)? 👍 on this message, or answer yes to it.* If there are words
+2. If [approvals in the app](https://github.com/jcronq/alice/pull/1282) are there and on, the owner is asked there, with Approve and Decline. On Signal only if no phone had the
+   notification after 90 seconds, at night counted from the morning, or if they are off.
+3. On Signal the owner gets the file, alone, with one sentence: *May I send this to Fran (+15550000003)? 👍 on this message, or answer yes to it.* If there are words
    with it, they are in the sentence. Several files are several questions; the words go with the first.
-3. Whoever wanted to send it gets an error that says it waits and goes out by itself. Sending again doesn't ask again.
-4. After the yes the copy goes out, and the owner reads *Sent to Fran.* Alice sees both in the outbound log.
+4. Whoever wanted to send it gets an error that says it waits and goes out by itself. Sending again doesn't ask again.
+5. After the yes the copy goes out. Whoever was asked on Signal reads *Sent to Fran.* there. Alice sees both in the outbound log.
 
 ## What counts as a yes
 
 - A 👍 on that message, or a yes in answer to it (quoted), from the owner's account, in their own chat. A yes that isn't tied to the message
   doesn't count: it may be about something else.
 - It is heard on signal-cli's own socket. The message log, a call to the port or anything Alice sends can't be a yes.
-- Approve in the app, if `core.approvals` is there and on. The same question is then in both places, and the first answer counts. An answer that only the daemon has heard doesn't count there.
+- Approve in the app (`core.approvals`), if title, sentence, words, file and recipient shown there are the ones the lock wrote. If the question is in both places, the first
+  answer counts. A yes that only the daemon has heard doesn't.
 - It is for those bytes and that recipient, once, for 24 hours. If somebody has joined the group since the question, it isn't sent.
 - After a restart no question is open any more, and a yes to an old one does nothing. The *Sent to …* is missing then.
 
