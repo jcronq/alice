@@ -16,6 +16,12 @@ features, and the first one when an update needs real work from you.
   and it keeps your place on every device. She knows a book only as far as you have heard it. How to switch it on:
   `docs/components/conversation_audio.md`.
 
+### Fixed
+
+- **Alice's voice says "mm", "mm-hm", "hm", "shh" and "pff" as sounds.** It used to spell them ("em-em"). "5 mm" is
+  now "five millimeters", and "hitchhiker" has its long i. If she says another word wrong, you can teach her without a
+  restart: `apps/alice-console/scripts/say-as.sh aimax1 hitchhiker hitch-hiker`. See `docs/components/say_as.md`.
+
 ## 0.43.0 - 2026-12-29
 
 Everything since 0.42.0, which came out in May 2026.

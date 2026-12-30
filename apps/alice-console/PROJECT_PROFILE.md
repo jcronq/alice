@@ -587,6 +587,9 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
   `-webkit-touch-callout: none` + `user-select: none` on touch so the hold opens the menu, not
   iOS's callout/selection. Browser pass:
   `python3 apps/alice-console/scripts/verify_read_aloud.py --out /tmp/read-shots`.
+- **Words the voice says wrong** ("mm", "shh", "hitchhiker"): `backend/say_as.py` puts them right in `KokoroTTS.synth`,
+  so everywhere and only in the sound. Teach it one: `scripts/say-as.sh <host> hitchhiker hitch-hiker`, no restart.
+  [How, and how a hum is made](../../docs/components/say_as.md).
 - **Speakable rewrite** (`backend/speakable.py`, `POST /api/voice/speakable` → NDJSON sentences):
   every whole-message read (Read aloud, spoken replies, conversation final reply, table,
   fireside) goes through it before `/speak`; on-screen text is unchanged. Plain prose → fast
