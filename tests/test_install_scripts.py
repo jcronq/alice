@@ -153,3 +153,21 @@ def test_without_sg_the_installer_says_what_to_do(tmp_path: Path) -> None:
     done = _new_computer(tmp_path, sg=False, package=False)
     assert done.returncode == 1 and "sudo: usermod -aG docker robin" in done.stdout
     assert "Restart this computer" in done.stdout and "Docker Desktop" not in done.stdout
+
+
+@pytest.mark.parametrize("not_yet, code", [(2, 0), (99, 3)])
+def test_the_installer_waits_until_she_listens(tmp_path: Path, not_yet: int, code: int) -> None:
+    """With a new key she has just been restarted; then the hello must not fail at once."""
+    (tmp_path / "bin").mkdir()
+    alice = tmp_path / "bin/alice"
+    alice.write_text(f"""#!/bin/sh
+n=$(cat {tmp_path}/n 2>/dev/null || echo 0); echo $((n + 1)) > {tmp_path}/n
+[ $n -ge {not_yet} ] || exit 3
+echo hello from alice
+""")
+    alice.chmod(0o755)
+    text = (REPO / "install.sh").read_text()
+    hello = text[text.index("hello() {"):text.index("\nhello\n")]
+    done = subprocess.run(["bash", "-euo", "pipefail", "-c", f'{hello}\nhello; echo "$rc $reply"'], text=True, timeout=30,
+                          capture_output=True, env={"PATH": os.environ["PATH"], "ALICE_ROOT": str(tmp_path), "ALICE_HELLO_PAUSE": "0"})
+    assert done.stdout.strip() == ("0 hello from alice" if code == 0 else "3"), done.stderr

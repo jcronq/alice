@@ -597,10 +597,17 @@ offer_app() {
 }
 
 info "Asking Alice for a one-line hello (3 minutes at most)…"
-set +e
-reply="$("$ALICE_ROOT/bin/alice" -p "Reply with exactly: hello from alice" --timeout 180 2>&1)"
-rc=$?
-set -e
+hello() {
+    # Right after a restart (a new key, for example) she isn't listening yet: that is 3.
+    local i
+    for ((i = 0; i < 40; i++)); do
+        rc=0
+        reply="$("$ALICE_ROOT/bin/alice" -p "Reply with exactly: hello from alice" --timeout 180 2>&1)" || rc=$?
+        [ "$rc" = 3 ] || return 0
+        sleep "${ALICE_HELLO_PAUSE:-3}"
+    done
+}
+hello
 
 if [ $rc -ne 0 ]; then
     warn "alice -p exited with code $rc."
