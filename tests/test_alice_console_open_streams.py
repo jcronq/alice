@@ -275,3 +275,16 @@ def test_what_goes_wrong_in_a_handler_is_still_told():
             await still_here.socket_while_here(app, {}, None, None, still_here.StillHere(lambda: 1))
 
     asyncio.run(go())
+
+
+def test_what_the_console_asks_the_site_by_itself_it_asks_with_the_key(world):
+    """Without it a call would think that the site doesn't know calls, and no alert would go out."""
+    import asyncio
+
+    world.says("robin", "the walrus is back")
+
+    async def ask():
+        return await main._calls_known(), await main._quick_known(), await main.push_recent_rows()
+
+    calls, quick, rows = asyncio.run(ask())
+    assert calls and quick and rows[-1]["text"] == "the walrus is back"

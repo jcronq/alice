@@ -453,6 +453,23 @@ def test_signing_out_everywhere_else_silences_the_lost_phone(house):
     assert told(house, "seven") == {"always"}
 
 
+# -- the status site's own reads ----------------------------------------------------------
+
+
+def test_the_console_shows_the_pages_with_its_key_and_nobody_sees_them_without(house):
+    status = house.tmp / "mind/inner/status"
+    (status / "assets").mkdir()
+    (status / "assets/shed.png").write_bytes(b"a picture")
+    (status / "shed.md").write_text("The walrus sleeps in the shed.")
+    (status / "pages.json").write_text('[{"slug": "shed", "title": "The shed"}]')
+    c, anybody = house.as_("robin"), house.as_(None)
+    assert [p["slug"] for p in c.get("/api/nav/pages").json()["pages"]] == ["shed"]
+    assert "walrus" in c.get("/api/nav/page/shed").json()["markdown"]
+    assert c.get("/api/nav/asset/shed.png").content == b"a picture"
+    for path in ("/shed.md", "/pages.json", "/assets/shed.png", "/index.md", "/api/surfaces"):
+        assert anybody.get(house.site + path).status_code == 403
+
+
 # -- everything the owner alone may use ------------------------------------------------
 
 
