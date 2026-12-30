@@ -26,5 +26,15 @@ export PYTHONUNBUFFERED=1
 export SIGNAL_PROXY_LISTEN="${SIGNAL_PROXY_LISTEN:-0.0.0.0:8080}"
 export SIGNAL_PROXY_UPSTREAM="${SIGNAL_PROXY_UPSTREAM:-http://127.0.0.1:18080}"
 
-exec s6-setuidgid alice /opt/alice-venv/bin/python -m alice_speaking.infra.signal_outbound_proxy \
+AS=(s6-setuidgid alice)
+if [ "${SIGNAL_DOOR:-0}" = "1" ]; then
+    export SIGNAL_DOOR=1 ALICE_DOOR_KEY_FD=8 SIGNAL_PROXY_UPSTREAM=unix:/run/alice-door/signal-cli.sock
+    if [ "${SIGNAL_CALLS:-0}" = "1" ] && [ -x /state/calls/signal-call-tunnel ]; then
+        export SIGNAL_DOOR_CALLS=/state/calls/signal-cli.sock
+    fi
+    exec 8</run/alice-door/key
+    AS=(s6-applyuidgid -u "$(id -u alice)" -g "$(id -g alice)" -G "$(id -g alice),4711")
+fi
+
+exec "${AS[@]}" /opt/alice-venv/bin/python -m alice_speaking.infra.signal_outbound_proxy \
     >> /state/daemon/signal-outbound-proxy.log 2>&1

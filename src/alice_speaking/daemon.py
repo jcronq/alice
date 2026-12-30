@@ -76,6 +76,7 @@ from . import talk_session as talk_session_module
 from . import signal_group as signal_group_module
 from . import subject_agents as subject_agents_module
 from . import wall as wall_module
+from .infra.signal_door import take_key as take_door_key
 from . import signal_outbound as signal_outbound_module
 from . import silent_ack as silent_ack_module
 from . import stage_run_client as stage_run_client_module
@@ -520,6 +521,7 @@ class SpeakingDaemon:
         self.wall = wall_module.Wall(self)
         if self.signal is not None and self.signal_transport is not None:
             self.signal.wall = self.wall.refuses
+            self.signal.door_key = take_door_key()
             self.signal_transport._inbox.divert = self.wall.takes
         self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = self._build_tools()
 

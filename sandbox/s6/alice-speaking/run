@@ -35,6 +35,12 @@ export PYTHONPATH=/home/alice/alice/src
 # Unbuffered stdout so s6 can see logs in real time.
 export PYTHONUNBUFFERED=1
 
+# What she sends is signed for the Signal door. The key is handed over open, while this is still root: alice can't open it.
+if [ "${SIGNAL_DOOR:-0}" = "1" ] && [ -r /run/alice-door/key ]; then
+    export ALICE_DOOR_KEY_FD=8
+    exec 8</run/alice-door/key
+fi
+
 # Redirect stderr to a host-visible log file so install/runtime issues are
 # debuggable from `tail -F ~/.local/state/alice/worker/speaking-stderr.log`.
 # stdlib logging defaults to stderr; the EventLogger writes to /state/speaking.log.
