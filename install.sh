@@ -153,11 +153,17 @@ fi
 
 step "Setting up Alice's mind"
 
+# A new install stays one until section 4c is through, also when it is broken off before (at the
+# sign-in, say) and started again. Otherwise the second run would leave out the app.
+UNFINISHED="$(dirname "$ENV_FILE")/.install-unfinished"
 NEW_INSTALL=0
+[ ! -e "$UNFINISHED" ] || NEW_INSTALL=1
 if [ -f "$ENV_FILE" ]; then
     ok "$ENV_FILE already exists; skipping alice-init"
 else
     NEW_INSTALL=1
+    mkdir -p "$(dirname "$ENV_FILE")"
+    touch "$UNFINISHED"
     info "Running alice-init (Signal off; CLI-only by default)..."
     ALICE_INSTALLER=1 "$ALICE_ROOT/bin/alice-init" --yes
 fi
@@ -572,6 +578,7 @@ PY
         grep -qF "$ALICE_ROOT/bin" "$rc_file" \
             || printf '\n# Alice\nexport PATH="%s/bin:$PATH"\n' "$ALICE_ROOT" >> "$rc_file"
     done
+    rm -f "$UNFINISHED"
     ok "The app is part of this install"
 fi
 

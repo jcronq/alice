@@ -102,14 +102,16 @@ RUN apt-get update \
 # java.library.path so signal-cli can load it.
 COPY --from=libsignal-jni /out/ /usr/lib/jni/
 
-RUN npm install -g @anthropic-ai/claude-code@latest
+# Its install step loads the program itself; when that hiccups, try again instead of
+# losing the whole build.
+RUN for i in 1 2 3 4; do npm install -g @anthropic-ai/claude-code@latest && claude --version && exit 0; sleep $((i * 10)); done; exit 1
 
 # pi-coding-agent — drives the PiKernel (Codex / OpenAI subscription
 # routing) when model.yml routes a hemisphere through `backend: pi`.
 # Pinned: PiKernel depends on its JSON events and extension API. To move
 # the pin, run tests/test_tool_bridge.py with PI_TEST_BIN pointing at the
 # new version; those tests drive the real program.
-RUN npm install -g @earendil-works/pi-coding-agent@1.11.0
+RUN for i in 1 2 3 4; do npm install -g @earendil-works/pi-coding-agent@1.11.0 && exit 0; sleep $((i * 10)); done; exit 1
 
 # Single venv with the union of worker + viewer pip deps. Worker contributes
 # the agent kernel + speaking/thinking deps; viewer contributes fastapi /
