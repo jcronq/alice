@@ -40,6 +40,7 @@ from . import clips as _clips
 from . import clusters as _clusters
 from . import diarize as _diarize
 from . import kept_audio as _kept
+from . import parts as _parts
 from . import vad as _vad
 from . import speaker as _speaker
 from . import speakable as _speakable
@@ -434,6 +435,10 @@ PREVIEW_TEXT = (
     "to the evening. Kitchen lights are off. Want me to set the thermostat "
     "to 68 for the night?"
 )
+if _parts.home():                    # an owner's app: nobody's name, and only voices it can speak with
+    PREVIEW_TEXT = "Hello, this is how I sound. " + PREVIEW_TEXT.split(". ", 1)[1]
+    VOICES = [v for v in VOICES if v["live"]]
+    VOICES_BY_ID = {v["id"]: v for v in VOICES}
 # Next to auth.json / passkeys.json (per-host state, outside the tree).
 SETTINGS_FILE = Path(
     os.environ.get("ALICE_CONSOLE_AUTH", str(Path.home() / ".config/alice-console/auth.json"))

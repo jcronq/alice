@@ -7,6 +7,8 @@ to $FAKE_DOCKER/calls. Files in $FAKE_DOCKER switch on failures:
   has-cozylobe     the running container has the cozylobe plugin
   hang-build       `compose build` waits until the file disappears
   ps-fails         `docker ps` gets no answer
+  bad-app          the app's container never answers
+The app's container (alice-app) is state["app"]; it has the image it was made from.
 """
 import json, os, pathlib, sys, time
 
@@ -38,7 +40,29 @@ def flag(name):
 
 
 c, by_tag = state["container"], state.setdefault("tags", {})
-if args[0] == "info":
+if args[-1] == "alice-status" and args[0] in ("inspect", "rm"):
+    if args[0] == "inspect" and not state.get("status"):
+        sys.exit(1)
+    if args[0] == "rm":
+        state["status"] = None
+        save()
+    print("running")
+elif args[-1] == "alice-app" and args[0] in ("inspect", "logs"):
+    if args[0] == "inspect":
+        if not state.get("app"):
+            sys.exit(1)
+        print("running")
+elif args[:2] == ["rm", "-f"] and args[2] == "alice-app":
+    state["app"] = None
+    save()
+elif args[:2] == ["exec", "alice-app"]:
+    if (base / "bad-app").exists() or not state.get("app"):
+        sys.exit(1)
+    if "backend.first_run" in args:
+        print({"code": "ABCD-2345", "state": "code"}[args[args.index("backend.first_run") + 1]])
+elif args[0] == "run":
+    sys.exit(0 if "alice:latest" in by_tag else 1)
+elif args[0] == "info":
     if "-f" in args:
         print(base)
 elif args[0] == "ps":
@@ -95,6 +119,12 @@ elif args[0] == "compose":
         image = new_id("image")
         state["images"][image] = {"bad": (base / "bad-image").exists()}
         by_tag[os.environ.get("ALICE_IMAGE", "alice:latest")] = image
+        save()
+    elif rest[0] == "up" and rest[-1] == "app":
+        if "docker-compose.app.yml" not in os.environ.get("COMPOSE_FILE", ""):
+            sys.exit("no such service: app")
+        state["app"] = {"image": by_tag["alice:latest"], "id": new_id("app")}
+        state["status"] = {"port": os.environ.get("ALICE_STATUS_PREFIX", "") + "8095"}
         save()
     elif rest[0] == "up":
         state["container"] = {"id": new_id("container"), "image": by_tag["alice:latest"], "status": "running",

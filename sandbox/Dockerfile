@@ -221,6 +221,7 @@ FROM base AS main
 COPY sandbox/s6/alice-autopush/            /etc/s6-overlay/s6-rc.d/alice-autopush/
 COPY sandbox/s6/alice-bug-fix-dispatcher/  /etc/s6-overlay/s6-rc.d/alice-bug-fix-dispatcher/
 COPY sandbox/s6/alice-ci-remediation/   /etc/s6-overlay/s6-rc.d/alice-ci-remediation/
+COPY sandbox/s6/alice-control/          /etc/s6-overlay/s6-rc.d/alice-control/
 COPY sandbox/s6/alice-embedder/         /etc/s6-overlay/s6-rc.d/alice-embedder/
 COPY sandbox/s6/alice-face-caption/     /etc/s6-overlay/s6-rc.d/alice-face-caption/
 COPY sandbox/s6/alice-gh-reconciler/    /etc/s6-overlay/s6-rc.d/alice-gh-reconciler/
@@ -253,6 +254,7 @@ COPY sandbox/s6/user/type                                       /etc/s6-overlay/
 COPY sandbox/s6/user/contents.d/alice-autopush                  /etc/s6-overlay/s6-rc.d/user/contents.d/alice-autopush
 COPY sandbox/s6/user/contents.d/alice-bug-fix-dispatcher        /etc/s6-overlay/s6-rc.d/user/contents.d/alice-bug-fix-dispatcher
 COPY sandbox/s6/user/contents.d/alice-ci-remediation            /etc/s6-overlay/s6-rc.d/user/contents.d/alice-ci-remediation
+COPY sandbox/s6/user/contents.d/alice-control                   /etc/s6-overlay/s6-rc.d/user/contents.d/alice-control
 COPY sandbox/s6/user/contents.d/alice-embedder                  /etc/s6-overlay/s6-rc.d/user/contents.d/alice-embedder
 COPY sandbox/s6/user/contents.d/alice-face-caption              /etc/s6-overlay/s6-rc.d/user/contents.d/alice-face-caption
 COPY sandbox/s6/user/contents.d/alice-gh-reconciler             /etc/s6-overlay/s6-rc.d/user/contents.d/alice-gh-reconciler
@@ -274,6 +276,17 @@ COPY sandbox/s6/user/contents.d/alice-viewer                    /etc/s6-overlay/
 COPY sandbox/s6/user/contents.d/init-state-perms                /etc/s6-overlay/s6-rc.d/user/contents.d/init-state-perms
 COPY sandbox/s6/user/contents.d/signal-daemon                   /etc/s6-overlay/s6-rc.d/user/contents.d/signal-daemon
 COPY sandbox/s6/user/contents.d/signal-outbound-proxy           /etc/s6-overlay/s6-rc.d/user/contents.d/signal-outbound-proxy
+
+# ---------- The app ----------
+# apps/alice-console runs from this image in a container of its own
+# (docker-compose.app.yml). Its packages are apart from Alice's, so that neither
+# holds the other back. The code comes from the checkout, like hers.
+COPY apps/alice-console/requirements-web.txt /tmp/app-requirements.txt
+RUN python3 -m venv /opt/app-venv \
+    && /opt/app-venv/bin/pip install --no-cache-dir -r /tmp/app-requirements.txt numpy \
+    && rm /tmp/app-requirements.txt
+# What the app may ask of Alice's container. In the image, not in the checkout: it runs as root.
+COPY --chmod=0755 sandbox/control/alice-control.py /usr/local/bin/alice-control
 
 # ---------- Plugin loader ----------
 # `INSTALL_PLUGINS=false` skips this block, producing a plugin-free

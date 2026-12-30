@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import json
 import logging
 import pathlib
 import re
@@ -537,6 +538,33 @@ def _as_typed_in_console(ctx: DaemonContext, body: str) -> str:
         if typed:
             body = body.replace(f"\n{typed}{after}", f"\n{own_mentions(typed)}{after}", 1)
     return body
+
+
+#: What the chat shows when the model's provider turns the key down. She can't say it herself.
+KEY_REFUSED = (
+    "I can't answer: my sign-in for the AI model isn't accepted. Put a new one in: your initial, top right, then "
+    "Credentials, and press Restart there. Then send me this again."
+)
+
+
+def _say_key_refused(ctx: DaemonContext, message_at: str) -> None:
+    """A line in the Chat tab, or the owner waits for an answer that never comes."""
+    chat_dir = getattr(ctx.turn_runner, "chat_status_dir", None)
+    if chat_dir is None:
+        return
+    row = {
+        "id": uuid.uuid4().hex,
+        "from": "alice",
+        "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "text": KEY_REFUSED,
+        "kind": "reply",
+        **({"in_reply_to": message_at} if message_at else {}),
+    }
+    try:
+        with (pathlib.Path(chat_dir) / ".chat.jsonl").open("a") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError:
+        log.warning("couldn't tell the chat that the key was refused", exc_info=True)
 
 
 async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
@@ -2027,6 +2055,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                         retries=MAX_SURFACE_RETRIES,
                         error=error,
                     )
+                    if is_chat_turn and "authentication_failed" in (error or ""):
+                        _say_key_refused(ctx, _chat_message_at(body))
             except OSError as exc:
                 log.warning("unresolved-archive failed for %s: %s", path.name, exc)
         # Dispatched-set release is owned by SurfaceWatcher.handle's

@@ -540,6 +540,7 @@ def back_up(install: Install, rec: Record) -> None:
 
     pack("mind.tar.gz", Path(os.path.realpath(install.mind)))
     pack("settings.tar.gz", install.env_file.parent)
+    pack("app.tar.gz", Path.home() / ".config/alice-app", "--exclude=voice")
     pack("signal.tar.gz", Path.home() / ".local/share/signal-cli",
          "--exclude=attachments", "--exclude=avatars", "--exclude=stickers")
 

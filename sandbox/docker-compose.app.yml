@@ -1,0 +1,80 @@
+# The app: chat, tasks, activity and settings in the browser (apps/alice-console),
+# as a container of its own from Alice's image. bin/_alice-env.sh stacks this file
+# when ALICE_APP=on is set in alice.env; bin/alice-app starts and refreshes it.
+# Why it is built this way: docs/designs/app-in-install.md.
+#
+# It gets no Docker socket, no root and none of the owner's logins. What it wants
+# from Alice's container goes through one socket with a fixed list of requests
+# (sandbox/control/alice-control.py).
+services:
+  alice:
+    environment:
+      ALICE_APP_CONTROL: "1"
+
+  status-site:
+    environment:
+      ALICE_OWNER_NAME: "${ALICE_OWNER_NAME:-}"
+
+  app:
+    image: ${ALICE_IMAGE:-alice:latest}
+    container_name: alice-app
+    hostname: alice-app
+    restart: unless-stopped
+    init: true
+    user: "${USER_ID:-1000}:${GROUP_ID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:mode=1777,size=2g"]
+    entrypoint: ["/opt/app-venv/bin/python", "-m", "backend.serve"]
+    command: []
+    working_dir: /home/alice/alice/apps/alice-console
+    environment:
+      HOME: /data
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      TZ: "${ALICE_TZ:-America/New_York}"
+      ALICE_REPO: /home/alice/alice
+      ALICE_MIND: /home/alice/alice-mind
+      ALICE_CONSOLE_INSTANCE: "Alice"
+      # What it shows. Everything else in the console belongs to the author's house.
+      ALICE_CONSOLE_PARTS: "${ALICE_APP_PARTS:-chat,tasks,activity,about,config,services,credentials}"
+      ALICE_CONSOLE_ADDRESS: "${ALICE_APP_ADDRESS:-}"
+      ALICE_UPDATE_NOTICE: "${ALICE_UPDATE_NOTICE:-on}"
+      ALICE_CONSOLE_AUTH: /data/auth.json
+      ALICE_CONSOLE_ENV_FILE: /alice-config/alice.env
+      ALICE_CONSOLE_CONTAINER_RUNTIME: control
+      ALICE_CONSOLE_CONTROL_SOCKET: /state/control/control.sock
+      ALICE_CONSOLE_WORKER_STATE_DIR: /state/worker
+      ALICE_CONSOLE_CHAT_MODE: statussite
+      ALICE_CONSOLE_STATUS_SITE_URL: http://alice-status:8095
+      ALICE_CONSOLE_LITELLM_URL: http://alice-litellm:4000
+      ALICE_CONSOLE_VOICE: "off"
+      # An https front on this computer (Tailscale) uses the second port, which is
+      # published on this computer only; the first believes nobody about https.
+      ALICE_CONSOLE_PORT: "8089"
+      ALICE_CONSOLE_HOME_PROXY_PORT: "8088"
+      ALICE_CONSOLE_HOME_PROXY_IN_CONTAINER: "1"
+    ports:
+      # IPv4 only: over IPv6 a computer can be on the internet without a router
+      # in between, and Docker would hide where a visitor comes from.
+      - "${ALICE_APP_BIND:-0.0.0.0}:${ALICE_APP_PORT:-8089}:8089"
+      - "127.0.0.1:${ALICE_APP_FRONT_PORT:-8088}:8088"
+    volumes:
+      - ${ALICE_REPO:-${HOME}/alice}:/home/alice/alice:ro
+      - ${ALICE_MIND:-${HOME}/alice-mind}:/home/alice/alice-mind
+      # Sign-in and voice files. Not in Alice's container, on purpose.
+      - ${HOME}/.config/alice-app:/data
+      - ${HOME}/.config/alice:/alice-config
+      - ${HOME}/.local/state/alice/worker:/state/worker:ro
+      - ${HOME}/.local/state/alice/control:/state/control:ro
+    healthcheck:
+      test:
+        - "CMD"
+        - "/opt/app-venv/bin/python"
+        - "-c"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8089/healthz', timeout=4)"
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 60s

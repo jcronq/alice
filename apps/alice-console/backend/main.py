@@ -81,6 +81,9 @@ from starlette.requests import HTTPConnection
 from . import ended as _ended
 from . import security as _security
 from . import principals as _principals
+from . import control_link as _control
+from . import first_run as _first_run
+from . import parts as _parts
 from .still_here import StillHere, while_here
 
 # ─────────────────────────────────────────────────────────────────────
@@ -274,6 +277,9 @@ SERVICE_NAMES = [
     "alice-embedder",
     "signal-daemon",
 ]
+
+if _parts.home():
+    SERVICE_NAMES = [n for n in SERVICE_NAMES if n in _parts.SERVICES]
 
 # Credential keys surfaced on the Credentials tab. Masked values only;
 # writes always go through the Change dialog with confirmation.
@@ -550,6 +556,11 @@ def _session_transport_ok(request: Request) -> bool:
         return True
     host = (urlsplit(f"//{request.headers.get('host') or ''}").hostname or "").lower()
     return host == "localhost" and _security._peer_is_loopback(request)
+
+
+def _gate(request: Request) -> Response | None:
+    """What is refused or sent elsewhere before anybody asks for a session."""
+    return _parts.gate(request) or _plain_http_gate(request)
 
 
 def _plain_http_gate(request: Request) -> Response | None:
@@ -876,6 +887,8 @@ def _write_config(name: str, text: str) -> None:
 def _docker_exec(
     *args: str, timeout: int = 10, check: bool = False
 ) -> subprocess.CompletedProcess[str]:
+    if CONTAINER_RUNTIME == "control":
+        return _control.exec_like(*args, timeout=timeout)
     cmd = [*CONTAINER_CMD, "exec", ALICE_CONTAINER, *args]
     return subprocess.run(
         cmd,
@@ -3112,7 +3125,7 @@ app.add_middleware(
     authorize=_session_route_allowed,
     # Open sockets are held to the same, every few seconds.
     holder=_session_holder,
-    plain_http=_plain_http_gate,
+    plain_http=_gate,
     # Same ceiling _parse_chat_post enforces for the biggest legit body.
     max_body=CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000,
     too_large_detail=f"upload too large (limit {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB per file)",
@@ -3193,7 +3206,7 @@ def asset_version(path: Path) -> str:
 
 def versioned_html(name: str) -> str:
     """A frontend page with ``?v=<content hash>`` on its .js/.css URLs."""
-    html = (FRONTEND_DIR / name).read_text(encoding="utf-8")
+    html = _parts.page((FRONTEND_DIR / name).read_text(encoding="utf-8"))
 
     def sub(m: re.Match) -> str:
         p = _asset_path(m.group(2))
@@ -3270,6 +3283,8 @@ async def index(
     # If no session cookie, redirect to /login so Jason lands on the
     # form; the SPA otherwise 401s every /api call and shows nothing.
     if not _session_ok(session):
+        if _first_run.state(AUTH_FILE) != "done":      # nobody yet, or a reset code is waiting
+            return RedirectResponse(url="/welcome", status_code=302)
         # ``?m=<row>``: a tapped alert; the sign-in comes back to that message.
         back = f"?next=/%3Fm%3D{m}%23chat" if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", m) else ""
         return RedirectResponse(url=f"/login{back}", status_code=302)
@@ -3418,6 +3433,8 @@ async def login_post(
         raise HTTPException(status_code=403, detail="password sign-in is off: use your passkey")
     # Per-IP and per-attempted-username buckets; no global bucket (a spray
     # from many addresses must not lock everyone out).
+    if _parts.home():
+        username = _first_run.login_name(username)     # "Carol " is carol, as when it was chosen
     ip = _security.LIMITER.guard(request, global_cap=False)
     ukey = _security.guard_principal(username)
     p = _principal_for_username(username)
@@ -5710,6 +5727,8 @@ sys.stdout.write(json.dumps({"status": code, "body": parsed}))
 def _daemon_context_call(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """POST ``payload`` to the speaking daemon's context route inside
     ALICE_CONTAINER (sync; run off the event loop)."""
+    if CONTAINER_RUNTIME == "control":
+        return _control.context(payload)
     cmd = [
         *CONTAINER_CMD, "exec", "-i", "-u", CHAT_PODMAN_USER, ALICE_CONTAINER,
         "python3", "-c", _DAEMON_CALL_PY,
@@ -6567,7 +6586,7 @@ async def alice_restart(
     _s: dict[str, Any] = Depends(require_session),
 ) -> dict[str, Any]:
     """Restart the whole alice container — needed to pick up new env vars."""
-    r = subprocess.run(
+    r = await asyncio.to_thread(_control.restart) if CONTAINER_RUNTIME == "control" else subprocess.run(
         [*CONTAINER_CMD, "restart", ALICE_CONTAINER],
         capture_output=True,
         text=True,
@@ -6675,6 +6694,8 @@ async def inference_history(
 @app.on_event("startup")
 async def _inference_startup() -> None:
     global _INFERENCE_POLL_TASK
+    if not _parts.has("inference"):
+        return
     if _INFERENCE_POLL_TASK is None or _INFERENCE_POLL_TASK.done():
         _INFERENCE_POLL_TASK = asyncio.create_task(_inference_poll_loop())
         log.info("inference poll loop started (interval=%.1fs)", INFERENCE_POLL_INTERVAL_S)
@@ -6731,6 +6752,13 @@ _security.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 from . import setup_links as _setup_links  # noqa: E402
 
 _setup_links.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+
+# ---------- the first sign-in, and the owner's app ----------
+_first_run.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+_parts.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+from . import voice_extra as _voice_extra  # noqa: E402
+
+_voice_extra.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 
 # ---------- secrets on the server (backend/secrets_page.py) ----------
 from . import secrets_page as _secrets_page  # noqa: E402

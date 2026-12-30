@@ -144,6 +144,7 @@ while [ "$(date +%s)" -lt "$_deadline" ]; do
             healthy)
                 _print_banner
                 [ "$fresh" = 0 ] || "$ALICE_ROOT/bin/_alice-replace-hook" after "$ALICE_ROOT"
+                "$ALICE_ROOT/bin/alice-app" up
                 exit 0
                 ;;
             unhealthy)
