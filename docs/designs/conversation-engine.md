@@ -103,7 +103,10 @@ three things: the last minute of his side in memory; a trigger list instead of t
 quick one, begun before he asks. About 0.6 s is the floor (0.25 to know that he has stopped, the first token, the sound). It must hear
 only his side, and the other one can't know, so it needs its own decision.
 
-## The slow part, from the first second (next step, not built)
+## The slow part, from the first second
+
+*Built, off: [how it works](../components/talk_session.md). It differs from the proposal here in three things: it is a copy of her session, so there is no spare one to keep warm; what
+is said joins the running turn at her next tool call, not at once; and the list of what has been done is `said.py` and `one_at_a_time.py`, which know messages and deploys, not devices.*
 
 She has one session, and everything stands in one queue: conversations, messages, finished jobs. Two measurements, Dec 29:
 

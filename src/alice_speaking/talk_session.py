@@ -81,8 +81,8 @@ class Talk(Fork):
     failures: int = 0
     #: It takes nothing more.
     closing: bool = False
-    #: What joined the running turn: its message, its answer, and the turn's.
-    joined: list[tuple[SurfaceEvent, Direction, Direction]] = field(default_factory=list)
+    #: What joined the running turn: its message, its answer, the turn's, and how much that had said.
+    joined: list[tuple[SurfaceEvent, Direction, Direction, int]] = field(default_factory=list)
 
     @property
     def key(self) -> str:
@@ -116,6 +116,8 @@ class Talks:
     def __init__(self, daemon: "SpeakingDaemon") -> None:
         self._d = daemon
         self._live: dict[str, Talk] = {}
+        #: Where it failed, until that line is closed: the main session does it.
+        self._given_up: set[str] = set()
         daemon._calls.on_talk = self.look
 
     @property
@@ -139,7 +141,9 @@ class Talks:
         """Somebody is on the line, or isn't any more. Never blocks."""
         if not self.on or self._d._drain.is_set():
             return
-        for person in self._open_lines():
+        lines = self._open_lines()
+        self._given_up &= lines
+        for person in lines:
             self._open(person)
 
     def _open_lines(self) -> set[str]:
@@ -160,7 +164,7 @@ class Talks:
             return None if talk.closing else talk
         who = next((r for r in allowed_people(d.cfg.speaking, d._calls._book) if r.id == person), None)
         point, said_at = d.forks._point()
-        if who is None or point is None:
+        if who is None or point is None or person in self._given_up:
             return None
         talk = Talk(f"talk-{uuid.uuid4().hex[:8]}", None, person=person, name=spoken_name(who), began=time.time())
         self._start(talk, point, said_at, opening=True)
@@ -376,8 +380,8 @@ class Talks:
             return ""
         talk.waiting.popleft()
         calls.take_ready(at)
-        talk.joined.append((event, b, a))
-        a.owes(quick.group(1) == "owed")
+        talk.joined.append((event, b, a, a.says))
+        a.takes_in(b)
         view.turn_runner.mark_chat_read(at)
         self._d.events.emit("talk_session_joined", handle=talk.handle, surface_id=event.path.name)
         return load_prompt(
@@ -388,8 +392,9 @@ class Talks:
     def _settle_joined(self, talk: Talk) -> None:
         joined, talk.joined = talk.joined, []
         watcher = self._d._surface_watcher
-        for event, b, a in reversed(joined):
-            left = bool(talk.problem) or a.stopped.is_set()
+        for event, b, a, said in reversed(joined):
+            # Promised, and she said nothing any more: then it gets a turn of its own after all.
+            left = bool(talk.problem) or a.stopped.is_set() or b._owed and a.says == said
             b.close(failed=left)
             if left:                             # nobody has dealt with it
                 talk.waiting.appendleft(event)
@@ -427,6 +432,8 @@ class Talks:
         for event in talk.waiting:
             d._queue.put_nowait(event)
         talk.waiting.clear()
+        if talk.problem or talk.failures:
+            self._given_up.add(talk.person)
         if not talk.turns:
             return d.forks._forget(talk)
         talk.state, talk.ended = DONE, time.time()
@@ -462,9 +469,18 @@ class Opening(Direction):
     def __init__(self, *, person: str, **about: Any) -> None:
         super().__init__(**about)
         self.more = {"opening": True, "person": person}
+        self._first: Optional[Direction] = None
+
+    def takes_in(self, other: Direction) -> None:
+        super().takes_in(other)
+        self._first = other
 
     def _speak(self, text: str) -> None:
-        log.info("calls: something to be said before the first word was left out")
+        """They have begun to speak meanwhile, so it is part of the answer to that."""
+        if self._first is not None:
+            self._first._speak(text)
+        else:
+            log.info("calls: something to be said before the first word was left out")
 
 
 class TalkRunner(ForkRunner):

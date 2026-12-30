@@ -184,6 +184,26 @@ def test_the_quick_one_answers_and_the_big_one_hears_of_it(house):
     run(go())
 
 
+def test_a_page_before_the_first_word(house):
+    """She has a session of her own for the call (alice_speaking/talk_session.py)."""
+    async def go():
+        async with Duo(house) as d:
+            nobody, _ = await house.request(op="direct", opening=True, person="kim", at="")
+            r, w = await asyncio.open_unix_connection(str(house.folder / "bridge.sock"))
+            for m in ({"op": "direct", "opening": True, "person": "sam", "at": ""}, {"page": "Sam moves on Friday."}, {"end": True}):
+                w.write(json.dumps(m).encode() + b"\n")
+            taken = json.loads(await r.readline())
+            await until(lambda: d.call.duo.page)
+            await d.says_("hello there")
+            await until(lambda: d.asked)
+            w.close()
+            return nobody, taken, d.asked[0][1]
+
+    nobody, taken, system = run(go())
+    assert nobody == {"ok": False} and taken == {"ok": True}
+    assert "Sam moves on Friday." in system
+
+
 def test_promised_and_put_in_the_chat(house, monkeypatch):
     """She has only written the address: they hear where it is, not that there is none."""
     said = []

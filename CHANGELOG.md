@@ -20,6 +20,10 @@ features, and the first one when an update needs real work from you.
   beside her, and she gets a short record of it. Set `session_fork` to `true` under `speaking` in
   `alice.config.json`. How it works, and what it costs: `docs/components/session_fork.md`.
 
+- **On a call, all of her listens from the first second (off).** So far a quick part of her answered, and she herself
+  came in only when she had finished what she was doing, sometimes minutes later. Now she can have a session of her own for each conversation,
+  which begins when the line opens. Set `own_session` to `true` under `speaking.calls`: `docs/components/talk_session.md`.
+
 ### Fixed
 
 - The same short answer to two people within half a minute ("Good night") reached only the first of them.
