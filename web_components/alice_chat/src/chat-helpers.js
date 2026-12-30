@@ -835,7 +835,7 @@ export function micUnavailableReason({secure, hasGetUserMedia, hasAudioContext})
 // last thing this tab sent was a voice message. Typing ends it. Rows
 // older than when that voice message went out (history, reloads) never
 // speak; ``slackSec`` absorbs server/browser clock skew.
-// ``elsewhereAt``: when he last spoke to her somewhere else (the phone app, a call), 0 if he has
+// ``elsewhereAt``: when he last spoke to her somewhere else (the phone app), 0 if he has
 // written or spoken here since. Then she is talking to him there. The same answer out of a page
 // that is open as well is said twice, and on an iPhone it takes the microphone away from the app.
 export const ELSEWHERE_SEC = 600;

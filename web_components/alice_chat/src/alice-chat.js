@@ -2678,7 +2678,7 @@ export class AliceChatElement extends HTMLElement {
     const key = chatRowKey(row);
     if (row.from === "jason" && row.client_id && !this._rendered.has(key)) {      // each once, not at every look
       if (row._pending) { this._sentHere.add(row.client_id); this._elsewhereAt = 0; }
-      else if (row.input === "voice" && !prepend && !this._sentHere.has(row.client_id)) {
+      else if (row.input === "voice" && raw.voice_mode !== "call" && !prepend && !this._sentHere.has(row.client_id)) {
         this._elsewhereAt = Math.max(this._elsewhereAt, parseAt(row.at) || 0);
       }
     }
