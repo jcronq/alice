@@ -327,6 +327,8 @@ const TM_PAUSES_KEY = "alice-chat:turn-pauses";
 // Word mode: no partial for this long on an open stream → the server is stuck.
 const CONV_STREAM_STALL_MS = 3000;
 const TM_DEBUG_KEY = "alice-chat:turn-debug";
+// A message of hers with this id, as the conversation on the server names it (``_lineSays``).
+const lineKey = (id) => `said:${id}`;
 
 // Voice-mode icons (static markup; no emoji font needed).
 const MIC_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>';
@@ -2610,7 +2612,7 @@ export class AliceChatElement extends HTMLElement {
       // fetch below replaces it in place if its stored row exists.
       const live = new Set(payload.drafts.map(draftKey));
       for (const k of Array.from(this._drafts.keys())) {
-        if (!live.has(k)) this._interruptDraft(k);
+        if (!live.has(k) && !this._drafts.get(k).line) this._interruptDraft(k);
       }
       payload.drafts.forEach(d => this._onDraft(d));
       // Live trace blocks of the running turn (reload mid-turn); a block
@@ -2711,7 +2713,7 @@ export class AliceChatElement extends HTMLElement {
       this._repin();
       return;
     }
-    const dk = draftKeyOf(row);
+    const lk = lineKey(row.id), dk = this._drafts.has(lk) ? lk : draftKeyOf(row);
     if (dk) this._doneDrafts.add(dk);
     const draft = dk ? this._drafts.get(dk) : null;
     if (draft) {
@@ -2776,24 +2778,7 @@ export class AliceChatElement extends HTMLElement {
     const k = draftKey(p);
     if (!k || this._doneDrafts.has(k)) return;
     const text = String(p.text || "");
-    let d = this._drafts.get(k);
-    if (!d) {
-      const el = document.createElement("div");
-      el.className = "chat-bubble alice draft";
-      el.setAttribute("part", "draft");
-      el.setAttribute("aria-busy", "true");
-      const body = document.createElement("div");
-      body.className = "body";
-      const ts = document.createElement("span");
-      ts.className = "ts";
-      el.appendChild(body);
-      el.appendChild(ts);
-      this._log.appendChild(el);
-      el._draftTurn = String(p.turn_id);
-      d = {el, body, key: k, text: "", dirty: false, turnId: String(p.turn_id), since: Date.now()};
-      this._drafts.set(k, d);
-      this._afterAppend();
-    }
+    const d = this._drafts.get(k) || this._newDraft(k, String(p.turn_id));
     if (d.interrupted) {
       d.interrupted = false;
       d.el.classList.remove("interrupted");
@@ -2806,6 +2791,26 @@ export class AliceChatElement extends HTMLElement {
     this._scheduleDraftPaint();
     if (!isSilentText(text)) this._convLooked(d.turnId);
     if (this._conv) this._convOnDraft(k, text);
+  }
+
+  // ``line``: not her daemon's, but what the server says in a conversation (``_lineSays``).
+  _newDraft(k, turnId, line = false) {
+    const el = document.createElement("div");
+    el.className = "chat-bubble alice draft";
+    el.setAttribute("part", "draft");
+    el.setAttribute("aria-busy", "true");
+    const body = document.createElement("div");
+    body.className = "body";
+    const ts = document.createElement("span");
+    ts.className = "ts";
+    el.appendChild(body);
+    el.appendChild(ts);
+    this._log.appendChild(el);
+    el._draftTurn = turnId;
+    const d = {el, body, key: k, text: "", dirty: false, turnId, since: Date.now(), line};
+    this._drafts.set(k, d);
+    this._afterAppend();
+    return d;
   }
 
   // Turn ended / stream reconciled without a stored row for this draft:
@@ -2828,7 +2833,7 @@ export class AliceChatElement extends HTMLElement {
       // Decide stickiness before the repaint grows the log.
       const stick = this._stickToBottom || isNearBottom(this._log, STICK_THRESHOLD_PX);
       for (const d of this._drafts.values()) {
-        if (!d.dirty) continue;
+        if (!d.dirty || d.line) continue;
         d.dirty = false;
         const t = this._told && this._told.get(d.key);
         if (t) { this._told.write(t, d.text); this._drawSaid(t); continue; }
@@ -5798,7 +5803,7 @@ export class AliceChatElement extends HTMLElement {
       lastEndAt: 0, muted: false,
       // She is looking something up: which turn, how many lines were said about it
       // (``stills``: in the whole conversation), and when there was last something to hear.
-      looking: null, stills: 0, quietAt: performance.now(), still: false, stillTimer: 0,
+      since: Date.now(), looking: null, stills: 0, quietAt: performance.now(), still: false, stillTimer: 0,
       // Streaming STT (word mode): one socket per conversation, one open stream.
       ws: null, wsOpen: false, wantWords: false, stream: null, streamSeq: 0, finals: new Map(),
     };
@@ -6279,8 +6284,17 @@ export class AliceChatElement extends HTMLElement {
     } else if (row.from === "alice" && this._elsewhere && !el.parentNode && !this._conv) {
       this._holdBack(el, row.text, row.kind !== "status" && !isSilentText(row.text));
     } else if (row.from === "alice" && this._conv) {
-      const t = this._told && this._told.get(draftKeyOf(row) || spokenKey(row));
-      if (t) { t.el = el; this._told.retext(t, String(row.text || "")); this._drawSaid(t); }
+      const line = this._conv.line, t = this._toldOf(row) || line && this._lineHolds(row);
+      if (t) {
+        t.el = el;
+        this._told.retext(t, String(row.text || ""));
+        if (line) {
+          if (!t.row && !t.held) line.hold(t);
+          t.row = String(row.id);
+          line.words.stored(t);
+        }
+        this._drawSaid(t);
+      }
       const v = this._conv.verdicts.get(draftKeyOf(row) || spokenKey(row));
       if (v === "superseded") this._collapseSuperseded(el);
     }
@@ -6321,6 +6335,46 @@ export class AliceChatElement extends HTMLElement {
       this._drawSaid(t);
     }
     return t;
+  }
+
+  // ``line``: the conversation on the server says her words itself (HerWords). They belong to the message with that id, which
+  // as a rule is stored only after she has said it: until then it stands there as a draft.
+  _toldOf(row) {
+    const all = this._told;
+    return all && (all.get(draftKeyOf(row) || spokenKey(row)) || all.get(lineKey(row.id)));
+  }
+  _lineSays(id, text, from) {
+    if (id.startsWith("say-")) return null;                 // a greeting, "still looking": it isn't in the chat
+    const k = lineKey(id), head = text.trim().slice(0, 40);
+    let t = this._told && [...this._told.all.values()].find(t => t.row === id || t.key === k || t.held && !t.row && head && t.text.trim().startsWith(head));
+    if (t) return t;
+    if ([...this._log.querySelectorAll(".chat-bubble.alice")].some(el => el._row && String(el._row.id) === id)) return null;
+    if (!this._drafts.has(k)) this._newDraft(k, k, true);
+    t = this._asSaid(k, text);
+    t.upto = t.next = from;
+    this._drawSaid(t);
+    return t;
+  }
+  // An answer to what he said on the line, before she says it: nothing of it yet.
+  _lineHolds(row) {
+    const c = this._conv;
+    if (!row.id || row.kind !== "reply" || row.written || row.cut || isSilentText(row.text) || !this._byLine
+        || !this._byLine.has(String(row.in_reply_to)) || (parseAt(row.at) || 0) * 1000 < c.since) return null;
+    const t = this._asSaid(lineKey(row.id), String(row.text || ""));
+    t.held = true;
+    c.line.hold(t);
+    return t;
+  }
+  // The conversation is over, or another has begun: this is the chat again. What she was going to say and never said isn't
+  // in it; if it is stored, it comes from there.
+  _lineOver() {
+    for (const [k, d] of [...this._drafts]) {
+      if (!d.line) continue;
+      const t = this._told && this._told.get(k);
+      if (t) t.text = t.text.slice(0, t.upto);
+      if (t && !t.upto) { this._told.all.delete(k); this._dropDraft(k); } else d.el.removeAttribute("aria-busy");
+    }
+    if (this._told) this._told.releaseAll();
   }
 
   // What can be seen of it. A screen reader gets whole sentences, each when she begins it.
@@ -6456,7 +6510,7 @@ export class AliceChatElement extends HTMLElement {
     try { localStorage.setItem(TM_PAUSES_KEY, JSON.stringify(tmPausesOf(c.tm))); } catch {}
     this._conv = null;
     this.shadowRoot.querySelector(".said-lines").replaceChildren();
-    if (this._told) this._told.releaseAll();   // the conversation is over: this is the chat again
+    this._lineOver();
     clearTimeout(c.idle);
     const ms = globalThis.navigator && navigator.mediaSession;
     micSessionBind(ms, null);
@@ -6734,6 +6788,11 @@ export class AliceChatElement extends HTMLElement {
   // Live replies: speak each sentence as soon as the draft completes it.
   _convOnDraft(key, text) {
     const c = this._conv;
+    if (c && c.line && !isSilentText(text) && !(this._told && this._told.get(key))) {
+      const t = this._asSaid(key, text);       // she is still writing it, and it is said by the server
+      t.held = true;
+      c.line.hold(t);
+    }
     if (!c || c.line || !this._voiceSentAt || !key) return;
     let r = c.replies.get(key);
     if (!r) { r = {next: 0, src: ""}; c.replies.set(key, r); }

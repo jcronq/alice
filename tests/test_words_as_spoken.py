@@ -5,6 +5,7 @@ with the stand-ins of the call tests. In the browser: scripts/verify_words_as_sp
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -206,6 +207,27 @@ def test_no_browser_run_is_left_out():
 def test_words_as_spoken_in_browser(tmp_path, runs):
     pytest.importorskip("playwright.async_api")
     r = subprocess.run([sys.executable, str(ROOT / "apps/alice-console/scripts/verify_words_as_spoken.py"),
+                        "--out", str(tmp_path), "--cases", ",".join(runs)], capture_output=True, text=True, timeout=400)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]
+
+
+LINE = ["offset", "first", "over", "after-all", "tap", "fails", "stuck", "unsaid", "dropped", "calm", "greeting"]
+LINE_RUNS = [c + x for x in ("", "-phone") for c in LINE]
+
+
+def test_no_browser_run_on_the_line_is_left_out():
+    script = (ROOT / "apps/alice-console/scripts/verify_words_on_line.py").read_text()
+    assert json.loads(script.split("CASES = ")[1].split("\n")[0]) == LINE
+
+
+@pytest.mark.parametrize("runs", [LINE_RUNS[i::4] for i in range(4)], ids=" ".join)
+def test_words_on_the_line_in_browser(tmp_path, runs):
+    """The same for a page that is a line into the conversation on the server."""
+    pytest.importorskip("playwright.async_api")
+    r = subprocess.run([sys.executable, str(ROOT / "apps/alice-console/scripts/verify_words_on_line.py"),
                         "--out", str(tmp_path), "--cases", ",".join(runs)], capture_output=True, text=True, timeout=400)
     out = r.stdout + r.stderr
     if "Executable doesn't exist" in out or "playwright install" in out:

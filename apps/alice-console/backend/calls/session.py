@@ -1208,7 +1208,7 @@ class Call:
                 # An address, a link, a file: for the eyes. If it is all there is, she says where it is.
                 if self.duo is not None:
                     self.duo.wrote(turn)
-                self._written[turn] = (str(row.get("id")), ELSEWHERE)
+                self._written[turn] = (str(row.get("id") or ""), ELSEWHERE)
                 continue
             text, turns = self._to_say(row)
             if self.duo is not None and str(row.get("id")) not in self.said:
@@ -1218,19 +1218,19 @@ class Call:
             turn = max(turns)
             if (a := self._answers.get(turn)) is not None and (a.open or a.parts):
                 # She answers by voice; what she writes besides is for reading.
-                self._written[turn] = (str(row.get("id")), text)
+                self._written[turn] = (str(row.get("id") or ""), text)
                 continue
             fx = await self._turns.ask("reply", key=str(row.get("id") or at), kind="reply", turn=turn)
             self._owed.difference_update(turns)
             if any(f["do"] == "reply" and f["verdict"] == "speak" for f in fx):
-                self._read_out(turn, str(row.get("id")), text)
+                self._read_out(turn, str(row.get("id") or ""), text)
             await self._do(fx)
 
     def _read_out(self, turn: int, row_id: str, text: str) -> None:
         self._times.get(turn, {}).setdefault("answer", now_ms())
         if text != ELSEWHERE:
             self.said.add(row_id)
-        self.say(text, "answer", turn)
+        self.say(text, "answer", turn, row_id)
 
     def _to_say(self, row: dict[str, Any]) -> tuple[str, list[int]]:
         """What to read out of a message of hers, and which turns it answers.
@@ -1251,8 +1251,8 @@ class Call:
 
     # ── speaking ──
 
-    def say(self, text: str, kind: str = "notice", turn: int = 0) -> Speech:
-        sp = Speech(text, kind, turn)
+    def say(self, text: str, kind: str = "notice", turn: int = 0, row: str = "") -> Speech:
+        sp = Speech(text, kind, turn, row=row)
         self._speech.append(sp)
         self._make(sp)
         return sp
@@ -1455,8 +1455,8 @@ class Call:
             await self._do(await self._turns.ask("tts_ended", more=False))
 
     def _key_of(self, sp: Speech) -> str:
-        """What belongs to one answer has the same."""
-        return next((a.id for a in self._answers.values() if sp in a.parts), "") or f"say-{id(sp):x}"
+        """What belongs to one answer has the same: the id of its message in the chat."""
+        return sp.row or next((a.id for a in self._answers.values() if sp in a.parts), "") or f"say-{id(sp):x}"
 
     # ── times ──
 

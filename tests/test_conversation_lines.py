@@ -40,6 +40,7 @@ NOT_YET = "only in the page's own engine so far: how it would work on the server
 #: (line, feature) → why it is without it.
 EXCEPT = {
     ("call", "his words as he speaks"): NO_SCREEN,
+    ("call", "her words as she speaks them"): NO_SCREEN,
     ("call", "states"): NO_SCREEN,
     ("call", "a tap quiets her"): NO_SCREEN,
     ("call", "mute"): "the phone's own mute button; it comes here as silence",
@@ -62,6 +63,7 @@ WORDS_EXCEPT = {
     ("app", "server", "player"): FILES,
     ("app", "client", "player"): FILES,
     ("app", "server", "heard"): "to come with its next version; until then his words appear when he has finished",
+    ("app", "server", "words"): "to come with its next version (jcronq/alice-ios, feat/words-as-spoken); until then they appear evenly",
     ("app", "client", "mute"): "it has no mute button yet",
     ("app", "client", "echo"): "says it once in its hello; it doesn't change during a conversation there",
 }
@@ -187,6 +189,16 @@ async def his_words(x: On, e: Env) -> bool:
     return got[-1] == {"type": "heard", "text": x.d.h.posts[0][0], "state": "sent"} and any(0 < len(t) < len(texts[-1]) for t in texts)
 
 
+async def her_words(x: On, e: Env) -> bool:
+    x.d.h.reply = "The door is locked. Every window is closed, too."
+    got = _frames(x, "words")
+    await _one_question(x)
+    rows = [json.loads(line) for line in x.d.h.log(None).read_text().splitlines()]
+    [row] = [r for r in rows if r["from"] == "alice"]
+    mine = [m for m in got if m["id"] == row["id"]]            # …and which message of hers it is
+    return "".join(m["text"] for m in mine) == x.d.h.reply and all(len(m["at"]) == len(m["text"].split()) for m in mine)
+
+
 async def states(x: On, e: Env) -> bool:
     await _one_question(x)
     return {"listening", "hearing", "thinking", "speaking"} <= set(x.line.states)
@@ -240,7 +252,7 @@ async def with_others(x: On, e: Env) -> bool:
 FEATURES = {
     "greeting": greeting, "interrupting": interrupting, "still looking": still_looking, "listening sounds": listening_sounds,
     "playing files": a_file, "his sound is kept": his_sound, "her sound is kept": her_sound, "private or careful": private,
-    "his words as he speaks": his_words, "states": states, "a tap quiets her": tap, "mute": mute,
+    "his words as he speaks": his_words, "her words as she speaks them": her_words, "states": states, "a tap quiets her": tap, "mute": mute,
     "a broken line is held": held, "waiting for her name": waits, "Fireside and table mode": with_others,
 }
 
@@ -295,7 +307,7 @@ def test_the_page_and_the_app_know_every_word():
     known = {"page": {"server": set(re.findall(r'm\.type === "(\w+)"', js)), "client": set(re.findall(r'\{type: "(\w+)"', js))},
              "app": {"server": APP_KNOWS, "client": APP_SAYS}}
     every = protocol()
-    assert {"ready", "stop", "state", "heard", "over", "player"} <= every["server"] and {"bye", "mute", "wake", "hello"} <= every["client"]
+    assert {"ready", "stop", "state", "heard", "words", "over", "player"} <= every["server"] and {"bye", "mute", "wake", "hello"} <= every["client"]
     for line, sides in known.items():
         for by, words_ in sides.items():
             missing = every[by] - words_

@@ -77,6 +77,7 @@ class Speech:
     length: int = 0                    # samples made
     done: int = 0                      # samples of whole pieces that were heard
     part: int = 0                      # …and of the piece she was stopped in
+    row: str = ""                      # the message in the chat that it is read out of
     run: "Callable[[], Awaitable[None]] | None" = None      # no speech: a sound or a book, when its turn has come
 
     @property

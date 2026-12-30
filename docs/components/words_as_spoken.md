@@ -43,9 +43,13 @@ If the count isn't the number of words, or there is none (an older console), all
 | | |
 |---|---|
 | `web_components/alice_chat/src/as-said.js` | the page: what can be seen at which moment |
+| `HerVoice.mark`, `HerWords` in `conversation-line.js` | the page on the server's engine: how much of a piece was really played, and the `words` frames put on it |
+| `_lineSays`, `_lineHolds` in `alice-chat.js` | …and where they stand: in a message that is there already, or in one of their own until it is stored. A message she might still say is held back until 4 s after she was last heard |
 | `AliceCore/AsSaid.swift` in jcronq/alice-ios | the same for the app. **A change to one belongs into the other** |
 | `backend/word_times.py`, `calls/answer.py` | the times; which part of the answer goes with which sound |
 | `scripts/verify_words_as_spoken.py` | a browser with sound that is really played: the offset between each word and its tone, being stopped, failing, stuck |
+| `scripts/verify_words_on_line.py` | the same on the server's engine, and more: he talks over her, she goes on after all, the line breaks |
 
 Measured there on 2026-12-30 (Chromium, 31 words, one tone each): a word comes at most 28 ms before or after its tone, as a phone-sized page and as a large one.
+On the server's engine: 18 ms, both sizes.
 How exact Kokoro's lengths are against its own sound wasn't measured, and neither was a phone: with AirPods the app takes off what iOS says about the way to the ear.

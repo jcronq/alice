@@ -218,6 +218,9 @@ async def main_(out: Path, only: str) -> list[str]:
             seen = await page.evaluate("""() => { const L = window.__line, el = document.querySelector('alice-chat');
               return {...L, sockets: L.sockets.map(s => s[0]), texts: [...el.shadowRoot.querySelectorAll('.chat-bubble:not(.superseded)')].map(b => b.className + '|' + (b.querySelector('.body')?.innerText || ''))}; }""")
             await page.screenshot(path=str(out / f"line-{name}-end.png"), full_page=True)
+            if name.startswith("on"):
+                await page.locator("alice-chat .conv-end").click()
+                seen["over"] = await until(page, "[...document.querySelector('alice-chat').shadowRoot.querySelectorAll('.chat-bubble.alice .body')].some(b => b.innerText.includes('Sentence number 12'))", 3)
             want(not errors, f"{name}: no errors on the page {errors[:2]}")
             await browser.close()
             seen["said"] = said()
@@ -251,7 +254,10 @@ async def main_(out: Path, only: str) -> list[str]:
                         began = min(t for t in on["loud"] if t > on["loud"][-1] - 1600)
                         want(any(began - 1500 < s < began for s in on["sounds"]), f"{name}: she was speaking when he began to talk over her")
                         want(not [s for s in on["sounds"] if began + 900 < s < on["loud"][-1]], f"{name}: and stops for it")
-                        want(sum(SHORT in t for t in on["texts"]) >= 2 and any("Sentence number 12" in t for t in on["texts"]), f"{name}: her answers stand in the chat")
+                        want(sum(SHORT in t for t in on["texts"]) >= 2, f"{name}: her answers stand in the chat")
+                        cut = [t for t in on["texts"] if "Sentence number 1 goes" in t][-2:]      # before them, of an earlier run
+                        want(cut and not any("Sentence number 5" in t for t in cut), f"{name}: of the one he talked over only what was heard {[t[-60:] for t in cut]}")
+                        want(on["over"], f"{name}: …and all of it when the conversation is over")
                 if only in ("", "buttons"):
                     print("on: buttons, a broken line, somebody who may not")
                     switch(True)

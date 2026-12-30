@@ -4,11 +4,13 @@
 // kept or private is decided there, for the page as for the app and a phone call: no rule about any
 // of that belongs in this file.
 //
-//   HerVoice    her sound: queued, played without gaps, thrown away at once
+//   HerVoice    her sound: queued, played without gaps, thrown away at once; and how much of it was heard
+//   HerWords    what she says, on the screen when it is heard (as-said.js draws it)
 //   EngineLine  the socket: what is said on it, and what happens when it breaks
 //   talkOnLine  both in <alice-chat>, instead of the page's own engine (which stays for whoever
 //               the server hasn't switched this on for)
 import { frameDb, frameFlatness, pcm16, resampleTo, vadInit, vadStep } from "./chat-helpers.js";
+import { FETCH_MS, placeIn } from "./as-said.js";
 
 export const LINE_OUT_RATE = 24000;
 /** So much of her voice is there before it begins; on a mobile network, or once it has run dry, the second. */
@@ -28,14 +30,14 @@ const PIECE_MS = 100;              // at most, in one frame
 
 export class HerVoice {
   /** ``ctx``: () → the AudioContext the microphone runs in, so that her echo is cancelled.
-   *  ``onQuiet``: the last of it has been played. */
-  constructor({ctx, onQuiet = () => {}, mobile = false}) {
-    Object.assign(this, {ctx, onQuiet, needed: LINE_START_MS[mobile ? 1 : 0]});
+   *  ``onQuiet``: the last of it has been played. ``onStop``: it is going to be thrown away. */
+  constructor({ctx, onQuiet = () => {}, onStop = () => {}, mobile = false}) {
+    Object.assign(this, {ctx, onQuiet, onStop, needed: LINE_START_MS[mobile ? 1 : 0]});
     this._drop();
   }
 
   _drop() {
-    Object.assign(this, {waiting: [], waitingMs: 0, until: 0, playing: [], last: 0, pos: 0, out: null, dryAt: 0});
+    Object.assign(this, {waiting: [], waitingMs: 0, until: 0, playing: [], last: 0, pos: 0, out: null, dryAt: 0, piece: null});
     clearTimeout(this._patience);
     clearTimeout(this._quiet);
     this._patience = this._quiet = 0;
@@ -47,13 +49,24 @@ export class HerVoice {
     return this.waiting.length > 0 || !!ctx && this.until > ctx.currentTime;
   }
 
+  /** What is added from here on is a piece of its own. ``heard()``: how much of it has been played, in ms; null: it hasn't
+   *  begun. Counted from what really came out: a gap in the middle doesn't count, nor what is still on its way to the ear. */
+  mark() {
+    const piece = this.piece = {spans: []};
+    return {heard: () => {
+      const ctx = this.ctx(), at = ctx ? ctx.currentTime - (ctx.outputLatency || 0) : 0;
+      if (!ctx || !piece.spans.length || at < piece.spans[0][0]) return null;
+      return piece.spans.reduce((ms, [from, long]) => ms + Math.max(0, Math.min(at - from, long)) * 1000, 0);
+    }};
+  }
+
   /** 16-bit mono, LINE_OUT_RATE. */
   add(bytes) {
     const ctx = this.ctx();
     if (!ctx) return;
     const x = this._toRate(new Int16Array(bytes, 0, bytes.byteLength >> 1), ctx.sampleRate);
     if (!x.length) return;
-    this.waiting.push(x);
+    this.waiting.push([x, this.piece]);
     this.waitingMs += x.length / ctx.sampleRate * 1000;
     if (this.until && this.until <= ctx.currentTime) {       // it ran dry in the middle: a line that needs more in hand
       if (ctx.currentTime - this.until < LINE_PATIENCE_MS / 1000) this.needed = LINE_START_MS[1];
@@ -65,6 +78,7 @@ export class HerVoice {
 
   /** Away with what hasn't been played. What is added afterwards is new. */
   stop() {
+    this.onStop();
     const {out, playing} = this, ctx = this.ctx();
     this._drop();
     if (!out || !ctx) return;
@@ -95,7 +109,7 @@ export class HerVoice {
     if (!this.out) { this.out = ctx.createGain(); this.out.connect(ctx.destination); }
     // On whole samples, one piece begins where the last one ended.
     let at = this.until ? Math.round(this.until * ctx.sampleRate) : Math.ceil((ctx.currentTime + 0.005) * ctx.sampleRate);
-    for (const x of this.waiting) {
+    for (const [x, piece] of this.waiting) {
       const buf = ctx.createBuffer(1, x.length, ctx.sampleRate), src = ctx.createBufferSource();
       buf.getChannelData(0).set(x);
       src.buffer = buf;
@@ -103,6 +117,7 @@ export class HerVoice {
       src.onended = () => { this.playing = this.playing.filter(p => p !== src); };
       src.start(at / ctx.sampleRate);
       this.playing.push(src);
+      if (piece) piece.spans.push([at / ctx.sampleRate, x.length / ctx.sampleRate]);
       at += x.length;
     }
     this.waiting = [];
@@ -119,13 +134,111 @@ export class HerVoice {
   }
 }
 
+const ink = (s) => s.replace(/\s+/g, "");
+const letters = (s) => s.replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 20);
+/** Is it another text altogether ("I've written it in the chat"), or only without the marks (**bold**)? */
+const another = (written, said) => { const w = letters(written), s = letters(said); return !w.startsWith(s) && !s.startsWith(w); };
+
+/** Her words, when they are heard. The server says in front of each piece of sound what is on the screen for it
+ *  (``words``), in which message, and when each word is said. */
+export class HerWords {
+  /** ``told``: () → the page's AsSaid. ``open(id, text)``: the message with this id as AsSaid knows it, or null if it isn't
+   *  one, or stands there already. ``frame``: requestAnimationFrame. */
+  constructor({voice, told, open, frame = f => requestAnimationFrame(f)}) {
+    Object.assign(this, {voice, told, open, frame, texts: new Map(), pieces: new Map(), queue: [], _on: false});
+  }
+
+  coming(w) {
+    const sound = this.voice.mark(), id = String(w.id || ""), at = Array.isArray(w.at) ? w.at.map(Number) : [];
+    let x = this.texts.get(id), p = this.pieces.get(w.n);
+    if (!x) { this._forget(); this.texts.set(id, x = {text: "", t: null}); }
+    if (!p) {
+      const text = String(w.text || ""), gap = x.text && !/\s$/.test(x.text) && !/^\s/.test(text) ? " " : "";
+      p = {id, from: x.text.length, to: x.text.length + gap.length + text.length, part: null};
+      x.text += gap + text;
+      this.pieces.set(w.n, p);
+    }
+    if (!x.t || x.t.whole) { x.t = this.open(id, x.text.slice(0, p.to), p.from); p.part = null; }
+    if (!x.t) return;                          // a greeting, "still looking"; or it stands there already
+    const {t} = x, told = this.told();
+    t.cut = false;
+    if (!t.row && !t.held) told.retext(t, x.text);
+    else if (another(t.text, x.text)) { told.release(t.key); return; }       // nothing to wait for
+    if (!p.part || p.part.t !== t) told.shown(p.part = told.add(t, placeIn(t.text, x.text, p.to)));
+    this._finished(x);
+    this.queue.push({part: p.part, at, heard: sound.heard, begun: false, waits: false});
+    this._run();
+  }
+
+  /** The message is there as it is stored. */
+  stored(t) {
+    for (const x of this.texts.values()) if (x.t === t) this._finished(x);
+  }
+  // It is over when all of it was told, or if it is written with marks that she doesn't say. What is left (a link nobody
+  // reads out) comes when it stays quiet (``hold``).
+  _finished({t, text}) {
+    const all = ink(t.text), said = ink(text);
+    if (t.row && another(t.text, text)) this.told().release(t.key);
+    else if (t.row && (said.length >= all.length || !all.startsWith(said))) this.told().write(t, t.text, true);
+  }
+  /** Is something of it still going to be heard? */
+  busy(t) { return t.cut || this.queue.some(p => p.part.t === t); }
+
+  /** She was silenced: what stands there is what was heard. If she says it after all, it is told again. */
+  hush() {
+    const told = this.told();
+    this.queue = [];
+    if (!told) return;
+    told.hush();
+    for (const {t} of this.texts.values()) {
+      if (!t || t.whole) continue;
+      if (!t.final) t.cut = true;
+      if (!t.waiting) t.stopped = false;       // all that was told of it was heard
+    }
+  }
+
+  _forget() {                                  // it may be on for hours
+    if (this.texts.size < 20) return;
+    const [old] = this.texts.keys();
+    this.texts.delete(old);
+    for (const [n, p] of this.pieces) if (p.id === old) this.pieces.delete(n);
+  }
+
+  _run() {
+    if (this._on) return;
+    this._on = true;
+    const tick = () => {
+      this.look();
+      this._on = this.queue.length > 0;
+      if (this._on) this.frame(tick);
+    };
+    tick();
+  }
+
+  look() {
+    const told = this.told();
+    for (let p; (p = this.queue[0]);) {
+      const next = this.queue.length > 1 && this.queue[1].heard() != null, ms = p.heard();
+      if (!p.begun && (next || ms != null)) {
+        p.begun = true;
+        told.begin(p.part, {get currentTime() { return (p.heard() || 0) / 1000; }}, p.at);
+      }
+      // Its last word may still sound, but there is nothing left to show.
+      if (next || p.begun && ms >= (p.at.at(-1) || 0)) { told.end(p.part); this.queue.shift(); continue; }
+      if (!p.begun && !p.waits) { p.waits = true; told.wait(p.part); }
+      return;
+    }
+  }
+}
+
 export class EngineLine {
   /** ``url``: of the socket, without the scheme's difference: /api/voice/conversation is asked by GET whether it is on.
    *  ``voice``: a HerVoice. ``onChange``: what there is to see has changed. ``onOver(why)``. ``onHeard(text, state)``: what he is
-   *  saying, so far. ``onSignedOut``. */
-  constructor({url, voice, onChange = () => {}, onOver = () => {}, onHeard = () => {}, onSignedOut = () => {},
+   *  saying, so far. ``onWords(m)``: what she says with the sound that comes next. ``onAnew``: the old conversation couldn't
+   *  be gone on with, this is another. ``onSignedOut``. */
+  constructor({url, voice, onChange = () => {}, onOver = () => {}, onHeard = () => {}, onWords = () => {}, onAnew = () => {}, onSignedOut = () => {},
                now = () => performance.now(), socket = u => new WebSocket(u), ask = lineIsOn}) {
-    Object.assign(this, {url, voice, onChange, onOver, onHeard, onSignedOut, now, socket, ask});
+    Object.assign(this, {url, voice, onChange, onOver, onHeard, onWords, onAnew, onSignedOut, now, socket, ask});
     Object.assign(this, {id: "", state: "", ready: false, over: "", tries: 0, resumeMs: 0, downAt: 0, stood: false, muted: false, taken: false,
       echoes: false, mayBeStill: false, ws: null});
     this._quietAgain();
@@ -178,7 +291,7 @@ export class EngineLine {
     try { m = JSON.parse(data); } catch { return; }
     if (m.type === "ready") {
       clearTimeout(this._late);
-      if (m.id !== this.id) this.state = "listening";
+      if (m.id !== this.id) { this.state = "listening"; if (this.stood) this.onAnew(); }
       Object.assign(this, {id: m.id, resumeMs: (m.resume_s || 0) * 1000, mayBeStill: m.still === true, ready: true, stood: true, readyAt: this.now()});
       this._quietAgain();
       if (this.muted) this._say({type: "mute", on: true});     // a new line knows nothing of it
@@ -186,6 +299,7 @@ export class EngineLine {
     } else if (m.type === "stop") this.voice.stop();
     else if (m.type === "state") { this.state = String(m.state); this.tries = 0; }
     else if (m.type === "heard") { this.onHeard(String(m.text || ""), String(m.state || "")); return; }
+    else if (m.type === "words") { if (!this.taken) this.onWords(m); return; }
     else if (m.type === "over") { this._told(String(m.why || "error")); return; }
     else return;
     this.onChange();
@@ -332,6 +446,22 @@ export function talkOnLine(el, c, held = null) {
   const line = held && !held.over ? held : new EngineLine({url: url.href, socket: () => new WebSocket(wsUrl),
     voice: new HerVoice({mobile, ctx: () => ctx, onQuiet: () => line.onChange()})});
   line.voice.ctx = () => ctx;
+  if (!line.words) {
+    line.words = new HerWords({voice: line.voice, told: () => el._told, open: (id, text, from) => el._lineSays(id, text, from)});
+    line.voice.onStop = () => line.words.hush();
+  }
+  line.onWords = (m) => { if (el._conv === c) line.words.coming(m); };
+  line.onAnew = () => { if (el._conv === c) el._lineOver(); };
+  // A message that is there, and she hasn't said all of it. Will she? If it stays quiet, it needn't wait for her.
+  line.hold = (t) => {
+    let since = performance.now();
+    const look = () => {
+      if (t.whole || el._told.get(t.key) !== t) return;
+      if (line.voice.speaking || line.words.busy(t) || line.ready && line.state === "speaking") since = performance.now();
+      if (performance.now() - since >= FETCH_MS) el._told.release(t.key); else setTimeout(look, 250);
+    };
+    look();
+  };
   line.onChange = () => { if (el._conv === c) el._convPaint(); };
   line.onSignedOut = () => { if (el._conv === c) el._convStop(""); el._authCheck({force: true}); };
   line.onHeard = (text, state) => {

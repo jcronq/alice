@@ -16,7 +16,7 @@ server's isn't switched on for. This table says what is the same, taken from the
 | listening sounds | same sounds and rules, run in the page | same | missing | same | same |
 | still looking | different: after 8 quiet seconds, then 20, 40, every 60 | same: after 3.5 and 9 s, then 20, 40, 60, 60 | missing (PR 4 there adds the page's) | same | same |
 | his words as he speaks | same | same | same | missing: when he has finished | – |
-| Her words as she speaks them | missing: the text is there before the voice | missing | different: evenly, not with the voice | different: evenly | – |
+| her words as she speaks them | same | same | different: evenly, not with the voice | different: evenly | – |
 | Clearing the screen afterwards | – (it is the chat) | – | when the next one begins | when the next one begins | – |
 | states | different: also "take your time" in his pauses | same | same, without "waiting" | same | – |
 | a tap quiets her | same | same | different: it ends the conversation | same | – |
@@ -43,7 +43,7 @@ server's isn't switched on for. This table says what is the same, taken from the
 | listening sounds | `_convSounds`, `listening-sounds.js` | – | the same file, in `turn_driver.mjs`; `Conversation._listening_sounds` |
 | still looking | `_convLooking`, `_convStill`; `chat-helpers.js` `STILL_MS` | – | `calls/session.py` `FILL_AFTER_S`, `_mind`; `phrases.py` `FILLERS` |
 | his words as he speaks | `_convBubble` | `Talk.said` | `conversation/talk.py` `_they_say`; page: `conversation-line.js` `onHeard` |
-| Her words | `_scheduleDraftPaint` | `Reveal.swift`, `App/Words.swift` | – (being built: a `words` frame) |
+| her words as she speaks them | `as-said.js`, `_asSaid` | `Reveal.swift`, `App/Words.swift` | `calls/answer.py` `words`, `ClientAudio.show`; page: `HerWords`, `_lineSays` ([more](words_as_spoken.md)) |
 | mute | `_convSetMuted` | – | `conversation/door.py` `mute`, `ClientAudio.feed` |
 | playing files | – | – | `backend/playing/`; `ClientAudio.file_play` |
 | his and her sound | `voice.py` `transcribe_file`, `_keep_hers` | the same two | `calls/keep.py` `Keep`. All of them ask `kept_audio.may` |
