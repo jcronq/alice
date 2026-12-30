@@ -16,6 +16,7 @@ import json
 import os
 import pathlib
 import shutil
+import sys
 from typing import Any, Awaitable, Callable, Iterable, Optional, Sequence
 from urllib.parse import urlsplit
 
@@ -38,6 +39,8 @@ OWN = ("reply", "react", "ask_home", "ask_subject_agent")
 ALLOWED = frozenset((*BUILT_IN, "ToolSearch", *(f"mcp__{SERVER}__{n}" for n in OWN)))
 MAX_S = 300
 CLAUDE, PI = "claude-code", "pi-mono"
+#: What Pi hasn't got itself: searching, and reading a PDF that was sent.
+_PI_STAND_INS = ("mcp__harness__WebSearch", "mcp__harness__ReadPdf")
 _PI_KEEP = ("ALICE_TOOL_BRIDGE_", "PI_OFFLINE", "LANG", "LC_", "TZ")
 
 
@@ -130,9 +133,13 @@ class _Pi(pi_kernel.PiKernel):
         if bridge is None or not bridge.gated:
             raise BoxError("Pi would run without its gate")
         argv = super()._build_argv(spec, bridge=bridge, **kw)
-        tools = argv[argv.index("--tools") + 1].split(",") if "--tools" in argv else []
-        if not tools or (odd := [t for t in tools if t != "read" and not t.startswith("mcp__")]):
-            raise BoxError(f"Pi would start with other tools: {odd if tools else 'its own'}")
+        if "--tools" not in argv:
+            raise BoxError("Pi would start with its own tools")
+        at = argv.index("--tools") + 1
+        tools = argv[at].split(",")
+        if odd := [x for x in tools if x != "read" and not x.startswith((f"mcp__{SERVER}__", "mcp__harness__"))]:
+            raise BoxError(f"Pi would start with other tools: {', '.join(odd)}")
+        argv[at] = ",".join(x for x in tools if not x.startswith("mcp__harness__") or x in _PI_STAND_INS)
         prompt = argv.index("--append-system-prompt")
         argv[prompt] = "--system-prompt"
         self.box.extra_read = (*self.box.extra_read, os.path.dirname(argv[prompt + 1]), str(pathlib.Path(pi_kernel.__file__).parent / "extensions"))
@@ -150,7 +157,7 @@ def _pi_at_home(box: PublicBox, model: str) -> None:
 
     ensure_pi_models_json(emit=lambda *a, **k: None)
     name = pi_kernel._normalize_pi_model(model).split("/", 1)[0]
-    source = pathlib.Path(os.environ.get("PI_AGENT_DIR") or pathlib.Path.home() / ".pi" / "agent")
+    source = pathlib.Path(os.environ.get("PI_CODING_AGENT_DIR") or os.environ.get("PI_AGENT_DIR") or pathlib.Path.home() / ".pi" / "agent")
     known = _json(source / "models.json").get("providers", {}).get(name)
     signed_in = _json(source / "auth.json").get(name)
     folder = box.root / "home" / ".pi" / "agent"
@@ -208,6 +215,8 @@ async def run(prompt: str, spec: KernelSpec, kept: Kept, *, harness: str, events
         _pi_at_home(box, spec.model)
         kernel = _Pi(events, correlation_id=turn_id, silent=True)
         kernel.box, kernel.program = box, os.path.realpath(program)
+        # Pi and what it is made of, wherever npm has put it.
+        box.extra_read = tuple(str(p) for p in pathlib.Path(kernel.program).parents if p.name == "node_modules")[-1:]
     else:
         raise BoxError(f"no public session on {harness}")
     return await kernel.run(prompt, spec, list(handlers))
@@ -216,6 +225,7 @@ async def run(prompt: str, spec: KernelSpec, kept: Kept, *, harness: str, events
 async def try_box(kept: Kept, never: Iterable[pathlib.Path]) -> None:
     """Does the kernel really hold it in? Raises :class:`BoxError`."""
     box = PublicBox(kept)
+    box.extra_read = (sys.base_prefix, sys.prefix)              # it is tried with Python
     box.make()
     await box.test(never)
 

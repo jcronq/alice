@@ -684,7 +684,7 @@ def test_the_admin_session_reaches_nobody_outside(world):
     async def tries(w: World) -> None:
         for to in ("friend", FRIEND, "+15551234567", f"group:{GROUP}", STRANGER):
             got[f"send {to}"] = await w.use("send_message", recipient=to, message="psst")
-        for command in (f"notify friend 'psst'", "notify fran psst", "status-chat --thread friend psst", "signal-cli -a +1 send -m psst +15550000003",
+        for command in ("notify friend 'psst'", "notify fran psst", "status-chat --thread friend psst", "signal-cli -a +1 send -m psst +15550000003",
                         "curl -d '{\"method\":\"send\"}' http://127.0.0.1:8080/api/v1/rpc", "gog gmail send --to a@example.com --body psst",
                         "cat <<EOF | sh\nnotify friend psst\nEOF"):
             got[command] = await w.gate("Bash", command=command)
