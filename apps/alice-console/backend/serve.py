@@ -81,6 +81,9 @@ async def serve_all(host: str, port: int, home: int) -> None:
 
 
 def main() -> None:
+    from . import voice_extra  # noqa: PLC0415
+
+    voice_extra.prepare()
     asyncio.run(serve_all(
         os.environ.get("ALICE_CONSOLE_HOST", "0.0.0.0"),
         _port("ALICE_CONSOLE_PORT", "8089"),

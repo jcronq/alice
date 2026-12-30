@@ -145,7 +145,7 @@ def page(html: str) -> str:
         html = html.replace(old, new)
     hidden = " ".join(sorted(set(ROUTES) - PARTS))
     html = html.replace("<html ", f'<html data-home="1" data-off="{hidden}" ', 1)
-    return html.replace("</head>", '<link rel="stylesheet" href="/home.css">\n<script src="/home.js"></script>\n</head>', 1)
+    return html.replace("</head>", '<link rel="stylesheet" href="/home.css">\n<script src="/home.js"></script>\n<script src="/voice_extra.js"></script>\n</head>', 1)
 
 
 # ─── is there a newer release ────────────────────────────────────────
