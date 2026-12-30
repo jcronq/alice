@@ -277,6 +277,26 @@ def test_each_sign_that_it_isnt_them_alone(house, change):
     assert w.got[0].startswith("Not moved") and not w.line.to(OWNER)
 
 
+@pytest.mark.parametrize("front, may", [("", True), ("voice_mode: table\nspeaker: owner\n", False), ("input: voice\nspeaker: owner\n", False), ("chat_thread: friend\n", False),
+                                        ("chat_thread: partner\n", False)])
+def test_in_the_app(house, front, may):
+    """Typed there it counts, and the yes is on Signal. Spoken it doesn't: a voice can be mistaken."""
+    w = house("off")
+    status = w.d.cfg.mind_dir / "inner" / "status"
+    status.mkdir()
+    w.d.turn_runner._chat_status_dir = status
+    path = w.d.cfg.mind_dir / "inner" / "surface" / "chat.md"
+    path.write_text(f"---\ntype: status-chat\n{front}message_at: 2030-01-01T00:00:00\n---\nnew message:\nthat may go to friends")
+
+    async def day():
+        w.home = [lets()]
+        await w.handle(SurfaceEvent(path=path))
+        assert len(w.got) == 1 and ("Nothing has moved yet" in w.got[0]) is may, w.got
+        await w.says(OWNER, "yes")
+    go(day())
+    assert rings(w)[MINE] == ("friends" if may else "personal")
+
+
 def test_jobs_have_no_tool_for_it_and_without_marks_nobody_has(house, cfg):
     w = house()
     assert "mcp__alice__let_out" in w.d.custom_tool_names

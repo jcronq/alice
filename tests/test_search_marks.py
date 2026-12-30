@@ -60,7 +60,7 @@ def test_what_is_shown_can_be_read_and_what_isnt_theirs_stays_out(tmp_path):
     assert hit.lines[0] == "The boat is painted blue and lies in the barn." and not any(">" in x or "[!told]" in x for x in hit.lines)
     assert found(root, db, "lamps stand", Sight(("x",), ring=lambda p: "public")) == [], "none of it is public"
     outside = found(root, db, "boat barn", Sight(("x",), ring=lambda p: "friends"))
-    assert "went offline" not in json.dumps(outside) and "blue" in json.dumps(outside)
+    assert "red tiles" not in json.dumps(outside) and "blue" in json.dumps(outside)
 
 
 def test_a_page_about_the_marks_is_still_found(tmp_path):

@@ -293,7 +293,8 @@ def refuse_widening(ctx: Any, tool: str, given: Any, cwd: Optional[str] = None) 
         why = refuses(before, after, daily="dailies" in path.parts)
     except (OSError, ValueError):
         return ""
-    return f"Blocked: {why}. Only whoever told it may do that. Keep the lines `of`, `ring` and `between_us`, and each `[!told]` with its `>`, as they are. If they say so themselves, use let_out where you have it." if why else ""
+    asks = " If they say so themselves, use let_out." if getattr(ctx, "moving_out", None) is not None else ""
+    return f"Blocked: {why}. Only whoever told it may do that. Keep the lines `of`, `ring` and `between_us`, and each `[!told]` with its `>`, as they are.{asks}" if why else ""
 
 
 def stamp_written(ctx: Any, hook_input: dict[str, Any], fields: Optional[NoteFields] = None) -> None:
