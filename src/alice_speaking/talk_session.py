@@ -274,7 +274,8 @@ class Talks:
                 return None
             talk.new.clear()
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(talk.new.wait(), LOOK_S)
+                async with asyncio.timeout(LOOK_S):     # not wait_for: in Python 3.11 that can lose a cancellation
+                    await talk.new.wait()
 
     def _is_over(self, talk: Talk) -> bool:
         quiet, minutes = time.monotonic() - talk.last, self._d._calls.minutes
