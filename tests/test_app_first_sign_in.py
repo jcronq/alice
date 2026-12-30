@@ -107,6 +107,7 @@ def test_reset_ends_the_sessions_and_needs_the_computer(app, monkeypatch, capsys
     assert begin(client(), first_run.mint(app)).status_code == 403      # not a reset code
     assert first_run.main(["code", "--reset"]) == 0
     code = capsys.readouterr().out.strip()
+    assert client().get("/").headers["location"] == "/welcome"
     assert begin(client(), code, password="another long password").status_code == 200
     assert old.get("/api/me").status_code == 401
     assert not app.with_name("passkeys.json").exists()

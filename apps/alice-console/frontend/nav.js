@@ -265,7 +265,9 @@
   let renderedPages = false;
   // Re-render only when the list really changed, so an open More menu /
   // phone sheet isn't replaced (and closed) every poll.
+  const noPages = (document.documentElement.dataset.off || "").split(" ").includes("pages");   // backend/parts.py
   async function loadPages() {
+    if (noPages) return;
     let next, asked = doneShown, nextReviews;
     try { ({ pages: next, reviews: nextReviews } = await getJSON(`/api/nav/pages?done=${asked}`)); }
     catch { if (!renderedPages) renderPageNav(); return; }  // keep the last list on a blip
