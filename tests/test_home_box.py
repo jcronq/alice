@@ -532,6 +532,12 @@ def test_the_daemons_own_tools_are_no_way_out(boxed, tmp_path):
             assert "Not done" in await m.use(tool, command="id", prompt="x")
         for url in ("http://example.org", "https://192.168.1.1/x", "https://printer.local/", "https://localhost/"):
             assert "Not done" in await m.use("WebFetch", url=url, prompt="x")
+        (mind / "memory").mkdir(exist_ok=True)
+        (mind / "memory" / "fine.md").write_text("fine")
+        (mind / "memory" / "led.md").symlink_to(os.environ["HOME"] + "/.ssh/id")
+        assert "fine" in await w.use("read_memory", pattern="fine.md")
+        for pattern in ("../../home/.ssh/id", "../config/people/people.yaml", "led.md", "../../home/.ssh/*", "memory/../../home/.ssh/id"):
+            assert "no match" in await w.use("read_memory", pattern=pattern), pattern
         # A file goes out only if the box can open it.
         assert "can't be sent" in await w.use("send_message", recipient="self", message="here", attachments=[os.environ["HOME"] + "/.ssh/id"])
         await m.sh(f"ln -s {os.environ['HOME']}/.ssh/id innocent.txt; echo fine > good.txt")
@@ -877,10 +883,12 @@ def test_when():
             when(bad, now)
 
 
+@needs_box
 def test_a_console_turn_is_answered_through_the_hatch(boxed, monkeypatch):
     w = boxed()
     posted: list[Any] = []
-    monkeypatch.setattr("status_site.cli.post_in_thread", lambda folder, thread, text, reply=False: posted.append((thread, text)))
+    monkeypatch.setattr("status_site.cli.post_in_thread", lambda folder, thread, text, reply=False, record=None: posted.append((thread, text, len((record or {}).get("files", ())))))
+    monkeypatch.setenv("STATUS_UPLOAD_DIR", str(w.d.cfg.state_dir / "uploads"))
     w.d.turn_runner.chat_status_dir.mkdir(parents=True, exist_ok=True) if w.d.turn_runner.chat_status_dir else None
     surface = w.d._surface_watcher.surface_dir / "2030-01-01-status-chat.md"
     surface.parent.mkdir(parents=True, exist_ok=True)
@@ -888,13 +896,15 @@ def test_a_console_turn_is_answered_through_the_hatch(boxed, monkeypatch):
 
     async def answers(m: Model) -> None:
         assert m.room.whose.thread == "partner"
-        assert (await w.d.home_box.use(m.room.grant, "answer", {"text": "Hello Pat."}))[0]
+        assert "It is in their chat" in await m.sh("echo a > a.txt; echo b > b.txt; hatch answer 'Hello Pat.' --file a.txt --file $WORK/b.txt")
+        await m.sh(f"ln -s {os.environ['HOME']}/.ssh/id c.txt")
+        assert "can't be sent" in await m.sh("hatch answer 'And this.' --file c.txt")
 
     async def day() -> None:
         w.hers = [answers]
         await w.handle(SurfaceEvent(path=surface))
     go(day())
-    assert posted == [("partner", "Hello Pat.")]
+    assert posted == [("partner", "Hello Pat.", 2)]
 
 
 def test_somebody_elses_turn_never_has_more(boxed):

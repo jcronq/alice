@@ -36,6 +36,8 @@ class Grant:
     daemon: Any = None
     #: Whose what is noted here is.
     noted: Any = None
+    #: The closed room it belongs to: what goes out of it is opened there.
+    room: Any = None
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     used: list[float] = field(default_factory=list)
 

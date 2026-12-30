@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 from urllib.parse import urlsplit
 
-from alice_subject.box import _LAUNCH, _SYSTEM, BoxError, claude
+from alice_subject.box import _FROM_HOME, _LAUNCH, _SYSTEM, BoxError, claude
 
 HERE = pathlib.Path(__file__).resolve().parent
 _SRC = HERE.parents[1]
@@ -60,12 +60,15 @@ class Place:
     def __post_init__(self) -> None:
         self.box, self.kept = self.base / "box", self.base / "kept"
         self.work, self.home, self.tmp, self.jobs = (self.box / n for n in ("work", "home", "tmp", "jobs"))
-        self.sent, self.notes, self.out = (self.box / n for n in ("sent", "notes", "out"))
+        self.sent, self.notes, self.out, self.bin = (self.box / n for n in ("sent", "notes", "out", "bin"))
         self.seen, self.run, self.harness_tmp = (self.kept / n for n in ("seen", "run", "tmp"))
 
     def make(self) -> None:
-        for folder in (self.work, self.home, self.tmp, self.jobs, self.sent, self.notes, self.out, self.seen, self.run, self.harness_tmp):
+        for folder in (self.work, self.home, self.tmp, self.jobs, self.sent, self.notes, self.out, self.bin, self.seen, self.run, self.harness_tmp):
             folder.mkdir(parents=True, exist_ok=True)
+        for name in _FROM_HOME:
+            if found := shutil.which(name):
+                _link(self.bin / name, pathlib.Path(os.path.realpath(found)))
         for folder in (self.base, self.box, self.kept):
             folder.chmod(0o700)
 
@@ -101,11 +104,11 @@ class Turn:
     def _inner(self) -> dict[str, Any]:
         p = self.place
         write = [self.work, p.home, p.tmp] if self.job else [p.work, p.home, p.tmp, p.jobs]
-        read = [*_SYSTEM, *map(str, (p.work, p.jobs, p.sent, p.notes, p.out)), str(HERE / "client"), str(HERE / "box_files.py"), *self.read]
+        read = [*_SYSTEM, *map(str, (p.work, p.jobs, p.sent, p.notes, p.out, p.bin)), *(os.path.realpath(x) for x in p.bin.glob("*")), str(HERE / "client"), str(HERE / "box_files.py"), *self.read]
         return {
             "cwd": str(self.work), "write": [str(x) for x in write], "read": read, "ports": sorted(self.ports), "file_bytes": FILE_BYTES,
             "env": {
-                "PATH": f"{HERE / 'client'}:/usr/local/bin:/usr/bin:/bin", "HOME": str(p.home), "TMPDIR": str(p.tmp), "TERM": "dumb",
+                "PATH": f"{HERE / 'client'}:{p.bin}:/usr/local/bin:/usr/bin:/bin", "HOME": str(p.home), "TMPDIR": str(p.tmp), "TERM": "dumb",
                 "LANG": os.environ.get("LANG") or "C.UTF-8", "TZ": os.environ.get("TZ") or "", "PWD": str(self.work), "SHELL": "/bin/bash",
                 "WORK": str(self.work), "SENT": str(p.sent), "NOTES": str(p.notes), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
                 "PYTHONDONTWRITEBYTECODE": "1", "NODE_USE_ENV_PROXY": "1", "NO_UPDATE_NOTIFIER": "1", **self.env,

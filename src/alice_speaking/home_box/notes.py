@@ -28,8 +28,8 @@ def _known(sight: Sight, fields: NoteFields | None) -> bool:
     return fields is not None and bool(sight.readers) and sight.may(fields)
 
 
-def _seen(path: pathlib.Path, rel: pathlib.PurePath, sight: Sight) -> str | None:
-    text = path.read_text(encoding="utf-8")
+def _seen(path: str, name: str, sight: Sight) -> str | None:
+    text, rel = pathlib.Path(path).read_text(encoding="utf-8"), pathlib.PurePath(name)
     if rel.name == "events.jsonl":
         return "".join(f"{line}\n" for line in text.split("\n") if line and _known(sight, _event_fields(line))) or None
     if "dailies" in rel.parts:
@@ -38,16 +38,21 @@ def _seen(path: pathlib.Path, rel: pathlib.PurePath, sight: Sight) -> str | None
     return text if _known(sight, whose(split_frontmatter(text)[0])) else None
 
 
-def _notes(mind: pathlib.Path) -> Iterator[tuple[pathlib.Path, pathlib.PurePath]]:
-    vault = mind / VAULT
-    for folder, folders, names in os.walk(vault):                # links to folders aren't followed
-        folders[:] = [d for d in folders if not d.startswith(".")]
-        for name in names:
-            path = pathlib.Path(folder, name)
-            if name.endswith(".md") and not name.startswith(".") and not path.is_symlink():
-                yield path, path.relative_to(vault)
+def _notes(mind: pathlib.Path) -> Iterator[tuple[str, str, os.stat_result]]:
+    """Path, name in the view, and its state. Thousands of them before each turn, so without a path object for each."""
+    left = [(str(mind / VAULT), "")]
+    while left:
+        folder, below = left.pop()
+        with os.scandir(folder) as entries:
+            for e in entries:
+                if e.name.startswith("."):
+                    continue
+                if e.is_dir(follow_symlinks=False):              # links aren't followed
+                    left.append((e.path, f"{below}{e.name}/"))
+                elif e.name.endswith(".md") and e.is_file(follow_symlinks=False):
+                    yield e.path, below + e.name, e.stat(follow_symlinks=False)
     if (events := mind / EVENTS).is_file():
-        yield events, pathlib.PurePath("events.jsonl")
+        yield str(events), "events.jsonl", events.stat()
 
 
 def bring_up_to_date(mind: pathlib.Path, view: pathlib.Path, kept: pathlib.Path, sight: Sight) -> int:
@@ -61,13 +66,14 @@ def bring_up_to_date(mind: pathlib.Path, view: pathlib.Path, kept: pathlib.Path,
         old = {}
     before: dict[str, Any] = old["notes"] if old.get("who") == who else {}
     now: dict[str, list[Any]] = {}
-    for path, rel in _notes(mind):
+    changed = not before
+    for path, rel, st in _notes(mind) if (mind / VAULT).is_dir() else ():
         try:
-            st = path.stat()
             stamp = [st.st_mtime_ns, st.st_size, st.st_ino]
-            if (was := before.get(str(rel))) is not None and was[0] == stamp:
-                now[str(rel)] = was
+            if (was := before.get(rel)) is not None and was[0] == stamp:
+                now[rel] = was
                 continue
+            changed = True
             text = _seen(path, rel, sight)
         except (OSError, ValueError) as exc:                      # can't be told: not in it
             log.debug("a note isn't in the view: %s", type(exc).__name__)
@@ -78,8 +84,10 @@ def bring_up_to_date(mind: pathlib.Path, view: pathlib.Path, kept: pathlib.Path,
             tmp = there.with_name(f".{there.name}.new")
             tmp.write_text(text, encoding="utf-8")
             os.replace(tmp, there)
-        now[str(rel)] = [stamp, text is not None]
+        now[rel] = [stamp, text is not None]
     keep = {rel for rel, (_, shown) in now.items() if shown}
+    if not changed and len(now) == len(before):
+        return len(keep)
     for folder, _folders, names in os.walk(view, topdown=False):
         for name in names:
             path = pathlib.Path(folder, name)

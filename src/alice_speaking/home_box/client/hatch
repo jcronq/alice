@@ -38,7 +38,8 @@ def main(argv):
         word = words.pop(0)
         if word.startswith("--") and word[2:].split("=")[0] in {p["name"] for p in step["params"]}:
             name, eq, value = word[2:].partition("=")
-            args[name] = value if eq else words.pop(0) if words else ""
+            value = value if eq else words.pop(0) if words else ""
+            args[name] = f"{args[name]}\n{value}" if name in args else value
         else:
             free = [n for n in bare if n not in args]
             if not free:

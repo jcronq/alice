@@ -262,7 +262,7 @@ async def _stop_job(c: Call) -> str:
 async def _answer(c: Call) -> str:
     if not (text := c.text("text")):
         raise No("there is no text")
-    return await c.box.answer(c.grant, text)
+    return await c.box.answer(c.grant, text, [f for f in c.text("file").split("\n") if f])
 
 
 async def _ask_owner(c: Call) -> str:
@@ -319,7 +319,7 @@ STEPS: dict[str, Step] = {s.name: s for s in (
     Step("book", "books.ask", "look a book up", _media(lambda d, who, c: d.find_book(who, c.text("title"), c.text("author"))), ("title", "author"), there=_desk),
     Step("book-send", "books.ask", "send them one by the id from `book`", _media(lambda d, who, c: d.send_book(who, c.text("id"))), ("id",), there=_desk),
     Step("stop-job", "jobs.start", "end a job of theirs", _stop_job, ("handle",)),
-    Step("answer", "chat.talk", "answer in their console chat, where this turn came from", _answer, ("text",),
+    Step("answer", "chat.talk", "answer in their console chat, where this turn came from; --file as often as there are files", _answer, ("text",), ("file",),
          there=lambda b, g: bool(g.whose.thread) and not g.job),
     Step("ask-owner", "server.ask", "for the server or the code: the owner sees these exact words, and his yes starts it", _ask_owner, ("title", "text")),
 )}

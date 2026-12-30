@@ -113,9 +113,9 @@ Who the owner is can't be changed there.
   `speaking.other_people.allow` counts while the record isn't `on`; then the role `messenger` takes its place.
   Another Alice who is let in isn't held by the lock; what she may do stands in `a2a-peers.yaml`.
 - A home admin's turn isn't somebody else's turn, so nothing stops a command in it, though `server.run` isn't theirs by the
-  record. She needs the shell for ordinary things in the house. To be decided before `on`.
-- `may` says `needs a yes` for something big that came by voice, on a call or by e-mail, but the tools of a home admin's own turn don't
-  ask it yet: such a turn has all its tools, as today. New places that ask `may` (a subject agent) are held to it.
+  record, unless `speaking.home_admin_box` is `on` ([`home_admin_box.md`](home_admin_box.md)). Then each tool in it asks `may`, and the shell is in a closed room.
+- `may` says `needs a yes` for something big that came by voice, on a call or by e-mail. Without that box the tools of a home admin's own turn don't
+  ask it: such a turn has all its tools.
 - A stranger's voice at the owner's own console still counts as the owner's for tools.
 - Which pages of the console a household account reaches (`HOUSEHOLD_ROUTES`), their keys and passwords.
 - An A2A peer's key, scope, limit and filter (`a2a-peers.yaml`); only the id that comes out of it is looked up here.

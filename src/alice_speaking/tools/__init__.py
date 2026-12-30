@@ -135,6 +135,7 @@ def build(
     is_private: search_notes.IsPrivate = lambda: False,
     notes_found: Callable[[Iterable[str]], None] = lambda paths: None,
     sight: Callable[[], Sight] = closed,
+    held: Callable[[], bool] = lambda: False,
     place_call: Optional[calls.PlaceCall] = None,
     hang_up: Optional[calls.HangUp] = None,
     learn_voice: Optional[calls.LearnVoice] = None,
@@ -175,7 +176,7 @@ def build(
     tool_list: list[Any] = [
         *inner.build(cfg, personae=personae, note_principal=note_principal, note_fields=note_fields,
                      private_note=private_note),
-        *memory.build(cfg, personae=personae, is_private=is_private, sight=sight),
+        *memory.build(cfg, personae=personae, is_private=is_private, sight=sight, held=held),
         *config_tools.build(cfg, personae=personae),
         *fs.build(cfg, personae=personae),
         *deploy.build(cfg, personae=personae),

@@ -243,6 +243,10 @@ in this repo: it is public.
 - Public Alice and the wall (off) — `src/alice_speaking/wall/`, `docs/components/public_alice.md`. Whatever new way out of the daemon there
   is has to ask `Wall.check(transport, address)`; everything through `OutboxRouter` and `SignalRPC` does already. A new tool for public
   sessions goes into `wall/harness.py` (`OWN`) and `wall/public.py`, and nowhere else.
+- The closed room for turns of a home admin who isn't the owner (off) — `src/alice_speaking/home_box/`, `docs/components/home_admin_box.md`.
+  Whatever starts a turn says whose it is (`**home_box.kwargs(ctx, …)` at `_run_turn`; a test looks for it). A new tool of hers goes into
+  `rights.py`, or it doesn't work in such turns; whatever keeps a request for later keeps `whose` with it. Code outside the room never
+  opens a path that somebody in it could have made: `Files` and `Turn.run` do.
 - SM v2 code-worker lane — `src/alice_forge/dispatcher/spawn.py`,
   rules in `src/core/agent_library/agents.py`
 - The pi shadow (pi on the local model answers the owner's messages too,

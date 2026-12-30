@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import json
 import logging
 import os
 import pathlib
@@ -81,6 +82,8 @@ class Room:
     #: ``None``: it can't be built here, so there is no shell and no file.
     turn: Optional[Turn] = None
     files: Optional[Files] = None
+    #: The notes are being brought up to date while the harness starts. The first command waits for it.
+    notes: Optional["asyncio.Task[None]"] = None
     #: The way to the web, with this turn's token.
     through: str = ""
     notice: str = ""
@@ -99,6 +102,8 @@ class Room:
             self.box.told("no box", self.whose, self.name, tool=tool)
             return said("Not done: commands and files don't work in this turn, because the closed room can't be built on this machine at the moment. "
                          "Nothing has happened. Say so if it was needed.")
+        if self.notes is not None:
+            await asyncio.shield(self.notes)
         self.box.look_at_notes(self.view, tool, given)
         if tool in READS:
             changed, why = await self.files.read(given)
@@ -254,14 +259,13 @@ class HomeBox:
         await self.web.open()
         place = self.place(whose)
         grant = self.grants.add(Grant(whose, name, job, view, noted))
-        room = Room(self, whose, name, place, grant, view, job, through=self.web.env(grant.token)["https_proxy"])
+        room = grant.room = Room(self, whose, name, place, grant, view, job, through=self.web.env(grant.token)["https_proxy"])
         try:
             if self._permitted(whose, rights.ROOM) == "" and str(self.daemon._model_config.speaking.harness) in (harness.CLAUDE, harness.PI) and await self._ready():
                 place.make()
                 sent = await asyncio.to_thread(self._take_sent, whose, place, list(whose.files))
-                async with self._building.setdefault(place.base.name, asyncio.Lock()):
-                    await asyncio.to_thread(self._view_of_notes, whose, place)
-                    code = await asyncio.to_thread(self._code)
+                code = await asyncio.to_thread(self._code)
+                room.notes = asyncio.create_task(self._notes(whose, place), name="home-box-notes")
                 skills = pathlib.Path(self.daemon._skills_cwd) / ".claude" / "skills"
                 turn = Turn(place, name, ports=(self.hatch.port, self.web.port), job=name if job else "",
                             read=[str(p) for p in (skills, code) if p is not None and p.exists()],
@@ -295,13 +299,24 @@ class HomeBox:
 
     def _take_sent(self, whose: Whose, place: Place, attachments: list[Any]) -> dict[str, str]:
         """Copies of what came with their messages. Only regular files, by the path code was told, never one from a text."""
-        known = self._sent.setdefault(whose.person, {})
+        remembered = place.kept / "sent.json"
+        if whose.person not in self._sent:
+            try:
+                self._sent[whose.person] = {k: v for k, v in json.loads(remembered.read_text(encoding="utf-8")).items() if os.path.isfile(v)}
+            except (OSError, ValueError, AttributeError):
+                self._sent[whose.person] = {}
+        known = self._sent[whose.person]
+        before = len(known)
         for path in attachments:
             for real in fingerprint_posted([path]) if path not in known else ():
                 copy = place.sent / f"{uuid.uuid4().hex[:6]}-{os.path.basename(path)[:100]}"
                 with contextlib.suppress(OSError):
                     shutil.copyfile(real, copy, follow_symlinks=False)
                     known[path] = known[real] = str(copy)
+        if len(known) != before:
+            tmp = remembered.with_suffix(".tmp")
+            tmp.write_text(json.dumps(known), encoding="utf-8")
+            os.replace(tmp, remembered)
         return known
 
     def sent_too(self, room: Optional[Room], whose: Whose) -> None:
@@ -309,14 +324,25 @@ class HomeBox:
         if room is not None and room.files is not None and whose.files:
             self._take_sent(room.whose, room.place, list(whose.files))
 
+    async def _notes(self, whose: Whose, place: Place) -> None:
+        async with self._building.setdefault(place.base.name, asyncio.Lock()):
+            try:
+                await asyncio.to_thread(self._view_of_notes, whose, place)
+            except Exception:  # noqa: BLE001 — better none than those of yesterday
+                log.exception("home box: the notes couldn't be brought up to date, so there are none")
+                await asyncio.to_thread(self._no_notes, place)
+
+    @staticmethod
+    def _no_notes(place: Place) -> None:
+        shutil.rmtree(place.notes, ignore_errors=True)
+        place.notes.mkdir(parents=True, exist_ok=True)
+        (place.kept / "notes.json").unlink(missing_ok=True)
+
     def _view_of_notes(self, whose: Whose, place: Place) -> None:
         from ..retrieval import readers
 
         if self._permitted(whose, "notes.look"):
-            shutil.rmtree(place.notes, ignore_errors=True)
-            place.notes.mkdir(parents=True, exist_ok=True)
-            (place.kept / "notes.json").unlink(missing_ok=True)
-            return
+            return self._no_notes(place)
         d = self.daemon
         name = getattr(getattr(getattr(d, "_personae", None), "user", None), "name", "")
         owner = signal_group.owner_principal_id(d.address_book, name) or readers.OWNER_WITHOUT_ID
@@ -456,20 +482,28 @@ class HomeBox:
         task.cancel()
         return "It is being ended."
 
-    async def answer(self, grant: Grant, text: str) -> str:
+    async def answer(self, grant: Grant, text: str, files: list[str]) -> str:
         """Into their own console thread, by the same checks as a message."""
         from ..daemon import _about_to_say, _from_a_fork
         from ..outbound_privacy import OutboundRefused
-        from status_site.cli import post_in_thread
+        from status_site.cli import post_in_thread, store_chat_attachments, upload_dir
 
         d, thread = grant.daemon, grant.whose.thread
         try:
+            files = await self.out_of(grant.room, files) if files else []
             if refused := _from_a_fork(d, "a message in the chat", thread, text):
                 raise refused
             _about_to_say(d, d.forks.in_console(thread), text)
         except OutboundRefused as exc:
             raise No(exc.for_alice) from None
-        await asyncio.to_thread(post_in_thread, d.turn_runner.chat_status_dir, thread, text, reply=True)
+        except PermissionError as exc:
+            raise No(str(exc)) from None
+        try:
+            stored = await asyncio.to_thread(store_chat_attachments, files, upload_dir()) if files else []
+        except (ValueError, OSError) as exc:
+            raise No(f"the file can't go into the chat ({exc})") from None
+        await asyncio.to_thread(post_in_thread, d.turn_runner.chat_status_dir, thread, text, reply=True,
+                                **({"record": {"files": [f["name"] for f in stored], "attachments": stored}} if stored else {}))
         d._turn_did_send = True
         return "It is in their chat."
 

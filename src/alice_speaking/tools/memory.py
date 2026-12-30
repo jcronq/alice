@@ -54,10 +54,11 @@ _ROOTS = ("cortex-memory", "memory")
 
 def build(
     cfg: Config, *, personae: Personae | None = None, is_private: Callable[[], bool] = lambda: False,
-    sight: Callable[[], Sight] = closed,
+    sight: Callable[[], Sight] = closed, held: Callable[[], bool] = lambda: False,
 ) -> list[SdkMcpTool[Any]]:
     """``is_private``: in such a turn (alone with somebody on the phone) no log and no note
-    says what was read. ``sight``: what may be shown to whoever reads the reply."""
+    says what was read. ``sight``: what may be shown to whoever reads the reply. ``held``: the turn
+    is in a closed room (:mod:`..home_box`), so a pattern can't lead out of the two folders."""
     p = personae or placeholder_personae()
     agent = p.agent.name
     mind_dir = cfg.mind_dir
@@ -100,6 +101,9 @@ def build(
                 continue
             seen.add(key)
             unique.append(p)
+        if held():
+            inside = [(mind_dir / name).resolve() for name in _ROOTS]
+            unique = [p for p in unique if any(p.resolve().is_relative_to(root) for root in inside)]
         seeing = sight()
         matches = [p for p in unique if p.suffix != ".md" or not p.is_file() or seeing.file(p)]
         seeing.withheld = len(unique) - len(matches)

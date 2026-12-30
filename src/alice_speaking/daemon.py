@@ -1123,6 +1123,7 @@ class SpeakingDaemon:
             is_private=lambda: self._calls.wordless_turn,
             notes_found=lambda paths: self.privacy.notes_found(paths),
             sight=self._sight,
+            held=lambda: self._box_on and not self._turn_whose.free,
             place_call=self._place_call if self._calls_on else None,
             hang_up=self._calls.hang_up if self._calls_on else None,
             learn_voice=self._calls.learn_voice if self._calls_on else None,
