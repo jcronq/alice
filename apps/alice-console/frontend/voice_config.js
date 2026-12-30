@@ -530,7 +530,7 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
     + "delete it: the sound, its words, whose voice it was, when, and where you said it. Nothing of it is deleted by "
     + "itself. Of Alice there is only the text. Never kept: Fireside, table mode, "
     + (k.others ? "calls with others before she has told them, " : "calls with anybody else, ")
-    + "and what isn't meant for her while she waits for her name. On calls and in the app, a voice she knows to be "
+    + "the sentences she learns your voice from on a call, and what isn't meant for her while she waits for her name. On calls and in the app, a voice she knows to be "
     + "somebody else's isn't kept either; on this page it stays on this machine, like Transcribe sessions, up to "
     + `${fmtBytes(cap)}, and there the oldest go first.`;
   function keptLines(k) {

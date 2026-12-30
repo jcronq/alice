@@ -7,6 +7,13 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
+## 0.44.0 - not released yet
+
+- **Keep what you say to her (off).** The sound of your voice messages, app conversations and your own calls can be
+  kept for good in a private folder on your NAS, lossless, with the words, who spoke and when. Never Fireside, table mode, calls
+  with others, or what wasn't meant for her while she waits for her name (`docs/components/kept_audio.md`).
+- **Table mode's audio isn't kept any more**, not even for finding out why something was misheard.
+
 ## 0.43.0 - 2026-12-29
 
 Everything since 0.42.0, which came out in May 2026.

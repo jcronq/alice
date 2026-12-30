@@ -20,7 +20,7 @@ from tests.test_alice_console_calls import (  # noqa: E402,F401
     KATES, NOBODYS, ROBIN, ROBINS, SAM, enrolled, hears, house, no_fillers, run, session, tone, until, voice)
 from tests.test_console_conversation import Desk  # noqa: E402
 from tests.test_conversation_waiting import SECRET  # noqa: E402
-from backend import clips, clusters, kept_audio as kept, main, speaker  # noqa: E402
+from backend import clips, clusters, kept_audio as kept, main  # noqa: E402
 from backend.calls import audio, keep, learn  # noqa: E402
 from backend.conversation import waiting  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
