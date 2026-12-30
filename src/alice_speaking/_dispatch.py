@@ -30,6 +30,7 @@ from core.note_fields import NoteFields
 from core.sdk_compat import _short
 
 from . import call_private
+from . import home_box
 from . import missed_reply as missed_reply_module
 from . import missed_reply_recovery as missed_reply_recovery_module
 from . import note_owner
@@ -109,6 +110,10 @@ def _interrupted_snapshot(
     if not reason:
         return None
     runner.last_interrupted = None
+    whose = getattr(ctx, "_last_whose", None)
+    if isinstance(whose, home_box.Whose) and not whose.free:
+        ctx.home_box.was_interrupted(whose, inbound)         # for their next turn, not for whoever writes next
+        return reason
     note = getattr(runner, "note_interrupted", None)
     if note is not None:
         note(
@@ -758,6 +763,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                     ctx, transport="signal", native_id=source, attachments=all_attachments
                 )
             ),
+            **home_box.kwargs(ctx, home_box.for_message, transport="signal", native_id=source, attachments=all_attachments),
         )
         if ctx._turn_did_send or getattr(ctx, "_answered_by_ringing", bool)():
             terminal_state = "replied"
@@ -1062,6 +1068,8 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
             **other_people.kwargs(
                 other_people.for_message(ctx, transport="cli", native_id=msg.principal.native_id)
             ),
+            **home_box.kwargs(ctx, home_box.for_message, transport="cli", native_id=msg.principal.native_id,
+                              voice=bool(msg.metadata.get("voice_mode"))),
         )
         await _deliver_unsent_final_text(ctx, final_text, turn_id=turn_id, kind="cli")
     except Exception as exc:  # noqa: BLE001
@@ -1174,6 +1182,7 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"ws:{msg.origin.address}",
+            **home_box.kwargs(ctx, home_box.for_message, transport="ws", native_id=msg.principal.native_id),
             **soul.kwargs(
                 ctx,
                 soul.for_message,
@@ -1283,6 +1292,7 @@ async def handle_discord(ctx: DaemonContext, event: "DiscordEvent") -> None:
             **other_people.kwargs(
                 other_people.for_message(ctx, transport="discord", native_id=msg.principal.native_id)
             ),
+            **home_box.kwargs(ctx, home_box.for_message, transport="discord", native_id=msg.principal.native_id),
             **soul.kwargs(
                 ctx,
                 soul.PUBLIC
@@ -1396,6 +1406,7 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
             **other_people.kwargs(
                 other_people.for_message(ctx, transport="gmail", native_id=msg.principal.native_id)
             ),
+            **home_box.kwargs(ctx, home_box.for_message, transport="gmail", native_id=msg.principal.native_id),
             **soul.kwargs(
                 ctx,
                 soul.for_message,
@@ -1520,6 +1531,7 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"viewer-chat:{msg.origin.address}",
+            **home_box.kwargs(ctx, home_box.for_message, transport="viewer-chat", native_id=msg.principal.native_id),
             **soul.kwargs(
                 ctx,
                 soul.for_message,
@@ -1654,6 +1666,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
             **other_people.kwargs(
                 other_people.for_message(ctx, transport="a2a", native_id=msg.principal.native_id)
             ),
+            **home_box.kwargs(ctx, home_box.for_message, transport="a2a", native_id=msg.principal.native_id),
             **soul.kwargs(ctx, soul.PUBLIC),
         )
     except Exception as exc:  # noqa: BLE001
@@ -1982,6 +1995,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             **_cue_kw(query),
             **audience,
             **other_people.kwargs(other),
+            **(home_box.kwargs(ctx, home_box.for_chat, body=body, thread=chat["thread"], status_dir=chat["status_dir"]) if _is_chat_surface(body)
+               else home_box.kwargs(ctx, home_box.FREE)),
             **({"on_call": on_call} if on_call is not None else {}),
         )
         turn_ok = True
@@ -2115,6 +2130,7 @@ async def handle_emergency(ctx: DaemonContext, event: "EmergencyEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=recipient,
+            **home_box.kwargs(ctx, home_box.FREE),
             **soul.kwargs(
                 ctx,
                 soul.for_message,
@@ -2451,6 +2467,7 @@ async def handle_background_task_complete(
                 outbound_recipient=(event.channel.address if event.channel else None),
                 **soul.kwargs(ctx, soul.for_job, event),
                 **other_people.kwargs(getattr(event, "other", None)),
+                **home_box.kwargs(ctx, home_box.for_job, event),
                 # Look up the job's short subject, not its report.
                 **_cue_kw(_for_job(event)),
             )
@@ -2710,6 +2727,7 @@ async def handle_idle(ctx: DaemonContext, event: "IdleEvent") -> None:
             outbound_recipient=None,
             silent=True,
             **soul.kwargs(ctx, soul.NOBODY),  # it sends nothing
+            **home_box.kwargs(ctx, home_box.for_message, transport=event.transport, native_id=event.address),
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("idle flush failed for %s", event.sender_name)

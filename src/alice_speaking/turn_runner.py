@@ -315,6 +315,9 @@ class TurnRunner:
     access unchanged.
     """
 
+    #: The closed room the coming turn runs in (:mod:`.home_box`). The daemon sets it for that turn.
+    room: Any = None
+
     def __init__(
         self,
         *,
@@ -1249,7 +1252,7 @@ class TurnRunner:
         spec = self._build_spec(thinking)
         handlers = self._build_handlers(silent=silent)
 
-        kernel = make_kernel(
+        kernel = (self.room.kernel if self.room is not None else make_kernel)(
             self._backend,
             Quiet(self._events) if self._private else self._events,
             correlation_id=turn_id,

@@ -24,7 +24,7 @@ import shutil
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Sequence
 from urllib.parse import urlsplit
 
 from alice_subject.box import _LAUNCH, _SYSTEM, BoxError, claude

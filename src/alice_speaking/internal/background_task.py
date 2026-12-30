@@ -31,6 +31,7 @@ from core.note_fields import read as read_note_fields
 from ..transports.base import ChannelRef, DaemonContext
 
 if TYPE_CHECKING:
+    from ..home_box import Whose
     from ..other_people import OtherPerson
     from ..soul import Audience
 
@@ -113,19 +114,28 @@ class BackgroundTaskCompleteEvent:
     from_group: Optional[tuple[str, str, str, str]] = None
     #: Has the job looked into notes or private files, or the turn that began it?
     looked: bool = False
+    #: Whose the job is, for the closed room (:mod:`..home_box`): the turn with its result is theirs too.
+    #: ``None``: from a time when that was off.
+    whose: Optional[Whose] = None
 
 
 def job_to_json(event: BackgroundTaskCompleteEvent) -> dict[str, Any]:
     job = dataclasses.asdict(event)
     if event.other is not None:
         job["other"]["files"] = sorted(event.other.files)
+    if event.whose is not None:
+        from ..home_box.whose import to_json
+
+        job["whose"] = to_json(event.whose)
     return job
 
 
 def job_from_json(job: dict[str, Any]) -> BackgroundTaskCompleteEvent:
+    from ..home_box.whose import from_json
     from ..other_people import OtherPerson
     from ..soul import Audience
 
+    whose = from_json(job.pop("whose", None))
     channel, audience, other = job.pop("channel"), job.pop("audience"), job.pop("other", None)
     noted = read_note_fields(job.pop("noted", {}))
     readers, group = job.pop("readers", None), job.pop("from_group", None)
@@ -137,6 +147,7 @@ def job_from_json(job: dict[str, Any]) -> BackgroundTaskCompleteEvent:
         noted=noted or NOBODY_KNOWS,
         readers=None if readers is None else tuple(readers),
         from_group=tuple(group) if group else None,
+        whose=whose,
     )
 
 

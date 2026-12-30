@@ -22,6 +22,15 @@ permissions:
   send.request:    {title: have a request passed on to the owner}
   files.private:   {title: have private files read, big: true}
   messages.send:   {title: have something sent to somebody else, big: true}
+  room.use:        {title: "have her work with commands and files, in a closed room"}
+  jobs.start:      {title: have something longer done in the background}
+  calendar.look:   {title: ask about the calendar}
+  calendar.change: {title: put something in the calendar}
+  lists.look:      {title: ask what is on the lists}
+  lists.change:    {title: put something on a list}
+  reminders.change: {title: have her remind them}
+  health.add:      {title: have a meal or a workout noted}
+  server.ask:      {title: "propose something for the server or her code; the owner decides"}
   server.run:      {title: run a command on the server, big: true, owner_only: true}
   people.change:   {title: "let people in and out, give roles", big: true, owner_only: true}
 
@@ -41,4 +50,6 @@ roles:
   game keeper:    {may: [game.look, game.report, game.dialogue, game.change]}
   messenger:      {may: [send.request, notes.add]}
   house:          {may: [home.look, home.change], home_admins_only: true}
+  household:      {may: [calendar.look, calendar.change, lists.look, lists.change, reminders.change, health.add], home_admins_only: true}
+  workroom:       {may: [room.use, jobs.start, server.ask], home_admins_only: true}
   notes and files: {may: [notes.look, files.private, messages.send], home_admins_only: true}

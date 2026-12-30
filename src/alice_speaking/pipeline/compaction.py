@@ -207,6 +207,7 @@ class CompactionTrigger:
         """
         # Lazy imports — these create cycles if pulled at module top.
         from prompts import load as load_prompt
+        from .. import home_box
         from ..domain import session_state
 
         turn_id = f"compact-{uuid.uuid4().hex[:8]}"
@@ -217,6 +218,8 @@ class CompactionTrigger:
                 turn_id=turn_id,
                 outbound_recipient=None,
                 silent=True,
+                # Everybody's words are in what it reads, and it is nobody's turn.
+                **home_box.kwargs(ctx, home_box.WORDS_ONLY),
             )
         except Exception as exc:  # noqa: BLE001
             log.exception("compaction turn failed; leaving session intact")

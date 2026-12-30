@@ -1,0 +1,54 @@
+#!/usr/bin/python3 -IB
+"""hatch: single things outside of the closed room this turn runs in. Without anything: what there is."""
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+URL, TOKEN = os.environ.get("ALICE_HATCH"), os.environ.get("ALICE_HATCH_TOKEN")
+
+
+def ask(body=None):
+    request = urllib.request.Request(URL, data=json.dumps(body).encode() if body else None, headers={"Authorization": f"Bearer {TOKEN}"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=120) as answer:
+            return json.load(answer)
+    except urllib.error.HTTPError as exc:
+        return json.load(exc)
+
+
+def usage(step):
+    words = [f"<{p['name']}>" if p["needed"] else f"[--{p['name']} …]" for p in step["params"]]
+    return f"  hatch {' '.join([step['name'], *words])}\n      {step['about']}"
+
+
+def main(argv):
+    if not URL or not TOKEN:
+        sys.exit("there is no hatch here")
+    steps = ask().get("steps")
+    if steps is None:
+        sys.exit("the hatch is closed: this turn is over")
+    step = next((s for s in steps if argv and s["name"] == argv[0]), None)
+    if step is None or "--help" in argv:
+        print("\n".join(usage(s) for s in ([step] if step else steps)))
+        sys.exit(0 if not argv or step else f"there is no step {argv[0]!r} for them")
+    args, bare, words = {}, [p["name"] for p in step["params"]], argv[1:]
+    while words:
+        word = words.pop(0)
+        if word.startswith("--") and word[2:].split("=")[0] in {p["name"] for p in step["params"]}:
+            name, eq, value = word[2:].partition("=")
+            args[name] = value if eq else words.pop(0) if words else ""
+        else:
+            free = [n for n in bare if n not in args]
+            if not free:
+                last = bare[-1] if bare else sys.exit(usage(step))
+                args[last] = f"{args[last]} {word}"
+            else:
+                args[free[0]] = word
+    got = ask({"step": step["name"], "args": args})
+    print(got.get("text", ""))
+    sys.exit(0 if got.get("ok") else 1)
+
+
+main(sys.argv[1:])

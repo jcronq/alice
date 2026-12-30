@@ -53,7 +53,7 @@ from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent
 from core.note_fields import NoteFields
 from prompts import load as load_prompt
 
-from . import context_rewind, note_owner, only_informs, other_people, soul, text_talk
+from . import context_rewind, home_box, note_owner, only_informs, other_people, soul, text_talk
 from .call_answer import SAID
 from .call_private import JOB
 from .internal import activity as activity_module
@@ -117,6 +117,9 @@ def idle_turn_state() -> dict[str, Any]:
         "_turn_began_with": None,
         "_turn_audience": None,
         "_turn_other": None,
+        "_turn_whose": home_box.FREE,
+        "_last_whose": home_box.FREE,
+        "_turn_room": None,
         "_turn_group": None,
         "_turn_looked": False,
         "_turn_looked_before": False,
@@ -625,7 +628,8 @@ class Forks:
         turn_id = uuid.uuid4().hex[:12]
         note_owner.expect(ctx, turn_id, functools.reduce(note_owner.together, map(self.noted, self._records)),
                           unnoted=any(map(is_unnoted, self._records)))
-        text = "\n\n".join(self._take(f) for f in list(self._records))
+        told = list(self._records)
+        text = "\n\n".join(map(self._take, told))
         kind, ctx._current_turn_kind = ctx._current_turn_kind, "fork_record"
         try:
             await ctx._run_turn(
@@ -636,6 +640,7 @@ class Forks:
                 silent=ctx.session_id is not None,
                 **soul.kwargs(ctx, soul.NOBODY),
                 **other_people.kwargs(other),
+                **home_box.kwargs(ctx, lambda c: home_box.together(home_box.for_job(c, f.event) if isinstance(f.event, BackgroundTaskCompleteEvent) else home_box.FREE for f in told)),
             )
         finally:
             ctx._current_turn_kind = kind
@@ -658,6 +663,7 @@ class Forks:
                 self._take(fork), turn_id=turn_id,
                 outbound_recipient=channel.address if (channel := getattr(event, "channel", None)) else None,
                 **audience, **other_people.kwargs(self.other(fork)),
+                **home_box.kwargs(ctx, home_box.FREE if isinstance(event, SurfaceEvent) else home_box.for_job, *(() if isinstance(event, SurfaceEvent) else (event,))),
             )
 
     # -- who is who --------------------------------------------------------------------

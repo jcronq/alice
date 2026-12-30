@@ -61,17 +61,18 @@ class BackgroundCommand:
         cwd: Optional[str],
         timeout: float,
         env: Optional[dict[str, str]] = None,
+        shell: Optional[pathlib.Path] = None,
     ) -> "BackgroundCommand":
-        """``env``: on top of the daemon's own."""
+        """``env``: on top of the daemon's own. ``shell``: that of a closed room (:mod:`..home_box`), which gets nothing of it."""
         log_path.parent.mkdir(parents=True, exist_ok=True)
         _prune(log_path.parent)
         with open(log_path, "wb", opener=_private) as out:
             proc = await asyncio.create_subprocess_exec(
-                "bash",
+                str(shell or "bash"),
                 "-c",
                 command,
-                cwd=cwd if cwd and os.path.isdir(cwd) else None,
-                env={**os.environ, **env} if env else None,
+                cwd="/" if shell else cwd if cwd and os.path.isdir(cwd) else None,
+                env={"LANG": "C.UTF-8"} if shell else {**os.environ, **env} if env else None,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=out,
                 stderr=asyncio.subprocess.STDOUT,
