@@ -48,6 +48,7 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
+from . import parts as _parts
 from .calls.private import SAID
 
 log = logging.getLogger("alice-console.push")
@@ -62,7 +63,7 @@ MAX_PRESENCE_CLIENTS = 64
 PUSH_TTL_S = 6 * 3600  # push service may hold an undelivered message this long
 # VAPID "sub" claim: a contact URL for the push service operator. Apple
 # rejects tokens without a valid mailto:/https: subject.
-VAPID_SUBJECT = "https://console.jcronq.com"
+VAPID_SUBJECT = _parts.address() or "https://console.jcronq.com"
 TAG = "alice-chat"
 
 # Push services a subscription may point at. The server POSTs to the

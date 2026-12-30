@@ -39,14 +39,14 @@ def _port(name: str, default: str) -> int:
     return int(os.environ.get(name, default) or 0)
 
 
-def _config(host: str, port: int, lifespan: str) -> uvicorn.Config:
+def _config(host: str, port: int, lifespan: str, trusted: str = "127.0.0.1") -> uvicorn.Config:
     return uvicorn.Config(
         "backend.main:app",
         host=host,
         port=port,
         lifespan=lifespan,
         proxy_headers=True,
-        forwarded_allow_ips="127.0.0.1",
+        forwarded_allow_ips=trusted,
         server_header=False,
         log_level="info",
     )
@@ -71,7 +71,11 @@ async def serve_all(host: str, port: int, home: int) -> None:
         while not main.started and not tasks[0].done():
             await asyncio.sleep(0.05)
         if not tasks[0].done():
-            servers.append(_Server(_config("127.0.0.1", home, "off")))
+            # In a container (the ``app`` service) the front reaches this port through Docker, which
+            # publishes it on the computer's own loopback only.
+            inside = os.environ.get("ALICE_CONSOLE_HOME_PROXY_IN_CONTAINER") == "1"
+            servers.append(_Server(_config(*(("0.0.0.0", home, "off", "*") if inside
+                                             else ("127.0.0.1", home, "off")))))
             tasks.append(asyncio.create_task(servers[1].serve()))
     await asyncio.gather(*tasks)
 
