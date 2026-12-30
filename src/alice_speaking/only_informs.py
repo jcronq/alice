@@ -54,6 +54,7 @@ _COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r">>?\s*[\"']?\S*/\.chat[\w-]*\.jsonl\b", "a message in the chat"),
     )
 )
+_IN_WORDS = re.compile(r"\b(?:status-(?:chat|reply)|notify)\s", re.I)
 _CHAT_FILES = re.compile(r"/\.chat[\w-]*\.jsonl$|/status/threads/[^/]+\.jsonl$")
 
 #: The end of a record: ``TELL robin [soon]: The boats are counted.``
@@ -96,8 +97,9 @@ def exit_of(tool: str, given: Any) -> str:
     if name in ("Write", "Edit", "write_file", "edit_file"):
         path = str(given.get("file_path") or given.get("path") or "")
         return "a message in the chat" if _CHAT_FILES.search(path) else ""
-    if name == "request_host_claude":
-        return _in_text(" ".join(str(v) for v in given.values()))
+    if name == "request_host_claude":                  # words, not a command
+        task = " ".join(str(v) for v in given.values())
+        return _in_text(task) or ("a message" if _IN_WORDS.search(task) else "")
     if name not in ("Bash", "BackgroundBash"):
         return ""
     command = str(given.get("command") or "").replace("\\\n", " ")

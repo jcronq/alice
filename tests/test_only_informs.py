@@ -214,11 +214,13 @@ def test_a_record_with_nothing_to_say_is_only_noted(told) -> None:
     assert "Answer only: noted" in t.main[0] and "only you talk" not in t.main[0]
 
 
-def test_two_records_get_a_turn_each(told) -> None:
+def test_of_two_records_each_is_heard_once(told) -> None:
+    """In one turn, if the second is there when it begins, else in two."""
     t = told()
     t.words = TWELVE
-    asyncio.run(through(t, job("bg-1"), job("bg-2"), turns=2))
-    assert ["`bg-1`" in p for p in t.main] == [True, False] and ["`bg-2`" in p for p in t.main] == [False, True]
+    asyncio.run(through(t, job("bg-1"), job("bg-2")))
+    for handle in ("`bg-1`", "`bg-2`"):
+        assert "\n".join(t.main).count(handle) == 1
 
 
 def test_a_group_job_is_told_in_the_group_with_its_bounds(told) -> None:
