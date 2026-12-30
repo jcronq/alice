@@ -7,8 +7,7 @@ message list scrolls. Covers both hosts that mount the component:
 * alice-console Chat tab — the REAL ``apps/alice-console/frontend`` files
   served next to ``fake_backend`` chat routes (no console backend, no
   live Alice).
-* status-site ``#chat`` — the REAL status-site server on a temp status dir
-  (needs esm.sh for React; skips when offline).
+* status-site ``#chat`` — the REAL status-site server on a temp status dir.
 
 Every check runs on Chromium (desktop) and WebKit with iPhone 15 / iPad
 Pro 11 / desktop profiles. WebKit needs the Playwright container — see
@@ -32,6 +31,7 @@ pytest.importorskip("uvicorn")
 
 from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 
+from tests import esm_sh  # noqa: E402
 from web_components.alice_chat.tests import fake_backend  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[3]
@@ -140,6 +140,7 @@ def _context(pw, browser_name, device, scheme):
     else:
         opts = {"viewport": {"width": 1280, "height": 800}}
     ctx = browser.new_context(color_scheme=scheme, **opts)
+    esm_sh.serve(ctx)
     return browser, ctx
 
 
@@ -155,11 +156,9 @@ def _open(request, pw, host, profile, theme="dark"):
             "() => { const r = document.querySelector('alice-chat')?.shadowRoot;"
             " return r && r.querySelectorAll('.chat-bubble').length >= 20 }",
             timeout=20000)
-    except Exception as e:  # noqa: BLE001
+    except Exception:
         ctx.close()
         browser.close()
-        if host == "status":
-            pytest.skip(f"status-site shell did not load (esm.sh offline?): {e}")
         raise
     pg.wait_for_timeout(400)
     return browser, ctx, pg, header_sel

@@ -21,6 +21,11 @@ A browser script that takes long belongs in parts, a test each (see
 `TURN_RUNS` in `tests/test_alice_console_voice_playwright.py`). No fixed ports,
 nothing outside the test's own folder: others run the same test meanwhile.
 
+Tests have an empty home folder, can't open the live mind, and reach nobody
+outside this machine (`conftest.py` at the top; a test that tries fails at its
+end). A browser test that opens the status page calls `esm_sh.serve(...)` first
+(`tests/esm_sh.py`): React comes from there.
+
 The suite lives under `tests/` and `web_components/*/tests/` and imports from
 `src/`; `pyproject.toml` wires the import path. A single file, while working:
 

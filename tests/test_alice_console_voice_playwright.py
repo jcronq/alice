@@ -69,7 +69,8 @@ def test_audio_attachments_and_voice_picker_in_browser(tmp_path):
     r = subprocess.run([sys.executable, str(PICKER_SCRIPT), "--out", str(tmp_path)],
                        capture_output=True, text=True, timeout=400)
     out = r.stdout + r.stderr
-    if "Executable doesn't exist" in out or "playwright install" in out:
+    # It says so itself when only Safari's engine is missing, and goes on.
+    if r.returncode and ("Executable doesn't exist" in out or "playwright install" in out):
         pytest.skip("chromium not installed for playwright")
     assert r.returncode == 0, out[-4000:]
     shots = {p.name for p in tmp_path.glob("*.png")}

@@ -36,9 +36,11 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(REPO / "src"))
+sys.path[:0] = [str(REPO / "src"), str(REPO)]
 from verify_local_backends import fake_llama, fake_status_site, free_port, serve, start_console  # noqa: E402
 from verify_nav_redesign import login  # noqa: E402
+
+from tests import esm_sh  # noqa: E402
 
 KEY = "fake-key"
 POLL_WAIT_MS = 12000  # pages poll every 5 s; allow two periods + render
@@ -310,6 +312,7 @@ async def check_status_site(browser, base: str, sd: Path, out: Path) -> list[str
         write_pages(sd, [{"slug": "index", "title": "Overview"}, {"slug": "engine", "title": "Engine"}])
         ctx = await browser.new_context(viewport={"width": w, "height": h}, is_mobile=mobile,
                                         has_touch=mobile, device_scale_factor=2 if mobile else 1)
+        await esm_sh.serve(ctx)
         page = await ctx.new_page()
         await page.goto(f"{base}/?k={KEY}", wait_until="domcontentloaded")
         try:
