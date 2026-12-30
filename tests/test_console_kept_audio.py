@@ -106,8 +106,10 @@ def there(folder):
     return sorted(p.name for p in folder.rglob("*") if p.is_file() and p.name != kept.MARKER)
 
 
-def records(root=None):
-    return sorted((json.loads(p.read_text()) for p in (root or kept.BUFFER).glob("*/*/*.json")), key=lambda r: r["ts"])
+def records(root=None, by=None):
+    """Theirs; ``by="alice"``: hers (test_kept_audio_hers.py)."""
+    rows = (json.loads(p.read_text()) for p in (root or kept.BUFFER).glob("*/*/*.json"))
+    return sorted((r for r in rows if r.get("by") == by), key=lambda r: r["ts"])
 
 
 def samples(path):
@@ -733,11 +735,11 @@ def test_with_a_notice_first(nas, house, monkeypatch, calls):  # noqa: F811
             await until(lambda: call._keep._heard_at, 20)
             await until(lambda: not call._speaking and not call._finals, 20)
             await asyncio.sleep(0.8)
-            assert not keep._jobs and not here()
+            assert not keep._jobs and not records()
             n = len(h.posts)
             line.say(tone(2.2, ROBINS))
             await until(lambda: len(h.posts) > n, 20)
-            await until(lambda: here())
+            await until(lambda: records())
             line.close()
 
     run(go())

@@ -208,13 +208,13 @@ def test_a_stretch_with_only_the_book_isnt_kept(house, hears, no_fillers, media,
             await until(lambda: d.h.posts)                            # as before, she takes it for him
             await until(lambda: not d.talk()._busy and not d.talk()._finals and not keep._jobs)
             await asyncio.sleep(0.5)
-            assert not here()
+            assert not records()
             await ask(d.h, do="resume", at=d.h.at)
             await until(lambda: p.playing and d.talk().sound.rolling)
             await asyncio.sleep(1)
             hears("who was that man")
             c.say(tone(2.0)[::3].tobytes())                           # he speaks while it plays, and goes on
-            await until(lambda: here(), 20)
+            await until(lambda: records(), 20)
             assert t is None or t.did
 
     run(go())
@@ -261,12 +261,13 @@ def test_only_ones_own_list_leads_to_the_words_of_a_call(nas, house, console, en
 
     run(go())
     [rec] = records()
+    n = 1 + len(records(by="alice"))
     assert rec["text"] == SECRET and rec["mode"] in kept.SPOKEN and "clip_id" not in str(house.about)
     for root in (kept.BUFFER, nas):
         if root == nas:
-            assert kept.sweep(time.time() + LATER) == 1
+            assert kept.sweep(time.time() + LATER) == n
         files = [p for p in root.glob("robin/*/*")]
-        assert len(files) == 2 and all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in files)
+        assert len(files) == 2 * n and all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in files)
         assert stat.S_IMODE(files[0].parent.stat().st_mode) == 0o700
         for who in ("robin", "kate"):
             console.person = who

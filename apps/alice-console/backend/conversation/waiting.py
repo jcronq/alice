@@ -110,6 +110,11 @@ class Waits(Call):
         elif sentence not in self._asleep:
             super()._keep_sound(sentence, *heard)
 
+    def _keep_hers(self, *a: Any) -> None:
+        """Nor what she says meanwhile."""
+        if not self.waiting:
+            super()._keep_hers(*a)
+
     async def _do(self, effects: list[dict[str, Any]]) -> None:
         if not self.waiting:
             self._unsure.clear()

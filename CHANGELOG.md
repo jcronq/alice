@@ -75,7 +75,7 @@ features, and the first one when an update needs real work from you.
 - **Private calls: you see all of it, nobody else anything.** In your own login the chat now shows both halves of
   a private call. In the chat log, in messages to Alice and everywhere else stands "(said in private)", now also for
   what you said. You can delete the words of one call or of all, and the sound with them if that is kept (see below).
-- **Keep what you say to her (off).** The sound of your voice messages, app conversations and your own calls can be
+- **Keep what you say to her, and she to you (off).** The sound of your voice messages, app conversations and your own calls can be
   kept for good in a private folder on your NAS, lossless, with the words, who spoke and when. Everybody has a folder of
   their own there, and only they can list, hear or delete what is in it. Never Fireside, table mode, calls
   with others, or what wasn't meant for her while she waits for her name (`docs/components/kept_audio.md`).

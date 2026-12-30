@@ -1018,7 +1018,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
         text = _names.correct(text)
     except Exception as e:  # never costs the transcript
         log.warning("voice: name correction skipped (%s)", type(e).__name__)
-    clip_id = None
+    clip_id, good = None, False
     if wav:
         rec: dict[str, Any] = {"text": raw_text, "stt_ms": ms, "suffix": suffix,
                                "stt_model": getattr(stt, "_name", None), **_clips.client_meta(meta),
@@ -1037,9 +1037,11 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
                 rec["emb"] = [round(float(v), 5) for v in who["emb"]]
         good = for_good and raw_text and not _kept.somebody_else(who, _kept.enrolled_as(me))
         if good:
-            rec["person"] = me
+            rec |= {"person": me, "conversation": _kept.they_spoke(me, client, True)}
         if good or not private:
             clip_id = await asyncio.to_thread(_clips.save, wav, rec, of or "", for_good=bool(good))
+    if raw_text and of is not None and not on_call and not good:
+        _kept.they_spoke(me, client, False)
     if who is not None and _clips_on() and learns:        # only where clips are kept, and at the table
         try:
             # "Who is this?" plays a sample of a voice to the primary owner: only his own clips.
@@ -1355,5 +1357,34 @@ async def voice_speak(request: Request) -> Response:
     except Exception as e:
         log.warning("voice: synth failed: %s", e)
         raise HTTPException(status_code=500, detail=f"speech failed ({type(e).__name__})")
+    clip_id = _keep_hers(request, body, text, wav)
     return Response(content=wav, media_type="audio/wav",
-                    headers={"Cache-Control": "no-store", "X-Voice-Ms": str(ms)})
+                    headers={"Cache-Control": "no-store", "X-Voice-Ms": str(ms),
+                             **({"X-Voice-Clip": clip_id} if clip_id else {})})
+
+
+_keeping: set[asyncio.Task] = set()
+
+
+def _keep_hers(request: Request, body: dict[str, Any], text: str, wav: bytes) -> str:
+    """A sentence of hers, beside what they said (kept_audio.py). Whoever plays it says under the id this
+    returns how much of it was heard (clips.py, ``outcome``). Nobody waits for it. "": it isn't kept."""
+    try:
+        of = getattr(request.state, "recordings_of", None)
+        if of is None or not _clips_on():
+            return ""
+        me, client = _kept.signed_in(of), _kept.client_of(request)
+        # The app only ever speaks in a conversation, and doesn't say so.
+        mode = str(body.get("mode") or ("conversation" if client == "app" else ""))
+        if not (talk := _kept.she_speaks(me, client, mode)):
+            return ""
+        clip_id = _clips.new_id()
+        job = asyncio.create_task(asyncio.to_thread(_kept.save, wav, ".wav", {
+            "by": "alice", "text": text, "mode": mode, "person": me, "client": client, "conversation": talk,
+            "ts": time.time()}, clip_id))
+    except Exception as e:  # noqa: BLE001 — she speaks all the same
+        log.warning("voice: what she says couldn't be kept: %s", type(e).__name__)
+        return ""
+    _keeping.add(job)
+    job.add_done_callback(_keeping.discard)
+    return clip_id

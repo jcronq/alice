@@ -135,7 +135,7 @@
     const none = !j.clips.length && !j.older && !j.more;
     sec.hidden = false;
     recWhat ??= $("#recordingsWhat").textContent;
-    $("#recordingsWhat").textContent = j.on ? "What you say to Alice here, in the app and on your own calls is kept until you delete it, also on the "
+    $("#recordingsWhat").textContent = j.on ? "What you say to Alice here, in the app and on your own calls, and what she says to you, is kept until you delete it, also on the "
       + "storage in your network. Fireside talks are not. In the console only you can see, hear or delete it." : recWhat;
     $("#recordingsCount").textContent = none ? "Nothing is kept right now." : [
       j.away ? "The storage in your network doesn't answer, so what is there isn't listed." : j.more ? `${j.more} more, from before these.` : "",
@@ -146,7 +146,7 @@
       const li = document.createElement("li");
       const what = document.createElement("span");
       const when = new Date(c.at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-      what.textContent = `${c.private ? "🔒 " : ""}${when} · ${c.text || "no words"}`;
+      what.textContent = `${c.private ? "🔒 " : ""}${when} · ${c.by === "alice" ? "Alice: " : ""}${c.text || "no words"}`;
       const play = document.createElement("audio");
       play.controls = true;
       play.preload = "none";

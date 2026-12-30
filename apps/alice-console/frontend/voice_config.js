@@ -526,9 +526,9 @@ import { setAudioSession } from "/shared/alice-chat/chat-helpers.js";
     : Math.round(n / 1e3) + " KB";
   const clipCount = (n) => `${n} clip${n === 1 ? "" : "s"}`;
   // Kept for good (backend/kept_audio.py): what is said there has to be what happens.
-  const keptNote = (k, cap) => "What you say to Alice on this page, in the app and on your own calls is kept until you "
+  const keptNote = (k, cap) => "What you say to Alice on this page, in the app and on your own calls, and what she says to you there, is kept until you "
     + "delete it: the sound, its words, whose voice it was, when, and where you said it. Nothing of it is deleted by "
-    + "itself. Of Alice there is only the text. Never kept: Fireside, table mode, "
+    + "itself. Never kept: Fireside, table mode, "
     + (k.with_notice ? "calls with others before she has told them, " : "calls with anybody else, ")
     + "the sentences she learns your voice from on a call, and what isn't meant for her while she waits for her name. On calls and in the app, a voice she knows to be "
     + "somebody else's isn't kept either; on this page it stays on this machine, like Transcribe sessions, up to "

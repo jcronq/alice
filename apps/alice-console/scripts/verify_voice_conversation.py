@@ -19,6 +19,8 @@ Checks:
   * a garbage transcript ("All in. All in.") is sent (never held), with the
     voice note that a garbled transcript isn't approval
   * auto-exit after the idle timeout and when the tab is hidden
+  * with ``keep_audio`` on: his sentences and hers are kept, linked, and of hers how much
+    was played: to the end, or up to where he spoke (kept_audio.py)
   * latency breakdown recorded per turn (end of speech → first audio)
 
     python3 apps/alice-console/scripts/verify_voice_conversation.py --out /tmp/conv-shots
@@ -481,6 +483,23 @@ async def run_statussite(base: str, out: Path, wav: Path, sends: list[dict]) -> 
     return fails, m
 
 
+def check_kept(kept: Path) -> list[str]:
+    """What the page says of her sentences: which it played, and how much of the one he spoke over."""
+    rows = [json.loads(p.read_text()) for p in kept.glob("*/*/*.json")]
+    his, hers = [r for r in rows if r.get("by") != "alice"], [r for r in rows if r.get("by") == "alice"]
+    print(f"kept: {len(his)} of his, {len(hers)} of hers: "
+          f"{sorted((r.get('outcome'), r.get('heard_ms')) for r in hers if r.get('outcome'))}")
+    fails = []
+    if not his or not {r["conversation"] for r in hers} & {r["conversation"] for r in his}:
+        fails.append("kept: her side isn't linked to his")
+    if {r["mode"] for r in hers} != {"conv"}:
+        fails.append(f"kept: modes {[r['mode'] for r in hers]}")
+    for how in ("played", "cut"):
+        if not any(r.get("outcome") == how and r.get("heard_ms", 0) > 0 for r in hers):
+            fails.append(f"kept: no sentence of hers says that it was {how}")
+    return fails
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="/tmp/conv-shots")
@@ -510,11 +529,16 @@ def main() -> int:
         for mode in ("podman-exec", "statussite"):
             root = Path(td) / mode
             root.mkdir()
+            kept = root / "kept"
+            os.environ["ALICE_CONSOLE_KEPT_AUDIO_DIR"], os.environ["ALICE_CONSOLE_VOICE_CLIPS_DIR"] = str(kept), str(root / "clips")
             proc, base = vlb.start_console(root, mode, ports, bindir)
+            (root / "home/.config/alice-console/voice.json").write_text(json.dumps(
+                {"keep_audio": {"for": ["jason"], "folder": str(root / "nas")}}))
             try:
                 if mode == "podman-exec":
                     f, _ = asyncio.run(run_podman(
                         base, out, wav, conv_dir, root / "home/.config/alice-console/chat-podman.jsonl"))
+                    f += check_kept(kept)
                 else:
                     f, _ = asyncio.run(run_statussite(base, out, wav, sends))
                 fails += [f"[{mode}] {x}" for x in f]
