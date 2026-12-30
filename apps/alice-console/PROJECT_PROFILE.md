@@ -157,6 +157,11 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   keeps the data and takes the answer; the console only proxies, with the shared key kept
   server-side. Owner only. Signed out → `/login?next=/review/<slug>` → back to the page.
   Files stream with byte ranges (iPhones play nothing without) and are never cached publicly.
+  Two text files among an item's files turn it into another kind of page (formats in
+  `review.js`): `talks.txt` compares versions of a talk blind, `each.txt` takes a verdict for
+  every single file, one at a time. What he picks stays in that browser's localStorage, under
+  the item's revision (an update of the item starts him afresh), and goes out as the notes of
+  one approving answer. The status site's own page knows neither.
   `bug-<n>`, `todo-<id>` and plan notes work too; `task-…` / `ask-…` open the Tasks tab.
 - **Links:** `consoleLink()` in `review.js` turns a link to a home-network status site
   (`http://<private address>/?p=…`) into the console's own page, in the chat, Tasks, Activity
@@ -174,6 +179,12 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   images only) as thumbnails that open full size on tap. The status site's own tab row
   polls `pages.json` the same way.
   Test: `python3 apps/alice-console/scripts/verify_live_pages.py --out /tmp/live-pages`.
+- **Review pages in Pages**: every `status-review` item is listed by itself, in the More menu and
+  the phone sheet, never in the top bar: waiting ones first, then the pages, then answered or
+  closed ones, newest first. Five of each kind, the rest on request (`/api/nav/pages?done=<n>`).
+  Source: status-site `GET /api/review-items?k=` (`review_items.listing`); a status site without
+  it means no reviews here, nothing else changes. Owner only: household gets 403 on the route.
+  Test: `python3 apps/alice-console/scripts/verify_pages_reviews.py --out /tmp/pages-reviews`.
 - **About you** = `$ALICE_MIND/cortex-memory/people/<user>.md`, read-only.
 - **Usage** = Anthropic `/api/oauth/usage`, fetched server-side (token never reaches the browser).
   Token: first non-expired (`expiresAt`) of `ALICE_CONSOLE_CLAUDE_CREDENTIALS` (default

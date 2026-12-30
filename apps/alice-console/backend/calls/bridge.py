@@ -20,10 +20,11 @@ import socket
 import sys
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..playing.library import Library
 from .journal import close_left_over
 from .phrases import Phrases, ring_back
 from .private import Texts
@@ -46,6 +47,7 @@ class Policy:
     people: dict[str, Caller]
     max_s: float
     quick: str = ""                    # the model that answers at once while Alice thinks; "": nobody does
+    folders: dict[str, list[str]] = field(default_factory=dict)      # what may be played: books, music, sounds
 
 
 def read_policy(path: Path) -> Policy | None:
@@ -57,9 +59,10 @@ def read_policy(path: Path) -> Policy | None:
         return Policy({p["id"]: Caller(id=str(p["id"]), name=str(p["name"]), thread=p.get("thread") or None,
                                        signal=tuple(str(s) for s in p["signal"] if s),
                                        path=PATHS[PATHS.index(p.get("path", "relay"))],
-                                       private=p.get("private") is True)
+                                       private=p.get("private") is True, audio=p.get("audio") is True)
                        for p in d["people"]}, max_s=60 * float(d.get("max_minutes") or 60),
-                      quick=str(d.get("quick") or ""))
+                      quick=str(d.get("quick") or ""),
+                      folders={str(k): [str(f) for f in v] for k, v in (d.get("folders") or {}).items()})
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
@@ -93,6 +96,7 @@ class Bridge:
         self._preparing: asyncio.Task | None = None
         self._rang_back: dict[str, float] = {}
         self._quick_ok = False                 # does the status page know about the quick one?
+        self._library: Library | None = None
         self._texts = Texts()                  # who has texted, before a call, that it isn't private
 
     # ── on and off ──
@@ -282,7 +286,14 @@ class Bridge:
     def _new_call(self, who: Caller, **kw: Any) -> Call:
         return Call(who, self._deps, self._folder, self._signal, max_s=self._policy.max_s,
                     phrases=self._phrases, tell=self.tell, quick=self._policy.quick if self._quick_ok else "",
-                    texts=self._texts, **kw)
+                    texts=self._texts, library=self.library, **kw)
+
+    @property
+    def library(self) -> Library | None:
+        folders = self._policy.folders if self._policy is not None else {}
+        if self._library is None or self._library.folders != folders:
+            self._library = Library(folders) if folders else None
+        return self._library
 
     def _answer(self, cid: int, who: Caller) -> None:
         if (talk := self.talks.get(who.id)) is not None:
@@ -332,7 +343,7 @@ class Bridge:
         if (old := self.talks.get(who.id)) is not None:
             old.over("elsewhere")
         talk = make(who, self._deps, self._folder, None, phrases=self._phrases, tell=self.tell,
-                    quick=self._policy.quick if self._quick_ok else "", texts=self._texts)
+                    quick=self._policy.quick if self._quick_ok else "", texts=self._texts, library=self.library)
         self.talks[who.id] = talk
 
         async def run() -> None:
@@ -472,6 +483,9 @@ class Bridge:
                 c = await self._said_on(req)
                 await say(**(c.learn_voice(str(req.get("at") or ""), req.get("stop") is True)
                              if c is not None else {"ok": False, "error": "not_now"}))
+            elif req.get("op") == "audio":
+                c = next((c for c in self._live() if c.who.id == req.get("person") and c.answered and not c.ended), None)
+                await say(**(await c.player.ask(req) if c is not None else {"ok": False, "error": "no_conversation"}))
             elif req.get("op") == "private":
                 error = self._private(str(req.get("person") or ""), req.get("on") is True, req.get("at"))
                 await say(ok=not error, **({"error": error} if error else {}))

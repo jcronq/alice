@@ -129,6 +129,7 @@ class StreamSession:
         self.partial_ms: list[float] = []
         self.closed = False
         self.keep = False               # on a call: may its sound be kept for good (calls/keep.py)?
+        self.file_until = 0             # …and up to which sample may a file that was playing be heard in it?
 
     def add(self, pcm16: bytes) -> None:
         if self.closed or self.n >= MAX_STREAM_S * RATE:

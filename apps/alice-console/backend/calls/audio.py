@@ -81,6 +81,13 @@ class CallAudio:
         self._aside: object | None = None      # a listening sound that is playing
         self._aside_db = -120.0
         self.sent = 0              # samples of the last play() that went out; once stopped, those heard
+        # A file that plays (backend/playing). While she speaks it is mixed into her sound.
+        self._tape: Any = None                 # what it is read from
+        self._tape_sent = 0        # samples of it that went out; while she speaks, until she began
+        self._tape_from, self._tape_start = 0, None    # which one was heard when it began, and when that was
+        self._tape_mixed = 0       # so many are in what she is saying
+        self._alone: np.ndarray | None = None  # …and that without them
+        self.file_gain = 1.0
 
     @classmethod
     async def connect(cls, path: Path) -> "CallAudio":
@@ -100,6 +107,7 @@ class CallAudio:
         """Say ``pcm``. Returns when it has been heard; False if stopped."""
         self._stop.clear()
         self._aside = None                     # its rest is written over
+        self._alone, pcm = pcm, self._with_file(pcm)
         self._pcm, self._start, self.sent = pcm, time.monotonic(), 0
         try:
             while self.sent < len(pcm):
@@ -114,7 +122,7 @@ class CallAudio:
                         self._start = now - self.sent / RATE     # held up: go on from here, don't rush
                     upto = min(len(pcm), int((now - self._start + self.lead_s) * RATE))
                     if upto > self.sent:
-                        self._write(self._louder(pcm[self.sent:upto]))
+                        self._write(self._louder(self._pcm[self.sent:upto]))
                         self.sent = upto
                 try:
                     await self._w.drain()
@@ -134,7 +142,85 @@ class CallAudio:
                     pass
             return True
         finally:
-            self._pcm = None
+            self._pcm = self._alone = None
+            self._tape_sent += min(self.sent, self._tape_mixed)
+            self._tape_mixed = 0
+
+    # ── a file ──
+
+    #: Does the client play files itself? Then this is only where it is told to.
+    plays_files = False
+
+    async def file_play(self, tape: Any, at: int) -> bool:
+        """Play it from sample ``at`` on. Returns when all of it was heard; False: it was taken off, or the line is gone."""
+        self._tape, self._tape_sent, self._tape_start = tape, at, None
+        while self._tape is tape:
+            now = time.monotonic()
+            if self._pcm is None and self._aside is None and (self._tape_start is not None or now >= self._full_until):
+                if self._tape_start is None or self._tape_from + (now - self._tape_start) * RATE > self._tape_sent:
+                    self._tape_from, self._tape_start = self._tape_sent, now      # it begins, or was held up
+                upto = self._tape_from + int((now - self._tape_start + self.lead_s) * RATE)
+                x = tape.take(self._tape_sent, upto - self._tape_sent)
+                if len(x):
+                    self._write((x * self.file_gain).astype("<i2"))
+                    self._tape_sent += len(x)
+                elif tape.over(self._tape_sent) and self.file_at >= self._tape_sent:
+                    self._tape = None
+                    return True
+                try:
+                    await self._w.drain()
+                except ConnectionError:
+                    self.file_off()
+                    return False
+            await asyncio.sleep(STEP_S)
+        return False
+
+    @property
+    def rolling(self) -> bool:
+        return self._tape is not None
+
+    @property
+    def file_at(self) -> int:
+        """Up to which sample it has been heard."""
+        if self._tape is None or self._tape_start is None:
+            return self._tape_sent + min(self._at() if self._pcm is not None else 0, self._tape_mixed)
+        return min(self._tape_sent, self._tape_from + int((time.monotonic() - self._tape_start) * RATE))
+
+    def file_off(self) -> int:
+        """Silent at once, also what was written ahead. She goes on speaking. Returns where that was."""
+        at, self._tape = self.file_at, None
+        if self._pcm is not None and self._tape_mixed:
+            i = self._at()
+            self._pcm = np.concatenate([self._pcm[:i], self._alone[i:]])
+            if self.sent:
+                self._again(i)
+        elif self._pcm is None and self._tape_start is not None:
+            self._file_quiet()
+        self._tape_sent, self._tape_start, self._tape_mixed = at, None, 0
+        return at
+
+    def _file_quiet(self) -> None:
+        self._replace(0, np.zeros(0, "<i2"))
+
+    def _again(self, at: int) -> None:
+        """What she says is another one from sample ``at`` on."""
+        self._replace(at)
+
+    def _with_file(self, pcm: np.ndarray) -> np.ndarray:
+        """What she is about to say, and the file under it."""
+        if self._tape is None:
+            return pcm
+        self._tape_sent, begun, self._tape_start = self.file_at, self._tape_start is not None, None
+        if begun:
+            self._file_ahead_off()
+        x = self._tape.take(self._tape_sent, len(pcm))
+        self._tape_mixed = len(x)
+        both = pcm.astype("int32")
+        both[:len(x)] += (x * self.file_gain).astype("int32")
+        return np.clip(both, -32768, 32767).astype("<i2")
+
+    def _file_ahead_off(self) -> None:
+        self._full_until = time.monotonic() + BUFFER_S      # what she says is written over it
 
     async def aside(self, pcm: np.ndarray) -> None:
         """A small sound while she says nothing. It isn't speech: whatever she says takes its place."""
@@ -184,6 +270,9 @@ class CallAudio:
     @property
     def level(self) -> float:
         """How loud she is just now, in dB."""
+        if self._pcm is None and self._tape_start is not None and self._tape is not None:
+            x = self._tape.look(max(0, self.file_at - RATE // 32), RATE // 32) * self.file_gain
+            return float(20 * np.log10(np.sqrt(np.mean((x / 32768.0) ** 2)) + 1e-6)) if len(x) else -120.0
         if self._pcm is None:
             return -120.0 if self._aside is None else self._aside_db
         at = self._at()

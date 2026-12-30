@@ -145,8 +145,14 @@ def set_outcome(clip_id: str, outcome: str, reason: str) -> bool:
 
 
 def record(clip_id: str) -> dict[str, Any] | None:
-    """What was noted about a clip, wherever it is. ``None``: there is none.
+    """What was noted about a clip, wherever it is. ``None``: there is none, or it is from a call or a
+    conversation: those may be private, and no address of the console leads to them.
     Raises kept_audio.Away if it is on a NAS that doesn't answer."""
+    rec = _record(clip_id)
+    return None if rec is None or rec.get("mode") in _kept.SPOKEN else rec
+
+
+def _record(clip_id: str) -> dict[str, Any] | None:
     for base in (_path_of(clip_id), _kept.path_of(clip_id)):
         try:
             return json.loads(base.with_suffix(".json").read_text())

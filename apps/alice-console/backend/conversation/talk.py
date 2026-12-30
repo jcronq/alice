@@ -53,7 +53,7 @@ class Conversation(Waits):
                 self.go_private()
             self._listening = self._spawn(self._listen(), self._ears)
             self._spawn(self._read_chat(), self._ears)
-            for part in (self._prepare(), self._speak(), self._mind(), self._show()):
+            for part in (self._prepare(), self._speak(), self._mind(), self._show(), self.player.begin()):
                 self._spawn(part)
             if self.duo is not None:
                 self.duo.start("")             # they speak first
@@ -89,7 +89,8 @@ class Conversation(Waits):
         self.sound.tell(type="state", state=self.state or "listening")
 
     def stop_talking(self) -> None:
-        """They have tapped: no more of this answer."""
+        """They have tapped: no more of this answer, nor of what is playing."""
+        self.player.pause()
         for a in self._answers.values():
             if not a.settled and not a.said:
                 self._settle(a, "cut")

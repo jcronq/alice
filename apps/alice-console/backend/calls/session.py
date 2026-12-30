@@ -19,6 +19,8 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 import numpy as np
 
 from .. import listening, stream_stt, vad, voice
+from ..playing.library import Library
+from ..playing.player import Player
 from .answer import Answer, Speech, heard, sentences
 from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt, wav_to_call, without_lead
 from .delay import Clock, Way, voice_end
@@ -29,7 +31,7 @@ from .keep import Keep
 from .live import Draft
 from .names import her_name
 from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting, is_goodbye, is_hello
-from .private import NEUTRAL, SAID, Texts, said, surely_not
+from .private import NEUTRAL, SAID, Texts, said, somebody_else, surely_not
 from .turns import Turns, now_ms
 from .quick import model as quick_model
 from .voices import Voices
@@ -56,6 +58,7 @@ SURE_S = 1.0                 # she has only just begun: any voice silences her, 
 BRIEF_S = 1.0                # so little speech, and nobody can tell whose voice it is
 BIG_WAIT_MS = 800            # every turn of the big one's is work she begins: so long a pause at least
 PREROLL_S = 1.0
+FILE_BACK_S = 0.6            # a file that has just been stopped: so long it may still come back from their phone
 LATE_S = 0.1                 # what they say has waited longer than this for this process: worth noting
 AHEAD_S = 4.0                # so much of an answer is made into sound before it is needed
 STT_FAILURES = 3
@@ -85,6 +88,7 @@ class Caller:
     signal: tuple[str, ...]            # numbers and account ids
     path: str = "relay"                # how the sound may go: PATHS
     private: bool = False              # may a text of theirs make a call private?
+    audio: bool = False                # may files be played to them? (backend/playing)
 
 
 @dataclass(frozen=True)
@@ -147,7 +151,7 @@ class Call:
                  call_id: int | None = None, opening: str = "", max_s: float = 3600.0,
                  answer_s: float = ANSWER_TIMEOUT_S, phrases: Phrases | None = None,
                  tell: Callable[..., bool] = lambda **_d: False, quick: str = "",
-                 texts: Texts | None = None) -> None:
+                 texts: Texts | None = None, library: Library | None = None) -> None:
         self.who, self.call_id = who, call_id
         self._max_s = max_s
         self._warned = False
@@ -225,6 +229,9 @@ class Call:
         # times (ms), never words
         self._clock, self._way = Clock(), Way()
         self._late = 0.0               # what they said has waited for this process, at most (s)
+        self._samples = 0              # so many have come in
+        self._stream_from = 0          # …and this one was the first of the stream
+        self._file_until = 0           # …and up to this one a file may be heard in them
         self._waiting_since = 0.0      # the end of the first turn of theirs that got no answer yet
         self._heard_until = 0.0        # the caller's voice
         self._cut_at = 0.0             # their turn was over
@@ -239,6 +246,8 @@ class Call:
         self._greeted = 0              # so many people they have greeted, and not said goodbye to
         self._last_look = ""
         self._real: dict[int, dict[str, Any]] = {}      # turn → what was private about it, for her alone
+        #: Books, music and other files, if that is on for them.
+        self.player = Player(self, library if who.audio else None)
         #: Answers at once, while Alice herself thinks (``quick``: with which model).
         self.duo: Duo | None = Duo(self, quick) if quick else None
 
@@ -337,7 +346,7 @@ class Call:
             self._audio = await CallAudio.connect(self._audio_path(self._connected.result()))
             self._listening = self._spawn(self._listen(), self._ears)
             self._spawn(self._read_chat(), self._ears)
-            for part in (self._speak(), self._mind()):
+            for part in (self._speak(), self._mind(), self.player.begin()):
                 self._spawn(part)
             if self.duo is not None:
                 self.duo.start("" if self.outgoing else first)
@@ -374,6 +383,7 @@ class Call:
 
     async def _clean_up(self, *, hang_up: bool) -> None:
         self._talk.over(self.reason)
+        self.player.close()                    # before the line is
         self.private = False
         for t in self._tasks:
             t.cancel()
@@ -596,8 +606,16 @@ class Call:
             self._late = max(self._late, self._clock.late)
             if self._way.hear(part, self._audio.saying(due, len(part))):
                 self._way.learn()
-            hers = self._speaking and not self._held
+            self._samples += len(part)
+            if self._audio.rolling:            # what of it comes back is heard a little later than it is played
+                self._file_until = self._samples + int((FILE_BACK_S + self._clock.late) * RATE)
+            hers = self._speaking and not self._held or self._audio.rolling
+            if ear is not None:
+                ear.careful = self._audio.rolling
             began = ear is not None and ear.hear(part, self._audio.level)
+            self.player.voices += began
+            if self.player.playing and (ear.talking if ear is not None else self._turns.onset):
+                self.player.he_speaks()        # to her or to anybody
             if ear is not None and self._stream is not None:
                 self._pause(self._stream, ear.paused)
             if len(parts) < FRAMES and not began:
@@ -684,11 +702,11 @@ class Call:
         elif res is None:
             self.say("Sorry, I didn't catch that.")
         if res is not None and s.keep and not self._voices.teaches(s.id):
-            self._keep_sound(s.id, s.audio(), res)
+            self._keep_sound(s.id, s.audio(), res, s.file_until)
         await self._do(await self._turns.ask("final", id=s.id, res=res))
 
-    def _keep_sound(self, _sentence: str, sound: np.ndarray, res: dict[str, Any]) -> None:
-        self._keep.sentence(sound, res, self._voices.enrolled())
+    def _keep_sound(self, _sentence: str, sound: np.ndarray, res: dict[str, Any], file_until: int) -> None:
+        self._keep.sentence(sound, res, self._voices.enrolled(), file_until)
 
     async def _through(self, s: stream_stt.StreamSession) -> "dict[str, Any] | None":
         """The final transcript, made in a pause. The quick one has begun on what the
@@ -732,6 +750,7 @@ class Call:
                 x = np.concatenate(self._ring)[-e["samples"]:]
                 self._stream = stream_stt.StreamSession(e["id"], voice.engines()[0], vad.vad())
                 self._stream.keep = self._keep.from_here()
+                self._stream_from = self._samples - len(x)
                 # The first word stops her, or is their hello.
                 self._stream.eager = (self._speaking or bool(self._owed) or self._answering
                                       or self._first is not None)
@@ -741,6 +760,7 @@ class Call:
                 early, self._early, self._pausing = self._early, None, False
                 if s is not None:
                     s.closed = True
+                    s.file_until = max(0, self._file_until - self._stream_from) * STT_RATE // RATE
                     if do == "stream_final":
                         self._active_at = time.monotonic()
                         self._cut_at = now_ms()
@@ -756,12 +776,15 @@ class Call:
                     await self._said_last(e["text"], e["turn"], e.get("tokens") or [], bool(e.get("open")))
             elif do == "send":
                 self._over_her = False
+                self.player.turn = e["turn"]
                 if self._end_at is not None and _BYE.fullmatch(e["text"].strip()):
                     self._active_at = time.monotonic()     # and she hangs up
                 elif self._first is not None and is_hello(e["text"], self.who.name):
                     await self._begin(e["text"])
                 else:
                     who = self._voices.who(e.get("tokens") or [], e["text"], e["turn"])
+                    if await self._to_the_player(e["text"], e["turn"], who):
+                        continue
                     if self._turns.sounds:         # they are for one person only
                         await self._turns.ask("who", speaker=who.get("speaker", "short"))
                     self._who_is_there(e["text"], who)
@@ -808,9 +831,27 @@ class Call:
                     self._ear.was_hers()
         self._wake.set()
 
+    async def _to_the_player(self, text: str, turn: int, who: dict[str, str]) -> bool:
+        """Was that only "go on" or "pause"? Then it is done, and nobody has to answer it."""
+        wish = self.player.understand(text, self._saying, self._answering)
+        if wish is None or somebody_else(who.get("speaker"), self._voices.owner()):
+            return False
+        if self._answering:                    # "yes, yes, go on with the book"; what was promised still comes
+            promised = self._owed & (self.duo.owed.keys() if self.duo is not None else set())
+            self._owed -= promised
+            self._overtake()
+            self._owed |= promised
+        if self.duo is not None:
+            self.duo.lines.append(Line("them", text, turn, who, posted=True))      # both of her have to know
+        self._spawn(self._note_hello(text, who))
+        await self._turns.ask("unsaid", turn=turn)
+        self.player.obey(wish)
+        return True
+
     async def _aside(self, sound: str) -> None:
         pcm = await asyncio.to_thread(lambda: wav_to_call((listening.FOLDER / f"{sound}.wav").read_bytes()))
-        await self._audio.aside(pcm)
+        if not self._audio.rolling:
+            await self._audio.aside(pcm)
 
     # ── she has called, and they speak first ──
 
@@ -883,6 +924,8 @@ class Call:
     async def deliver(self, text: str, client_id: str, about: dict[str, Any]) -> None:
         """Into the chat, in order. During a call they hear that it failed; afterwards it
         is tried again."""
+        if line := self.player.news:
+            about = {**about, "audio": line}
         async with self._posting:
             for wait in (*AGAIN_S, None):
                 # Two messages in the chat are told apart by the second they came in.
@@ -1199,7 +1242,7 @@ class Call:
         return self._turns.onset if self._ear is None else self._ear.talking
 
     def _may_say(self, sp: Speech) -> bool:
-        if not self._turns.can_speak:
+        if not self._turns.can_speak or self.player.alone:
             return False
         # A sound that has just begun may be them. If she started now, they would
         # stop her and never hear it. Any noise will do for that, so not for long.
@@ -1219,6 +1262,7 @@ class Call:
                 continue
             self._speaking, self._began_to = True, time.monotonic()
             gen, answered = self._gen, False
+            self.player.under(True)
             await self._do(fx)
             while gen == self._gen and (sp := self._next()) is not None:
                 if sp is not self._now:
@@ -1244,6 +1288,7 @@ class Call:
                     await self._woken()
             self._now = None
             self._speaking = False
+            self.player.under(False)
             self._active_at = time.monotonic()
             if answered:                           # she may have said that she'll look something up
                 self._quiet_since, self._filled = self._active_at, 1
@@ -1312,6 +1357,7 @@ class Call:
             now = time.monotonic()
             self._voices.mind(self._say_and_know)
             self._keep.mind()
+            self.player.mind()
             for a in self._answers.values():
                 if not a.settled and a.said:
                     self._settle(a, "said")

@@ -239,6 +239,32 @@ def test_files_need_the_key_and_only_listed_ones_are_served(site, item, clip):
         assert req(port, "GET", path)[0] == 404
 
 
+def test_every_item_in_one_list_newest_first(site, clip, monkeypatch):
+    cfg, port = site
+    day = iter(range(1, 9))
+
+    def at_day(change, *args, **kw):
+        n = next(day)   # the clocks change on the 8th
+        monkeypatch.setattr(review_items, "_now", lambda: f"2026-03-0{n}T10:00:00-0{4 if n == 8 else 5}00")
+        change(cfg.status_dir, *args, **kw)
+
+    for slug in ("yes", "redo", "gone", "waits"):
+        at_day(review_items.save, slug, spec(title=f"The {slug} one", files=[{"path": str(clip)}]), new=True)
+    at_day(review_items.answer, "yes", "approve", "", 1, lambda i: None)
+    at_day(review_items.answer, "redo", "modify", "slower", 1, lambda i: None)
+    at_day(review_items.close, "gone")
+    at_day(review_items.close, "yes")   # tidied away later: still his answer, of that day
+
+    assert req(port, "GET", "/api/review-items")[0] == 403
+    code, _, body = req(port, "GET", "/api/review-items?k=nope")
+    assert code == 403 and b"The " not in body
+    code, _, body = req(port, "GET", f"/api/review-items?k={KEY}")
+    items = json.loads(body)["items"]
+    assert code == 200 and [(i["slug"], i["state"]) for i in items] == [
+        ("gone", "closed"), ("redo", "changes"), ("yes", "approved"), ("waits", "waiting")]
+    assert items[2] == {"slug": "yes", "title": "The yes one", "state": "approved", "at": 1772722800}
+
+
 def test_a_listed_id_can_not_point_outside_the_item(site, item):
     cfg, _ = site
     path = cfg.status_dir / "review-items/voice/item.json"

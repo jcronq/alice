@@ -9,6 +9,12 @@ features, and the first one when an update needs real work from you.
 
 ## 0.44.0 - not released yet
 
+### What's new
+
+- **Books, music and sounds in a conversation (off).** While you talk with Alice by voice, she can play an
+  audiobook or music from folders you name. It stops when anybody speaks and goes on only when you say "go on",
+  and it keeps your place on every device. She knows a book only as far as you have heard it. How to switch it on:
+  `docs/components/conversation_audio.md`.
 - **Keep what you say to her (off).** The sound of your voice messages, app conversations and your own calls can be
   kept for good in a private folder on your NAS, lossless, with the words, who spoke and when. Never Fireside, table mode, calls
   with others, or what wasn't meant for her while she waits for her name (`docs/components/kept_audio.md`).
@@ -140,6 +146,8 @@ take her out of group chats. Alice on Claude was not affected.
   code, but the installer does not set them up yet, and they take some skill
   with Linux to run. See `docs/user/optional-features.md`. If your console is
   reachable from anywhere, one setting makes the links she sends you open there.
+- **What she wants you to look at is under Pages too.** In the console, every review page shows up
+  there by itself: the ones waiting for your answer first, the answered ones at the end.
 - **A memory worker** that files and tidies her notes separately from her
   thinking, plus better recall when she answers you.
 - **More choice of model.** ChatGPT/Codex subscriptions, models on your own

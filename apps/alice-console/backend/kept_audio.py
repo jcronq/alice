@@ -48,6 +48,8 @@ BUFFER = Path(os.environ.get(
 #: them and must not be: others are in the room who haven't agreed. A clip that doesn't say its
 #: mode, or says one nobody here knows, may be from there.
 MODES = ("ptt", "conv")
+#: What calls/keep.py calls its own. No route shows or uses such a clip (clips.record).
+SPOKEN = ("call", "conversation")
 MARKER = ".alice-kept-audio"
 BUFFER_GB = 2.0
 MIN_FREE = 5 * 1024 ** 3     # the buffer never takes the last of this machine's disk
