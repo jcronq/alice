@@ -17,7 +17,7 @@ import uuid
 import pytest
 
 from alice_speaking import daemon as daemon_module
-from alice_speaking import call_private, context_rewind, note_owner, one_at_a_time, other_people, said, session_fork, signal_group, soul, text_talk
+from alice_speaking import call_private, context_rewind, note_owner, one_at_a_time, only_informs, other_people, said, session_fork, signal_group, soul, text_talk
 from alice_speaking.call_answer import SAID
 from alice_speaking.internal import BackgroundTaskCompleteEvent, SurfaceEvent
 from alice_speaking.domain.principals import AddressBook, PrincipalChannel, PrincipalRecord
@@ -63,9 +63,7 @@ class Model:
         self.go, self.reached = threading.Event(), threading.Event()
         self.main: list[str] = []
         self.fork: list[str] = []
-        boats = reply("The boats are counted")
-        # The first time it is held back, because she has said something meanwhile.
-        self.work = [boats, boats, {"text": "Counted 12 boats and told Robin."}]
+        self.work = [reply("The boats are counted"), {"text": "Counted 12 boats.\nTELL Robin [soon]: There are twelve boats"}]
 
     def __call__(self, body: dict) -> dict:
         seen = json.dumps(body["messages"])
@@ -78,6 +76,8 @@ class Model:
         self.main.append(seen)
         if "tool_result" in last or '"role": "tool"' in last:
             return DONE
+        if "only you talk to people" in last:
+            return reply("Twelve boats, all counted")
         if "Answer only: noted" in last:
             return {"text": "noted"}
         return reply(f"answer {len(self.main)}")
@@ -164,14 +164,14 @@ def test_nobody_waits_and_the_session_gets_a_record(house, harness) -> None:
 
     with house(harness, model) as home:
         asyncio.run(go(home))
-    assert [t for _, t in home.signal.sent] == ["answer 1", "answer 3", "The boats are counted", "answer 6"]
+    assert [t for _, t in home.signal.sent] == ["answer 1", "answer 3", "Twelve boats, all counted", "answer 7"]
     first = model.fork[0]
     assert "the code word is plum" in first and "JOB-RESULT" in first
-    assert "Not sent yet" in model.fork[1] and "answer 3" in model.fork[1]
+    assert "only your main session talks to people" in model.fork[1]
     # The other way round the session knows the record, and nothing of the work.
     assert "at work beside you" in model.main[2]
     after = model.main[-1]
-    assert "Counted 12 boats and told Robin" in after and "to robin, " in after
+    assert "Counted 12 boats." in after and "There are twelve boats" in after
     assert "JOB-RESULT" not in after
 
 
@@ -257,7 +257,7 @@ def test_a_restart_in_the_middle_and_it_goes_on(house, harness) -> None:
     model.work = [
         {"tools": [("mcp__alice__append_note", {"content": "boats: 12", "tag": "x"})]},
         reply("The boats are counted"), {"text": "Counted."},
-    ]
+    ]                                            # without a TELL line what it tried to send counts
     second = threading.Event()
 
     def held_at_the_second_step(body: dict) -> dict:
@@ -302,7 +302,8 @@ def test_a_restart_in_the_middle_and_it_goes_on(house, harness) -> None:
     again = model.fork[-2]
     assert "a restart cut you off" in again and "append_note" in again
     assert "the code word is plum" in again               # it is still the fork's own session
-    assert [t for _, t in home.signal.sent][-1] == "The boats are counted"
+    assert [t for _, t in home.signal.sent][-1] == "Twelve boats, all counted"
+    assert any("to robin: \\\"The boats are counted" in x.replace("\\\\", "\\") for x in model.main)
     assert len(list((home.cfg.mind_dir / "inner" / "notes").glob("*.md"))) == 1
 
 
@@ -340,6 +341,7 @@ class Told:
         self.main: list[str] = []
         self.forks: list[str] = []
         self.on_main = self.on_fork = None
+        self.words = "All done."
         monkeypatch.setattr(session_fork.Forks, "_end_of_session", lambda _s: ("session-1", "entry-1"))
 
         async def written(_forks, point):
@@ -357,7 +359,8 @@ class Told:
             if fork is not None:
                 assert spec.fork and spec.fork_at == "entry-1" and spec.resume == "session-1"
                 assert "ALICE_SPEAKING_TURN" not in spec.env
-                fork.words = "All done."
+                assert spec.env.get(only_informs.FORK_ENV) == (None if fork.talks else fork.handle)
+                fork.words = told.words
             if do is not None:
                 await do(view, prompt)
             return types.SimpleNamespace(text="", is_error=False, error=None, session_id="session-1")
@@ -394,7 +397,7 @@ def test_a_fork_that_fails_is_taken_over_by_the_session(told) -> None:
     t = told()
 
     async def fail(view, _prompt) -> None:
-        assert await t.send(view, "I have begun with the boats") == "sent"
+        assert "only your main session talks" in await t.send(view, "I have begun with the boats")
         view.forks.step(view._fork, "Bash gh pr create")
         raise RuntimeError("the model is overloaded")
 
@@ -409,7 +412,8 @@ def test_a_fork_that_fails_is_taken_over_by_the_session(told) -> None:
     asyncio.run(go())
     assert len(t.forks) == 1 and len(t.main) == 1
     assert "[Begun already]" in t.main[0] and "overloaded" in t.main[0] and "gh pr create" in t.main[0]
-    assert "I have begun with the boats" in t.main[0] and "JOB-RESULT" in t.main[0]
+    assert "nobody has heard it: to robin: \"I have begun with the boats\"" in t.main[0] and "JOB-RESULT" in t.main[0]
+    assert t.home.signal.sent == []
 
 
 def locked(t, *others: str) -> None:
@@ -504,7 +508,9 @@ def test_a_note_file_written_in_a_copy_is_of_whom_the_work_was_for(told) -> None
     assert notes_of(t.home) == {"boats": ("robin", "call")}
 
 
-def test_neither_says_what_the_other_has_said(told) -> None:
+def test_neither_says_what_the_other_has_said(told, monkeypatch) -> None:
+    """One that talks: a conversation's own session."""
+    monkeypatch.setattr(session_fork.Fork, "talks", True)
     t = told()
     answers: list[str] = []
     meanwhile, through = asyncio.Event(), asyncio.Event()
@@ -535,7 +541,8 @@ def test_neither_says_what_the_other_has_said(told) -> None:
     assert answers[1] == "sent"
 
 
-def test_what_was_held_back_and_never_sent_is_in_the_record(told) -> None:
+def test_what_was_held_back_and_never_sent_is_in_the_record(told, monkeypatch) -> None:
+    monkeypatch.setattr(session_fork.Fork, "talks", True)
     t = told()
 
     async def fork(view, _prompt) -> None:
@@ -628,11 +635,13 @@ def test_a_private_turn_leaves_no_words_and_shows_none_once_somebody_is_there(to
 @pytest.mark.parametrize("name", [call_private.JOB, text_talk.JOB])
 def test_a_private_job_leaves_no_words_on_the_disk(name) -> None:
     fork = session_fork.Fork("fork-1", job(result="The ring is in the teapot", description=name), words="teapot", steps=["Bash teapot"],
-                             sent=[("robin", "10:00: teapot")], unsent={"robin": "teapot"}, late=["teapot"], session_id="s")
+                             sent=[("robin", "10:00: teapot")], unsent={"robin": "teapot"}, late=["teapot"], session_id="s",
+                             tell=[only_informs.Tell("robin", "teapot", "now")], told=[("robin", "teapot")])
     text = json.dumps(fork.to_json())
     assert "teapot" not in text and fork.event.result_text == "The ring is in the teapot"
     again = session_fork.Fork.from_json(json.loads(text))
-    assert again.event.result_text == SAID and again.session_id == "s" and again.sent == [("robin", SAID)]
+    assert again.event.result_text == SAID and again.session_id == "s" and again.sent == again.told == [("robin", SAID)]
+    assert again.tell == [only_informs.Tell("robin", SAID, "now")]
 
 
 def test_a_record_joins_only_the_turn_of_whom_it_was_for(told) -> None:

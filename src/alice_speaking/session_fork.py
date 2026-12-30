@@ -11,8 +11,11 @@ look up). A fork gets a daemon of its own for that, :func:`beside`: a shallow co
 fields empty. Everything else is the same object: chats, queues, address book, settings. So a
 fork's turn goes through the very same code and checks as before, and can do no more.
 
+* **Only one of her talks** (:mod:`.only_informs`): a fork reaches nobody. What it wants said
+  stands in its record (:attr:`Fork.tell`), and the session says it, or doesn't.
 * **Who sees the record** (:meth:`Forks.brief`): it joins a turn only if the one person who
-  reads that turn is the one the work was for. Otherwise it gets a silent turn of its own.
+  reads that turn is the one the work was for. Otherwise it gets a turn of its own, in a pause
+  if somebody is talking with her by voice (:meth:`Forks._until_a_pause`).
 * **Said twice**: :mod:`.said`. **Merge, deploy, reload**: :mod:`.one_at_a_time`.
 * **Steering**: a fork is in ``list_workers``, and ``steer_worker`` reaches it.
 * **Nothing gets lost** (:class:`Fork`, one file each, until the record is in the session):
@@ -41,23 +44,24 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 from claude_agent_sdk import HookMatcher
 
 from core import send_log
 from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent
-from core.note_fields import NOBODY_KNOWS, NoteFields
-from core.note_fields import read as read_note_fields
+from core.note_fields import NoteFields
 from prompts import load as load_prompt
 
-from . import context_rewind, note_owner, other_people, soul, text_talk
+from . import context_rewind, note_owner, only_informs, other_people, soul, text_talk
 from .call_answer import SAID
 from .call_private import JOB
 from .internal import activity as activity_module
-from .internal.background_task import BackgroundTaskCompleteEvent
+from .internal.background_task import BackgroundTaskCompleteEvent, job_from_json, job_to_json
+from .internal.open_jobs import CUT_OFF
 from .internal.surfaces import SurfaceEvent
 from .one_at_a_time import MAIN, Lock
+from .only_informs import Tell
 from .pipeline.compaction import CompactionTrigger
 from .pipeline.handlers import CompactionArmer, SessionHandler
 from .said import Said
@@ -81,6 +85,15 @@ DRAIN_S = 20.0
 MAX_RUNS = 2
 #: A record whose turn failed is tried again after this.
 AGAIN_S = 60.0
+#: …and the longer the oftener it failed, up to this.
+AGAIN_MOST_S = 3600.0
+#: In a conversation by voice a record waits until nobody has spoken for so long.
+PAUSE_S = 10.0
+#: Something urgent, or a record that has waited for ``PATIENCE_S``, takes a shorter pause.
+SHORT_PAUSE_S = 2.0
+PATIENCE_S = 180.0
+#: So long after the last word a conversation by voice may be going on.
+TALKING_S = 180.0
 KEEP_STEPS = 12
 MAX_WORDS = 2500
 #: What people wrote and she hasn't answered, or a call: the main session's.
@@ -130,9 +143,14 @@ def idle_turn_state() -> dict[str, Any]:
 class Fork:
     """One piece of work and how far it got. On disk until its record is in the session."""
 
+    #: Does it talk to people itself? Only a conversation's own session does (:mod:`.talk_session`).
+    talks: ClassVar[bool] = False
+
     handle: str
     event: Any
     state: str = WAITING
+    #: The type of a thought. Its file is gone when its record is there.
+    kind: str = ""
     #: Runs that began.
     runs: int = 0
     began: float = 0.0
@@ -149,6 +167,12 @@ class Fork:
     sent: list[tuple[str, str]] = field(default_factory=list)
     #: Held back, and then never sent: to whom, and what.
     unsent: dict[str, str] = field(default_factory=dict)
+    #: What it thinks somebody should hear. It is up to the main session.
+    tell: list[Tell] = field(default_factory=list)
+    #: So often its record was in a turn of the main session that broke off,
+    given: int = 0
+    #: and what that had told whom by then.
+    told: list[tuple[str, str]] = field(default_factory=list)
     jobs: list[str] = field(default_factory=list)
     late: list[str] = field(default_factory=list)
 
@@ -181,16 +205,17 @@ class Fork:
 
     def to_json(self) -> dict[str, Any]:
         doc = {f.name: getattr(self, f.name) for f in dataclasses.fields(self) if f.name != "event"}
+        doc["tell"] = [dataclasses.asdict(t) for t in self.tell]
         if isinstance(self.event, SurfaceEvent):
             return doc | {"surface": str(self.event.path)}
-        job = dataclasses.asdict(self.event)
-        if self.event.other is not None:
-            job["other"]["files"] = sorted(self.event.other.files)
+        job = job_to_json(self.event)
         if self.event.description in PRIVATE_JOBS:
             # Begun in a private conversation: nothing of it stands on the disk. After a restart its
             # own session still has it; if it had none yet, she knows that there was something.
             job["result_text"] = SAID
-            doc |= {"steps": [], "words": "", "late": [], "unsent": {}, "sent": [(to, SAID) for to, _ in self.sent]}
+            doc |= {"steps": [], "words": "", "late": [], "unsent": {}, "sent": [(to, SAID) for to, _ in self.sent],
+                    "tell": [dataclasses.asdict(Tell(t.to, SAID, t.when)) for t in self.tell],
+                    "told": [(to, SAID) for to, _ in self.told]}
         return doc | {"job": job}
 
     @classmethod
@@ -199,19 +224,10 @@ class Fork:
         if "surface" in doc:
             event = SurfaceEvent(path=pathlib.Path(doc.pop("surface")))
         else:
-            job = doc.pop("job")
-            channel, audience, other = job.pop("channel"), job.pop("audience"), job.pop("other", None)
-            noted = read_note_fields(job.pop("noted", {}))
-            readers = job.pop("readers", None)
-            event = BackgroundTaskCompleteEvent(
-                **job,
-                channel=ChannelRef(**channel) if channel else None,
-                audience=soul.Audience(**audience) if audience else None,
-                other=other_people.OtherPerson(**{**other, "files": frozenset(other["files"])}) if other else None,
-                noted=noted or NOBODY_KNOWS,
-                readers=None if readers is None else tuple(readers),
-            )
+            event = job_from_json(doc.pop("job"))
         doc["sent"] = [tuple(x) for x in doc.get("sent", ())]
+        doc["told"] = [tuple(x) for x in doc.get("told", ())]
+        doc["tell"] = [Tell(**t) for t in doc.get("tell", ())]
         return cls(event=event, **doc)
 
 
@@ -240,6 +256,8 @@ class Forks:
         #: Records the running main turn has in its prompt.
         self._taken: list[Fork] = []
         self._told_of: set[str] = set()
+        #: The next look at records that wait.
+        self._look: Optional[asyncio.TimerHandle] = None
         #: While a turn runs in the main session: where the turn before it ended.
         self._mark: Optional[tuple[Optional[tuple[str, str]], int]] = None
 
@@ -316,7 +334,7 @@ class Forks:
 
     def submit(self, event: Any) -> None:
         fork = self._left.pop(Fork("", event).key, None) or Fork(f"fork-{uuid.uuid4().hex[:8]}", event)
-        fork.event, fork.state = event, WAITING
+        fork.event, fork.state, fork.kind = event, WAITING, next(iter(_types(event)), "")
         self._save(fork)
         self._waiting.append(fork)
         if not self._d._drain.is_set() and (self._task is None or self._task.done()):
@@ -370,7 +388,7 @@ class Forks:
                 d.privacy.back(view.privacy)
             d.events.emit(
                 "session_fork_end", handle=fork.handle, problem=fork.problem, cut_off=cut_off,
-                duration_ms=int((time.monotonic() - began) * 1000), steps=len(fork.steps), sent=len(fork.sent),
+                duration_ms=int((time.monotonic() - began) * 1000), steps=len(fork.steps), tell=len(fork.tell),
             )
             if cut_off:
                 self._save(fork)
@@ -380,7 +398,16 @@ class Forks:
             return await self._to_main(fork, fork.problem)
         await self._done(fork)
 
+    def wants_to_tell(self, fork: Fork, to: str, text: str) -> None:
+        """It tried to say this itself. That counts if it doesn't put it better in its record."""
+        tell = Tell(to, text.strip()[:MAX_WORDS], "")
+        if tell not in fork.tell:
+            fork.tell.append(tell)
+            self._save(fork)
+
     async def _done(self, fork: Fork) -> None:
+        fork.words, tell = only_informs.read(fork.words)
+        fork.tell = tell or fork.tell
         fork.state, fork.ended = DONE, time.time()
         self._save(fork)
         self._records.append(fork)
@@ -408,6 +435,7 @@ class Forks:
             return ""
         why = f" ended before its time ({fork.problem})" if fork.problem else " was cut off by a restart"
         sent = "".join(f"\n- it sent to {to}, {line}" for to, line in fork.sent)
+        sent += "".join(f"\n- it wanted this to be said, and nobody has heard it: {t}" for t in fork.tell)
         return (
             f"[Begun already] A copy of you, `{fork.handle}`, was at work on what follows and{why}. It is up to you "
             f"now. Its last steps:\n{fork.steps_text()}{sent}\nWhether the last one went through isn't known. Look what "
@@ -426,13 +454,14 @@ class Forks:
         d, out = self._d, []
         reader = self._reader(voice)
         if reader:
-            mine = [f for f in self._records if self._person(f) == reader]
+            # Not into an answer she is speaking: it waits for a pause.
+            mine = [] if voice else [f for f in self._records if self._person(f) == reader]
             out += [self._take(f) for f in mine]
             fork = self.running
             if fork is not None and fork.handle not in self._told_of and self._person(fork) == reader:
                 self._told_of.add(fork.handle)
-                out.append(f"[A copy of you is at work beside you: `{fork.handle}`, on {fork.about}. You get its record "
-                           "when it is through. If a message changes what it should do, tell it with steer_worker; "
+                out.append(f"[A copy of you is at work beside you: `{fork.handle}`, on {fork.about}. It talks to nobody. You get its "
+                           "record when it is through, and what is to be said is up to you. If a message changes what it should do, tell it with steer_worker; "
                            "don't do its work yourself.]")
             for talk in d.talks.live:
                 if talk.person == reader and talk.handle not in self._told_of:
@@ -476,6 +505,8 @@ class Forks:
     def _take(self, fork: Fork) -> str:
         self._records.remove(fork)
         self._taken.append(fork)
+        again, fork.given = fork.given, fork.given + 1
+        self._save(fork)
         for line in self.said.by(fork.handle):
             line.known.add(MAIN)
         person = self._person(fork)
@@ -500,6 +531,10 @@ class Forks:
             words=fork.words.strip()[:MAX_WORDS] or "(It left no words. " + "Its last steps: " + "; ".join(fork.steps) + ")",
             sent=[_Sent(to, line) for to, line in fork.sent],
             unsent=fork.unsent,
+            tell=fork.tell,
+            again=again > 0,
+            told=[_Sent(to, line) for to, line in fork.told],
+            talking=self._talking(),
             jobs=fork.jobs,
             late=fork.late,
             readers=readers,
@@ -522,13 +557,41 @@ class Forks:
         if not ok:
             self._records = taken + self._records
             if taken:
-                asyncio.get_running_loop().call_later(AGAIN_S, self._look_at_records)
+                self._look_later(min(AGAIN_S * 2 ** (max(f.given for f in taken) - 1), AGAIN_MOST_S))
             return
         for fork in taken:
             self._d.events.emit("session_fork_record", handle=fork.handle, waited_s=round(time.time() - fork.ended, 1))
             self._forget(fork)
 
+    def main_told(self, to: str, text: str) -> None:
+        """The main session has told somebody something, in a turn that has records in its prompt. Should
+        that turn break off, the next one knows, and nobody hears it twice."""
+        for fork in self._taken:
+            fork.told.append((to, " ".join(text.split())[:400]))
+            self._save(fork)
+
+    def _talking(self) -> bool:
+        """May somebody be in a conversation by voice with her?"""
+        quiet = self._d._calls.quiet_s()
+        return bool(self._d.talks.live) or quiet is not None and quiet < TALKING_S
+
+    def _until_a_pause(self) -> float:
+        """How long the records have to wait, because she or somebody else is speaking. Also one with
+        nothing to say: its turn would keep them waiting."""
+        quiet = self._d._calls.quiet_s()
+        if quiet is None:
+            return 0.0
+        waited = time.time() - min(f.ended for f in self._records)
+        urgent = any(t.when == only_informs.NOW for f in self._records for t in f.tell)
+        return max(0.0, (SHORT_PAUSE_S if urgent or waited > PATIENCE_S else PAUSE_S) - quiet)
+
+    def _look_later(self, seconds: float) -> None:
+        if self._look is not None:
+            self._look.cancel()
+        self._look = asyncio.get_running_loop().call_later(seconds, self._look_at_records)
+
     def _look_at_records(self) -> None:
+        self._look = None
         with contextlib.suppress(asyncio.QueueFull):     # then there are turns enough to join
             self._d._queue.put_nowait(ForkRecordEvent())
 
@@ -536,8 +599,17 @@ class Forks:
         return None
 
     async def handle(self, ctx: DaemonContext, _event: ForkRecordEvent) -> None:
-        """No turn has taken the record so far: it gets a silent one of its own."""
+        """No turn has taken the record so far: it gets one of its own. If somebody may have to
+        hear of it, an ordinary one like that of the work itself, else a silent one."""
         if not self._records:
+            return
+        if (wait := self._until_a_pause()) > 0:
+            return self._look_later(wait)
+        fork = next((f for f in self._records if f.tell and f.event is not None), None)
+        if fork is not None:
+            await self._say_it(ctx, fork)
+            if self._records and self._look is None:
+                self._look_at_records()                  # whoever has written meanwhile comes first
             return
         end = "Nothing to do. Answer only: noted."
         if any(f.unsent for f in self._records):
@@ -560,6 +632,26 @@ class Forks:
             )
         finally:
             ctx._current_turn_kind = kind
+
+    async def _say_it(self, ctx: DaemonContext, fork: Fork) -> None:
+        """A turn in which the main session decides about what the fork wants said. It answers where
+        the work came from, with the same bounds and the same quiet hours as the work itself."""
+        from . import _dispatch
+
+        event, turn_id = fork.event, uuid.uuid4().hex[:12]
+        note_owner.expect(ctx, turn_id, self.noted(fork), unnoted=is_unnoted(fork), readers=getattr(event, "readers", None))
+        if isinstance(event, SurfaceEvent):
+            _dispatch._about_surface(ctx, turn_id, event.path.name, f"type: {fork.kind}" if fork.kind else "")
+            audience = soul.kwargs(ctx, soul.NOBODY)
+        else:
+            _dispatch._about(ctx, turn_id, fork.key, started_by=event.asked_by)
+            audience = soul.kwargs(ctx, soul.for_job, event)
+        with _dispatch.where_it_came_from(ctx, event, otherwise="surface" if isinstance(event, SurfaceEvent) else None):
+            await ctx._run_turn(
+                self._take(fork), turn_id=turn_id,
+                outbound_recipient=channel.address if (channel := getattr(event, "channel", None)) else None,
+                **audience, **other_people.kwargs(self.other(fork)),
+            )
 
     # -- who is who --------------------------------------------------------------------
 
@@ -737,14 +829,19 @@ def is_unnoted(fork: Fork) -> bool:
 
 def _may_fork(event: Any) -> bool:
     if isinstance(event, BackgroundTaskCompleteEvent):
-        return True
+        return event.kind != CUT_OFF        # what a restart cut off she has to know herself
+    return isinstance(event, SurfaceEvent) and event.path.is_file() and not _PEOPLES_SURFACES.intersection(_types(event))
+
+
+def _types(event: Any) -> list[str]:
+    """What a thought says it is, in its first lines."""
     if not isinstance(event, SurfaceEvent):
-        return False
+        return []
     try:
         head = event.path.read_text(encoding="utf-8", errors="replace")[:2048].split("\n---", 1)[0]
     except OSError:
-        return False
-    return not any(t in _PEOPLES_SURFACES for t in _TYPE.findall(head))
+        return []
+    return _TYPE.findall(head)
 
 
 def _clock(at: float) -> str:
@@ -766,6 +863,8 @@ def beside(
     view.noted = daemon.noted.beside()
     view.privacy = daemon.privacy.beside(view)
     view.outbox = daemon.outbox.with_check(view.privacy.check)
+    if not fork.talks:
+        view.outbox = view.outbox.closed(lambda: only_informs.OnlyInforms("a message"))
     # New messages are the main session's, and so is what can be rewound.
     view._mid_turn_inbox = {}
     view._mid_turn_store = None
@@ -873,6 +972,8 @@ class ForkRunner(TurnRunner):
         # Without the mark of her own turn: a message of the fork in the console is never
         # the answer to what somebody has just written there.
         env = {k: v for k, v in (spec.env or {}).items() if k != SPEAKING_TURN_ENV}
+        if not self._fork.talks:
+            env[only_informs.FORK_ENV] = self._fork.handle
         if self._copies:
             assert self._point is not None
             return dataclasses.replace(spec, env=env, fork=True, fork_at=self._point[1])

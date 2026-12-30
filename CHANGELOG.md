@@ -36,6 +36,8 @@ features, and the first one when an update needs real work from you.
 - **In a conversation her words appear as she says them,** like a live transcript, not before. If you interrupt her, they stop where her voice stopped; when the
   conversation is over, the chat has all of the answer, as always. If the sound fails, the text comes all the same. In the phone app too, with its next
   install, and there the conversation screen is empty again afterwards. See `docs/components/words_as_spoken.md`.
+- **A restart no longer swallows background work.** Jobs that were running when Alice restarts were put down as finished, and she didn't know. Now they
+  count as cut off, and right after the restart she is told which ones, with what they had to do, so that she can take them up again.
 - **Meals, workouts, weights and reminders you tell Alice are kept with what you said.** In `memory/events.jsonl` they often had nothing but
   `note_type: fleeting`; the text stood only in the daily. Now an event has the text, the fields you gave (calories, minutes, pounds), whose it is, and the
   time it happened. Older events stay as they are: `scripts/count_empty_events.py` counts them and says how many the dailies could fill again.
@@ -70,7 +72,8 @@ features, and the first one when an update needs real work from you.
   `docs/components/conversation_audio.md`.
 - **She answers while she works on something else (off).** When a background job is done, or a thought of hers
   needs doing, she used to deal with it first, and whoever wrote to her meanwhile waited. Now a copy of her can do that
-  beside her, and she gets a short record of it. Set `session_fork` to `true` under `speaking` in
+  beside her, and she gets a short record of it. The copy talks to nobody: she herself decides what you hear of it, and
+  in a conversation by voice she waits for a pause. Set `session_fork` to `true` under `speaking` in
   `alice.config.json`. How it works, and what it costs: `docs/components/session_fork.md`.
 - **On a call, all of her listens from the first second (off).** So far a quick part of her answered, and she herself
   came in only when she had finished what she was doing, sometimes minutes later. Now she can have a session of her own for each conversation,
