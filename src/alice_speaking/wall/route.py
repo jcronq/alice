@@ -73,12 +73,16 @@ def group_of(transport: str, address: str) -> str:
 
 
 class Router:
-    """``book``: the address book. ``owner_name``: from the personae, for when the record can't say."""
+    """``book``: gives the address book. ``owner_name``: from the personae, for when the record can't say."""
 
-    def __init__(self, book: Any, owner_name: Callable[[], str], comparing: Callable[[], bool] = lambda: False) -> None:
-        self._book, self._owner_name, self._comparing = book, owner_name, comparing
+    def __init__(self, book: Callable[[], Any], owner_name: Callable[[], str], comparing: Callable[[], bool] = lambda: False) -> None:
+        self._get_book, self._owner_name, self._comparing = book, owner_name, comparing
         #: Requests that have no lasting address (a connection, a call from the game), and whose they are.
         self._open: dict[tuple[str, str], str] = {}
+
+    @property
+    def _book(self) -> Any:
+        return self._get_book()
 
     @property
     def people(self) -> Optional[people.People]:

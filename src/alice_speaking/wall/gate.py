@@ -83,7 +83,7 @@ class Wall:
 
     def __init__(self, daemon: "SpeakingDaemon", *, run: Any = harness.run) -> None:
         self._d = daemon
-        self.router = Router(daemon.address_book, self._owner_name, lambda: self.mode == COMPARE)
+        self.router = Router(lambda: daemon.address_book, self._owner_name, lambda: self.mode == COMPARE)
         state = pathlib.Path(daemon.cfg.state_dir) / "public"
         self.drafts = Drafts(state / "handover")
         self._subjects = _Desk(daemon.cfg.mind_dir, state / "asked", self._answered)

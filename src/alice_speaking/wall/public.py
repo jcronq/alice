@@ -295,7 +295,7 @@ class Public:
             raise No("there is nothing in it")
         if len(text) > MAX_REPLY:
             raise No(f"it is too long; at most {MAX_REPLY} characters")
-        known = [x.text for x in turn.kept.said(60)]
+        known = [x.text for x in turn.kept.said(60) if x.kind == SAID]      # what they wrote themselves is nothing new to them
         if found := rules.find(text, known):
             self._events.emit("public_reply_stopped", session=turn.session, category=found)
             raise No(f"there is something in it that doesn't go out from here ({found}). Say it without that")
