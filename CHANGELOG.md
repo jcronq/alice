@@ -89,6 +89,10 @@ features, and the first one when an update needs real work from you.
 - **Part of a spoken answer could vanish.** What Alice wrote right before she used a tool, if it was longer than a
   sentence or two, was neither heard nor in the chat. The newest models hand that over only as a summary, in a
   place she didn't look. Now the summary is said, and she is told to use her tools first and answer last.
+- **A long sentence no longer stops the voice.** After some 15 seconds of talking without a pause the console stood still for 3 to 7 seconds
+  while it found out who had spoken. What was said next came late, or never in the phone app. It goes on now meanwhile.
+- **A page of the console that is open while you talk with Alice in the phone app stays quiet.** It read her answers out as
+  well, and on an iPhone that took the microphone away from the app. What you write or say on the page itself is read out as before.
 - The same short answer to two people within half a minute ("Good night") reached only the first of them.
 - **Alice's voice says "mm", "mm-hm", "hm", "shh" and "pff" as sounds.** It used to spell them ("em-em"). "5 mm" is
   now "five millimeters", and "hitchhiker" has its long i. If she says another word wrong, you can teach her without a
