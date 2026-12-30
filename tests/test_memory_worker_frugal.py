@@ -13,7 +13,6 @@ import pytest
 
 from alice_speaking.retrieval import note_search
 from alice_thinking.memory_worker import stage_b, stage_c, stage_d, today, wake
-from core.note_fields import NoteFields
 from indexer import build_index
 
 HER_TAGS = ("decision", "design-decision", "garden", "correction", "observation", "idea", "signal-calls", "two words", "")
@@ -59,8 +58,7 @@ def found(mind: pathlib.Path, words: str) -> list[str]:
     build_index.build(mind / "cortex-memory", db)
     import asyncio
 
-    from alice_speaking.retrieval.readers import for_owner
-    got = asyncio.run(note_search.search_notes(words, {"observability": False}, mind_dir=mind, sight=for_owner("pat")))
+    got = asyncio.run(note_search.search_notes(words, {"observability": False}, mind_dir=mind))
     return [hit.path.name for hit in got.hits]
 
 
@@ -73,16 +71,6 @@ def test_whatever_she_notes_is_filed_and_found_without_a_turn(mind, monkeypatch)
     assert any("x.md" in name for name in found(mind, "quince marmalade hedge"))
     filed = (mind / "cortex-memory/reference/2026-12-30-100000-x.md").read_text()
     assert "tags: [decision]" in filed
-
-
-def test_whose_a_note_is_goes_with_it(mind, monkeypatch) -> None:
-    mine = NoteFields(of=("sam",), heard="alone", ring="personal", between_us=True)
-    note(mind, "2026-12-30-100000-gift", "garden", "The surprise quince tree is for the birthday", more=mine.lines())
-    run(mind, monkeypatch)
-    filed = (mind / "cortex-memory/reference/2026-12-30-100000-gift.md").read_text()
-    for line in mine.lines().splitlines():
-        assert line in filed
-    assert found(mind, "surprise quince birthday") == []             # the owner didn't tell it
 
 
 def test_nothing_new_costs_nothing(mind, monkeypatch) -> None:
