@@ -357,10 +357,10 @@ class Forks:
         if isinstance(fork.event, SurfaceEvent):
             if not fork.event.path.is_file():
                 return await self._done(fork)            # settled, only the end is missing
-            self._left[fork.key] = fork                  # it stays where it is, and is looked at again
-            self._d._surface_watcher.wake()
-            return
         self._left[fork.key] = fork
+        if isinstance(fork.event, SurfaceEvent) and not self._d._surface_watcher.has_out(fork.event.path):
+            self._d._surface_watcher.wake()              # its turn put it back, and it is found again
+            return
         await self._d._queue.put(fork.event)
 
     # -- work a fork didn't finish -----------------------------------------------

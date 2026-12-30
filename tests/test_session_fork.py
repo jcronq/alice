@@ -96,8 +96,11 @@ def house(cfg, monkeypatch, tmp_path):
 
 
 def know(home: House) -> None:
-    """The calls module finds people in the address book it was made with."""
-    home.daemon._calls._book, home.daemon._calls._owner_id = home.daemon.address_book, "robin"
+    """The household moved in after the daemon was built: calls and tools learn who they are."""
+    d = home.daemon
+    d._calls._book, d._calls._owner_id = d.address_book, "robin"
+    d.mcp_servers, d.custom_tool_names, d.mcp_tool_defs = d._build_tools()
+    d.turn_runner._mcp_servers = d.mcp_servers
 
 
 async def write(home: House, text: str, **kw) -> None:
@@ -185,6 +188,45 @@ def test_a_fork_does_not_see_the_turn_that_is_running(house, harness) -> None:
         finally:
             del type(home.daemon)._mark_set
     assert "plum" in model.fork[0] and "water the plants" not in model.fork[0]
+
+
+def _plain(messages: list) -> list:
+    """Without what is no difference: marks for the cache, and one text as a list."""
+    out = []
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, str):
+            content = [{"type": "text", "text": content}]
+        out.append((m["role"], [{k: v for k, v in b.items() if k != "cache_control"} for b in content or []],
+                    json.dumps(m.get("tool_calls"))))
+    return out
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_a_fork_begins_like_the_session_so_the_cache_is_used(house, harness) -> None:
+    """Tools, system prompt and everything said so far have to be the same to the letter, or
+    a session of hundreds of thousands of tokens is paid for again."""
+    model, seen = Model(), []
+    model.go.set()
+
+    def keep(body: dict) -> dict:
+        seen.append(body)
+        return model(body)
+
+    async def go(home: House) -> None:
+        await write(home, "the code word is plum")
+        await write(home, "and the boat is blue")
+        async with running(home) as d:
+            d._queue.put_nowait(job())
+            await until(lambda: home.events("session_fork_record"))
+
+    with house(harness, keep) as home:
+        asyncio.run(go(home))
+    first = next(i for i, b in enumerate(seen) if "copy of yourself" in json.dumps(b["messages"]))
+    session, fork = seen[first - 1], seen[first]
+    assert fork["tools"] == session["tools"] and fork.get("system") == session.get("system")
+    said_so_far = _plain(session["messages"])
+    assert _plain(fork["messages"])[: len(said_so_far)] == said_so_far
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
