@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EVERYTHING = {
     "pyproject.toml", "uv.lock", "apps/alice-console/requirements-web.txt", ".python-version",
     "tests/conftest.py", "bin/test", "scripts/affected_tests.py",
+    "scripts/long_tests_first.py",
 }
 # Run on every change: they look at the whole tree, or are the quickest sign
 # that nothing starts any more.

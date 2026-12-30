@@ -210,3 +210,14 @@ def test_the_tests_get_only_what_is_named_of_the_environment(cmd, monkeypatch):
 def test_the_versions_are_those_of_ci():
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
     assert (ROOT / "bin/test").read_text().split('PLAYWRIGHT = "')[1].split('"')[0] in ci
+
+
+def test_long_tests_begin_first(monkeypatch, tmp_path):
+    monkeypatch.setenv("ALICE_TEST_KNOWN", str(tmp_path / "known"))
+    monkeypatch.setenv("ALICE_TEST_TOOK", str(tmp_path / "took"))
+    import long_tests_first
+
+    names = ["a", "b", "c", "d", "e"]
+    assert long_tests_first.order(names, {"d": 9.0, "b": 50.0, "gone": 99.0}) == [1, 0, 3, 2, 4]
+    assert long_tests_first.order(names, {}) == [0, 1, 2, 3, 4]
+    assert long_tests_first.order(["x", "y"], {"x": 1, "y": 2}) == [1, 0]

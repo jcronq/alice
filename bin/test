@@ -22,6 +22,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -138,24 +139,39 @@ def main() -> int:
         code, summary = pytest(run, env)
         if code == 0 and tree and clean_tree() == tree:
             old = json.loads(passed.read_text()) if passed.exists() else []
-            tmp = passed.with_suffix(".tmp")
-            tmp.write_text(json.dumps([*old, {"at": time.time(), "files": run, "summary": summary}]))
-            tmp.replace(passed)
+            replace(passed, [*old, {"at": time.time(), "files": run, "summary": summary}])
     say_left_out(left)
     print(f"{time.monotonic() - begin:.0f} s in all")
     return code
 
 
 def pytest(files: list[str], env: dict[str, str]) -> tuple[int, str]:
-    # Shared out by test, not by file: one file holds a fifth of all the work.
-    p = subprocess.Popen(in_env("python", "-m", "pytest", "-q", "-rsfE", "-p", "no:cacheprovider", "-W", "ignore",
-                                "-n", str(PROCESSES), "--dist", "worksteal", "--durations=10", *files),
-                         cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
-    last = ""
-    for line in p.stdout:
-        print(line, end="", flush=True)
-        last = line.strip() or last
-    return p.wait(), last
+    durations = cache_dir() / "durations.json"
+    with tempfile.TemporaryDirectory() as td:
+        known, took = Path(td) / "known.json", Path(td) / "took.json"
+        before = json.loads(durations.read_text()) if durations.exists() else {}
+        known.write_text(json.dumps(before))
+        env = env | {"PYTHONPATH": str(ROOT / "scripts"), "ALICE_TEST_KNOWN": str(known), "ALICE_TEST_TOOK": str(took)}
+        # Shared out by test and one at a time, not by file: one file holds a fifth of all the work.
+        p = subprocess.Popen(in_env("python", "-m", "pytest", "-q", "-rsfE", "-p", "no:cacheprovider", "-W", "ignore",
+                                    "-p", "long_tests_first", "-n", str(PROCESSES), "--dist", "load",
+                                    "--maxschedchunk", "1", "--durations=10", *files),
+                             cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
+        last = ""
+        for line in p.stdout:
+            print(line, end="", flush=True)
+            last = line.strip() or last
+        code = p.wait()
+        if took.exists():
+            replace(durations, before | json.loads(took.read_text()))
+    return code, last
+
+
+def replace(path: Path, value: object) -> None:
+    """All of it or nothing, whoever else is writing."""
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
+        json.dump(value, f)
+    os.replace(f.name, path)
 
 
 def say_left_out(left: list[str]) -> int:
