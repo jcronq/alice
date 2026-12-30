@@ -18,8 +18,9 @@ PRELUDE = f"""
 const A = await import({json.dumps((SRC / 'as-said.js').as_uri())});
 const out = (x) => console.log(JSON.stringify(x));
 let clock = 0, frames = [], calm = false;
-const drawn = {{}}, lines = [], sound = {{currentTime: 0, paused: false}};
-const S = new A.AsSaid({{now: () => clock, frame: f => frames.push(f), calm: () => calm, line: x => lines.push(x),
+const drawn = {{}}, lines = [], sound = {{currentTime: 0}};
+let held = false;
+const S = new A.AsSaid({{now: () => clock, frame: f => frames.push(f), calm: () => calm, held: () => held, line: x => lines.push(x),
   draw: t => {{ drawn[t.key] = t.whole ? "ALL" : A.visible(t.text, t.upto); }}}});
 // ``ms`` go by; the sound runs along, or doesn't.
 const go = (ms, runs = true) => {{ for (let i = 0; i < ms; i += 20) {{ clock += 20; if (runs) sound.currentTime += .02;
@@ -67,9 +68,9 @@ go(2000, false); out(drawn.m);
     assert c[1].startswith("One two three.") and d == "ALL"
 
 
-def test_paused_on_purpose_isnt_stuck():
+def test_held_on_purpose_isnt_stuck():
     a, = node("""
-const t = S.open("m", T), p = S.add(t, 15); play(p, [0, 500, 900]); go(100); sound.paused = true; go(9000, false); out(drawn.m);
+const t = S.open("m", T), p = S.add(t, 15); play(p, [0, 500, 900]); go(100); held = true; go(9000, false); out(drawn.m);
 """)
     assert a == "One"
 

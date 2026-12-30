@@ -65,10 +65,11 @@ Text frames are JSON, binary frames are sound. Unknown `type`s are ignored, by b
 | `{"type":"ready","v":1,"id":"…","resume_s":20,"still":true}` | the microphone may be sent now. Keep `id` |
 | binary | her voice: PCM, 16-bit little endian, mono, **24000 Hz**. Queue it and play it without gaps. It comes about 0.5 s ahead of real time, no faster |
 | `{"type":"stop"}` | throw away everything not played yet, with a 10 ms fade. Sound after this frame is new: play it |
+| `{"type":"words","id":"…","n":7,"text":"It costs $5.","at":[0,210,480],"by":"voice"}` | what to show while she says what comes next: one time (ms) for each word of `text`, counted from the sound after this frame. Show a word when that much of it has been **played**. `id`: the answer it belongs to; one text after the other is the answer, spaces included. The same `n` again (after a `stop` or a new line): the same piece once more, don't write it twice. After `stop`, what wasn't shown yet isn't. [More](words_as_spoken.md) |
 | `{"type":"state","state":"listening"}` | what to show. Also `hearing`, `thinking`, `speaking`, `waiting` (only her name counts; nothing is kept) |
 | `{"type":"over","why":"…"}` | it is over; close. `bye`, `goodbye` (she said it), `elsewhere` (begun on another device), `on_the_phone`, `not_allowed`, `off`, `unavailable`, `error` |
 
-The words, his and hers, are ordinary chat messages and come over `GET /api/chat/stream` as always. What was said in private stands there only
+The words, his and hers, are ordinary chat messages as well and come over `GET /api/chat/stream` as always. What was said in private stands there only
 for the signed-in person whose conversation it was ([how](signal_calls.md#you-see-the-whole-private-call)).
 **The order is the server's**: show them in the order the server lists them and never sort by time. The engine writes his
 messages, so a client has no pending copy; one that shows its own first replaces it by the row with the same `client_id`, at that row's place. A turn in which

@@ -72,9 +72,10 @@ export function placeIn(text, old, n) {
 }
 
 export class AsSaid {
-  /** ``draw(t)``: the visible part of ``t`` has changed. ``line(text)``: she begins this sentence. ``frame``: requestAnimationFrame. */
-  constructor({draw, line = () => {}, now = () => performance.now(), frame = f => requestAnimationFrame(f), calm = () => false}) {
-    Object.assign(this, {draw, line, now, frame, calm});
+  /** ``draw(t)``: the visible part of ``t`` has changed. ``line(text)``: she begins this sentence. ``frame``: requestAnimationFrame.
+   *  ``held()``: we have silenced her ourselves for a moment. */
+  constructor({draw, line = () => {}, now = () => performance.now(), frame = f => requestAnimationFrame(f), calm = () => false, held = () => false}) {
+    Object.assign(this, {draw, line, now, frame, calm, held});
     this.all = new Map();        // key of a message → what is known of it
     this.cur = null;             // what is being said
     this._on = false;
@@ -121,7 +122,7 @@ export class AsSaid {
   /** It is next, but there is no sound of it yet. */
   wait(part) { this.cur = part; part.sound = null; part.since = this.now(); part.last = part.since; this._run(); }
 
-  /** Its sound begins. ``sound``: {currentTime, paused}. ``at``: when its words are said (ms). */
+  /** Its sound begins. ``sound``: {currentTime}. ``at``: when its words are said (ms). */
   begin(part, sound, at) {
     const {t} = part;
     this.cur = part;
@@ -190,7 +191,7 @@ export class AsSaid {
     p.last = now;
     if (p.sound) {
       const ms = p.sound.currentTime * 1000;
-      if (p.sound.paused || ms !== p.heard) p.since = now;       // held on purpose, or it runs
+      if (this.held() || ms !== p.heard) p.since = now;
       p.heard = ms;
       if (!this.calm()) this._show(p.t, saidAt(p, ms + AHEAD_MS));
     }

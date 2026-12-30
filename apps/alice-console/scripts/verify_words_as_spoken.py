@@ -183,7 +183,7 @@ async def case(p, base: str, out: Path, run: str, wav: Path, rows: list, sends: 
     if name in ("typed", "in-app"):
         vtt.STATE["think"] = 1e6
         if name == "in-app":
-            await page.evaluate("consoleApp.saying({full: 'something else', said: ''})")
+            await page.evaluate("consoleApp.saying({full: '', said: ''})")
         await stream()
         if name == "typed":
             await until(lambda: words(len(SEEN.split())), "all of it", 3)

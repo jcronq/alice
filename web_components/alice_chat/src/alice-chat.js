@@ -5542,7 +5542,7 @@ export class AliceChatElement extends HTMLElement {
     let n = 0, prev = slot;
     const put = (t, to) => {
       if (gen !== this._fillGen || !t) return;
-      if (!n++) { slot.part = partOf(to); if (slot.current) this._told.wait(slot.part); fill(t); return; }
+      if (!n++) { slot.part = partOf(to); if (slot.current && slot.part) this._told.wait(slot.part); fill(t); return; }
       const item = {text: t, part: partOf(to)};
       this._speakQ.splice(this._speakQ.indexOf(prev) + 1, 0, item);   // -1 (already playing) → front
       prev = item;
@@ -6196,7 +6196,7 @@ export class AliceChatElement extends HTMLElement {
       const turn = c.clientTurn.get(row.client_id);
       if (turn && !row._pending && !row.queued) this._convDispatch({type: "turn_ingested", turn});
     } else if (row.from === "alice" && this._elsewhere && !el.parentNode && !this._conv) {
-      this._holdBack(el, row.text);
+      this._holdBack(el, row.text, row.kind !== "status" && !isSilentText(row.text));
     } else if (row.from === "alice" && this._conv) {
       const t = this._told && this._told.get(draftKeyOf(row) || spokenKey(row));
       if (t) { t.el = el; this._told.retext(t, String(row.text || "")); this._drawSaid(t); }
@@ -6229,7 +6229,8 @@ export class AliceChatElement extends HTMLElement {
       const still = globalThis.matchMedia && matchMedia("(prefers-reduced-motion: reduce)");
       const ear = this.shadowRoot.querySelector(".said-lines");
       const line = (text) => { const p = document.createElement("p"); p.textContent = ttsSource(text); ear.appendChild(p); };
-      this._told = new AsSaid({draw: t => this._drawSaid(t), line, calm: () => !!(still && still.matches)});
+      this._told = new AsSaid({draw: t => this._drawSaid(t), line, calm: () => !!(still && still.matches),
+        held: () => this._ducked === "silent"});
     }
     const t = this._told.open(key, text);
     if (!t.el) {
@@ -6258,9 +6259,9 @@ export class AliceChatElement extends HTMLElement {
   }
 
   // The phone app has the conversation, and this page is open in it: ``full`` is her answer, ``said`` its
-  // beginning that was heard. Nothing here is ahead of her voice. null: she isn't speaking.
+  // beginning that was heard, both empty while she thinks. Nothing here is ahead of her voice. null: she isn't speaking.
   saying(x) {
-    this._elsewhere = x && x.full ? {full: String(x.full), said: String(x.said || "").length} : null;
+    this._elsewhere = x ? {full: String(x.full || ""), said: String(x.said || "").length} : null;
     for (const d of this._drafts.values()) { d.dirty = true; }
     if (this._drafts.size) this._scheduleDraftPaint();
     for (const el of [...this._log.children].reverse()) {
@@ -6271,6 +6272,7 @@ export class AliceChatElement extends HTMLElement {
   }
 
   // True: only a part of it can be seen, and that is drawn.
+  // ``live``: it is being written, or came just now. Until the app has it too, nothing of it can be seen.
   _holdBack(el, text, live = false) {
     text = String(text || "");
     const x = this._elsewhere, was = el.classList.contains("as-said");
@@ -6278,7 +6280,7 @@ export class AliceChatElement extends HTMLElement {
     if (x) {
       const head = (s) => s.trim().slice(0, 40), full = head(x.full);
       const at = full && text.trim().startsWith(full) ? 0 : x.full.indexOf(head(text));    // it may only have its beginning
-      if (at >= 0) upto = Math.max(0, x.said - at); else if (live) upto = 0;       // the app hasn't got it yet
+      if (at >= 0) upto = Math.max(0, x.said - at); else if (live || was) upto = 0;
     }
     if (upto < text.length || was) this._drawSaid({key: "", el, text, upto, whole: upto >= text.length});
     return upto < text.length;
