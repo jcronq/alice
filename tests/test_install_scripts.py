@@ -111,3 +111,45 @@ def test_new_mind_starts_with_soul_pages_and_keeps_existing_ones(box) -> None:
     assert (old / "CLAUDE.md").is_file() and (old / ".githooks/pre-push").is_file()
     assert (old / "soul/core.md").read_text() == "mine\n"
     assert (old / "config/alice.config.json").read_text() == "{}\n"
+
+
+def _new_computer(tmp_path: Path, *, sg: bool, package: bool) -> subprocess.CompletedProcess:
+    """install.sh right after Docker came: the user isn't allowed to use it yet. Only the programs
+    named here exist, so that ``sg`` is missing where a test says so."""
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    for name in ("bash", "sh", "cat", "dirname", "grep", "tr", "git", "python3", "chmod", "uname"):
+        (programs / name).symlink_to(shutil.which(name))
+    (tmp_path / "sg.txt").write_text('#!/bin/sh\necho "sg: $*"\n')
+    if package:
+        (tmp_path / "in-the-package").touch()
+    for name, does in {
+        "docker": '[ "$1" != info ]',
+        "id": 'case "$1" in -un) echo robin ;; -u) echo 1000 ;; *) echo "robin sudo" ;; esac',
+        "getent": "echo docker:x:115:",
+        "apt-get": ":",
+        "sudo": f'echo "sudo: $*"; case "$*" in *util-linux-extra*) [ -e {tmp_path}/in-the-package ] || exit 1; '
+                f"cat {tmp_path}/sg.txt > {programs}/sg; chmod +x {programs}/sg ;; esac",
+    }.items():
+        (programs / name).write_text(f"#!/bin/sh\n{does}\n")
+        (programs / name).chmod(0o755)
+    if sg:
+        shutil.copy(tmp_path / "sg.txt", programs / "sg")
+        (programs / "sg").chmod(0o755)
+    return subprocess.run([str(programs / "bash"), str(REPO / "install.sh")], input="\n", text=True, timeout=30,
+                          capture_output=True, env={"HOME": str(tmp_path), "PATH": str(programs)})
+
+
+@pytest.mark.parametrize("sg", [True, False])
+def test_the_installer_goes_on_in_the_same_window(tmp_path: Path, sg: bool) -> None:
+    """Ubuntu's desktop has no ``sg`` since 26.04. The installer gets it."""
+    done = _new_computer(tmp_path, sg=sg, package=True)
+    assert "sudo: usermod -aG docker robin" in done.stdout, done.stdout + done.stderr
+    assert "sg: docker -c" in done.stdout and "install.sh" in done.stdout
+    assert done.returncode == 0
+
+
+def test_without_sg_the_installer_says_what_to_do(tmp_path: Path) -> None:
+    done = _new_computer(tmp_path, sg=False, package=False)
+    assert done.returncode == 1 and "sudo: usermod -aG docker robin" in done.stdout
+    assert "Restart this computer" in done.stdout and "Docker Desktop" not in done.stdout
