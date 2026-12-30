@@ -1957,6 +1957,7 @@ export class AliceChatElement extends HTMLElement {
     this._ready = true;
     const r = this._shadow;
     this._log = r.querySelector(".chat-log");
+    if (globalThis.consoleApp?.said) this.saying(globalThis.consoleApp.said);     // opened in the app while she speaks
     this._backend = r.querySelector(".backend");
     this._instance = r.querySelector(".instance");
     this._working_el = r.querySelector(".chat-working");

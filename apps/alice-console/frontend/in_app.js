@@ -41,7 +41,9 @@
       return h && Date.now() - h.at < HAND_MS ? h : null;
     },
     // The chat isn't ahead of her voice (web_components/alice_chat, ``saying``).
-    saying(x) { try { document.querySelector("alice-chat")?.saying?.(x); } catch { /* not drawn yet: the next word comes */ } },
+    // A chat that is only being opened asks for ``said`` itself.
+    said: null,
+    saying(x) { this.said = x; try { document.querySelector("alice-chat")?.saying?.(x); } catch { /* not drawn yet */ } },
     // During a conversation the app has the microphone and the loudspeaker. "ambient" lets a
     // sound here mix with that instead of taking the loudspeaker away from it.
     talking(on) { try { if (navigator.audioSession) navigator.audioSession.type = on ? "ambient" : "auto"; } catch { /* older iOS */ } },
