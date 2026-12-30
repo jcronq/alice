@@ -687,9 +687,9 @@ class Duo(Pair):
         every ``say`` it gets ``why`` it is over and what was ``heard``."""
         call = self._call
         until = time.monotonic() + 1.0
-        while at not in call._ours and time.monotonic() < until and not call.ended:
+        while at and at not in call._ours and time.monotonic() < until and not call.ended:
             await asyncio.sleep(POLL_S)
-        turn = call._ours.get(at)
+        turn = call._ours.get(at) if at else 0       # 0: nothing was said yet
         if turn is None or call.ended or turn in self.plain:
             await tell(ok=False, over=call.ended)
             return

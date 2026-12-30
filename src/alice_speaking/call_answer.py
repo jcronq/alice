@@ -62,6 +62,8 @@ class CallAnswer(NullHandler):
         self._blocks: dict[str, str] = {}   # its texts that haven't been confirmed
         self._tools: dict[str, str] = {}    # running tools that may change something
         self._elsewhere = False
+        #: More for the console to know when this begins.
+        self.more: dict[str, Any] = {}
         #: The console says that only they hear her (:mod:`.call_private`)…
         self.private = False
         #: …and that this has ended since this turn began,
@@ -118,7 +120,7 @@ class CallAnswer(NullHandler):
         try:
             async with asyncio.timeout(OPEN_TIMEOUT_S):
                 self._r, self._w = await asyncio.open_unix_connection(str(self._bridge))
-                self._send(op=self.op, at=self.at, id=self._id, mode=self.mode, thread=self.thread)
+                self._send(op=self.op, at=self.at, id=self._id, mode=self.mode, thread=self.thread, **self.more)
                 taken = json.loads(await self._r.readline())
                 if taken.get("ok") is not True:
                     self.over = self.mode == "call" and taken.get("over") is True

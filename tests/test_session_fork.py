@@ -17,7 +17,8 @@ import uuid
 import pytest
 
 from alice_speaking import daemon as daemon_module
-from alice_speaking import context_rewind, one_at_a_time, said, session_fork, signal_group, soul
+from alice_speaking import call_private, context_rewind, one_at_a_time, said, session_fork, signal_group, soul, text_talk
+from alice_speaking.call_answer import SAID
 from alice_speaking.internal import BackgroundTaskCompleteEvent, SurfaceEvent
 from alice_speaking.domain.principals import AddressBook, PrincipalChannel, PrincipalRecord
 from alice_speaking.outbound_privacy import OutboundRefused
@@ -528,6 +529,16 @@ def test_a_private_turn_leaves_no_words_and_shows_none_once_somebody_is_there(to
     with pytest.raises(OutboundRefused) as refused:
         daemon_module._about_to_say(d, robin, "Twelve boats are counted already")
     assert ("boats" in refused.value.for_alice) is not somebody_came_in
+
+
+@pytest.mark.parametrize("name", [call_private.JOB, text_talk.JOB])
+def test_a_private_job_leaves_no_words_on_the_disk(name) -> None:
+    fork = session_fork.Fork("fork-1", job(result="The ring is in the teapot", description=name), words="teapot", steps=["Bash teapot"],
+                             sent=[("robin", "10:00: teapot")], unsent={"robin": "teapot"}, late=["teapot"], session_id="s")
+    text = json.dumps(fork.to_json())
+    assert "teapot" not in text and fork.event.result_text == "The ring is in the teapot"
+    again = session_fork.Fork.from_json(json.loads(text))
+    assert again.event.result_text == SAID and again.session_id == "s" and again.sent == [("robin", SAID)]
 
 
 def test_a_record_joins_only_the_turn_of_whom_it_was_for(told) -> None:

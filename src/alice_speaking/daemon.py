@@ -68,6 +68,7 @@ from . import factory as factory_module
 from . import one_at_a_time as one_at_a_time_module
 from . import said as said_module
 from . import session_fork as session_fork_module
+from . import talk_session as talk_session_module
 from . import signal_group as signal_group_module
 from . import signal_outbound as signal_outbound_module
 from . import silent_ack as silent_ack_module
@@ -881,6 +882,7 @@ class SpeakingDaemon:
         self._fork: Optional[session_fork_module.Fork] = None
         self.forks = session_fork_module.Forks(self, cfg.state_dir / "session-forks")
         self._registry.register_internal(self.forks)
+        self.talks = talk_session_module.Talks(self)
         # Reads what others will read before it goes out (outbound_privacy).
         self.privacy = PrivacyGuard(
             self,
@@ -1472,6 +1474,7 @@ class SpeakingDaemon:
             self._recover_mid_turn_inbox()
             # Work a fork was at when the previous process ended, and records.
             self.forks.recover()
+            self.talks.look()
 
             ctx = _dispatch_module.DaemonContext(self)
             self._calls.listen()
@@ -1547,8 +1550,7 @@ class SpeakingDaemon:
                 cancel_set.extend(
                     t for t in self._subagent_tasks.values() if not t.done()
                 )
-                if self.forks.task is not None:
-                    cancel_set.append(self.forks.task)
+                cancel_set.extend(t for t in (self.forks.task, *(x.task for x in self.talks.live)) if t is not None)
                 for task in cancel_set:
                     if not task.done():
                         task.cancel()
@@ -1632,7 +1634,7 @@ class SpeakingDaemon:
                         )
 
                 # A fork gets a moment. What isn't through goes on after the restart.
-                await self.forks.drain()
+                await asyncio.gather(self.forks.drain(), self.talks.drain())
 
                 log.info("drain: waiting for in-flight turn + queued events")
                 drain_timeout_env = os.environ.get(
@@ -1792,6 +1794,10 @@ class SpeakingDaemon:
                     # a "cut-off request" on every later restart.
                     self._queue.finish([event])
                     continue
+                talks = getattr(self, "talks", None)
+                if talks is not None and talks.hand_in(event):
+                    self._queue.finish([event])
+                    continue
                 if forks is not None and forks.takes(event):
                     # It runs beside the session; nobody waits for it.
                     if not self._turn_lock.locked():
@@ -1829,6 +1835,12 @@ class SpeakingDaemon:
                 self._queue.finish([event])
             finally:
                 self._queue.task_done()
+
+    async def _hand_in(self, event: Any) -> None:
+        """Something that needs a turn. If it belongs to a conversation by voice that has a
+        session of its own, it doesn't stand in the queue behind what the main session does."""
+        if not self.talks.hand_in(event):
+            await self._queue.put(event)
 
     async def _pre_turn(self, event: object) -> None:
         """Pre-turn services run before any handler.

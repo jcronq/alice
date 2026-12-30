@@ -49,7 +49,8 @@ turns up in somebody's chat, and the other way round.
 
 ## If it ends too soon
 
-Each fork has a file in `session-forks/` in the state folder (mode 600) until its record is in the session.
+Each fork has a file in `session-forks/` in the state folder (mode 600) until its record is in the session. Of a job begun in
+a private conversation it has no words.
 
 - **It fails** (an error, the time limit): the session gets the work as an ordinary turn, with the
   fork's last steps and what it sent.

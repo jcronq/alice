@@ -28,6 +28,7 @@ People are listed by their id in ``principals.yaml``; a display name doesn't
 work, because people choose their own on Signal. ``quick``: a quick model answers
 at once while she thinks (:mod:`.call_director`); ``true`` or a model's name.
 ``minutes``: she writes them what was said and decided, after the call.
+``own_session``: she stands behind the quick one in a session of its own (:mod:`.talk_session`).
 ``private``: whose calls are private until they say otherwise (:mod:`.call_private`).
 ``audio``: ``{"for": ["<principal id>"], "books": ["/folder"], "music": [...], "sounds": [...]}``, what may
 be played to them in a conversation (``apps/alice-console/backend/playing``).
@@ -229,6 +230,12 @@ class Calls:
         self._cut: dict[str, float] = {}
         #: By thread: what stopped turns have done.
         self._left: dict[Optional[str], list[tuple[list[str], list[str]]]] = {}
+        #: Of conversations that have a session of their own (:mod:`.talk_session`).
+        self.others: list["Calls"] = []
+        #: Answers that are open, and whose turn is still to come, by their message.
+        self._ready: dict[str, CallAnswer] = {}
+        #: Called when a line opens or closes.
+        self.on_talk: Callable[[], None] = lambda: None
         self.minutes = CallMinutes(self)
         self.private = Private(self)
 
@@ -330,18 +337,21 @@ class Calls:
             self._on_message()
         elif op == "talk":
             self.minutes.look()
+            self.on_talk()
         elif op == "cut":
             at = str(msg.get("at") or "")
             self._cut[at] = time.monotonic()
             for old in list(self._cut)[:-100]:
                 del self._cut[old]
             # ``waiting``: only if she hasn't begun on it yet.
-            if self._answering is not None and self._answering.at == at and not msg.get("waiting"):
-                self._answering.stopped.set()
+            for a in self._running():
+                if a.at == at and not msg.get("waiting"):
+                    a.stopped.set()
         elif op == "careful":
             # Private mode has ended in the middle of a turn: no notes for the rest of it.
-            if self._answering is not None and self._answering.mode == "call":
-                self._answering.private_over = True
+            for a in self._running():
+                if a.mode == "call":
+                    a.private_over = True
         elif op == "said":
             # The quick one said this in her name.
             who = next((r for r in allowed_people(self._speaking, self._book) if r.id == person), None)
@@ -359,6 +369,10 @@ class Calls:
                 vpn = str(settings(self._speaking).get("vpn") or "your VPN into the home network")
                 self._on_no_line(who, NO_LINE_TEXT if op == "no_line" else NO_DIRECT_TEXT.format(vpn=vpn))
 
+    def _running(self) -> list[CallAnswer]:
+        """The answers of all turns that are running."""
+        return [c._answering for c in (self, *self.others) if c._answering is not None]
+
     # -- answering by voice ----------------------------------------------
 
     async def answer(
@@ -369,6 +383,9 @@ class Calls:
         ``quick``: the quick one has ``answered`` already, or ``owed`` one. ``over``: they
         have hung up. If they have and it isn't known here, the console says so. ``hidden``: what
         they said was private, so the message has only the marker."""
+        if (ready := self.take_ready(message_at)) is not None and ready.taken:
+            self._answering = ready
+            return ready
         about = dict(bridge=self._folder / BRIDGE, chat_log=_chat_log(chat_dir, thread), at=message_at,
                      thread=thread, mode=mode)
         a = CallAnswer(**about) if not quick else Direction(
@@ -395,15 +412,44 @@ class Calls:
                 a.real, a.lost = (real or {}).get("real") or {}, not (real or {}).get("real")
                 self.private.keep_real(a.real)
         self._answering = a
-        if a._task is not None:
-            self._tasks.add(a._task)
-            a._task.add_done_callback(self._tasks.discard)
-            a._task.add_done_callback(lambda _t: self._follow_up(a, thread))
+        self._see_through(a, thread)
         if self.taken_over(message_at):        # just now
             a.stopped.set()
         return a
 
-    def answering(self, a: CallAnswer) -> None:
+    async def hear(self, message_at: str, thread: Optional[str], chat_dir: Optional[pathlib.Path],
+                   quick: str) -> Direction:
+        """What was said at ``message_at`` may join the running turn: its own answer, open. If it
+        doesn't join, :meth:`answer` goes on with it."""
+        if isinstance(ready := self._ready.get(message_at), Direction):
+            return ready
+        a = Direction(bridge=self._folder / BRIDGE, chat_log=_chat_log(chat_dir, thread), at=message_at, thread=thread,
+                      mode="call", owed=quick == "owed", private=private_texts(chat_dir, self._turn_log))
+        who = self._whose(thread)
+        self.direct_as(a, who.id if who is not None else "")
+        await a.open()
+        if a.private or a.theirs:
+            self.private.keep_real(a.real or a.theirs)
+        self._see_through(a, thread)
+        self._ready[message_at] = a
+        return a
+
+    def take_ready(self, message_at: str) -> Optional[CallAnswer]:
+        return self._ready.pop(message_at, None)
+
+    def direct_as(self, a: Direction, person: str) -> None:
+        a.may_be_private = person in private_people(self._speaking)
+        a.keep, a.clean = self.private.keep, self.private.clean
+        if person:
+            a.hide = functools.partial(self.private.hide, person, a.at)
+
+    def _see_through(self, a: CallAnswer, thread: Optional[str]) -> None:
+        if a._task is not None:
+            self._tasks.add(a._task)
+            a._task.add_done_callback(self._tasks.discard)
+            a._task.add_done_callback(lambda _t: self._follow_up(a, thread))
+
+    def answering(self, a: Optional[CallAnswer]) -> None:
         """The running turn's answer is this one: a text conversation's (:mod:`.text_talk`)."""
         self._answering = a
 

@@ -39,6 +39,7 @@ from . import soul
 from .call_answer import SAID
 from .call_director import _rows
 from .domain.principals import PrincipalRecord
+from .internal.surfaces import hand_in
 from .outbound_privacy import OutboundRefused
 from .transports.base import ChannelRef
 
@@ -110,6 +111,11 @@ class CallMinutes:
         self.on_the_phone = False
         #: The turn that is going on.
         self.writing: Optional[Writing] = None
+        #: …and perhaps in another session (:mod:`.talk_session`).
+        self.others: list["CallMinutes"] = []
+
+    def _all_writing(self) -> list[Writing]:
+        return [m.writing for m in {id(m): m for m in (self, *self.others)}.values() if m.writing is not None]
 
     def wanted(self) -> bool:
         from .calls import settings
@@ -165,17 +171,19 @@ class CallMinutes:
         for path in taken:
             path.unlink(missing_ok=True)
         self.on_the_phone = busy
-        if busy and self.writing is not None:
-            self.writing.stopped.set()
+        if busy:
+            for w in self._all_writing():
+                w.stopped.set()
 
     def _add(self, entries: list[dict[str, Any]], person: str, call: dict[str, Any]) -> None:
         for e in entries:
             if e["person"] != person or e["state"] != "waiting":
                 continue
-            if self.writing is not None and self.writing.entry == e["id"]:
-                if self.writing.state:
-                    continue                      # on its way already, without this call
-                self.writing.stopped.set()
+            writing = [w for w in self._all_writing() if w.entry == e["id"]]
+            if any(w.state for w in writing):
+                continue                          # on its way already, without this call
+            for w in writing:
+                w.stopped.set()
             e["calls"].append(call)
             return
         entries.append({"id": uuid.uuid4().hex, "person": person, "calls": [call], "state": "waiting", "tries": 0})
@@ -197,7 +205,7 @@ class CallMinutes:
                 self.look()
                 for entry in self.due(ctx._surface_watcher.surface_dir):
                     self._queued.add(entry)
-                    await ctx._queue.put(CallMinutesEvent(entry))
+                    await hand_in(ctx, CallMinutesEvent(entry))
             except Exception:  # noqa: BLE001 — the next look may work
                 log.exception("calls: looking for minutes to write failed")
             await asyncio.sleep(POLL_S)

@@ -48,7 +48,9 @@ from core import send_log
 from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent
 from prompts import load as load_prompt
 
-from . import context_rewind, soul
+from . import context_rewind, soul, text_talk
+from .call_answer import SAID
+from .call_private import JOB
 from .internal import activity as activity_module
 from .internal.background_task import BackgroundTaskCompleteEvent
 from .internal.surfaces import SurfaceEvent
@@ -66,6 +68,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 SETTING = "session_fork"
+#: What a job is called that was begun in a private conversation.
+PRIVATE_JOBS = frozenset({JOB, text_talk.JOB})
 #: Those that can copy a session (:attr:`core.kernel.KernelSpec.fork`).
 HARNESSES = frozenset({"claude-code", "pi-mono"})
 #: A restart waits this long for a running fork, then cuts it off. It goes on afterwards.
@@ -160,6 +164,14 @@ class Fork:
         channel = getattr(self.event, "channel", None)
         return parse_group_address(channel.address) if channel is not None and channel.transport == "signal" else None
 
+    def for_whom(self, calls: Any) -> str:
+        """Principal id of whom the work was for. ``""``: a group, or not known."""
+        if isinstance(self.event, SurfaceEvent):
+            return calls.owner_id or ""
+        if self.group is not None or self.event.asked_by is None:
+            return ""
+        return self.event.asked_by or calls.owner_id or ""
+
     def steps_text(self) -> str:
         return "\n".join(f"- {s}" for s in self.steps) or "- nothing yet"
 
@@ -167,7 +179,13 @@ class Fork:
         doc = {f.name: getattr(self, f.name) for f in dataclasses.fields(self) if f.name != "event"}
         if isinstance(self.event, SurfaceEvent):
             return doc | {"surface": str(self.event.path)}
-        return doc | {"job": dataclasses.asdict(self.event)}
+        job = dataclasses.asdict(self.event)
+        if self.event.description in PRIVATE_JOBS:
+            # Begun in a private conversation: nothing of it stands on the disk. After a restart its
+            # own session still has it; if it had none yet, she knows that there was something.
+            job["result_text"] = SAID
+            doc |= {"steps": [], "words": "", "late": [], "unsent": {}, "sent": [(to, SAID) for to, _ in self.sent]}
+        return doc | {"job": job}
 
     @classmethod
     def from_json(cls, doc: dict[str, Any]) -> "Fork":
@@ -223,7 +241,7 @@ class Forks:
     @property
     def active(self) -> bool:
         """Two of her may be at work, or just were."""
-        return self.on or self.running is not None
+        return self.on or self.running is not None or bool(self._d.talks.live)
 
     @property
     def _harness(self) -> str:
@@ -233,7 +251,7 @@ class Forks:
 
     def turn_begins(self) -> None:
         """In the main session. What it adds from now on isn't finished."""
-        self._mark = (self._end_of_session(), self.said.now()) if self.on else None
+        self._mark = (self._end_of_session(), self.said.now()) if self.on or self._d.talks.on else None
 
     def _end_of_session(self) -> Optional[tuple[str, str]]:
         """``(session id, last finished entry)``, or ``None`` if there is nothing to copy."""
@@ -404,6 +422,11 @@ class Forks:
                 out.append(f"[A copy of you is at work beside you: `{fork.handle}`, on {fork.about}. You get its record "
                            "when it is through. If a message changes what it should do, tell it with steer_worker; "
                            "don't do its work yourself.]")
+            for talk in d.talks.live:
+                if talk.person == reader and talk.handle not in self._told_of:
+                    self._told_of.add(talk.handle)
+                    out.append(f"[{talk.name} is talking with you by voice right now: a copy of you is in that conversation, and "
+                               "you get its record afterwards. Answer what they write, and nothing of what they say there.]")
         channel = d._current_reply_channel
         to = self.who(channel) if d._current_group_acl is not None and channel is not None else reader
         if to and (news := self.said.news(MAIN, to)):
@@ -422,12 +445,7 @@ class Forks:
         return "" if voice and not d._calls.private_turn else asker
 
     def _person(self, fork: Fork) -> str:
-        """Whom the work was for. ``""``: a group, or not known."""
-        if isinstance(fork.event, SurfaceEvent):
-            return self._d._calls.owner_id or ""
-        if fork.group is not None or fork.event.asked_by is None:
-            return ""
-        return fork.event.asked_by or self._d._calls.owner_id or ""
+        return fork.for_whom(self._d._calls)
 
     def _take(self, fork: Fork) -> str:
         self._records.remove(fork)
@@ -531,9 +549,13 @@ class Forks:
 
     def recover(self) -> None:
         """Startup: what the last process left. Never blocks it."""
-        for path in sorted(self.folder.glob("fork-*.json")):
+        for path in sorted([*self.folder.glob("fork-*.json"), *self.folder.glob("talk-*.json")]):
             try:
-                fork = Fork.from_json(json.loads(path.read_text(encoding="utf-8")))
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                if doc.get("talk"):
+                    self._d.talks.recover(doc)
+                    continue
+                fork = Fork.from_json(doc)
                 self._recover(fork)
                 self._d.events.emit("session_fork_recovered", handle=fork.handle, state=fork.state, runs=fork.runs)
             except Exception:  # noqa: BLE001
@@ -680,8 +702,10 @@ def _clock(at: float) -> str:
 # The daemon as a fork sees it
 
 
-def beside(daemon: "SpeakingDaemon", fork: Fork, point: Optional[tuple[str, str]]) -> Any:
-    """The same daemon with a turn of its own."""
+def beside(
+    daemon: "SpeakingDaemon", fork: Fork, point: Optional[tuple[str, str]], runner: Any = None, **settings: Any
+) -> Any:
+    """The same daemon with a turn of its own. ``settings``: of its turn runner, instead of a fork's."""
     view = copy.copy(daemon)
     view.__dict__.update(idle_turn_state())
     view._fork = fork
@@ -703,8 +727,7 @@ def beside(daemon: "SpeakingDaemon", fork: Fork, point: Optional[tuple[str, str]
         daemon._forward_bg_pi_steer(fork.handle)
         return inbox
 
-    view.turn_runner = view._build_turn_runner(
-        ForkRunner,
+    view.turn_runner = view._build_turn_runner(runner or ForkRunner, **{**dict(
         fork=fork,
         point=point,
         main=daemon.turn_runner,
@@ -720,7 +743,7 @@ def beside(daemon: "SpeakingDaemon", fork: Fork, point: Optional[tuple[str, str]
         transport_for=None,
         chat_status_dir=None,
         turn_aborted_notifier=None,
-    )
+    ), **settings})
     return view
 
 
@@ -765,18 +788,22 @@ class ForkRunner(TurnRunner):
     def _copies(self) -> bool:
         return self._point is not None and self.session_id == self._point[0]
 
-    async def run_turn(self, prompt: str, **kw: Any) -> str:
-        fork, self.ran = self._fork, True
-        frame = load_prompt(
+    def _frame(self) -> str:
+        """What this turn has to know about being a copy."""
+        fork = self._fork
+        return load_prompt(
             "speaking.fork",
             handle=fork.handle,
             again="a restart cut you off" if fork.runs > 1 else "",
             resumed=self._resumed,
             steps=fork.steps_text(),
         )
-        fork.words = ""
+
+    async def run_turn(self, prompt: str, **kw: Any) -> str:
+        fork, self.ran = self._fork, True
+        frame, fork.words = self._frame().strip(), ""
         try:
-            return await super().run_turn(f"{frame.strip()}\n\n{prompt}", **kw)
+            return await super().run_turn(f"{frame}\n\n{prompt}" if frame else prompt, **kw)
         except Exception as exc:
             fork.problem = fork.problem or f"{type(exc).__name__}: {str(exc)[:200]}"
             raise
