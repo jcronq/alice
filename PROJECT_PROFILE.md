@@ -23,7 +23,9 @@ nothing outside the test's own folder: others run the same test meanwhile.
 
 Tests have an empty home folder, can't open the live mind, and reach nobody
 outside this machine (`conftest.py` at the top; a test that tries fails at its
-end). A browser test that opens the status page calls `esm_sh.serve(...)` first
+end). `/state/worker` in our code is a folder of the test's own, and one that
+gets at the real one, at signal-cli or at a service fails too
+(`tests/live_guard/`): in 2026 a test restarted the live Alice that way. A browser test that opens the status page calls `esm_sh.serve(...)` first
 (`tests/esm_sh.py`): React comes from there.
 
 The suite lives under `tests/` and `web_components/*/tests/` and imports from
