@@ -7,10 +7,16 @@ Per-package documentation. One file per top-level package under `src/alice_*`. T
 - `alice_speaking.md` — the Speaking hemisphere (user-facing daemon, turn handling, MCP tooling).
 - `alice_thinking.md` — the Thinking hemisphere (background reasoning, vault grooming, wake loop).
 - `listening_sounds.md` — small listening sounds in conversation mode (an experiment, off): when, for whom, what was measured.
+- `say_as.md` — words the voice would say wrong ("mm", "shh", "hitchhiker"): the list, how to add one, how a hum is made.
+- `other_people.md` — what a turn for somebody who isn't the owner may reach (off by default).
+- `note_owner.md` — whose a note is, where it was heard and how far out it may go: the fields, who sets them, how they get into the vault.
 - `outbound_privacy.md` — the check on what Alice sends to others: rules, model, notices, limits.
 - `secrets.md` — keys and passwords for the server: how one gets there, who can read it, `alice-secret`.
+- `session_fork.md` — finished jobs and thoughts run in a copy of Alice's session (off): record, lock, restarts, what was measured.
+- `talk_session.md` — on a call, a copy of her session for that conversation, from the moment the line opens (off): the first page, sentences that join the running turn, private calls.
 - `signal_calls.md` — voice calls on Signal: how they work, switching them on, licence.
 - `conversation.md` — the same conversation over a web socket: for the page, an app, any device.
+- `kept_audio.md` — keeping the sound of what somebody says to Alice on their own NAS: what never is, where it goes (off by default).
 - `text_talk.md` — a text conversation for local apps: protocol, settings, what stays private.
 - `sm.md` — the idea state machine.
 - `status_site` — Jason's status page + per-item threads; design doc at [`../designs/status-site.md`](../designs/status-site.md).

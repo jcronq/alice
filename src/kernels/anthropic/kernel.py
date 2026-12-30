@@ -370,6 +370,8 @@ class AnthropicKernel:
                 model=spec.model,
                 emit=self._emit,
             )
+            if spec.fork_at and found not in (None, resume_id):
+                spec = dataclasses.replace(spec, fork_at=None)  # a copy has ids of its own
             spec = dataclasses.replace(spec, resume=found or resume_id)
         try:
             return await self._run_prompt(prompt, spec, handlers)
@@ -430,6 +432,8 @@ class AnthropicKernel:
         # totals.
         iter_usages: list[dict[str, int]] = []
 
+        last_entry: Optional[str] = None
+
         prompt_arg: Any = prompt
         stream_state = _StreamState()
 
@@ -451,7 +455,7 @@ class AnthropicKernel:
             )
 
         async def _drive() -> None:
-            nonlocal session_id, usage_info, duration_ms, cost_usd, is_error, num_turns
+            nonlocal session_id, usage_info, duration_ms, cost_usd, is_error, num_turns, last_entry
             async for msg in own_turn or query(prompt=prompt_arg, options=options):
                 if StreamEvent is not None and isinstance(msg, StreamEvent):
                     if spec.stream_partial:
@@ -466,6 +470,8 @@ class AnthropicKernel:
                         self._refused = _is_refused_request(msg)
                         raise RuntimeError(f"claude error: {msg.error}")
                     self._answered = True
+                    if not getattr(msg, "parent_tool_use_id", None):
+                        last_entry = getattr(msg, "uuid", None) or last_entry
                     iter_norm = _normalize_iter_usage(getattr(msg, "usage", None))
                     if iter_norm is not None:
                         iter_usages.append(iter_norm)
@@ -517,6 +523,7 @@ class AnthropicKernel:
                         is_error=is_error,
                         num_turns=num_turns,
                         raw=msg,
+                        last_entry=last_entry,
                     )
                     for h in handlers:
                         await h.on_result(summary)
@@ -638,6 +645,10 @@ class AnthropicKernel:
             kwargs["extra_args"] = {
                 "append-system-prompt-file": append_system_prompt_path
             }
+        if spec.resume and spec.fork:
+            kwargs["fork_session"] = True
+            if spec.fork_at:
+                kwargs.setdefault("extra_args", {})["resume-session-at"] = spec.fork_at
         hooks = dict(spec.hooks or {})
         hooks["PreToolUse"] = [
             *(hooks.get("PreToolUse") or []),

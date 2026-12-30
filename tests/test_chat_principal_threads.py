@@ -28,7 +28,8 @@ from status_site.sources import chat_shim
 # Fixtures + helpers shared with the default-thread chat tests.
 from tests.test_status_site_chat import KEY, post, req, site, surfaces  # noqa: F401
 
-BAD_THREADS = ["../x", "Jason", "KATIE", "katie/../x", "1katie", "k" * 33, "katie ", "-katie", ".chat"]
+BAD_THREADS = ["../x", "Jason", "KATIE", "katie/../x", "1katie", "k" * 33, "katie ", "-katie", ".chat",
+               "trace", "status", "reactions", "alice", "user"]   # another file beside the chat, or who wrote a row
 
 
 def _log(cfg: Config, thread: str | None) -> list[dict]:
@@ -44,7 +45,7 @@ def surface_with(cfg: Config, text: str) -> str:
 
 
 def get_chat(port, query=""):
-    status, body, _ = req(port, "GET", "/api/chat" + query)
+    status, body, _ = req(port, "GET", "/api/chat" + query, headers={"X-Status-Key": KEY})
     return status, json.loads(body or b"{}")
 
 

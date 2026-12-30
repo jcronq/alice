@@ -165,33 +165,29 @@
         : f.kind === "video" ? el("video", { ...media, playsinline: true })
         : f.kind === "image" ? el("img", { src, alt: name, class: "md-thumb", loading: "lazy", onerror, onclick: (e) => window.consoleOpenLightbox?.(e.target) })
         : el("a", { class: "review-btn second", href: src, target: "_blank", rel: "noopener" }, `Open ${f.name}`),
+      /\.(?:pdf|txt|md)$/i.test(f.name) && readBar(`file/${doc.slug}/${f.id}`),
       bad);
   }
   // A longer text stands on the page itself: a text file of the item called page.txt
-  // (Markdown). A sound called read-aloud.mp3 is that text, read out: it comes first.
+  // (Markdown). A sound called read-aloud.mp3 is the page, read out by hand: the page's button plays that one.
   const pageFile = () => (doc.files || []).find(f => f.name === "page.txt");
   const readFile = () => (doc.files || []).find(f => f.name === "read-aloud.mp3");
-  function pageView(f, sound) {
+  function pageView(f) {
     const box = el("div", { "data-testid": "review-text" }, el("p", { class: "dim" }, "Loading…"));
     fetch(fileUrl(f), { credentials: "same-origin" })
       .then(r => { if (!r.ok) throw new Error(); return r.text(); })
       .then(t => box.replaceChildren(untrusted(t)))
       .catch(() => box.replaceChildren(el("p", { class: "err", role: "alert" }, "The text didn't load. Reload the page to try again.")));
-    return [sound && readAloud(sound), box];
+    return box;
   }
-  function readAloud(f) {
-    const label = () => audio.paused ? (audio.currentTime > 0 && !audio.ended ? "▶ Go on reading" : "▶ Read aloud") : "❚❚ Pause";
-    const show = () => { btn.textContent = label(); };
-    const audio = el("audio", { src: fileUrl(f), preload: "metadata", controls: true, "aria-label": "Read aloud", onplay: show, onpause: show, onended: show,
-      onerror: () => { bad.hidden = false; } });
-    const bad = el("p", { class: "err", role: "alert", hidden: true }, "The sound didn't load. Reload the page to try again.");
-    const btn = el("button", { type: "button", class: "review-btn", "data-testid": "review-read",
-      onclick: () => { if (audio.paused) audio.play().catch(() => { bad.hidden = false; }); else audio.pause(); } }, "▶ Read aloud");
-    return el("div", { class: "review-file review-read" }, btn, audio, bad);
+  function readBar(page) {
+    const box = el("div", {});
+    window.consoleRead?.mount(box, page);
+    return box;
   }
   function filesView() {
     const groups = new Map();
-    const inPage = pageFile() ? [pageFile(), readFile()] : [];
+    const inPage = [pageFile(), readFile()];
     for (const f of (doc.files || []).filter(f => !inPage.includes(f))) groups.set(f.group || "", [...(groups.get(f.group || "") || []), f]);
     return [...groups].map(([name, files]) => el("section", {}, name && el("h3", {}, name), files.map(fileView)));
   }
@@ -562,6 +558,7 @@
   }
   function message(text) {
     parts.clear();
+    window.consoleRead?.mount($("#review-read"), "");
     for (const p of ["head", "ask", "link", "files", "body", "answer", "technical"]) $(`#review-${p}`).replaceChildren();
     $("#review-ask").append(el("p", { "data-testid": "review-settled" }, text));
   }
@@ -573,6 +570,9 @@
       el("h2", {}, doc.title || ""),
       doc.asked_at && el("p", { class: "dim" }, `Asked ${ago(doc.asked_at)}`),
       doc.summary && el("p", { class: "review-prose", "data-testid": "review-summary" }, doc.summary)]);
+    // Any of it may be read out: the button looks whether that has changed. The same bar: he may be listening.
+    const read = lastText;
+    if (parts.get("read") !== read) { parts.set("read", read); window.consoleRead?.mount($("#review-read"), `review/${doc.slug}`); }
     part("ask", [settled, doc.ask], () => settled ? el("p", { "data-testid": "review-settled" }, settled) : [
       el("h3", {}, "What I need from you"), el("p", {}, doc.ask || ""),
       el("button", { type: "button", class: "btn-link", onclick: () => $("#review-answer").scrollIntoView({ behavior: "smooth" }) }, "Go to your answer ↓")]);
@@ -581,7 +581,7 @@
     part("files", doc.files, talks || each ? () => null : filesView);
     part("answer", [!!settled, doc.rev, doc.approve_does, doc.changes_does], () => settled ? null : each ? notesAnswer("Send my verdicts") : talks ? notesAnswer("Send my picks") : answerForm());
     // After the answer part: the page fills in its button and count.
-    part("body", [doc.markdown, (each || talks || pageFile() || {}).id, each && !!settled], () => each ? eachView(each, !!settled) : talks ? talksView(talks) : pageFile() ? pageView(pageFile(), readFile()) : doc.markdown ? untrusted(doc.markdown) : null);
+    part("body", [doc.markdown, (each || talks || pageFile() || {}).id, each && !!settled], () => each ? eachView(each, !!settled) : talks ? talksView(talks) : pageFile() ? pageView(pageFile()) : doc.markdown ? untrusted(doc.markdown) : null);
     part("technical", doc.technical, () => (doc.technical || []).length ? ["Technical details: ",
       ...doc.technical.flatMap((l, i) => [i ? ", " : "", el("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label)])] : null);
   }
@@ -617,6 +617,7 @@
     const item = /^(task|ask)-(.+)$/.exec(s);
     if (item) { window.consoleOpenTodo?.(item[1], item[1] === "task" ? s : item[2]); return; }
     const url = `/review/${s}`;
+    if (window.consoleApp?.opens(url)) return;
     if (push && location.pathname !== url) history.pushState(null, "", url);
     window.consoleActivateTab("review", url);
     if (slug !== s) {
@@ -632,7 +633,7 @@
     if (here) document.querySelectorAll('.tab[data-tab="tasks"]').forEach(t => t.classList.add("active"));
     else if (slug) {
       slug = "";
-      document.querySelectorAll("#reviewPage audio, #reviewPage video").forEach(m => m.pause());
+      document.querySelectorAll("#reviewPage audio, #reviewPage video").forEach(m => m.pause());   // read_aloud.js stops itself
       sync();
     }
   });

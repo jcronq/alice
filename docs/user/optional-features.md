@@ -31,8 +31,8 @@ chmod 600 data/alice-mind/inner/status-server/key
 ALICE_ROOT=$PWD bash -c '. bin/_alice-env.sh; cd sandbox; docker compose up -d --no-deps status-site'
 ```
 
-Open `http://<this computer>:8095/?k=<the key>`. Without the key you can read
-but not write; anyone on your network can read it. Set
+Open `http://<this computer>:8095/?k=<the key>`. A browser keeps the key after
+that. Without it the page stays empty. Set
 `ALICE_STATUS_PUBLIC_URL` in `alice.env` to the address you use.
 
 The links she sends you go to that address, so they only open at home. If you

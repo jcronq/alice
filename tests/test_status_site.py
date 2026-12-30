@@ -51,7 +51,7 @@ def site(tmp_path):
 def req(port, method, path, body=None, headers=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     data = json.dumps(body).encode() if isinstance(body, dict) else body
-    c.request(method, path, body=data, headers=headers or {})
+    c.request(method, path, body=data, headers={"X-Status-Key": KEY, **(headers or {})})
     r = c.getresponse()
     out = r.status, r.read(), dict(r.getheaders())
     c.close()
@@ -327,7 +327,7 @@ def test_api_threads_shape(site):
     (cfg.threads_dir / "broken.jsonl").write_text(
         '{"from": "alice", "text": "ok"}\nnot json\n'
     )
-    status, body, h = req(port, "GET", "/api/threads?123")
+    status, body, h = req(port, "GET", f"/api/threads?123&k={KEY}")
     assert status == 200 and h["Content-Type"] == "application/json"
     d = json.loads(body)
     assert set(d) == {"existing", "broken"}

@@ -27,6 +27,8 @@ FILLERS = (
 )
 #: "Can you hear me?" gets this and nothing else: no promise that more is coming.
 CHECKS = ("Yes, I can hear you.", "I can hear you.", "Yes, I'm here.")
+#: "Pause" while something plays. Never "Okay.": in her voice that sounds worried.
+PAUSED = ("Paused.", "Got it, paused.", "Right, paused.")
 ELSEWHERE = "I've written the answer in the chat."
 
 
@@ -91,7 +93,7 @@ class Phrases:
 
     async def prepare(self, names: Iterable[str]) -> None:
         """Have everything ready for calls with these people."""
-        want = [*(p for ps in (*FILLERS, CHECKS, (NEUTRAL,)) for p in ps),
+        want = [*(p for ps in (*FILLERS, CHECKS, PAUSED, (NEUTRAL,)) for p in ps),
                 *(f(n) for n in sorted(set(names)) for f in (greeting, ring_back))]
         now = voice.current_voice()
         for text in want:

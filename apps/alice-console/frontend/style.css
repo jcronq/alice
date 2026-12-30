@@ -1511,6 +1511,10 @@ table.channels-table select {
   display: flex; justify-content: space-between; align-items: center;
   padding: 0.4rem 0; border-bottom: 1px solid var(--border-soft);
 }
+.recordings { max-height: 24rem; overflow-y: auto; }
+.recordings li { flex-wrap: wrap; gap: 0.3rem 0.8rem; }
+.recordings li span { flex: 1 1 100%; overflow-wrap: anywhere; }
+.recordings audio { flex: 1 1 12rem; min-width: 0; height: 36px; }
 .notify-state { font-weight: 600; margin: 0.4rem 0 0.2rem; }
 .notify-state[data-state="on"] { color: var(--accent); }
 .notify-state[data-state="denied"] { color: var(--err); }
@@ -1691,7 +1695,15 @@ a.menu-item { text-decoration: none; }
 .review-file { margin: 0 0 1.2rem; }
 .review-file blockquote { margin: 0.2rem 0 0.4rem; padding-left: 0.7rem; border-left: 3px solid var(--border); color: var(--text-muted); white-space: pre-line; }
 .review-file audio { display: block; width: 100%; height: 44px; }
-.review-read { display: grid; gap: 0.5rem; justify-items: start; }
+/* Read aloud (read_aloud.js), on every page with text. */
+.read-bar { margin: 0 0 1.2rem; max-width: 34rem; }
+.read-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.read-bar [hidden] { display: none; }
+.read-small { min-height: 44px; min-width: 44px; padding: 0 0.7rem; font: inherit; color: var(--text); background: transparent;
+  border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; font-variant-numeric: tabular-nums; }
+.read-time { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.read-line { display: block; width: 100%; height: 44px; margin: 0; accent-color: var(--accent); }
+.review-file .read-bar, #review-read .read-bar { margin-top: 0.8rem; }
 .review-file img, .review-file video { display: block; max-width: 100%; height: auto; border-radius: var(--radius); }
 .review-file img { cursor: zoom-in; }
 .review-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.5rem 1.1rem;
@@ -2002,3 +2014,22 @@ body.role-limited #notifySection { display: none !important; }
 .sec-left[hidden] { display: none; }
 .sec-left.ok { border-color: var(--accent); }
 .sec-left span { flex: 1 1 14rem; }
+
+/* ─── Inside the iPhone app (in_app.js) ───
+   The app has the title bar and the way back; here is only the view, in its
+   colours: black, as its own screen. */
+html.in-app {
+  --bg: #000; --bg-elev: #141416; --bg-elev-2: #1f1f22; --border: #2c2c30; --border-soft: #232326;
+  --surface: #000; --bubble-alice: #1a1a1d;
+  color-scheme: dark; -webkit-text-size-adjust: 100%;
+}
+html.in-app #aliceChat::part(shell) { border: 0; border-radius: 0; }
+html.in-app .app-header, html.in-app .bottom-bar, html.in-app .sheet-scrim, html.in-app .panel-head h2,
+html.in-app .review-back, html.in-app #aliceChat::part(header) { display: none !important; }
+html.in-app-starting .app-main { visibility: hidden; }   /* not the chat for a moment before a page */
+html.in-app .app-main { padding: 0.5rem 0.9rem calc(1.5rem + env(safe-area-inset-bottom, 0px)); }
+html.in-app.ac-fit-viewport .app-main { padding: 0 0 env(safe-area-inset-bottom, 0px); }
+html.in-app.ac-fit-viewport.ac-keyboard-open .app-main { padding-bottom: 0; }
+html.in-app:not(.ac-fit-viewport) { scroll-padding-bottom: 1rem; }
+/* A passkey needs a web address this app is registered for, and alerts need a home-screen page. */
+html.in-app #passkeyAddBtn, html.in-app #notifySection { display: none !important; }

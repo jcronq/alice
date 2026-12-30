@@ -24,9 +24,12 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
+from core.note_fields import NOBODY_KNOWS, NoteFields
+
 from ..transports.base import ChannelRef, DaemonContext
 
 if TYPE_CHECKING:
+    from ..other_people import OtherPerson
     from ..soul import Audience
 
 
@@ -93,6 +96,11 @@ class BackgroundTaskCompleteEvent:
     #: Who would read or hear that turn's reply (soul pages; ``None`` = off
     #: or not known).
     audience: Optional[Audience] = None
+    #: Whose turn that was, if they may not see the owner's things
+    #: (:mod:`..other_people`). The turn with the result is theirs too.
+    other: Optional[OtherPerson] = None
+    #: Whose that turn's notes were: so are those on the result (:mod:`..note_owner`).
+    noted: NoteFields = NOBODY_KNOWS
 
 
 class BackgroundTaskCompletionSource:

@@ -3,22 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import os
 import pathlib
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, replace
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from core.send_log import MARK
 
+from ..call_answer import SAID
 from ..missed_reply_recovery import _METHOD_SEND, _NOTIFY
 from ..retrieval.cue_query import OWNER_ONLY_TRANSPORTS
 from ..signal_group import owner_principal_id, parse_group_address
 from ..signal_reactions import clean_emoji, plain as plain_emoji
 from ..transports.base import ChannelRef
-from . import rules
+from . import rules, sources
 from .judge import MODEL, TIMEOUT_S, Line, NoVerdict, Question, Verdict, judge
 from .notices import RELEASE_S, Notice, Notices
 
@@ -31,6 +34,25 @@ MAX_STOPS = 2
 DOWN_AFTER = 3
 #: A stopped message is stale once this many more were written in the chat.
 STALE_AFTER = 10
+
+#: A category in plain words, for the owner.
+_WHY = {
+    "health": "it says something about somebody's health",
+    "relationship": "it says something about a relationship or a family matter",
+    "sexuality": "it says something about somebody's sexuality",
+    "money": "it says something about money or somebody's job",
+    "whereabouts": "it says where somebody is, or when they are away",
+    "plans": "it tells of plans these readers may not know",
+    "contacts": "it has a number or an address in it, or says whom somebody talks to",
+    "credentials": "there is a password, a code or a card or identity number in it",
+    "home security": "it says how a home or its network is set up or secured",
+    "private project": "it tells of a project that may be private",
+    "private conversation": "it passes on what was said somewhere else",
+    "hint": "it hints that there is something private",
+    "a file nobody asked for": "there is a file with it that nobody there has asked for",
+}
+#: Notes read in earlier turns that are still in her head.
+_NOTES_KEPT = 200
 
 _SEND_IT = re.compile(r"(?:(?:yes|yeah|yep|ok|okay|sure|please)[ ,]*)?send it(?: (?:anyway|as it is|please|now))*", re.I)
 _SIGNAL_RPC = re.compile(r":1?8080/api/v1/rpc")
@@ -87,7 +109,21 @@ class PrivacyGuard:
         self._failures = 0
         self._told_down = False
         self._news: list[str] = []
+        self._notes: deque[str] = deque(maxlen=_NOTES_KEPT)
         self._tasks: set[asyncio.Task] = set()
+
+    def beside(self, daemon: Any) -> "PrivacyGuard":
+        """For another turn at the same time: its stops are its own, the notices are the same."""
+        new = copy.copy(self)
+        new._d, new._news = daemon, []
+        new._notes = self._notes.copy()          # what she has read up to here, that one knows, too
+        new.new_turn()
+        return new
+
+    def back(self, other: "PrivacyGuard") -> None:
+        """That turn is over; what it didn't hear any more, the next one does."""
+        self._news += other._news
+        self._notes.extend(n for n in (*other._notes, *other._notes_read()) if n not in self._notes)
 
     # -- settings and people -------------------------------------------------
 
@@ -222,9 +258,95 @@ class PrivacyGuard:
             later = sum(1 for r in self._turn_rows({notice.address}) if float(r.get("ts") or 0) > notice.made_at)
         return later > STALE_AFTER
 
+    # -- where it comes from ---------------------------------------------------
+
+    def notes_found(self, paths: Iterable[str]) -> None:
+        """``search_notes`` has shown her these."""
+        self._notes.extend(paths)
+
+    def _notes_read(self) -> list[str]:
+        """Files this turn's tool calls name, or the last turn's before a new one begins."""
+        runner = getattr(self._d, "turn_runner", None)
+        out = []
+        for call in getattr(runner, "_tool_capture", None) or ():
+            name, given = str(call.get("name") or "").rsplit("__", 1)[-1], call.get("input")
+            key = {"Read": "file_path", "read_memory": "pattern"}.get(name)
+            if key and isinstance(given, dict) and given.get(key):
+                out.append(str(given[key]))
+        return out
+
+    def _turn(self) -> sources.Turn:
+        said = tuple(t for t in getattr(self._d, "_turn_inbound", ()) if t)
+        notes = (*self._notes, *self._notes_read())
+        # In a private conversation, or told what was said there: the words are written down nowhere.
+        calls = getattr(self._d, "_calls", None)
+        writing = getattr(getattr(calls, "minutes", None), "writing", None)
+        hidden = (getattr(calls, "wordless_turn", False) is True or getattr(writing, "wordless", False) is True
+                  or any(SAID in t for t in said))
+        acl = getattr(self._d, "_current_group_acl", None)
+        if acl is not None:
+            return sources.Turn(his=acl.actionable, said=said, group=True, notes=notes)
+        channel = getattr(self._d, "_current_reply_channel", None)
+        if channel is not None and channel.transport == "discord" and channel.address.startswith("channel:"):
+            return sources.Turn(said=said, group=True, notes=notes)
+        began, now = getattr(self._d, "_turn_began_with", None), getattr(self._d, "_turn_audience", None)
+        people = {a.person for a in (began, now) if a is not None and a.kind == "person"}
+        people |= {self._turn_is_from(), getattr(getattr(self._d, "_calls", None), "asker", None) or ""} - {""}
+        owner, peer = {self._owner_id()} - {""}, False
+        if channel is not None:
+            record = self._record(channel)
+            peer = channel.transport == "a2a" and (record is None or record.id not in owner)
+            if not peer:
+                people.add(record.id if record is not None else "somebody unknown")
+            elif record is not None:
+                people.discard(record.id)
+        return sources.Turn(his=bool(owner) and people == owner and began == now, others=bool(people - owner),
+                            said=said, notes=notes, peer=peer, hidden=hidden)
+
+    async def _source(self, turn: sources.Turn, reader: _Reader, q: Question, category: str, verdict: Verdict) -> str:
+        """:data:`.sources.SHOWN`, ``CONFIDENCE`` or ``UNKNOWN``. A failure is the last."""
+        from ..call_director import _runs
+
+        try:
+            owner = self._owner_id()
+            people: dict[str, Optional[bool]] = {}
+            names = {self._agent_name(), self._owner_name()}
+            book, agents = self._d.address_book.all_principals(), {str(getattr(self._d.cfg, "a2a_principal", None) or "a2a")}
+            for person in book:
+                if person.channels and all(c.transport == "a2a" for c in person.channels) and not person.acts_on_behalf_of:
+                    agents |= {person.id, *(c.address for c in person.channels)}
+                own = bool(owner) and owner in (person.id, person.acts_on_behalf_of)
+                names |= {person.id, person.display_name}
+                for c in person.channels:
+                    people[c.address] = own if people.get(c.address, own) == own else None
+            # His own socket and the viewer log his name instead of an address.
+            for name in {owner, self._owner_name(), self._owner_name().lower()} - {""}:
+                people.setdefault(name, True)
+            folder = getattr(getattr(self._d, "turn_runner", None), "chat_status_dir", None)
+            logs = [(folder / ".chat.jsonl", True)] + [
+                (folder / f".chat-{p.id}.jsonl", p.id == owner) for p in book] if folder else []
+            private = getattr(getattr(self._d, "_calls", None), "private", None)
+            text = "\n".join((q.message, *q.files))
+            copied = private is not None and not private.runs().isdisjoint(_runs(text))
+
+            def look() -> str:      # up to a second or two when the logs are full
+                told = sources.gather(
+                    turn, chat=[x.text for x in q.chat] if reader.scope == GROUPS else [], people=people,
+                    turn_log=self._d.turns.path, chats=logs, settings=getattr(self._d.cfg, "speaking", None),
+                    mind=getattr(self._d.cfg, "mind_dir", None),
+                    agents=frozenset(agents))
+                return sources.decide(text, told, turn, whose=verdict.whose, names=sources.words(" ".join(names)),
+                                      house=category == rules.HOME, copied=copied)
+
+            return await asyncio.to_thread(look)
+        except Exception as exc:  # noqa: BLE001 — then nobody knows
+            log.warning("privacy check: can't tell where it comes from: %s", type(exc).__name__)
+            return sources.UNKNOWN
+
     # -- the check -----------------------------------------------------------
 
     def new_turn(self) -> None:
+        self._notes.extend(self._notes_read())
         self._stops, self._refused_this_turn = {}, False
 
     def closed(self, channel: ChannelRef) -> bool:
@@ -245,10 +367,10 @@ class PrivacyGuard:
         key = f"{channel.transport}:{channel.address}"
         if mode == "on" and self.closed(channel):
             raise self._closed(channel)
-        chat = self._chat(channel)
+        turn, chat = self._turn(), self._chat(channel)
         question = self._question(reader, chat, text, files or [])
         if mode == "watch":
-            self._spawn(self._watch(channel, reader, question))
+            self._spawn(self._watch(channel, reader, question, turn))
             return ""
         try:
             category, verdict = await self._look(reader, question)
@@ -267,7 +389,7 @@ class PrivacyGuard:
         self._stops[key] = self._stops.get(key, 0) + 1
         self._refused_this_turn = True
         self._log("privacy_stopped", key, category)
-        told = await self._tell(channel, reader, question, category, verdict, files or [])
+        told = await self._tell(channel, reader, question, category, verdict, files or [], turn)
         last = self._stops[key] >= MAX_STOPS
         raise OutboundStopped(
             f"stopped: {category}",
@@ -351,7 +473,7 @@ class PrivacyGuard:
                 "The privacy check isn't answering. Until it does, my messages to groups and to other "
                 "people are held back. I'll only tell you this once."), wait_s=0)
 
-    async def _watch(self, channel: ChannelRef, reader: _Reader, q: Question) -> None:
+    async def _watch(self, channel: ChannelRef, reader: _Reader, q: Question, turn: sources.Turn) -> None:
         """As today, but he hears what would have been stopped."""
         try:
             category, verdict = await self._look(reader, q)
@@ -360,12 +482,12 @@ class PrivacyGuard:
             return
         if category:
             self._log("privacy_would_stop", f"{channel.transport}:{channel.address}", category)
-            self._news.append(await self._tell(channel, reader, q, category, verdict, [], watch=True))
+            self._news.append(await self._tell(channel, reader, q, category, verdict, [], turn, watch=True))
 
     # -- telling him -----------------------------------------------------------
 
     async def _tell(self, channel: ChannelRef, reader: _Reader, q: Question, category: str, verdict: Verdict,
-                    files: list[str], *, watch: bool = False) -> str:
+                    files: list[str], turn: sources.Turn, *, watch: bool = False) -> str:
         """Notify the owner, as far as it is his to know. Returns what Alice is told."""
         names = f"\nWith: {', '.join(q.files)}" if q.files else ""
         text, masked = rules.mask(q.message + names, verdict.secrets)
@@ -373,16 +495,23 @@ class PrivacyGuard:
         if reader.person and reader.person == self._owner_id():
             return (f"It was for {reader.label}, and it seems to be somebody else's confidence. Only you know "
                     f"that it was {'noticed' if watch else 'stopped'}; {reader.label} got no notice.\nThe text: {text}")
-        head = f"{'Would have stopped' if watch else 'Stopped'}: my message to {reader.label}. Category: {category}."
-        notice = Notice(head, stop=not watch)
-        if category == rules.CREDENTIALS and not masked:
+        source = await self._source(turn, reader, q, category, verdict)
+        head = f"{'Would have stopped' if watch else 'Stopped'}: my message to {reader.label}."
+        named = f"{head} Category: {category}."
+        notice = Notice(f"{named}\nWhy: {_WHY.get(category, 'it says something that may be private')}.", stop=not watch)
+        aside = ""
+        if source == sources.CONFIDENCE:
+            # Not even the category: that could tell him who it was.
+            notice.text = f"{head} It holds something I was told in confidence, so the text stays with me."
+            aside = f"\nDon't tell {self._owner_name() or 'the owner'} what it was, or who told you."
+        elif source == sources.UNKNOWN:
+            # How often this happens: count these events, next to privacy_stopped.
+            self._log("privacy_source_unknown", f"{channel.transport}:{channel.address}", category)
+            notice.text = (f"{named} I couldn't tell where it comes from, and it may be something I was told in "
+                           "confidence, so I'm not showing you the text." + (" It stays unsent." if not watch else ""))
+        elif category == rules.CREDENTIALS and not masked:
             notice.text += "\nThere is a credential in it that I couldn't black out, so the text isn't shown here"
             notice.text += " and a 👍 can't release it." if not watch else "."
-        # Hidden is what somebody may have told her in confidence. How a house and its devices
-        # are set up isn't that: the owner looks after them, also at his family's.
-        elif verdict.whose != "owner" and category != rules.HOME:
-            notice.text += ("\nIt is somebody else's matter, or may be, so I'm not showing you the text."
-                            + (" It stays unsent." if not watch else ""))
         else:
             notice.text += f"\n\n{text}"
             if not watch and secret:
@@ -398,7 +527,7 @@ class PrivacyGuard:
         shown = notice.text
         there = await self.notices.tell(notice)
         return (f"{self._owner_name() or 'The owner'} {'has got' if there else 'will get, as soon as Signal takes it,'} "
-                f"this notice:\n«{shown}»" + ("" if text in shown else f"\nThe text (not in the notice): {text}"))
+                f"this notice:\n«{shown}»" + ("" if text in shown else f"\nThe text (not in the notice): {text}{aside}"))
 
     def take_news(self) -> str:
         """What happened since her last turn, to go before the next prompt."""
@@ -445,7 +574,7 @@ class PrivacyGuard:
             if notice.expired(time.time()):
                 return await self._say(f"That was more than {RELEASE_S // 60} minutes ago, so it stays unsent.")
             if not notice.releasable:
-                return await self._say("That one can't go out: it has a credential in it, or somebody else's matter.")
+                return await self._say("That one can't go out: I couldn't show you all of it.")
             channel = ChannelRef(notice.transport, notice.address, durable=True)
             label, owner = self._reader(channel).label, self._owner_name() or "The owner"
             if self._moved_on(notice):

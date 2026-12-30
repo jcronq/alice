@@ -31,7 +31,7 @@ case "$HOST" in
   bazzite) RSH=(ssh aimax1 ssh cronqj@10.20.30.199);    ROOT=/home/cronqj/experimental-alice; UNIT=alice-console-experimental; MODE=copy ;;
   *) echo "unknown host: $HOST (known: aimax1 bazzite)" >&2; exit 2 ;;
 esac
-PATHS=(apps/alice-console web_components)
+PATHS=(apps/alice-console web_components src/core/secret_net.py)
 CONF='$HOME/.config/alice-console'
 MARKER="$CONF/deployed-$UNIT.commit"
 
@@ -46,7 +46,9 @@ remote() { "${RSH[@]}" bash -s -- "$@"; }
 
 manifest() {  # <sha> → "sha256  path" for every tracked file under PATHS
   local tmp; tmp="$(mktemp -d)"
-  git archive "$1" "${PATHS[@]}" | tar -x -C "$tmp"
+  local have=() p
+  for p in "${PATHS[@]}"; do git cat-file -e "$1:$p" 2>/dev/null && have+=("$p"); done  # an older commit may lack one
+  git archive "$1" "${have[@]}" | tar -x -C "$tmp"
   (cd "$tmp" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum)
   rm -rf "$tmp"
 }
@@ -154,7 +156,7 @@ except Exception: print(0, 999999)')
   # A child is a podman-exec send for the whole Alice turn. Python's
   # multiprocessing resource_tracker (started when the voice models load)
   # lives as long as the service and is not work in flight.
-  kids=0; [ "\$pid" != 0 ] && kids=\$(pgrep -a -P "\$pid" | grep -vc 'multiprocessing.resource_tracker' || true)
+  kids=0; [ "\$pid" != 0 ] && kids=\$(pgrep -a -P "\$pid" | grep -Evc 'multiprocessing.resource_tracker|backend.reading.voice' || true)
   [ "\$inflight" = 0 ] && [ "\$kids" = 0 ] && [ "\$idle" -ge ${QUIET_S:-60} ] && break
   [ \$(date +%s) -ge \$deadline ] && { echo "✗ chat still in flight after ${WAIT_IDLE}s — not restarting"; exit 1; }
   echo "  waiting: chat_inflight=\$inflight children=\$kids idle_s=\$idle"; sleep 5
@@ -177,8 +179,10 @@ echo "  ✓ $(wc -l <"$WORK/new") files on disk match $SHA"
 # Served bytes: unauthenticated static routes vs the commit's files.
 declare -A SERVED=(
   [/app.js]=apps/alice-console/frontend/app.js
+  [/in_app.js]=apps/alice-console/frontend/in_app.js
   [/nav.js]=apps/alice-console/frontend/nav.js
   [/review.js]=apps/alice-console/frontend/review.js
+  [/read_aloud.js]=apps/alice-console/frontend/read_aloud.js
   [/model_notes.js]=apps/alice-console/frontend/model_notes.js
   [/connection.js]=apps/alice-console/frontend/connection.js
   [/style.css]=apps/alice-console/frontend/style.css

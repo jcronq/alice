@@ -7,7 +7,7 @@ of the owner's own words). Nothing here is writable, and only the listed files e
 
 ``/<name>/`` itself sends a signed-out visitor to the login page and back; every
 other file needs a session. Owner only: household accounts are refused by
-``principals.HOUSEHOLD_ROUTES``.
+``principals.HOUSEHOLD_ROUTES``, and here for ``/<name>/``, whose address is public.
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ FILE_RE = re.compile(r"(?:decoder/)?[a-z0-9][a-z0-9-]{0,40}\.(?:js|css|png|bin|j
 HEADERS = {"Cache-Control": "private, no-cache"}
 
 
-def build_router(require_session: Callable, session_ok: Callable, mind: Path, cookie: str, name: str = "swipe") -> APIRouter:
+def build_router(require_session: Callable, session_of: Callable, mind: Path, cookie: str, name: str = "swipe") -> APIRouter:
     r = APIRouter(prefix=f"/{name}", include_in_schema=False)
 
     def folder() -> Path:
@@ -36,8 +36,11 @@ def build_router(require_session: Callable, session_ok: Callable, mind: Path, co
 
     @r.get("/")
     async def page(session: str | None = Cookie(default=None, alias=cookie)) -> Response:
-        if not session_ok(session):
+        who = session_of(session)
+        if not who:
             return RedirectResponse(f"/login?next=/{name}/", status_code=302, headers={"Cache-Control": "no-store"})
+        if who.get("role") != "owner":
+            raise HTTPException(403, "not available for this account")
         p = folder() / "index.html"
         if not p.is_file():
             raise HTTPException(404, "not found")

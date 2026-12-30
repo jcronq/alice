@@ -1816,7 +1816,7 @@ def test_a_short_last_word_is_not_forgotten(tmp_path):
     told = []
 
     async def go():
-        call = session.Call(session.Caller("robin", "Robin", None, (ROBIN,)), None, tmp_path, None, call_id=7)
+        call = session.Call(session.Caller("robin", "Robin", None, (ROBIN,)), session.Deps(None, None, None), tmp_path, None, call_id=7)
 
         async def ask(_t, id, msg):
             told.append(msg["text"])
@@ -2241,7 +2241,7 @@ def test_messages_on_the_same_socket_are_ignored_and_not_logged(house, caplog):
                                     "unix:call-.sock"])
 def test_only_our_own_kind_of_audio_socket(device, tmp_path):
     async def go():
-        call = session.Call(session.Caller("robin", "Robin", None, (ROBIN,)), None, tmp_path, None, call_id=7)
+        call = session.Call(session.Caller("robin", "Robin", None, (ROBIN,)), session.Deps(None, None, None), tmp_path, None, call_id=7)
         with pytest.raises(RuntimeError):
             call._audio_path(device)
 

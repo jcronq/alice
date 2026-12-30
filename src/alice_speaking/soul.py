@@ -401,6 +401,12 @@ class SoulPrompter:
             self._in_force = (session_id, self._next_key)
         self._next_key = None
 
+    def copy(self) -> "SoulPrompter":
+        """For a copy of the session, made at the end of its last turn."""
+        new = SoulPrompter(self._cfg, self._pages.folder.parent)
+        new._in_force = self._in_force
+        return new
+
     def forget(self) -> None:
         """The running turn changed what is in force (someone joined it, or
         the harness compacted the session): say it again next turn."""
@@ -456,7 +462,7 @@ def refuse_edit(
     if not path.startswith(folder + os.sep):
         return ""
     calls = getattr(ctx, "_calls", None)
-    if calls is not None and calls.private_turn is True:
+    if calls is not None and calls.wordless_turn is True:
         return "Blocked: no soul page can be changed in a private conversation."
     own = _own_file(audience)
     if own and path == os.path.realpath(os.path.join(folder, own)):

@@ -459,3 +459,44 @@ def test_the_console_notes_when_somebody_was_on_the_phone(monkeypatch, tmp_path)
 
     console.run(go())
     houses.close()
+
+
+# -- a private call ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("words, waits", [({"q": "the boiler is haunted", "h": "So it is"}, 0), ({}, 0), (None, call_minutes.WAITS)])
+def test_the_minutes_of_a_private_call(desk, monkeypatch, words, waits):
+    """The words come from the console, and no log has any. If it doesn't answer, she waits for it
+    a few minutes, and then writes them from memory."""
+    from alice_speaking.call_private import SAID
+
+    asked, private = [], []
+
+    async def ask(**req):
+        asked.append(req)
+        return {} if req["op"] == "words" and words is None else {"ok": True, "words": words or {}}
+
+    async def act():
+        private.append(desk.alice.turn_runner._private)
+        await desk.send()
+        return "-"
+
+    monkeypatch.setattr(desk.alice._calls, "_ask", ask)
+    monkeypatch.setattr("alice_speaking.call_private.TRY_S", (0.0,))
+    desk.talk(said="")
+    t = desk.row(time.time() - 390, SAID, client_id="q")
+    desk.write("partner", **{"from": "alice"}, at=at(time.time() - 385), id="h", text=SAID, kind="reply", in_reply_to=t, by="quick")
+
+    async def go():
+        for n in range(waits):
+            await desk.turns(act)
+            assert desk.sent == [] and desk.prompts == []
+            desk.later(60 * (n + 2))
+        await desk.turns(act)
+
+    asyncio.run(go())
+    [prompt] = desk.prompts
+    assert ("haunted" in prompt and "you: So it is" in prompt) is bool(words) and "The call was private" in prompt
+    assert (SAID in prompt) is not bool(words) and private == [True] and len(desk.sent) == 1
+    assert "haunted" not in json.dumps(desk.events, default=str) and "haunted" not in (desk.folder / "minutes.json").read_text()
+    assert asked[-1]["op"] == "told" and asked[-1]["calls"] == ["talk-1"]

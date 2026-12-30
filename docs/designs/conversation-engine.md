@@ -81,7 +81,7 @@ like a question to her. To be measured on that stretch, on this machine only, wi
 *Built, off: [how it works](../components/conversation_audio.md). Where that differs from this section, it is said there.* One **player** in the engine for all of it, whatever the length: MP3 (also a book in several files), M4A, M4B, WAV and
 what else ffmpeg reads. Play, pause, resume, skip, "where are we". The position is saved on the server per person and file, so it goes on
 tomorrow or on another device. She starts it with a command like `status-chat`, with files from her own machine; what was played stands in the chat as an
-attachment. She can speak before and after it, and over it with the file turned down.
+attachment. She can speak before and after it. When she speaks in the middle, it stops and goes on after her.
 
 - **The wire.** Speech stays as it is. A page or app gets an address and plays the file itself, streamed, in the quality it has,
   told by the engine: `player: load / play / pause / seek / volume`. It reports the position it has really played. It must go through the same audio engine
@@ -103,7 +103,10 @@ three things: the last minute of his side in memory; a trigger list instead of t
 quick one, begun before he asks. About 0.6 s is the floor (0.25 to know that he has stopped, the first token, the sound). It must hear
 only his side, and the other one can't know, so it needs its own decision.
 
-## The slow part, from the first second (next step, not built)
+## The slow part, from the first second
+
+*Built, off: [how it works](../components/talk_session.md). It differs from the proposal here in three things: it is a copy of her session, so there is no spare one to keep warm; what
+is said joins the running turn at her next tool call, not at once; and the list of what has been done is `said.py` and `one_at_a_time.py`, which know messages and deploys, not devices.*
 
 She has one session, and everything stands in one queue: conversations, messages, finished jobs. Two measurements, Dec 29:
 

@@ -759,7 +759,7 @@ def history_site(tmp_path, monkeypatch):
 def _hreq(port, method, path):
     import http.client as _http
     c = _http.HTTPConnection("127.0.0.1", port, timeout=5)
-    c.request(method, path)
+    c.request(method, path, headers={"X-Status-Key": "k"})
     r = c.getresponse()
     status = r.status
     headers = dict(r.getheaders())

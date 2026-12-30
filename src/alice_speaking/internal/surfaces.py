@@ -143,6 +143,14 @@ class SurfaceWatcher:
         looking is brought forward: a file still gets one turn."""
         self._look_now.set()
 
+    def has_out(self, path: pathlib.Path) -> bool:
+        """Is this one handed out, and its turn still to come?"""
+        return path.name in self._dispatched
+
+    def release(self, path: pathlib.Path) -> None:
+        """Its turn is over: if the file is still there, it gets another one."""
+        self._dispatched.discard(path.name)
+
     @property
     def surface_dir(self) -> pathlib.Path:
         """Public access for :func:`_dispatch.handle_surface` and the
@@ -211,7 +219,7 @@ class SurfaceWatcher:
                     self._dispatched.add(path.name)
                     log.info("surface detected: %s", path.name)
                     _mark_chat_queued_if_busy(ctx, path)
-                    await ctx._queue.put(SurfaceEvent(path=path))
+                    await hand_in(ctx, SurfaceEvent(path=path))
             except OSError as exc:
                 log.warning("surface poll error: %s", exc)
             with contextlib.suppress(asyncio.TimeoutError):
@@ -596,6 +604,12 @@ class SurfaceWatcher:
         dest.write_text(body + trailer)
         path.unlink()
         log.info("auto-archived unresolved surface: %s", path.name)
+
+
+async def hand_in(ctx: DaemonContext, event: object) -> None:
+    """To a conversation it belongs to (:mod:`..talk_session`), else into the queue."""
+    to = getattr(ctx, "_hand_in", None)
+    await (to(event) if to is not None else ctx._queue.put(event))
 
 
 def _mark_chat_queued_if_busy(ctx: DaemonContext, path: pathlib.Path) -> None:

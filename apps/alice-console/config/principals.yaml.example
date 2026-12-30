@@ -3,7 +3,8 @@
 # no secrets, but it names the household, so never commit the real one.
 # scripts/add_principal.py writes it for you. No file = single user (the
 # auth.json owner). A file that doesn't validate = only the primary can
-# sign in (fails safe; see backend/principals.py).
+# sign in (fails safe; see backend/principals.py). Not for anybody but the
+# primary owner: the ids jason, alice, user, trace, status, reactions.
 principals:
   jason:
     role: owner          # everything: chat, tasks, config, services, …

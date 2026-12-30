@@ -320,6 +320,8 @@ def authed(p: Polite, rep: Report, base: str, password: str, org: str, https: bo
         rep.check(r.status_code == 200 and "access-control-allow-origin" not in r.headers,
                   f"SSE with session, no CORS headers -> {r.status_code}")
     p.req("POST", "/logout", headers={"Origin": org})
+    r = p.req("GET", "/api/me", cookies={"alice_console_session": tok})
+    rep.check(r.status_code == 401, f"a copy of the cookie after the sign-out -> {r.status_code}")
 
 
 # Owner-only routes a household principal must get 403 on (read-only or
@@ -328,7 +330,7 @@ HOUSEHOLD_DENY = [
     ("GET", "/api/config"), ("GET", "/api/config/model.yml"), ("POST", "/api/config/model.yml/diff"),
     ("GET", "/api/credentials"), ("GET", "/api/services"), ("GET", "/api/inference/state"),
     ("GET", "/api/models"), ("GET", "/api/nav/activity"),
-    ("GET", "/api/nav/about"), ("GET", "/api/voice/speakers"), ("GET", "/api/voice/clips"),
+    ("GET", "/api/nav/about"), ("GET", "/api/voice/speakers"), ("GET", "/api/voice/clusters"),
     ("POST", "/api/chat/mutate"), ("POST", "/api/alice/restart"), ("GET", "/api/push/subscriptions"),
 ]
 

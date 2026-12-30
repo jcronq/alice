@@ -2,7 +2,12 @@
 
 Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
 
-    GET  /, /index.html, /marked.min.js, /chat-ux.js   packaged frontend (status_site/static/)
+  Every GET but the first two lines wants the shared key, as ``?k=`` or in an
+  ``X-Status-Key`` header, and so does every POST (``open_to_all``).
+
+    GET  /, /index.html, /marked.min.js, /chat-ux.js, /history/<item>, /shared/alice-chat/*
+                                          packaged frontend (status_site/static/); no key
+    GET  /api/health                      {"ok": true}: the server answers (container health check; no key)
     GET  /<page>.md, /pages.json, images  content, read from STATUS_DIR (top level only)
     GET  /api/threads                     {thread_id: [message, ...]} for every thread
     GET  /api/pages                       slugs of all markdown pages (for item detail links)
@@ -14,6 +19,8 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
     GET  /api/item-state                  {slug: {checked, depends_on}} for every tracked item
                                           (frontend uses it to resolve ``depends_on`` across pages)
     GET  /api/chat                        {messages: [...]} — general chat log, no item context
+                                          (shared-key auth: ``?k=`` or an ``X-Status-Key`` header,
+                                          which stays out of a client's log of addresses)
                                           ``?thread=<principal>`` (e.g. ``katie``): that console
                                           principal's own log ``.chat-<principal>.jsonl``;
                                           absent / ``jason`` = the default log. Bad name → 400.
@@ -69,7 +76,7 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
     GET  /api/activity                    what Alice is doing right now (shared-key auth; generic
                                           unless ``view=full``)
     GET  /api/presence/status             {focused, focused_within_s, last_presence_at, window_s}
-                                          — no auth (LAN-only). ``focused`` is True when the
+                                          ``focused`` is True when the
                                           most recent heartbeat is within PRESENCE_WINDOW_S.
 
 Anything else is a 404: dotfiles (``.replies.jsonl``, ``.item-state.json``, ``.chat.jsonl``,
@@ -79,6 +86,7 @@ Anything else is a 404: dotfiles (``.replies.jsonl``, ``.item-state.json``, ``.c
 
 from __future__ import annotations
 
+from core import secret_net as _secret_net
 from core.forge_repos import primary_repo as _primary_repo, unless_unset as _unless_unset
 import base64
 import binascii
@@ -245,6 +253,15 @@ _ALICE_CHAT_FILES = {
     "marked.min.js",
     "manifest.json",
 }
+
+
+def open_to_all(path: str) -> bool:
+    """What a GET gives without the key: that the server answers, and the site's own
+    code, which has nobody's words in it (the page needs it to take the key from its
+    address). Everything else asks for the key, also an address nobody has thought of."""
+    return (path in ("/", "/api/health") or path.startswith((_ALICE_CHAT_PREFIX, "/history/"))
+            or unquote(path).lstrip("/") in STATIC_FILES)
+
 
 # Content files served from STATUS_DIR: flat names only (no '/', no leading dot).
 CONTENT_NAME_RE = re.compile(
@@ -414,14 +431,7 @@ def spoken_over_note(name: str, spoken_over: object, on_call: bool) -> str:
     if on_call and spoken_over.get("place") == "console":
         out.append("(Not on the phone this time but in the console's conversation mode, on the page or in an app. "
                    "Everything said here about a call holds for it.)")
-    audio = spoken_over.get("audio") if on_call else None
-    if isinstance(audio, str) and audio.startswith("Short sounds"):
-        out.append(f"({audio.strip()[:600]} What they say now may be about that.)")
-    elif isinstance(audio, str) and audio.strip():
-        out.append(f"(They are listening to something in this conversation. {audio.strip()[:600]} It stopped when they spoke, "
-                   "and goes on only when they say so; the tool conversation_audio does that, unless it says above that it plays "
-                   "already. Of a book you know only what was read out up to that place, and that tool has the words: never tell or "
-                   "hint at what comes later, also not from what you know of the book yourself.)")
+    out += _call_quick.audio_note(spoken_over.get("audio")) if on_call else []
     if spoken_over.get("stayed"):
         out.append("(You haven't hung up: this came before you had finished saying goodbye.)")
     if spoken_over.get("ended"):
@@ -824,10 +834,13 @@ class Config:
         default_factory=PresenceState, repr=False
     )
 
+    @property
+    def settings_dir(self) -> Path:
+        return self.config_dir or _public_links.config_dir(self.status_dir)
+
     def page_url(self, page: str = "") -> str:
         """The address to give the owner for ``page`` (``""`` = the overview)."""
-        folder = self.config_dir or _public_links.config_dir(self.status_dir)
-        return _public_links.page_url(_public_links.console_url(folder), self.public_url, page)
+        return _public_links.page_url(_public_links.console_url(self.settings_dir), self.public_url, page)
 
     @property
     def threads_dir(self) -> Path:
@@ -1133,6 +1146,9 @@ class ReplyError(Exception):
 # valid name gets its own ``.chat-<name>.jsonl`` log and its own surfaces.
 CHAT_THREAD_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 DEFAULT_CHAT_THREAD = "jason"
+# ``.chat-<name>.jsonl`` of these is another file of the chat's, or its rows would pass for
+# hers. The console doesn't take them as ids either (backend/principals.py).
+NOT_A_THREAD = frozenset({"user", "alice", "trace", "status", "reactions"})
 
 
 def chat_thread(value: object) -> str | None:
@@ -1142,7 +1158,7 @@ def chat_thread(value: object) -> str | None:
     characters, upper case, too long)."""
     if value is None or value == "" or value == DEFAULT_CHAT_THREAD:
         return None
-    if not isinstance(value, str) or not CHAT_THREAD_RE.fullmatch(value):
+    if not isinstance(value, str) or not CHAT_THREAD_RE.fullmatch(value) or value in NOT_A_THREAD:
         raise ReplyError(400, "bad thread")
     return value
 
@@ -1533,6 +1549,9 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         if not hmac.compare_digest(str(d.get("key", "")).encode(), cfg.key.encode()):
             raise ReplyError(403, "bad key")
         thread = chat_thread(d.get("thread"))
+        net = _secret_net.enabled(cfg.settings_dir)
+        if net:  # before anything is written, or goes to the pages that are open
+            d = {**d, **{k: _secret_net.clean(d[k]) for k in ("text", "reply_quote", "spoken_over") if k in d}}
         text = str(d.get("text", "")).strip()[:MAX_TEXT]
         raw_files = d.get("files") or []
         if not text and not raw_files and not uploads:
@@ -1552,6 +1571,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
     streamed = ingest_uploads(cfg, uploads, subdir) if uploads else None
     with cfg.lock:
         files = streamed if streamed is not None else ingest_attachments(cfg, raw_files, subdir)
+        secret_note = _secret_note(cfg, text, files, thread) if net else ""
         history = read_chat(cfg, limit=0, thread=thread)
         prior = history[-CHAT_SURFACE_TAIL:]
         at = now_iso()
@@ -1608,7 +1628,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
 
         if thread is None:
             doc = render_chat_surface(
-                cfg, text=text, prior=prior, files=files, message_at=at, voice=voice,
+                cfg, text=_with_note(text, secret_note), prior=prior, files=files, message_at=at, voice=voice,
                 speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
                 spoken_over=d.get("spoken_over") if voice else None,
@@ -1620,7 +1640,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
             )
         else:
             doc = render_thread_chat_surface(
-                cfg, thread=thread, text=text, prior=prior, files=files, message_at=at,
+                cfg, thread=thread, text=_with_note(text, secret_note), prior=prior, files=files, message_at=at,
                 voice=voice, speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
                 spoken_over=d.get("spoken_over") if voice else None,
@@ -1629,6 +1649,21 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         if not quick.get("hold"):
             _drop_chat_surface(cfg, doc)
     return {"ok": True}
+
+
+def _with_note(text: str, note: str) -> str:
+    return "\n".join(x for x in (text, note) if x)
+
+
+def _secret_note(cfg: Config, text: str, files: list[dict], thread: str | None = None) -> str:
+    """Cut passwords and keys out of the files that were just stored. Returns what
+    Alice is told if there were any, there or in ``text`` (cut already)."""
+    found = [f for f in files if _secret_net.clean_file(_real_of(cfg, f["path"]))]
+    for f in found:
+        f["bytes"] = _real_of(cfg, f["path"]).stat().st_size
+    if not found and _secret_net.MARK not in text:
+        return ""
+    return _secret_net.note("Jason") if thread is None else _secret_net.note(thread.capitalize(), owner="Jason")
 
 
 def _drop_chat_surface(cfg: Config, doc: str) -> None:
@@ -1863,7 +1898,7 @@ def handle_chat_send_now(cfg: Config, d: dict) -> dict:
         req = {
             "message_at": at,
             "surface": surface.name,
-            "text": str(row.get("text") or ""),
+            "text": _with_note(str(row.get("text") or ""), _secret_note(cfg, str(row.get("text") or ""), [])),
             "requested_at": now_iso(),
         }
         dest = _chat_claim.inject_request_path(cfg.surface_dir, at)
@@ -2049,7 +2084,9 @@ def handle_reply(cfg: Config, d: dict) -> dict:
         raise ReplyError(403, "bad key")
     item = str(d.get("item", "")).strip()[:MAX_ITEM]
     tid = thread_id(d.get("thread"), item)
-    text = str(d.get("text", "")).strip()[:MAX_TEXT]
+    net = _secret_net.enabled(cfg.settings_dir)
+    text = str(d.get("text", "")).strip()
+    text = (_secret_net.clean(text) if net else text)[:MAX_TEXT]
     page = (
         re.sub(r"[^a-z0-9-]", "", str(d.get("page", "index")).lower())[:40] or "index"
     )
@@ -2060,6 +2097,7 @@ def handle_reply(cfg: Config, d: dict) -> dict:
 
     with cfg.lock:
         files = ingest_attachments(cfg, raw_files, tid)
+        secret_note = _secret_note(cfg, text, files) if net else ""
 
         prior = read_threads(cfg).get(tid, [])[-12:]
         append_thread(
@@ -2082,7 +2120,7 @@ def handle_reply(cfg: Config, d: dict) -> dict:
             item=item,
             tid=tid,
             page=page,
-            text=text,
+            text=_with_note(text, secret_note),
             prior=prior,
             files=files,
             effort=effort_level,
@@ -3311,6 +3349,8 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
                 "created": r.get("created", ""),
                 "urgency": rank,
             }
+            if owner := str(r.get("for") or "").strip().lower():
+                row["for"] = owner   # whose list it is on, besides the owner's
             link = _ask_link(r)
             if link and not _gh_links.is_github(link["url"]):
                 row["link"] = link
@@ -6632,8 +6672,17 @@ class Handler(BaseHTTPRequestHandler):
                 return p
         return None
 
+    def _has_key(self) -> bool:
+        key = (parse_qs(urlsplit(self.path).query).get("k") or [""])[0] or self.headers.get("X-Status-Key") or ""
+        return _sse_check_key(self.cfg.key, key)
+
     def _get(self, head: bool) -> None:
         path = urlsplit(self.path).path
+        if path == "/api/health":
+            return self._json(200, {"ok": True}, head=head)
+        if not open_to_all(path) and not self._has_key():
+            # Before anything that depends on what is there.
+            return self._json(403, {"error": "bad key"}, head=head)
         if path == "/api/note":
             q = parse_qs(urlsplit(self.path).query)
             note = read_note(self.cfg, (q.get("slug") or [""])[0])
@@ -6665,16 +6714,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/effort":
             # Read-only companion to the POST handler. Returns the
             # whole slug→level map; the UI picks its slug out client-
-            # side. No key required — the levels themselves are
-            # non-sensitive, same trust surface as /api/pages.
+            # side.
             return self._json(
                 200, read_woy_effort(self.cfg.status_dir), head=head
             )
         if path.startswith("/api/item-timeline/"):
             # Slice-timeline: GET /api/item-timeline/<slug> returns the
-            # five-stage rollup for the expanded card's dots. No auth —
-            # stage attribution is non-sensitive, same trust surface as
-            # /api/history. Unknown slugs return the five empty-stage
+            # five-stage rollup for the expanded card's dots.
+            # Unknown slugs return the five empty-stage
             # envelope so the client can render dim/grey dots without
             # branching on 404 vs 200.
             raw = unquote(path[len("/api/item-timeline/"):])
@@ -6692,20 +6739,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/item-state":
             return self._json(200, read_item_state(self.cfg.status_dir), head=head)
         if path == "/api/presence/status":
-            # No auth needed for the minimal ``{focused, window_s}``
-            # shape — LAN-only endpoint, same trust surface as the
-            # rest of the site. The shared key unlocks
-            # ``focused_within_s`` for alice-speaking's log line,
-            # which would otherwise leak seconds-since-blur on an
-            # unauth GET. See docs/designs/slice-presence-aware-notifs.md.
-            q = parse_qs(urlsplit(self.path).query)
-            key = (q.get("k") or [""])[0]
-            detailed = bool(key) and hmac.compare_digest(
-                key.encode(), self.cfg.key.encode()
-            )
+            # alice-speaking asks before a Signal ping; ``focused_within_s`` is
+            # for its log line. See docs/designs/slice-presence-aware-notifs.md.
             return self._json(
                 200,
-                self.cfg.presence.snapshot(detailed=detailed),
+                self.cfg.presence.snapshot(detailed=True),
                 head=head,
             )
         if path == "/api/chat/voice-modes":

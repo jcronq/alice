@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from core.config.model_aliases import resolve_model
 
-from . import signal_outbound, soul
+from . import note_owner, other_people, signal_outbound, soul
 from .call_director import Direction, _rows, _runs
 from .call_private import noted_text
 from .domain.principals import AddressBook, PrincipalRecord
@@ -220,7 +220,7 @@ class TextAnswer(Direction):
         elif "say" in msg:                     # a new one: what she found out is still worth showing
             self.talk.send(n=0, **msg)
 
-    def _speak(self, text: str) -> None:
+    def _speak(self, text: str, *, now: bool = False) -> None:
         # Nobody has asked for anything when it opens, and an aside is only for her to know.
         if self.kind not in ("open", "aside") and not self.talk.over:
             self.talk.heard("big", text)
@@ -476,6 +476,7 @@ class TextTalks:
             query = dataclasses.replace(query, text="")
         turn_id = uuid.uuid4().hex[:12]
         calls.expect(turn_id, f"text:{talk.run}:{talk.conversation}:{turn['n']}", speaking_to=("signal", address))
+        note_owner.expect(ctx, turn_id, note_owner.of_person(talk.who.id, "alone"))
         now = {"_current_turn_kind": KIND, "_current_reply_channel": None, "_current_turn_replied": False,
                "_activity_origin": None, "_current_principal_display_name": talk.who.display_name}
         before = {k: getattr(ctx, k, None) for k in now}
@@ -487,7 +488,8 @@ class TextTalks:
             await ctx._run_turn(
                 prompt, turn_id=turn_id, outbound_recipient=None, voice_mode=KIND, on_call=a,
                 **({"cue_query": query} if query is not None else {}),
-                **soul.kwargs(ctx, soul.for_message, ctx, transport="signal", native_id=address))
+                **soul.kwargs(ctx, soul.for_message, ctx, transport="signal", native_id=address),
+                **other_people.kwargs(other_people.for_message(ctx, transport="signal", native_id=address)))
             failed = a.broke
         finally:
             for k, v in before.items():

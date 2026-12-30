@@ -345,7 +345,11 @@ def check_status_assets(base: str, sd: Path) -> list[str]:
                        ("/assets/x.md", 404), ("/assets/../pages.json", 404), ("/assets/%2e%2e/pages.json", 404),
                        ("/assets/render/../render/wide.webp", 404)):
         c = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
-        c.request("GET", path)  # raw path: no client-side dot-segment normalising
+        c.request("GET", path)
+        r = c.getresponse(); r.read(); c.close()
+        if r.status != 403:
+            fails.append(f"status assets: {path} without the key → {r.status} (want 403)")
+        c.request("GET", path, headers={"X-Status-Key": KEY})  # raw path: no client-side dot-segment normalising
         r = c.getresponse(); r.read(); c.close()
         if r.status != want or (want == 200 and r.getheader("content-type") != "image/webp"):
             fails.append(f"status assets: {path} → {r.status} {r.getheader('content-type')} (want {want})")

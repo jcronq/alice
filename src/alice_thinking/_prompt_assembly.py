@@ -77,6 +77,7 @@ def build_wake_prompt(
     and apply automatically (the wake's PromptLoader carries that
     path).
     """
+    from core.note_fields import explained
     from prompts import load as load_prompt
 
     directive_text = ""
@@ -86,6 +87,7 @@ def build_wake_prompt(
         template_name,
         timestamp_header=wake_timestamp_header(now),
         directive=directive_text,
+        note_rings=explained(),
     )
 
 

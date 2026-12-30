@@ -58,6 +58,8 @@ import tempfile
 from collections.abc import Iterable, Sequence
 from typing import Protocol
 
+from core.note_fields import BY_SYSTEM
+
 
 LOG = logging.getLogger("alice_state_db.backup")
 
@@ -482,7 +484,7 @@ def append_backup_note(
     notes_dir.mkdir(parents=True, exist_ok=True)
     note_file = notes_dir / f"alice-state-db-backup-{now:%Y-%m-%d}.jsonl"
     with note_file.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, sort_keys=True) + "\n")
+        fh.write(json.dumps({**entry, **BY_SYSTEM.as_dict()}, sort_keys=True) + "\n")
     return note_file
 
 

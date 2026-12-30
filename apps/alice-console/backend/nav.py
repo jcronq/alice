@@ -237,6 +237,41 @@ def tasks_view(snap: dict, viewer: str = "") -> dict:
     }
 
 
+# ─── the iPhone app's menu (jcronq/alice-ios) ───
+# The app is only the frame around these views; what it lists is decided here.
+# (view, title, SF Symbol). A view is listed as soon as index.html has a panel of
+# that name, so one that comes later ("secrets") needs nothing in the app.
+APP_MENU = (
+    ("chat", "Chat", "bubble.left"), ("tasks", "Tasks", "checklist"),
+    ("activity", "Activity", "waveform.path.ecg"), ("pages", "Pages", "doc.text"),
+    ("secrets", "Secrets", "key"),
+)
+APP_SETTINGS = (
+    ("account", "Profile & sign-in", "person.crop.circle"), ("about", "What Alice knows about you", "person.text.rectangle"),
+    ("model-notes", "Model notes", "note.text"), ("config", "Config", "slider.horizontal.3"),
+    ("services", "Services", "server.rack"), ("inference", "Inference", "cpu"),
+    ("models", "Models", "square.stack.3d.up"), ("credentials", "Credentials", "lock"),
+)
+APP_HOUSEHOLD = {"chat", "tasks", "account"}
+INDEX_HTML = Path(__file__).resolve().parents[1] / "frontend" / "index.html"
+_PANEL_RE = re.compile(r'data-panel="([a-z0-9-]+)"')
+
+
+def app_menu(panels: set[str], tasks: dict | None, viewer: str = "") -> dict:
+    """What the app's sheet lists. ``count``: how many things wait for this
+    person there; each one counts once, a review under Pages, where it opens.
+    ``tasks``: a :func:`tasks_view`; None = not known just now, so no numbers."""
+    waits: dict[str, int] = {}
+    if tasks:
+        waits = {"tasks": tasks["count"] - len(tasks["reviews"]), "pages": len(tasks["reviews"])}
+
+    def rows(entries: tuple) -> list[dict]:
+        return [{"id": v, "title": t, "icon": i, "path": f"/#{v}", "count": waits.get(v, 0)}
+                for v, t, i in entries if v in panels and (not viewer or v in APP_HOUSEHOLD)]
+
+    return {"menu": rows(APP_MENU), "settings": rows(APP_SETTINGS), "known": tasks is not None}
+
+
 def _pipeline_row(r: dict) -> dict:
     return {
         "title": r.get("title") or "", "link": r.get("link") or "", "repo": r.get("repo") or "",
@@ -628,6 +663,10 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
     cache: dict[str, Any] = {"at": 0.0, "snap": None}
     lock = asyncio.Lock()
 
+    def reading() -> dict[str, str]:
+        """Pages and pictures too: the status site gives them only to who has its key."""
+        return {"X-Status-Key": status_key()}
+
     async def snapshot() -> dict:
         async with lock:
             if cache["snap"] is not None and time.monotonic() - cache["at"] < SNAPSHOT_TTL_S:
@@ -661,6 +700,15 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
             return tasks_view(await snapshot(), viewer_of(_s))
         except SnapshotUnavailable as e:
             return {"available": False, "reason": str(e), "waiting": [], "notes": [], "reviews": [], "count": 0}
+
+    @r.get("/app")
+    async def app_entries(_s: dict = Depends(require_session)) -> dict:
+        viewer = viewer_of(_s)
+        try:
+            tasks = tasks_view(await snapshot(), viewer)
+        except SnapshotUnavailable:
+            tasks = None
+        return app_menu(set(_PANEL_RE.findall(INDEX_HTML.read_text(encoding="utf-8"))), tasks, viewer)
 
     @r.get("/activity")
     async def activity(_s: dict = Depends(require_session)) -> dict:
@@ -751,7 +799,7 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
                 # Household accounts don't get here (principals.HOUSEHOLD_ROUTES);
                 # should that ever change, the reviews still stay his.
                 listed, mine = await asyncio.gather(
-                    c.get("/pages.json"), no_reviews() if viewer_of(_s) else reviews(c, done))
+                    c.get("/pages.json", headers=reading()), no_reviews() if viewer_of(_s) else reviews(c, done))
                 raw = listed.json()
         except Exception:
             return {"pages": [], "reviews": NO_REVIEWS, "error": "status site unreachable"}
@@ -768,7 +816,7 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
             raise HTTPException(400, "bad slug")
         try:
             async with httpx.AsyncClient(base_url=status_site_url, timeout=5) as c:
-                resp = await c.get(f"/{slug}.md")
+                resp = await c.get(f"/{slug}.md", headers=reading())
         except httpx.HTTPError as e:
             raise HTTPException(502, "status site unreachable") from e
         if resp.status_code != 200:
@@ -782,7 +830,7 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
             raise HTTPException(400, "bad asset path")
         try:
             async with httpx.AsyncClient(base_url=status_site_url, timeout=10) as c:
-                resp = await c.get(f"/assets/{path}")
+                resp = await c.get(f"/assets/{path}", headers=reading())
         except httpx.HTTPError as e:
             raise HTTPException(502, "status site unreachable") from e
         if resp.status_code != 200:
@@ -823,4 +871,5 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
         """
         return await get_usage(Path.home())
 
+    r.page, r.about_me, r.model_notes = page, about_me, model_notes  # type: ignore[attr-defined]  # read out (reading/pages.py)
     return r

@@ -241,6 +241,23 @@ def test_sample_tokens_idempotent(tmp_path):
     assert row[1] == 0 and row[2] == 10 and row[3] == 2
 
 
+def test_the_turns_a_fork_was_copied_with_are_not_counted_again(tmp_path):
+    conn = _mk_db(tmp_path)
+    projects = tmp_path / "projects" / "x"
+    projects.mkdir(parents=True)
+
+    def turn(minute: int) -> str:
+        return json.dumps({"type": "assistant", "timestamp": f"2026-11-07T00:0{minute}:00Z",
+                           "message": {"model": "m", "usage": {"input_tokens": minute}}})
+
+    begins = '{"type": "queue-operation", "timestamp": "2026-11-07T00:0%d:00Z"}'
+    (projects / "hers.jsonl").write_text("\n".join([begins % 0, turn(1), turn(2)]))
+    (projects / "fork.jsonl").write_text("\n".join([begins % 3, turn(1), turn(2), turn(4)]))
+    sample_tokens(conn, projects_dir=tmp_path / "projects")
+    sample_tokens(conn, projects_dir=tmp_path / "projects")
+    assert sorted(r[0] for r in conn.execute("SELECT input_tokens FROM token_usage")) == [1, 2, 4]
+
+
 def test_sample_tokens_skips_old_files(tmp_path):
     """Files mtime'd beyond the scan window are ignored."""
     import os as _os

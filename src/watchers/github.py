@@ -43,6 +43,7 @@ from typing import Any, Callable, Iterable
 from alice_forge.sm.states import SMState
 from alice_state_db.schema import apply_schema
 from alice_state_db.sm_seed import gh_issue_id
+from core.note_fields import BY_SYSTEM
 
 # ---------------------------------------------------------------------------
 # Defaults + paths
@@ -964,7 +965,7 @@ def write_note(
     drains it through the normal pipeline."""
     notes_dir.mkdir(parents=True, exist_ok=True)
     path = notes_dir / f"{_stamp_utc()}-{slug}.md"
-    header = f"# note — {_now_local_iso()}\ntag: {tag}\n\n"
+    header = f"# note — {_now_local_iso()}\ntag: {tag}\n{BY_SYSTEM.lines()}\n"
     path.write_text(header + body.rstrip() + "\n")
     return path
 
