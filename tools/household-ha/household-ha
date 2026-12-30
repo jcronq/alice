@@ -1,0 +1,584 @@
+#!/usr/bin/python3 -I
+"""household-ha: what an Alice may do in the Home Assistant of the house she helps in.
+
+Usage (via sudo):
+  household-ha status              is Home Assistant up, which files are installed, is a restart due
+  household-ha check <name>        check staging/ha-config/<name>.yaml with the whole configuration; changes nothing
+  household-ha put <name>          check it, then install it (it counts from the next restart)
+  household-ha remove <name>       take an installed file out (counts from the next restart)
+  household-ha show <name>         print an installed file
+  household-ha restart             check, restart, watch it come up; goes back by itself if it doesn't
+  household-ha rollback            back to the files of the last good start, and restart
+  household-ha states              what the sensors in the installed files say now
+  household-ha overview ...        change the Overview page      } "household-ha overview" alone
+  household-ha integrations ...    go through setup screens      } explains all three
+  household-ha repairs ...         look at repairs and start them }
+
+put and check take  --controls "<who asked, when, in their words>"  for files that can switch something.
+
+Of Home Assistant's files it changes only those in config/packages/alice/. Everything else goes
+through Home Assistant's own API (household_ha_ui.py). Root-owned; edit only as root. Whoever
+installs it runs "household-ha setup" once: it adds the lines to configuration.yaml that load
+that folder; and "household-ha login" for the API ("logout" takes that back).
+What belongs to this house (user, people, paths) is in /etc/household-ha.json.
+"""
+import datetime
+import fcntl
+import json
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+import yaml
+
+SETTINGS_FILE = "/etc/household-ha.json"
+
+
+def settings():
+    try:
+        with open(SETTINGS_FILE) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        sys.exit(f"household-ha: can't read {SETTINGS_FILE} ({e.__class__.__name__})")
+
+
+SETTINGS = settings()
+BASE = SETTINGS.get("base", "/opt/household")
+STAGING, STAGED = f"{BASE}/staging", "ha-config"
+CONFIG = f"{BASE}/data/homeassistant/config"
+MINE = f"{CONFIG}/packages/alice"
+KEEP = f"{BASE}/ha-alice"            # root only: good/ (files of the last good start), history, log
+CONTAINER = SETTINGS.get("container", "household-homeassistant-homeassistant-1")
+URL = SETTINGS.get("url", "http://127.0.0.1:8123") + "/manifest.json"
+DOCKER = "/usr/bin/docker"
+NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
+MAX = 64 * 1024
+
+# What a file may contain. Whatever is on neither list is refused: some
+# integrations run commands (shell_command, command_line) or change who may log in.
+READS = {"rest", "template", "sensor", "binary_sensor", "group", "utility_meter"}
+CONTROLS = {"automation", "script", "scene", "rest_command", "switch", "light", "fan", "cover",
+            "climate", "lock", "input_boolean", "input_button", "input_number", "input_select",
+            "input_datetime", "input_text", "timer", "counter", "schedule"}
+PLATFORMS = {"rest", "template", "statistics", "min_max", "derivative", "integration",
+             "history_stats", "trend", "threshold", "filter", "time_date", "group"}
+CONTROL_PLATFORMS = PLATFORMS | {"generic_thermostat"}
+TEMPLATE_READS = {"sensor", "binary_sensor", "trigger", "triggers", "condition", "conditions",
+                  "variables", "unique_id"}
+SKIP_IN_CHECK = {".storage", ".cache", ".cloud", "www", "tts", "media", "backups", "deps", "image"}
+REGISTRIES = ("core.device_registry", "core.entity_registry", "core.area_registry",
+              "core.floor_registry", "core.label_registry", "core.category_registry")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+PROBLEM = re.compile(r"Invalid config|Setup failed|Setup of|Unable to (set up|prepare)|Platform error|"
+                     r"Error (while setting up|during setup|loading)|Integration error", re.I)
+
+
+def die(msg, code=2):
+    print(f"household-ha: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def log(what):
+    with open(f"{KEEP}/log", "a") as f:
+        f.write(f"{datetime.datetime.now().astimezone().isoformat(timespec='seconds')} {what}\n")
+
+
+# ---- the file ---------------------------------------------------------------
+
+def staged(name):
+    """The file from staging. Opened step by step without following links, so
+    that a link can't make root read something else."""
+    fds = []
+    try:
+        fds.append(os.open(STAGING, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        fds.append(os.open(STAGED, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1]))
+        fds.append(os.open(f"{name}.yaml", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fds[-1]))
+        if not stat.S_ISREG(os.fstat(fds[-1]).st_mode):
+            die("REJECT: not a regular file")
+        data = os.read(fds[-1], MAX + 1)
+    except OSError as e:
+        die(f"can't read {STAGING}/{STAGED}/{name}.yaml ({e.strerror})")
+    finally:
+        for fd in fds:
+            os.close(fd)
+    if len(data) > MAX:
+        die("REJECT: larger than 64 KB")
+    try:
+        return data.decode()
+    except UnicodeDecodeError:
+        die("REJECT: not UTF-8 text")
+
+
+def as_list(node):
+    return node if isinstance(node, list) else [] if node is None else [node]
+
+
+def problems_in(text, controls):
+    """What is not allowed in one of her files."""
+    try:
+        for token in yaml.scan(text):
+            if isinstance(token, (yaml.TagToken, yaml.AliasToken, yaml.AnchorToken)):
+                return [f"line {token.start_mark.line + 1}: no !include, !secret or other '!' words, no & or *"]
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        return [f"not valid YAML{f', line {mark.line + 1}' if mark else ''}: {getattr(e, 'problem', '') or e.__class__.__name__}"]
+    if not isinstance(doc, dict) or not doc:
+        return ["the file has to be a mapping such as 'rest:' or 'template:'"]
+    bad = []
+    for key, body in doc.items():
+        domain = str(key).split(" ")[0]
+        if domain not in READS | CONTROLS:
+            bad.append(f"'{key}' is not allowed here")
+            continue
+        if domain in CONTROLS and not controls:
+            bad.append(f"'{key}' can switch something: only if the owner asked for exactly that, with --controls")
+        if domain == "rest":
+            for item in as_list(body):
+                if not isinstance(item, dict):
+                    bad.append("'rest' needs a list of mappings")
+                    continue
+                extra = set(item) - {"resource", "scan_interval", "timeout", "sensor", "binary_sensor",
+                                     "verify_ssl", "encoding", "headers", "params", "method"}
+                if extra:
+                    bad.append(f"rest: {', '.join(sorted(map(str, extra)))} not allowed")
+                if str(item.get("method", "GET")).upper() != "GET":
+                    bad.append("rest: only GET, it is for reading")
+                every = item.get("scan_interval", 30)
+                if not isinstance(every, int) or every < 10:
+                    bad.append("rest: scan_interval in whole seconds, 10 or more")
+                bad += no_id("rest", item)
+        elif domain == "template":
+            for item in as_list(body):
+                extra = set(item) - TEMPLATE_READS if isinstance(item, dict) else {"(not a mapping)"}
+                if extra and not controls:
+                    bad.append(f"template: {', '.join(sorted(map(str, extra)))} only with --controls")
+                if isinstance(item, dict):
+                    bad += no_id("template", item)
+        elif domain in {"sensor", "binary_sensor", "switch", "light", "fan", "cover", "climate", "lock"}:
+            allowed = CONTROL_PLATFORMS if controls else PLATFORMS
+            for item in as_list(body):
+                platform = item.get("platform") if isinstance(item, dict) else None
+                if platform not in allowed:
+                    bad.append(f"{domain}: platform '{platform}' is not allowed")
+                elif platform == "rest" and domain in {"sensor", "binary_sensor"}:
+                    bad.append(f"{domain}: write it under 'rest:' instead of 'platform: rest'")
+                elif "unique_id" not in item:
+                    bad.append(f"{domain}: every entry needs a unique_id")
+    return bad
+
+
+def no_id(where, item):
+    return [f"{where}: every {kind} needs a unique_id" for kind in ("sensor", "binary_sensor")
+            for one in as_list(item.get(kind)) if not isinstance(one, dict) or "unique_id" not in one]
+
+
+# ---- checking the whole configuration ----------------------------------------
+
+def files_in(folder):
+    if not os.path.isdir(folder):
+        return {}
+    return {n: open(f"{folder}/{n}").read() for n in sorted(os.listdir(folder)) if n.endswith(".yaml")}
+
+
+def image():
+    r = subprocess.run([DOCKER, "inspect", "-f", "{{.Image}}", CONTAINER], capture_output=True, text=True)
+    if r.returncode:
+        die("Home Assistant's container is not there. Tell whoever looks after it.", 3)
+    return r.stdout.strip()
+
+
+def secret_values():
+    try:
+        values = yaml.safe_load(open(f"{CONFIG}/secrets.yaml")) or {}
+        return [str(v) for v in values.values() if len(str(v)) >= 4]
+    except (OSError, yaml.YAMLError, AttributeError):
+        return []
+
+
+def ha_check(files, configuration=None):
+    """Home Assistant's own check, on a copy, in a container without network.
+    Returns (would it start, lines about problems)."""
+    tmp = tempfile.mkdtemp(prefix="ha-check-", dir=KEEP)
+    try:
+        for entry in os.scandir(CONFIG):
+            if entry.is_symlink() or entry.name in SKIP_IN_CHECK or entry.name.startswith("home-assistant"):
+                continue
+            if entry.is_dir():
+                shutil.copytree(entry.path, f"{tmp}/{entry.name}", symlinks=True)
+            elif entry.name.endswith((".yaml", ".yml")) or entry.name == ".HA_VERSION":
+                shutil.copy(entry.path, tmp)
+        os.makedirs(f"{tmp}/.storage")
+        for name in REGISTRIES:       # so that the owner's automations find their devices
+            if os.path.isfile(f"{CONFIG}/.storage/{name}"):
+                shutil.copy(f"{CONFIG}/.storage/{name}", f"{tmp}/.storage/{name}")
+        shutil.rmtree(f"{tmp}/packages/alice", ignore_errors=True)
+        os.makedirs(f"{tmp}/packages/alice")
+        for name, text in files.items():
+            with open(f"{tmp}/packages/alice/{name}", "w") as f:
+                f.write(text)
+        if configuration is not None:
+            with open(f"{tmp}/configuration.yaml", "w") as f:
+                f.write(configuration)
+        box = f"ha-check-{os.getpid()}"
+        try:
+            r = subprocess.run(
+                [DOCKER, "run", "--rm", "--name", box, "--network", "none", "--cpus", "1", "--cpu-shares", "128",
+                 "--memory", "1500m", "--entrypoint", "python3", "-v", f"{tmp}:/config", image(),
+                 "-m", "homeassistant", "--script", "check_config", "-c", "/config", "--fail-on-warnings"],
+                capture_output=True, text=True, timeout=300)
+        except subprocess.TimeoutExpired:
+            subprocess.run([DOCKER, "rm", "-f", box], capture_output=True)
+            die("the check took more than 5 minutes; nothing was changed", 3)
+        out = ANSI.sub("", r.stdout + "\n" + r.stderr)
+        for value in secret_values():
+            out = out.replace(value, "***")
+        if "Testing configuration at" not in out:   # never take "couldn't look" for "found nothing new"
+            print("\n".join("  " + l for l in out.splitlines()[-8:] if l.strip()), file=sys.stderr)
+            die("the check itself could not run. Nothing was changed. Tell whoever looks after it.", 3)
+        lines = [l.rstrip() for l in out.splitlines() if l.strip() and not l.startswith("Testing configuration")]
+        return r.returncode == 0, lines
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+LOAD_MINE = """
+# Alice's own files. She may change only what is in that folder.
+homeassistant:
+  packages: !include_dir_named packages/alice
+"""
+
+
+def setup():
+    """Once, by whoever installs it: let configuration.yaml load the folder."""
+    path = f"{CONFIG}/configuration.yaml"
+    os.makedirs(MINE, mode=0o755, exist_ok=True)
+    if includes_mine():
+        return print("configuration.yaml loads packages/alice already.")
+    old = open(path).read()
+    if re.search(r"^homeassistant:", old, re.M):
+        die("configuration.yaml has a homeassistant: part of its own; add the packages line there by hand", 3)
+    new = old + ("" if old.endswith("\n") else "\n") + LOAD_MINE
+    before_ok, before = ha_check({})
+    ok, lines = ha_check({}, new)
+    if not ok and [l for l in lines if l not in before]:
+        print("\n".join("  " + l for l in lines[:40]), file=sys.stderr)
+        die("Home Assistant doesn't accept the new lines. Nothing was changed.")
+    print("Home Assistant's check of the configuration as it was:", "clean" if before_ok else "\n  " + "\n  ".join(before[:20]))
+    shutil.copy2(path, f"{KEEP}/configuration.yaml.before")
+    shutil.copy2(path, f"{path}.new")
+    with open(f"{path}.new", "w") as f:
+        f.write(new)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f"{path}.new", path)
+    log("setup")
+    print(f"configuration.yaml now loads packages/alice, from the next restart. The old one: {KEEP}/configuration.yaml.before")
+
+
+def includes_mine():
+    try:
+        return "packages/alice" in open(f"{CONFIG}/configuration.yaml").read()
+    except OSError:
+        return False
+
+
+def checked(files):
+    """Stop here unless Home Assistant takes these files."""
+    if not includes_mine():
+        die("configuration.yaml doesn't load packages/alice yet. Whoever installed this has to set that up.", 3)
+    ok, lines = ha_check(files)
+    if ok:
+        return
+    before_ok, before = ha_check({})
+    new = [l for l in lines if l not in before]
+    if not before_ok and not new:
+        print("Note: Home Assistant finds problems in the owner's part of the configuration, not in these files:")
+        print("\n".join("  " + l for l in before[:20]))
+        if any("ERROR" in l or "Fatal" in l or "Failed config" in l for l in before):
+            die("the configuration as it is would not start cleanly. Don't restart. Tell whoever looks after it.", 3)
+        return
+    print("\n".join("  " + l[:400] for l in new[:40]), file=sys.stderr)
+    die("REJECT: Home Assistant doesn't accept it. Nothing was changed.")
+
+
+# ---- installing and going back -------------------------------------------------
+
+def install(files):
+    """Replace the folder's files. One rename per file, so none is ever half there."""
+    os.makedirs(MINE, mode=0o755, exist_ok=True)
+    for name, text in files.items():
+        tmp = f"{MINE}/.{name}.new"
+        with open(tmp, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, f"{MINE}/{name}")
+    for name in set(files_in(MINE)) - set(files):
+        os.unlink(f"{MINE}/{name}")
+
+
+def remember(files, folder):
+    tmp = f"{folder}.new"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    for name, text in files.items():
+        with open(f"{tmp}/{name}", "w") as f:
+            f.write(text)
+    shutil.rmtree(folder, ignore_errors=True)
+    os.rename(tmp, folder)
+
+
+def keep_history(files):
+    if not files:
+        return
+    remember(files, f"{KEEP}/history/{time.strftime('%Y%m%d-%H%M%S')}")
+    for old in sorted(os.listdir(f"{KEEP}/history"))[:-20]:
+        shutil.rmtree(f"{KEEP}/history/{old}")
+
+
+def answers():
+    try:
+        with urllib.request.urlopen(URL, timeout=4) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def logs_since(when):
+    r = subprocess.run([DOCKER, "logs", "--since", when, CONTAINER], capture_output=True, text=True)
+    return [ANSI.sub("", l) for l in (r.stdout + r.stderr).splitlines()]
+
+
+def restart_and_watch():
+    """Restart; returns what is wrong, or '' if it came up as it should."""
+    since = f"{time.time():.0f}"
+    began = time.time()
+    r = subprocess.run([DOCKER, "restart", "-t", "120", CONTAINER], capture_output=True, text=True)
+    if r.returncode:
+        return "docker could not restart it"
+    while not answers():
+        if time.time() - began > 420:
+            return "it did not answer within 7 minutes"
+        time.sleep(2)
+    up = time.time() - began
+    # In recovery mode the page answers, too. The log says so within moments.
+    quiet_until = time.time() + 25
+    while time.time() < quiet_until:
+        lines = logs_since(since)
+        if any("recovery mode" in l.lower() for l in lines):
+            return "it came up in recovery mode, without the configuration"
+        time.sleep(5)
+    if not answers():
+        return "it stopped answering again"
+    mine = [l for l in lines if "packages/alice" in l and PROBLEM.search(l)]
+    if mine:
+        return "it did not accept a file: " + mine[0][:300]
+    other = [l for l in lines if PROBLEM.search(l)]
+    if other:
+        print("Home Assistant also reports, perhaps not because of these files:")
+        print("\n".join("  " + l[:300] for l in other[:8]))
+    print(f"Home Assistant is up again, after {up:.0f} seconds.")
+    return ""
+
+
+def do_restart():
+    now = files_in(MINE)
+    checked(now)
+    log("restart " + " ".join(now))
+    wrong = restart_and_watch()
+    if not wrong:
+        remember(now, f"{KEEP}/good")
+        log("restart ok")
+        return
+    log(f"restart failed: {wrong}")
+    print(f"Something is wrong: {wrong}.", file=sys.stderr)
+    good = files_in(f"{KEEP}/good")
+    if good == now:
+        die("These are the files of the last good start, so going back would not help. Tell whoever looks after it now.", 3)
+    go_back(good)
+    die("Went back to the files of the last good start; Home Assistant runs with them. "
+        "The files that failed are in the history.", 4)
+
+
+def go_back(good):
+    keep_history(files_in(MINE))
+    install(good)
+    log("back to " + (" ".join(good) or "no files"))
+    wrong = restart_and_watch()
+    if wrong:
+        log(f"back failed: {wrong}")
+        die(f"Going back did not help: {wrong}. Tell whoever looks after it now.", 3)
+
+
+# ---- looking -------------------------------------------------------------------
+
+def my_ids(files):
+    ids = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("unique_id"):
+                ids.add(str(node["unique_id"]))
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    for text in files.values():
+        walk(yaml.safe_load(text))
+    return ids
+
+
+def show_states():
+    ids = my_ids(files_in(MINE))
+    try:
+        with open(f"{CONFIG}/.storage/core.entity_registry") as f:
+            entities = json.load(f)["data"]["entities"]
+        db = sqlite3.connect(f"file:{CONFIG}/home-assistant_v2.db?mode=ro", uri=True, timeout=5)
+    except (OSError, ValueError, KeyError, sqlite3.Error) as e:
+        die(f"can't look ({e.__class__.__name__})", 3)
+    mine = [e for e in entities if e["platform"] in PLATFORMS and
+            any(e["unique_id"] == i or e["unique_id"].endswith(f"-{i}") for i in ids)]
+    if not mine:
+        print("None of the sensors in the installed files is known yet (not restarted, or less than a minute ago).")
+    for e in sorted(mine, key=lambda e: e["entity_id"]):
+        row = db.execute(
+            "SELECT s.state, s.last_updated_ts FROM states s JOIN states_meta m ON m.metadata_id = s.metadata_id "
+            "WHERE m.entity_id = ? ORDER BY s.last_updated_ts DESC LIMIT 1", (e["entity_id"],)).fetchone()
+        unit = e.get("unit_of_measurement") or ""
+        said = f"{row[0]} {unit if row[0] not in ('unavailable', 'unknown') else ''}".strip() if row else "nothing yet"
+        when = time.strftime("%b %d %H:%M:%S", time.localtime(row[1])) if row else ""
+        print(f"{e['entity_id']}: {said}{f'  (since {when})' if when else ''}")
+
+
+def show_status():
+    r = subprocess.run([DOCKER, "inspect", "-f", "{{.State.Status}} since {{.State.StartedAt}}", CONTAINER],
+                       capture_output=True, text=True)
+    print("container:", r.stdout.strip() or "not there")
+    print("answers:", "yes" if answers() else "NO")
+    try:
+        print("version:", open(f"{CONFIG}/.HA_VERSION").read().strip())
+    except OSError:
+        pass
+    print("loads packages/alice:", "yes" if includes_mine() else "NO, whoever installed this has to set that up")
+    print("login for overview, integrations, repairs:", "yes" if os.path.exists(f"{KEEP}/token")
+          else "NO, whoever installed this runs 'household-ha login'")
+    now, good = files_in(MINE), files_in(f"{KEEP}/good")
+    print("installed files:", " ".join(now) or "none")
+    print("restart due:", "yes" if now != good else "no")
+
+
+def locked():
+    lock = open(f"{KEEP}/lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        die("another household-ha is at work; try again in a few minutes")
+    return lock
+
+
+def installer_only():
+    if not SETTINGS.get("assistant_user"):
+        die(f"{SETTINGS_FILE} has to name the assistant_user first; install.sh writes it", 3)
+    if os.environ.get("SUDO_USER") == SETTINGS["assistant_user"]:
+        die("whoever installed this does that")
+
+
+def keep_folder():
+    os.makedirs(f"{KEEP}/history", mode=0o700, exist_ok=True)
+    os.chmod(KEEP, 0o700)
+
+
+def ui():
+    """The part that talks to the running Home Assistant. Not needed for the rest."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    sys.path.insert(0, here if os.path.exists(f"{here}/household_ha_ui.py") else "/usr/local/lib/household-ha")
+    sys.dont_write_bytecode = True
+    import household_ha_ui
+    household_ha_ui.h = sys.modules[__name__]
+    return household_ha_ui
+
+
+def main():
+    os.umask(0o022)
+    args = sys.argv[1:]
+    if args[:1] and args[0] in ("overview", "integrations", "repairs", "login", "logout"):
+        keep_folder()
+        if args[0] in ("login", "logout"):
+            installer_only()
+            if len(args) != 1:
+                die(f"{args[0]} takes nothing after it; the token is typed in", 1)
+            log(args[0])
+            return getattr(ui(), args[0])()
+        lock = locked()  # noqa: F841 - held until the program ends
+        return ui().main(sys.modules[__name__], args)
+    controls = ""
+    if "--controls" in args:
+        at = args.index("--controls")
+        controls = " ".join(args[at + 1:at + 2]).strip()
+        if len(controls) < 10:
+            die('--controls needs who asked, when, and their words: --controls "Kim, Jan 3: ..."')
+        del args[at:at + 2]
+    op, name = (args + [""])[0], (args + ["", ""])[1]
+    if op in ("check", "put", "remove", "show"):
+        if len(args) != 2 or not NAME_RE.match(name):
+            die("need a file name: small letters, digits and _, without .yaml")
+    elif op not in ("status", "restart", "rollback", "states", "setup") or len(args) != 1:
+        die(__doc__.strip(), 1)
+
+    keep_folder()
+    if op == "status":
+        return show_status()
+    if op == "states":
+        return show_states()
+    if op == "show":
+        text = files_in(MINE).get(f"{name}.yaml")
+        return print(text, end="") if text is not None else die(f"{name} is not installed")
+
+    lock = locked()  # noqa: F841 - held until the program ends
+    if op == "setup":
+        installer_only()
+        return setup()
+    if op == "restart":
+        return do_restart()
+    now = files_in(MINE)
+    if op == "rollback":
+        good = files_in(f"{KEEP}/good")
+        if good == now:
+            die("the installed files are those of the last good start; nothing to go back to")
+        go_back(good)
+        return print("Back to the files of the last good start:", " ".join(good) or "none")
+    if op == "remove":
+        if f"{name}.yaml" not in now:
+            die(f"{name} is not installed")
+        new = {k: v for k, v in now.items() if k != f"{name}.yaml"}
+    else:
+        text = staged(name)
+        bad = problems_in(text, controls)
+        if bad:
+            die("REJECT:\n  - " + "\n  - ".join(bad))
+        new = {**now, f"{name}.yaml": text}
+    checked(new)
+    if op == "check":
+        return print(f"OK: Home Assistant accepts {name}. Nothing was changed.")
+    if new == now:
+        return print(f"{name} is already installed like this.")
+    keep_history(now)
+    install(new)
+    log(f"{op} {name}" + (f" --controls {json.dumps(controls)}" if controls else ""))
+    print(f"OK: {name} {'taken out' if op == 'remove' else 'installed'}. It counts from the next 'household-ha restart'.")
+
+
+if __name__ == "__main__":
+    main()
