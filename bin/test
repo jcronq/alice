@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Run the tests.
+
+    bin/test          the tests that what differs from origin/master can affect
+                      (committed or not), and a small fixed core
+    bin/test --all    every test
+
+Which tests a change can affect comes from scripts/affected_tests.py. When that
+can't tell, everything runs. What was left out is said at the end.
+
+A run that passed is remembered on this machine for a day, by the content of the
+tree, the versions of everything used and the test files. The next run of the same
+says so and takes no time, and one started meanwhile waits for the first. A tree
+with uncommitted changes is always tested.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import affected_tests  # noqa: E402
+
+PROCESSES = 8
+PLAYWRIGHT = "playwright==1.66.1"               # as in .github/workflows/ci.yml
+REMEMBER_S = 24 * 3600                          # tests may look at the date
+# The tests see these and nothing else of the caller's environment, so that it
+# can't matter who runs them.
+PASSED_ON = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR", "XDG_CACHE_HOME", "UV_CACHE_DIR", "SSL_CERT_FILE")
+# Left behind by running things; everything else that git ignores may matter.
+LEFTOVERS = ("__pycache__/", ".venv/", ".pytest_cache/", ".ruff_cache/", ".mypy_cache/", ".egg-info/")
+
+
+def cache_dir() -> Path:
+    d = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "alice-tests"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def environment() -> dict[str, str]:
+    env = {k: os.environ[k] for k in PASSED_ON if k in os.environ}
+    return env | {"ALICE_CONSOLE_VOICE": "off", "PLAYWRIGHT_BROWSERS_PATH": str(cache_dir() / "browsers")}
+
+
+def in_env(*cmd: str) -> list[str]:
+    """``cmd`` with the project's own dependencies, the console's and a browser driver."""
+    return ["uv", "run", "--quiet", "--frozen", "--python", "3.12",
+            "--with-requirements", "apps/alice-console/requirements-web.txt", "--with", PLAYWRIGHT, *cmd]
+
+
+def changed_files() -> list[str] | None:
+    """What differs from the last common state with origin/master, or None: can't tell."""
+    try:
+        base = affected_tests.git(ROOT, "merge-base", "origin/master", "HEAD").strip()
+        diff = affected_tests.git(ROOT, "diff", "--name-only", "--no-renames", "-z", base)
+        new = affected_tests.git(ROOT, "ls-files", "-o", "--exclude-standard", "-z")
+    except subprocess.CalledProcessError:
+        return None
+    return sorted({f for f in (diff + new).split("\0") if f})
+
+
+def choose(everything: bool) -> tuple[list[str], list[str], str]:
+    """(test files to run, those left out, why)."""
+    changed = changed_files() or []
+    graph = affected_tests.Graph(ROOT, affected_tests.files_in(ROOT), gone=changed)
+    tests = graph.tests()
+    if everything:
+        return tests, [], "asked for"
+    if not changed:
+        return tests, [], "nothing differs from origin/master, or there is no origin/master"
+    run, why = graph.affected(changed)
+    left = sorted(set(tests) - set(run))
+    return run, left, why or f"{len(changed)} changed file(s)"
+
+
+def clean_tree() -> str | None:
+    """The name git has for this content, or None if something is uncommitted."""
+    lines = affected_tests.git(ROOT, "status", "--porcelain", "--ignored").splitlines()
+    if any(not (line.startswith("!!") and any(x in line + "/" for x in LEFTOVERS)) for line in lines):
+        return None
+    return affected_tests.git(ROOT, "rev-parse", "HEAD^{tree}").strip()
+
+
+def versions(env: dict[str, str]) -> str:
+    """Of all that a test may use and git doesn't hold."""
+    code = ("import sys, importlib.metadata as m; print(sys.version, sys.platform); "
+            "print(sorted((d.name, d.version) for d in m.distributions()))")
+    out = [subprocess.run(in_env("python", "-c", code), cwd=ROOT, env=env, check=True,
+                          capture_output=True, text=True).stdout]
+    for cmd in ("node", "pi", "git", "ffmpeg", "pdftotext", "claude", "logrotate", "jq", "bash"):
+        try:
+            r = subprocess.run([cmd, "-version" if cmd == "ffmpeg" else "--version"], env=env,
+                               capture_output=True, text=True, timeout=30)
+            out.append(f"{cmd}: {r.stdout}{r.stderr}")
+        except (OSError, subprocess.TimeoutExpired):
+            out.append(f"{cmd}: none")
+    return "\n".join(out)
+
+
+def install_browser(env: dict[str, str]) -> None:
+    """Without the browser this version of playwright wants, its tests skip and all looks well."""
+    with (cache_dir() / "browsers.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Nothing to do, and quick, when it is there.
+        subprocess.run(in_env("playwright", "install", "chromium"), cwd=ROOT, env=env, check=True)
+
+
+def main() -> int:
+    if set(sys.argv[1:]) - {"--all"}:
+        print(__doc__)
+        return 0 if set(sys.argv[1:]) <= {"-h", "--help"} else 2
+    begin = time.monotonic()
+    os.nice(10)                                 # the live Alice may be on this machine
+    env = environment()
+    install_browser(env)
+    run, left, why = choose("--all" in sys.argv)
+    print(f"{len(run)} of {len(run) + len(left)} test files: {why}", flush=True)
+
+    tree = clean_tree()
+    key = hashlib.sha256(f"{tree}\n{versions(env)}".encode()).hexdigest()[:24]
+    passed = cache_dir() / f"{key}.json"        # [{"at", "files", "summary"}]
+    with (cache_dir() / f"{key}.lock").open("w") as lock:
+        if tree:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for old in json.loads(passed.read_text()) if passed.exists() else []:
+                if set(run) <= set(old["files"]) and time.time() - old["at"] < REMEMBER_S:
+                    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(old["at"]))
+                    print(f"This very tree passed them on {when}: {old['summary']}")
+                    return say_left_out(left)
+        code, summary = pytest(run, env)
+        if code == 0 and tree and clean_tree() == tree:
+            old = json.loads(passed.read_text()) if passed.exists() else []
+            tmp = passed.with_suffix(".tmp")
+            tmp.write_text(json.dumps([*old, {"at": time.time(), "files": run, "summary": summary}]))
+            tmp.replace(passed)
+    say_left_out(left)
+    print(f"{time.monotonic() - begin:.0f} s in all")
+    return code
+
+
+def pytest(files: list[str], env: dict[str, str]) -> tuple[int, str]:
+    # Shared out by test, not by file: one file holds a fifth of all the work.
+    p = subprocess.Popen(in_env("python", "-m", "pytest", "-q", "-rsfE", "-p", "no:cacheprovider", "-W", "ignore",
+                                "-n", str(PROCESSES), "--dist", "worksteal", "--durations=10", *files),
+                         cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
+    last = ""
+    for line in p.stdout:
+        print(line, end="", flush=True)
+        last = line.strip() or last
+    return p.wait(), last
+
+
+def say_left_out(left: list[str]) -> int:
+    if left:
+        print(f"Left out, as nothing they use has changed: {len(left)} files (bin/test --all runs them)")
+        print("  " + " ".join(Path(f).stem.removeprefix("test_") for f in left))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

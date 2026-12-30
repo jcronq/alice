@@ -98,13 +98,28 @@ def test_speaker_id_in_browser(tmp_path):
 TURN_SCRIPT = SCRIPT.parent / "verify_turn_taking.py"
 
 
-@pytest.mark.timeout(1200)  # some 20 spoken conversations in real time, ~8 min
-def test_conversation_turn_taking_in_browser(tmp_path):
+# Spoken conversations in real time, 25 s each: one test per run, so that they go
+# side by side.
+TURN_RUNS = [
+    "pause_merge", "unfinished", "capture_order", "adds", "adds-iphone", "short_sent", "unknown_sent",
+    "inherit", "status_quiet", "barge_user", "barge_user-iphone", "barge_noise", "barge_noise-iphone",
+    "clatter", "noise_thinking", "echo_quiet", "echo_quiet-iphone", "squeal_gap", "live_draft",
+    "reply_before_rest", "reply_before_rest-iphone", "baby_cry", "baby_cry-iphone", "end_undo",
+]
+
+
+def test_no_turn_taking_run_is_left_out():
+    r = subprocess.run([sys.executable, str(TURN_SCRIPT), "--list"], capture_output=True, text=True, timeout=60)
+    assert r.stdout.split() == TURN_RUNS, r.stderr[-2000:]
+
+
+@pytest.mark.parametrize("run", TURN_RUNS)
+def test_conversation_turn_taking_in_browser(tmp_path, run):
     """Adaptive end of turn, capture order, what he adds while she thinks, never-held clips,
     speaker inheritance, status posts silent, barge-in (user vs echo), End + Undo."""
     pytest.importorskip("numpy")
-    r = subprocess.run([sys.executable, str(TURN_SCRIPT), "--out", str(tmp_path)],
-                       capture_output=True, text=True, timeout=1500)
+    r = subprocess.run([sys.executable, str(TURN_SCRIPT), "--out", str(tmp_path), "--cases", run],
+                       capture_output=True, text=True, timeout=200)
     out = r.stdout + r.stderr
     if "Executable doesn't exist" in out or "playwright install" in out:
         pytest.skip("chromium not installed for playwright")

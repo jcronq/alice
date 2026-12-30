@@ -51,7 +51,11 @@ an unprompted ``kind: status`` message. No live Alice / STT / TTS / GPU.
                   neither joins nor becomes a message
   end_undo        End → "Conversation ended · Undo" toast, Undo resumes; no confirm
 
-    python3 apps/alice-console/scripts/verify_turn_taking.py --out /tmp/turn-shots [--cases a,b]
+    python3 apps/alice-console/scripts/verify_turn_taking.py --out /tmp/turn-shots [--cases a,b-iphone]
+
+``--list`` names the runs (a case in IPHONE_TOO has a second one, ``<case>-iphone``).
+Each is on its own and takes about 25 s, all but a few of them waiting, so the
+test runs them side by side.
 """
 from __future__ import annotations
 
@@ -124,6 +128,7 @@ CASES: dict[str, dict] = {
     "end_undo": dict(bursts=[], clips=[]),
 }
 IPHONE_TOO = {"barge_user", "barge_noise", "echo_quiet", "adds", "reply_before_rest", "baby_cry"}
+RUNS = [n + tail for n in CASES for tail in (("", "-iphone") if n in IPHONE_TOO else ("",))]
 
 
 def make_wav(path: Path, bursts: list[tuple[float, float, float]], rate: int = 48000) -> None:
@@ -466,8 +471,12 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="/tmp/turn-shots")
-    ap.add_argument("--cases", default=",".join(CASES))
+    ap.add_argument("--cases", default=",".join(RUNS))
+    ap.add_argument("--list", action="store_true", help="only print the names for --cases")
     args = ap.parse_args()
+    if args.list:
+        print("\n".join(RUNS))
+        return 0
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     os.environ["ALICE_CONSOLE_VOICE"] = "fake"
@@ -490,11 +499,12 @@ def main() -> int:
 
             f: list[str] = []
             async with async_playwright() as p:
-                for n in names:
+                for run_name in names:
+                    n = run_name.removesuffix("-iphone")
                     wav = td / f"{n}.wav"
-                    make_wav(wav, CASES[n]["bursts"])
-                    for iphone in ((False, True) if n in IPHONE_TOO else (False,)):
-                        f += await one_case(p, base, out, n, CASES[n], wav, rows, sends, iphone=iphone)
+                    if not wav.exists():
+                        make_wav(wav, CASES[n]["bursts"])
+                    f += await one_case(p, base, out, n, CASES[n], wav, rows, sends, iphone=n != run_name)
             return f
         try:
             fails = asyncio.run(run())
