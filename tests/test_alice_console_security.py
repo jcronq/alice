@@ -77,7 +77,7 @@ PUBLIC = {
     "/", "/login", "/login.js", "/passkey.js", "/login/passkey/options",
     "/login/passkey/verify", "/logout", "/healthz", "/favicon.ico",
     "/setup", "/setup.js", "/setup/passkey/options", "/setup/passkey/verify",
-    "/style.css", "/app.js", "/in_app.js", "/nav.js", "/review.js", "/read_aloud.js", "/model_notes.js", "/connection.js", "/account.js", "/secrets.js", "/voice_config.js", "/pi_models_form.js",
+    "/style.css", "/app.js", "/in_app.js", "/nav.js", "/review.js", "/approvals.js", "/read_aloud.js", "/model_notes.js", "/connection.js", "/account.js", "/secrets.js", "/voice_config.js", "/pi_models_form.js",
     "/inference_cache.js", "/inference_cache.css",
     "/manifest.webmanifest", "/apple-touch-icon.png", "/icons/icon-192.png",
     "/icons/icon-512.png", "/icons/icon-maskable-512.png",
@@ -105,7 +105,7 @@ def _flat_routes(routes):
 
 def test_public_allowlist_is_explicit():
     assert sec.PUBLIC_PATHS == PUBLIC
-    assert sec.PUBLIC_PREFIXES == ("/shared/alice-chat/", "/review/")
+    assert sec.PUBLIC_PREFIXES == ("/shared/alice-chat/", "/review/", "/approve/")
 
 
 def test_every_route_needs_a_session_except_allowlist(auth):
@@ -118,7 +118,7 @@ def test_every_route_needs_a_session_except_allowlist(auth):
         for method in methods - {"HEAD", "OPTIONS"}:
             # PUBLIC_PREFIXES (the shared chat bundle) — e.g. the
             # alice-chat.js route that versions its module imports.
-            if concrete.startswith("/review/") or concrete in ("/swipe/", "/move/"):   # the page itself: sign-in, nothing else
+            if concrete.startswith(("/review/", "/approve/")) or concrete in ("/swipe/", "/move/"):   # the page itself: sign-in, nothing else
                 r = c.request(method, concrete, follow_redirects=False)
                 assert (r.status_code, r.headers["location"]) == (302, f"/login?next={concrete}"), f"{method} {path}"
                 assert not r.content

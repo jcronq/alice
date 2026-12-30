@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from .transports.discord import DiscordTransport
     from .transports.gmail import GmailTransport
 
+from core import approvals as approvals_core
 from core.config.auth import ensure_auth_env
 from core.config.model_aliases import CLAUDE_BACKENDS, resolve_model
 from core.kernel import KernelSpec, make_kernel
@@ -103,6 +104,7 @@ from .internal import (
 from .pipeline import compaction as compaction_module
 from .pipeline.dedup import DedupStore
 from .pipeline.drafts import persist_reply_attachments
+from .approvals import Approvals
 from .outbound_privacy import OutboundRefused, PrivacyGuard
 from .pipeline.outbox import OutboxRouter
 from .pipeline.quiet_hours import QuietQueue, is_quiet_hours
@@ -903,6 +905,14 @@ class SpeakingDaemon:
             send_notice=self._send_privacy_notice,
             surface_dir=cfg.mind_dir / "inner" / "surface",
         )
+        # What needs the owner's yes, in the app or on Signal (off by default).
+        self.approvals = Approvals(
+            approvals_core.Box(enabled=lambda: self.cfg.speaking.get("approvals") is True),
+            self._send_approval,
+            surface_dir=cfg.mind_dir / "inner" / "surface",
+            unsend=self._take_back_approval,
+        )
+        self.privacy.ask_with(self.approvals)
         # Phase 6a of plan 01: outbound dispatch + quiet-queue
         # routing + canonical send-event emission live in
         # :class:`OutboxRouter`. Daemon's ``_send_message`` becomes
@@ -1554,6 +1564,7 @@ class SpeakingDaemon:
             # Notices about stopped messages that hadn't got through yet.
             if self.signal_transport is not None:
                 self.privacy.notices.start()
+            self.approvals.start()
 
             # If quiet hours ended while we were down, drain the queue first.
             if not is_quiet_hours(self.cfg.speaking) and self.quiet_queue.size() > 0:
@@ -3999,6 +4010,22 @@ class SpeakingDaemon:
         if channel is None or self.signal_transport is None:
             raise RuntimeError("nobody to send the privacy notice to on Signal")
         return await self.signal_transport.send_notice(channel.address, text)
+
+    def _own_chat(self, person: str) -> str:
+        """The Signal address of the owner ("") or of that person."""
+        owner = signal_group_module.owner_principal_id(self.address_book, self._personae.user.name)
+        record = self.address_book.lookup_by_id(person or owner) if person or owner else None
+        channel = record.channel_for("signal") if record is not None else None
+        if channel is None or self.signal_transport is None:
+            raise RuntimeError("no Signal chat of that person's own")
+        return channel.address
+
+    async def _send_approval(self, person: str, text: str, files: list[str]) -> list[int]:
+        """A request for a yes, to that person's own Signal chat. Plain code only, like a privacy notice."""
+        return await self.signal_transport.send_notice(self._own_chat(person), text, files or None)
+
+    async def _take_back_approval(self, person: str, timestamp: int) -> None:
+        await self.signal_transport.take_back(self._own_chat(person), timestamp)
 
     def _sender_name_for(self, recipient: str) -> str:
         return self.address_book.display_name_for("signal", recipient)

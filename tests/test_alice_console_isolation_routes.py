@@ -39,14 +39,14 @@ CONSOLE = {
         GET /login  POST /login  POST /logout  GET /setup  GET /healthz
         POST /login/passkey/options  POST /login/passkey/verify  POST /setup/passkey/options  POST /setup/passkey/verify
         GET /shared/alice-chat/alice-chat.js  MOUNT /shared/alice-chat
-        GET /app.js  GET /in_app.js  GET /nav.js  GET /review.js  GET /read_aloud.js  GET /model_notes.js  GET /connection.js  GET /pi_models_form.js
+        GET /app.js  GET /in_app.js  GET /nav.js  GET /review.js  GET /approvals.js  GET /read_aloud.js  GET /model_notes.js  GET /connection.js  GET /pi_models_form.js
         GET /voice_config.js  GET /inference_cache.js  GET /login.js  GET /passkey.js  GET /account.js  GET /setup.js  GET /secrets.js
         GET /push.js  GET /sw.js  GET /style.css  GET /inference_cache.css  GET /favicon.ico  GET /manifest.webmanifest
         GET /apple-touch-icon.png  GET /icons/icon-192.png  GET /icons/icon-512.png  GET /icons/icon-maskable-512.png
         GET /api/push/vapid-public-key
     """,
     SIGN_IN: """
-        GET /  GET /review/{slug}  GET /swipe/  GET /move/
+        GET /  GET /review/{slug}  GET /approve/{rid}  GET /swipe/  GET /move/
     """,
     OWN: """
         GET /api/me
@@ -58,6 +58,8 @@ CONSOLE = {
         GET /api/account/avatar/preview/{token}  POST /api/account/avatar/save  POST /api/account/avatar/delete
         GET /api/nav/tasks  POST /api/nav/task-action  GET /api/nav/app
         GET /api/calls/private  POST /api/calls/private/delete
+        GET /api/approvals  GET /api/approvals/{rid}  GET /api/approvals/{rid}/file/{fid}
+        POST /api/approvals/{rid}/seen  POST /api/approvals/{rid}/answer
         GET /api/voice/status  POST /api/voice/transcribe  POST /api/voice/speakable  POST /api/voice/speak
         GET /api/voice/clips  DELETE /api/voice/clips  GET /api/voice/clips/list  GET /api/voice/clips/{clip_id}/audio
         DELETE /api/voice/clips/{clip_id}  POST /api/voice/clips/{clip_id}/outcome
@@ -130,7 +132,7 @@ def routes() -> set[tuple[str, str]]:
 
 
 def concrete(path: str) -> str:
-    return re.sub(r"\{[^}]+\}", "x", path) + ("/chat-helpers.js" if path == "/shared/alice-chat" else "")
+    return re.sub(r"\{[^}]+\}", "x", path.replace("{rid}", "20261228-0011223344556677")) + ("/chat-helpers.js" if path == "/shared/alice-chat" else "")
 
 
 def test_every_address_of_the_console_has_its_line():

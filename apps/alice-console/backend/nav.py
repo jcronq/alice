@@ -694,6 +694,8 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
             cache.update(at=time.monotonic(), snap=snap)
             return snap
 
+    r.yes = lambda _s: []  # type: ignore[attr-defined]  # main.py: approvals.py's open ones
+
     @r.get("/tasks")
     async def tasks(_s: dict = Depends(require_session)) -> dict:
         try:
@@ -708,7 +710,12 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
             tasks = tasks_view(await snapshot(), viewer)
         except SnapshotUnavailable:
             tasks = None
-        return app_menu(set(_PANEL_RE.findall(INDEX_HTML.read_text(encoding="utf-8"))), tasks, viewer)
+        menu = app_menu(set(_PANEL_RE.findall(INDEX_HTML.read_text(encoding="utf-8"))), tasks, viewer)
+        # What needs their yes stands on the app's first screen and is counted under Tasks.
+        yes = [{"id": v["id"], "title": v["title"], "path": f"/approve/{v['id']}"} for v in r.yes(_s)]  # type: ignore[attr-defined]
+        for e in menu["menu"]:
+            e["count"] += len(yes) if e["id"] == "tasks" else 0
+        return {**menu, "yes": yes}
 
     @r.get("/activity")
     async def activity(_s: dict = Depends(require_session)) -> dict:

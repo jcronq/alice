@@ -221,6 +221,9 @@ HOUSEHOLD_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     # The iPhone app's menu: only the views named above.
     (frozenset({"GET"}), _R(r"/api/nav/app")),
     (frozenset({"POST"}), _R(r"/api/nav/task-action")),
+    # What needs their own yes (backend/approvals.py: only what is addressed to them).
+    (frozenset({"GET"}), _R(r"/api/approvals(?:/[0-9a-f-]+(?:/file/[^/]+)?)?")),
+    (frozenset({"POST"}), _R(r"/api/approvals/[0-9a-f-]+/(?:seen|answer)")),
     # The words of their own private calls: what there is, and deleting it.
     (frozenset({"GET"}), _R(r"/api/calls/private")),
     (frozenset({"POST"}), _R(r"/api/calls/private/delete")),

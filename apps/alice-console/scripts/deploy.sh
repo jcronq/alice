@@ -182,6 +182,7 @@ declare -A SERVED=(
   [/in_app.js]=apps/alice-console/frontend/in_app.js
   [/nav.js]=apps/alice-console/frontend/nav.js
   [/review.js]=apps/alice-console/frontend/review.js
+  [/approvals.js]=apps/alice-console/frontend/approvals.js
   [/read_aloud.js]=apps/alice-console/frontend/read_aloud.js
   [/model_notes.js]=apps/alice-console/frontend/model_notes.js
   [/connection.js]=apps/alice-console/frontend/connection.js

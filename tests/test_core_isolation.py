@@ -40,6 +40,10 @@ ALLOWED_TOPLEVEL = _STDLIB | {
     # endpoints (Qwen via llama.cpp, OpenAI, Together, …). No stdlib
     # equivalent for async HTTP.
     "httpx",
+    # ``cryptography`` checks the signature under the owner's yes
+    # (core.approvals). The standard library can't: it has no public-key
+    # signatures, and a shared secret would let whoever checks also sign.
+    "cryptography",
 }
 
 

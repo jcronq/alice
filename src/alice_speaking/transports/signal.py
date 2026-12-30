@@ -491,6 +491,17 @@ class SignalTransport:
         # Members can rename the group.
         return signal_group.plain_mentions(name or f"group {(group_id or '')[:8]}")
 
+    async def knows_group(self, group_id: str) -> bool:
+        """Its name is known, or can be found out now. After a restart it isn't until somebody writes there."""
+        if group_id not in self._group_names:
+            try:
+                for g in await asyncio.wait_for(self._signal.list_groups(), 10):
+                    if isinstance(g.get("name"), str) and g["name"].strip() and g.get("id"):
+                        self._group_names.setdefault(g["id"], g["name"].strip())
+            except Exception as exc:  # noqa: BLE001 — then it isn't known
+                log.warning("group names not found out: %s", type(exc).__name__)
+        return group_id in self._group_names
+
     async def _ensure_group_meta(self, ctx: DaemonContext, env: SignalEnvelope) -> None:
         """Best-effort: cache the group's name and our own uuid before
         routing. Never raises; only queries for allowlisted groups."""
@@ -854,7 +865,7 @@ class SignalTransport:
             if rule is not None:
                 self._start_forward(ctx, rule, env, sender_name)
                 continue
-            if await self._answers_a_notice(ctx, env):
+            if await self._answers_a_request(ctx, env) or await self._answers_a_notice(ctx, env):
                 continue
             self.reactions.answered(env.source, env.timestamp)
             # "Private", "not private": a switch for phone calls, decided by code. No turn.
@@ -1100,7 +1111,7 @@ class SignalTransport:
         if ctx.dedup.seen(env.timestamp):
             return None
         ctx.dedup.mark(env.timestamp)
-        if await self._answers_a_notice(ctx, env):
+        if await self._answers_a_request(ctx, env) or await self._answers_a_notice(ctx, env):
             return None
 
         ts = raw.target_timestamp
@@ -1440,10 +1451,15 @@ class SignalTransport:
                 self.reactions.sent(recipient, ts, chunk)
         return total
 
-    async def send_notice(self, address: str, text: str) -> list[int]:
-        """A notice of the privacy check, to the owner. It quotes what was
-        stopped, so nothing here remembers its text (see ``send``)."""
-        return await self._signal.send(address, text, private=True)
+    async def send_notice(self, address: str, text: str, attachments: Optional[list[str]] = None) -> list[int]:
+        """A notice of the privacy check, to the owner, or a request for his yes. It
+        quotes what was stopped, so nothing here remembers its text (see ``send``)."""
+        files = {"attachments": attachments} if attachments else {}
+        return await self._signal.send(address, text, private=True, **files)
+
+    async def take_back(self, address: str, timestamp: int) -> None:
+        """Delete a message of ours in that chat."""
+        await self._signal.remote_delete(address, timestamp)
 
     def _last_message_to(self, ctx: DaemonContext, source: str) -> int:
         """Timestamp of the last ordinary message to that person, under whichever of
@@ -1451,6 +1467,29 @@ class SignalTransport:
         person = ctx.address_book.lookup_by_native("signal", source)
         ids = {source} | {c.address for c in (person.channels if person else ()) if c.transport == "signal"}
         return max(max(self.reactions.last_sent(i), *self.sent_message_timestamps(i, 0), 0) for i in ids)
+
+    async def _answers_a_request(self, ctx: DaemonContext, env: SignalEnvelope) -> bool:
+        """A 👍, 👎, "yes" or "no" to something that needs this person's yes, in their
+        own chat (:mod:`alice_speaking.approvals`). Plain code; there is no turn."""
+        approvals = getattr(ctx, "approvals", None)
+        if approvals is None or env.group_id is not None:
+            return False
+        user = getattr(getattr(ctx, "_personae", None), "user", None)
+        if signal_group.is_owner_source(ctx.address_book, getattr(user, "name", None), env.source):
+            person = ""
+        else:
+            record = ctx.address_book.lookup_by_native("signal", env.source)
+            if record is None or not record.id:
+                return False
+            person = record.id
+        try:
+            if env.reaction is not None:
+                return await approvals.reacted(person, env.reaction.target_timestamp, env.reaction.emoji, env.reaction.removed)
+            return not env.attachments and await approvals.answered(
+                person, env.body, env.quote_timestamp, self._last_message_to(ctx, env.source))
+        except Exception as exc:  # noqa: BLE001 — never stop listening over it
+            log.error("answer to a request failed: %s", type(exc).__name__)
+            return False
 
     async def _answers_a_notice(
         self, ctx: DaemonContext, env: SignalEnvelope

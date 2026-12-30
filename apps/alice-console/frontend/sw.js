@@ -28,7 +28,10 @@ self.addEventListener("push", (event) => {
       renotify: true,
       icon: "/icons/icon-192.png",
       badge: "/icons/icon-192.png",
-      data: { url: d.url || "/#chat", msg_id: d.msg_id || "" },
+      data: { url: d.url || "/#chat", msg_id: d.msg_id || "", digest: d.digest || "" },
+      // Something that needs a yes. A yes is given on the page, behind the lock of the phone; a no may be given here.
+      // iOS shows no buttons on these: a tap opens the page there.
+      ...(d.digest ? { actions: [{ action: "decline", title: "Decline" }, { action: "look", title: "Look and approve" }], requireInteraction: true } : {}),
     })
   );
   event.waitUntil(Promise.all(shown));
@@ -38,6 +41,14 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const data = event.notification.data || {};
   const target = new URL(data.url || "/#chat", self.location.origin);
+  const yes = /^\/approve\/([0-9a-f-]+)$/.exec(target.pathname);
+  if (event.action === "decline" && yes) {
+    const failed = () => self.registration.showNotification("That didn't go through", {
+      body: "Tap to open it and answer there.", tag: event.notification.tag, icon: "/icons/icon-192.png", data: { ...data, digest: "" } });
+    event.waitUntil(fetch(`/api/approvals/${yes[1]}/answer`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "decline", digest: data.digest }) }).then((r) => (r.ok || r.status === 409 ? null : failed()), failed));
+    return;
+  }
   if (target.origin !== self.location.origin) target.href = new URL("/#chat", self.location.origin).href;
   event.waitUntil(
     (async () => {

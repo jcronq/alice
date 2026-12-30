@@ -83,6 +83,9 @@ Signal has taken it. Logs hold time, chat and category only; for that reason the
 text of a `send_message` call is no longer in the event log at all (what was sent is in
 the turn log).
 
+With [approvals](approvals.md) on, a message that he may see and let go is no notice but a request in the app, with the text and both
+buttons, for the same 30 minutes. Everything else here stays as it is.
+
 👍 on the notice, or "send it" as his next message or as a reply to it, within 30 minutes
 sends that one text to that one chat. Not for credentials, as the notice then says, or if the text wasn't shown. If
 more than ten messages have been written there since, Alice is asked to write it anew.
