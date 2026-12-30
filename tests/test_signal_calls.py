@@ -1205,6 +1205,14 @@ def test_the_browsers_conversation_mode_gets_the_same(phone, alice, folder):
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("mode", ["conversation", "call"])
+def test_only_the_browser_is_told_of_a_tool(mode):
+    on, sent = CallAnswer(bridge=None, chat_log=None, at=AT, mode=mode), []
+    on._send = lambda **m: sent.append(m)
+    asyncio.run(on.on_tool_use("Bash", {"command": "secret"}, "t1"))
+    assert sent == [{"pause": True, "tool": True} if mode == "conversation" else {"pause": True}]
+
+
 @pytest.mark.parametrize("console", ["none", "no call any more"])
 def test_without_a_call_the_answer_is_in_the_chat(phone, folder, console):
     async def go():

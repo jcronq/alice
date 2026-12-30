@@ -334,3 +334,11 @@ def test_vad_quiet_talker_still_detected(o):
     assert [e[0] for e in o["quiet"]] == ["start", "end"]
     assert (o["quiet"][1][1] - 200) * 42.7 <= 1100
     assert 10000 <= o["maxUtter"] <= 30000                          # backstop only
+
+
+def test_when_it_is_time_to_say_that_she_is_still_looking():
+    js = f"""import {{stillDue, STILL_LINES}} from {json.dumps((SRC / "chat-helpers.js").as_uri())};
+const first = said => {{ let s = 0; while (!stillDue(s * 1000, said)) s++; return s; }};
+console.log(JSON.stringify([[0, 1, 2, 3, 9].map(first), new Set(STILL_LINES).size > 3, STILL_LINES.some(l => l.includes("?"))]));"""
+    r = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, timeout=30, check=True)
+    assert json.loads(r.stdout) == [[8, 20, 40, 60, 60], True, False]
