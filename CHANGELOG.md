@@ -17,7 +17,9 @@ features, and the first one when an update needs real work from you.
   sign-in. `docs/user/first-ten-minutes.md` has the steps, also for reaching it from anywhere.
 - **Talking to her** is a switch in the app, under Config, Talking. It says how big the download is and whether your
   computer is fast enough.
-- **One line installs everything** on Ubuntu and Debian, Docker included.
+- **One line installs everything** on Ubuntu and Debian, Docker included. Tried on Ubuntu 26.04 and 24.04.
+- **The chat says when your sign-in for the AI model isn't accepted**, and where to put a new one. Before, it showed
+  "working" and never answered.
 - **On new installs the ports without a sign-in** (7777, 8080, 8095, 4000) answer on the computer itself only. For an
   older install, put `ALICE_PORTS=local` in `alice.env`; see `docs/user/optional-features.md`. Until you do,
   anybody on your network can use them.

@@ -1,7 +1,8 @@
 # Your first ten minutes
 
 Each step can be sent on its own in a chat. You need a computer with Ubuntu that
-stays on, about 25 GB of free disk space, and a Claude subscription.
+stays on, about 25 GB of free disk space, and a Claude subscription. Tried on
+Ubuntu 26.04 and 24.04.
 
 **1. Start the installer.** Open the program *Terminal* on that computer, copy this
 line into it and press Enter:
@@ -79,5 +80,6 @@ along, your password included. In a Wi-Fi you share with strangers, use Tailscal
 | "No code waiting", or the code expired | `alice-app code` |
 | Forgot the password | `alice-app code --reset`. It signs out every device |
 | `alice-app: command not found` | Close the Terminal and open it again |
+| "My sign-in for the AI model isn't accepted" | The app: your initial → Credentials. Put a new key or token in, then Restart. A new token: `claude setup-token` on any computer with Claude Code |
 | She doesn't answer | `docker logs --tail 50 alice`, and send what it says to whoever helps you |
 | The computer has a new address | `alice-app` shows it. Most routers can keep it fixed |
