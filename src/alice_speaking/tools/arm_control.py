@@ -1,6 +1,6 @@
 """Arm control tools — thin MCP wrappers over the arm-daemon HTTP API.
 
-The daemon runs on the Pi (10.20.30.170) at http://<host>:8091 and owns
+The daemon runs on the Pi at http://<host>:8091 and owns
 ``/dev/ttyACM0`` for its lifetime. Speaking talks to it over HTTP+JSON at
 the intent level (``goto_pose`` / ``run_choreo`` / ``abort``), which
 decouples the motion cadence from Speaking's turn cadence and eliminates
@@ -16,20 +16,20 @@ intent API.
 
 Configuration:
   ``ALICE_ARM_DAEMON_URL`` — override the daemon base URL. Defaults to
-  ``http://10.20.30.170:8091``.
+  nothing: without it there is no arm.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import os
 from typing import Any, Optional
 
 import httpx
 from claude_agent_sdk import SdkMcpTool, tool
 
 from core.config.personae import Personae, placeholder as placeholder_personae
+from core.env_setting import env_setting
 
 from ..infra.config import Config
 
@@ -37,7 +37,7 @@ from ..infra.config import Config
 log = logging.getLogger(__name__)
 
 
-DEFAULT_ARM_DAEMON_URL = "http://10.20.30.170:8091"
+DEFAULT_ARM_DAEMON_URL = ""
 
 # HTTP timeouts:
 #  - state / abort are cheap (< 100 ms round trip)
@@ -51,7 +51,10 @@ _MOTION_TIMEOUT = 30.0
 
 def _base_url() -> str:
     """Read the daemon URL from env at call time so tests can override it."""
-    return os.environ.get("ALICE_ARM_DAEMON_URL", DEFAULT_ARM_DAEMON_URL).rstrip("/")
+    url = env_setting("ALICE_ARM_DAEMON_URL", DEFAULT_ARM_DAEMON_URL).rstrip("/")
+    if not url:
+        raise httpx.UnsupportedProtocol("this Alice has no arm (ALICE_ARM_DAEMON_URL isn't set)")
+    return url
 
 
 def _ok(text: str) -> dict[str, Any]:
@@ -208,8 +211,8 @@ def build(
         name="arm_state",
         description=(
             "Read the arm's current joint positions and connection status "
-            "from the arm-daemon (Pi @ 10.20.30.170:8091 by default; "
-            "override via ALICE_ARM_DAEMON_URL). Returns a JSON string with "
+            "from the arm-daemon ("
+            "its address is ALICE_ARM_DAEMON_URL). Returns a JSON string with "
             "keys 'joints', 'is_connected', 'timestamp'. Cheap — safe to "
             "call while motion is in flight."
         ),

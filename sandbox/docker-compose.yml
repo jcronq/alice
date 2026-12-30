@@ -293,7 +293,7 @@ services:
       PORT: "8095"
       # Where Speaking (inside `alice`) sees UPLOAD_DIR; surfaces list these paths.
       UPLOAD_DIR_ALIAS: /home/alice/alice-mind/inner/status-uploads
-      PUBLIC_URL: "${ALICE_STATUS_PUBLIC_URL:-http://10.20.30.177:8095}"
+      PUBLIC_URL: "${ALICE_STATUS_PUBLIC_URL:-http://localhost:8095}"
       # DB-backed Overview readers (#814) query alice-state.db. The file
       # ships at ~/alice-mind/inner/state/alice-state.db on the host and
       # is bind-mounted read-only below at /srv/state. Point db_readers
@@ -383,7 +383,7 @@ services:
       litellm-db:
         condition: service_healthy
     volumes:
-      - ./litellm/config.yaml:/etc/litellm/config.yaml:ro
+      - ${ALICE_LITELLM_CONFIG:-./litellm/config.yaml}:/etc/litellm/config.yaml:ro
     ports:
       # Published on ALL interfaces so the dashboard is reachable across
       # the LAN at http://<aimax1-ip>:4000/ui without an SSH tunnel.

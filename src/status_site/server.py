@@ -808,7 +808,7 @@ class Config:
     host: str = "0.0.0.0"
     # Upload dir as seen by Speaking (the surface lists paths she can Read).
     upload_dir_alias: str = ""
-    public_url: str = "http://10.20.30.177:8095"
+    public_url: str = "http://localhost:8095"
     # Holds ``console-url``: where links go when the console is reachable from
     # anywhere (public_links.py). None = next to the status dir.
     config_dir: Path | None = None

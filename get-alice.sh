@@ -6,6 +6,9 @@
 # It installs git if that is missing, copies Alice's code to ~/alice and runs
 # install.sh there, which asks before it does anything else. Run it again at any
 # time: what is done stays done.
+#
+# ALICE_BRANCH=name in front takes that branch as it is now, to try something
+# before it is released. alice-update goes on to the next release from there.
 set -euo pipefail
 
 main() {
@@ -26,7 +29,9 @@ main() {
         echo "Alice's code is in $where already."
     else
         echo "Copying Alice's code to $where ..."
-        git clone --quiet "$from" "$where"
+        git clone --quiet ${ALICE_BRANCH:+--branch "$ALICE_BRANCH"} "$from" "$where"
+        # Not on the branch itself: install.sh would offer the newest release instead.
+        [ -z "${ALICE_BRANCH:-}" ] || git -C "$where" checkout --quiet --detach
     fi
     cd "$where"
     exec ./install.sh "$@"

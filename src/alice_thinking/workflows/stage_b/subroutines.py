@@ -64,7 +64,7 @@ __all__ = [
 # be repointed independently at an alternate LiteLLM proxy.
 DEFAULT_QWEN_MODEL = os.environ.get("LITELLM_QWEN_MODEL", "")
 DEFAULT_QWEN_API_BASE = os.environ.get(
-    "LITELLM_BASE_URL", "http://10.20.30.177:8033/v1"
+    "LITELLM_BASE_URL", "http://alice-litellm:4000/v1"
 )
 # Bearer token for the LiteLLM proxy (its master key); "not-required"
 # against the direct LAN fallback (unauthenticated).

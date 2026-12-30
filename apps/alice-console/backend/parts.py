@@ -154,6 +154,12 @@ def page(html: str) -> str:
     return html.replace("</head>", '<link rel="stylesheet" href="/home.css">\n<script src="/home.js"></script>\n<script src="/voice_extra.js"></script>\n</head>', 1)
 
 
+def sign_in_missing() -> bool:
+    """Alice waits for a sign-in for the AI model (alice_speaking/infra/sign_in.py)."""
+    where = os.environ.get("ALICE_CONSOLE_WORKER_STATE_DIR") or "~/.local/state/alice/worker"
+    return (Path(where).expanduser() / "waiting-for-sign-in").exists()
+
+
 # ─── is there a newer release ────────────────────────────────────────
 
 LOOK_EVERY_S = 24 * 3600
@@ -239,5 +245,5 @@ def register(app: Any, m: ModuleType, frontend_dir: Path) -> None:
     async def app_facts(_s: dict[str, Any] = Depends(m.require_session)) -> dict[str, Any]:
         """For the owner's app: its version, a newer one, and its secure address."""
         return {"home": home(), "parts": sorted(PARTS) if PARTS is not None else None,
-                "address": address(), **(await releases.view() if home() else {})}
+                "address": address(), **({"sign_in_missing": sign_in_missing(), **await releases.view()} if home() else {})}
 

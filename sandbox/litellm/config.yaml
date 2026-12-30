@@ -14,50 +14,20 @@
 # through this proxy is a deliberate next step (see docs/refactor or
 # the PR that added this file).
 
-model_list:
-  # Every local chat/completion name resolves to the ONE local chat model:
-  # Swift-Qwen4-35B-A3B Q5_K_M on aimax1's llama-server.service (:8033,
-  # alias swift-qwen4-35b-a3b). 2026-12-21: retired the 3090-desktop
-  # (10.20.30.147) routes, the stale qwen3.8-27b name, the abliterated
-  # Q4 server (:8034, llama-server-q4base — stopped), and the apple-fm /
-  # ollama-local backends (nothing listens on :1976 / :11434 on aimax1).
-  # llama-server ignores the request's model field, so the upstream name
-  # below is cosmetic, but keep it truthful for the spend dashboard.
+model_list: []
+  # None to begin with. One of your own, in place of the [] above:
   #
-  # qwen-local: thinking stage_b/d, viewer lobe labels, cozylobe narrator,
-  # face caption — whichever of them have LITELLM_*_MODEL set.
-  - model_name: qwen-local
-    litellm_params:
-      model: openai/swift-qwen4-35b-a3b
-      api_base: http://10.20.30.177:8033/v1
-      api_key: dummy
-      # Imputed "what this would cost behind a hosted API" — the backend
-      # is local/$0, but pricing it lets the dashboard track equivalent
-      # spend. 35B-A3B reference: $0.15 in / $1.00 out per 1M tokens.
-      input_cost_per_token: 0.00000015
-      output_cost_per_token: 0.000001
-
-  # Same backend under its own name (matches alice-llm-proxy's listed
-  # model and pi-models.json's llm-proxy provider).
-  - model_name: swift-qwen4-35b-a3b-q5
-    litellm_params:
-      model: openai/swift-qwen4-35b-a3b
-      api_base: http://10.20.30.177:8033/v1
-      api_key: dummy
-      input_cost_per_token: 0.00000015
-      output_cost_per_token: 0.000001
-
-  # Reranker for the speaking-side retrieval cue runner (disabled by
-  # default). :8033 runs with --reranking; separate virtual name so the
-  # model can be swapped without touching call sites.
-  - model_name: qwen-rerank
-    litellm_params:
-      model: openai/swift-qwen4-35b-a3b
-      api_base: http://10.20.30.177:8033/v1
-      api_key: dummy
-      # Nominal — Jason didn't quote a rerank rate; adjust if it gets used.
-      input_cost_per_token: 0.0000001
-      output_cost_per_token: 0.0000001
+  # model_list:
+  #   - model_name: qwen-local            # the name Alice uses, also in alice.env (LITELLM_…_MODEL)
+  #     litellm_params:
+  #       model: openai/my-model          # openai/ = any server that speaks OpenAI's language
+  #       api_base: http://192.168.1.50:8033/v1
+  #       api_key: dummy
+  #       # What it would cost elsewhere, for the dashboard (optional).
+  #       input_cost_per_token: 0.00000015
+  #       output_cost_per_token: 0.000001
+  #
+  # Or keep the list in a file outside this folder: ALICE_LITELLM_CONFIG=/path/to/it in alice.env.
 
 litellm_settings:
   # Silently strip params the backend doesn't accept (e.g. response_format

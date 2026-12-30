@@ -90,6 +90,7 @@ from .infra import own_commands
 from .infra.config import Config
 from .infra.events import EventLogger
 from .infra.face_presence import FacePresence
+from .infra.sign_in import wait_for_sign_in
 from .infra.signal_rpc import SignalRPC as SignalClient
 from .internal import (
     BackgroundTaskCompleteEvent,
@@ -4270,6 +4271,8 @@ async def _amain() -> None:
             "restart alice-speaking to re-enable."
         )
         return
+    if await wait_for_sign_in(pathlib.Path(cfg.mind_dir), pathlib.Path(cfg.state_dir)):
+        cfg = config_module.load()
     log.info("speaking alice starting (model=%s)", cfg.speaking.get("model"))
     daemon = SpeakingDaemon(cfg)
     await daemon.run()
