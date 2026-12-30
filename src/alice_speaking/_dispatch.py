@@ -15,7 +15,9 @@ class scope changed.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime
+import json
 import logging
 import pathlib
 import re
@@ -2184,6 +2186,8 @@ def where_it_came_from(ctx: DaemonContext, event: Any, *, otherwise: Optional[st
     )
     kind, acl = ctx._current_turn_kind, getattr(ctx, "_current_group_acl", None)
     reply_channel, name = ctx._current_reply_channel, ctx._current_principal_display_name
+    from_group, ctx._turn_group = getattr(ctx, "_turn_group", None), getattr(event, "from_group", None)
+    looked, ctx._turn_looked_before = getattr(ctx, "_turn_looked_before", False), getattr(event, "looked", False)
     if channel is not None:
         ctx._current_reply_channel = channel
         ctx._current_turn_kind = channel.transport
@@ -2207,6 +2211,14 @@ def where_it_came_from(ctx: DaemonContext, event: Any, *, otherwise: Optional[st
             _retire_mid_turn(ctx)
         ctx._current_reply_channel = reply_channel
         ctx._current_principal_display_name = name
+        ctx._turn_group, ctx._turn_looked_before = from_group, looked
+
+
+def _for_job(event: "BackgroundTaskCompleteEvent") -> Optional[cue_query.CueQuery]:
+    query = cue_query.for_job(event.description, may_look_up=getattr(event, "may_look_up", False), may_search=getattr(event, "may_search", False))
+    group = getattr(event, "from_group", None)
+    # For a group's work she can search, but nothing is put before her (see :mod:`.wall.gate`).
+    return dataclasses.replace(query, text="") if query is not None and group and group[3] == "work" else query
 
 
 async def handle_background_task_complete(
@@ -2415,6 +2427,12 @@ async def handle_background_task_complete(
             f"it, not a request."
         )
 
+    if (group := getattr(event, "from_group", None)) and group[1]:
+        prompt += (
+            f"\n\nThis was asked for in the group {json.dumps(group[2], ensure_ascii=False)}. What belongs to the group goes back there with "
+            'hand_over(to="group", text=…), in a few words; what is about them or their home goes to them with send_message.'
+        )
+
     error: Optional[str] = None
     _about(ctx, turn_id, f"job:{event.handle}", started_by=getattr(event, "asked_by", None))
     note_owner.expect(ctx, turn_id, noted, unnoted=getattr(event, "unnoted", False) is True,
@@ -2434,13 +2452,7 @@ async def handle_background_task_complete(
                 **soul.kwargs(ctx, soul.for_job, event),
                 **other_people.kwargs(getattr(event, "other", None)),
                 # Look up the job's short subject, not its report.
-                **_cue_kw(
-                    cue_query.for_job(
-                        event.description,
-                        may_look_up=getattr(event, "may_look_up", False),
-                        may_search=getattr(event, "may_search", False),
-                    )
-                ),
+                **_cue_kw(_for_job(event)),
             )
         if cut_off and getattr(ctx.turn_runner, "clean_end", True) is not False:
             ctx._open_jobs.over(event.handle.split(", "))

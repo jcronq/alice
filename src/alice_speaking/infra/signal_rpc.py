@@ -19,7 +19,7 @@ import os
 import pathlib
 import time
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 import httpx
 
@@ -164,6 +164,9 @@ def _target_params(recipient: str, *, key: str = "recipients") -> dict[str, Any]
 
 
 class SignalRPC:
+    #: May whoever is speaking not write there (:meth:`alice_speaking.wall.Wall.refuses`)?
+    wall: Optional[Callable[[str, str], bool]] = None
+
     def __init__(
         self,
         api: str,
@@ -456,6 +459,10 @@ class SignalRPC:
     # -- internals -------------------------------------------------------------
 
     async def _rpc(self, method: str, params: dict, *, request_id: str = "rpc") -> dict:
+        if self.wall is not None:
+            to = [f"group:{params['groupId']}"] if params.get("groupId") else [*params.get("recipients", ()), *params.get("recipient", ())]
+            if method.startswith("send") and any(self.wall("signal", x) for x in to):
+                raise PermissionError(f"{method}: not from this session")
         body = {
             "jsonrpc": "2.0",
             "method": method,

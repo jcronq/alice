@@ -75,6 +75,7 @@ from . import session_fork as session_fork_module
 from . import talk_session as talk_session_module
 from . import signal_group as signal_group_module
 from . import subject_agents as subject_agents_module
+from . import wall as wall_module
 from . import signal_outbound as signal_outbound_module
 from . import silent_ack as silent_ack_module
 from . import stage_run_client as stage_run_client_module
@@ -346,6 +347,11 @@ def _with_unseen_group_context(daemon: Any, prompt: str) -> str:
     acl = getattr(daemon, "_current_group_acl", None)
     if acl is not None and acl.job_report:
         return prompt
+    wall = getattr(daemon, "wall", None)
+    if wall is not None and wall.on:
+        with contextlib.suppress(Exception):
+            take()          # it belongs to the group's own session
+        return prompt
     personae = getattr(daemon, "_personae", None)
     try:
         preamble = take(
@@ -502,11 +508,19 @@ class SpeakingDaemon:
         #: Whose turn it is, when they may not see the owner's things.
         self._turn_other: Optional[other_people_module.OtherPerson] = None
         self._others_locked = other_people_module.locked(cfg.speaking)
+        #: The group a home admin wrote in, when the running turn came over the wall; and whether it has looked into something private.
+        self._turn_group: Optional[tuple[str, str, str, str]] = None
+        self._turn_looked = self._turn_looked_before = False
         #: Whose the running turn's notes are.
         self.noted = note_owner_module.NoteOwners()
         #: The agents that look after one subject each. Decided once, like the calls.
         self._subject_desk = (subject_agents_module.SubjectDesk(cfg.mind_dir, cfg.state_dir)
                               if switched_on(cfg.speaking) else None)
+        #: Public Alice, and what keeps her apart. Off, it only says so.
+        self.wall = wall_module.Wall(self)
+        if self.signal is not None and self.signal_transport is not None:
+            self.signal.wall = self.wall.refuses
+            self.signal_transport._inbox.divert = self.wall.takes
         self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = self._build_tools()
 
         # Compaction policy + state. Phase 6b of plan 01 replaced
@@ -968,7 +982,10 @@ class SpeakingDaemon:
             quiet_queue=self.quiet_queue,
             speaking_cfg=cfg.speaking,
             check=self.privacy.check,
+            wall=self.wall.check,
         )
+        self._registry.register_internal(self.wall)
+        self._queue.divert = self.wall.takes
         # Phase 2a of plan 01 introduced a second consumer (Signal's
         # per-transport batch loop runs alongside the main consumer).
         # Both must serialise on shared kernel state — _run_turn,
@@ -1103,6 +1120,7 @@ class SpeakingDaemon:
             answer_in_chat=self._answer_in_chat if self._others_locked else None,
             refuses=self._refuse_for_other if self._others_locked else None,
             subject_agents=subject_agents_module.ForTurn(self._subject_desk, self) if self._subject_desk else None,
+            wall=wall_module.ForTurn(self.wall, self) if self.wall.mode != wall_module.OFF else None,
         )
 
     def _private_note(self, given: dict[str, Any]) -> Optional[str]:
@@ -1274,6 +1292,7 @@ class SpeakingDaemon:
         self._turn_began_with = self._turn_audience = audience
         self._turn_voice = voice_mode
         self._turn_other = other
+        self._turn_looked = getattr(self, "_turn_looked_before", False)
         if other is not None and other.held and self._others_locked:
             name = getattr(getattr(getattr(self, "_personae", None), "user", None), "name", "")
             prompt = other_people_module.notice(other, self.cfg.speaking, name, self.address_book.people) + prompt
@@ -1290,6 +1309,9 @@ class SpeakingDaemon:
             privacy.new_turn()
             if not silent:
                 prompt = privacy.take_news() + prompt
+        wall = getattr(self, "wall", None)
+        if wall is not None and not silent:
+            prompt = wall.take_news() + prompt
         calls = getattr(self, "_calls", None)
         if calls is not None:
             calls.new_turn(turn_id)
@@ -1327,6 +1349,7 @@ class SpeakingDaemon:
                 ),
             )
         went_through = False
+        group = getattr(self, "_turn_group", None)      # one may join in the middle
         try:
             text = await self.turn_runner.run_turn(
                 prompt,
@@ -1348,6 +1371,7 @@ class SpeakingDaemon:
             self._turn_may_look_up = self._turn_may_search = False
             self._turn_began_with = self._turn_audience = None
             self._turn_other = None
+            self._turn_group = group
             self._turn_inbound = []
             if calls is not None:
                 calls.end_turn()
@@ -1647,6 +1671,7 @@ class SpeakingDaemon:
             ]
             if self._subject_desk is not None:
                 producers.append(asyncio.create_task(self._subject_desk.watch(), name="subject-agents"))
+            producers.append(asyncio.create_task(self.wall.watch(), name="public-alice"))
             for source in self._registry.all_event_sources():
                 # Transports that need a network-level handshake
                 # (Discord, A2A) expose ``start()`` on the channel-
@@ -1791,6 +1816,7 @@ class SpeakingDaemon:
 
                 # A fork gets a moment. What isn't through goes on after the restart.
                 await asyncio.gather(self.forks.drain(), self.talks.drain())
+                await self.wall.public.close()
 
                 log.info("drain: waiting for in-flight turn + queued events")
                 drain_timeout_env = os.environ.get(
@@ -2392,6 +2418,9 @@ class SpeakingDaemon:
     ) -> None:
         """Shared post-delivery bookkeeping for both drains."""
         note_owner_module.joined(self, (event for _text, event, _eid in entries))
+        if (wall := getattr(self, "wall", None)) is not None:
+            for _text, event, _eid in entries:
+                wall.joined(self, event)
         store = getattr(self, "_mid_turn_store", None)
         for text, event, eid in entries:
             if isinstance(event, chat_inject_module.ChatInject):
@@ -2649,6 +2678,8 @@ class SpeakingDaemon:
         """Startup: journal leftovers are requests the previous process
         was running or still had queued when it died. Never blocks boot."""
         try:
+            if (wall := getattr(self, "wall", None)) is not None:
+                wall.clean_journal(self._inbound_journal)
             recovered = recover_inbound(
                 self._inbound_journal,
                 self._append_interrupted_turn,
@@ -2759,6 +2790,9 @@ class SpeakingDaemon:
                 }
             }
         refusal = _refuse_exit(self, tool_name, input_data.get("tool_input"))
+        wall = getattr(self, "wall", None)
+        if not refusal and wall is not None:
+            refusal = wall.refuse_tool(tool_name, input_data.get("tool_input"), cwd=input_data.get("cwd"), daemon=self)
         if not refusal:
             refusal = soul_module.refuse_edit(
                 self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
@@ -2973,6 +3007,8 @@ class SpeakingDaemon:
                 noted=noted,
                 unnoted=unnoted,
                 readers=readers,
+                from_group=getattr(self, "_turn_group", None),
+                looked=getattr(self, "_turn_looked", False),
             )
             self._open_jobs.began(ended, None if private else tool_input["command"],
                                   output="" if private else str(running.log_path))
@@ -3402,6 +3438,8 @@ class SpeakingDaemon:
             noted=noted,
             unnoted=unnoted,
             readers=readers,
+            from_group=getattr(self, "_turn_group", None),
+            looked=getattr(self, "_turn_looked", False),
         )
         open_jobs = getattr(self, "_open_jobs", None)
         if open_jobs is not None:
@@ -3435,7 +3473,7 @@ class SpeakingDaemon:
                         sub_kernel.attach_steer(self._open_bg_pi_steer(handle))
                     else:
                         sub_hooks = {
-                            "PreToolUse": [HookMatcher(matcher=None, hooks=[self._job_pretooluse_hook])],
+                            "PreToolUse": [HookMatcher(matcher=None, hooks=[self._job_gate(handle)])],
                             "PostToolUse": [
                                 HookMatcher(
                                     matcher=None,
@@ -3466,6 +3504,14 @@ class SpeakingDaemon:
                         **(sub_hooks or {}),
                         "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
                                        HookMatcher(matcher=None, hooks=[private_notes_module.job_gate(self)])],
+                    }
+                wall = getattr(self, "wall", None)
+                if wall is not None and wall.mode != wall_module.OFF and (not steerable or hasattr(sub_kernel, "attach_steer")):
+                    # No job reaches anybody outside, on no harness (on Claude Code it has this gate already).
+                    sub_hooks = {
+                        **(sub_hooks or {}),
+                        "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
+                                       HookMatcher(matcher=None, hooks=[self._job_gate(handle)])],
                     }
                 sub_spec = KernelSpec(
                     model=self._worker_model(),
@@ -3590,7 +3636,7 @@ class SpeakingDaemon:
                 try:
                     if not cancelled:
                         self._queue.put_nowait(
-                            dataclasses.replace(ended, result_text=result_text, is_error=is_error)
+                            dataclasses.replace(ended, result_text=result_text, is_error=is_error, looked=ended.looked or self._job_looked(handle))
                         )
                         if open_jobs is not None:
                             open_jobs.over([handle])
@@ -3619,9 +3665,15 @@ class SpeakingDaemon:
     # ------------------------------------------------------------------
     # Background-worker steering (mcp__alice__steer_worker / list_workers)
 
-    async def _job_pretooluse_hook(self, input_data: dict[str, Any], _tool_use_id: Optional[str], _context: Any) -> dict[str, Any]:
-        """A job may not move a note further out either, nor change who may do what."""
-        why = note_owner_module.refuse_widening(
+    def _job_gate(self, handle: str) -> Any:
+        return functools.update_wrapper(functools.partial(self._job_pretooluse_hook, handle=handle), self._job_pretooluse_hook)
+
+    async def _job_pretooluse_hook(self, input_data: dict[str, Any], _tool_use_id: Optional[str], _context: Any, *, handle: str = "") -> dict[str, Any]:
+        """A job may not move a note further out either, nor change who may do what, nor reach anybody outside."""
+        wall = getattr(self, "wall", None)
+        why = (wall.refuse_tool(input_data.get("tool_name") or "", input_data.get("tool_input"), cwd=input_data.get("cwd"), job=True,
+                               handle=handle) if wall is not None else ""
+               ) or note_owner_module.refuse_widening(
             self, input_data.get("tool_name") or "", input_data.get("tool_input"), input_data.get("cwd")
         ) or other_people_module.refuse_people_file(
             self, input_data.get("tool_name") or "", input_data.get("tool_input"), input_data.get("cwd")
@@ -4169,6 +4221,13 @@ class SpeakingDaemon:
             cleared=cleared,
         )
 
+    def _job_looked(self, handle: str) -> bool:
+        """Has this job, which is over, looked into something private?"""
+        jobs = getattr(getattr(self, "wall", None), "jobs_that_looked", set())
+        looked = handle in jobs
+        jobs.discard(handle)
+        return looked
+
     async def _send_privacy_notice(self, text: str) -> list[int]:
         """To the owner's own Signal chat, whatever the hour. Plain code only:
         it isn't checked, and nothing of it is logged."""
@@ -4179,7 +4238,9 @@ class SpeakingDaemon:
         channel = owner.channel_for("signal") if owner is not None else None
         if channel is None or self.signal_transport is None:
             raise RuntimeError("nobody to send the privacy notice to on Signal")
-        return await self.signal_transport.send_notice(channel.address, text)
+        # Whoever was speaking when it was stopped: this one is for the owner.
+        with wall_module.speaking_as(wall_module.ADMIN):
+            return await self.signal_transport.send_notice(channel.address, text)
 
     def _sender_name_for(self, recipient: str) -> str:
         return self.address_book.display_name_for("signal", recipient)

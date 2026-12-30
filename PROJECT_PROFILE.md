@@ -240,6 +240,9 @@ in this repo: it is public.
 - Subject agents (off by default), a service of their own — `src/alice_subject/`,
   `docs/components/subject_agents.md`. What they start runs in a box the kernel holds (`box.py`);
   code outside it never runs git in a folder they can write in.
+- Public Alice and the wall (off) — `src/alice_speaking/wall/`, `docs/components/public_alice.md`. Whatever new way out of the daemon there
+  is has to ask `Wall.check(transport, address)`; everything through `OutboxRouter` and `SignalRPC` does already. A new tool for public
+  sessions goes into `wall/harness.py` (`OWN`) and `wall/public.py`, and nowhere else.
 - SM v2 code-worker lane — `src/alice_forge/dispatcher/spawn.py`,
   rules in `src/core/agent_library/agents.py`
 - The pi shadow (pi on the local model answers the owner's messages too,

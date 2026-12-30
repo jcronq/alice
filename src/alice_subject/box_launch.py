@@ -79,7 +79,7 @@ def main() -> None:
     read = [*limits["read"], "/proc/self"]
     # The kernel gives the system prompt to Claude Code in a file of its own for each turn.
     for flag, value in zip(sys.argv, sys.argv[1:]):
-        if flag == "--append-system-prompt-file":
+        if flag in ("--append-system-prompt-file", "--system-prompt-file"):
             read.append(os.path.realpath(value))
     env = {k: v for k, v in os.environ.items() if k.startswith(tuple(limits["keep"]))} | limits["env"]
     env.pop("ALICE_SUBJECT_BOX", None)

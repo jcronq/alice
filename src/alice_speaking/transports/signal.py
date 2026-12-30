@@ -776,12 +776,15 @@ class SignalTransport:
                 await pause(_UNKNOWN_NOTICE_AFTER_S - waited, self._forward_closing)
         told = False
         try:
-            await asyncio.wait_for(
-                self._signal.send(
-                    env.source, _NOTICE_UNKNOWN if unknown else _NOTICE_NOT_DELIVERED
-                ),
-                _NOTICE_TIMEOUT_S,
-            )
+            from ..wall.route import CODE, speaking_as
+
+            with speaking_as(CODE):
+                await asyncio.wait_for(
+                    self._signal.send(
+                        env.source, _NOTICE_UNKNOWN if unknown else _NOTICE_NOT_DELIVERED
+                    ),
+                    _NOTICE_TIMEOUT_S,
+                )
             told = True
         except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
             # Cancelled = shutting down: still leave the surface below.
@@ -1238,7 +1241,9 @@ class SignalTransport:
         """React to a group message no turn will run for. Fire-and-forget."""
         if self.reacted_in_exchange(env.group_id or "", env.source):
             return
-        with contextlib.suppress(RuntimeError):
+        from ..wall.route import CODE, speaking_as
+
+        with contextlib.suppress(RuntimeError), speaking_as(CODE):    # a thumb, put there by code
             task = asyncio.get_running_loop().create_task(
                 self.acknowledge(
                     ctx,
@@ -1457,6 +1462,9 @@ class SignalTransport:
     ) -> bool:
         """The owner's 👍 or "send it" to a notice about a stopped message, in
         his own chat: plain code deals with it, there is no turn."""
+        wall = getattr(ctx, "wall", None)
+        if wall is not None and await wall.answers(env, lambda: self._last_message_to(ctx, env.source)):
+            return True
         privacy = getattr(ctx, "privacy", None)
         personae = getattr(ctx, "_personae", None)
         if (

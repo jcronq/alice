@@ -1,5 +1,7 @@
 # What Public Alice needs from the record of the people
 
+*Built on 2026-12-30: [`public-alice.md`](public-alice.md) says how, and wins where the two differ.*
+
 For the next job: a session for guests and groups, walled off from the one of the home admins. Nothing of this is
 built except the first section. The record: `docs/components/people.md`.
 

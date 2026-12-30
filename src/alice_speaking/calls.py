@@ -176,7 +176,7 @@ def allowed_people(speaking: dict[str, Any], book: AddressBook) -> list[Principa
     listed = listed if isinstance(listed, (list, tuple)) else ()
     out = []
     for record in book.all_principals():
-        if not may_talk(book, record, "calls", record.id in listed) or not record.allowed or record.acts_on_behalf_of:
+        if not wall_lets_talk(speaking, book, record) or not may_talk(book, record, "calls", record.id in listed) or not record.allowed or record.acts_on_behalf_of:
             continue
         if path_of(speaking, record.id) not in PATHS:
             # Guessing could send their voice a way they don't want.
@@ -189,6 +189,18 @@ def allowed_people(speaking: dict[str, Any], book: AddressBook) -> list[Principa
     if unknown:
         log.warning("calls: no such people in the address book: %s", ", ".join(sorted(unknown)))
     return out
+
+
+def wall_lets_talk(speaking: dict[str, Any], book: AddressBook, record: PrincipalRecord) -> bool:
+    """A conversation is a copy of the admin session. With the wall up only home admins get one."""
+    from .wall.route import ON, Router, mode_of
+
+    if mode_of(speaking) != ON:
+        return True
+    people = book.people
+    if people is None or people.mode != "on" or people.record.broken:
+        return False
+    return Router.is_home(people.by_id(record.id))
 
 
 def may_talk(book: AddressBook, record: PrincipalRecord, way: str, listed: bool) -> bool:

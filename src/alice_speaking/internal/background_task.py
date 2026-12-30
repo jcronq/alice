@@ -108,6 +108,11 @@ class BackgroundTaskCompleteEvent:
     unnoted: bool = False
     #: Who reads what comes of it (:mod:`..retrieval.readers`). ``None``: not told, so by ``noted``.
     readers: Optional[tuple[str, ...]] = None
+    #: The group whose member wanted it, when the request came over the wall: transport, address, name,
+    #: and "work" or "private" (:mod:`..wall`).
+    from_group: Optional[tuple[str, str, str, str]] = None
+    #: Has the job looked into notes or private files, or the turn that began it?
+    looked: bool = False
 
 
 def job_to_json(event: BackgroundTaskCompleteEvent) -> dict[str, Any]:
@@ -123,7 +128,7 @@ def job_from_json(job: dict[str, Any]) -> BackgroundTaskCompleteEvent:
 
     channel, audience, other = job.pop("channel"), job.pop("audience"), job.pop("other", None)
     noted = read_note_fields(job.pop("noted", {}))
-    readers = job.pop("readers", None)
+    readers, group = job.pop("readers", None), job.pop("from_group", None)
     return BackgroundTaskCompleteEvent(
         **job,
         channel=ChannelRef(**channel) if channel else None,
@@ -131,6 +136,7 @@ def job_from_json(job: dict[str, Any]) -> BackgroundTaskCompleteEvent:
         other=OtherPerson(**{**other, "files": frozenset(other["files"])}) if other else None,
         noted=noted or NOBODY_KNOWS,
         readers=None if readers is None else tuple(readers),
+        from_group=tuple(group) if group else None,
     )
 
 

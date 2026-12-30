@@ -16,6 +16,7 @@ from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 from core import session
 from core.events import EventEmitter
 from core.kernel import KernelResult, KernelSpec
+from core.note_fields import checked_ring, innermost, rings
 from kernels.anthropic.kernel import AnthropicKernel, SessionNotFoundError
 
 from . import prompts, tools
@@ -98,6 +99,14 @@ class SubjectAgent:
         waiting = [t for t in self.requests.open() if self._not_before.get(t.id, 0) <= now]
         return min(waiting, key=lambda t: not self.records.is_owner(about(t)["asked_by"], about(t)["way"]), default=None)
 
+    def _ring(self, who: Any) -> str:
+        """How far out the answer goes: to whoever asked, and to those who read along."""
+        theirs, others = self.records.ring(who["asked_by"], who["way"]), who.get("out_to") or ""
+        if not others or not theirs:
+            return theirs
+        others = checked_ring(others) or rings()[-1].name
+        return others if innermost(theirs, others) == theirs else theirs
+
     async def do(self, task: Any) -> None:
         who = about(task)
         kind = self.subject.kinds.get(who["kind"])
@@ -105,7 +114,7 @@ class SubjectAgent:
         if kind is None:
             self.requests.move(task.id, FAILED, "that can't be asked here any more")
             return
-        now = Current(task.id, kind, who["asked_by"], who["way"], who["agent"], self.records.ring(who["asked_by"], who["way"]),
+        now = Current(task.id, kind, who["asked_by"], who["way"], who["agent"], self._ring(who),
                       self.records.is_owner(who["asked_by"], who["way"]))
         if why := self.refused(now):
             self.requests.move(task.id, FAILED, why)

@@ -117,6 +117,9 @@ def idle_turn_state() -> dict[str, Any]:
         "_turn_began_with": None,
         "_turn_audience": None,
         "_turn_other": None,
+        "_turn_group": None,
+        "_turn_looked": False,
+        "_turn_looked_before": False,
         "_turn_last_outbound": None,
         "_turn_reacted_ts": None,
         "_turn_unanswered_ask": False,
@@ -386,6 +389,8 @@ class Forks:
             self.running = None
             if view is not None:
                 d.privacy.back(view.privacy)
+                if view._turn_looked and isinstance(fork.event, BackgroundTaskCompleteEvent):
+                    fork.event.looked = True            # and so has whoever reads its record
             d.events.emit(
                 "session_fork_end", handle=fork.handle, problem=fork.problem, cut_off=cut_off,
                 duration_ms=int((time.monotonic() - began) * 1000), steps=len(fork.steps), tell=len(fork.tell),
@@ -505,6 +510,8 @@ class Forks:
     def _take(self, fork: Fork) -> str:
         self._records.remove(fork)
         self._taken.append(fork)
+        if getattr(fork.event, "looked", True):         # a thought or a conversation: nobody knows what is in it
+            self._d._turn_looked = True
         again, fork.given = fork.given, fork.given + 1
         self._save(fork)
         for line in self.said.by(fork.handle):
