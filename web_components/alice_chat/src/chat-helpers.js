@@ -148,6 +148,8 @@ export function chatRowKey(m) {
   if (m.variant === "working-group") return "wg:" + m.turn_id;
   if (m.variant === "trace") return traceKey(m.turn_id);
   if (m.client_id) return "cid:" + m.client_id;
+  // A message from a private call: its words may come after the marker, or be deleted.
+  if (m.private && m.id) return "id:" + m.id;
   return (m.from || "") + "|" + (m.at || "") + "|" + (m.text || "");
 }
 

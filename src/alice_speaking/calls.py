@@ -399,6 +399,12 @@ class Calls:
         return self._answering is not None and self._answering.private
 
     @property
+    def wordless_turn(self) -> bool:
+        """…or one that has been told something private: no words of it go into a log, a note or the
+        name of a job."""
+        return self._answering is not None and self._answering.wordless
+
+    @property
     def private_over(self) -> bool:
         """…and isn't any more."""
         return self.private_turn and self._answering.private_over

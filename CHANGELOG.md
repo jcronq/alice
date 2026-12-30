@@ -16,6 +16,21 @@ features, and the first one when an update needs real work from you.
   and it keeps your place on every device. She knows a book only as far as you have heard it. How to switch it on:
   `docs/components/conversation_audio.md`.
 
+- **Private calls: you see all of it, nobody else anything.** In your own login the chat now shows both halves of
+  a private call. In the chat log, in messages to Alice and everywhere else stands "(said in private)", now also for
+  what you said. You can delete the words of one call or of all.
+
+### What changes for you
+
+- The status page gives the chat only to who has its key, also on the home network. The page itself, opened with
+  the link Alice sent you, works as before. A program of yours that reads `/api/chat` there has to send the key, as `?k=` or in
+  the header `X-Status-Key`.
+
+### What you have to do
+
+- Nothing if the console runs from its systemd unit: `scripts/deploy.sh` installs the new one. If you start it another way
+  and want to see private calls, set `ALICE_CONSOLE_PRIVATE_DIR` to a folder outside Alice's mind.
+
 ## 0.43.0 - 2026-12-29
 
 Everything since 0.42.0, which came out in May 2026.

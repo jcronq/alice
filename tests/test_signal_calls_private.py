@@ -240,7 +240,8 @@ def test_a_note_or_console_message_that_copies_it_is_refused(phone, owner, folde
     asyncio.run(go())
 
 
-def test_a_job_from_a_private_turn_starts_careful(phone, owner, folder, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("taken", [None, {"theirs": {"text": THEIRS}}])      # …or one on what was said before somebody came in
+def test_a_job_from_a_private_turn_starts_careful(phone, owner, folder, monkeypatch, taken):  # noqa: F811
     started = []
     from alice_speaking import daemon as d
 
@@ -257,7 +258,7 @@ def test_a_job_from_a_private_turn_starts_careful(phone, owner, folder, monkeypa
         await asyncio.sleep(0.05)
 
     async def go():
-        async with Alone(folder):
+        async with Alone(folder, taken):
             await phone(act, more=CALL)
         [job] = started
         assert (job.description, job.may_look_up, job.may_search, job.audience) == (call_private.JOB, False, False, soul.PUBLIC)

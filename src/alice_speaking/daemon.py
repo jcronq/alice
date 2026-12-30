@@ -213,11 +213,12 @@ def _conversation_only(daemon: Any) -> bool:
     return acl is not None and not acl.actionable
 
 
-def _private_call(daemon: Any) -> bool:
-    """True during a turn for somebody who is alone with her, on the phone
-    (:mod:`.call_private`) or in a text conversation (:mod:`.text_talk`)."""
+def _knows_private(daemon: Any) -> bool:
+    """True during a turn for somebody who is alone with her, on the phone (:mod:`.call_private`) or
+    in a text conversation (:mod:`.text_talk`), and during one that is told what was said there, when
+    somebody has come in since or the call is over."""
     calls = getattr(daemon, "_calls", None)
-    return calls is not None and calls.private_turn is True
+    return calls is not None and calls.wordless_turn is True
 
 
 def _soul_page_for_joined(daemon: Any, *events: Any) -> str:
@@ -404,7 +405,7 @@ class SpeakingDaemon:
                 ),
                 current_acl=lambda: self._current_group_acl,
                 may_see_notes=self._may_see_notes,
-                is_private=lambda: self._calls.private_turn,
+                is_private=lambda: self._calls.wordless_turn,
                 place_call=self._place_call if calls_on else None,
                 hang_up=self._calls.hang_up if calls_on else None,
                 learn_voice=self._calls.learn_voice if calls_on else None,
@@ -2143,7 +2144,7 @@ class SpeakingDaemon:
             reason = "no-turn"
         elif kind in chat_inject_module.NO_INJECT_TURN_KINDS:
             reason = f"turn-kind:{kind}"
-        elif _private_call(self):
+        elif _knows_private(self):
             # What she writes in such a turn isn't put in the console.
             reason = "private-call"
         elif _conversation_only(self):
@@ -2436,7 +2437,7 @@ class SpeakingDaemon:
         refusal = soul_module.refuse_edit(
             self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
         )
-        if not refusal and _private_call(self):
+        if not refusal and _knows_private(self):
             refusal = self._calls.private.refuse(tool_name, input_data.get("tool_input"))
         if not refusal and getattr(self, "_text_talks", None) is not None:
             refusal = self._text_talks.refuse(tool_name, input_data.get("tool_input"))
@@ -2538,7 +2539,7 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
-        private = _private_call(self)
+        private = _knows_private(self)
         if private:
             # Its end is a turn of its own, when the call may long be careful or over.
             description, may_look_up, may_search = self._calls.private_job, False, False
@@ -2791,7 +2792,7 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
-        private = _private_call(self)
+        private = _knows_private(self)
         if private:
             # Its end is a turn of its own, when the call may long be careful or over.
             description, may_look_up, may_search = self._calls.private_job, False, False

@@ -222,8 +222,8 @@ class Private:
         return without_private(text, self.runs())
 
     def refuse(self, tool: str, given: Any) -> str:
-        """Why this tool call may not go ahead in a private turn, or ""."""
-        if not self._calls.private_turn:
+        """Why this tool call may not go ahead in a turn that knows something private, or ""."""
+        if not self._calls.wordless_turn:
             return ""
         text = noted_text(tool, given)
         return _REFUSED if (self._hers.keys() - self._theirs.keys()) & set(_runs(text)) else ""
