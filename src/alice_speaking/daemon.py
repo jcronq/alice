@@ -72,6 +72,7 @@ from . import said as said_module
 from . import session_fork as session_fork_module
 from . import talk_session as talk_session_module
 from . import signal_group as signal_group_module
+from . import subject_agents as subject_agents_module
 from . import signal_outbound as signal_outbound_module
 from . import silent_ack as silent_ack_module
 from . import stage_run_client as stage_run_client_module
@@ -140,6 +141,7 @@ from .internal import activity as activity_module
 from .internal import bg_inbox as bg_inbox_module
 from .internal import bg_command as bg_command_module
 from alice_forge import job_tasks as job_tasks_module
+from alice_subject.settings import switched_on
 from .internal import job_journal as job_journal_module
 from .internal import worker_state as worker_state_module
 from .internal import chat_inject as chat_inject_module
@@ -464,6 +466,9 @@ class SpeakingDaemon:
         self._others_locked = other_people_module.locked(cfg.speaking)
         #: Whose the running turn's notes are.
         self.noted = note_owner_module.NoteOwners()
+        #: The agents that look after one subject each. Decided once, like the calls.
+        self._subject_desk = (subject_agents_module.SubjectDesk(cfg.mind_dir, cfg.state_dir)
+                              if switched_on(cfg.speaking) else None)
         self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = self._build_tools()
 
         # Compaction policy + state. Phase 6b of plan 01 replaced
@@ -1058,6 +1063,7 @@ class SpeakingDaemon:
             conversation_audio=self._conversation_audio if self._audio_on else None,
             answer_in_chat=self._answer_in_chat if self._others_locked else None,
             refuses=self._refuse_for_other if self._others_locked else None,
+            subject_agents=subject_agents_module.ForTurn(self._subject_desk, self) if self._subject_desk else None,
         )
 
     def _private_note(self, given: dict[str, Any]) -> Optional[str]:
@@ -1591,6 +1597,8 @@ class SpeakingDaemon:
                     self.quiet_queue_runner.watch(), name="quiet-watch"
                 ),
             ]
+            if self._subject_desk is not None:
+                producers.append(asyncio.create_task(self._subject_desk.watch(), name="subject-agents"))
             for source in self._registry.all_event_sources():
                 # Transports that need a network-level handshake
                 # (Discord, A2A) expose ``start()`` on the channel-

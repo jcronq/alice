@@ -30,6 +30,8 @@ features, and the first one when an update needs real work from you.
 - **An ask for somebody else** (`waiting-ask "…" --for katie`) is on that person's list and yours. The mark got lost.
 - **Prepared, and off:** keeping your notes, private files and commands out of turns for other people.
   See `docs/components/other_people.md`.
+- **Prepared, and off:** agents that look after one subject each (a game, say) with notes of their own, and can't see yours.
+  See `docs/components/subject_agents.md`.
 
 ### What's new
 

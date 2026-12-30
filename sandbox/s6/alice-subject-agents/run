@@ -1,0 +1,19 @@
+#!/command/with-contenv bash
+# alice-subject-agents — the agents that look after one subject each
+# (docs/components/subject_agents.md). Off unless ``speaking.subject_agents``
+# is true in alice.config.json; then this only looks every half minute.
+#
+# A process of its own beside the speaking daemon: neither is touched when
+# the other is restarted. Python takes over the shell's place, so a stop
+# from s6 reaches it, and a request that is cut off goes on afterwards.
+set -e
+
+CONFIG_JSON=/home/alice/alice-mind/config/alice.config.json
+
+until [ -f "$CONFIG_JSON" ] && [ "$(jq -r '.speaking.subject_agents == true' "$CONFIG_JSON" 2>/dev/null)" = true ]; do
+    sleep 30
+done
+
+export PYTHONPATH=/home/alice/alice/src PYTHONUNBUFFERED=1
+exec s6-setuidgid alice redirfd -a 2 /state/worker/subject-agents-stderr.log \
+    /opt/alice-venv/bin/python -m alice_subject
