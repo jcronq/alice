@@ -323,7 +323,8 @@ def test_an_answer_to_a_private_message_quotes_only_the_marker(home, site):  # n
 def test_its_words_dont_go_out_as_something_typed(home, site, monkeypatch, target):  # noqa: F811
     c, asked = jason(home), []
     monkeypatch.setattr("web_components.alice_chat.history_ops.run", lambda **kw: asked.append(kw["body"]) or {"ok": True})
-    for body in ({"action": "edit", "text": HIS}, {"action": "rewind"}, {"action": "preview", "op": "edit"}, {"action": "preview"}):
+    for body in ({"action": "edit", "text": HIS}, {"action": "rewind"}, {"action": "preview", "op": "edit"}, {"action": "preview"},
+                 {"action": "rewind", "op": "delete"}):
         r = c.post("/api/chat/mutate", json={**body, "target": {**target, "from": "jason", "at": AT, "text": HIS}})
         assert r.status_code == 409 and not words_in(r.text) and asked == []
     assert c.post("/api/chat/mutate", json={"action": "delete", "target": target}).status_code == 200

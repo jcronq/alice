@@ -5683,7 +5683,8 @@ async def chat_mutate(
     target = body.get("target") if isinstance(body.get("target"), dict) else {}
     keys = [str(target.get(k) or "") for k in ("id", "client_id")]
     person = _session_principal(_s).id
-    if "delete" not in (body.get("action"), body.get("op")) and any(_KEPT.holds(person, k) for k in keys):
+    wanted = body.get("op") or "preview" if body.get("action") == "preview" else body.get("action")
+    if wanted != "delete" and any(_KEPT.holds(person, k) for k in keys):
         # Its words would go out as something typed, and stand in the chat log.
         raise HTTPException(status_code=409, detail="A message from a private call can't be edited or sent again.")
     if body.get("action") != "preview" and _CHAT_INFLIGHT > 0:

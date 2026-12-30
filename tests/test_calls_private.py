@@ -907,8 +907,10 @@ def test_a_sentence_begun_in_private_stays_so(house, monkeypatch):
             await d.says_("So the marzipan is gone, oh hello Eddie", speaker="sam")
             await d.quiet()
             assert clean(on_paper(d)) and "Eddie" in str(seen(d))
-            doc, a = await d.big("-")
+            doc, a = await d.big("<say>It is done.</say>")
             assert not a.private and "marzipan" in a.theirs["text"] and a.wordless
+            await until(lambda: ("big", "It is done.") in seen(d))
+            assert ("big", private.SAID) in d.chat() and d.call.duo.lines[-1].written("x") == private.SAID
             await d.says_("How are you?", speaker="sam")
             await d.quiet()
             assert ("sam", "How are you?") in d.chat() and ("quick", "Fine.") in d.chat()

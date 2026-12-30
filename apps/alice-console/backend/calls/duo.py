@@ -776,7 +776,8 @@ class Duo(Pair):
                        private=s.private)
             a.noted.set()
             call._answers[key] = a
-            line = self._line("big", turn=max(s.turns), answer=a, told={}, private=s.private or call.private)
+            line = self._line("big", turn=max(s.turns), answer=a, told={}, private=s.private or call.private,
+                              hidden=s.private or call.private or bool(s.turns & call._unwritten))
             self.lines.append(line)
             call.said.add(s.id)
             await a.feed(s.text)
