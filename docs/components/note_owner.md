@@ -67,7 +67,8 @@ talk leaves nothing. A job begun in a private conversation leaves no pending-ver
   of different people aren't merged or combined either.
 * Behind a line in a daily or a section heading stand the name (unless it is the owner's) and always the ring:
   `(pat, home)`, `(home)`, `(personal)`, `(pat, between us)`. A line without a ring is an old one.
-* An event carries `ring`, `between_us` and `confidential` beside its `subject`.
+* An event carries `heard`, `ring`, `between_us` and `confidential` beside its `subject`, and what was said in `data.text`.
+  The memory worker and thinking both write it with `src/alice_thinking/note_event.py`, together with its line in the daily.
 * A page without `of` stays without it when something is added: with only the new name on it, it would look like that
   person's. If the page has one and the addition doesn't, `unknown` joins the list.
 * An event's `subject` is the one person of the note. Otherwise it is `unknown`, never silently the owner. With

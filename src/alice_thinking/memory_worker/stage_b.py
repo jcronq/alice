@@ -25,7 +25,7 @@ Routing chain (first match wins)
 2. **Structured event** — `tag` in :data:`EVENT_TAGS` *or* body
    has a deterministic marker (``ate ``, ``workout:``, etc.) —
    write a JSON line to ``events.jsonl`` AND append a one-liner to
-   today's daily.
+   the daily of the day it happened (:mod:`alice_thinking.note_event`).
 3. **Target update** — frontmatter ``target:`` (or a ``Target:``
    line in the first ~10 body lines) that resolves to an existing
    vault page — append a dated ``## Update`` section, bump
@@ -67,7 +67,7 @@ import pathlib
 import re
 from typing import Any, Callable, Optional
 
-from alice_thinking import vault_lock
+from alice_thinking import note_event, vault_lock
 from core import note_fields
 from indexer.yaml_lite import split_frontmatter
 
@@ -302,7 +302,8 @@ def _route_activity(fm: dict[str, Any], body: str) -> Optional[Route]:
     tagset = _frontmatter_tag_set(fm)
     if tagset & ACTIVITY_TAGS:
         return Route("activity", {})
-    if _ACTIVITY_BODY_RE.match(_first_body_line(body)):
+    # A meal stays one if its text begins with the time.
+    if not tagset & EVENT_TAGS and _ACTIVITY_BODY_RE.match(_first_body_line(body)):
         return Route("activity", {})
     return None
 
@@ -603,20 +604,7 @@ def _ensure_daily(vault: pathlib.Path, day: datetime.date) -> pathlib.Path:
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     iso = day.isoformat()
-    template = (
-        "---\n"
-        f"title: {iso}\n"
-        "tags: [daily]\n"
-        f"created: {iso}\n"
-        f"updated: {iso}\n"
-        f"last_accessed: {iso}\n"
-        "access_count: 0\n"
-        "---\n"
-        "\n"
-        f"# {iso}\n"
-        "\n"
-    )
-    path.write_text(template, encoding="utf-8")
+    path.write_text(note_event.new_daily(iso), encoding="utf-8")
     return path
 
 
@@ -651,10 +639,6 @@ def _abbrev_tz() -> str:
     returns ``None`` (some container locales)."""
     name = datetime.datetime.now().astimezone().tzname()
     return name or "UTC"
-
-
-def _events_jsonl_path(vault: pathlib.Path) -> pathlib.Path:
-    return vault / "memory" / "events.jsonl"
 
 
 def _conflicts_dir(vault: pathlib.Path) -> pathlib.Path:
@@ -705,88 +689,9 @@ def _write_event(
     filename: str,
     event_type: str,
 ) -> None:
-    """Append a schema-conformant record to ``events.jsonl`` AND a
-    one-liner to today's daily.
-
-    The ``data`` block is best-effort: we copy any frontmatter
-    fields that look like primitive scalars (excluding the
-    bookkeeping fields ``tag``/``tags``/``created``/etc.). The
-    daily one-liner gives Jason a human-readable trace of the
-    event without forcing him to ``jq`` the events file.
-
-    Per :data:`memory/EVENTS-SCHEMA.md` (the "both or neither"
-    rule), the events.jsonl append and the daily append are a
-    single logical operation — if the events write succeeds but
-    the daily write fails, the caller's exception bubbles up and
-    the note stays in the inbox for retry.
-
-    ``subject`` is the person whose note it is, never silently the owner.
-    """
-    whose = note_fields.read(fm)
-    record = {
-        "ts": _now_iso_tz(),
-        "type": event_type,
-        "subject": str(fm.get("subject") or _event_subject(event_type, whose)),
-        "data": _coerce_event_data(fm, body),
-        "source": str(fm.get("source") or "memory-worker"),
-    }
-    if len(whose.of) > 1:
-        record["of"] = list(whose.of)     # one of them; the note doesn't say which
-    record.update({k: v for k, v in whose.as_dict().items() if k in ("ring", "between_us", "confidential")})
-    path = _events_jsonl_path(vault)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-
-    summary = _event_summary(record, body, filename)
-    line = f"- **{_local_hhmm()} {_abbrev_tz()}** — {event_type}: {summary}"
-    _append_to_daily(vault, _today(), line + _whose(vault, fm))
-
-
-def _event_subject(event_type: str, whose: note_fields.NoteFields) -> str:
-    """``unknown`` for several people, nobody, or a note that doesn't say. An error or a remark
-    may be the machine's own."""
-    if whose.of == (note_fields.SYSTEM,) and event_type in ("error", "note"):
-        return note_fields.SYSTEM
-    return whose.person
-
-
-def _coerce_event_data(fm: dict[str, Any], body: str) -> dict[str, Any]:
-    """Build the ``data`` block for an events.jsonl record.
-
-    Strategy: copy primitive scalars from frontmatter (excluding
-    the bookkeeping keys), then fall back to the first body line
-    as ``summary`` if nothing scalar was present. This stays
-    lossless — the original note is preserved in ``.consumed/`` —
-    and gives downstream consumers enough to query on.
-    """
-    skip = {"tag", "tags", "created", "updated", "last_accessed",
-            "access_count", "subject", "source", "type", "route", "title",
-            *note_fields.KEYS}
-    data: dict[str, Any] = {}
-    for k, v in fm.items():
-        if k in skip:
-            continue
-        if isinstance(v, (str, int, float, bool)) and not isinstance(v, bool):
-            data[k] = v
-        elif isinstance(v, bool):
-            data[k] = v
-    if not data:
-        first = _first_body_line(body)
-        if first:
-            data["summary"] = first
-    return data
-
-
-def _event_summary(record: dict[str, Any], body: str, filename: str) -> str:
-    """One-line human summary for the daily entry."""
-    summary = record["data"].get("summary")
-    if isinstance(summary, str) and summary:
-        return summary
-    first = _first_body_line(body)
-    if first:
-        return first
-    return _slug_from_filename(filename)
+    """Into ``events.jsonl`` and the daily of the day it happened: both or neither, and once,
+    also when the note comes round again. See :mod:`alice_thinking.note_event`."""
+    note_event.write(vault, fm, body, filename, event_type, source="memory-worker")
 
 
 #: Folders that ``_write_concept`` may direct notes into, used for
@@ -1474,9 +1379,9 @@ def _process_one(
     # Vault write succeeded — atomic-rename to .consumed/. If the
     # rename fails the writer's output is durable but the note will
     # re-process next tick. The concept writer's merge path is
-    # idempotent enough to tolerate this; the activity/event paths
-    # would double-write a daily line, which is the price of the
-    # design (better than losing the routed output).
+    # idempotent enough to tolerate this, and an event knows its note;
+    # the activity path would double-write a daily line, which is the
+    # price of the design (better than losing the routed output).
     try:
         _consume(note, vault)
     except OSError as exc:

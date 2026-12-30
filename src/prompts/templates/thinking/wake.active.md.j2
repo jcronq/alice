@@ -136,7 +136,18 @@ Anything in `inner/notes/` (non-hidden, non-`.consumed/`) is an inbound from spe
 For each note, decide what it becomes (these aren't exclusive — a note often hits two):
 
 - **Activity → today's daily** — append a chronological line to `cortex-memory/dailies/<today>.md`, wikilinked to involved people/projects.
-- **Structured event** (meal, workout, weight, proactive reminder, error) → append to `memory/events.jsonl` using the existing schema. Also log-link the line in today's daily.
+- **Structured event** (meal, workout, weight, lift, waist, proactive reminder, error) → don't write the line yourself, and don't add one to the daily: this command writes both, once, and it has to run before you move the note to `.consumed/`:
+
+  ```bash
+  python3 -m alice_thinking.note_event ~/alice-mind/inner/notes/<note>.md --type meal \
+    --when 2026-01-31T08:15:00-05:00 --data '{"meal": "breakfast", "items": "yogurt, granola", "kcal": 350, "protein_g": 26}'
+  ```
+
+  - What was said, the person from `of:`, `heard:` and `ring:` it takes from the note. Never copy the note's header (`note_type:`, `tag:`, `title:`) into an event.
+  - `--data`: the known fields, only those the note gives. Don't estimate. Meal: `meal` (breakfast, lunch, dinner, snack, shake), `items`, `kcal`, `protein_g`. Workout: `split`, `completed`, `duration_min`, `notes`. Weight: `lbs` or `kg`, `scale`. Reminder: `for_ts`. Error: `component`, `message`. Nothing known? Leave `--data` out.
+  - `--when`: when it happened, if the note says so ("yesterday at noon"), with the local offset. Without it the time in the note counts, else the time it was told. Never the time of this wake.
+  - A note that tells of several: once for each, with `--part 1`, `--part 2` … and `--text "<the note's own words about this one>"`.
+  - It says `written` or `there already`: both are fine. If it says `not written`, leave the note in the inbox and say so in your wake file.
 - **New concept worth a note** → create an atomic note via the `cortex-memory/.claude/skills/cortex-memory/ops/document` pattern.
 - **Adds to an existing note** → merge into it, bump `updated:`, add any new `[[wikilinks]]`.
 - **Literature / external source** → `cortex-memory/sources/`, follow the `reference` op.

@@ -16,16 +16,22 @@ Append-only structured event stream. One JSON object per line.
 
 ## Fields
 
-- `ts` — ISO-8601 timestamp with timezone offset. MUST be set; defaults to
-  `now()` when using the `event-log` CLI.
+- `ts` — ISO-8601 timestamp with timezone offset: when it happened. MUST be set;
+  defaults to `now()` when using the `event-log` CLI. An event made from a note
+  has the time the note names, else the time it was told.
 - `type` — coarse event category. See [types](#types) below.
 - `subject` — who/what the event is about: the person's id (`of:` in the note it
   came from), `system`, or `unknown` when nobody can tell whose it is. Never
   the owner by default. `user` in older events is the owner.
 - `of` — only when the note was from several people: all of them. `subject` is
   then `unknown`.
+- `heard` — where it was said, as in the note: `alone`, `group`, `call`, `voice` …
+- `from_note` — the file name of the note it came from (`…#2` for a second event of
+  the same note). One note makes the same event only once.
 - `ring`, `between_us`, `confidential` — how far out it may go, as in the note.
-- `data` — type-specific object. Schema per type below.
+- `data` — type-specific object. Schema per type below. An event made from a note
+  always has `text`: what was said, whole. Nothing of the note's own header
+  (`note_type`, `tag`, `title`) belongs here.
 - `source` — where the event came from. Free-form; common values:
   `manual`, `signal-msg`, `apple_health`, `google_calendar`.
 
@@ -102,6 +108,14 @@ Never edit events.jsonl in place. Append via the `event-log` CLI:
 event-log meal user meal=breakfast items="yogurt,granola" kcal=350 protein_g=26
 event-log weight user lbs=180.0 scale=hume --source apple_health
 event-log note system topic=deploy summary="rolled out v0.4"
+```
+
+An event from a note in `inner/notes/` is written by
+`python3 -m alice_thinking.note_event <note> --type meal`, which also puts the
+line into the daily of that day. Both or neither, and never twice:
+
+```json
+{"ts": "2026-01-31T08:15:00-05:00", "type": "meal", "subject": "pat", "data": {"text": "Breakfast at 8:15 am: yogurt and granola, 350 kcal, 26 g protein.", "meal": "breakfast", "kcal": 350, "protein_g": 26}, "source": "thinking", "from_note": "2026-01-31-134000-meal.md", "heard": "alone", "ring": "home"}
 ```
 
 ## Why append-only

@@ -33,6 +33,9 @@ features, and the first one when an update needs real work from you.
 
 ### What's new
 
+- **Meals, workouts, weights and reminders you tell Alice are kept with what you said.** In `memory/events.jsonl` they often had nothing but
+  `note_type: fleeting`; the text stood only in the daily. Now an event has the text, the fields you gave (calories, minutes, pounds), whose it is, and the
+  time it happened. Older events stay as they are: `scripts/count_empty_events.py` counts them and says how many the dailies could fill again.
 - **Talking to Alice counts like writing to her.** From a call, a private one too, from a conversation in the console and from one in an app she
   notes, logs meals and workouts, sets reminders and makes tasks as from a text message. Such a note is for you only unless she says how far out it may go. Other
   people still see nothing of a private call, and a Fireside talk still leaves nothing. See `docs/components/signal_calls.md`.
