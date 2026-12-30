@@ -1273,7 +1273,7 @@ const SENT_END = /([.!?…]+["')\]]*|\n+)(\s+|$)/g;
 // The first sentence decides how long he waits: a long one is begun with a part.
 const FIRST_PIECE = 70;
 const CLAUSE_END = /^[^]{25,}?[,;:]\s(?=[^]{15})/;
-// Sentence-sized pieces of ``rest`` → {pieces, used} (``used`` = chars consumed).
+// Sentence-sized pieces of ``rest`` → {pieces, to, used} (``to``: where each ends, ``used`` = chars consumed).
 function chunkSentences(rest, {final, first, maxChars, minFirst}) {
   const ends = [];
   SENT_END.lastIndex = 0;
@@ -1285,14 +1285,15 @@ function chunkSentences(rest, {final, first, maxChars, minFirst}) {
     if (m[0].length === 0) SENT_END.lastIndex++;
   }
   if (final && (!ends.length || ends[ends.length - 1] < rest.length)) ends.push(rest.length);
-  const pieces = [];
+  const pieces = [], to = [];
   let start = 0, isFirst = first;
   const clause = first && (ends.length ? ends[0] : rest.length) > FIRST_PIECE && CLAUSE_END.exec(rest);
   if (clause && clause[0].length < (ends[0] ?? Infinity)) {
     pieces.push(clause[0].trim());
     start = clause[0].length;
+    to.push(start);
     isFirst = false;
-    if (!ends.length) return {pieces, used: start};
+    if (!ends.length) return {pieces, to, used: start};
   }
   for (let i = 0; i < ends.length; i++) {
     let end = ends[i];
@@ -1302,11 +1303,11 @@ function chunkSentences(rest, {final, first, maxChars, minFirst}) {
     while (i + 1 < ends.length && (isFirst ? end - start < limit : ends[i + 1] - start <= limit)) end = ends[++i];
     if (isFirst && end - start < limit && !final) break;   // wait for more text
     const piece = rest.slice(start, end).trim();
-    if (piece) pieces.push(piece);
+    if (piece) { pieces.push(piece); to.push(end); }
     start = end;
     isFirst = false;
   }
-  return {pieces, used: start};
+  return {pieces, to, used: start};
 }
 export function speakableChunks(text, from = 0, {final = false, first = from === 0, maxChars = 220, minFirst = 12} = {}) {
   // Closed code blocks become one short phrase; nothing from an unclosed
@@ -1323,7 +1324,7 @@ export function speakableChunks(text, from = 0, {final = false, first = from ===
 // (list, table, checklist, code, emoji-led line) is held until it ends
 // (blank line, prose resumes, or ``final``) and comes out whole as
 // {block, context} for the speakable rewrite (context = the sentence
-// spoken just before it). Offsets are into the raw ``text``.
+// spoken just before it). Offsets are into the raw ``text``; ``ends``: where each item ends.
 const BLOCK_START = /^[ \t]*(?:[-*+•][ \t]|\d+[.)][ \t]|\||```|>|\[[ xX]\][ \t]|[\u2190-\u21ff\u2300-\u23ff\u25a0-\u27bf\u2b00-\u2bff]|\p{Extended_Pictographic})/u;
 const FENCE = /^[ \t]*```/;
 export function isBlockLine(line) {
@@ -1349,7 +1350,7 @@ export function draftSpeech(text, from = 0, {final = false, first = from === 0, 
     lines.push({s: t.slice(p, nl === -1 ? t.length : nl), start: p, end, complete: nl !== -1 || final});
     p = end;
   }
-  const items = [];
+  const items = [], itemEnds = [];
   let pos = from, isFirst = first, last = "", i = 0;
   while (i < lines.length) {
     const L = lines[i];
@@ -1368,6 +1369,7 @@ export function draftSpeech(text, from = 0, {final = false, first = from === 0, 
       if (!ended && !(final && j === lines.length)) break;   // block still open: wait
       const end = j < lines.length ? lines[j].start : t.length;
       items.push({block: t.slice(L.start, end).replace(/\s+$/, ""), context: last || lastSentence(t.slice(0, L.start))});
+      itemEnds.push(end);
       pos = end; isFirst = false; i = j;
       continue;
     }
@@ -1382,16 +1384,16 @@ export function draftSpeech(text, from = 0, {final = false, first = from === 0, 
     const segEnd = j < lines.length ? lines[j].start : t.length;
     const blockNext = j < lines.length && lineKind(lines[j].s, lines[j].complete) === "block";
     const seg = t.slice(L.start, segEnd);
-    const {pieces, used} = chunkSentences(seg, {final: final || blockNext, first: isFirst, maxChars, minFirst});
-    for (const pc of pieces) {
+    const {pieces, to, used} = chunkSentences(seg, {final: final || blockNext, first: isFirst, maxChars, minFirst});
+    for (const [n, pc] of pieces.entries()) {
       const said = ttsSource(pc).trim();
-      if (/[\p{L}\p{N}]/u.test(said)) { items.push({text: said}); last = said.slice(-200); isFirst = false; }
+      if (/[\p{L}\p{N}]/u.test(said)) { items.push({text: said}); itemEnds.push(L.start + to[n]); last = said.slice(-200); isFirst = false; }
     }
     pos = L.start + used;
     if (used < seg.length && seg.slice(used).trim()) break;   // sentence still growing
     pos = segEnd; i = j;
   }
-  return {items, next: pos};
+  return {items, ends: itemEnds, next: pos};
 }
 
 // iOS / iPadOS WebKit: an open mic routes playback to the earpiece at

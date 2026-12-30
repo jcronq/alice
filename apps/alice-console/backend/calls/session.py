@@ -21,7 +21,7 @@ import numpy as np
 from .. import kept_audio, listening, stream_stt, vad, voice
 from ..playing.library import Library
 from ..playing.player import Player
-from .answer import Answer, Speech, heard, sentences
+from .answer import Answer, Speech, Words, as_written, heard, sentences, words
 from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt, wav_to_call, without_lead
 from .delay import Clock, Way, voice_end
 from .duo import Duo, Line
@@ -1260,7 +1260,7 @@ class Call:
     def _make(self, sp: Speech) -> Speech:
         sound = self._phrases.sound(sp.text)
         if sound is not None:                      # made beforehand
-            self._add_sound(sp, sound)
+            self._add_sound(sp, sound, sp.text, last=True)
             sp.made = True
         else:
             self._to_make.put_nowait(sp)
@@ -1306,13 +1306,18 @@ class Call:
             self._audio.stop()
             self._audio.gain = 1.0
 
-    def _add_sound(self, sp: Speech, pcm: np.ndarray) -> None:
+    def _add_sound(self, sp: Speech, pcm: np.ndarray, sentence: str = "", *, last: bool = False) -> None:
+        said, late = self._phrases.said(sentence, len(pcm) / RATE), 0
         if not sp.ready_at:
             sp.ready_at = time.monotonic()
             if not self._sounding:
+                late = len(pcm)
                 pcm = without_lead(pcm)
+                late -= len(pcm)
             if sp.kind == "answer" and sp.turn in self._times:
                 self._times[sp.turn]["made"] = now_ms()
+        shown, sp.shown = as_written(sp.text, sp.shown, sentence, last=last)
+        sp.words.append(words(shown, said, late / RATE) if shown else None)
         sp.sound.append(pcm)
         sp.length += len(pcm)
         self._wake.set()
@@ -1332,16 +1337,21 @@ class Call:
         while True:
             sp = await self._to_make.get()
             try:
-                for sentence in sentences(sp.text):
+                for sentence in (them := sentences(sp.text)):
                     while self._enough_made and not sp.dropped:
                         await asyncio.sleep(TAIL_S)
                     if sp.dropped:
                         break
                     pcm = await (self._ahead.pop(sentence, None) or self._phrases.make(sentence))
                     if not sp.dropped:
-                        self._add_sound(sp, pcm)
+                        self._add_sound(sp, pcm, sentence, last=sentence is them[-1])
             except Exception as e:  # noqa: BLE001 — the text is in the chat; the call goes on
                 log.warning("calls: speaking failed: %s", type(e).__name__)
+                if not sp.dropped and (rest := sp.text[sp.shown:].rstrip()):      # a screen shows it all the same
+                    sp.shown = len(sp.text)
+                    sp.words.append(Words(rest, [0] * len(rest.split()), "none", -id(sp)))
+                    sp.sound.append(np.zeros(RATE // 50, "<i2"))
+                    sp.length += RATE // 50
             finally:
                 sp.made = True
                 self._wake.set()
@@ -1416,7 +1426,8 @@ class Call:
                     self._asked = sp.kind == "answer" and sp.text.rstrip().endswith("?")
                 self._now = sp
                 answered |= sp.kind == "answer"
-                pcm = sp.sound.popleft()
+                pcm, shown = sp.sound.popleft(), sp.words.popleft()
+                self._audio.show(self._key_of(sp), shown)
                 try:
                     played = await self._audio.play(pcm, lambda sp=sp: self._first_sound(sp))
                 except asyncio.CancelledError:         # the call is over
@@ -1431,6 +1442,7 @@ class Call:
                     self._keep_hers(sp, pcm[:sp.part])
                     if self._audio.stopped:        # if she may go on after all, from the beginning of the sentence
                         sp.sound.appendleft(pcm)
+                        sp.words.appendleft(shown)
                     while gen == self._gen and self._held:
                         await self._woken()
                 while gen == self._gen and not sp.sound and not sp.over:      # the next sentence
@@ -1441,6 +1453,10 @@ class Call:
             if answered:                           # she may have said that she'll look something up
                 self._quiet_since, self._filled = self._active_at, 1
             await self._do(await self._turns.ask("tts_ended", more=False))
+
+    def _key_of(self, sp: Speech) -> str:
+        """What belongs to one answer has the same."""
+        return next((a.id for a in self._answers.values() if sp in a.parts), "") or f"say-{id(sp):x}"
 
     # ── times ──
 

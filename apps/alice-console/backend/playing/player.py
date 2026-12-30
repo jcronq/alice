@@ -647,8 +647,8 @@ class Player:
 
     def _announcement(self, text: str, made: "list[np.ndarray] | tuple" = ()) -> Speech:
         sp = Speech(text)
-        for pcm in made:
-            self._call._add_sound(sp, pcm)
+        for n, (sentence, pcm) in enumerate(zip(sentences(text), made)):
+            self._call._add_sound(sp, pcm, sentence, last=n == len(made) - 1)
         if made:
             sp.made = True
         else:

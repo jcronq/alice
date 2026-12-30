@@ -250,6 +250,7 @@ _ALICE_CHAT_FILES = {
     "chat-helpers.js",
     "turn-machine.js",
     "conversation-line.js",
+    "as-said.js",
     "lightbox.js",
     "marked.min.js",
     "manifest.json",
