@@ -96,6 +96,10 @@ Then confirm liveness: `docker logs --tail 50 alice` and
 `curl http://127.0.0.1:8080/api/v1/rpc` (should 400-with-RPC-error, not
 refuse the connection).
 
+The console's log on aimax1 is in **UTC**, five or four hours ahead of the chat's times:
+`journalctl --user -u alice-console --utc --since "2026-12-30 15:09 UTC"`. `stream …` lines are the voice
+lines: opened, each sentence's length and how long it took, closed. No words.
+
 ## Ports in use
 
 Inside the container (and published to the aimax1 host):
