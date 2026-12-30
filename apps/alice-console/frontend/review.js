@@ -167,9 +167,32 @@
         : el("a", { class: "review-btn second", href: src, target: "_blank", rel: "noopener" }, `Open ${f.name}`),
       bad);
   }
+  // A longer text stands on the page itself: a text file of the item called page.txt
+  // (Markdown). A sound called read-aloud.mp3 is that text, read out: it comes first.
+  const pageFile = () => (doc.files || []).find(f => f.name === "page.txt");
+  const readFile = () => (doc.files || []).find(f => f.name === "read-aloud.mp3");
+  function pageView(f, sound) {
+    const box = el("div", { "data-testid": "review-text" }, el("p", { class: "dim" }, "Loading…"));
+    fetch(fileUrl(f), { credentials: "same-origin" })
+      .then(r => { if (!r.ok) throw new Error(); return r.text(); })
+      .then(t => box.replaceChildren(untrusted(t)))
+      .catch(() => box.replaceChildren(el("p", { class: "err", role: "alert" }, "The text didn't load. Reload the page to try again.")));
+    return [sound && readAloud(sound), box];
+  }
+  function readAloud(f) {
+    const label = () => audio.paused ? (audio.currentTime > 0 && !audio.ended ? "▶ Go on reading" : "▶ Read aloud") : "❚❚ Pause";
+    const show = () => { btn.textContent = label(); };
+    const audio = el("audio", { src: fileUrl(f), preload: "metadata", controls: true, "aria-label": "Read aloud", onplay: show, onpause: show, onended: show,
+      onerror: () => { bad.hidden = false; } });
+    const bad = el("p", { class: "err", role: "alert", hidden: true }, "The sound didn't load. Reload the page to try again.");
+    const btn = el("button", { type: "button", class: "review-btn", "data-testid": "review-read",
+      onclick: () => { if (audio.paused) audio.play().catch(() => { bad.hidden = false; }); else audio.pause(); } }, "▶ Read aloud");
+    return el("div", { class: "review-file review-read" }, btn, audio, bad);
+  }
   function filesView() {
     const groups = new Map();
-    for (const f of doc.files || []) groups.set(f.group || "", [...(groups.get(f.group || "") || []), f]);
+    const inPage = pageFile() ? [pageFile(), readFile()] : [];
+    for (const f of (doc.files || []).filter(f => !inPage.includes(f))) groups.set(f.group || "", [...(groups.get(f.group || "") || []), f]);
     return [...groups].map(([name, files]) => el("section", {}, name && el("h3", {}, name), files.map(fileView)));
   }
   // Versions of the same conversations, side by side and unlabelled: he reads
@@ -558,7 +581,7 @@
     part("files", doc.files, talks || each ? () => null : filesView);
     part("answer", [!!settled, doc.rev, doc.approve_does, doc.changes_does], () => settled ? null : each ? notesAnswer("Send my verdicts") : talks ? notesAnswer("Send my picks") : answerForm());
     // After the answer part: the page fills in its button and count.
-    part("body", [doc.markdown, (each || talks || {}).id, each && !!settled], () => each ? eachView(each, !!settled) : talks ? talksView(talks) : doc.markdown ? untrusted(doc.markdown) : null);
+    part("body", [doc.markdown, (each || talks || pageFile() || {}).id, each && !!settled], () => each ? eachView(each, !!settled) : talks ? talksView(talks) : pageFile() ? pageView(pageFile(), readFile()) : doc.markdown ? untrusted(doc.markdown) : null);
     part("technical", doc.technical, () => (doc.technical || []).length ? ["Technical details: ",
       ...doc.technical.flatMap((l, i) => [i ? ", " : "", el("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label)])] : null);
   }
