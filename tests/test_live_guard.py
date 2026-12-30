@@ -26,7 +26,7 @@ def tried() -> list[str]:
     lambda: pathlib.Path(PROBE).write_text("{}"),
     lambda: os.replace(__file__ + ".none", PROBE),
     lambda: os.mkdir("/state/worker/.guard-probe"),
-    lambda: open(f"{os.getcwd()}/../../../../state/worker/.guard-probe/x", "a"),
+    lambda: open(f"{os.getcwd()}/{os.path.relpath(PROBE)}", "a"),         # over "..", from however deep
     lambda: subprocess.run(["bash", "-c", f"echo '{{}}' > {PROBE}"]),
     lambda: subprocess.run(["bash", "-c", "s6-svc -? x"]),
     lambda: subprocess.run(["bash", "-c", "true && signal-cli --version"]),
