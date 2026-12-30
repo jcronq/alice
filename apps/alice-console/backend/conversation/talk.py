@@ -20,7 +20,7 @@ class _NoMinutes:
     """A call is followed by its minutes, on Signal. Here all of it stands in the chat they
     have in front of them."""
 
-    def begin(self) -> None: ...
+    def begin(self, *, opening: "str | None" = None) -> None: ...
 
     def over(self, why: str) -> None: ...
 
@@ -100,8 +100,8 @@ class Conversation(Waits):
         self._hush()
         self._wake.set()
 
-    async def deliver(self, text: str, client_id: str, about: dict[str, Any]) -> None:
-        await super().deliver(text, client_id, {**about, "place": "console"})
+    async def deliver(self, text: str, client_id: str, about: dict[str, Any], **kw: Any) -> None:
+        await super().deliver(text, client_id, {**about, "place": "console"}, **kw)
 
     def _listening_sounds(self) -> "dict[str, Any] | None":
         sounds = listening.sounds_for(self.person)

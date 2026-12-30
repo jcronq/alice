@@ -11,7 +11,9 @@ Each of her turns asks the console when it begins. Without a clear yes it is car
 A private turn (``CallAnswer.private``) sees what one in the direct chat sees. What was
 private about it must not be found anywhere a careful call leaves nothing private:
 
-* in the console's chat stands :data:`SAID` instead of her words;
+* in the console's chat stands :data:`SAID` instead of what the two said, and so in every
+  message about it. The console keeps the words for the one whose call it was, and tells them
+  to her when a turn of hers needs them, over ``bridge.sock`` (:meth:`Private.words`);
 * the event log, the working status and the trace get no words (:class:`Quiet`);
 * a finished job of hers starts careful, under a neutral name;
 * a note, or a message in the console, that copies something private is refused
@@ -47,6 +49,9 @@ MAX_RUNS = 200_000
 MAX_TEXT = 100_000
 OFF_TRIES = 3
 OFF_WAIT_S = 1.0
+#: The console may be restarting: waits before each try to reach it.
+TRY_S = (0.0, 1.0, 3.0, 10.0)
+WORDS_TRIES = 3              # …of those, while a turn waits
 
 _BUDS = r"(?:my )?(?:ear ?buds?|ear ?phones|head ?phones|air ?pods)(?: are)?"
 _ON = re.compile(rf"\s*(?:{_BUDS} in|(?:it'?s |we'?re )?private(?: mode)?(?: again| now| on)?)\s*[.!]*\s*", re.I)
@@ -179,9 +184,31 @@ class Private:
         for old in list(runs)[:max(0, len(runs) - MAX_RUNS)]:
             del runs[old]
 
+    async def words(self, **what: Any) -> Optional[dict[str, Any]]:
+        """What was said in private: of the message from ``at``, or on ``calls``. The console has it.
+        ``None``: it doesn't answer. Without the words: it has none, or none any more."""
+        for wait in TRY_S[:WORDS_TRIES]:
+            await asyncio.sleep(wait)
+            if got := await self._calls._ask(op="words", **what):
+                return got
+        return None
+
+    def hide(self, person: str, at: str, row_id: str, text: str) -> None:
+        """Something of hers for which the chat shows the marker: the console keeps the words."""
+        self._calls._soon(self._hide(person=person, at=at, id=row_id, text=text))
+
+    async def _hide(self, **what: str) -> None:
+        for wait in TRY_S:
+            await asyncio.sleep(wait)
+            if await self._calls._ask(op="keep", **what):
+                return
+        log.warning("calls: the console doesn't answer, so something in the chat stays a marker for good")
+
     def keep_real(self, real: dict[str, Any]) -> None:
         """…and the words the console has told her."""
         self.keep(real.get("text"), theirs=True)
+        for x in real.get("before") or ():
+            self.keep(x, theirs=True)
         self.keep(real.get("said"))
         self.keep(real.get("heard"))
         for line in real.get("lines") or ():
@@ -195,8 +222,8 @@ class Private:
         return without_private(text, self.runs())
 
     def refuse(self, tool: str, given: Any) -> str:
-        """Why this tool call may not go ahead in a private turn, or ""."""
-        if not self._calls.private_turn:
+        """Why this tool call may not go ahead in a turn that knows something private, or ""."""
+        if not self._calls.wordless_turn:
             return ""
         text = noted_text(tool, given)
         return _REFUSED if (self._hers.keys() - self._theirs.keys()) & set(_runs(text)) else ""
@@ -230,9 +257,16 @@ def real_words(real: dict[str, Any]) -> str:
 
     from .call_minutes import _by
 
-    if "heard" in real:
-        return f'(All that was heard of your last answer: "{real["heard"][-600:]}")'
     out = call_quick.transcript(real, _by)
+    if "heard" in real:
+        out += (f'(All that was heard of your last answer: "{str(real["heard"])[-600:]}")\n' if str(real["heard"] or "").strip()
+                else "(They spoke before anything of your last answer was heard.)\n")
+    if real.get("before"):
+        out += "(They said this just before, and you haven't answered it yet:)\n" + "".join(f"{str(x)[:8000]}\n" for x in real["before"])
+    if real.get("audio"):
+        out += "".join(f"{x}\n" for x in call_quick.audio_note(real["audio"]))
+    if real.get("text"):
+        out += f'The new message: "{real["text"]}"\n'
     if real.get("answered"):
         out += call_quick.answered(real)
     return out.strip()

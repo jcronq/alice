@@ -57,6 +57,8 @@ AWAKE_S = 3600.0
 #: Minutes nobody could write for so long are of no use any more.
 MAX_AGE_S = 12 * 3600.0
 TRIES = 3
+#: So often they wait for a console that doesn't answer. Then they are written from memory.
+WAITS = 5
 #: A message being sent isn't broken off.
 SENDING_S = 15.0
 #: One Signal message (``SIGNAL_CAPS.max_message_bytes``).
@@ -83,6 +85,8 @@ class Writing(NullHandler):
         self.ended = max(c["ended"] for c in entry["calls"])
         #: Somebody is on the phone.
         self.stopped = asyncio.Event()
+        #: Part of the call was private: no words of this turn in a log.
+        self.wordless = False
         self.state = ""                 # sending | sent | unsure
         self._free = asyncio.Event()
         self._free.set()
@@ -205,15 +209,29 @@ class CallMinutes:
             if entry is None or entry["state"] != "waiting" or self.on_the_phone:
                 return
             why_not, who, what = self._why_not(entry)
+            private = SAID in what
+            if private:
+                got = await self._calls.private.words(person=who.id, calls=[c["id"] for c in entry["calls"]])
+                if got is None and entry.get("waited", 0) < WAITS:      # the console is being restarted
+                    self._note(entry["id"], waited=entry.get("waited", 0) + 1, not_before=time.time() + WAIT_S)
+                    return
+                self.look()
+                if self.on_the_phone:
+                    return
+                words = (got or {}).get("words")
+                why_not, who, what = self._why_not(entry, words if isinstance(words, dict) else {})
             if why_not:
                 self._note(entry["id"], state="done")
                 ctx.events.emit("call_minutes", person=entry["person"], outcome=why_not)
             else:
-                await self._write(ctx, entry, who, what)
+                await self._write(ctx, entry, who, what, private)
+            if all(e["state"] not in ("waiting", "sending") for e in self._load() if e["id"] == entry["id"]):
+                await self._calls._ask(op="told", person=entry["person"], calls=[c["id"] for c in entry["calls"]])
         finally:
             self._queued.discard(event.entry)
 
-    def _why_not(self, entry: dict[str, Any]) -> tuple[str, Any, str]:
+    def _why_not(self, entry: dict[str, Any], words: Optional[dict[str, str]] = None) -> tuple[str, Any, str]:
+        """…they aren't written, or else for whom and what was said. ``words``: of private messages."""
         from .calls import _chat_log, signal_ids, spoken_name
 
         calls = self._calls
@@ -225,18 +243,20 @@ class CallMinutes:
         if who is None or not who.allowed or not signal_ids(who):
             return "nobody to write to", None, ""
         rows = _rows(_chat_log(calls._chat_dir(), None if who.id == calls._owner_id else who.id))
-        what = transcript(rows, entry["calls"], spoken_name(who))
+        what = transcript(rows, entry["calls"], spoken_name(who), words)
         return ("", who, what) if what else ("nothing was said", None, "")
 
-    async def _write(self, ctx: Any, entry: dict[str, Any], who: PrincipalRecord, what: str) -> None:
+    async def _write(self, ctx: Any, entry: dict[str, Any], who: PrincipalRecord, what: str,
+                     private: bool = False) -> None:
         from prompts import load as load_prompt
 
         from .calls import signal_ids, spoken_name
 
         address = signal_ids(who)[0]
         w = self.writing = Writing(entry, who, ChannelRef("signal", address, durable=True))
+        w.wordless = private
         prompt = load_prompt("speaking.turn.minutes", name=spoken_name(who), recipient=who.id, calls=len(entry["calls"]),
-                             transcript=what, private=SAID in what, again=entry["tries"] > 0, max_chars=MAX_BYTES - 300)
+                             transcript=what, private=private, unread=SAID in what, again=entry["tries"] > 0, max_chars=MAX_BYTES - 300)
         before = ctx._current_turn_kind, ctx._current_turn_replied
         ctx._current_turn_kind = KIND
         turn_id, text, error = uuid.uuid4().hex[:12], "", ""
@@ -343,15 +363,19 @@ def _answers(row: dict[str, Any]) -> set[str]:
     return {str(a) for a in (row.get("in_reply_to"), *(also if isinstance(also, list) else ())) if a}
 
 
-def _one_call(rows: Iterable[dict[str, Any]], call: dict[str, Any]) -> tuple[bool, list[str]]:
+def _one_call(rows: Iterable[dict[str, Any]], call: dict[str, Any], words: dict[str, str]) -> tuple[bool, list[str]]:
     """The lines of one call, and whether anybody but Alice said something. Only what
     belongs to it: other messages in the same chat are left out."""
     theirs: set[str] = set()
     out = []
     if call["opening"]:
-        out.append(f"you, when they picked up: {_line(call['opening'])}")
+        opening = words.get(f"opening-{call['id']}", SAID) if call["opening"] == SAID else call["opening"]
+        out.append(f"you, when they picked up: {_line(opening)}")
     for row in rows:
-        text, at = _line(row.get("text")), _time(row.get("at"))
+        text, at = row.get("text"), _time(row.get("at"))
+        if text == SAID:
+            text = words.get(str(row.get("id"))) or words.get(str(row.get("client_id"))) or SAID
+        text = _line(text)
         if not text:
             continue
         if row.get("from") != "alice":
@@ -379,11 +403,13 @@ def _hung_up(why: str, name: str) -> str:
     return "the line broke off"
 
 
-def transcript(rows: list[dict[str, Any]], calls: list[dict[str, Any]], name: str) -> str:
-    """What was said on these calls, oldest first; ``""`` if nobody but her said anything."""
+def transcript(rows: list[dict[str, Any]], calls: list[dict[str, Any]], name: str,
+               words: Optional[dict[str, str]] = None) -> str:
+    """What was said on these calls, oldest first; ``""`` if nobody but her said anything.
+    ``words``: those of private messages, by the ``id`` or ``client_id`` of their row."""
     out, talked = [], False
     for call in sorted(calls, key=lambda c: c["began"]):
-        said, lines = _one_call(rows, call)
+        said, lines = _one_call(rows, call, words or {})
         talked |= said
         began, ended = (dt.datetime.fromtimestamp(call[k]).astimezone() for k in ("began", "ended"))
         secs = round(call["ended"] - call["began"])

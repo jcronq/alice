@@ -62,6 +62,18 @@ def answered(q: dict) -> str:
     return out + "\n"
 
 
+def audio_note(audio: object) -> list[str]:
+    """What is playing, or was (apps/alice-console/backend/playing)."""
+    if isinstance(audio, str) and audio.startswith("Short sounds"):
+        return [f"({audio.strip()[:600]} What they say now may be about that.)"]
+    if isinstance(audio, str) and audio.strip():
+        return [f"(They are listening to something in this conversation. {audio.strip()[:600]} It stopped when they spoke, "
+                "and goes on only when they say so; the tool conversation_audio does that, unless it says above that it plays "
+                "already. Of a book you know only what was read out up to that place, and that tool has the words: never tell or "
+                "hint at what comes later, also not from what you know of the book yourself.)"]
+    return []
+
+
 def frontmatter(q: dict) -> str:
     """For the daemon: this turn guides, it isn't the answer."""
     return f"quick: {'owed' if q.get('owed') else 'answered'}\n" if q.get("answered") else ""

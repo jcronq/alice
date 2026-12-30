@@ -1752,6 +1752,11 @@ def _answered_by_voice(ctx: DaemonContext, answer: CallAnswer) -> bool:
     )
 
 
+def _said_in_private(body: str) -> bool:
+    """Does this message say no more than that it was said in private?"""
+    return body.partition("new message:\n")[2].partition("\n\nAttachments")[0].endswith(SAID)
+
+
 def _claim_chat_surface(path: pathlib.Path, body: str) -> bool:
     """Claim a status-chat surface for delivery (vs. its sender's Edit
     taking it back — :mod:`status_site.chat_claim`). True = run the turn.
@@ -1827,13 +1832,15 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             quick = q.group(1)
         on_call = await calls.answer(said_at, said_by, getattr(ctx.turn_runner, "chat_status_dir", None),
                                      mode=voice_mode, quick=quick,
-                                     over=_CHAT_CALL_OVER.search(body.split("\n---", 1)[0]) is not None)
+                                     over=_CHAT_CALL_OVER.search(body.split("\n---", 1)[0]) is not None,
+                                     hidden=SAID in body)
     hung_up = on_call if isinstance(on_call, Afterwards) else None
     spoken = on_call is not None and not hung_up and on_call.taken
     #: Only they hear her: like their direct chat, for this turn.
     private = on_call is not None and on_call.private
     if hung_up:
         hung_up.discreet = SAID in body
+    known = (on_call.real or on_call.theirs) if on_call is not None and (private or on_call.discreet) else {}
     prompt = load_prompt(
         "speaking.turn.surface" if on_call is None else "speaking.turn.call_over" if hung_up
         else "speaking.turn.direct" if quick else "speaking.turn.call",
@@ -1845,7 +1852,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         private=private,
         was_private=on_call is not None and on_call.was_private,
         may_be_private=on_call is not None and on_call.may_be_private,
-        real=real_words(on_call.real) if private and on_call.real else "",
+        real=real_words(known) if known else "",
+        lost=hung_up is not None and hung_up.lost and _said_in_private(body),
         said_in_private=SAID in body,
         left_behind=calls.left_behind(said_by) if on_call is not None else "",
         body=_as_typed_in_console(ctx, body),
@@ -1900,7 +1908,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                 thread=_chat_surface_thread(body),
                 voice_mode=None if private else voice_mode,
             )
-            query = cue_query.for_chat_surface(ctx, **chat)
+            # The chat has only the marker for what they said in private.
+            query = cue_query.for_chat_surface(ctx, **chat, said=str(known.get("text") or "") if private else "")
             audience = soul.kwargs(ctx, soul.for_chat_surface, ctx, **chat)
         await ctx._run_turn(
             prompt,

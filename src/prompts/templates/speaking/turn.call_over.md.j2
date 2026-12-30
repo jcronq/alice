@@ -3,7 +3,11 @@
 {{ left_behind }}
 {% endif %}
 {% if said_in_private|default(false) %}
-Where "(said in private)" stands, the call was private. You know from this conversation what it was. It may go to {{ name }}'s own Signal chat, as below, and nowhere else: not into notes, the vault or the console's chat.
+Where "(said in private)" stands, the call was private. {% if real|default("") %}This is what was really said:
+{{ real }}
+{% else %}You know from this conversation what it was. {% endif %}It may go to {{ name }}'s own Signal chat, as below, and nowhere else: not into notes, the vault or the console's chat. Only what they ask you to remember you note, in their words.
+{% if lost|default(false) %}What they said last can't be read any more, not even by you. Tell them so in one short sentence with `send_message`, and ask what it was.
+{% endif %}
 {% endif %}
 The call is over, whatever is said above about somebody being on the line. Nobody hears you, and what you write in this turn reaches nobody. What is still worth telling {{ name }} you send with `send_message` to `{{ recipient }}`: that is {{ name }}'s own Signal chat.
 

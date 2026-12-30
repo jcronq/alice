@@ -114,7 +114,9 @@ she promised. What she is still doing is named as such; she doesn't wait for it.
   if she is cut off in the very moment of sending, she can't know whether the message left,
   and doesn't send it again. `minutes.json` holds times and names of calls, not what was said.
 - She gets what is in the chat about the call: what they said, and of her words what was
-  heard. "Can you hear me?" and the bare goodbye aren't in there.
+  heard. "Can you hear me?" and the bare goodbye aren't in there. For what was private the chat
+  has only a marker, and she gets the words from the console. If it doesn't answer, she waits up
+  to five minutes for it, then writes what she remembers.
 
 To switch it off: `"minutes": false` next to `allow`.
 
@@ -158,6 +160,7 @@ breaks, the time limit or the console being stopped.
 - Her thinking never leaves the daemon, only the text of her answer does.
 - The console takes no call unless the status page confirms that it knows calls.
   An older one would answer with private notes.
+- The status page gives the chat to nobody without its key, also not on the home network.
 - Calls go through Signal's relay servers, unless you say otherwise about somebody
   (below), so callers don't learn the house's IP address. It adds a little delay.
   The sound is encrypted from end to end either way.
@@ -205,17 +208,49 @@ agent's account, not as a reply, with an attachment, or edited. "Just us" and "s
 
 | | Careful call | In private mode |
 |---|---|---|
-| the caller's chat in the console, `.chat*.jsonl`, and the status page, which shows it | what they said, and what was heard of her | what they said; "(said in private)" for her words |
-| messages to her, `inner/surface/` and `.handled/` in the mind | the call since her last turn | the same, "(said in private)" for her words. She gets the real ones over `bridge.sock` |
+| the chat log, `.chat*.jsonl` in the mind, and the status page, which shows it | what they said, and what was heard of her | "(said in private)" for both |
+| the caller's own chat in the console and the phone app, signed in as themselves | the same | every word of both, see [below](#you-see-the-whole-private-call) |
+| `~/.local/share/alice-console/private-calls/` on the console's machine | nothing | every word of both, one folder for each person |
+| messages to her, `inner/surface/` and `.handled/` in the mind | the call since her last turn | the same with "(said in private)" for both. She gets the real words over `bridge.sock` |
+| a notification of the console | not for what you have heard on the phone, else the beginning | "New message" at most |
 | her event log, `speaking.log` | what she wrote, tools with input and result | which tools and when, no words |
 | working status and trace in the console | tools with file names and search words | only that she is working |
 | logs of note search and note reading, "last read" in the notes | searches aren't possible | nothing |
 | `inner/notes/`, the vault, soul pages, console messages of hers | what she notes | a text with six words in a row of something she looked up or said in private is refused, and any change to a soul page |
 | a job she starts | its description | "something from a phone call"; it ends in a careful turn |
-| `talk-*.json`, `minutes.json`, the console's log | times, who, why it ended | the same, and that private mode went on or off |
+| `talk-*.json`, `minutes.json`, the console's log | times, who, why it ended; if she called, why | the same without why she called, and that private mode went on or off |
 | her session with the model (`~/.claude/projects/`), as with every chat | everything | everything |
 
 The minutes, and what she writes after you have hung up, go only into your own Signal chat, as always.
+
+A sentence in which private mode ends, "… oh, hello Sam", counts as private, and so does what she answers to it: nobody knows
+where in it the private part was over. A turn of hers on something you said before somebody came in is careful, but her event log
+and the working status get no words of it either.
+
+#### You see the whole private call
+
+In your own login, on the page and in the app, both halves stand in the chat word for word, with "🔒 only you see this". Nobody else gets
+them: not another login, also not another owner's, no address without a login, no notification, no part of Alice that works on
+her notes. For everybody and everything else the marker is all there is.
+
+How it works (`backend/calls/kept.py`): the console writes the words into a folder of their own that only its user can open (`0700`,
+files `0600`), outside the mind, which is backed up, and outside `~/.local/state/alice`, which Alice's container sees. The systemd unit names it
+(`ALICE_CONSOLE_PRIVATE_DIR`; without that, or inside the mind, nothing is kept). When you load the chat, it puts the words in the place of
+the marker, for the person of the session only, by the ids of the messages.
+
+- **During a call** your words are there at once. Hers come when she has said them; for a moment you may see the marker.
+- **If the folder can't be used**, the chat shows the marker, never an error, and the call goes on. What is said then can't be shown later.
+- **Deleting.** Hold or right-click a message of the call, *Delete this call's words*; or *Profile & sign-in → Private calls* for one or all of them. It asks first.
+  The marker stays. What Alice herself remembers, and the minutes on Signal, stay too.
+- **Reading aloud.** With its loudspeaker on, a page reads new answers aloud, but never one from a private call. A page that was open since before
+  this came out would, so it gets the marker until you reload it (`?private=1` in the request says that a page knows better).
+- **Such a message can't be edited or sent again**: it would then stand in the chat log as something you typed. If you reply to one, the log has only the marker for the quote.
+- **Alice** may ask for the words of a message until she has dealt with it, and for those of a call until its minutes are written, for thirteen hours at most. After that `bridge.sock`
+  gives them to nobody. A program that runs as the same user could ask in that time, or read the folder: this protects against other
+  people and against what reads the mind, not against somebody who has the machine.
+- The quick one starts a new private call without the words of the last one; Alice herself knows them.
+
+A call from before this can be put there by hand: `scripts/import_private_call.py` (`--help`).
 
 **What isn't certain.** Alice herself still knows what was private when the call is careful
 again. Code takes out sentences that copy it (six words in a row, compared in memory only, so a

@@ -77,7 +77,7 @@ def react(port, **over):
 
 
 def get_msgs(port):
-    return req(port, "GET", "/api/chat")[1]["messages"]
+    return req(port, "GET", f"/api/chat?k={KEY}")[1]["messages"]
 
 
 # ------------------------------------------------------------ preview

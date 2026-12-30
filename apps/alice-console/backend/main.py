@@ -593,6 +593,11 @@ def require_session(
 # ─────────────────────────────────────────────────────────────────────
 
 
+def _reading() -> dict[str, str]:
+    """The status site gives the chat only to who has its key. In a header: addresses end up in logs."""
+    return {"X-Status-Key": _status_key()}
+
+
 def _status_key() -> str:
     try:
         return STATUS_KEY_FILE.read_text().strip()
@@ -4999,7 +5004,7 @@ async def _statussite_history(params: dict[str, Any]) -> dict[str, Any]:
     _HISTORY_INFLIGHT[key] = fut
     try:
         c = await _chat_client()
-        r = await c.get("/api/chat", params=params)
+        r = await c.get("/api/chat", params=params, headers=_reading())
         r.raise_for_status()
         data = r.json()
         fut.set_result(data)
@@ -5065,6 +5070,8 @@ async def chat_get(
     limit: int | None = None,
 ) -> Any:
     data = await _chat_get_data(_s, before, limit)
+    if _shows_private(request):
+        _with_words(_s, data.get("messages") or [])
     if request is None:
         return data
     return _revalidated_json(request, data)
@@ -5339,6 +5346,15 @@ async def chat_post(
         _CHAT_INFLIGHT -= 1
 
 
+def _without_private_quote(meta: dict[str, str], person: str, thread: str | None, reply_to: str) -> dict[str, str]:
+    """He answers something from a private call: the quote is written down as the marker."""
+    if meta.get("reply_quote") and CHAT_MODE == "statussite":
+        there = [r.get("text") for r in _last_rows(_chat_log_of(thread)) if r.get("at") == reply_to]
+        if (_SAID in there or not there) and _KEPT.quoted(person, meta["reply_quote"]):
+            meta["reply_quote"] = _SAID
+    return meta
+
+
 async def _chat_post(
     request: Request, thread: str = "", principal: "_principals.Principal | None" = None,
     session: dict[str, Any] | None = None,
@@ -5357,6 +5373,8 @@ async def _chat_post(
         if lab.startswith("Jason") and principal is not None:
             rm["reply_label"] = principal.display_name + lab[len("Jason"):]
             _REPLY_META.set(rm)
+    if reply_to and principal is not None and _REPLY_META.get():
+        _REPLY_META.set(_without_private_quote(dict(_REPLY_META.get()), principal.id, thread or None, reply_to))
     about = await _resolve_about(session, principal)
     # Who spoke (server's verdict on the transcribed clip), or None when
     # speaker ID is off / it isn't a voice message.
@@ -5663,6 +5681,13 @@ async def chat_mutate(
         raise HTTPException(status_code=400, detail="bad json")
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="expected object")
+    target = body.get("target") if isinstance(body.get("target"), dict) else {}
+    keys = [str(target.get(k) or "") for k in ("id", "client_id")]
+    person = _session_principal(_s).id
+    wanted = body.get("op") or "preview" if body.get("action") == "preview" else body.get("action")
+    if wanted != "delete" and any(_KEPT.holds(person, k) for k in keys):
+        # Its words would go out as something typed, and stand in the chat log.
+        raise HTTPException(status_code=409, detail="A message from a private call can't be edited or sent again.")
     if body.get("action") != "preview" and _CHAT_INFLIGHT > 0:
         raise HTTPException(
             status_code=409, detail="Alice is mid-turn; try again when she's done"
@@ -5686,6 +5711,9 @@ async def chat_mutate(
             )
         except history_ops.HistoryOpError as e:
             raise HTTPException(status_code=e.status, detail=e.msg)
+    if body.get("action") == "delete":
+        for k in keys:
+            _KEPT.forget(person, k)
     log.info(
         "chat mutate %s: display %s→%s rows, context %s→%s msgs",
         result.get("action"),
@@ -6013,6 +6041,7 @@ async def _with_link(upstream: Any, activity: Any = None) -> Any:
 @app.get("/api/chat/stream")
 async def chat_stream(
     _s: dict[str, Any] = Depends(require_session),
+    request: Request = None,  # type: ignore[assignment]  # None: direct calls (tests)
 ) -> StreamingResponse:
     """SSE — status-site proxy on production; in podman-exec mode the live
     chat events (drafts, steps, final rows) from :class:`_ChatHub`.
@@ -6023,7 +6052,7 @@ async def chat_stream(
     A non-default thread never gets status-site's ``/api/events`` (that
     is Jason's whole status page): only its own thread's chat tail.
     """
-    thread = _chat_thread(_s)
+    thread, shows = _chat_thread(_s), _shows_private(request)
     if thread:
         if CHAT_MODE == "podman-exec":
             raise HTTPException(status_code=403, detail=_THREAD_UNAVAILABLE + " on this host")
@@ -6043,7 +6072,8 @@ async def chat_stream(
                         buf += chunk
                         while b"\n\n" in buf:
                             frame, buf = buf.split(b"\n\n", 1)
-                            yield _thread_frame_for_client(frame + b"\n\n", thread)
+                            out = _thread_frame_for_client(frame + b"\n\n", thread)
+                            yield _frame_with_words(_s, out) if shows else out
 
         return StreamingResponse(
             _with_link(_with_drafts(thread_gen(), thread), _activity_feed(_s)),
@@ -6098,7 +6128,7 @@ async def chat_stream(
                         frame, buf = buf.split(b"\n\n", 1)
                         out = _chat_relevant_frame(frame + b"\n\n")
                         if out:
-                            yield out
+                            yield _frame_with_words(_s, out) if shows else out
 
     return StreamingResponse(
         _with_link(_with_drafts(_with_status_trace(gen()) if CHAT_TRACE else gen(), None), _activity_feed(_s)),
@@ -6614,7 +6644,7 @@ async def push_recent_rows() -> list[dict[str, Any]]:
     if CHAT_MODE == "podman-exec":
         return _chat_podman_read(limit=_push.WATCH_ROWS)
     c = await _chat_client()
-    r = await c.get("/api/chat", params={"before": _PUSH_BEFORE, "limit": _push.WATCH_ROWS})
+    r = await c.get("/api/chat", params={"before": _PUSH_BEFORE, "limit": _push.WATCH_ROWS}, headers=_reading())
     r.raise_for_status()
     return list(r.json().get("messages") or [])
 
@@ -6692,6 +6722,13 @@ app.on_event("startup")(_voice.start_warmup)
 # The folder comes from the systemd unit and has no default: a console started by hand
 # or by a test would else attend to the real calls, and take the real one's socket away.
 CALLS_DIR = Path(d).expanduser() if (d := os.environ.get("ALICE_CONSOLE_CALLS_DIR")) else None
+# What was said in private on them, word for word, for the one whose call it was (calls/kept.py).
+# The folder: as with CALLS_DIR. Without one the chat shows the marker.
+from .calls.kept import Kept as _Kept  # noqa: E402
+from .calls.private import SAID as _SAID  # noqa: E402
+
+PRIVATE_DIR = Path(d).expanduser() if (d := os.environ.get("ALICE_CONSOLE_PRIVATE_DIR")) else None
+_KEPT = _Kept(PRIVATE_DIR, never_in=(ALICE_MIND, REPO_ROOT))
 _CALLS_TASK: asyncio.Task | None = None
 _CALLS: Any = None                             # the calls.bridge.Bridge: Alice's daemon at the other end
 # Answers that are being written for the browser's conversation mode.
@@ -6716,6 +6753,72 @@ def _last_rows(path: Path, size: int = 1 << 18) -> list[dict[str, Any]]:
         with contextlib.suppress(ValueError):
             rows.append(json.loads(line))
     return [r for r in rows if isinstance(r, dict)]
+
+
+_SAID_BYTES = _SAID.encode()
+
+
+@app.get("/api/calls/private")
+async def private_calls(_s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
+    """The private calls of the signed-in person whose words are kept: when, and how many messages."""
+    return {"calls": _KEPT.calls(_session_principal(_s).id)}
+
+
+@app.post("/api/calls/private/delete")
+async def private_calls_delete(request: Request, _s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
+    """Delete the words of one of them, ``{"id": …}``, or of all, ``{"all": true}``. The marker stays."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    call = body.get("id") if isinstance(body, dict) else None
+    if not isinstance(call, str) and not (isinstance(body, dict) and body.get("all") is True):
+        raise HTTPException(status_code=400, detail="which one?")
+    if not _KEPT.delete(_session_principal(_s).id, call if isinstance(call, str) else None):
+        raise HTTPException(status_code=500, detail="It couldn't be deleted. Please try again.")
+    _chat_changed(_chat_thread(_s) or None)
+    return {"ok": True}
+
+
+def _whose_words(thread: str | None) -> str:
+    """Under whose name the words of a private call are kept: as they sign in here."""
+    return thread or _principals.primary(_principals_map()).id
+
+
+def _shows_private(request: Request | None) -> bool:
+    """Does this client know that the words of a private call aren't to be read aloud by itself? A page
+    from before that, still open somewhere, would read them out like any new answer: it gets the
+    marker. The phone app reads only answers to what was said in it."""
+    return (request is None or request.query_params.get("private") == "1"
+            or not (request.headers.get("user-agent") or "").startswith("Mozilla/"))
+
+
+def _with_words(s: dict[str, Any], msgs: list[Any]) -> list[Any]:
+    """The words of this person's own private calls, put back into their own chat. Whatever goes
+    wrong, the chat is there, with the marker."""
+    try:
+        _KEPT.fill(_session_principal(s).id, msgs)
+    except Exception as e:  # noqa: BLE001
+        log.warning("chat: the words of private calls can't be read (%s)", type(e).__name__)
+    return msgs
+
+
+def _frame_with_words(s: dict[str, Any], frame: bytes) -> bytes:
+    """…and into a frame of their stream."""
+    if _SAID_BYTES not in frame or not frame.startswith(b"data:"):
+        return frame
+    try:
+        ev = json.loads(frame[5:].strip())
+    except ValueError:
+        return frame
+    if not isinstance(ev, dict) or not isinstance(ev.get("row"), dict):
+        return frame
+    _with_words(s, [ev["row"]])
+    return b"data: " + json.dumps(ev, ensure_ascii=False).encode() + b"\n\n"
+
+
+def _chat_changed(thread: str | None) -> None:
+    _live_hub(thread).publish({"type": "section.update", "name": "chat"})
 
 
 def _live_hub(thread: str | None) -> _ChatHub:
@@ -6840,6 +6943,7 @@ async def _start_calls() -> None:
     _CALLS = bridge = Bridge(CALLS_DIR, Deps(
         post=_post_call_message, chat_log=_chat_log_of, server_ready=_calls_known, live=_live_answer,
         quick_ready=_quick_known, about_her=_public_soul_page, about_us=_own_soul_page, lately=_lately,
+        kept=_KEPT, whose=_whose_words, changed=_chat_changed,
     ))
     _PUSH.heard = bridge.heard
     _CALLS_TASK = asyncio.create_task(bridge.run())

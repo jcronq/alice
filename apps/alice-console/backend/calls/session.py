@@ -12,7 +12,7 @@ import tempfile
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 
@@ -27,6 +27,7 @@ from .delay import Clock, Way, voice_end
 from .duo import Duo, Line
 from .ear import Ear, without_hers
 from .journal import Talk
+from .kept import Kept
 from .live import Draft
 from .names import her_name
 from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting, is_goodbye, is_hello
@@ -114,6 +115,25 @@ class Deps:
     about_her: Callable[[], str] = lambda: ""
     #: …and somebody's own, for when they are alone with her
     about_us: Callable[[str], str] = lambda _person: ""
+    #: what is said in private, word for word (calls/kept.py), and under whose name: thread → person
+    kept: Kept = field(default_factory=lambda: Kept(None))
+    whose: Callable[["str | None"], str] = lambda thread: thread or "owner"
+    #: their chat looks different now: thread
+    changed: Callable[["str | None"], None] = lambda _thread: None
+
+
+def only_theirs(real: "dict[str, Any] | None") -> dict[str, Any]:
+    """The private words of a message, without hers. Empty if none of theirs were."""
+    if not real or not real.get("theirs"):
+        return {}
+    out = {k: v for k, v in real.items() if k not in ("said", "heard", "lines", "audio", "heard_private")}
+    if "heard" in real:
+        out["heard"] = SAID if real["heard"] and real.get("heard_private") else real["heard"]
+    if "lines" in real:
+        out["lines"] = [line if line.get("by") == "them" else {k: SAID if k in ("text", "heard") and v else v for k, v in line.items()}
+                        for line in real["lines"]]
+        out["said"] = SAID if real.get("said") else ""
+    return out
 
 
 async def new_rows(path: Path) -> AsyncIterator[dict[str, Any]]:
@@ -160,6 +180,7 @@ class Call:
         self._phrases = phrases or Phrases()
         self._tell = tell              # a word to Alice's daemon
         self._talk = Talk(folder, who.id, tell, opening=opening)      # for the minutes
+        self.words = deps.kept.call(deps.whose(who.thread), self._talk.id)
         self._t0 = time.monotonic()
         self._call_began = time.time()
         self._connected: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -240,6 +261,10 @@ class Call:
         self._greeted = 0              # so many people they have greeted, and not said goodbye to
         self._last_look = ""
         self._real: dict[int, dict[str, Any]] = {}      # turn → what was private about it, for her alone
+        self._unwritten: set[int] = set()      # turns of theirs that were said in private
+        self._begun_private = False            # what they are saying, or have just said, was begun in private
+        self._heard_some = False               # …and part of it is written down already
+        self._ended_private = False            # …and so are the last words
         #: Books, music and other files, if that is on for them.
         self.player = Player(self, library if who.audio else None)
         #: Answers at once, while Alice herself thinks (``quick``: with which model).
@@ -332,10 +357,12 @@ class Call:
                 self.over("not_answered" if self.outgoing else "no_line")
                 return
             log.info("calls: connected with %s", self.who.id)
-            self._talk.begin()
             self._active_at = self._began_at = time.monotonic()
             if self._texts.use(self.who.id):
                 self.go_private()
+            if self.private and self._opening:
+                self.words.put(f"opening-{self._talk.id}", self._opening, "alice")
+            self._talk.begin(opening=SAID if self.private and self._opening else None)
             self._audio = await CallAudio.connect(self._audio_path(self._connected.result()))
             self._listening = self._spawn(self._listen(), self._ears)
             self._spawn(self._read_chat(), self._ears)
@@ -377,6 +404,7 @@ class Call:
     async def _clean_up(self, *, hang_up: bool) -> None:
         self._talk.over(self.reason)
         self.player.close()                    # before the line is
+        self._ended_private = self._said_in_private
         self.private = False
         for t in self._tasks:
             t.cancel()
@@ -463,13 +491,15 @@ class Call:
     async def _said_last(self, text: str, turn: int, tokens: list[Any], open_: bool) -> None:
         """They said this and hung up."""
         who, cut = self._voices.who(tokens, text, turn), self._cut_off or open_
+        if self._said_in_private:
+            self._unwritten.add(turn)
         bye = is_goodbye(text, asked=self._asked)
         if self._first is not None and is_hello(text, self.who.name):
-            self._spawn(self._note_hello(text, who), self._out)
+            self._spawn(self._note_hello(text, who, private=turn in self._unwritten), self._out)
         elif self.duo is not None:
             self.duo.last(text, turn, who, bye=bye, cut=cut)
         elif bye:
-            self._spawn(self._note_hello(text, who), self._out)
+            self._spawn(self._note_hello(text, who, private=turn in self._unwritten), self._out)
         else:
             self._spawn(self._send(text, turn, {**self._overtake(), **({"cut_off": True} if cut else {})}, who), self._out)
         await asyncio.sleep(0)                 # it is under way before the next one comes
@@ -530,7 +560,7 @@ class Call:
         if not self.private:
             return
         self.private, self._was_private = False, True
-        self._real.clear()
+        self._begun_private |= bool(self._stream is not None or self._finals or self._turns is not None and self._turns.hearing)
         log.info("calls: private mode is off (%s)", why)
         broken_off = [a for a in self._answers.values() if a.private and not a.settled and not a.said]
         if any(self._now in a.parts for a in broken_off):
@@ -572,14 +602,25 @@ class Call:
             elif what == "on":
                 self.go_private()
 
+    @property
+    def _said_in_private(self) -> bool:
+        """Is what they are saying now, or have just said, private? Also the sentence that ends it:
+        nobody knows where in it the private part was over."""
+        return self.private or self._ended_private or self._begun_private
+
     def for_her(self, turn: int, private: bool) -> dict[str, Any]:
         """What Alice's daemon is told when her turn begins: is it private, or was it a
-        moment ago, and the words that aren't written down anywhere."""
-        real, was = self._real.pop(turn, None), self._was_private
+        moment ago, and the words that aren't in the message. Of a private time that is over
+        only theirs (``theirs``): she has to know what was asked."""
+        real, was = self._real.get(turn), self._was_private
         if private:
             return {"private": True, "real": real or {}}
         self._was_private = False
-        return {"was_private": True} if was else {}
+        return {**({"was_private": True} if was else {}), **({"theirs": t} if (t := only_theirs(real)) else {})}
+
+    def unwritten(self, a: Answer) -> bool:
+        """Is that an answer to what was said in private, or one that was?"""
+        return a.private or a.turn in self._unwritten
 
     def may_be_private(self, turn: int) -> bool:
         """May her turn on what was said then be private?"""
@@ -691,6 +732,7 @@ class Call:
             res, self._cut_off = {"text": self._heard_text[1] if self._heard_text[0] == s.id else ""}, True
         elif res is None:
             self.say("Sorry, I didn't catch that.")
+        self._heard_some |= bool(res and res.get("text"))
         await self._do(await self._turns.ask("final", id=s.id, res=res))
 
     async def _through(self, s: stream_stt.StreamSession) -> "dict[str, Any] | None":
@@ -732,6 +774,10 @@ class Call:
         for e in effects:
             do = e["do"]
             if do == "stream_start":
+                if self.private:
+                    self._begun_private = True
+                elif not self._heard_some and not self._finals:
+                    self._begun_private = False
                 x = np.concatenate(self._ring)[-e["samples"]:]
                 self._stream = stream_stt.StreamSession(e["id"], voice.engines()[0], vad.vad())
                 # The first word stops her, or is their hello.
@@ -757,12 +803,15 @@ class Call:
                 if do == "send":
                     await self._said_last(e["text"], e["turn"], e.get("tokens") or [], bool(e.get("open")))
             elif do == "send":
+                if self._said_in_private:      # before it is known what they say about it
+                    self._unwritten.add(e["turn"])
+                self._begun_private = self._heard_some = False
                 self._over_her = False
                 self.player.turn = e["turn"]
                 if self._end_at is not None and _BYE.fullmatch(e["text"].strip()):
                     self._active_at = time.monotonic()     # and she hangs up
                 elif self._first is not None and is_hello(e["text"], self.who.name):
-                    await self._begin(e["text"])
+                    await self._begin(e["text"], private=e["turn"] in self._unwritten)
                 else:
                     who = self._voices.who(e.get("tokens") or [], e["text"], e["turn"])
                     if await self._to_the_player(e["text"], e["turn"], who):
@@ -824,8 +873,8 @@ class Call:
             self._overtake()
             self._owed |= promised
         if self.duo is not None:
-            self.duo.lines.append(Line("them", text, turn, who, posted=True))      # both of her have to know
-        self._spawn(self._note_hello(text, who))
+            self.duo.lines.append(Line("them", text, turn, who, posted=True, hidden=turn in self._unwritten))      # both of her have to know
+        self._spawn(self._note_hello(text, who, private=turn in self._unwritten))
         await self._turns.ask("unsaid", turn=turn)
         self.player.obey(wish)
         return True
@@ -846,10 +895,10 @@ class Call:
         await self._begin(text)
         return True
 
-    async def _begin(self, hello: str) -> None:
+    async def _begin(self, hello: str, *, private: "bool | None" = None) -> None:
         """They have said hello: nothing to answer, only to be noted."""
         self._open(hello)
-        self._spawn(self._note_hello(hello))
+        self._spawn(self._note_hello(hello, private=self._said_in_private if private is None else private))
         await self._do(await self._turns.ask("forget"))
 
     def _open(self, hello: str = "", *, asked: bool = False) -> None:
@@ -866,12 +915,12 @@ class Call:
                  "they said hello" if hello else "they said something" if asked else "nobody spoke")
         self._wake.set()
 
-    async def _note_hello(self, text: str, who: "dict[str, str] | None" = None) -> None:
+    async def _note_hello(self, text: str, who: "dict[str, str] | None" = None, *, private: bool = False) -> None:
         """Into the chat, for nobody to answer. An older status page would pass it on."""
         try:
             if text and self._deps.quick_ready is not None and await self._deps.quick_ready():
                 await self.deliver(text, f"call-{uuid.uuid4().hex}",
-                                   {"quick": {"hold": True}, **({"who": who} if who else {})})
+                                   {"quick": {"hold": True}, **({"who": who} if who else {})}, private=private)
         except Exception as e:  # noqa: BLE001 — it was only a hello
             log.info("calls: their hello isn't in the chat: %s", type(e).__name__)
 
@@ -883,15 +932,14 @@ class Call:
         times = self._taken(text, turn, who)
         answers = about.pop("answers", ())
         waits = [asyncio.create_task(a.noted.wait()) for a in answers]
-        if about.get("heard") and any(a.private for a in answers):
-            self._real[turn] = {"text": text, "heard": about["heard"]}
-            about["heard"] = SAID
+        real = self._on_paper(text, turn, about, [a for a in answers if self.unwritten(a)])
         if waits:                                  # first in the chat, what was said first
             _, late = await asyncio.wait(waits, timeout=NOTED_S)
             for t in late:
                 t.cancel()
         try:
-            await self.deliver(text, client_id, {**about, **({"who": who} if who else {})})
+            await self.deliver(text, client_id, {**about, **({"who": who} if who else {})},
+                               private=turn in self._unwritten, real=real)
         except Exception as ex:  # noqa: BLE001
             log.warning("calls: the message didn't go through: %s", type(ex).__name__)
             self._owed.discard(turn)
@@ -902,11 +950,36 @@ class Call:
         times["posted"] = now_ms()
         self._tell(op="wake")
 
-    async def deliver(self, text: str, client_id: str, about: dict[str, Any]) -> None:
+    def _on_paper(self, text: str, turn: int, about: dict[str, Any], unwritten: list[Answer]) -> "dict[str, Any] | None":
+        """Take out of ``about`` what may not be written down. Returns the real words, for her,
+        if there are any. ``unwritten``: the answers in ``heard`` that were private."""
+        before, theirs = about.pop("before_real", None), turn in self._unwritten
+        if not (before or theirs or about.get("heard") and unwritten or turn in self._real):
+            return None
+        real = self._real.setdefault(turn, {})
+        real |= {"text": text, "theirs": bool(theirs or before or real.get("theirs")), **({"before": before} if before else {})}
+        if "heard" in about:
+            real["heard"] = about["heard"]
+            if about["heard"] and unwritten:
+                about["heard"] = SAID
+                real["heard_private"] = True
+        return real
+
+    async def deliver(self, text: str, client_id: str, about: dict[str, Any], *, private: bool = False,
+                      real: "dict[str, Any] | None" = None) -> None:
         """Into the chat, in order. During a call they hear that it failed; afterwards it
-        is tried again."""
+        is tried again. ``private``: only the marker, and the words where nobody else reads them.
+        ``real``: for her, when her turn on it begins."""
         if line := self.player.news:
-            about = {**about, "audio": line}
+            if real is not None and (private or self.private):
+                real["audio"] = line
+            elif not private:
+                about = {**about, "audio": line}
+        if private:
+            self.words.put(client_id, text, "them")
+            text = SAID
+        if real is not None:
+            self.words.owe(client_id, real)
         async with self._posting:
             for wait in (*AGAIN_S, None):
                 # Two messages in the chat are told apart by the second they came in.
@@ -963,7 +1036,9 @@ class Call:
 
     def _unanswered(self) -> dict[str, Any]:
         by = [self._said_by.get(t, {}).get("speaker", "") for t in self._words]
-        return {"before": list(self._words.values()), **({"before_by": by} if any(by) else {})}
+        real = list(self._words.values())
+        before = [SAID if t in self._unwritten else w for t, w in self._words.items()]
+        return {"before": before, **({"before_real": real} if before != real else {}), **({"before_by": by} if any(by) else {})}
 
     def _stop(self, turn: int) -> None:
         """She needn't think about it any more: her daemon ends that turn."""

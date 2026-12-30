@@ -141,7 +141,7 @@ def test_get_chat_returns_messages(site):
     cfg, port = site
     assert post(port, {"key": KEY, "text": "one"})[0] == 200
     assert post(port, {"key": KEY, "text": "two"})[0] == 200
-    status, body, h = req(port, "GET", "/api/chat?123")
+    status, body, h = req(port, "GET", f"/api/chat?123&k={KEY}")
     assert status == 200 and h["Content-Type"] == "application/json"
     d = json.loads(body)
     assert [m["text"] for m in d["messages"]] == ["one", "two"]
@@ -150,7 +150,7 @@ def test_get_chat_returns_messages(site):
 
 def test_get_chat_empty_when_no_log(site):
     _, port = site
-    status, body, _ = req(port, "GET", "/api/chat")
+    status, body, _ = req(port, "GET", f"/api/chat?k={KEY}")
     assert status == 200
     assert json.loads(body) == {"messages": []}
 
@@ -161,7 +161,7 @@ def test_get_chat_includes_alice_replies(site):
     # Simulate Alice replying through the CLI.
     with open(cfg.chat_log, "a") as f:
         f.write(json.dumps({"from": "alice", "at": "2026-11-02T10:00:00", "text": "hey"}) + "\n")
-    _, body, _ = req(port, "GET", "/api/chat")
+    _, body, _ = req(port, "GET", f"/api/chat?k={KEY}")
     d = json.loads(body)
     assert [m["from"] for m in d["messages"]] == ["jason", "alice"]
 
@@ -262,7 +262,7 @@ def test_chat_post_with_image_then_get_returns_attachment(site):
     stored = list((cfg.upload_dir / "chat" / time.strftime("%Y-%m-%d")).glob("*pasted-*.png"))
     assert len(stored) == 1 and stored[0].read_bytes() == b"PNG"
 
-    status, body, _ = req(port, "GET", "/api/chat")
+    status, body, _ = req(port, "GET", f"/api/chat?k={KEY}")
     assert status == 200
     (msg,) = json.loads(body)["messages"]
     assert msg["files"] == ["pasted-20260101T000000.png"]
@@ -365,7 +365,7 @@ def test_get_chat_paginates_backward_through_300_messages(site):
 
     cfg, port = site
     _seed_chat(cfg, 300)
-    _, body, _ = req(port, "GET", "/api/chat")
+    _, body, _ = req(port, "GET", f"/api/chat?k={KEY}")
     tail = json.loads(body)["messages"]
     assert [m["text"] for m in tail][-1] == "m299"
 
@@ -373,7 +373,7 @@ def test_get_chat_paginates_backward_through_300_messages(site):
     earliest = tail[0]["at"]
     for _ in range(3):
         status, body, _ = req(
-            port, "GET", f"/api/chat?before={quote(earliest)}&limit=50"
+            port, "GET", f"/api/chat?before={quote(earliest)}&limit=50&k={KEY}"
         )
         assert status == 200
         page = json.loads(body)["messages"]
@@ -393,7 +393,7 @@ def test_get_chat_before_limit_defaults_and_caps(site):
     far = quote("2030-01-01T00:00:00+00:00")
 
     def fetch(qs):
-        _, body, _ = req(port, "GET", f"/api/chat?before={far}{qs}")
+        _, body, _ = req(port, "GET", f"/api/chat?before={far}{qs}&k={KEY}")
         return json.loads(body)["messages"]
 
     assert len(fetch("")) == 50
@@ -408,7 +408,7 @@ def test_get_chat_before_limit_defaults_and_caps(site):
 def test_get_chat_before_invalid_is_empty_not_tail(site):
     cfg, port = site
     _seed_chat(cfg, 10)
-    _, body, _ = req(port, "GET", "/api/chat?before=garbage&limit=5")
+    _, body, _ = req(port, "GET", f"/api/chat?before=garbage&limit=5&k={KEY}")
     assert json.loads(body) == {"messages": []}
 
 

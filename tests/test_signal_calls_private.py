@@ -240,7 +240,8 @@ def test_a_note_or_console_message_that_copies_it_is_refused(phone, owner, folde
     asyncio.run(go())
 
 
-def test_a_job_from_a_private_turn_starts_careful(phone, owner, folder, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("taken", [None, {"theirs": {"text": THEIRS}}])      # …or one on what was said before somebody came in
+def test_a_job_from_a_private_turn_starts_careful(phone, owner, folder, monkeypatch, taken):  # noqa: F811
     started = []
     from alice_speaking import daemon as d
 
@@ -257,7 +258,7 @@ def test_a_job_from_a_private_turn_starts_careful(phone, owner, folder, monkeypa
         await asyncio.sleep(0.05)
 
     async def go():
-        async with Alone(folder):
+        async with Alone(folder, taken):
             await phone(act, more=CALL)
         [job] = started
         assert (job.description, job.may_look_up, job.may_search, job.audience) == (call_private.JOB, False, False, soul.PUBLIC)
@@ -349,3 +350,131 @@ def test_a_text_during_a_call_gets_one_line(owner, folder, monkeypatch):  # noqa
 
 async def _nothing(*_a, **_kw):
     return None
+
+
+# -- his words, which only the console has ----------------------------------------------
+
+
+MARKED = f"""{CALL}---
+
+The new message:
+(a note about calls)
+{SAID}
+
+Attachments (none)
+"""
+
+
+class WithWords(Alone):
+    """…and answers a question about them. ``words``: per request, ``None`` for no answer."""
+
+    def __init__(self, folder, words, **kw):
+        super().__init__(folder, **kw)
+        self.words = words
+
+    async def __aenter__(self):
+        self.path.parent.mkdir(exist_ok=True)
+
+        async def serve(r, w):
+            self.asked.append(json.loads(await r.readline()))
+            if self.asked[-1]["op"] in ("words", "keep", "told"):
+                got = self.words if self.asked[-1]["op"] == "words" else {"ok": True}
+                if got is not None:
+                    w.write(json.dumps(got).encode() + b"\n")
+            else:
+                w.write(json.dumps({"ok": True, **self.taken}).encode() + b"\n")
+                while line := await r.readline():
+                    self.got.append(json.loads(line))
+                    if "end" in self.got[-1]:
+                        w.write(b'{"why": "said", "heard": ""}\n')
+            w.close()
+
+        self.server = await asyncio.start_unix_server(serve, str(self.path))
+        return self
+
+    def of(self, op):
+        return [a for a in self.asked if a["op"] == op]
+
+
+@pytest.fixture
+def marked(owner):
+    """The chat as the status page writes it now: only the marker."""
+    log = owner.turn_runner.chat_status_dir / ".chat.jsonl"
+    log.write_text(json.dumps({**json.loads(log.read_text()), "text": SAID}) + "\n")
+    return owner
+
+
+def test_the_notes_are_searched_for_what_he_really_said(phone, marked, folder, monkeypatch):  # noqa: F811
+    queries = []
+
+    async def packet(query):
+        queries.append(query)
+        return types.SimpleNamespace(text="", candidates=[])
+
+    monkeypatch.setattr(marked.turn_runner, "_build_cue_packet", packet)
+
+    async def go(real):
+        async with WithWords(folder, {}, taken={"private": True, "real": real}) as c:
+            await phone(quietly, more=CALL)
+            return c
+
+    asyncio.run(go({"text": THEIRS}))
+    assert queries[0].text == THEIRS and SAID not in str(queries[0])
+    asyncio.run(go({}))                                         # and never for the marker
+    assert len(queries) == 1
+
+
+def test_the_console_keeps_what_she_says_and_hears_when_she_is_done(phone, marked, folder):  # noqa: F811
+    async def go():
+        async with WithWords(folder, {}, taken={"private": True, "real": {"text": THEIRS}}) as c:
+            k = await phone(lambda on, _k: write(on, "a1", SECRET), more=CALL)
+            await asyncio.sleep(0.1)
+            assert f'The new message: "{THEIRS}"' in k.prompt
+            [kept], [told], row = c.of("keep"), c.of("told"), phone.chat()[-1]
+            assert (kept["person"], kept["at"], kept["id"], kept["text"]) == ("owner", AT, row["id"], SECRET) and row["text"] == SAID
+            assert (told["person"], told["at"]) == ("owner", AT)
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("quick", ["", "quick: answered\n"])
+def test_what_he_said_before_somebody_came_in(phone, marked, folder, monkeypatch, quick):  # noqa: F811
+    """She has to know it, but the turn is careful, and no log, status or chat gets a word."""
+    events, seen = CapturingEmitter(), {}
+    monkeypatch.setattr(marked.events, "emit", events.emit)
+
+    async def act(on, _k):
+        seen.update(private=on.private, notes=marked._may_see_notes(), audience=marked._turn_audience, quiet=marked.turn_runner._private)
+        await write(on, "a1", f"<say>{SECRET}</say>" if quick else SECRET)
+
+    async def go():
+        async with WithWords(folder, {}, taken={"was_private": True, "theirs": {"text": THEIRS}}):
+            k = await phone(act, more=CALL + quick)
+            assert THEIRS in k.prompt and "let nobody hear" in k.prompt and "CALL IS PRIVATE" not in k.prompt
+        assert seen == {"private": False, "notes": False, "audience": soul.PUBLIC, "quiet": True}
+        assert "fence" not in json.dumps(events.events) and "marzipan" not in json.dumps(events.events)
+        assert "fence" not in "".join(phone.handled().values()) and "marzipan" not in str(phone.chat())
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("words, known, lost", [
+    ({"ok": True, "real": {"text": THEIRS}}, True, False), ({"ok": False, "error": "nothing"}, False, True), (None, False, True)])
+def test_the_last_words_after_the_call(phone, marked, folder, monkeypatch, words, known, lost):  # noqa: F811
+    monkeypatch.setattr(call_private, "TRY_S", (0.0, 0.01, 0.01))
+    events = CapturingEmitter()
+    monkeypatch.setattr(marked.events, "emit", events.emit)
+
+    async def go():
+        async with WithWords(folder, words) as c:
+            k = await phone(quietly, more=MARKED.replace(CALL, f"{CALL}call: over\n", 1))
+            assert (THEIRS in k.prompt) is known and ("can't be read any more" in k.prompt) is lost
+            assert "send_message" in k.prompt and "fence" not in json.dumps(events.events)
+            assert len(c.of("words")) == (3 if words is None else 1)
+
+    asyncio.run(go())
+
+
+def test_what_was_playing_and_what_he_said_before_are_in_it():
+    out = call_private.real_words({"text": THEIRS, "before": ["One more thing."], "heard": SECRET, "audio": 'A book, "X", is paused.'})
+    assert out.index("One more thing.") < out.index(THEIRS) and SECRET in out and '"X", is paused' in out
