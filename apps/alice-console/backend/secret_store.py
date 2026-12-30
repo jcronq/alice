@@ -4,9 +4,9 @@ The console's Secrets page writes them (``secrets_page.py``), and
 ``bin/alice-secret`` (:func:`main`) lists them, gives one to a command, removes
 one or brings the previous one back. Standard library only.
 
-No value is ever returned, printed, logged or put in an error, except by
-:meth:`SecretStore.read`, which only ``alice-secret use`` calls. A list goes by
-the size of the files and doesn't open them. See ``docs/components/secrets.md``.
+No value is ever printed, logged or put in an error. :meth:`SecretStore.read` and
+:meth:`SecretStore.older` give one to the code that tests it, puts it where it is
+used or hands it to a command. :meth:`SecretStore.names` doesn't open the files. See ``docs/components/secrets.md``.
 """
 from __future__ import annotations
 
@@ -21,9 +21,8 @@ import secrets
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
-from typing import IO, Iterator
+from typing import IO, Callable, Iterator
 from urllib.parse import quote
 
 MAX_BYTES = 64 * 1024
@@ -116,14 +115,24 @@ class SecretStore:
         aside.chmod(0o600)
         os.replace(aside, self.previous / path.name)
 
-    def put(self, name: str, value: bytes, *, replace: bool = False) -> str:
-        """Save ``value``: ``"new"`` or ``"replaced"``."""
+    def put(self, name: str, value: bytes | Callable[[bytes | None], bytes], *, replace: bool = False,
+            keep_for: str = "") -> str:
+        """Save ``value``: ``"new"`` or ``"replaced"``. A function gets what is there now
+        (or None) and gives what shall be there. ``keep_for``: a service whose key got
+        out; the version with that key is kept until it is known to be refused."""
         checked_name(name)
         with self._locked():
             path = self._file(name, there=False)
             there = path.exists()
             if there and not replace:
                 raise Exists(f"There is already a secret called {name}.")
+            if callable(value):
+                value = value(path.read_bytes() if there else None)
+            if keep_for and there and not self._leaked(keep_for, name).exists():
+                aside = self.previous / f".new-{secrets.token_hex(8)}"
+                os.link(path, aside)
+                aside.chmod(0o600)
+                os.replace(aside, self._leaked(keep_for, name))
             new = self.root / f".new-{secrets.token_hex(8)}"
             try:
                 fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -132,7 +141,7 @@ class SecretStore:
                     f.write(value)
                     f.flush()
                     os.fsync(f.fileno())
-                if there:
+                if there and path.read_bytes() != value:      # the same again: the one before stays
                     self._keep(path)
                 os.replace(new, path)
             finally:
@@ -159,6 +168,24 @@ class SecretStore:
 
     def read(self, name: str) -> bytes:
         return self._file(name).read_bytes()
+
+    # The key that got out, while it may still work (secret_services.py).
+    def _leaked(self, service: str, name: str) -> Path:
+        return self.previous / f".leaked-{checked_name(service)}-{checked_name(name)}"
+
+    def older(self, name: str, service: str = "") -> dict[str, bytes]:
+        """The versions that aren't in use any more: ``{"previous": …, "leaked": …}``."""
+        out = {}
+        for what, p in (("previous", self.previous / checked_name(name)),
+                        ("leaked", self._leaked(service, name) if service else None)):
+            with contextlib.suppress(FileNotFoundError):
+                if p is not None:
+                    out[what] = p.read_bytes()
+        return out
+
+    def forget_leaked(self, service: str, name: str) -> None:
+        with self._locked():
+            self._leaked(service, name).unlink(missing_ok=True)
 
 
 # ─── giving one to a command ─────────────────────────────────────────
@@ -273,14 +300,31 @@ The value goes to the command's standard input, or into the one environment vari
 named by --env. If the command prints it, "[secret]" stands there instead, also for its
 base64, hex and URL forms. That is against mistakes. A command that is made to write the
 value somewhere else, or to change it first, still can.
+
+When you printed a key, or find one where it doesn't belong, mark it in the same turn:
+
+  alice-secret mark github yellow --why "It stood in my transcript of 3 May."
+
+The services are GitHub and the others in the console's list; alice-secret list shows them.
+"""
+
+_MARK_HELP = """\
+The colours:
+
+{rule}
+
+The sentence is shown to the owner. Plain words, and never the key or a part of it.
+Red needs --who as well, and sends the owner one message.
 """
 
 
 def main(argv: list[str] | None = None) -> int:
+    from . import secret_services, secret_tools     # they need this module first
+
     ap = argparse.ArgumentParser(prog="alice-secret", description="Use the secrets on this server without seeing them.",
                                  epilog=_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("list", help="names, dates and sizes")
+    sub.add_parser("list", help="names, dates, sizes and colours")
     p = sub.add_parser("use", help="give one to a command",
                        usage="alice-secret use <name> [--env VARIABLE] -- command [argument ...]")
     p.add_argument("name")
@@ -288,6 +332,21 @@ def main(argv: list[str] | None = None) -> int:
     for cmd, text in (("remove", "remove one; it is kept as the previous version"),
                       ("restore", "bring the previous version back")):
         sub.add_parser(cmd, help=text).add_argument("name")
+    p = sub.add_parser("mark", help="set a key's colour: green, yellow or red", formatter_class=argparse.RawDescriptionHelpFormatter,
+                       epilog=_MARK_HELP.format(rule=secret_services.RULE))
+    p.add_argument("name", metavar="service")
+    p.add_argument("colour", choices=("green", "yellow", "red"))
+    p.add_argument("--why", required=True, help="one plain sentence: what happened, or what you looked at")
+    p.add_argument("--who", default="", help="for red: who has read it, or where it got out to")
+    p = sub.add_parser("apply", help="put a service's key where it is used, on the host; it restarts nothing")
+    p.add_argument("name", metavar="service")
+    p.add_argument("--dry-run", action="store_true", help="only print the paths")
+    p.add_argument("--anyway", action="store_true", help="also a key the service refuses")
+    p = sub.add_parser("scan", help="find a service's key, and the one before it, in folders; prints paths only")
+    p.add_argument("name", metavar="service")
+    p.add_argument("folder", nargs="+")
+    p = sub.add_parser("fields", help="the names in a service's file, without the values")
+    p.add_argument("name", metavar="service")
     args = list(sys.argv[1:] if argv is None else argv)
     command: list[str] = []
     if "--" in args:
@@ -296,11 +355,9 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(args)
     store = SecretStore(folder())
     try:
-        if a.cmd == "list":
-            for s in store.names():
-                day = time.strftime("%Y-%m-%d %H:%M", time.localtime(s["saved"]))
-                print(f"{s['name']:<40} {day}  {s['bytes']:>6} bytes")
-        elif a.cmd == "use":
+        if a.cmd in ("list", "mark", "apply", "scan", "fields"):
+            return secret_tools.main(a, store)
+        if a.cmd == "use":
             if not command:
                 ap.error("which command? alice-secret use <name> -- command")
             if a.env and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", a.env):

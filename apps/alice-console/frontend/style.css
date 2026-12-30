@@ -1691,6 +1691,7 @@ a.menu-item { text-decoration: none; }
 .review-file { margin: 0 0 1.2rem; }
 .review-file blockquote { margin: 0.2rem 0 0.4rem; padding-left: 0.7rem; border-left: 3px solid var(--border); color: var(--text-muted); white-space: pre-line; }
 .review-file audio { display: block; width: 100%; height: 44px; }
+.review-read { display: grid; gap: 0.5rem; justify-items: start; }
 .review-file img, .review-file video { display: block; max-width: 100%; height: auto; border-radius: var(--radius); }
 .review-file img { cursor: zoom-in; }
 .review-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.5rem 1.1rem;
@@ -1945,19 +1946,59 @@ body.role-limited #notifySection { display: none !important; }
 .sec-form { display: flex; flex-direction: column; gap: 0.35rem; }
 .sec-form label { color: var(--text-muted); font-size: 0.85rem; }
 .sec-form input, .sec-form textarea, .sec-ask input {
-  width: 100%; padding: 0.55rem 0.7rem; font-family: var(--mono);
+  width: 100%; padding: 0.55rem 0.7rem; min-height: 44px; font-family: var(--mono); font-size: 16px;
   background: var(--bg-elev-2); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
 }
 .sec-form textarea { resize: vertical; min-height: 6rem; overflow-wrap: anywhere; }
-.sec-hidden { -webkit-text-security: disc; }
+.sec-hidden:not(:placeholder-shown) { -webkit-text-security: disc; }
 .sec-row { display: flex; justify-content: space-between; align-items: center; margin-top: 0.4rem; }
 .sec-tools { display: flex; gap: 0.2rem; }
-.sec-tools button, .sec-list button { min-height: 44px; min-width: 44px; }
-.sec-form .btn-primary, .sec-ask button { min-height: 44px; }
-.sec-form .btn-primary { margin-top: 0.5rem; }
-.sec-ask { margin: 0.8rem 0; padding: 0.8rem 1rem; border: 1px solid var(--accent-dim); border-radius: var(--radius); background: var(--bg-elev); }
+.sec-page button, .sec-left button, .sec-page summary, .sec-page a.sec-link { min-height: 44px; min-width: 44px; }
+.sec-page a.sec-link { display: inline-flex; align-items: center; color: var(--accent); }
+.sec-save { margin-top: 0.5rem; width: 100%; font-weight: 600; }
+.sec-hint { margin: 0; min-height: 1.2em; font-size: 0.85rem; }
+
+/* What came of a tap, right at the button: a filled box, a sign and words. */
+.sec-result { margin: 0.6rem 0; padding: 0.75rem 0.9rem; border-radius: var(--radius); border: 2px solid var(--border); background: var(--bg-elev-2); overflow-wrap: anywhere; }
+.sec-result strong { display: block; font-size: 1.08rem; }
+.sec-result p { margin: 0.25rem 0 0; }
+.sec-result.ok { border-color: var(--accent); background: var(--accent-soft); }
+.sec-result.bad { border-color: var(--err); background: color-mix(in srgb, var(--err) 18%, var(--bg)); }
+.sec-result.busy, .sec-result.warn { border-color: var(--warn); }
+.sec-result .btn-link, .sec-ask .btn-link, .sec-left .btn-link { color: var(--text); border: 1px solid var(--text-muted); border-radius: var(--radius); }
+.sec-result .sec-acts { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+.sec-ask { margin: 0.6rem 0; padding: 0.8rem 1rem; border: 2px solid var(--warn); border-radius: var(--radius); background: var(--bg-elev); }
 .sec-ask[hidden] { display: none; }
+.sec-ask p { margin-top: 0; }
+
 .sec-list { list-style: none; margin: 0; padding: 0; }
-.sec-list li { display: flex; align-items: center; gap: 0.5rem; border-bottom: 1px solid var(--border-soft); }
-.sec-list .sec-what { flex: 1; min-width: 0; padding: 0.4rem 0; }
-.sec-list .sec-name { display: block; font-family: var(--mono); overflow-wrap: anywhere; }
+.sec-list > li { border-bottom: 1px solid var(--border-soft); }
+.sec-list .sec-plain { display: flex; align-items: center; gap: 0.5rem; }
+.sec-what { flex: 1; min-width: 0; padding: 0.4rem 0; }
+.sec-name { display: block; overflow-wrap: anywhere; }
+.sec-plain .sec-name { font-family: var(--mono); }
+.sec-head { display: flex; width: 100%; align-items: center; gap: 0.6rem; padding: 0.7rem 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.sec-head .sec-name { font-weight: 600; }
+.sec-state { display: block; color: var(--text-muted); font-size: 0.85rem; }
+.sec-state.no { color: var(--text); font-weight: 600; }
+.sec-chip { flex: none; display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.2rem 0.6rem; border: 1px solid var(--border); border-radius: 999px; font-size: 0.82rem; white-space: nowrap; }
+.sec-chip::before { content: ""; width: 0.7rem; height: 0.7rem; border-radius: 50%; background: transparent; border: 2px solid var(--text-muted); }
+.sec-chip.green { border-color: var(--accent-dim); } .sec-chip.green::before { background: var(--accent); border-color: var(--accent); }
+.sec-chip.yellow { border-color: var(--warn); } .sec-chip.yellow::before { background: var(--warn); border-color: var(--warn); }
+.sec-chip.red { border-color: var(--err); font-weight: 600; } .sec-chip.red::before { background: var(--err); border-color: var(--err); border-radius: 2px; }
+.sec-why { margin: 0 0 0.6rem; font-size: 0.9rem; color: var(--text-muted); overflow-wrap: anywhere; }
+.sec-red > .sec-why { color: var(--text); }
+.sec-red { border-left: 3px solid var(--err); padding-left: 0.7rem; }
+.sec-open { padding: 0 0 1rem; }
+.sec-open h4 { margin: 0.9rem 0 0.2rem; font-size: 0.85rem; color: var(--text-muted); font-weight: 500; }
+.sec-open ul.sec-dots { margin: 0; padding-left: 1.1rem; }
+.sec-open .sec-small { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; }
+.sec-box { margin-top: 1rem; border-top: 1px solid var(--border); }
+.sec-box > summary { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-weight: 600; }
+.sec-box > summary::before { content: "›"; transition: transform 0.15s; }
+.sec-box[open] > summary::before { transform: rotate(90deg); }
+.sec-left { position: fixed; z-index: 1200; left: 0.6rem; right: 0.6rem; top: calc(env(safe-area-inset-top, 0px) + 0.6rem); max-width: 620px; margin: 0 auto;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.6rem; padding: 0.7rem 0.9rem; background: var(--bg-elev); border: 2px solid var(--err); border-radius: var(--radius); box-shadow: var(--shadow); }
+.sec-left[hidden] { display: none; }
+.sec-left.ok { border-color: var(--accent); }
+.sec-left span { flex: 1 1 14rem; }

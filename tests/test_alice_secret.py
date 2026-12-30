@@ -56,6 +56,12 @@ def test_new_replaced_and_back(store):
     assert not [p for p in store.root.rglob(".new-*")]
 
 
+def test_the_same_again_does_not_lose_the_one_before(store):
+    for v in (b"one", b"two", b"two"):
+        store.put("a", v, replace=True)
+    assert (store.previous / "a").read_bytes() == b"one"
+
+
 def test_the_old_one_stays_when_the_new_one_cannot_be_written(store, monkeypatch):
     store.put("a", b"one")
     monkeypatch.setattr(secret_store.os, "fsync", lambda _fd: (_ for _ in ()).throw(OSError("full")))

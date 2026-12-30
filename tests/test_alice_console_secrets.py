@@ -32,7 +32,7 @@ def world(auth, tmp_path, monkeypatch, caplog):  # noqa: F811
     return c
 
 
-def save(c, name="github-token", value=VALUE, headers=ORIGIN, **kw):
+def save(c, name="registry-password", value=VALUE, headers=ORIGIN, **kw):
     return c.post("/api/secrets/save", json={"name": name, "value": value, **kw}, headers=headers)
 
 
@@ -47,21 +47,21 @@ def surfaces(tmp_path) -> list[str]:
 
 def test_save_replace_delete(world, tmp_path):
     r = save(world)
-    assert r.json() == {"name": "github-token", "state": "new", "bytes": len(VALUE), "told": True}
+    assert r.json() == {"name": "registry-password", "state": "new", "bytes": len(VALUE), "told": True}
     assert r.headers["cache-control"] == "no-store"
-    assert (tmp_path / "secrets/github-token").read_text() == VALUE
+    assert (tmp_path / "secrets/registry-password").read_text() == VALUE
     r = save(world, value="another")
-    assert r.status_code == 409 and (tmp_path / "secrets/github-token").read_text() == VALUE
+    assert r.status_code == 409 and (tmp_path / "secrets/registry-password").read_text() == VALUE
     assert save(world, value="another", replace=True).json()["state"] == "replaced"
     listed = world.get("/api/secrets")
     assert listed.headers["cache-control"] == "no-store"
-    assert [(s["name"], s["bytes"]) for s in listed.json()["secrets"]] == [("github-token", 7)]
+    assert [(s["name"], s["bytes"]) for s in listed.json()["secrets"]] == [("registry-password", 7)]
     assert 290 < listed.json()["fresh_for"] <= 300
-    assert world.post("/api/secrets/delete", json={"name": "github-token"}, headers=ORIGIN).json()["state"] == "deleted"
+    assert world.post("/api/secrets/delete", json={"name": "registry-password"}, headers=ORIGIN).json()["state"] == "deleted"
     assert world.get("/api/secrets").json()["secrets"] == []
     told = surfaces(tmp_path)
     assert len(told) == 3 and all(t.startswith("---\ntype: secret\n") for t in told)
-    assert f"Secret github-token received, {time.strftime('%Y-%m-%d')}" in "".join(told)
+    assert f"Secret registry-password received, {time.strftime('%Y-%m-%d')}" in "".join(told)
 
 
 def test_alice_gets_a_turn_for_each_change_on_the_same_day(world, tmp_path):
@@ -75,7 +75,7 @@ def test_alice_gets_a_turn_for_each_change_on_the_same_day(world, tmp_path):
 
 
 def test_nothing_keeps_a_copy(world, tmp_path, caplog, capfd, monkeypatch):
-    answers = [save(world), save(world), save(world, replace=True), save(world, name="a/b"), save(world, name=VALUE + "/"),
+    answers = [save(world), save(world), save(world, value=VALUE + "-2", replace=True), save(world, name="a/b"), save(world, name=VALUE + "/"),
                save(world, value=VALUE * 9999),
                world.post("/api/secrets/save", content=f'{{"value": "{VALUE}', headers={**ORIGIN, "content-type": "application/json"}),
                world.post("/api/secrets/save", json=[VALUE], headers=ORIGIN),
@@ -90,10 +90,10 @@ def test_nothing_keeps_a_copy(world, tmp_path, caplog, capfd, monkeypatch):
     answers.append(save(world))
     assert answers[-1].status_code == 500
     kept = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file() and VALUE.encode() in p.read_bytes())
-    assert kept == ["secrets/.previous/github-token", "secrets/github-token"]
+    assert kept == ["secrets/.previous/registry-password", "secrets/registry-password"]
     out, err = capfd.readouterr()
     logged = caplog.text + "".join(repr(r.__dict__) for r in caplog.records)
-    assert "secret github-token saved (new)" in logged and "RuntimeError" in logged
+    assert "secret registry-password saved (new)" in logged and "RuntimeError" in logged
     assert VALUE not in logged + out + err + "".join(r.text + repr(r.headers) for r in answers)
 
 
@@ -190,4 +190,69 @@ def test_a_huge_body_is_refused_before_it_is_read(world):
 def test_saved_even_if_alice_cannot_be_told(world, tmp_path):
     (tmp_path / "mind/inner/surface").rmdir()
     assert save(world).json()["told"] is False
-    assert (tmp_path / "secrets/github-token").read_text() == VALUE
+    assert (tmp_path / "secrets/registry-password").read_text() == VALUE
+
+
+# -- by service ---------------------------------------------------------------
+
+GITHUB = "ghp_madeupZq7vT4nK9wX2bL5"
+
+
+@pytest.fixture
+def github(world, monkeypatch):
+    checks = main._secrets_page.secret_services.secret_checks
+    answer = {"status": 200}
+    monkeypatch.setattr(checks, "_get", lambda _url, h: (
+        answer["status"], {"x-oauth-scopes": "repo"}, {"login": "made-up", "message": h["Authorization"]}))
+    return answer
+
+
+def service(c, what="save", headers=ORIGIN, **body):
+    return c.post(f"/api/secrets/service/{what}", json={"service": "github", **body}, headers=headers)
+
+
+def test_a_service_is_tested_and_saved(world, github, tmp_path, caplog, capfd):
+    r = service(world, values={"token": GITHUB})
+    assert r.json()["saved"] and r.json()["told"] and r.json()["check"]["text"] == \
+        "Works. Signed in as made-up. The right to change workflows is missing."
+    assert (tmp_path / "secrets/github-token").read_text() == GITHUB
+    github["status"] = 401
+    refused = service(world, values={"token": GITHUB[::-1]})
+    assert refused.json() == {"saved": False, "check": {"state": "refused", "text": "GitHub doesn't accept this key."}}
+    assert (tmp_path / "secrets/github-token").read_text() == GITHUB
+    tested = service(world, "test")
+    listed = world.get("/api/secrets")
+    one = listed.json()["services"][0]
+    assert one["id"] == "github" and one["check"]["state"] == "refused" and one["mark"]["word"] == "Safe"
+    gone = service(world, "delete")
+    assert gone.status_code == 200 and not (tmp_path / "secrets/github-token").exists()
+    told = surfaces(tmp_path)
+    assert len(told) == 2 and "alice-secret apply github --dry-run" in "".join(told) and "alice-secret mark github" in "".join(told)
+    out, err = capfd.readouterr()
+    everything = caplog.text + out + err + "".join(told) + "".join(x.text for x in (r, refused, tested, listed, gone)) \
+        + (tmp_path / "mind/inner/state/secret-services.json").read_text()
+    assert GITHUB not in everything and GITHUB[::-1] not in everything
+
+
+def test_a_service_has_the_same_guards(world, github, monkeypatch, tmp_path):
+    for what in ("save", "test", "old", "delete"):
+        assert service(_local_client(), what).status_code == 401
+        assert service(world, what, headers={}).status_code == 403
+        assert not main._principals.route_allowed({"role": "household"}, "POST", f"/api/secrets/service/{what}")
+    assert service(world, values={"token": 5}).status_code == 400
+    assert world.post("/api/secrets/service/save", json={"service": ["x"]}, headers=ORIGIN).status_code == 400
+    grow_old(monkeypatch)
+    for what in ("save", "old", "delete"):
+        assert service(world, what, values={"token": GITHUB}).status_code == 403
+    assert not (tmp_path / "secrets").exists()
+
+
+def test_a_services_file_is_not_saved_untested_by_its_name(world, tmp_path):
+    r = save(world, name="github-token")
+    assert r.status_code == 400 and "GitHub" in r.json()["detail"] and not (tmp_path / "secrets/github-token").exists()
+
+
+def test_it_is_saved_even_without_a_mind(world, github, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "ALICE_MIND", tmp_path / "nowhere")
+    r = service(world, values={"token": GITHUB}).json()
+    assert r["saved"] and not r["noted"] and not r["told"]

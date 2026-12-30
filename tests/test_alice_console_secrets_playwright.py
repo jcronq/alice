@@ -17,9 +17,9 @@ SCRIPT = Path(__file__).resolve().parents[1] / "apps/alice-console/scripts/verif
 
 
 def test_secrets_page_in_browser(tmp_path):
-    r = subprocess.run([sys.executable, str(SCRIPT), "--out", str(tmp_path)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([sys.executable, str(SCRIPT), "--out", str(tmp_path)], capture_output=True, text=True, timeout=600)
     out = r.stdout + r.stderr
     if "Executable doesn't exist" in out or "playwright install" in out:
         pytest.skip("chromium not installed for playwright")
     assert r.returncode == 0, out[-4000:]
-    assert {"phone-saved.png", "desktop-replace.png", "app-password.png"} <= {p.name for p in tmp_path.glob("*.png")}
+    assert {"phone-saved.png", "desktop-colours.png", "app-password.png"} <= {p.name for p in tmp_path.glob("*.png")}

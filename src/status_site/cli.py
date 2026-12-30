@@ -382,6 +382,10 @@ use --from with a JSON file (options on the command line win over it):
 Paths in the JSON file are relative to it. Use mp3 for sound: it plays on every
 phone.
 
+A longer text: add it as a file called page.txt (Markdown). It then stands on the
+page itself instead of behind a link. With a file called read-aloud.mp3 beside
+it, the page gets a button that reads it out.
+
 Many files that each need a verdict of their own: add a file called each.txt
 with this JSON. The page then shows them one at a time, and his verdicts come
 as the notes of one approving answer, a line for each file; what he did not
