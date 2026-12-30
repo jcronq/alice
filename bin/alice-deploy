@@ -287,8 +287,9 @@ check_plugins() {
     # silently lose it.
     container_running || return 0
     docker exec "$CONTAINER" test -d /etc/s6-overlay/s6-rc.d/alice-cozylobe 2>/dev/null || return 0
-    cat "$ALICE_ROOT"/config/plugins*.yaml 2>/dev/null \
-        | grep -qE '^[^#]*name:[[:space:]]*cozylobe' && return 0
+    # No `cat | grep -q`: grep stops at the first hit, and with pipefail a cat
+    # that is still writing then turns the hit into a refusal.
+    grep -qsE '^[^#]*name:[[:space:]]*cozylobe' "$ALICE_ROOT"/config/plugins*.yaml && return 0
     [ "${ALICE_DROP_PLUGINS:-0}" = 1 ] && return 0
     die "the running Alice has the cozylobe plugin, but no plugin manifest here lists it, so a new image would lose it. Copy config/plugins.local.yaml.example to config/plugins.local.yaml, or set ALICE_DROP_PLUGINS=1 to go without."
 }
