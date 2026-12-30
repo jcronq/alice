@@ -216,8 +216,9 @@ agent's account, not as a reply, with an attachment, or edited. "Just us" and "s
 | her event log, `speaking.log` | what she wrote, tools with input and result | which tools and when, no words |
 | working status and trace in the console | tools with file names and search words | only that she is working |
 | logs of note search and note reading, "last read" in the notes | searches aren't possible | nothing |
-| `inner/notes/`, the vault, soul pages, console messages of hers | what she notes | a text with six words in a row of something she looked up or said in private is refused, and any change to a soul page |
-| a job she starts | its description | "something from a phone call"; it ends in a careful turn |
+| `inner/notes/`, the vault, the event log, her list of tasks | what she notes | nothing, unless you ask her to note that very thing: [below](#nothing-of-it-is-noted) |
+| soul pages, console messages of hers | what she writes there | any change to a soul page is refused, and a message with six words in a row of something she looked up or said in private |
+| a job she starts, its markers in `inner/notes/` and its task | its description | "something from a phone call"; it ends in a careful turn |
 | `talk-*.json`, `minutes.json`, the console's log | times, who, why it ended; if she called, why | the same without why she called, and that private mode went on or off |
 | her session with the model (`~/.claude/projects/`), as with every chat | everything | everything |
 
@@ -226,6 +227,37 @@ The minutes, and what she writes after you have hung up, go only into your own S
 A sentence in which private mode ends, "… oh, hello Sam", counts as private, and so does what she answers to it: nobody knows
 where in it the private part was over. A turn of hers on something you said before somebody came in is careful, but her event log
 and the working status get no words of it either.
+
+#### Nothing of it is noted
+
+Code sees to it (`src/alice_speaking/private_notes.py`), whatever the words: what you say, what she says, and what she makes of it.
+
+| Refused | How it is recognised |
+|---|---|
+| a note, and the directive for thinking | `append_note`, `write_directive` |
+| a file of the vault, `memory/`, `inner/notes`, `thoughts`, `surface`, `tasks`, a `.md` directly in the mind, Claude Code's own memory folder | the path, with every file tool, and in a shell command that writes |
+| a meal, a workout, a weight, a reminder, any other event | the skill for it, `event-log`, `events.jsonl`, a line added to a Google sheet |
+| a task under a name of hers | `task create` |
+
+In these turns:
+
+- on the call, from the first word to the last, also after somebody has come in;
+- in a copy of her session made for the call ([talk_session.md](talk_session.md)), its first page and its record included, and when that record comes into her own session;
+- after you have hung up, and in the minutes;
+- when a job begun there is done. The job itself runs as always, but may not write any of this either; it reports instead;
+- the first time your conversation goes quiet afterwards, when she is asked what is left to note;
+- in a private [text conversation](text_talk.md), and in Fireside mode on the page.
+
+If a message of yours about something else brings the record along, notes are free in that turn, but not one with six words in a row of what was said.
+
+**If you want something noted, say so.** `append_note` then takes it, with `asked_to_note: true` and as `reason` the sentence you asked with.
+Code checks that you said that sentence. Whether it was a request, and that nothing else is in the note, is up to her. The note is `personal`: only you. A meal or a
+reminder goes the same way, and the memory worker files it. If she thinks that something should be kept, she can ask you, and "yes" is enough.
+
+The event log says `private_note_refused` or `private_note_asked_for` and the kind ("meal"), never the text.
+
+A shell command is judged by its looks, so a script that writes a note isn't recognised. After a restart of the daemon she must be asked again, because the sentences
+are kept in memory only, and a call that had become careful before the restart is an ordinary careful one. Claude Code's own hook writes a task for every job under its real name; the name is taken out about a second later.
 
 #### You see the whole private call
 
@@ -255,7 +287,7 @@ A call from before this can be put there by hand: `scripts/import_private_call.p
 **What isn't certain.** Alice herself still knows what was private when the call is careful
 again. Code takes out sentences that copy it (six words in a row, compared in memory only, so a
 restart of her daemon forgets it). Against saying it in other words, or writing it into a
-note or a summary of her session, there is only what she is told. If she answers without the
+summary of her session, there is only what she is told. If she answers without the
 quick one, not even copies are taken out, because her words are spoken as she writes them.
 The quick one can't give anything away: it doesn't have it any more. Earbuds leak sound, and a phone can
 change over to its loudspeaker; nobody here can tell.

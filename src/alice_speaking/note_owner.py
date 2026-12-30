@@ -32,9 +32,11 @@ _EDITS = {"Edit": "file_path", "mcp__alice__edit_file": "path"}
 
 class NoteOwners:
     def __init__(self) -> None:
-        self._expected: Optional[tuple[str, NoteFields, Optional[Channel]]] = None
+        self._expected: Optional[tuple[str, NoteFields, Optional[Channel], bool]] = None
         self._now: Optional[NoteFields] = None
         self._channel: Optional[Channel] = None
+        #: The turn is told of something private, so it may note nothing (:mod:`.private_notes`).
+        self.private = False
         #: Who has spoken on a channel since its last flush.
         self._spoke: dict[Channel, NoteFields] = {}
 
@@ -44,19 +46,20 @@ class NoteOwners:
         other._spoke = self._spoke
         return other
 
-    def expect(self, turn_id: str, fields: NoteFields, channel: Optional[Channel] = None) -> None:
-        self._expected = (turn_id, fields, channel)
+    def expect(self, turn_id: str, fields: NoteFields, channel: Optional[Channel] = None, private: bool = False) -> None:
+        self._expected = (turn_id, fields, channel, private)
 
     def begin(self, turn_id: str) -> None:
         expected, self._expected = self._expected, None
         if expected is None or expected[0] != turn_id:
-            self._now, self._channel = NOBODY_KNOWS, None
+            self._now, self._channel, self.private = NOBODY_KNOWS, None, False
             return
-        _, self._now, self._channel = expected
+        _, self._now, self._channel, self.private = expected
         self._remember(self._now)
 
     def end(self) -> None:
         self._now = self._channel = None
+        self.private = False
 
     def now(self) -> NoteFields:
         return self._now or NOBODY_KNOWS
@@ -169,11 +172,13 @@ def _safely(make: Callable[..., NoteFields], *args: Any, **kw: Any) -> NoteField
         return NOBODY_KNOWS
 
 
-def expect(ctx: Any, turn_id: str, who: Any, *args: Any, channel: Optional[Channel] = None, **kw: Any) -> None:
-    """Whose the notes of the coming turn are: the fields, or a function above and its arguments."""
+def expect(ctx: Any, turn_id: str, who: Any, *args: Any, channel: Optional[Channel] = None, private: bool = False,
+           **kw: Any) -> None:
+    """Whose the notes of the coming turn are: the fields, or a function above and its arguments.
+    ``private``: it is told of something private."""
     owners = getattr(ctx, "noted", None)
     if owners is not None:
-        owners.expect(turn_id, who if isinstance(who, NoteFields) else _safely(who, ctx, *args, **kw), channel)
+        owners.expect(turn_id, who if isinstance(who, NoteFields) else _safely(who, ctx, *args, **kw), channel, private)
 
 
 def now(ctx: Any) -> NoteFields:
@@ -183,10 +188,14 @@ def now(ctx: Any) -> NoteFields:
 
 def joined(ctx: Any, events: Iterable[Any], *, alone: bool = False) -> None:
     """These messages have reached the model in the middle of a turn. ``alone``: as in :func:`of_chat`."""
+    from .internal.chat_inject import ChatInject, is_private
+
     owners = getattr(ctx, "noted", None)
     if owners is not None:
         for event in events:
             owners.joins(_safely(_of_joined, ctx, event, alone))
+            if isinstance(event, ChatInject) and is_private(event.surface):
+                owners.private = True
 
 
 def refuse_widening(ctx: Any, tool: str, given: Any, cwd: Optional[str] = None) -> str:

@@ -400,6 +400,8 @@ class Talks:
         view._turn_other = other_people.joined(
             view._turn_other, other_people.for_chat(ctx, thread=thread, status_dir=calls._chat_dir()))
         note_owner.joined(ctx, [event], alone=a.private)
+        if not hidden:
+            calls.private.heard(_dispatch._chat_message(body))
         view.turn_runner.mark_chat_read(at)
         self._d.events.emit("talk_session_joined", handle=talk.handle, surface_id=event.path.name)
         return load_prompt(

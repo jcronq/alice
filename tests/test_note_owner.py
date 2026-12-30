@@ -303,7 +303,7 @@ def test_a_note_written_as_a_file_is_stamped(noting, tool, key):
 # -- what is private stays out ---------------------------------------------------------
 
 
-def test_a_private_call_leaves_no_note_as_before(phone, owner, folder):  # noqa: F811
+def test_a_private_call_leaves_no_note(phone, owner, folder):  # noqa: F811
     seen = {}
 
     async def act(on, _k):
@@ -312,10 +312,11 @@ def test_a_private_call_leaves_no_note_as_before(phone, owner, folder):  # noqa:
         if not await owner._pretooluse_hook({"tool_name": "mcp__alice__append_note", "tool_input": given}, "x", None):
             await note(owner, given["content"])
         seen["none"] = notes_in(owner)
-        # What they said themselves may be noted, today as before. It says no more than whose it is.
-        given = {"content": THEIRS, "tag": "todo"}
+        # What they asked for may be noted. It says no more than whose it is.
+        given = {"content": THEIRS, "tag": "todo", "asked_to_note": True, "reason": THEIRS, "ring": "public"}
         assert not await owner._pretooluse_hook({"tool_name": "mcp__alice__append_note", "tool_input": given}, "x", None)
-        await note(owner, **given)
+        [tool] = [t for t in inner.build(owner.cfg, note_fields=owner.noted.now, private_note=owner._private_note) if t.name == "append_note"]
+        await tool.handler(given)
 
     async def go():
         async with Alone(folder, {"private": True, "real": {"text": THEIRS}}):

@@ -1791,6 +1791,11 @@ def _answered_by_voice(ctx: DaemonContext, answer: CallAnswer) -> bool:
     )
 
 
+def _chat_message(body: str) -> str:
+    """What they said or wrote."""
+    return body.partition("new message:\n")[2].partition("\n\nAttachments")[0] or body.split("\n---", 1)[-1]
+
+
 def _said_in_private(body: str) -> bool:
     """Does this message say no more than that it was said in private?"""
     return body.partition("new message:\n")[2].partition("\n\nAttachments")[0].endswith(SAID)
@@ -1880,6 +1885,9 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     if hung_up:
         hung_up.discreet = SAID in body
     known = (on_call.real or on_call.theirs) if on_call is not None and (private or on_call.discreet) else {}
+    if ((voice_mode == "fireside" or on_call is not None and on_call.unnoted and SAID not in body)
+            and (its := getattr(ctx, "_calls", None)) is not None):
+        its.private.heard(_chat_message(body))     # they may be asking for a note
     prompt = load_prompt(
         "speaking.turn.surface" if on_call is None else "speaking.turn.call_over" if hung_up
         else "speaking.turn.direct" if quick else "speaking.turn.call",
@@ -1916,7 +1924,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     ctx._current_turn_kind = "surface"
     _about_surface(ctx, turn_id, path.name, body)
     if _is_chat_surface(body):
-        note_owner.expect(ctx, turn_id, note_owner.of_chat, body, thread, alone=private)
+        note_owner.expect(ctx, turn_id, note_owner.of_chat, body, thread, alone=private, private=voice_mode == "fireside")
     else:
         note_owner.expect(ctx, turn_id, note_owner.BY_SYSTEM)
     prev_origin = getattr(ctx, "_activity_origin", None)
@@ -2370,7 +2378,7 @@ async def handle_background_task_complete(
         ctx._current_turn_kind = event.channel.transport
     ctx._current_principal_display_name = event.principal_name
     _about(ctx, turn_id, f"job:{event.handle}", started_by=getattr(event, "asked_by", None))
-    note_owner.expect(ctx, turn_id, noted)
+    note_owner.expect(ctx, turn_id, noted, private=private)
     if group_id is not None:
         ctx._current_group_acl = signal_group.GroupTurnACL(
             group_id=group_id, actionable=True, sender_name=event.principal_name, job_report=True
@@ -2645,7 +2653,10 @@ async def handle_idle(ctx: DaemonContext, event: "IdleEvent") -> None:
     error: Optional[str] = None
     prev_kind = ctx._current_turn_kind
     ctx._current_turn_kind = "idle_flush"
-    note_owner.expect(ctx, turn_id, note_owner.of_flush, event)
+    calls = getattr(ctx, "_calls", None)
+    private = calls is not None and calls.private.went_quiet(
+        calls.person(event.transport, event.address), (event.transport, event.address))
+    note_owner.expect(ctx, turn_id, note_owner.of_flush, event, private=private)
     try:
         await ctx._run_turn(
             prompt,

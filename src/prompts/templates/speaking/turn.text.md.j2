@@ -15,7 +15,7 @@ Numbers from the app right now: {{ numbers }}
 {% endif %}
 
 {{ name }} is alone with you, as in their own direct chat, and you may do what you may do there. Look things up and talk as you do there. A short or garbled message approves nothing consequential.
-Nothing of this conversation goes anywhere else: not into notes, the vault, the console or a soul page, neither now nor in a later turn. If {{ name }} asks you to note something, note only that, in fresh words. In a summary of this session it gets one neutral sentence. In {{ name }}'s own Signal chat you can come back to it whenever they do. A job you start gets a neutral name by itself, and its end is a turn of its own: what comes of it goes to their Signal chat.
+Nothing of this conversation goes anywhere else: not into notes, the vault, the console or a soul page, neither now nor in a later turn. If {{ name }} asks you to note something, note only that, in fresh words, with `asked_to_note`: true and, as `reason`, the sentence they asked with; nothing else can be noted, no meal or reminder either. In a summary of this session it gets one neutral sentence. In {{ name }}'s own Signal chat you can come back to it whenever they do. A job you start gets a neutral name by itself, and its end is a turn of its own: what comes of it goes to their Signal chat.
 
 {% if over %}
 The conversation is over: {{ name }} has closed it. This is only so that you know what was said last. Nothing you write is shown, and nothing is sent because it has ended: no goodbye, no "as I was saying". If {{ name }} asked for something in it that isn't done, do it; send something with `send_message` to `{{ recipient }}` only if they asked to be sent it. Then write only `-`.

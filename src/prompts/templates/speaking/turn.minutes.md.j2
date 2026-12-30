@@ -6,7 +6,7 @@ What was said{% if calls > 1 %} on {{ calls }} calls, one soon after the other{%
 {{ transcript }}
 </call>
 {% if private|default(false) %}
-The call was private, or part of it. {% if unread|default(false) %}"(said in private)" stands for words that can't be read here any more; you know from this conversation what it was. {% endif %}The minutes go to their own Signal chat, so it may be in them where it belongs, but nowhere else: not into notes, the vault or the console's chat.
+The call was private, or part of it. {% if unread|default(false) %}"(said in private)" stands for words that can't be read here any more; you know from this conversation what it was. {% endif %}The minutes go to their own Signal chat, so it may be in them where it belongs, but nowhere else: not into notes, the vault or the console's chat. Only if they asked on the call that something be noted, and it isn't yet, does append_note take it, with `asked_to_note`: true and, as `reason`, the sentence they asked with.
 {% endif %}
 
 Write {{ name }} the minutes of {% if calls > 1 %}these calls, one set for all of them,{% else %}this call{% endif %} and send them with `send_message` to `{{ recipient }}`, in one message. {{ name }} was on the phone and reads this on it: something to look things up in later, not a retelling.
