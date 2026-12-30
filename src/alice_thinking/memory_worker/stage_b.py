@@ -101,8 +101,20 @@ CONCEPT_TAGS = frozenset(
         "feedback-self",
         "source",
         "for-thinking",
+        "design-decision",
+        "decision",
+        "research",
+        "observation",
+        "idea",
     }
 )
+
+#: What ``append_note`` writes with a tag nobody listed is filed here, not bounced: she picks the
+#: tag freely, and a bounced note is one nobody finds.
+FALLBACK_CONCEPT = "project"
+
+#: These want somebody to act, so they still come back as a surface.
+_NEEDS_SOMEBODY = frozenset({"pending-verify", "conflict-candidate"})
 
 #: Frontmatter ``tag`` values that drop to a daily one-liner only
 #: (no vault note). CozyLobe motion batches and similar low-signal
@@ -133,6 +145,11 @@ _CONCEPT_FOLDER = {
     "feedback-self": "feedback",
     "source": "sources",
     "for-thinking": "research",
+    "design-decision": "projects",
+    "decision": "projects",
+    "research": "research",
+    "observation": "research",
+    "idea": "research",
 }
 
 #: Body markers that promote a note to a structured event when the
@@ -493,6 +510,11 @@ def _route_concept(fm: dict[str, Any], body: str, filename: str) -> Optional[Rou
         "feedback-self",
         "source",
         "for-thinking",
+        "design-decision",
+        "decision",
+        "research",
+        "observation",
+        "idea",
     ):
         if candidate in intersect:
             return Route(
@@ -504,6 +526,24 @@ def _route_concept(fm: dict[str, Any], body: str, filename: str) -> Optional[Rou
                 },
             )
     return None
+
+
+def _route_free_tag(fm: dict[str, Any], body: str, filename: str) -> Optional[Route]:
+    """Last of all: one of her own notes with a tag of her own making. If it names a page that
+    isn't there, it still comes back: she meant a certain place."""
+    tagset = _frontmatter_tag_set(fm)
+    if fm.get("note_type") != "fleeting" or not tagset or not body.strip() or tagset & _NEEDS_SOMEBODY:
+        return None
+    if _extract_target(fm, body) is not None:
+        return None
+    return Route(
+        "concept",
+        {
+            "concept_tag": FALLBACK_CONCEPT,
+            "folder": _CONCEPT_FOLDER[FALLBACK_CONCEPT],
+            "slug": _slug_from_filename(filename),
+        },
+    )
 
 
 def _route_conflict(fm: dict[str, Any], _body: str, filename: str) -> Optional[Route]:
@@ -562,6 +602,7 @@ def _classify(
         lambda: _route_concept(fm, body, filename),
         lambda: _route_conflict(fm, body, filename),
         lambda: _route_noise(fm, body),
+        lambda: _route_free_tag(fm, body, filename),
     ):
         result = fn()
         if result is not None:
