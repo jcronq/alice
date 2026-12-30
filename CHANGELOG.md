@@ -33,6 +33,8 @@ features, and the first one when an update needs real work from you.
 
 ### What's new
 
+- **A restart no longer swallows background work.** Jobs that were running when Alice restarts were put down as finished, and she didn't know. Now they
+  count as cut off, and right after the restart she is told which ones, with what they had to do, so that she can take them up again.
 - **Meals, workouts, weights and reminders you tell Alice are kept with what you said.** In `memory/events.jsonl` they often had nothing but
   `note_type: fleeting`; the text stood only in the daily. Now an event has the text, the fields you gave (calories, minutes, pounds), whose it is, and the
   time it happened. Older events stay as they are: `scripts/count_empty_events.py` counts them and says how many the dailies could fill again.

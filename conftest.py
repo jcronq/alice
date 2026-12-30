@@ -8,11 +8,14 @@ where there is no Alice. What a test itself asks is watched in ``tests/conftest.
 """
 
 import atexit
+import importlib.util
 import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
+
+import pytest
 
 _MARK = "ALICE_TEST_HOME"
 if _MARK not in os.environ:                    # else one of pytest-xdist's processes: its parent did it
@@ -31,15 +34,24 @@ if _MARK not in os.environ:                    # else one of pytest-xdist's proc
     # Her face, a little screen in the house, whose address is built in.
     os.environ["ALICE_FACE_URL"] = ""
 
-_HERS = ("/home/alice/alice-mind", "/home/alice/.alice-secrets", "/home/alice/.claude", "/state/calls", "/state/text")
-_OPENS = {"open", "os.listdir", "os.scandir", "os.mkdir", "os.remove", "os.rename", "sqlite3.connect"}
+# What is hers can't be opened, called or connected to, from here or from a child process.
+_GUARD = str(Path(__file__).resolve().parent / "tests" / "live_guard")
+if _GUARD not in os.environ.get("PYTHONPATH", "").split(os.pathsep):
+    os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [_GUARD, os.environ.get("PYTHONPATH")]))
+if getattr(sys.modules.get("sitecustomize"), "ROOT", None) is None:       # else this Python loaded it as it started
+    _spec = importlib.util.spec_from_file_location("sitecustomize", _GUARD + "/sitecustomize.py")
+    sys.modules["sitecustomize"] = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(sys.modules["sitecustomize"])
 
 
-def _keep_out(event: str, args: tuple) -> None:
-    if event in _OPENS and args and isinstance(args[0], (str, bytes, os.PathLike)):
-        path = os.fsdecode(args[0])
-        if path.startswith(_HERS):
-            raise PermissionError(13, "a test on the live Alice", path)
-
-
-sys.addaudithook(_keep_out)
+@pytest.fixture(autouse=True)
+def _no_live_state():
+    """A test that tries to touch the running Alice fails, though the attempt was refused and
+    the code took it calmly (``tests/live_guard/sitecustomize.py``)."""
+    tried = sys.modules["sitecustomize"].record()
+    tried.unlink(missing_ok=True)
+    yield
+    if tried.exists():
+        what = sorted(set(tried.read_text().splitlines()))
+        tried.unlink()
+        pytest.fail(f"the test touched the live Alice: {what}", pytrace=False)
