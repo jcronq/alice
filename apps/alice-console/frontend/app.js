@@ -97,7 +97,7 @@
 
   // Tabs a non-owner principal can open (the server enforces the rest).
   // Tasks = their own items only (backend/nav.py scopes it; the tab shows once they have any).
-  const LIMITED_TABS = ["chat", "account", "tasks"];
+  const LIMITED_TABS = ["chat", "account", "tasks", "approve"];
   let meRole = null;
 
   async function loadMe() {
@@ -1953,6 +1953,8 @@
   loadMe();
   const initial = (location.hash || "#chat").slice(1);
   const reviewSlug = window.consoleReviewPath();
-  if (reviewSlug) window.consoleOpenReview(reviewSlug, false);
-  else activateTab(!["review", "page"].includes(initial) && panels.some(p => p.dataset.panel === initial) ? initial : "chat");   // those two need an address of their own
+  const approval = window.consoleApprovals.path();
+  if (approval) window.consoleApprovals.open(approval, false);
+  else if (reviewSlug) window.consoleOpenReview(reviewSlug, false);
+  else activateTab(!["review", "page", "approve"].includes(initial) && panels.some(p => p.dataset.panel === initial) ? initial : "chat");   // those need an address of their own
 })();

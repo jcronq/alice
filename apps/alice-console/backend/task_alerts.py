@@ -46,7 +46,12 @@ TRY_S = 3600.0           # a push service that doesn't answer is asked again for
 APP_FIRST_S = 300.0      # so long the app has it to itself, before the console on the home screen does it
 GONE_KEEP_S = 3600.0     # a task that is missing for less was only away for a moment
 TITLE_CHARS = 90
+YES = "yes-"              # + the request's id: something that needs his yes (approvals.py), in a book of its own
 DOES = {"review": "Have a look and answer.", "ask": "Alice needs an answer from you.", "task": "Something for you to do."}
+
+
+#: The iPhone app knows these: Approve and Decline on the notification, or only Decline because he has to look first.
+CATEGORY = {True: "ALICE_YES", False: "ALICE_LOOK"}
 
 
 @dataclass(frozen=True)
@@ -56,10 +61,12 @@ class Task:
     path: str            # the console's page of it
     news: int = 1
     urgent: bool = False
+    says: str = ""       # instead of the fixed line
+    ask: dict[str, Any] | None = None      # what an answer on the notification itself needs: digest, buttons
 
     @property
     def body(self) -> str:
-        return DOES[self.id.split("-", 1)[0]]
+        return self.says or DOES[self.id.split("-", 1)[0]]
 
 
 def tasks_of(snap: dict, person: str, primary: bool) -> list[Task] | None:
@@ -114,6 +121,7 @@ class Alerts:
     def __init__(self, notifier: push.Notifier, apps: apns.Apns, path: Callable[[], Path], clock: Callable[[], float] = time.time) -> None:
         self.notifier, self.apps, self._path, self.clock = notifier, apps, path, clock
         self._read: tuple[Path, dict[str, dict[str, dict]]] | None = None
+        self._one = asyncio.Lock()
 
     # ─── memory ───
 
@@ -135,15 +143,17 @@ class Alerts:
 
     # ─── what there is ───
 
-    def update(self, user: str, tasks: list[Task]) -> None:
+    def update(self, user: str, tasks: list[Task], *, book: str = "", settle: float = SETTLE_S) -> None:
+        """``book``: a part of what waits that is looked at by itself (:data:`YES`). Nothing in it is ever known from the start."""
         now, everybody = self.clock(), self._all()
-        first = user not in everybody
+        user = book + user
+        first = not book and user not in everybody
         mine = everybody.setdefault(user, {})
         before = json.dumps(mine, sort_keys=True)
         for t in tasks:
             r = mine.get(t.id)
-            due = due_at(now + SETTLE_S, t.urgent)
-            shown = {"title": t.title, "body": t.body, "path": t.path}
+            due = due_at(now + settle, t.urgent)
+            shown = {"title": t.title, "body": t.body, "path": t.path, **({"ask": t.ask} if t.ask else {})}
             if r is None:
                 mine[t.id] = {**shown, "news": t.news, "since": now, "due": 0 if first else due, "seen": first, "done": []}
                 continue
@@ -164,7 +174,7 @@ class Alerts:
 
     def seen(self, user: str, tid: str, news: int) -> None:
         """He has it open, with this much on it."""
-        r = self._all().get(user, {}).get(tid)
+        r = self._all().get((YES if tid.startswith(YES) else "") + user, {}).get(tid)
         if r and not r["seen"] and news >= r["news"]:
             r.update(seen=True, news=news)
             self._save()
@@ -172,9 +182,19 @@ class Alerts:
     # ─── telling ───
 
     def _open(self, user: str) -> dict[str, dict]:
-        return {k: r for k, r in self._all().get(user, {}).items() if "gone" not in r}
+        everybody = self._all()
+        return {k: r for book in (user, YES + user) for k, r in everybody.get(book, {}).items() if "gone" not in r}
+
+    def reached(self, user: str, tid: str) -> bool:
+        """A phone of his has it, or he has opened it."""
+        r = self._open(user).get(tid) or {}
+        return bool(r.get("seen") or r.get("app") or r.get("phone") or r.get("hand"))
 
     async def send(self, user: str) -> None:
+        async with self._one:       # two loops tell (approvals.py has its own), and nobody hears a thing twice
+            await self._send(user)
+
+    async def _send(self, user: str) -> None:
         now, subs = self.clock(), self.notifier.store.for_user(user)
         for tid, r in self._open(user).items():
             if r["seen"] or r["due"] > now or now - r.get("tried", now) > TRY_S:
@@ -187,8 +207,10 @@ class Alerts:
                 if dev["id"] in r["done"] or r.get("phone") or _since(dev) > r["due"] or any(by_chat(s) for s in subs if _is_phone(s)):
                     continue
                 r.setdefault("tried", now)
-                if await self.apps.send(dev, {"aps": {"alert": {"title": r["title"], "body": r["body"]}, "sound": "default", "badge": len(self._open(user))},
-                                              "id": tid, "path": r["path"]}, collapse=push.TASK_TAG + tid):
+                ask = r.get("ask")
+                if await self.apps.send(dev, {"aps": {"alert": {"title": r["title"], "body": r["body"]}, "sound": "default", "badge": len(self._open(user)),
+                                                      **({"category": CATEGORY[bool(ask["buttons"])]} if ask else {})},
+                                              "id": tid, "path": r["path"], **({"digest": ask["digest"]} if ask else {})}, collapse=push.TASK_TAG + tid):
                     r["done"].append(dev["id"])
                     r["app"] = True
                 self._save()
@@ -203,12 +225,14 @@ class Alerts:
                     r.setdefault("tried", now)
                     status = await self.notifier.deliver(sub, {
                         "title": r["title"], "body": r["body"], "tag": push.TASK_TAG + tid, "msg_id": "",
-                        "url": r["path"], "badge": len(self._open(user))})
+                        "url": r["path"], "badge": len(self._open(user)), **({"digest": r["ask"]["digest"]} if r.get("ask") else {})})
                     told = status is not None and 200 <= status < 300
                 if told:
                     r["done"].append(sub["id"])
                     if _is_phone(sub):
                         r["phone"] = True
+                    elif any(x in str(sub.get("label") or "") for x in ("Android", "iPad")):
+                        r["hand"] = True
                 self._save()
         await self._tidy(user)
 
@@ -231,8 +255,8 @@ class Alerts:
             given_up = now - r.get("tried", now) > TRY_S
             return not (r.get("phone") or r.get("app")) and (given_up or not any(_since(s) <= r["due"] for s in phones))
 
-        return {"known": user in self._all(), "badge": len(mine), "alerts": [
-            {"id": k, "title": r["title"], "body": r["body"], "path": r["path"], "at": r["due"], "show": show(r)}
+        return {"known": user in self._all() or YES + user in self._all(), "badge": len(mine), "alerts": [
+            {"id": k, "title": r["title"], "body": r["body"], "path": r["path"], "at": r["due"], "show": show(r), **({"digest": r["ask"]["digest"], "buttons": r["ask"]["buttons"]} if r.get("ask") else {})}
             for k, r in mine.items() if not r["seen"]]}
 
 

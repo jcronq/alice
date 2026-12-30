@@ -3290,6 +3290,20 @@ async def review_page(
     return _app_page(session)
 
 
+@app.get("/approve/{rid}", include_in_schema=False)
+async def approve_page(
+    rid: str,
+    session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> Response:
+    """The app, opened on one thing that needs a yes (frontend/approvals.js)."""
+    if not re.fullmatch(r"[0-9a-f-]{1,40}", rid):
+        raise HTTPException(status_code=404, detail="not found")
+    if not _session_ok(session):
+        return RedirectResponse(url=f"/login?next=/approve/{rid}", status_code=302,
+                                headers={"Cache-Control": "no-store"})
+    return _app_page(session)
+
+
 @app.get("/login", include_in_schema=False)
 async def login_form() -> Response:
     html = versioned_html("login.html")
@@ -3314,6 +3328,11 @@ async def nav_js() -> Response:
 @app.get("/review.js", include_in_schema=False)
 async def review_js() -> Response:
     return FileResponse(FRONTEND_DIR / "review.js", media_type="application/javascript")
+
+
+@app.get("/approvals.js", include_in_schema=False)
+async def approvals_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "approvals.js", media_type="application/javascript")
 
 
 @app.get("/read_aloud.js", include_in_schema=False)
@@ -6844,6 +6863,48 @@ async def _start_task_alerts() -> None:
 async def _stop_task_alerts() -> None:
     if (t := getattr(app.state, "task_alerts", None)) is not None:
         t.cancel()
+
+# What needs somebody's yes (backend/approvals.py, frontend/approvals.js). Off without the folder.
+from . import approvals as _approvals  # noqa: E402
+
+
+def _approvals_dir() -> Path | None:
+    raw = os.environ.get("ALICE_CONSOLE_APPROVALS_DIR", "").strip()
+    return Path(raw).expanduser() if raw else None
+
+
+def _approvals_person(s: dict[str, Any]) -> str:
+    p = _session_principal(s)
+    return "" if p.primary else p.id
+
+
+def _approvals_people() -> dict[str, str]:
+    return {str(_load_auth().get("username") or "") if p.primary else p.id: "" if p.primary else p.id for p in _principals_map().values()}
+
+
+_APPROVALS = _approvals.Approvals(
+    _approvals_dir, lambda: AUTH_FILE.parent,
+    lambda: Path(os.environ.get("ALICE_CONSOLE_APPROVALS_PUB") or HOME / ".config/alice/approvals.pub"))
+app.include_router(_approvals.build_router(require_session, _APPROVALS, _approvals_person, _TASK_ALERTS))
+_NAV_ROUTER.yes = lambda s: _APPROVALS.open_ones(_approvals_person(s))
+
+
+@app.on_event("startup")
+async def _start_approvals() -> None:
+    if _APPROVALS.on:
+        try:
+            _APPROVALS.prepare()
+        except Exception as e:  # noqa: BLE001 — the console works without it, and without a key nothing is ever a yes
+            log.error("approvals: not set up: %s", type(e).__name__)
+            return
+        app.state.approvals = asyncio.create_task(_approvals.watch_loop(_APPROVALS, _TASK_ALERTS, _approvals_people))
+
+
+@app.on_event("shutdown")
+async def _stop_approvals() -> None:
+    if (t := getattr(app.state, "approvals", None)) is not None:
+        t.cancel()
+
 
 # Read aloud: any of these pages as a sound (backend/reading/, frontend/read_aloud.js).
 from .reading import pages as _read_pages, routes as _read_routes  # noqa: E402

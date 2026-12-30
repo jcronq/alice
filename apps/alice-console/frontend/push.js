@@ -122,7 +122,9 @@
     navigator.serviceWorker.addEventListener("message", (e) => {
       if (!e.data || e.data.type !== "alice-push-open") return;
       const review = /^\/review\/([a-z0-9-]+)$/.exec(e.data.url || "");
+      const yes = /^\/approve\/([0-9a-f-]+)$/.exec(e.data.url || "");
       if (review) window.consoleOpenReview(review[1], true);
+      else if (yes) window.consoleApprovals.open(yes[1], true);
       else openChatAt(String(e.data.msg_id || ""));
     });
   }

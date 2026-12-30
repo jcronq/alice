@@ -334,6 +334,14 @@ class SignalRPC:
         if ts is not None and self.note_to_self and _same_account(recipient, self.account):
             self._sent_ts.append(ts)
 
+    async def remote_delete(self, recipient: str, target_timestamp: int) -> None:
+        """Take back a message of ours, for everybody in that chat."""
+        await self._rpc(
+            "remoteDelete",
+            {"account": self.account, "targetTimestamp": int(target_timestamp), **_target_params(recipient, key="recipient")},
+            request_id="take-back",
+        )
+
     async def start_typing(self, recipient: str) -> None:
         """Kick off a 10s typing heartbeat for the recipient."""
         await self.stop_typing(recipient)

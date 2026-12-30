@@ -14,7 +14,7 @@
   const esc = (t) => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const MAX_TOP_PAGES = 4;
   const TITLES = { chat: "Chat", tasks: "Tasks", activity: "Activity", pages: "Pages", about: "About you",
-                   review: "Review", config: "Config", services: "Services", inference: "Inference",
+                   review: "Review", approve: "Needs your yes", config: "Config", services: "Services", inference: "Inference",
                    models: "Models", "model-notes": "Model notes", credentials: "Credentials", account: "Profile", secrets: "Secrets" };
   // Review pages in the menu: so many of each kind at first, then more on request.
   const REVIEWS_SHOWN = 5, REVIEWS_STEP = 20;
@@ -334,11 +334,15 @@
       <span class="review-open">Open</span></a></li>`;
   }
   const noteCard = (n) => `<li class="task-card"><div class="task-main"><div class="task-title">${mdInline(n.title)}</div>${n.detail ? `<div class="task-ctx">${mdInline(n.detail)}</div>` : ""}</div></li>`;
+  let ownTasks = 0;
   function setTasksBadge(n) {
+    ownTasks = n;
+    n += window.consoleApprovals?.count || 0;      // what needs a yes stands on that view, too
     for (const id of ["#tasksBadge", "#tasksBadgeMobile"]) {
       const b = $(id); if (!b) continue; b.hidden = !n; b.textContent = n;
     }
   }
+  document.addEventListener("console-approvals", () => setTasksBadge(ownTasks));
   async function loadTasks() {
     let d;
     try { d = await getJSON("/api/nav/tasks"); }

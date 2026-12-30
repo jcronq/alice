@@ -2033,3 +2033,18 @@ html.in-app.ac-fit-viewport.ac-keyboard-open .app-main { padding-bottom: 0; }
 html.in-app:not(.ac-fit-viewport) { scroll-padding-bottom: 1rem; }
 /* A passkey needs a web address this app is registered for, and alerts need a home-screen page. */
 html.in-app #passkeyAddBtn, html.in-app #notifySection { display: none !important; }
+
+/* ─── What needs a yes (approvals.js) ─── */
+.yes-bar { display: flex; align-items: center; gap: 0.8rem; flex: none; min-height: 52px; padding: 0.45rem 1rem; color: var(--text);
+  background: var(--accent-soft); border-bottom: 1px solid var(--accent-dim); }
+.yes-bar[hidden] { display: none; }
+.yes-bar-text { flex: 1 1 auto; min-width: 0; line-height: 1.35; }
+.yes-bar-text > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yes-bar-text strong { color: var(--accent); font-size: 0.85rem; }
+.yes-bar-go { flex: none; padding: 0.35rem 0.9rem; border-radius: var(--radius); background: var(--accent); color: var(--bg); font-weight: 600; }
+html.in-app .yes-bar { display: none; }   /* the app has it on its own first screen */
+.yes-does h3 { margin-top: 0; }
+.yes-text { margin: 0; padding: 0.7rem 0.9rem; border-left: 3px solid var(--accent-dim); background: var(--bg-elev); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Always in reach, however long the text is. */
+.yes-answer { position: sticky; bottom: 0; margin-top: 1.5rem; padding: 0.7rem 0 0.4rem; background: var(--bg); border-top: 1px solid var(--border); }
+.yes-answer .review-btn { min-height: 52px; }

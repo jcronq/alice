@@ -27,6 +27,8 @@ from .notices import RELEASE_S, Notice, Notices
 
 log = logging.getLogger(__name__)
 
+#: The kind of a request for his yes to a stopped message.
+HELD = "held-message"
 GROUPS, DIRECT, HOUSEHOLD = "groups", "direct", "household"
 #: After this many stops in a turn nothing more goes to that chat.
 MAX_STOPS = 2
@@ -111,6 +113,12 @@ class PrivacyGuard:
         self._news: list[str] = []
         self._notes: deque[str] = deque(maxlen=_NOTES_KEPT)
         self._tasks: set[asyncio.Task] = set()
+        #: Asks him in the app (alice_speaking.approvals); None or off: a notice on Signal, as before.
+        self._approvals: Any = None
+
+    def ask_with(self, approvals: Any) -> None:
+        self._approvals = approvals
+        approvals.when(HELD, self._he_answered, words=self._held_words, before=self._know_the_chat)
 
     def beside(self, daemon: Any) -> "PrivacyGuard":
         """For another turn at the same time: its stops are its own, the notices are the same."""
@@ -512,6 +520,9 @@ class PrivacyGuard:
         elif category == rules.CREDENTIALS and not masked:
             notice.text += "\nThere is a credential in it that I couldn't black out, so the text isn't shown here"
             notice.text += " and a 👍 can't release it." if not watch else "."
+        elif not watch and not secret and await self._ask_him(channel, q.message, files, category):
+            return (f"{self._owner_name() or 'The owner'} sees the message now, word for word, and can let it go out as it is with one tap. "
+                    f"Don't ask about it yourself.\nThe text: {text}")
         else:
             notice.text += f"\n\n{text}"
             if not watch and secret:
@@ -528,6 +539,48 @@ class PrivacyGuard:
         there = await self.notices.tell(notice)
         return (f"{self._owner_name() or 'The owner'} {'has got' if there else 'will get, as soon as Signal takes it,'} "
                 f"this notice:\n«{shown}»" + ("" if text in shown else f"\nThe text (not in the notice): {text}{aside}"))
+
+    # -- his yes, by the common way for that ------------------------------------
+
+    def _held_words(self, payload: dict, text: str, files: list[str]) -> tuple[str, str]:
+        label = self._reader(ChannelRef(str(payload["transport"]), str(payload["address"]), durable=True)).label
+        return "Send the message I held back?", f"It goes to {label}, as it is."
+
+    async def _name_known(self, channel: ChannelRef) -> bool:
+        gid = parse_group_address(channel.address) if channel.transport == "signal" else None
+        knows = getattr(self._d.signal_transport, "knows_group", None)
+        return gid is None or knows is None or await knows(gid)
+
+    async def _know_the_chat(self, request: Any, _state: str, _yes: Any) -> None:
+        await self._name_known(ChannelRef(str(request.payload["transport"]), str(request.payload["address"]), durable=True))
+
+    async def _ask_him(self, channel: ChannelRef, message: str, files: list[str], category: str) -> bool:
+        """False: not that way, so he gets a notice as before."""
+        if self._approvals is None or not self._approvals.on or not await self._name_known(channel):
+            return False
+        reader = self._reader(channel)
+        if reader.scope != GROUPS and not reader.person:
+            return False
+        payload = {"transport": channel.transport, "address": channel.address, "made_at": time.time()}
+        try:
+            title, does = self._held_words(payload, message, files)
+            self._approvals.box.ask(kind=HELD, title=title, does=does, text=message, files=files, payload=payload,
+                                    why=f"I held it back: {_WHY.get(category, 'it says something that may be private')}.",
+                                    minutes=RELEASE_S / 60, night=True)
+        except (ValueError, OSError) as exc:
+            log.warning("privacy check: he couldn't be asked in the app: %s", type(exc).__name__)
+            return False
+        return True
+
+    async def _he_answered(self, request: Any, outcome: str, yes: Any) -> None:
+        channel = ChannelRef(str(request.payload["transport"]), str(request.payload["address"]), durable=True)
+        label, owner = self._reader(channel).label, self._owner_name() or "The owner"
+        if yes is None:
+            said = "said no, so your message to {} stays unsent" if outcome == "declined" else "gave no answer in time, so your stopped message to {} stays unsent"
+            self._news.append(f"{owner} {said.format(label)}.")
+            return
+        await self._release(Notice("", made_at=float(yes.payload["made_at"]), delivered_at=time.time(), transport=channel.transport,
+                                   address=channel.address, message=yes.text, files=list(yes.files), stop=True), once=True)
 
     def take_news(self) -> str:
         """What happened since her last turn, to go before the next prompt."""
@@ -567,7 +620,8 @@ class PrivacyGuard:
     async def _say(self, text: str) -> None:
         await self.notices.tell(Notice(text), wait_s=0)
 
-    async def _release(self, notice: Notice) -> None:
+    async def _release(self, notice: Notice, *, once: bool = False) -> None:
+        """``once``: he has said yes in the app, which can't be used again; he sees there that it was."""
         async with self.notices.lock:
             if notice.closed:
                 return await self._say("That one is already settled.")
@@ -586,13 +640,15 @@ class PrivacyGuard:
                                                  bypass_quiet=True, cleared="released")
             except Exception as exc:  # noqa: BLE001 — he can try again
                 log.warning("privacy check: a released message didn't go out: %s", type(exc).__name__)
-                return await self._say("It didn't go out, Signal didn't take it. You can try again.")
+                return await self._say(f"My message to {label} didn't go out: Signal didn't take it. Ask me to write it again."
+                                       if once else "It didn't go out, Signal didn't take it. You can try again.")
             when = time.strftime("%H:%M", time.localtime(notice.made_at))
             self.notices.close(notice)
         self._log("privacy_released", f"{channel.transport}:{channel.address}", "")
         self._news.append(f"{owner} let the message to {label} that was stopped at {when} go out as it was. "
                           "That holds for this one message only.")
-        await self._say(f"Sent to {label}.")
+        if not once:
+            await self._say(f"Sent to {label}.")
 
     def _ask_her_anew(self, label: str, owner: str) -> None:
         text = (f"{owner} wanted your stopped message to {label} to go out after all, but more than {STALE_AFTER} "

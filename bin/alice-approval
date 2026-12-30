@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# alice-approval ask|state|withdraw|list: ask the owner for a yes (alice-approval --help).
+# The implementation is src/core/approvals_cli.py; docs/components/approvals.md says how it works.
+
+set -u
+
+SRC="$(cd "$(dirname "$(readlink -f "$0")")/../src" && pwd)" || exit 2
+PY="$(command -v python3)" || { echo "[alice-approval] no python3 available" >&2; exit 2; }
+[ -x /opt/alice-venv/bin/python ] && PY=/opt/alice-venv/bin/python     # checking the console's key needs a library
+
+export PYTHONPATH="$SRC${PYTHONPATH:+:$PYTHONPATH}"
+exec "$PY" -m core.approvals_cli "$@"
