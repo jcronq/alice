@@ -1537,11 +1537,11 @@ function useEventStream(dispatch) {
 // ── 6. helpers: markdown, freshness, ages ─────────────────────────
 // Pictures and pages of this site named in a text: an <img> or a link can't send
 // a header, so they get the key in their address. Only this site's own flat
-// names and assets/, never another host.
+// names, assets/ and the full list of surfaces, never another host.
 function keyedFiles(html, key) {
   if (!key) return html;
   return html.replace(
-    /(<(?:img|a)\b[^>]*?\s(?:src|href)=")(\/?(?:assets\/[^"?#:]+|[A-Za-z0-9][A-Za-z0-9_-]*)\.(?:png|jpe?g|gif|webp|md|txt|json))(\?[^"#]*)?(#[^"]*)?"/gi,
+    /(<(?:img|a)\b[^>]*?\s(?:src|href)=")(\/api\/surfaces|\/?(?:assets\/[^"?#:]+|[A-Za-z0-9][A-Za-z0-9_-]*)\.(?:png|jpe?g|gif|webp|md|txt|json))(\?[^"#]*)?(#[^"]*)?"/gi,
     (_, head, file, q, hash) => head + file + (q ? q + "&amp;" : "?") + "k=" + encodeURIComponent(key) + (hash || "") + '"');
 }
 function renderMarkdown(md) {

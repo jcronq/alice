@@ -19,7 +19,7 @@ The walrus sleeps here.
 
 ![one](assets/shed/one.png) ![two](/two.png?v=3) <img alt="three" src="assets/shed/one.png">
 
-[the plan](plan.md#top) and [elsewhere](https://example.com/a.png) and [so](//example.com/b.png)
+[the plan](plan.md#top) and [elsewhere](https://example.com/a.png) and [so](//example.com/b.png) and [full list](/api/surfaces)
 """
 
 
@@ -61,7 +61,7 @@ def test_with_the_link_alice_sends(base, page):
     page.wait_for_function("[...document.querySelectorAll('.md-page img')].filter(i => i.complete && i.naturalWidth === 1).length === 3")
     links = page.eval_on_selector_all(".md-page a", "as => as.map(a => a.getAttribute('href'))")
     q = quote(KEY, safe="")
-    assert links == [f"plan.md?k={q}#top", "https://example.com/a.png", "//example.com/b.png"]
+    assert links == [f"plan.md?k={q}#top", "https://example.com/a.png", "//example.com/b.png", f"/api/surfaces?k={q}"]
     assert KEY not in page.url and q not in page.url and refused == []
 
 
