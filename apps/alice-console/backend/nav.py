@@ -823,4 +823,5 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
         """
         return await get_usage(Path.home())
 
+    r.page, r.about_me, r.model_notes = page, about_me, model_notes  # type: ignore[attr-defined]  # read out (reading/pages.py)
     return r

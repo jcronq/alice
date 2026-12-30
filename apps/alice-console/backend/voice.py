@@ -507,8 +507,9 @@ def render_preview(tts: "TTS", vid: str) -> Path:
 
 
 class KokoroTTS:
-    def __init__(self, voice: str | None = None) -> None:
+    def __init__(self, voice: str | None = None, threads: int = 0) -> None:
         self._voice = voice  # None = follow the live setting (current_voice())
+        self._threads = threads
         self._k = None
         self._lock = threading.Lock()
         self._run = threading.Lock()  # one synth at a time (warm-up previews vs /speak)
@@ -526,7 +527,7 @@ class KokoroTTS:
                         _fetch(url, d / name)
 
                 self._k = Kokoro.from_session(rt.InferenceSession(
-                    str(d / "kokoro-v1.0.onnx"), _cpu(), providers=["CPUExecutionProvider"]), str(d / "voices-v1.0.bin"))
+                    str(d / "kokoro-v1.0.onnx"), _cpu(self._threads), providers=["CPUExecutionProvider"]), str(d / "voices-v1.0.bin"))
         return self._k
 
     def synth(self, text: str, voice: str | None = None) -> bytes:

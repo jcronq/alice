@@ -12,7 +12,10 @@ features, and the first one when an update needs real work from you.
 ### What's new
 
 - **Longer texts stand on their review page, and can be listened to.** A file called `page.txt` (Markdown) is shown
-  on the page itself, and with `read-aloud.mp3` beside it there is a Read aloud button.
+  on the page itself. A sound made by hand, `read-aloud.mp3` beside it, is what its Read aloud button plays.
+- **Read aloud, on any page of the console.** Published pages, review pages with their text and PDF files, what Alice knows about
+  you, and Model notes. She reads in the voice you chose. It starts at the tap, goes back 15 seconds, goes faster, and keeps your
+  place on every device. For PDFs the console's host needs `poppler-utils`. See `docs/components/read_aloud.md`.
 - **A safe way to give Alice a key or password.** In the console, under your picture → Secrets. It goes
   straight into a locked file on your server. It doesn't go through a chat, a log or a model, and Alice is only told
   the name. She uses it with `alice-secret`, which keeps the value out of what a command prints. The files are

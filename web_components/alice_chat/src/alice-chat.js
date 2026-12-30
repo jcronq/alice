@@ -53,6 +53,7 @@
 //   alice-chat-error  detail: {phase, error}
 //   alice-chat-voice  detail: {text}                 a transcript about to be sent
 //   alice-chat-conversation detail: {on, reason?}    conversation mode toggled
+//   alice-chat-speaking detail: {who: "she"|"they"|"nobody"}   her voice; in conversation mode his, too
 //   alice-chat-voice-metrics detail: {total_ms, vad_ms, stt_ms, alice_ms, tts_ms, …}
 //   alice-chat-listen       detail: {kind: "table"|"transcript"|"fireside", on, reason?, game?, label?, names?}
 //   alice-chat-table-verdict detail: {verdict}         table mode's classifier answer
@@ -5552,7 +5553,7 @@ export class AliceChatElement extends HTMLElement {
     if (conv && conv.sounds && conv.unheard.size && conv.tm.alice.state === "speaking") conv.sounds.answerSoon();
     this._speakingNow = true;
     this._stopBtn.hidden = false;
-    if (conv) this._convPaint();
+    if (conv) this._convPaint(); else this._whoSpeaks("she");
     while (this._speakQ.length && gen === this._speakGen) {
       const item = this._speakQ.shift();
       if (conv && !item.check) conv.playing = item;
@@ -5602,6 +5603,7 @@ export class AliceChatElement extends HTMLElement {
     }
     if (gen === this._speakGen) {
       this._speakingNow = false;
+      if (!this._conv) this._whoSpeaks("nobody");
       this._readAloudDone();
       if (this._stopBtn) this._stopBtn.hidden = true;
       if (this._conv) this._convAfterSpeech();
@@ -5655,11 +5657,20 @@ export class AliceChatElement extends HTMLElement {
     }
     const was = this._speakingNow;
     this._speakingNow = false;
+    if (!this._conv) this._whoSpeaks("nobody");
     this._readAloudDone();
     if (this._stopBtn) this._stopBtn.hidden = true;
     if (this._conv) { if (was) this._convAfterSpeech(); }
     else if (this._listen) { if (was) this._lsnAfterSpeech(); }
     else if (this._voiceStatus && !this._rec && !this._voiceBusy) this._setVoiceStatus("");
+  }
+
+  // For whatever else on the page makes a sound (the console's Read aloud).
+  stopSpeaking() { if (this._speakingNow) this._stopSpeaking(); }
+  _whoSpeaks(who) {
+    if (who === (this._whoSpoke || "nobody")) return;
+    this._whoSpoke = who;
+    this._emit("alice-chat-speaking", {who});
   }
 
   // ── conversation mode ──
@@ -6267,6 +6278,7 @@ export class AliceChatElement extends HTMLElement {
     const st = this._convState();
     if (c.state !== "paused") c.state = st;
     this._convBar.dataset.state = st;
+    this._whoSpeaks(st === "speaking" ? "she" : st === "hearing" || st === "pausing" ? "they" : "nobody");
     let label = convLabel(st, {soft: c.unheard.size > 0});
     if (c.note && st === "listening") label += ` · ${c.note}`;
     this._convLabelEl.textContent = label;

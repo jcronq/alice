@@ -3275,6 +3275,11 @@ async def review_js() -> Response:
     return FileResponse(FRONTEND_DIR / "review.js", media_type="application/javascript")
 
 
+@app.get("/read_aloud.js", include_in_schema=False)
+async def read_aloud_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "read_aloud.js", media_type="application/javascript")
+
+
 @app.get("/model_notes.js", include_in_schema=False)
 async def model_notes_js() -> Response:
     return FileResponse(FRONTEND_DIR / "model_notes.js", media_type="application/javascript")
@@ -6675,10 +6680,22 @@ app.include_router(_NAV_ROUTER)
 # Review pages (/review/<slug>): the status site's items and answer endpoint.
 from . import review as _review  # noqa: E402
 
-app.include_router(_review.build_router(
+_REVIEW_ROUTER = _review.build_router(
     require_session, _chat_client, _status_key, _status_file,
     answered=lambda: _NAV_ROUTER.snapshot_cache.update(snap=None),  # the next Tasks read shows it
-))
+)
+app.include_router(_REVIEW_ROUTER)
+
+# Read aloud: any of these pages as a sound (backend/reading/, frontend/read_aloud.js).
+from .reading import pages as _read_pages, routes as _read_routes  # noqa: E402
+
+_READ_ROUTER = _read_routes.build_router(
+    require_session,
+    _read_pages.Pages(_chat_client, _status_key, _NAV_ROUTER.page, _NAV_ROUTER.about_me, _NAV_ROUTER.model_notes, _REVIEW_ROUTER.item),
+    lambda s: _session_principal(s).id,
+)
+app.include_router(_READ_ROUTER)
+app.on_event("shutdown")(_READ_ROUTER.close)
 
 # The swipe-keyboard page (/swipe/), built from its own repository.
 from . import swipe_page as _swipe_page  # noqa: E402

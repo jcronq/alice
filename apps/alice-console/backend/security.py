@@ -253,6 +253,7 @@ PUBLIC_PATHS = frozenset(
         "/app.js",
         "/nav.js",
         "/review.js",
+        "/read_aloud.js",
         "/model_notes.js",   # the code only; the notes are behind /api/nav/
         "/connection.js",
         "/account.js",
