@@ -2187,6 +2187,7 @@ def where_it_came_from(ctx: DaemonContext, event: Any, *, otherwise: Optional[st
     kind, acl = ctx._current_turn_kind, getattr(ctx, "_current_group_acl", None)
     reply_channel, name = ctx._current_reply_channel, ctx._current_principal_display_name
     from_group, ctx._turn_group = getattr(ctx, "_turn_group", None), getattr(event, "from_group", None)
+    looked, ctx._turn_looked_before = getattr(ctx, "_turn_looked_before", False), getattr(event, "looked", False)
     if channel is not None:
         ctx._current_reply_channel = channel
         ctx._current_turn_kind = channel.transport
@@ -2210,7 +2211,7 @@ def where_it_came_from(ctx: DaemonContext, event: Any, *, otherwise: Optional[st
             _retire_mid_turn(ctx)
         ctx._current_reply_channel = reply_channel
         ctx._current_principal_display_name = name
-        ctx._turn_group = from_group
+        ctx._turn_group, ctx._turn_looked_before = from_group, looked
 
 
 def _for_job(event: "BackgroundTaskCompleteEvent") -> Optional[cue_query.CueQuery]:
@@ -2426,7 +2427,7 @@ async def handle_background_task_complete(
             f"it, not a request."
         )
 
-    if group := getattr(event, "from_group", None):
+    if (group := getattr(event, "from_group", None)) and group[1]:
         prompt += (
             f"\n\nThis was asked for in the group {json.dumps(group[2], ensure_ascii=False)}. What belongs to the group goes back there with "
             'hand_over(to="group", text=…), in a few words; what is about them or their home goes to them with send_message.'

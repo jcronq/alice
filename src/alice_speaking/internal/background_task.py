@@ -111,6 +111,8 @@ class BackgroundTaskCompleteEvent:
     #: The group whose member wanted it, when the request came over the wall: transport, address, name,
     #: and "work" or "private" (:mod:`..wall`).
     from_group: Optional[tuple[str, str, str, str]] = None
+    #: Has the job looked into notes or private files, or the turn that began it?
+    looked: bool = False
 
 
 def job_to_json(event: BackgroundTaskCompleteEvent) -> dict[str, Any]:

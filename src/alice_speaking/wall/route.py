@@ -78,7 +78,7 @@ class Router:
     def __init__(self, book: Callable[[], Any], owner_name: Callable[[], str], comparing: Callable[[], bool] = lambda: False) -> None:
         self._get_book, self._owner_name, self._comparing = book, owner_name, comparing
         #: Requests that have no lasting address (a connection, a call from the game), and whose they are.
-        self._open: dict[tuple[str, str], str] = {}
+        self._open: dict[tuple[str, str], tuple[str, str, str]] = {}
 
     @property
     def _book(self) -> Any:
@@ -124,11 +124,11 @@ class Router:
 
     # -- whom a session can write to ----------------------------------------------
 
-    def came_from(self, session: str, transport: str, address: str) -> None:
+    def came_from(self, session: str, transport: str, address: str, way: str, whose: str) -> None:
         if transport == "signal":
             return                      # there everybody is looked up again before each message
         self._open.pop((transport, address), None)
-        self._open[(transport, address)] = session
+        self._open[(transport, address)] = (session, way, whose)
         while len(self._open) > 200:
             self._open.pop(next(iter(self._open)))
 
@@ -138,7 +138,9 @@ class Router:
         group = group_of(transport, address)
         if group:
             return speaker == group_session(transport, group)
-        return self._open.get((transport, address)) == speaker or self.session_for(transport, address).session == speaker
+        # A request without an address of its own: whoever made it is looked up again.
+        session, way, whose = self._open.get((transport, address), ("", transport, address))
+        return (not session or session == speaker) and self.session_for(way, whose).session == speaker
 
 
 def _by_book(book: Any, name: Optional[str], address: str, way: str) -> bool:

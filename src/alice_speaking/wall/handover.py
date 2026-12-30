@@ -142,6 +142,11 @@ class Drafts:
         self._save()
         return True
 
+    def back(self, waiting: Waiting) -> None:
+        """It couldn't be sent."""
+        self._all = [*self.all, waiting]
+        self._save()
+
     # -- their yes --------------------------------------------------------------
 
     def reacted(self, person: str, timestamp: int, emoji: str, removed: bool) -> Optional[Waiting]:

@@ -205,7 +205,7 @@ def main() -> None:
         mind = pathlib.Path(os.environ.get("ALICE_MIND") or pathlib.Path.home() / "alice-mind")
         door = signal_door.Door(mind, signal_door.take_key(), lambda **kw: log.warning("door: %s", json.dumps(kw)))
         if door._key is None:
-            log.error("the Signal door has no key: with the wall on, not even Alice gets a message to anybody else through")
+            log.error("the Signal door has no key: with the wall on, not even the daemon gets a message to anybody else through")
     app = build_app(upstream, log_path, door=door)
     if door is not None and (calls := os.environ.get("SIGNAL_DOOR_CALLS")) and upstream.startswith("unix:"):
         socket_for_calls = signal_door.CallsSocket(door, calls, upstream.removeprefix("unix:"))

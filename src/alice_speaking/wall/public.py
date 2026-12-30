@@ -23,7 +23,7 @@ from kernels.anthropic.kernel import SessionNotFoundError
 from ..outbound_privacy import rules
 from . import harness
 from .handover import HomeRequest
-from .route import Route
+from .route import CLOSED, Route
 from .store import ANSWER, HERS, REACTION, SAID, Kept, Line, Store, as_dict
 
 log = logging.getLogger(__name__)
@@ -34,10 +34,12 @@ LONG = 60_000
 LAST_LINES = 20
 #: What has waited longer, over a restart say, isn't answered any more.
 TOO_OLD_S = 6 * 3600.0
+#: So long until somebody who couldn't be told apart is looked up again.
+LATER_S = 30.0
 NOT_NOW = "Not right now."
 NOT_NOW_EVERY_S = 3600.0
 MAX_REPLY = 4000
-HOME_ADMIN, GUEST, UNKNOWN, OTHER_ALICE = "home admin", "guest", "not known", "another household's Alice"
+HOME_ADMIN, GUEST, UNKNOWN, OTHER_ALICE = "home admin", "guest", "not known", "another household's assistant"
 
 SYSTEM = """You are {agent}, the assistant of a household, talking with people from outside it{where}. You are warm, quick, plain and a little dry. Answer in one to three sentences unless more is wanted.
 
@@ -70,6 +72,7 @@ class Port(Protocol):
     async def home(self, request: HomeRequest) -> None: ...
     async def subjects(self, session: str, line: Line) -> str: ...
     async def ask_subject(self, session: str, line: Line, agent: str, kind: str, text: str) -> str: ...
+    async def fits(self, session: str, line: Line) -> bool: ...
 
 
 class No(RuntimeError):
@@ -172,6 +175,9 @@ class Public:
             except Exception:  # noqa: BLE001 — one message must not stop those after it
                 log.exception("a public session broke off")
                 done = await self._again(session, kept, lines)
+            if done is None:
+                asyncio.get_running_loop().call_later(LATER_S, self._wake, session)
+                return
             if done:
                 self._settled(kept, lines)
 
@@ -192,6 +198,7 @@ class Public:
         if max(x.tries for x in waiting if x.id in ids) < 2:
             return False
         await self.not_now(session, lines[-1])
+        await self._port.over(session, lines[-1], "failed")
         return True
 
     async def not_now(self, session: str, line: Line) -> None:
@@ -203,13 +210,20 @@ class Public:
         except Exception as exc:  # noqa: BLE001
             log.warning("a public session couldn't even say no: %s", type(exc).__name__)
 
-    async def _answer(self, session: str, kept: Kept, lines: list[Line]) -> bool:
+    async def _answer(self, session: str, kept: Kept, lines: list[Line]) -> Optional[bool]:
+        """``None``: nobody can be told apart at the moment. They wait."""
         last = lines[-1]
+        last.for_her = any(x.for_her for x in lines)
         route = self._port.route(last, session)
+        if route.session == CLOSED and time.time() - last.at <= TOO_OLD_S:
+            await self.not_now(session, last)
+            return None
         if route.session != session or time.time() - last.at > TOO_OLD_S:
             self._events.emit("public_dropped", session=session, why="nobody" if route.session != session else "too old")
             await self._port.over(session, last, "dropped")
             return True
+        if last.kind == ANSWER and not await self._port.fits(session, last):
+            last.text = "There is an answer, but somebody has joined since who may not hear it. Say that you can't tell it here."
         turn, began = Turn(session, lines, route, kept), time.monotonic()
         how, result = "failed", None
         await self._port.busy(session, last, last.for_her)
@@ -308,22 +322,31 @@ class Public:
     async def _ask_home(self, turn: Turn, say: str, kind: str) -> None:
         # Asked again now, and only for what they wrote themselves in this turn.
         route = self._port.route(turn.last, turn.session)
-        if not self._is_home(route.who) or turn.last.kind == ANSWER:
+        if any(x.kind != SAID for x in turn.lines):
+            # A thumb goes on your words, not on theirs: it would carry those home as an order.
+            raise No("only what they have written themselves can be handed on. Ask them to say it in words")
+        if not self._is_home(route.who):
             raise No("only a home admin can have something done at home, and this isn't from one. Tell them kindly that you can't")
         if route.who.sure != "sure":
             raise No("it isn't certain enough that it is them. They should write to you directly")
         if turn.asked_home:
             raise No("it has been handed on already")
-        turn.asked_home = True
         transport, address = turn.last.channel
         await self._port.home(HomeRequest(
             asked_by=route.who.id, way=route.who.way, conversation=turn.session, group=(transport, address), label=self._port.label(turn.session),
             text="\n".join(x.text for x in turn.lines if x.text), files=tuple(f for x in turn.lines for f in x.originals),
             kind="private" if kind == "private" else "work", quoted=turn.last.quoted))
-        try:
-            await self._say(turn, say or "On it.")
-        except No:
-            await self._say(turn, "On it.")
+        # It is on its way: whatever happens from here on, it isn't handed on again.
+        turn.asked_home = turn.replied = True
+        self._settled(turn.kept, turn.lines)
+        for sentence in (say, "On it."):
+            try:
+                return await self._say(turn, sentence)
+            except No:
+                continue
+            except Exception as exc:  # noqa: BLE001
+                log.warning("the sentence about a request couldn't be said: %s", type(exc).__name__)
+                return
 
     def _tools(self, turn: Turn, own: Iterable[str], subjects: str) -> list[Any]:
         def does(work: Callable[[dict], Awaitable[str]]) -> Callable[[dict], Awaitable[dict]]:

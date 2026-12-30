@@ -78,5 +78,5 @@ def outside(tool: str, given: Any, is_home: Callable[[str], bool]) -> str:
 
 REFUSED = (
     "Not run: {what} would go to somebody who isn't a home admin, and from here nothing does. Hand over the exact words "
-    "with the tool hand_over(to, text); Public Alice sends them."
+    "with the tool hand_over(to, text); your public self says them."
 )

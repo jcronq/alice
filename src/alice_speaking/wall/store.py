@@ -54,6 +54,8 @@ class Line:
     for_her: bool = True
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     tries: int = 0
+    #: Of an answer: the ring it was made for.
+    ring: str = ""
 
 
 def _write(path: pathlib.Path, text: str) -> None:
@@ -66,10 +68,10 @@ def _write(path: pathlib.Path, text: str) -> None:
 def _lines(path: pathlib.Path) -> list[Line]:
     out = []
     try:
-        rows = path.read_text(encoding="utf-8").splitlines()
+        rows = path.read_text(encoding="utf-8").split("\n")        # not splitlines: some texts hold other line ends
     except OSError:
         return []
-    for row in rows:
+    for row in filter(None, rows):
         try:
             doc = json.loads(row)
             doc["channel"] = tuple(doc.get("channel") or ("", ""))
