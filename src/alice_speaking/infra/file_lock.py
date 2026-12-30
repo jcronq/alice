@@ -1,7 +1,7 @@
 """A file goes to nobody but the owner without his yes to exactly that file (``docs/components/file_lock.md``).
 
 This stands in the Signal door's proxy (:mod:`.signal_outbound_proxy`), the last place before signal-cli, so it doesn't
-matter who sends: the daemon, a job, a script, or somebody who talked Alice into it.
+matter who sends: the daemon, a job, a script, or somebody who talked the model into it.
 
 * A file for anybody else is kept here, in memory, and shown to the owner, alone, with who it is for.
 * His yes is a 👍 on that message, or a yes in answer to it. It is heard on signal-cli's own socket, where nothing we
