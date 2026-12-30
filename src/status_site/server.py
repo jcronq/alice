@@ -14,6 +14,8 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
     GET  /api/item-state                  {slug: {checked, depends_on}} for every tracked item
                                           (frontend uses it to resolve ``depends_on`` across pages)
     GET  /api/chat                        {messages: [...]} — general chat log, no item context
+                                          (shared-key auth: ``?k=`` or an ``X-Status-Key`` header,
+                                          which stays out of a client's log of addresses)
                                           ``?thread=<principal>`` (e.g. ``katie``): that console
                                           principal's own log ``.chat-<principal>.jsonl``;
                                           absent / ``jason`` = the default log. Bad name → 400.
@@ -6625,6 +6627,10 @@ class Handler(BaseHTTPRequestHandler):
                 return p
         return None
 
+    def _has_key(self) -> bool:
+        key = (parse_qs(urlsplit(self.path).query).get("k") or [""])[0] or self.headers.get("X-Status-Key") or ""
+        return _sse_check_key(self.cfg.key, key)
+
     def _get(self, head: bool) -> None:
         path = urlsplit(self.path).path
         if path == "/api/note":
@@ -6706,6 +6712,8 @@ class Handler(BaseHTTPRequestHandler):
             # before calls would run the turn with private notes.
             return self._json(200, {"voice_modes": list(CHAT_VOICE_MODES), "quick": True}, head=head)
         if path == "/api/chat":
+            if not self._has_key():            # before anything that depends on what is there
+                return self._json(403, {"error": "bad key"}, head=head)
             q = parse_qs(urlsplit(self.path).query)
             try:
                 thread = chat_thread((q.get("thread") or [None])[0])
@@ -6881,6 +6889,8 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     return self._json(404, {"error": "not found"}, head=head)
                 items = scan_surfaces(self.cfg.surface_dir)
+                if not self._has_key():        # what somebody wrote in the chat is for nobody else
+                    items = [{**it, "preview": ""} for it in items]
                 newest = max(
                     (float(it["mtime"]) for it in items), default=0.0
                 )

@@ -5192,7 +5192,7 @@ function App() {
     content = h("alice-chat", {
       key: "shared-chat",
       endpoint: "/api/chat/send?k=" + kq,
-      history: "/api/chat",
+      history: "/api/chat?k=" + kq,
       stream: "/api/chat/stream?k=" + kq,
       "instance-id": "status-site",
       // Queued bubbles get "Send now" (jump into the running turn).

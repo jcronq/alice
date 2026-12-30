@@ -91,8 +91,9 @@
         id="aliceChat"
         fit-viewport
         endpoint="/api/chat"
-        history="/api/chat"
-        stream="/api/chat/stream"
+        history="/api/chat?private=1"
+        stream="/api/chat/stream?private=1"
+        private-url="/api/calls/private"
         mutate-url="/api/chat/mutate"
         cancel-url="/api/chat/cancel-queued"
         send-now-url="/api/chat/send-now"
@@ -399,6 +400,15 @@
         <p id="notifyMsg" class="account-msg" hidden></p>
         <ul class="passkey-list" id="notifyDevices"></ul>
       </section>
+      <section id="privateCallsSection" hidden>
+        <h2>Private calls</h2>
+        <p class="muted">What you and Alice said while a call was private. Only you see it, in your own chat. It is kept on this console and nowhere else. If you delete it, “(said in private)” stays in the chat.</p>
+        <ul class="passkey-list" id="privateCallsList"></ul>
+        <div class="account-actions">
+          <button class="btn-link btn-danger" id="privateCallsAllBtn">Delete all</button>
+        </div>
+      </section>
+      <p id="privateCallsMsg" class="account-msg" hidden></p>
       <section>
         <h2>Sessions</h2>
         <p class="muted">Lost a device or think a session leaked? Signs out every other browser and device. This one stays signed in.</p>

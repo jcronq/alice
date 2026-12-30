@@ -130,7 +130,8 @@ class Kept:
                 at = float(row["at"])
             except (ValueError, KeyError, TypeError):
                 continue
-            f.began, f.last = f.began or at, max(f.last, at)
+            if "id" in row or "for" in row:
+                f.began, f.last = f.began or at, max(f.last, at)
             if "id" in row:
                 f.words[str(row["id"])] = str(row.get("text") or "")
             elif "for" in row and isinstance(row.get("real"), dict):
@@ -165,10 +166,10 @@ class Kept:
     def call(self, person: str, call: str) -> "Words":
         return Words(self, person, call)
 
-    def put(self, person: str, call: str, key: str, text: str, by: str) -> None:
+    def put(self, person: str, call: str, key: str, text: str, by: str, *, at: "float | None" = None) -> None:
         """What stands as the marker in the chat row whose ``id`` or ``client_id`` is ``key``."""
         if key and text.strip():
-            self._append(person, call, {"id": key, "by": by, "text": text.strip()})
+            self._append(person, call, {"id": key, "by": by, "text": text.strip(), **({"at": at} if at else {})})
 
     def owe(self, person: str, call: str, key: str, real: dict[str, Any]) -> None:
         """Alice has to hear this when her turn on the message ``key`` begins."""

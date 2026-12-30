@@ -5069,6 +5069,8 @@ async def chat_get(
     limit: int | None = None,
 ) -> Any:
     data = await _chat_get_data(_s, before, limit)
+    if _shows_private(request):
+        _with_words(_s, data.get("messages") or [])
     if request is None:
         return data
     return _revalidated_json(request, data)
@@ -5105,7 +5107,7 @@ async def _chat_get_data(
         except httpx.HTTPError as e:
             return {"messages": [], "error": f"status-site unreachable: {e}"}
         msgs = _sort_messages_chrono(data.get("messages") or [])
-        data["messages"] = _with_words(_s, _thread_rows_for_client(_rewrite_statussite_attachment_urls(msgs), thread))
+        data["messages"] = _thread_rows_for_client(_rewrite_statussite_attachment_urls(msgs), thread)
         return data
     if CHAT_MODE == "podman-exec":
         msgs = _sort_messages_chrono(_chat_podman_read(limit=limit if limit and limit > 0 else 200))
@@ -5121,7 +5123,7 @@ async def _chat_get_data(
     except httpx.HTTPError as e:
         return {"messages": [], "error": f"status-site unreachable: {e}"}
     msgs = _sort_messages_chrono(data.get("messages") or [])
-    data["messages"] = _with_words(_s, _clusters.apply_relabels(_rewrite_statussite_attachment_urls(msgs)))
+    data["messages"] = _clusters.apply_relabels(_rewrite_statussite_attachment_urls(msgs))
     if CHAT_TRACE:
         with contextlib.suppress(Exception):
             data["messages"] = _merge_status_traces(data["messages"])
@@ -6037,6 +6039,7 @@ async def _with_link(upstream: Any, activity: Any = None) -> Any:
 @app.get("/api/chat/stream")
 async def chat_stream(
     _s: dict[str, Any] = Depends(require_session),
+    request: Request = None,  # type: ignore[assignment]  # None: direct calls (tests)
 ) -> StreamingResponse:
     """SSE — status-site proxy on production; in podman-exec mode the live
     chat events (drafts, steps, final rows) from :class:`_ChatHub`.
@@ -6047,7 +6050,7 @@ async def chat_stream(
     A non-default thread never gets status-site's ``/api/events`` (that
     is Jason's whole status page): only its own thread's chat tail.
     """
-    thread = _chat_thread(_s)
+    thread, shows = _chat_thread(_s), _shows_private(request)
     if thread:
         if CHAT_MODE == "podman-exec":
             raise HTTPException(status_code=403, detail=_THREAD_UNAVAILABLE + " on this host")
@@ -6067,7 +6070,8 @@ async def chat_stream(
                         buf += chunk
                         while b"\n\n" in buf:
                             frame, buf = buf.split(b"\n\n", 1)
-                            yield _frame_with_words(_s, _thread_frame_for_client(frame + b"\n\n", thread))
+                            out = _thread_frame_for_client(frame + b"\n\n", thread)
+                            yield _frame_with_words(_s, out) if shows else out
 
         return StreamingResponse(
             _with_link(_with_drafts(thread_gen(), thread), _activity_feed(_s)),
@@ -6122,7 +6126,7 @@ async def chat_stream(
                         frame, buf = buf.split(b"\n\n", 1)
                         out = _chat_relevant_frame(frame + b"\n\n")
                         if out:
-                            yield _frame_with_words(_s, out)
+                            yield _frame_with_words(_s, out) if shows else out
 
     return StreamingResponse(
         _with_link(_with_drafts(_with_status_trace(gen()) if CHAT_TRACE else gen(), None), _activity_feed(_s)),
@@ -6772,6 +6776,14 @@ async def private_calls_delete(request: Request, _s: dict[str, Any] = Depends(re
 def _whose_words(thread: str | None) -> str:
     """Under whose name the words of a private call are kept: as they sign in here."""
     return thread or _principals.primary(_principals_map()).id
+
+
+def _shows_private(request: Request | None) -> bool:
+    """Does this client know that the words of a private call aren't to be read aloud by itself? A page
+    from before that, still open somewhere, would read them out like any new answer: it gets the
+    marker. The phone app reads only answers to what was said in it."""
+    return (request is None or request.query_params.get("private") == "1"
+            or not (request.headers.get("user-agent") or "").startswith("Mozilla/"))
 
 
 def _with_words(s: dict[str, Any], msgs: list[Any]) -> list[Any]:

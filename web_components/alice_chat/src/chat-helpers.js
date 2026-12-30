@@ -834,7 +834,7 @@ export function micUnavailableReason({secure, hasGetUserMedia, hasAudioContext})
 // older than when that voice message went out (history, reloads) never
 // speak; ``slackSec`` absorbs server/browser clock skew.
 export function shouldSpeakRow(row, {speakOn, voiceSentAt, spoken, slackSec = 10} = {}) {
-  if (!speakOn || !voiceSentAt || !row || row.from !== "alice") return false;
+  if (!speakOn || !voiceSentAt || !row || row.from !== "alice" || row.private) return false;
   if (!String(row.text || "").trim()) return false;
   const at = typeof row.at === "number" ? row.at : parseIso(row.at) / 1000;
   if (Number.isFinite(at) && at < voiceSentAt - slackSec) return false;

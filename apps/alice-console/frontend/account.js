@@ -136,6 +136,46 @@
     }
   });
 
+  // ---- private calls (backend/calls/kept.py) ----
+  const pcSection = $("#privateCallsSection");
+  const pcMsg = $("#privateCallsMsg");
+  const whenOf = (s) => new Date(s * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  async function loadPrivateCalls() {
+    let calls;
+    try {
+      const r = await fetch("/api/calls/private", { credentials: "same-origin" });
+      if (!r.ok) return;
+      calls = (await r.json()).calls || [];
+    } catch { return; }
+    pcSection.hidden = !calls.length;
+    $("#privateCallsList").replaceChildren(...calls.map((c) => {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = `${whenOf(c.began)} · ${c.messages} message${c.messages === 1 ? "" : "s"}`;
+      const del = document.createElement("button");
+      del.className = "btn-link btn-danger";
+      del.textContent = "Delete";
+      del.addEventListener("click", () => forgetCalls({ id: c.id }, `Delete what was said in private on the call of ${whenOf(c.began)}? This can't be undone.`));
+      li.append(name, del);
+      return li;
+    }));
+  }
+  async function forgetCalls(which, question) {
+    pcMsg.hidden = true;
+    if (!confirm(question)) return;
+    try {
+      const r = await fetch("/api/calls/private/delete", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(which),
+      });
+      if (r.status === 401) { location.href = "/login"; return; }
+      say(pcMsg, r.ok, r.ok ? "Deleted." : (await r.json().catch(() => ({}))).detail || `failed (${r.status})`);
+    } catch (ex) {
+      say(pcMsg, false, "Network error: " + ex.message);
+    }
+    loadPrivateCalls();
+  }
+  $("#privateCallsAllBtn")?.addEventListener("click", () => forgetCalls({ all: true }, "Delete what was said in private on all your calls? This can't be undone."));
+
   // ---- profile picture (backend/avatar.py) ----
   const avFile = $("#avatarFile");
   const avMsg = $("#avatarMsg");
@@ -368,4 +408,7 @@
 
   document.querySelector('.tab[data-tab="account"]')?.addEventListener("click", loadPasskeys);
   if (document.querySelector('.tab-panel[data-panel="account"]')?.classList.contains("active")) loadPasskeys();
+
+  document.querySelector('.tab[data-tab="account"]')?.addEventListener("click", loadPrivateCalls);
+  if (document.querySelector('.tab-panel[data-panel="account"]')?.classList.contains("active")) loadPrivateCalls();
 })();
