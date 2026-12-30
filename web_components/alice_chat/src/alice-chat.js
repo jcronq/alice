@@ -6351,7 +6351,8 @@ export class AliceChatElement extends HTMLElement {
     if ([...this._log.querySelectorAll(".chat-bubble.alice")].some(el => el._row && String(el._row.id) === id)) return null;
     if (!this._drafts.has(k)) this._newDraft(k, k, true);
     t = this._asSaid(k, text);
-    t.upto = t.next = from;
+    t.next = from;
+    t.upto = Math.max(from, this._drafts.get(k).text.length);      // after End and Undo: what stood there stays
     this._drawSaid(t);
     return t;
   }
@@ -6371,7 +6372,7 @@ export class AliceChatElement extends HTMLElement {
     for (const [k, d] of [...this._drafts]) {
       if (!d.line) continue;
       const t = this._told && this._told.get(k);
-      if (t) t.text = t.text.slice(0, t.upto);
+      if (t) d.text = t.text = t.text.slice(0, t.upto);
       if (t && !t.upto) { this._told.all.delete(k); this._dropDraft(k); } else d.el.removeAttribute("aria-busy");
     }
     if (this._told) this._told.releaseAll();

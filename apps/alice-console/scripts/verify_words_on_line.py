@@ -17,6 +17,7 @@ As verify_words_as_spoken.py, which does the same for the page's own engine.
   dropped     the line breaks in the middle and is back → she goes on, no word twice
   calm        "reduce motion" → sentence by sentence
   draft       she writes it as a draft first → held back like a stored message
+  undo        he ends it in the middle and takes that back → she goes on in the same message
   greeting    what isn't in the chat ("Hey there.") leaves nothing there
 
     python3 apps/alice-console/scripts/verify_words_on_line.py --out /tmp/words-line [--cases a,b-phone]
@@ -41,7 +42,7 @@ import verify_local_backends as vlb  # noqa: E402
 import verify_turn_taking as vtt  # noqa: E402
 from verify_words_as_spoken import ANSWER, ONE, SEEN, THREE, TWO, WATCH, tones  # noqa: E402
 
-CASES = ["offset", "first", "over", "after-all", "tap", "fails", "stuck", "unsaid", "dropped", "calm", "greeting", "draft"]
+CASES = ["offset", "first", "over", "after-all", "tap", "fails", "stuck", "unsaid", "dropped", "calm", "greeting", "draft", "undo"]
 PIECES = [ONE.rstrip(), " " + TWO.rstrip(), " " + THREE]
 RATE = 24000
 FAILS: list[str] = []
@@ -274,6 +275,24 @@ async def case(p, base: str, out: Path, run: str, wav: Path, rows: list) -> None
             want(run, await shown() == there, f"it went on by itself: {await shown()!r}")
             await chat.locator(".conv-end").click()
             await whole(3)
+    elif name == "undo":
+        await server.piece(PIECES[0], f"r-{run}")
+        half = asyncio.create_task(server.piece(PIECES[1], f"r-{run}", upto=2.0))
+        await until(lambda: words(12), "the second piece")
+        await chat.locator(".conv-end").click()
+        await half
+        there = await shown()
+        want(run, 12 <= len(there.split()) < 20, f"after End there is {there!r}")
+        await chat.locator(".conv-undo").click()
+        for _ in range(100):
+            if server.got[-1] == {"type": "interrupted", "on": False}:
+                break
+            await page.wait_for_timeout(50)
+        want(run, await shown() == there, f"words vanished: {await shown()!r}")
+        await server.piece(PIECES[1], f"r-{run}", n=2)
+        await server.piece(PIECES[2], f"r-{run}")
+        store()
+        await whole()
     elif name == "draft":
         for n in range(20, len(ANSWER) + 20, 20):
             vtt.DRAFTS.append({"type": "chat.draft", "turn_id": f"t-{run}", "reply_index": 0, "text": ANSWER[:n]})

@@ -48,7 +48,7 @@ If the count isn't the number of words, or there is none (an older console), all
 | `AliceCore/AsSaid.swift` in jcronq/alice-ios | the same for the app. **A change to one belongs into the other** |
 | `backend/word_times.py`, `calls/answer.py` | the times; which part of the answer goes with which sound |
 | `scripts/verify_words_as_spoken.py` | a browser with sound that is really played: the offset between each word and its tone, being stopped, failing, stuck |
-| `scripts/verify_words_on_line.py` | the same on the server's engine, and more: he talks over her, she goes on after all, the line breaks |
+| `scripts/verify_words_on_line.py` | the same on the server's engine, and more: he talks over her, she goes on after all, the line breaks, End and Undo |
 
 Measured there on 2026-12-30 (Chromium, 31 words, one tone each): a word comes at most 28 ms before or after its tone, as a phone-sized page and as a large one.
 On the server's engine: 18 ms, both sizes.
