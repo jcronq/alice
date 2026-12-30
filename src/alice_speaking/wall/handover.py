@@ -80,6 +80,9 @@ class Waiting:
     shown_to: str = ""
     at: float = field(default_factory=time.time)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    #: It answers a guest's question (:mod:`.asking`): which, and the ring the answer gets.
+    question: str = ""
+    ring: str = ""
 
 
 class Drafts:
@@ -130,7 +133,7 @@ class Drafts:
 
     def add(self, waiting: Waiting) -> None:
         """A new draft for the same place takes the place of the old one."""
-        same = [w for w in self.all if w.why == waiting.why == "draft" and (w.over.asked_by, w.over.to) == (waiting.over.asked_by, waiting.over.to)]
+        same = [w for w in self.all if w.why == waiting.why == "draft" and w.question == waiting.question and (w.over.asked_by, w.over.to) == (waiting.over.asked_by, waiting.over.to)]
         self._all = [*(w for w in self.all if w not in same), waiting]
         self._save()
 

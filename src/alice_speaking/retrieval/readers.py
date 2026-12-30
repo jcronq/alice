@@ -23,6 +23,7 @@ import pathlib
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
+from core import passages
 from core.note_fields import NoteFields, UNKNOWN, checked_ring, line_fields, rings, whose
 from indexer.yaml_lite import split_frontmatter
 
@@ -105,6 +106,8 @@ class Sight:
     def text(self, path: pathlib.PurePath, text: str, *, blank: bool = False) -> str:
         """The text of this file without the lines that aren't for them. ``blank``: an empty line stays for each."""
         daily = "dailies" in path.parts
+        if self.readers and not daily and passages.KIND in text:
+            text = self._passages(text, blank)
         if not self.readers or not (daily or path.name == "events.jsonl"):
             return text
         out = []
@@ -116,6 +119,14 @@ class Sight:
                 out.append("")
         return "\n".join(out)
 
+    def _passages(self, text: str, blank: bool) -> str:
+        """Without the marked passages (:mod:`core.passages`) that aren't for them. What has no mark goes by its page, as ever."""
+        lines: list[str | None] = list(text.split("\n"))
+        for p in passages.read(text):
+            if p.marked and not p.broken and not self.may(p.fields):
+                lines[p.first - 1:p.last] = [("" if blank else None)] * (p.last - p.first + 1)
+        return "\n".join(x for x in lines if x is not None)
+
     def left_out(self) -> str:
         """For her, not for them. "" if nothing was."""
         n = self.withheld
@@ -124,6 +135,13 @@ class Sight:
         several = len(self.readers) > 1 or ANYBODY in self.readers
         what = ("isn't" if n == 1 else "aren't") + " for everybody here" if several else ("is" if n == 1 else "are") + " somebody else's"
         return f"({n} {'note' if n == 1 else 'notes'} {what}. Only for you to know: don't mention it.)"
+
+
+class ForAGuestsQuestion(Sight):
+    """While she looks for something to tell a guest: nobody's personal things, and nothing that is between her and somebody."""
+
+    def may(self, fields: NoteFields | None) -> bool:
+        return fields is None or not fields.personal
 
 
 def closed() -> Sight:

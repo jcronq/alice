@@ -35,7 +35,7 @@ from .store import Kept
 SERVER = "public"
 #: Of the harness's own. ToolSearch only finds what is on the list.
 BUILT_IN = ("Read", "WebSearch")
-OWN = ("reply", "react", "ask_home", "ask_subject_agent")
+OWN = ("reply", "react", "ask_home", "ask_subject_agent", "look_up", "look_in_chat", "find_out")
 ALLOWED = frozenset((*BUILT_IN, "ToolSearch", *(f"mcp__{SERVER}__{n}" for n in OWN)))
 MAX_S = 300
 CLAUDE, PI = "claude-code", "pi-mono"

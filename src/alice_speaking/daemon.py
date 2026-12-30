@@ -951,6 +951,8 @@ class SpeakingDaemon:
         self._registry.register_internal(self._text_talks)
         # Copies of the session for finished jobs and thoughts (off by default).
         self._fork: Optional[session_fork_module.Fork] = None
+        #: In a copy of her: the question of a guest it is there for (:mod:`.wall.asking`).
+        self._guest_question: Any = None
         self.forks = session_fork_module.Forks(self, cfg.state_dir / "session-forks")
         self._registry.register_internal(self.forks)
         self.talks = talk_session_module.Talks(self)
@@ -1403,6 +1405,8 @@ class SpeakingDaemon:
 
     def _sight(self) -> readers_module.Sight:
         """What of the notes they may be shown."""
+        if getattr(self, "_guest_question", None) is not None:
+            return readers_module.ForAGuestsQuestion((readers_module.ANYBODY,))
         name = getattr(getattr(getattr(self, "_personae", None), "user", None), "name", "")
         owner = signal_group_module.owner_principal_id(self.address_book, name) or readers_module.OWNER_WITHOUT_ID
         return readers_module.Sight(
@@ -2790,6 +2794,8 @@ class SpeakingDaemon:
                 }
             }
         refusal = _refuse_exit(self, tool_name, input_data.get("tool_input"))
+        if getattr(self, "_guest_question", None) is not None and tool_name not in wall_module.asking.ALLOWED:
+            refusal = "This doesn't work here: search the notes, then call answer_guest."
         wall = getattr(self, "wall", None)
         if not refusal and wall is not None:
             refusal = wall.refuse_tool(tool_name, input_data.get("tool_input"), cwd=input_data.get("cwd"), daemon=self)
