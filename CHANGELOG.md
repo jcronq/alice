@@ -11,6 +11,8 @@ features, and the first one when an update needs real work from you.
 
 ### What's new
 
+- **Longer texts stand on their review page, and can be listened to.** A file called `page.txt` (Markdown) is shown
+  on the page itself, and with `read-aloud.mp3` beside it there is a Read aloud button.
 - **A safe way to give Alice a key or password.** In the console, under your picture → Secrets. It goes
   straight into a locked file on your server. It doesn't go through a chat, a log or a model, and Alice is only told
   the name. She uses it with `alice-secret`, which keeps the value out of what a command prints. The files are

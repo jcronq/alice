@@ -1691,6 +1691,7 @@ a.menu-item { text-decoration: none; }
 .review-file { margin: 0 0 1.2rem; }
 .review-file blockquote { margin: 0.2rem 0 0.4rem; padding-left: 0.7rem; border-left: 3px solid var(--border); color: var(--text-muted); white-space: pre-line; }
 .review-file audio { display: block; width: 100%; height: 44px; }
+.review-read { display: grid; gap: 0.5rem; justify-items: start; }
 .review-file img, .review-file video { display: block; max-width: 100%; height: auto; border-radius: var(--radius); }
 .review-file img { cursor: zoom-in; }
 .review-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.5rem 1.1rem;

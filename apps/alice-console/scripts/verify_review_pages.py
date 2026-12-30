@@ -18,6 +18,8 @@ Checks, per viewport:
               be changed and survive a reload, kept ones play one after another,
               he can send early and the rest goes out as "not judged"; sound,
               picture and document in one list.
+  text        a text called page.txt stands on the page, with a button that
+              reads read-aloud.mp3 out; scripts in the text don't run.
   links       a home-network link in the chat and the row on Tasks open the
               page here, Back returns; a home-only address elsewhere is marked.
 
@@ -123,6 +125,13 @@ def seed(tmp: Path, item: Path | None):
             "title": "One by one", "summary": "Six short hums, a picture and a text. Say for each what you think of it.",
             "ask": "Tap a verdict for each.", "approve_does": "Your verdicts are sent.",
             "files": [{"path": str(tmp / "each.txt")}, *({"path": str(tmp / e["file"])} for e in each)]}, new=True)
+    (tmp / "page.txt").write_text("# The plan\n\nOne **bold** word.\n\n| Ring | Who |\n|---|---|\n| Home | all |\n\n<script>window.bad = 1</script><img src=x onerror='window.bad=1'>\n")
+    shutil.copy(tmp / "line0.wav", tmp / "read-aloud.mp3")
+    for tag, *_ in VIEWPORTS:
+        review_items.save(cfg.status_dir, f"text-{tag}", {
+            "title": "A plan to read", "summary": "A longer text. You can read it here, or listen to it instead.",
+            "ask": "Is that right?", "approve_does": "It is done like this.",
+            "files": [{"path": str(tmp / "page.txt")}, {"path": str(tmp / "read-aloud.mp3")}]}, new=True)
     if item:
         shutil.copytree(item, cfg.status_dir / "review-items" / item.name)
     (cfg.status_dir / ".chat.jsonl").write_text("".join(json.dumps(
@@ -185,6 +194,23 @@ async def run(base: str, cfg, out: Path, item: str) -> None:
             check("home network only" in await page.locator('[data-testid="review-link"]').evaluate("a => getComputedStyle(a, '::after').content"), f"{tag}: a home-only link is marked")
             check(await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{tag}: no sideways scroll")
             await whole_page(page, out / f"{tag}-review.png")
+
+            text_page = await ctx.new_page()
+            await text_page.goto(f"{base}/review/text-{tag}")
+            await text_page.wait_for_selector('[data-testid="review-text"] td')
+            check(await text_page.inner_text('[data-testid="review-text"] h1') == "The plan" and await text_page.locator("#review-files > *").count() == 0,
+                  f"{tag}: the text stands on the page, not as a file to open")
+            check(await text_page.evaluate("window.bad === undefined"), f"{tag}: nothing in the text runs")
+            check(await text_page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{tag}: the text makes no sideways scroll")
+            read = text_page.locator('[data-testid="review-read"]')
+            await read.click()
+            await text_page.wait_for_timeout(1500)
+            check(await text_page.locator(".review-read audio").evaluate("a => a.currentTime") > 0.3 and "Pause" in await read.inner_text(), f"{tag}: Read aloud plays")
+            await read.click()
+            await text_page.wait_for_timeout(300)   # the label follows the sound
+            check(await text_page.locator(".review-read audio").evaluate("a => a.paused") and "Go on" in await read.inner_text(), f"{tag}: and pauses, to go on later")
+            await whole_page(text_page, out / f"{tag}-text.png")
+            await text_page.close()
 
             clips = page.locator(".review-file audio")
             got = await clips.nth(0).evaluate(PLAY)
