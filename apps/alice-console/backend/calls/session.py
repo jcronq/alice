@@ -1185,12 +1185,7 @@ class Call:
         sp = Speech(text, kind, turn)
         self._speech.append(sp)
         self._make(sp)
-        if kind == "answer" and not sp.sound and self._turns is not None and self._turns.sounds and not self._speaking:
-            self._spawn(self._soon())
         return sp
-
-    async def _soon(self) -> None:
-        await self._do(await self._turns.ask("soon"))
 
     def _make(self, sp: Speech) -> Speech:
         sound = self._phrases.sound(sp.text)

@@ -83,9 +83,8 @@ take her out of group chats. Alice on Claude was not affected.
   on the call, and speaks of an unknown voice only when she has heard enough of it. Say "learn
   my voice" on a call and she learns how you sound on the phone; delete it under Config →
   Voice. None of it changes what she may say on a call.
-- **Small listening sounds, as an experiment.** In the console's conversation mode she can make a
-  quiet "mm-hm" while you talk, a "hm" or a breath before she answers, and now and then an "oh" at
-  good news. They are real people's
+- **Small listening sounds, as an experiment.** In the console's conversation mode and on calls she
+  can make a small "mm-hm" once in a while, when you tell something long. They are real people's
   sounds in the colour of her voice. Off unless you switch it on for somebody
   (`docs/components/listening_sounds.md`).
 - **She stops when you speak.** On a call and in conversation mode your first real word
