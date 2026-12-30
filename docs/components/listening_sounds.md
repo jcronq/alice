@@ -153,6 +153,24 @@ liked, has nearly as much, and a prediction of his verdicts from measurements wa
 the loudest moment for the three that are played. Louder files make it louder, so the last 32 ms have nothing over 1.5 kHz now
 (`soft_end`); the rest is what he heard and kept.
 
+Where clicks came from, in the sounds he rejected with a remark, looked up step by step from the original:
+
+| remark | file | what is there | from |
+|---|---|---|---|
+| "Click" | mm-1 | a burst 30 ms before the end, 22 dB under the loudest | the converter, out of noise after the voice in the recording |
+| "clicking" at the end | oh-3 | a burst 26 ms before the end, 40 dB under, and one before the voice | the same |
+| "sounds just at the end" | hm-4 | 0.13 s of noise after the hum | noise in the recording, made louder by fitting the colour |
+| "leak at end" | hm-5 | a scratch 90 ms before the end | the recording |
+| "Click at the end" | an "oh" of her own | hiss at the end | cut too late, into the next word ("that's") |
+| "Click" | mm-5 | a burst over 5 kHz near the beginning | the recording; whether he meant it isn't known |
+| "Click at the end" | mm-6 | nothing that stands out | not found |
+| "scratchy sounds in background" | mm-hm-7 | noise all through | the recording |
+
+And a fault in the make script: a recording was cut while the voice still sounded, with silence put
+behind it, which is a jump. It made the small clicks in mm-2, mm-7, hm-6 and, among the rejected ones,
+mm-8 and hm-7. The script fades the cut now. Every file ends at zero, so none makes a jump when it is over.
+That he heard these faults as the clicks is likely, not proven: mm-4, hm-6 and mm-2 had a click, too, and he kept them.
+
 The numbers further down were measured on the sets of their time, with the files that are gone.
 
 The first set was made out of her own voice: a hum of Kokoro's, stretched and given a melody, and

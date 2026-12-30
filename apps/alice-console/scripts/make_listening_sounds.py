@@ -69,8 +69,8 @@ def level(x: np.ndarray) -> float:
     return float(10 * np.log10(e[e > e.max() * .03].mean() + 1e-12))
 
 
-def fade(x: np.ndarray, a: float, b: float) -> np.ndarray:
-    x, n, m = x.copy(), int(a * RATE), int(b * RATE)
+def fade(x: np.ndarray, a: float, b: float, sr: int = RATE) -> np.ndarray:
+    x, n, m = x.copy(), int(a * sr), int(b * sr)
     x[:n] *= np.sin(np.linspace(0, np.pi / 2, n)) ** 2
     x[len(x) - m:] *= np.cos(np.linspace(0, np.pi / 2, m)) ** 2
     return x
@@ -347,12 +347,12 @@ def main() -> None:
                 c = s["convert"]
                 x = convert(fade(at_rate(x, sr), .015, .015), her.say(REFERENCES[c["reference"]], False, 1.0),
                             up, c["cfg"], c["seed"])
-                x = np.pad(x, int(.03 * RATE))
+                x = np.pad(fade(x, .005, .015), int(.03 * RATE))       # cut while there was sound: a click
                 if s["longer"] != 1:
                     x = melody_moved(x, 1, s["longer"])
                 x = x if oh else coloured(x, her.colour, .8)
             else:
-                x = at_rate(quieter_room(np.pad(x, int(.03 * sr)), 128, .08, 1.6, 1), sr)
+                x = at_rate(quieter_room(np.pad(fade(x, .005, .015, sr), int(.03 * sr)), 128, .08, 1.6, 1), sr)
                 x = coloured(melody_moved(x, up, s["longer"]), her.colour, 1.0)
             x = fade(active(no_rumble(x, 110), 30), .012, .09 if oh else .05)
             if s.get("soft_end"):
