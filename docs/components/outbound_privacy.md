@@ -59,6 +59,9 @@ conversation, or in a turn that was told what was said in one, is never shown (a
 And if such a marker of somebody else's stands in the records, it may be what the message rests on: then what isn't in what he
 knows already is "can't tell", whatever the checker says; house matters are still shown. The marker itself counts as nobody's word.
 
+**Other agents** (a2a) tell no confidences. A message with at least half of its words from what such an agent has said is shown,
+unless 1 speaks against it. What somebody has told her in private isn't freed by an agent having said it as well.
+
 **Copies of her session** (`session_fork.md`, `talk_session.md`): a message is judged by the turn it was written in. What a
 copy has read counts for her main session too, once the copy is over.
 

@@ -65,6 +65,8 @@ class Turn:
     group: bool = False
     #: Notes she has read, in this turn and lately.
     notes: tuple[str, ...] = ()
+    #: It came from another agent, not from a person.
+    peer: bool = False
     #: She knows something in it that was said in private and is written down nowhere.
     hidden: bool = False
 
@@ -79,6 +81,8 @@ class Told:
     theirs: list[frozenset[str]] = field(default_factory=list)
     #: Said, but it isn't known by whom.
     unsure: list[frozenset[str]] = field(default_factory=list)
+    #: Said by or to another agent. A machine tells no confidences; but the owner hasn't heard it.
+    peers: list[frozenset[str]] = field(default_factory=list)
     #: Somebody else, or nobody knows who, has said something in private of which the records only
     #: have the marker (:data:`..call_answer.SAID`). It may be what the message rests on.
     hidden: bool = False
@@ -86,7 +90,7 @@ class Told:
     def add(self, to: list[frozenset[str]], *texts: Any) -> None:
         """The marker is no word of anybody's."""
         text = "\n".join(str(t or "") for t in texts)
-        self.hidden |= SAID in text and to is not self.his
+        self.hidden |= SAID in text and to is not self.his and to is not self.peers
         to.append(words(text.replace(SAID, " ")))
 
 
@@ -122,18 +126,19 @@ def decide(message: str, told: Told, turn: Turn, *, whose: str = "unclear", name
     said = words(message) - names
     need = min(2, _weight(said))
     his = {found for s in told.his if (found := said & s)}
+    peers = {found for s in told.peers if (found := said & s)}
 
-    def news(segments: list[frozenset[str]]) -> int:
-        """How much of what stands in one of them he hasn't heard in one place."""
+    def news(segments: list[frozenset[str]], heard: set[frozenset[str]]) -> int:
+        """How much of what stands in one of them isn't in one place of ``heard``."""
         most = 0
         for s in {found for s in segments if (found := said & s)}:
-            if s not in his:
-                most = max(most, min((_weight(s - h) for h in his), default=_weight(s)))
+            if s not in heard:
+                most = max(most, min((_weight(s - h) for h in heard), default=_weight(s)))
             if most >= need:
                 break
         return most
 
-    private = news(told.theirs)
+    private = news(told.theirs, his)
     if private and private >= need:
         return CONFIDENCE
     if turn.hidden:
@@ -143,13 +148,15 @@ def decide(message: str, told: Told, turn: Turn, *, whose: str = "unclear", name
     known = frozenset().union(*(h for h in his if _weight(h) >= need))
     if turn.others:
         return SHOWN if said and known == said else CONFIDENCE
-    if told.hidden and known != said:
+    # What an agent has said and gets to hear again, or somebody else does, needs no other source.
+    explained = known.union(*(p for p in peers if _weight(p) >= need))
+    if told.hidden and explained != said:
         return UNKNOWN
     if whose == "owner":
         return SHOWN
-    if private or copied or news(told.unsure):
+    if copied or news(told.theirs, his | peers) or news(told.unsure, his | peers):
         return UNKNOWN
-    if turn.his or (said and 2 * _weight(known) >= _weight(said)):
+    if turn.his or (said and 2 * _weight(explained) >= _weight(said)):
         return SHOWN
     return UNKNOWN
 
@@ -233,21 +240,24 @@ def _note_paths(read: Iterable[str], slugs: set[str], mind: pathlib.Path) -> set
 
 
 def gather(turn: Turn, *, chat: Iterable[str], people: Mapping[str, Optional[bool]], turn_log: pathlib.Path,
-           chats: Iterable[tuple[pathlib.Path, bool]], settings: Any, mind: Optional[pathlib.Path]) -> Told:
+           chats: Iterable[tuple[pathlib.Path, bool]], settings: Any, mind: Optional[pathlib.Path],
+           agents: frozenset[str] = frozenset()) -> Told:
     """Read the records; blocking.
 
     ``chat``: what was said in the group the message was for. ``people``: address →
-    is it the owner's (``None``: two people have it). ``chats``: console logs, and
+    is it the owner's (``None``: two people have it). ``agents``: names and addresses of other agents. ``chats``: console logs, and
     whether it is his."""
     told = Told()
     told.his += [words(t) for t in (*chat, *_settings(settings or {}))]
-    here = told.his if turn.group or (turn.his and not turn.others) else told.theirs if turn.others else told.unsure
+    here = (told.his if turn.group or (turn.his and not turn.others) else told.theirs if turn.others
+            else told.peers if turn.peer else told.unsure)
     for t in turn.said:
         told.add(here, t)
     slugs: set[str] = set()
     for row in _rows(turn_log):
-        whose = True if row.get("channel") == "group" else people.get(str(row.get("sender_number") or ""))
-        to = told.unsure if whose is None else told.his if whose else told.theirs
+        sender = str(row.get("sender_number") or "")
+        whose = True if row.get("channel") == "group" else people.get(sender)
+        to = told.peers if sender in agents else told.unsure if whose is None else told.his if whose else told.theirs
         told.add(to, row.get("inbound"), row.get("outbound"))
         slugs |= {str(c["slug"]) for c in row.get("vault_candidates") or () if isinstance(c, dict) and c.get("slug")}
     for path, own in chats:

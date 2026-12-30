@@ -292,12 +292,16 @@ class PrivacyGuard:
         began, now = getattr(self._d, "_turn_began_with", None), getattr(self._d, "_turn_audience", None)
         people = {a.person for a in (began, now) if a is not None and a.kind == "person"}
         people |= {self._turn_is_from(), getattr(getattr(self._d, "_calls", None), "asker", None) or ""} - {""}
+        owner, peer = {self._owner_id()} - {""}, False
         if channel is not None:
             record = self._record(channel)
-            people.add(record.id if record is not None else "somebody unknown")
-        owner = {self._owner_id()} - {""}
+            peer = channel.transport == "a2a" and (record is None or record.id not in owner)
+            if not peer:
+                people.add(record.id if record is not None else "somebody unknown")
+            elif record is not None:
+                people.discard(record.id)
         return sources.Turn(his=bool(owner) and people == owner and began == now, others=bool(people - owner),
-                            said=said, notes=notes, hidden=hidden)
+                            said=said, notes=notes, peer=peer, hidden=hidden)
 
     async def _source(self, turn: sources.Turn, reader: _Reader, q: Question, category: str, verdict: Verdict) -> str:
         """:data:`.sources.SHOWN`, ``CONFIDENCE`` or ``UNKNOWN``. A failure is the last."""
@@ -307,8 +311,10 @@ class PrivacyGuard:
             owner = self._owner_id()
             people: dict[str, Optional[bool]] = {}
             names = {self._agent_name(), self._owner_name()}
-            book = self._d.address_book.all_principals()
+            book, agents = self._d.address_book.all_principals(), {str(getattr(self._d.cfg, "a2a_principal", None) or "a2a")}
             for person in book:
+                if person.channels and all(c.transport == "a2a" for c in person.channels) and not person.acts_on_behalf_of:
+                    agents |= {person.id, *(c.address for c in person.channels)}
                 own = bool(owner) and owner in (person.id, person.acts_on_behalf_of)
                 names |= {person.id, person.display_name}
                 for c in person.channels:
@@ -327,7 +333,8 @@ class PrivacyGuard:
                 told = sources.gather(
                     turn, chat=[x.text for x in q.chat] if reader.scope == GROUPS else [], people=people,
                     turn_log=self._d.turns.path, chats=logs, settings=getattr(self._d.cfg, "speaking", None),
-                    mind=getattr(self._d.cfg, "mind_dir", None))
+                    mind=getattr(self._d.cfg, "mind_dir", None),
+                    agents=frozenset(agents))
                 return sources.decide(text, told, turn, whose=verdict.whose, names=sources.words(" ".join(names)),
                                       house=category == rules.HOME, copied=copied)
 

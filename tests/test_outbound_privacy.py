@@ -1134,3 +1134,51 @@ def test_a_text_stopped_in_a_copy_is_judged_by_the_copys_turn(tmp_path):
         w.privacy.back(view.privacy)
         assert "/x/secret.md" in w.privacy._turn().notes
     run(go())
+
+
+# -- other agents ----------------------------------------------------------------------------------------------
+
+AGENT = "http://10.9.8.7:7878"
+ASKED = "The boiler script fails on the second pump, please look at the retry loop."
+
+
+def _with_agent(w):
+    w.address_book = AddressBook([*w.address_book.all_principals(), PrincipalRecord(
+        "tobias-alice", "Tobias's Alice", [PrincipalChannel("a2a", AGENT, True, True)])])
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("how", ["its own request", "an earlier one"])
+def test_an_agent_that_hears_its_own_words_again(tmp_path, how, known):
+    """Machines tell no confidences. A word that somebody else has used, too, changes nothing."""
+    async def go():
+        w = World(tmp_path, Verdict(True, "private project", "other"), direct="on")
+        _said(w, TOBIAS, "I'm in the kitchen, the pump is loud")
+        name = "tobias-alice" if known else "a2a"
+        if known:
+            _with_agent(w)
+        to = ChannelRef("a2a", AGENT, durable=True)
+        if how == "its own request":
+            to = w._current_reply_channel = ChannelRef("a2a", "895839f7-1bc5", durable=False)
+            w._current_principal_display_name, w._turn_inbound = "Tobias's Alice", [ASKED]
+            w._turn_audience = w._turn_began_with = Audience("public")
+        else:
+            _said(w, name, ASKED)
+        text = "Done: the boiler script's retry loop now waits for the second pump."
+        await w.stop(text, to=to)
+        assert text in w.told[0]
+    run(go())
+
+
+def test_what_a_person_has_told_her_stays_hidden_from_an_agents_turn(tmp_path):
+    async def go():
+        w = World(tmp_path, THEIRS, direct="on")
+        _with_agent(w)
+        _said(w, TOBIAS, "between us: my operation is on Friday, the left knee")
+        w._current_reply_channel = to = ChannelRef("a2a", "895839f7-1bc5", durable=False)
+        w._current_principal_display_name, w._turn_inbound = "Tobias's Alice", ["when is the knee operation?"]
+        await w.stop("His knee operation is on Friday.", to=to)
+        assert "in confidence" in w.told[0] and "knee" not in w.told[0]
+        await w.stop("Imke would like the garden to be watered.", to=to)     # nobody has said that anywhere
+        assert "couldn't tell" in w.told[1]
+    run(go())
