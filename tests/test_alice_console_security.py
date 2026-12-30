@@ -92,7 +92,8 @@ def _flat_routes(routes):
     for r in routes:
         ctx = getattr(r, "effective_route_contexts", None)
         if callable(ctx):
-            yield from ((c.path, set(c.methods or ())) for c in ctx())
+            # A web socket's own path stands only on the route it was made from.
+            yield from ((c.path or getattr(getattr(c, "original_route", None), "path", ""), set(c.methods or ())) for c in ctx())
             continue
         sub = getattr(r, "routes", None)
         if sub and not hasattr(r, "methods"):  # Mount: static bundle

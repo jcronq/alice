@@ -38,7 +38,7 @@ class NoteOwners:
         #: Who has spoken on a channel since its last flush.
         self._spoke: dict[Channel, NoteFields] = {}
 
-    def beside(self) -> "NoteOwners":
+    def beside(self) -> NoteOwners:
         """For a copy of her session: turns of its own, on the same channels."""
         other = NoteOwners()
         other._spoke = self._spoke
