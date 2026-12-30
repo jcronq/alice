@@ -89,6 +89,8 @@ features, and the first one when an update needs real work from you.
 
 ### Fixed
 
+- **A page of the console that is open while you talk with Alice in the phone app stays quiet.** It read her answers out as
+  well, and on an iPhone that took the microphone away from the app. What you write or say on the page itself is read out as before.
 - The same short answer to two people within half a minute ("Good night") reached only the first of them.
 - **Alice's voice says "mm", "mm-hm", "hm", "shh" and "pff" as sounds.** It used to spell them ("em-em"). "5 mm" is
   now "five millimeters", and "hitchhiker" has its long i. If she says another word wrong, you can teach her without a
