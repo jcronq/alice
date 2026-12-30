@@ -9,6 +9,7 @@ Per-package documentation. One file per top-level package under `src/alice_*`. T
 - `listening_sounds.md` — small listening sounds in conversation mode (an experiment, off): when, for whom, what was measured.
 - `say_as.md` — words the voice would say wrong ("mm", "shh", "hitchhiker"): the list, how to add one, how a hum is made; words said two ways ("live", "read").
 - `people.md` — one record for each person: their ways in, ring and roles, the owner (off by default).
+- `passages.md` — the mark on a passage of a vault page that says how far out it may go.
 - `public_alice.md` — a session of their own for each guest and group, walled off from the home admins' one, and the Signal door (off by default).
 - `other_people.md` — what a turn for somebody who isn't the owner may reach (off by default).
 - `note_owner.md` — whose a note is, where it was heard and how far out it may go: the fields, who sets them, how they get into the vault.
