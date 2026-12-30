@@ -12,8 +12,7 @@
 //   {t: "start", at, interrupt, wait, sounds}    first of all: what stops her (TM_INTERRUPTS), and how
 //        long after the last word a finished sentence ends their turn (ms). ``sounds``: her
 //        listening sounds, if they are on: {people, sounds: [{id, kind, ms}]} (listening-sounds.js)
-//   {t: "who", at, speaker}              whose voice their last message was; {t: "soon", at}
-//        her answer is being made into sound. Both only for the listening sounds
+//   {t: "who", at, speaker}              whose voice their last message was, for the listening sounds
 //   {t: "pcm", at, rate, b64, playing, busy, voice, talking, sure}   int16 mono that ended at ``at``;
 //        ``busy``: part of an answer is still to be said; ``voice``: while she speaks, has a
 //        voice that isn't hers just begun (calls/ear.py)? ``talking``: there is one;
@@ -170,7 +169,6 @@ export class CallTurns {
   }
 
   _who({speaker}) { if (this.sounds) this.sounds.who(T.tmSpeakerOf({speaker})); }
-  _soon() { if (this.sounds) this.sounds.answerSoon(); }
 
   _listening(x, ms, playing) {
     const p = this.speaker.playing;

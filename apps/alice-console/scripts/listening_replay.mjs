@@ -4,14 +4,14 @@
 // Real voice detection, turn machine, sounds module, stream session and recogniser
 // (conv_stream_worker.py); only the loudspeaker, the room and Alice's answer are made up.
 //
-//   node listening_replay.mjs --python <venv python> --clips <dir> --mode on|off|pause|oh|trace
-//        [--echo -50] [--guard off] [--noise -70] [--part 0/4] --json out.json
+//   node listening_replay.mjs --python <venv python> --clips <dir> --mode on|off|pause|trace
+//        [--where page|call] [--echo -50] [--guard off] [--noise -70] [--part 0/4] --json out.json
 //
 // <dir>: 16 kHz WAVs and index.json [{k, words: [[word, start_ms, end_ms]]}]. Free recordings
 // only, never anybody's private ones. ``echo``: how loud a hum of hers comes back through the
 // microphone (dBFS, loudest 50 ms; left out: not at all, earbuds). ``off``: no sounds. ``pause``:
 // one in every pause of 400 ms after 1 s of speech (Truong et al. 2010), as a comparison.
-// ``oh``: an "oh" wherever a "hm" would come, good news or not, for the echo of it.
+// ``where``: whose waiting times end his turn, conversation mode's or those of a call (turn_driver.mjs).
 // ``trace``: no sounds, but every
 // pause one could fall into, for choosing the rule. ``guard off``: her hums stay in
 // the transcript. ``noise``: a hiss so loud (dBFS) all along; with ``off`` it shows how much the
@@ -22,17 +22,18 @@ import {createInterface} from "node:readline";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 
+const args = Object.fromEntries(process.argv.slice(2).reduce((a, x, i, arr) => {
+  if (x.startsWith("--")) a.push([x.slice(2), arr[i + 1]]);
+  return a;
+}, []));
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../../../web_components/alice_chat/src");
 const H = await import(join(SRC, "chat-helpers.js"));
 const T = await import(join(SRC, "turn-machine.js"));
 const L = await import(join(SRC, "listening-sounds.js"));
+const C = args.where === "call" ? await import(resolve(HERE, "../backend/calls/turn_driver.mjs")) : null;
 const ASSETS = resolve(HERE, "../assets/listening");
 
-const args = Object.fromEntries(process.argv.slice(2).reduce((a, x, i, arr) => {
-  if (x.startsWith("--")) a.push([x.slice(2), arr[i + 1]]);
-  return a;
-}, []));
 const MODE = args.mode || "on", ECHO = args.echo == null ? null : Number(args.echo);
 const RATE = 16000, FRAME = 683, FRAME_MS = FRAME / RATE * 1000;
 const STT_MS = 165;                // a pass and the way there and back; fixed, so that runs compare
@@ -54,7 +55,8 @@ function seeded(seed) {
 }
 
 // Her sounds as the microphone gets them: 16 kHz, with a small room (0.25 s) behind them.
-const made = JSON.parse(readFileSync(join(ASSETS, "sounds.json"), "utf8")).sounds;
+const used = /^USED = \((.*)\)/m.exec(readFileSync(resolve(HERE, "../backend/listening.py"), "utf8"))[1].match(/[a-z0-9-]+/g);
+const made = JSON.parse(readFileSync(join(ASSETS, "sounds.json"), "utf8")).sounds.filter(s => used.includes(s.id));
 const echoes = new Map();
 {
   const rnd = seeded(5), ir = Array.from({length: RATE / 4 / 8}, (_, i) => (i ? (rnd() - 0.5) * 0.5 : 1) * Math.exp(-i * 8 / (RATE * 0.05)));
@@ -91,18 +93,16 @@ async function replay(k, seed) {
     }})};
   let seen = null;
   const decide = MODE === "trace" ? (v) => {         // every pause whose words are known in time, once
-    if (v.turn === "open" && !v.talking && v.complete && v.pauseMs >= 250 && v.pauseMs <= 1300) {
+    if (v.open && !v.talking && v.complete && v.pauseMs >= 250 && v.pauseMs <= 1300) {
       if (seen !== snd._voiceAt) (out.pauses = out.pauses || []).push({text: v.text, speech: Math.round(v.speechMs), words: v.words, frames: []});
       seen = snd._voiceAt;
       out.pauses.at(-1).frames.push([Math.round(clock + LATENCY_MS), Math.round(v.pauseMs), Math.round(vad.runMs || 0)]);
     }
     return {why: ""};
-  } : MODE === "oh" ? (v) => { const d = L.lsDecide(v); return d.kind === "hm" ? {kind: "oh"} : d; }
-    : MODE !== "pause" ? L.lsDecide : (v) => {
+  } : MODE !== "pause" ? L.lsDecide : (v) => {
     const last = v.played[v.played.length - 1];
-    if (v.turn === "over") return L.lsDecide(v);
-    return v.turn === "open" && !v.talking && v.pauseMs >= 400 && v.pauseMs < 900 && v.speechMs >= 1000 && !(last && v.now - last.at < 1400)
-      ? {kind: "mm-hm"} : {why: ""};
+    return v.open && !v.talking && v.pauseMs >= 400 && v.pauseMs < 900 && v.speechMs >= 1000 && !(last && v.now - last.at < 1400)
+      ? {make: true} : {why: ""};
   };
   const snd = MODE === "off" ? null : new L.ListeningSounds({people: ["him"], sounds: made.map(s => ({...s, url: s.id}))},
     () => context, {now: () => clock, random: seeded(seed), decide, load: async (id) => made.find(s => s.id === id)});
@@ -113,7 +113,7 @@ async function replay(k, seed) {
     snd.who({speaker: "him", confidence: "high"});
     snd._warmSince = -60000;
   }
-  let st = T.tmInit({at: 0, words: true}), vad = H.vadInit(), stream = null, ring = [], seq = 0, talking = false, quietUntil = 0;
+  let st = T.tmInit({at: 0, words: true, ...(C && {windowDefaultMs: T.TM_WINDOW_CONV_MS, wordEndMs: t => C.wordEndMs(t)})}), vad = H.vadInit(), stream = null, ring = [], seq = 0, talking = false, quietUntil = 0;
   const q = [];
   const b64 = (c) => { const a = new Int16Array(c.length); c.forEach((v, i) => { a[i] = Math.max(-1, Math.min(1, v)) * 32767; }); return Buffer.from(a.buffer).toString("base64"); };
   const pass = async (s, chunk) => {
@@ -137,7 +137,6 @@ async function replay(k, seed) {
       await dispatch({type: "tts_started"});
       if (st.alice.state !== "speaking") return;
       talking = true;
-      if (snd) snd.answerSoon();
       q.push({at: clock + MAKE_MS, kind: "answer"});
     } else if (e.do === "stop_tts" && e.why === "barge-in") { out.stops += 1; talking = false; quietUntil = clock + 300; await dispatch({type: "tts_ended"}); }
     else if (e.do === "duck") out.ducks += 1;

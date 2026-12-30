@@ -52,8 +52,7 @@ ON = {"tts_voice": MADE["voice"], "listening_sounds": {"for": ["jason"]}}
 def test_on_for_him_alone(get):
     r = get(ON).json()
     assert r["people"] == ["jason"] and r["module"] == "/shared/alice-chat/listening-sounds.js?v=v1"
-    kinds = {s["kind"] for s in r["sounds"]}
-    assert kinds == {"mm-hm", "mm", "hm", "oh", "breath"}
+    assert {s["id"] for s in r["sounds"]} == set(listening.USED) and {s["kind"] for s in r["sounds"]} == {"mm-hm", "mm"}
     assert get(ON, "katie").json() == {} and get(ON, "").json() == {}
 
 
@@ -74,12 +73,11 @@ def test_only_modes_on_the_list(get, mode):
 
 
 def test_rejected_sounds_stay_out(get):
-    r = get({**ON, "listening_sounds": {"for": ["jason"], "without": ["mm-2", "breath-1"]}}).json()
-    assert not {"mm-2", "breath-1"} & {s["id"] for s in r["sounds"]} and len(r["sounds"]) == sum(
-        m["kind"] in listening.USED for m in MADE["sounds"]) - 2
+    r = get({**ON, "listening_sounds": {"for": ["jason"], "without": ["mm-2", "mm-7"]}}).json()
+    assert not {"mm-2", "mm-7"} & {s["id"] for s in r["sounds"]} and len(r["sounds"]) == len(listening.USED) - 2
 
 
-def test_the_script_can_leave_out_every_oh(get, tmp_path):
+def test_the_script_can_leave_some_out(get, tmp_path):
     """The real script, with an ``ssh`` that runs its commands here, in an empty home."""
     ssh, settings = tmp_path / "bin/ssh", tmp_path / ".config/alice-console/voice.json"
     ssh.parent.mkdir()
@@ -87,12 +85,11 @@ def test_the_script_can_leave_out_every_oh(get, tmp_path):
     ssh.chmod(0o755)
     settings.parent.mkdir(parents=True)
     settings.write_text(json.dumps(ON))
-    ohs = [s["id"] for s in MADE["sounds"] if s["kind"] == "oh"]
-    r = subprocess.run([_ROOT / "apps/alice-console/scripts/listening-sounds.sh", "aimax1", "without", *ohs],
+    out = [i for i in listening.USED if i.startswith("mm-hm")]
+    r = subprocess.run([_ROOT / "apps/alice-console/scripts/listening-sounds.sh", "aimax1", "without", *out],
                        env={"HOME": str(tmp_path), "PATH": f"{ssh.parent}:{os.environ['PATH']}"}, capture_output=True, text=True)
-    assert r.returncode == 0 and f"left out: {', '.join(ohs)}" in r.stdout, r.stdout + r.stderr
-    kinds = {s["kind"] for s in get(json.loads(settings.read_text())).json()["sounds"]}
-    assert kinds == {"mm-hm", "mm", "hm", "breath"}
+    assert r.returncode == 0 and f"left out: {', '.join(out)}" in r.stdout, r.stdout + r.stderr
+    assert {s["kind"] for s in get(json.loads(settings.read_text())).json()["sounds"]} == {"mm"}
 
 
 def test_the_files(get):
@@ -103,12 +100,40 @@ def test_the_files(get):
             assert abs(w.getnframes() / w.getframerate() * 1000 - s["ms"]) <= 1 and s["ms"] <= 650
     assert get(ON, path="/nothing.wav").status_code == 404
     assert get(ON, path="/..%2Fstt-selftest.wav").status_code == 404
-    kinds = [s["kind"] for s in MADE["sounds"]]
-    assert all(kinds.count(k) >= 3 for k in listening.USED)
+    assert len(set(listening.USED)) == len(listening.USED) >= 4      # fewer, and the same one is back all the time
+
+
+def test_only_what_is_used_is_sent(get, tmp_path, monkeypatch):
+    """The others are kept, not played. And one that is used may have no file."""
+    assert set(listening.USED) < {s["id"] for s in MADE["sounds"]}
+    monkeypatch.setattr(listening, "FOLDER", tmp_path)
+    some = [s for s in MADE["sounds"] if s["kind"] != "mm-hm"]
+    (tmp_path / "sounds.json").write_text(json.dumps({**MADE, "sounds": some}))
+    for s in some:
+        (tmp_path / f"{s['id']}.wav").touch()
+    assert {s["kind"] for s in get(ON).json()["sounds"]} == {"mm"}
+    (tmp_path / "sounds.json").write_text(json.dumps({**MADE, "sounds": []}))
+    assert get(ON).json() == {}
+
+
+def test_as_loud_as_her_speech(monkeypatch):
+    """-20.9 dB is a sentence of hers (SPOKEN in the make script); a breath stays well under it. And no
+    file begins or ends with a jump, which would click."""
+    np = pytest.importorskip("numpy")
+    monkeypatch.syspath_prepend(str(_ROOT / "apps/alice-console/scripts"))
+    make = importlib.import_module("make_listening_sounds")
+    for s in MADE["sounds"]:
+        with wave.open(str(listening.FOLDER / f"{s['id']}.wav")) as w:
+            x = np.frombuffer(w.readframes(w.getnframes()), "<i2") / 32768
+        want = -20.9 + make.LEVEL_DB + (make.BREATH_DB if s["kind"] == "breath" else 0)
+        assert abs(make.level(x) - want) < .3 and np.abs(x).max() < .96, s["id"]
+        assert np.abs(x[:24]).max() < .005 and np.abs(x[-24:]).max() < .005, s["id"]
 
 
 def test_an_oh_has_open_lips(monkeypatch):
-    """The first "oh-4" and later were "mm" to the person they are for."""
+    """The first "oh-4" and later were "mm" to the person they are for. The limits are for recordings;
+    her own "oh" (corpus "kokoro") are darker, and he kept them."""
+    own = {s["id"] for s in json.loads((listening.FOLDER / "sources.json").read_text())["sounds"] if s["corpus"] == "kokoro"}
     np = pytest.importorskip("numpy")
     monkeypatch.syspath_prepend(str(_ROOT / "apps/alice-console/scripts"))
     make = importlib.import_module("make_listening_sounds")
@@ -118,7 +143,8 @@ def test_an_oh_has_open_lips(monkeypatch):
         with wave.open(str(listening.FOLDER / f"{s['id']}.wav")) as w:
             x = np.frombuffer(w.readframes(w.getnframes()), "<i2") / 32768
         oh = s["kind"].split(".")[0] == "oh"
-        assert make.is_open(x) == oh, (s["id"], make.lips(x))
+        if s["id"] not in own:
+            assert make.is_open(x) == oh, (s["id"], make.lips(x))
         if oh:      # the same with the mouth shut: what is over 400 Hz, 20 dB down
             f = np.fft.rfft(x)
             f[np.fft.rfftfreq(len(x), 1 / make.RATE) > 400] /= 10
@@ -135,10 +161,11 @@ def test_table_and_fireside_mode_have_none():
     assert listening.MODES == ("conversation",)
 
 
-def test_every_sound_names_an_open_recording():
+def test_every_sound_names_an_open_recording_or_her_own_words():
     src = json.loads((listening.FOLDER / "sources.json").read_text())
     assert [s["id"] for s in src["sounds"]] == [s["id"] for s in MADE["sounds"]]
     assert {p.stem for p in listening.FOLDER.glob("*.wav")} == {s["id"] for s in MADE["sounds"]}
     for s in src["sounds"]:
-        assert s["clip"] and s["end"] > s["start"] >= 0
-        assert src["licences"][s["corpus"]]["licence"] in ("CC BY 4.0", "public domain")
+        assert s["says"] and s["speed"] if s["corpus"] == "kokoro" else s["clip"] and s["end"] > s["start"] >= 0
+        assert src["licences"][s["corpus"]]["licence"] in ("CC BY 4.0", "public domain", "Apache 2.0")
+    assert set(src["licences"]) == {s["corpus"] for s in src["sounds"]}

@@ -5549,7 +5549,6 @@ export class AliceChatElement extends HTMLElement {
     if (conv) this._convDispatch({type: "tts_started"});
     else if (this._listen) { if (this._listen.pauseForPlay) this._lsnPauseMic(); }
     else if (!this._rec && navigator.audioSession) this._releaseMic();
-    if (conv && conv.sounds && conv.unheard.size && conv.tm.alice.state === "speaking") conv.sounds.answerSoon();
     this._speakingNow = true;
     this._stopBtn.hidden = false;
     if (conv) this._convPaint();

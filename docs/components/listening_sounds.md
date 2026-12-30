@@ -1,15 +1,13 @@
 # Listening sounds
 
-In conversation mode Alice says nothing until she has an answer. With this switched on she makes
-the small sounds of somebody listening: a quiet "mm-hm" or "mm" in a pause inside a thought, and
-sometimes a "hm" or a breath before she answers, or an "oh" for good news. An experiment, off for
-everybody by default.
+In conversation mode and on calls Alice says nothing until she has an answer. With this switched
+on she makes, once in a while, the small sound of somebody listening: a "mm-hm" or "mm" where he
+pauses on an "and" in the middle of something long. An experiment, off for everybody by default.
 
 ```bash
 apps/alice-console/scripts/listening-sounds.sh aimax1                    # for whom is it on?
 apps/alice-console/scripts/listening-sounds.sh aimax1 on jason           # for him, in his own console
-apps/alice-console/scripts/listening-sounds.sh aimax1 without mm-2 hm-3  # never these
-apps/alice-console/scripts/listening-sounds.sh aimax1 without oh-{1..3} oh-{8..11}   # no "oh"; a "hm" as before
+apps/alice-console/scripts/listening-sounds.sh aimax1 without mm-2 mm-7  # never these
 apps/alice-console/scripts/listening-sounds.sh aimax1 off
 ```
 
@@ -21,24 +19,30 @@ with another voice or language there are none; the script says so.
 |---|---|
 | `web_components/alice_chat/src/listening-sounds.js` | when, and why not; plays them; loaded only where it is on |
 | `apps/alice-console/backend/listening.py` | for whom, and the files |
-| `apps/alice-console/assets/listening/` | 48 short files, made once by `scripts/make_listening_sounds.py`; `sources.json` names the recording behind each |
+| `apps/alice-console/assets/listening/` | 25 short files, five of them played (`USED` in `listening.py`), made once by `scripts/make_listening_sounds.py`; `sources.json` names the recording behind each, or the words of hers |
 | `apps/alice-console/scripts/listening_replay.mjs` | measures it on recorded speech |
 
 ## When she makes one
 
-While he talks, all of this has to be true: the pause has lasted half a second and the room is
-still; he has been talking for 1.5 seconds and 4 words; the recogniser has caught up with him, and
-the last word is one hardly any sentence ends on ("and", "because", "I", "the", "is", "we've"), or
-"on", "about" and the like after a verb such as "reading". After a whole sentence of plain telling
-there is an "mm", never an "mm-hm": he may be done or not, and an "mm" is right either way. If he
-was done, no "hm" comes on top of it. At most one in 10 seconds and four a
-minute, never the same file twice running. A "hm" or a breath before her last answer doesn't
-count against them.
+The person they are for heard the first versions in real conversations. His words: "pretty
+distracting, I think it's too much", and they may come back only "if they come back rare, and if
+they make sense, and sound good". So all of this has to be true:
 
-After his message has gone out: a "hm" if there is no answer 0.6 seconds later, not twice in a
-row. When her answer is being made into sound, half of the time a breath. Neither if there were
-four sounds of any kind in the last minute. Nothing waits for either; the breath fades as soon
-as the answer is there.
+- He has said 30 words since his turn began or since her last sound, and has been speaking for
+  five seconds as the voice detection counts them (it counts only the loud parts, about a third).
+  So there are none in short talk.
+- The last word is one that joins on the next thing: "and", "but", "because", "while" and a few
+  more. After "having all the" a hum is odd, and after a whole sentence he may be done.
+- The pause has lasted 0.7 seconds, the room is still, and the recogniser has caught up with him.
+- His last 15 words are plain telling (below).
+- The last sound was a minute ago or more. Half of the files rest after they were played, so with
+  five the same one is back after two others at the earliest.
+
+**Never before an answer of hers.** In a blind comparison he heard at once that a recorded "oh" in
+front of a sentence of hers was glued on. So there is no "hm", no "oh" and no breath while she
+thinks or before she speaks. An "oh" for good news belongs into her sentence, said by the voice
+itself; that isn't this module's work. A hum can still turn out to be followed by her answer, when
+he breaks off after an "and" and says no more.
 
 Never: before voice ID has named the person it is on for (at the start "probably" is enough, it is
 his own console; voice ID speaks when a message ends, so there are none in the first one); once
@@ -54,64 +58,22 @@ would a mode added later. Nor does
 conversation mode while it has to do without the word stream, because the guard against the echo
 needs it.
 
-## "Oh" for good news
-
-"We found the cat, she was in the attic" gets an "oh" where a "hm" would have come: same moment,
-same limits, so nothing else comes sooner or later for it. At most one in five minutes. At the
-wrong moment it says she wasn't listening, or is pleased about something bad, so in doubt it
-stays a "hm". `lsGoodNews` looks at the whole message that went out, at most 30 words, and wants
-all of this:
-
-- One clause is news on a short list: a pet found (and where), a ring found, a job, a raise, an
-  exam, a house, an engagement, a wedding, a baby, a child's first step or word, something won, a
-  marathon, a book out, somebody he ran into, a rainbow. Where it could be good news for the wrong
-  person ("he got the job"), it has to be him or somebody he calls "my" or "our".
-- Before it every clause begins as telling does. Requests and questions begin otherwise. After it
-  come at most a few harmless things ("it's a girl", "I'm so happy"): "we got the house, it has
-  termites" gets none.
-- No word in it casts a doubt: anything sad or careful (below), "but", "not", "again", "I told
-  you", "years ago", "hope", "dreamed", doctors, money trouble and more. So news he says she
-  already has gets none. Whether she knows it from elsewhere isn't looked at.
-
-**Why no model.** The one local chat model the console reaches has two places, shared with Alice's
-thinking and others. A place holds a long conversation that can take minutes to read again, and a
-short question can push it out, or wait seconds for a place. One short check took 1.5 s with
-nobody in the way; the "hm" is due after 0.6 s and pointless after 2.5 s. So this was decided from how
-the model is shared (`apps/alice-llm-proxy/README.md`); the two were not compared on the messages.
-
-**Measured** on made-up messages (`tests/listening_oh.tsv` in `web_components/alice_chat`), written
-and labelled by the author of the rule, so they show what he thought of and no more:
-
-| | messages | "oh" | wrong | good or surprising news missed |
-|---|---|---|---|---|
-| first rule, on the half it had not seen | 153 | 16 | 0 | 26 of 42 |
-| stricter rule, on a fresh set it had not seen | 122 | 25 | 2 | 13 of 36 |
-| the rule now, on that half | 153 | 10 | 0 | 32 of 42 |
-| the rule now, on the fresh set | 122 | 23 | 0 | 13 of 36 |
-
-The two wrong ones were "I found my glasses." and "I found my keys, they were in the door all
-night." Keys and glasses came off the list then, so the last two rows are not unseen. Before that,
-49 mean cases ("I got the raise, two cents an hour") had made the rule stricter about what comes after
-the news. Surprises that are no good news ("it's snowing, in April") are nearly all missed.
-
-In ordinary talk: none in 870 messages (25,567 words) the recogniser made of the AMI meetings, nor
-in 3,592 single sentences and pairs of them. That shows it doesn't go off by mistake. Meetings
-have little family news in them, so how often it comes at home isn't known.
-
-In the replay below the other sounds came at the very same moments as before, and every message was
-the same. With an "oh" put wherever a "hm" came and its echo at -50 dBFS, 78 turns: 69 of them
-played, 5 turns with another transcript, 4 whose end moved, none of hers in his text, no
-interruption more or fewer. That is like the hums.
-
-What it can still get wrong: news that is good only on the face of it ("my brother got the job",
-and he wanted it himself) and irony without a sign of it.
-
 ## "Mm-hm" can sound like yes
 
-Word lists decide, on what he has said so far in this message. Plain telling gets an "mm-hm". A
-question, a request, money, deleting, driving, medicine, or a judgement ("she never…", "his
-fault") gets at most a level "mm". Something sad gets nothing, and for ten minutes no hum at all,
-only the breath before an answer. Lists miss things: "I've had it with him" passes as plain.
+Word lists decide. If the last 15 words have a question, a request, money, deleting, driving,
+medicine or a judgement in them ("she never…", "his fault"), there is no sound. Something sad
+anywhere in the message, and there is none for ten minutes. Lists miss things: "I've had it with
+him" passes as plain.
+
+## As loud as her speech
+
+At 10 dB under her speech they were "far too quiet" next to it. Now each file is made 1 dB
+under a sentence of hers, both measured over the 50 ms windows that can be heard (`level()` in the
+make script); a breath 8 dB below that. That was 6 to 9 dB more for each. Nothing changes the
+level on the way: the page plays them through the microphone's `AudioContext` at gain 1 and her
+speech in an audio element at volume 1; on calls and in the engine both are written into the same
+stream as they are, and `CallAudio.level` tells the ear on a call how loud the sound is, as it does
+for her speech. Whether an iPhone plays the two ways out of the page equally loud isn't known.
 
 ## What can't go wrong, by construction
 
@@ -127,56 +89,71 @@ only the breath before an answer. Lists miss things: "I've had it with him" pass
 ## Measured
 
 Real speech from the AMI meetings (CC BY 4.0) through the real voice detection, turn machine,
-recogniser and this module, on a virtual clock (`listening_replay.mjs`). Rules and guards were
-chosen on 329 turns; the placing below is from 154 others (50 minutes, 28 speakers). The guard
-against the echo was refined once more on these 154, so for it they are not unseen.
+recogniser and this module, on a virtual clock (`listening_replay.mjs --where page|call`): 154 long
+turns of 28 speakers, 50 minutes. The rules were chosen on 193 other turns. Each turn is a
+conversation of its own.
 
-| in 50 min of long turns | these rules | the first ones (4 s, 8 words, 15 s apart) | a hum in every pause of 0.4 s (first 25 min) |
-|---|---|---|---|
-| hums | 53, 1.1 a minute | 21, 0.4 a minute | 167, 6.8 a minute |
-| began while he was speaking | 3 (6 %) | 1 (5 %) | 21 (13 %) |
-| touched his speech at some point | 25 (47 %) | 4 (19 %) | 80 (48 %) |
-| came at what was the end of his turn | 3 (6 %) | 2 (10 %) | 24 (14 %) |
-
-Half of the hums still sound when he goes on: after an unfinished sentence people soon do. Two of
-the three at an end were unfinished sentences ("…that can be in the") that he never went on with.
-Of 138 "hm" after a message, 11 met him speaking again, in meetings where others answer.
-
-Against the same turns without sounds, earbuds (no echo), 154 turns: every message word for word
-the same, sent at the same moment, no interruption more or fewer.
-
-With an echo in the microphone, 78 turns, 3,282 words. Her speech is taken to come back at about
--50 dBFS after the browser's echo cancelling, so a hum at -60.
-
-| echo of a hum | turns with another transcript | turns whose end moved | hums of hers in his text | interruptions |
+| in 50 min of long turns | page before | page now | call before | call now |
 |---|---|---|---|---|
-| -60 dBFS | 5 | 4 | 0 | 0 |
-| -50 dBFS | 7 | 1 | 0 | +2 |
-| -40 dBFS | 6 | 5 | 0 | -1 |
-| no sounds, but an inaudible hiss (-70 dBFS) | 41 | 18 | - | -2 |
+| sounds of any kind | 280 | 3 | 337 | 0 |
+| in 10 minutes | 56 | 0.6 | 67 | 0 |
+| of them while he talks | 89 | 3 | 27 | 0 |
+| turns with at least one | 145 | 3 | 150 | 0 |
 
-The last row is the yardstick: the recogniser changes its mind about unclear words for next to
-nothing, more often than for her hums. The interruptions are his own words over her answers.
+"Before" are the rules he found distracting. On a call his turn ends sooner after his last word, so
+long talk is cut into more messages, and hardly any has 30 words before a pause on an "and".
 
-The table is from the first rules (4 s, 8 words). Now at -50 dBFS, the same 78 turns with 27 hums:
-7 with another transcript, 5 whose end moved (in 2 of them the number of messages changed), no hum
-in his text, no interruption more. In one of them the echo hid a word of his and the message went
-out 2.6 s early, before he had gone on.
+The three now: "…that's just too big because", "…trigger ideas and", "…in one year which". None
+began while he spoke. After two of them he said nothing for 2.5 seconds, so to her that was the end of his
+turn, and her answer would have come a few seconds later. On the turns the rules were chosen on, it was
+one of four. Too few to give a rate.
 
-**In short talk with her** the words help little. In 92 messages of one person who talks to her
-(12 minutes) there were 109 pauses of half a second; after 40 he went on. In 33 of those 40 the
-recogniser had written a full stop, as it had in 61 of the 69 where he was done. So nothing in the words
-tells the two apart, and these rules made 2 hums there, one of them at an end; the first ones none.
-A hum after a full stop as well came to about 39 in the 12 minutes, 21 of them at the end of his message.
-She makes them all the same, as an "mm": people do that before they answer, too. The tables above
-are without them. To tell the two apart needs another sign than words, such as the melody of the voice.
+Every message was the same as without sounds, and sent at the same moment. With three sounds that says little
+about an echo. For that there is the test of the earlier rules, which made far more: with their hums
+coming back at -50 dBFS (as loud as her speech is taken to come back, so what to expect of the
+louder files now) and at -40 dBFS, on 78 turns with 3,282 words: no hum of hers in his text; another transcript in 7 and
+6 turns, against 41 with nothing but an inaudible hiss; two interruptions more, and one fewer.
 
-People hum after "um" half as often as after another unfinished sentence, so she doesn't. A last word
-that could end a sentence, without a full stop, was the end in half of his pauses.
-
-Not measured: a real iPhone, real AirPods, a real loudspeaker in a real room.
+Not measured: a real iPhone, real AirPods, a real loudspeaker in a real room, and whether he likes them.
 
 ## Where the sounds come from
+
+**Only what he kept.** The person they are for heard 68, one by one: the 48 files of that time and 20
+made of her own voice. 26 he kept, 39 were "robotic", 3 "not me". The rejected ones are gone and their
+numbers are not used again. One he kept, mm-hm-5, went as well: louder, on a call, it had "a grit to
+it, like sandpaper".
+
+| kind | files | of them her own voice | played |
+|---|---|---|---|
+| mm-hm | 1, 4, 9, 10 | - | 1, 10 |
+| mm | 2, 4, 7, 9 | - | 2, 4, 7 |
+| hm | 2, 3, 6 | - | - |
+| oh | 2, 8, 10 to 13 | 12, 13 | - |
+| oh.surprised | 5 to 9 | 8, 9 | - |
+| oh.soft | 9, 10 | 9, 10 | - |
+| breath | 2 | - | - |
+
+**What the grit is.** Neither the gain nor the phone: louder, and after Opus at 32 and 16 kbit/s, the
+noise between the harmonics is the same within 2 dB. It is uneven beats of the voice, and it is in
+the recording already (table). mm-9 has as much of it; mm-hm-4 and mm-hm-9 have somewhat more than the
+other two "mm-hm". Those three stay out for that. It is a cautious choice, no proof: oh-2, which he
+liked, has nearly as much, and a prediction of his verdicts from measurements was worse than always saying "robotic".
+
+| | jitter: recording, file, file after Opus | shimmer: the same |
+|---|---|---|
+| mm-hm-5 (gone) | 2.4, 1.8, 1.8 % | 6.7, 6.4, 6.8 % |
+| mm-9 (not played) | 2.2, 2.3, 2.3 % | 6.5, 6.3, 6.3 % |
+| mm-hm-4 (not played) | 2.1, 1.6, 1.6 % | 4.2, 5.2, 4.4 % |
+| mm-hm-9 (not played) | 1.6, 1.5, 1.4 % | 5.9, 6.1, 6.4 % |
+| mm-hm-1 | 2.5, 1.2, 1.1 % | 6.4, 4.8, 5.2 % |
+| mm-hm-10 | 1.8, 1.3, 1.2 % | 4.0, 3.1, 3.4 % |
+| mm-2, 4, 7 | 0.9 to 1.5, then 0.8 to 1.0, then 0.7 to 1.0 % | 3.0 to 5.3, then 2.6 to 3.9, then 3.1 to 4.1 % |
+
+**Clicks.** mm-2, mm-4, mm-7 and hm-6 had a tiny click 15 to 30 ms before their end, 38 to 48 dB under
+the loudest moment for the three that are played. Louder files make it louder, so the last 32 ms have nothing over 1.5 kHz now
+(`soft_end`); the rest is what he heard and kept.
+
+The numbers further down were measured on the sets of their time, with the files that are gone.
 
 The first set was made out of her own voice: a hum of Kokoro's, stretched and given a melody, and
 noise for the breaths. The person they were for heard "the most disinterested sounds ever" and
@@ -186,17 +163,19 @@ noise for the breaths. The person they were for heard "the most disinterested so
   Consortium, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). 3,402 were measured
   and ranked from flat to lively; the melody is the one that person made. Pitch is moved to
   her height and, for the hums, the average spectrum fitted to her own closed-lips "m". Five of
-  the hums and every "oh" went through the voice converter
+  the hums and every recorded "oh" went through the voice converter
   [Seed-VC](https://github.com/Plachtaa/seed-vc) first (GPL-3.0, used as a tool, not included).
+- **Six "oh" of her own** (`"corpus": "kokoro"`): the first word of a sentence such as "Oh, lovely.",
+  said by [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0) at 0.7 of its speed and
+  cut out. Nothing done to pitch, length or colour. None of her own seven hums was kept.
 - **Breaths**: women reading aloud, from [LJ Speech](https://keithito.com/LJ-Speech-Dataset/)
-  (public domain) and reader 92 of [Hi-Fi TTS](https://www.openslr.org/109/) (Bakhturina et al.,
-  CC BY 4.0). Cleaned of the room, cut, and made shorter, to just under
+  (public domain); a rejected one was from [Hi-Fi TTS](https://www.openslr.org/109/). Cleaned of the room, cut, and made shorter, to just under
   0.3 s: the longer ones dragged for the person they are for. No converter.
 
 **The second batch** (mm-hm-6 to 10, mm-5 to 9, hm-4 to 8, breath-5 to 7, every "oh" from oh-8 on)
 is there so that a long talk doesn't repeat itself. The same recordings and the same steps; of
-these only the "oh" went through the converter. Two kinds of "oh" are new, `oh.surprised` and
-`oh.soft` (something went wrong). They are not in `USED`, so nothing plays them yet.
+these only the "oh" went through the converter. Eleven of the 29 were kept. Two kinds of "oh" are new, `oh.surprised` and
+`oh.soft` (something went wrong). Nothing plays them.
 
 | middle values | first 19 | second batch |
 |---|---|---|
@@ -211,7 +190,7 @@ these only the "oh" went through the converter. Two kinds of "oh" are new, `oh.s
 to the person they were for, most were an "mm". They had been fitted to the average spectrum of her
 own "oh" instead of being converted. Whisper large-v3, asked how much likelier "oh" is than "mm"
 (it tells 117 real "oh" from 254 real "mm" in 99 % of pairs), heard an "oh" in all twelve recordings
-and in eight of the sounds, nearly always less clearly; three or four recordings were mumbles as well. So every "oh" goes through
+and in eight of the sounds, nearly always less clearly; three or four recordings were mumbles as well. So every recorded "oh" goes through
 the converter now, and `lips()` in the make script measures the middle of the voice: an "oh" below
 the limits stops the script and fails a test. The limits were set on the files in this table.
 
@@ -223,7 +202,7 @@ the limits stops the script and fails a test. The limits were set on the files i
 | her "mm" and "hm" | -13.4 to -4.3 | -16.7 to -12.7 | -8.4 to -3.9 |
 
 All twelve fail the check, as do 345 real "mm" and "hm", 90 of them also when moved up to 380 Hz. It
-is strict: of 117 real "oh", 8 pass. It says that the mouth is open, not that it sounds right.
+is strict: of 117 real "oh", 8 pass, and none of her own six, which he kept; so they are not held to it. It says that the mouth is open, not that it sounds right.
 
 What was changed in each is in `sources.json`; the authors of the recordings don't endorse it.
 
@@ -257,7 +236,7 @@ voice (0.13 of 1). Only ears decide that.
   Dutch; their rule: a pause of 400 ms after 1 s of speech).
 - Nearly all are shorter than a second, most shorter than half of one
   ([Edlund et al. 2010](https://www.cs.columbia.edu/speech/PaperFiles/2010/edlund_fonetik2010.pdf)),
-  and they are quiet. No source gave a figure for how quiet; 10 dB under her speech is our guess.
+  and they are quiet. No source gave a figure for how quiet; 10 dB under her speech was our guess, and he found it far too quiet.
 - They come about 0.7 s after a stretch of low pitch
   ([Ward](https://www.cs.utep.edu/nigel/bc)). Pitch isn't used here.
 - 53 % of answers begin with a breath, longer answers more often
