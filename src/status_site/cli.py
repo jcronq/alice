@@ -590,8 +590,8 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
         dest="person",
         metavar="PERSON",
         help=(
-            "The console person (id in principals.yaml) this ask is for: it is on "
-            "their list and the owner's, and nobody else's."
+            "Whom this ask is for (an id in the console's principals.yaml): it is "
+            "on their list too, and on nobody else's."
         ),
     )
     parser.add_argument(

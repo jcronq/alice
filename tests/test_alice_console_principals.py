@@ -592,7 +592,7 @@ OWNER_ONLY = [
     ("GET", "/api/nav/about"), ("GET", "/api/nav/usage"),
     ("POST", "/api/chat/mutate"), ("POST", "/api/chat/cancel-queued"),
     ("GET", "/api/voice/speakers"), ("PUT", "/api/voice/speakers/katie"), ("DELETE", "/api/voice/speakers/jason"),
-    ("GET", "/api/voice/clips"), ("DELETE", "/api/voice/clips"), ("GET", "/api/voice/clusters"),
+    ("POST", "/api/voice/clips/20261220T120000-aaaaaaaa/speaker"), ("GET", "/api/voice/clusters"),
     ("GET", "/api/voice/transcripts"), ("POST", "/api/voice/voice"), ("POST", "/api/voice/quiet"), ("GET", "/api/voice/voices"),
     ("POST", "/api/voice/fireside/decide"), ("POST", "/api/voice/table/classify"),
     ("GET", "/api/push/subscriptions"), ("POST", "/api/push/subscribe"), ("POST", "/api/push/test"),
