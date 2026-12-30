@@ -3,12 +3,13 @@
 # anywhere without touching code. Notes hold the name, so don't rename one that is in use.
 #
 # The first ring is for whoever told it, alone. A note without a ring, or with one that isn't here,
-# belongs there.
+# belongs there. ``also``: other names it is read by.
 rings:
   - name: personal
     who: only the person who told it
     examples: ["Pat is worried about a lump and hasn't told anybody", "Sam is thinking of quitting"]
   - name: parents
+    also: [home admins]      # what the plan and the people file call it (docs/components/people.md)
     who: "the two who run the house: money, plans, worries, presents"
     examples: ["the roof will cost 9,000, and we pay it in two parts", "Robin gets a bicycle for the birthday"]
   - name: home

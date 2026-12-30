@@ -578,6 +578,29 @@ def require_fresh(s: dict[str, Any]) -> None:
     at = s.get("at")
     if not isinstance(at, (int, float)) or time.time() - at > FRESH_AUTH_S:
         raise HTTPException(status_code=403, detail="fresh sign-in required: sign out and sign in again, then retry")
+
+
+async def from_this_page(m: ModuleType, request: Request, s: dict[str, Any], *, fresh: bool = True) -> dict[str, Any]:
+    """The JSON body of a change that only the owner may make: over https, from this page, after a fresh sign-in.
+    Read by hand: FastAPI's own check would quote what it doesn't like in its answer."""
+    if not m._session_transport_ok(request):
+        raise HTTPException(403, f"This needs https. Open {HOME_URL}")
+    # The middleware has compared Origin with Host. Here it has to be there.
+    if not request.headers.get("origin") or request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+        raise HTTPException(403, "cross-origin request refused")
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "JSON only")
+    if fresh:
+        require_fresh(s)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "bad request")
+    return body
+
+
 _CHALLENGE_TTL_S = 300.0
 _CHALLENGE_MAX = 64
 

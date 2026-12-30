@@ -118,8 +118,30 @@ def is_stranger(speaker: Any) -> bool:
     return name == "unknown" or name.startswith("unconfirmed:")
 
 
-def may_see_private_notes(ctx: Any, record: Any) -> bool:
-    """True when ``record`` (a ``PrincipalRecord``) may be shown the vault."""
+def owners_only(ctx: Any, transport: str, native_id: str) -> bool:
+    """True for the older gateways: one key, so whoever writes there counts as the owner."""
+    old = transport in OWNER_ONLY_TRANSPORTS
+    people = getattr(ctx.address_book, "people", None)
+    if not old or people is None:
+        return old
+    return people.settle(transport, old, lambda: people.person_of(transport, native_id).is_owner, False)
+
+
+def may_see_private_notes(ctx: Any, record: Any, way: str = "", address: str = "") -> bool:
+    """True when ``record`` (a ``PrincipalRecord``) may be shown the vault. ``way``, ``address``: how they came in."""
+    old = _is_listed(ctx, record)
+    people = getattr(getattr(ctx, "address_book", None), "people", None)
+    if people is None:
+        return old
+
+    def new() -> bool:
+        who = people.person_of(way, address) if way else people.by_id(getattr(record, "id", ""))
+        return people.would(who, "notes.look")
+
+    return people.settle("the notes", old, new, False)
+
+
+def _is_listed(ctx: Any, record: Any) -> bool:
     if record is None:
         return False
     speaking = getattr(getattr(ctx, "cfg", None), "speaking", None) or {}
@@ -133,8 +155,8 @@ def may_see_private_notes(ctx: Any, record: Any) -> bool:
 def is_private(ctx: Any, transport: str, native_id: str) -> bool:
     """True when a direct reply to ``native_id`` is read only by people who
     may be shown the vault."""
-    return transport in OWNER_ONLY_TRANSPORTS or may_see_private_notes(
-        ctx, ctx.address_book.lookup_by_native(transport, native_id)
+    return owners_only(ctx, transport, native_id) or may_see_private_notes(
+        ctx, ctx.address_book.lookup_by_native(transport, native_id), transport, native_id
     )
 
 
@@ -205,7 +227,7 @@ def may_see_chat(ctx: Any, thread: Optional[str]) -> bool:
     """True when the person whose console thread this is may be shown the
     vault. ``None`` is the owner's own."""
     return thread is None or may_see_private_notes(
-        ctx, ctx.address_book.lookup_by_id(thread)
+        ctx, ctx.address_book.lookup_by_way("console", thread), "console", thread
     )
 
 

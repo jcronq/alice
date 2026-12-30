@@ -18,6 +18,8 @@ from core.send_log import MARK
 from ..call_answer import SAID
 from ..missed_reply_recovery import _METHOD_SEND, _NOTIFY
 from ..retrieval.cue_query import OWNER_ONLY_TRANSPORTS
+from core.people import is_home_admin
+
 from ..signal_group import owner_principal_id, parse_group_address
 from ..signal_reactions import clean_emoji, plain as plain_emoji
 from ..transports.base import ChannelRef
@@ -151,8 +153,11 @@ class PrivacyGuard:
     def _owners(self) -> set[str]:
         """Those she works for: the owner, and who may see the private notes."""
         listed = ((getattr(self._d.cfg, "speaking", None) or {}).get("cue_runner") or {}).get("private_principals")
-        return {p for p in (listed if isinstance(listed, (list, tuple)) else ()) if isinstance(p, str) and p} | (
-            {self._owner_id()} - {""})
+        old = frozenset({p for p in (listed if isinstance(listed, (list, tuple)) else ()) if isinstance(p, str) and p} | (
+            {self._owner_id()} - {""}))
+        people = getattr(self._d.address_book, "people", None)
+        return set(old if people is None else people.settle(
+            "whom she works for", old, lambda: frozenset(w.id for w in people.everybody if is_home_admin(w)), frozenset()))
 
     def _record(self, channel: ChannelRef) -> Any:
         book = self._d.address_book

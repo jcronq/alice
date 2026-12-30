@@ -48,6 +48,8 @@ log = logging.getLogger("alice-console.principals")
 
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ROLES = ("owner", "household")
+#: The role of an account that the record of its person doesn't let in (backend/people.py). Not for principals.yaml.
+OUT = "out"
 #: A person's id names their chat. These name something else there: the owner's own chat and who
 #: wrote a message (status_site.server.chat_thread), and the files beside it (``.chat-trace.jsonl``).
 NOT_A_THREAD = frozenset({"jason", "user", "alice", "trace", "status", "reactions"})
@@ -246,4 +248,6 @@ def route_allowed(payload: dict[str, Any] | None, method: str, path: str) -> boo
         return False
     if payload.get("role") == "owner":
         return True
+    if payload.get("role") == OUT:
+        return False
     return _match(HOUSEHOLD_ROUTES, method, path)

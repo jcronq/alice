@@ -122,7 +122,7 @@ def for_message(
         if voice_mode:
             return PUBLIC  # others may be talking
         trusted = cue_query.is_private(ctx, transport, native_id)
-        if transport in cue_query.OWNER_ONLY_TRANSPORTS:
+        if cue_query.owners_only(ctx, transport, native_id):
             person = _owner(ctx)
         else:
             person = ctx.address_book.lookup_by_native(transport, native_id)
@@ -148,7 +148,7 @@ def for_chat_surface(
 ) -> Audience:
     """The audience of the reply to a console Chat-tab message."""
     try:
-        person = ctx.address_book.lookup_by_id(thread) if thread else _owner(ctx)
+        person = ctx.address_book.lookup_by_way("console", thread) if thread else _owner(ctx)
         if person is None:
             return PUBLIC
         messages: list[dict] = []

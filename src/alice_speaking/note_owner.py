@@ -19,7 +19,7 @@ from core.note_fields import BY_SYSTEM as BY_SYSTEM
 from core.note_fields import HEARD, NOBODY_KNOWS, UNKNOWN, NoteFields, chosen, stamped, widens
 
 from .internal.activity import _COZYHEM_MESSAGE, _front
-from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS, is_shared_mode
+from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS, is_shared_mode, owners_only
 from .retrieval.readers import ANYBODY, OWNER_WITHOUT_ID, Readers, with_reader
 from .signal_group import owner_principal_id
 
@@ -114,7 +114,7 @@ def of_person(person: str, heard: str, group: str = "") -> NoteFields:
 
 def of_message(ctx: Any, transport: str, native_id: str, *, heard: str = "alone", group: str = "") -> NoteFields:
     """Somebody wrote to her."""
-    if transport in OWNER_ONLY_TRANSPORTS:
+    if owners_only(ctx, transport, native_id):
         person = _owner_id(ctx)
     else:
         book = ctx.address_book
@@ -145,14 +145,14 @@ def of_chat(ctx: Any, body: str, thread: Optional[str], *, alone: bool = False) 
     """A message from the console: typed, spoken there, or on a call. ``alone``: the console says
     that nobody else is on the phone."""
     front = body.split("\n---", 1)[0]
-    record = ctx.address_book.lookup_by_id(thread) if thread else None
+    record = ctx.address_book.lookup_by_way("console", thread) if thread else None
     person = (record.id if record is not None else UNKNOWN) if thread else _owner_id(ctx)
     mode, voice = _front(front, "voice_mode"), _front(front, "speaker")
     if not mode and _front(front, "input") != "voice":
         return of_person(UNKNOWN if _from_cozyhem(body) else person, "alone")
     if voice and not (alone and voice == "short"):
         name = voice.removeprefix("probably:")
-        speaker = None if name in _NO_NAME or ":" in name else ctx.address_book.lookup_by_id(name)
+        speaker = None if name in _NO_NAME or ":" in name else ctx.address_book.lookup_by_way("voice", name)
         person = speaker.id if speaker is not None else UNKNOWN
     return of_person(person, "call" if mode == "call" else "voice")
 
@@ -170,14 +170,14 @@ def chat_readers(ctx: Any, body: str, thread: Optional[str], *, alone: bool = Fa
 def _chat_readers(ctx: Any, body: str, thread: Optional[str], alone: bool) -> Iterable[str]:
     front = body.split("\n---", 1)[0]
     book = ctx.address_book
-    record = book.lookup_by_id(thread) if thread else None
+    record = book.lookup_by_way("console", thread) if thread else None
     whose = (record.id if record is not None else ANYBODY) if thread else _owner_id(ctx)
     yield OWNER_WITHOUT_ID if whose == UNKNOWN else whose
     voice = (_front(front, "speaker") or "").removeprefix("probably:")
     if is_shared_mode(_front(front, "voice_mode")) and not alone:
         yield ANYBODY
     if voice and voice != "short":                        # too short to tell: whoever is signed in, as everywhere
-        speaker = None if voice in _NO_NAME or ":" in voice else book.lookup_by_id(voice)
+        speaker = None if voice in _NO_NAME or ":" in voice else book.lookup_by_way("voice", voice)
         yield speaker.id if speaker is not None else ANYBODY
     elif not voice and _from_cozyhem(body):
         yield ANYBODY

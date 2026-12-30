@@ -25,8 +25,8 @@ What it asks
 ------------
 
 :func:`needed` says which activity a tool call is, and :func:`may` whether that
-person may do it. Today nobody else may do any of them. Permissions per person
-belong in :func:`may`, and only there.
+person may do it. Without a record of the people (:mod:`core.people`), or while that is
+off, nobody else may do any of them; else it goes by their roles.
 """
 
 from __future__ import annotations
@@ -37,6 +37,8 @@ import pathlib
 import re
 from dataclasses import dataclass, replace
 from typing import Any, Iterable, Optional
+
+from core import people as people_file
 
 from .retrieval import cue_query
 from .signal_group import fingerprint_posted, owner_principal_id, posted_paths
@@ -84,6 +86,9 @@ _CREDENTIALS = re.compile(
 )
 _MAGIC = re.compile(r"[*?\[{(!]")
 
+#: What each of them is in the record of a person (``core/people/roles.yaml``). Not here: closed to all but the owner.
+_IN_RECORD = {NOTES: "notes.look", FILES: "files.private", SERVER: "server.run"}
+
 _WHY = {
     NOTES: "notes, thoughts and settings are private",
     FILES: "this is a private place, or a search that would go through one",
@@ -109,6 +114,8 @@ class OtherPerson:
     files: frozenset[str] = frozenset()
     #: Their console thread, when the message came from there.
     thread: str = ""
+    #: How they came in (:data:`core.people.WAYS`).
+    way: str = ""
 
 
 def locked(speaking: Any) -> bool:
@@ -125,8 +132,25 @@ def _files(paths: Iterable[str]) -> frozenset[str]:
     return frozenset(fingerprint_posted(paths))
 
 
-def _of(ctx: Any, record: Any, **more: Any) -> Optional[OtherPerson]:
-    if cue_query.may_see_private_notes(ctx, record):
+def _of(ctx: Any, record: Any, way: str, address: str, **more: Any) -> Optional[OtherPerson]:
+    people = getattr(ctx.address_book, "people", None)
+    if people is None or people.mode == people_file.OFF:
+        return _by_lists(ctx, record, way=way, **more)
+    old = _by_lists(ctx, record, way=way, **more) if people.mode == people_file.COMPARE else None
+    who = people.person_of(way, address)
+
+    def new() -> str:
+        # The home admins share her, and she needs her tools for them. What only the owner may is asked at those places.
+        return "" if who.is_owner or people_file.is_home_admin(who) and not who.blocked else who.speaker or "unknown"
+
+    got = people.settle("whose turn it is", old.person if old is not None else "", new, "unknown")
+    if people.mode != people_file.ON:
+        return old
+    return OtherPerson(got, way=way, **more) if got else None
+
+
+def _by_lists(ctx: Any, record: Any, **more: Any) -> Optional[OtherPerson]:
+    if cue_query._is_listed(ctx, record):
         return None
     book = ctx.address_book
     owner = owner_principal_id(book, getattr(getattr(getattr(ctx, "_personae", None), "user", None), "name", ""))
@@ -134,8 +158,8 @@ def _of(ctx: Any, record: Any, **more: Any) -> Optional[OtherPerson]:
         # Nothing says who the owner is. Locking them out of their own Alice is worse.
         log.warning("other people: the address book has nobody by the name in personae.yml, so nobody is told apart and nothing is refused")
         return None
-    if record is not None and owner is not None and owner in (
-            record.id, owner_principal_id(book, record.acts_on_behalf_of)):
+    meant = book.lookup_by_id(record.acts_on_behalf_of) if record is not None and record.acts_on_behalf_of else None
+    if record is not None and owner is not None and owner in (record.id, meant.id if meant is not None else None):
         return None
     return OtherPerson(record.id if record is not None else "unknown", **more)
 
@@ -143,9 +167,9 @@ def _of(ctx: Any, record: Any, **more: Any) -> Optional[OtherPerson]:
 def for_message(ctx: Any, *, transport: str, native_id: str, attachments: Iterable[Any] = ()) -> Optional[OtherPerson]:
     """Whose turn a direct message starts. ``None``: the owner's, or one who may see the notes."""
     try:
-        if transport in cue_query.OWNER_ONLY_TRANSPORTS:
+        if cue_query.owners_only(ctx, transport, native_id):
             return None
-        return _of(ctx, ctx.address_book.lookup_by_native(transport, native_id),
+        return _of(ctx, ctx.address_book.lookup_by_native(transport, native_id), transport, native_id,
                    files=_files(posted_paths(attachments)))
     except Exception:  # noqa: BLE001 — unsure means somebody else
         log.exception("other people: the check failed")
@@ -157,7 +181,7 @@ def for_chat(ctx: Any, *, thread: Optional[str], status_dir: Optional[pathlib.Pa
     if not thread:
         return None                            # the owner's own
     try:
-        other = _of(ctx, ctx.address_book.lookup_by_id(thread), thread=thread)
+        other = _of(ctx, ctx.address_book.lookup_by_way("console", thread), "console", thread, thread=thread)
         if other is not None and status_dir is not None:
             # From the log, which the server writes: the message itself could name any file.
             rows, _ = cue_query.chat_messages(status_dir, thread, "")
@@ -206,9 +230,12 @@ def kwargs(other: Optional[OtherPerson]) -> dict[str, OtherPerson]:
 # -- what a call needs ------------------------------------------------------------
 
 
-def may(person: str, activity: str) -> bool:
-    """May this person, who isn't the owner, have her do this? The one place for permissions."""
-    return False
+def may(other: OtherPerson, activity: str, people: Optional[people_file.People] = None) -> bool:
+    """May this person, who isn't the owner, have her do this? By their record; without one, nobody may."""
+    if people is None:
+        return False
+    return people.settle(f"a tool for {other.person}", False,
+                         lambda: people.would(people.by_id(other.person, other.way), _IN_RECORD.get(activity, activity)), False)
 
 
 def needed(tool: str, given: Any, *, cwd: Optional[str], mind: pathlib.Path,
@@ -228,6 +255,20 @@ def needed(tool: str, given: Any, *, cwd: Optional[str], mind: pathlib.Path,
         for raw in value if isinstance(value, (list, tuple)) else () if value is None else (value,):
             if not isinstance(raw, str) or _is_private(raw, cwd, mind, frozenset() if tool in _WRITES else files):
                 return FILES
+    return ""
+
+
+def refuse_people_file(ctx: Any, tool: str, given: Any, cwd: Optional[str] = None) -> str:
+    """Why this edit may not go ahead, in anybody's turn: who may do what is changed in the console, by the owner.
+    A shell gets past it. What keeps that out is the folder being mounted read-only."""
+    mind = getattr(getattr(ctx, "cfg", None), "mind_dir", None)
+    if tool not in _WRITES or not isinstance(given, dict) or mind is None:
+        return ""
+    folder = os.path.realpath(people_file.file_in(mind).parent)
+    for key in _PATH_KEYS:
+        if isinstance(raw := given.get(key), str) and any(_inside(p, folder) for p in _real(raw, cwd) or ()):
+            return ("Blocked: who may do what is changed by the owner alone, in the console after a fresh sign-in. "
+                    "You can read it. Tell them what you would change.")
     return ""
 
 

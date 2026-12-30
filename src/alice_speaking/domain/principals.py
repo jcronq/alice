@@ -23,9 +23,11 @@ from __future__ import annotations
 import logging
 import pathlib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Iterable, Optional
+from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
 import yaml
+
+from core import people as people_file
 
 from ..transports.base import ChannelRef, InboundMessage
 
@@ -92,7 +94,14 @@ class AddressBook:
     All lookups are case-insensitive on principal id / display name.
     Native-id lookups are exact (phone numbers, uids — these are
     transport-private and the transport already normalized them).
+
+    ``people``: the one record for each person (:mod:`core.people`). While that is
+    switched ``on``, it says who somebody is, and whether they are let in; this book
+    then only knows how to reach them. On ``compare`` differences are written down.
     """
+
+    #: ``None``: there is none, everything goes by this book.
+    people: Optional[people_file.People] = None
 
     def __init__(self, principals: Iterable[PrincipalRecord]) -> None:
         self._by_id: dict[str, PrincipalRecord] = {}
@@ -119,9 +128,58 @@ class AddressBook:
     # Lookup
 
     def all_principals(self) -> list[PrincipalRecord]:
-        return list(self._by_id.values())
+        old = list(self._by_id.values())
+        if (people := self.people) is None:
+            return old
+        ids = people.settle("everybody", tuple(sorted(r.id for r in old)),
+                            lambda: tuple(sorted(w.speaker for w in people.everybody)), ())
+        if people.mode != people_file.ON:
+            return old
+        return [r for i in ids if (r := self._as_record(people.by_id(i))) is not None]
 
     def lookup_by_id(self, principal_id: str) -> Optional[PrincipalRecord]:
+        """By id or name: whom something is about, or for. Who has signed in to the console is
+        :meth:`lookup_by_way`."""
+        return self._settled("a name", self._find(principal_id), lambda p: p.named(principal_id))
+
+    def lookup_by_way(self, way: str, name: str) -> Optional[PrincipalRecord]:
+        """Whose console account (``console``) or whose voice (``voice``) it is."""
+        return self._settled(way, self._find(name), lambda p: p.person_of(way, name))
+
+    def _settled(
+        self, place: str, old: Optional[PrincipalRecord], find: Callable[[people_file.People], people_file.Who]
+    ) -> Optional[PrincipalRecord]:
+        people = self.people
+        if people is None or people.mode == people_file.OFF:
+            return old
+        found: list[people_file.Who] = []
+
+        def new() -> Optional[tuple[str, bool]]:
+            found.append(find(people))
+            return (found[0].speaker, not found[0].blocked) if found[0].known else None
+
+        got = people.settle(place, (old.id, old.allowed) if old is not None else None, new, None)
+        if people.mode != people_file.ON:
+            return old
+        return self._as_record(found[0]) if got is not None and found else None
+
+    def _as_record(self, who: people_file.Who) -> Optional[PrincipalRecord]:
+        """Somebody from the record, with what this book knows about reaching them."""
+        x = who._agent or who.person
+        if x is None:
+            return None
+        old = self._by_id.get(x.id)
+        theirs = {(c.transport, c.address): c for c in (old.channels if old is not None else ())}
+        ways = {(way, a) for way, given in x.ways.items() for a in given}
+        # Where to write to is no way in: another Alice's address, a group, a channel.
+        channels = [c for key, c in theirs.items()
+                    if key in ways or c.transport == "a2a" or c.address.startswith(("group", "channel:"))]
+        channels += [PrincipalChannel(way, a, durable=way != "cli") for way, a in sorted(ways - set(theirs))
+                     if way in ("signal", "gmail", "discord", "modern-mud", "cli")]
+        return PrincipalRecord(x.id, x.name, channels, allowed=not who.blocked,
+                               acts_on_behalf_of=(x.person or None) if who.agent else None)
+
+    def _find(self, principal_id: str) -> Optional[PrincipalRecord]:
         if not principal_id:
             return None
         if principal_id in self._by_id:
@@ -136,7 +194,8 @@ class AddressBook:
         self, transport: str, native_id: str
     ) -> Optional[PrincipalRecord]:
         pid = self._native_index.get((transport, native_id))
-        return self._by_id[pid] if pid is not None else None
+        old = self._by_id[pid] if pid is not None else None
+        return self._settled(transport, old, lambda p: p.person_of(transport, native_id))
 
     def is_allowed(self, transport: str, native_id: str) -> bool:
         record = self.lookup_by_native(transport, native_id)
@@ -210,7 +269,24 @@ class AddressBook:
         """The principal to ping when an emergency surfaces and no inbound
         channel scoped the turn. Picks the first allowed principal with a
         durable signal channel — matches the legacy
-        ``next(iter(cfg.allowed_senders))`` behavior."""
+        ``next(iter(cfg.allowed_senders))`` behavior. By the record: the owner."""
+        old, people = self._first_on_signal(), self.people
+        if people is None or people.mode == people_file.OFF:
+            return old
+
+        def owners() -> Optional[ChannelRef]:
+            record = self._as_record(people.by_id(people.record.owner))
+            ch = record.channel_for("signal") if record is not None else None
+            return ChannelRef(transport=ch.transport, address=ch.address, durable=ch.durable) if ch is not None else None
+
+        # Without the address in what is written down.
+        same = people.settle("whom an emergency goes to", True, lambda: owners() == old, False)
+        if people.mode != people_file.ON:
+            return old
+        # An alarm must arrive: with the file broken it goes by the book.
+        return old if same or people.record.broken else owners()
+
+    def _first_on_signal(self) -> Optional[ChannelRef]:
         for record in self._by_id.values():
             if not record.allowed:
                 continue
