@@ -323,7 +323,10 @@ async def run(base: str, out: Path, katie_wav: Path, stranger_wav: Path, home: P
         # "Who said this?": tap an unrecognized message's chip, name them.
         await open_tab(page, 'chat')
         n0 = await chat.locator(".chat-bubble.jason.voice:not(.voice-held)").count()
+        answers = await chat.locator(".chat-bubble.alice").count()
         await ptt(page, chat, n0)
+        # Her answer draws his message anew: a tap at that very moment is lost.
+        await chat.locator(".chat-bubble.alice").nth(answers).wait_for(timeout=20000)
         await page.wait_for_timeout(800)
         chip = chat.locator(".chat-bubble.jason.voice:not(.voice-held) .voice-tag.who-btn").last
         if await chip.inner_text() not in ("unrecognized voice", "Junie (unconfirmed voice)"):
