@@ -357,3 +357,20 @@ def test_reviews_are_not_even_fetched_for_anybody_else(pages_client):
     r = pages_client.get("/api/nav/pages")
     assert r.json()["reviews"] == nav.NO_REVIEWS and "new map" not in r.text
     assert pages_client.site["asked"] == []
+
+
+# ─── the iPhone app's menu ───
+
+def test_app_menu_counts_each_thing_once(client):
+    d, tasks = client.get("/api/nav/app").json(), client.get("/api/nav/tasks").json()
+    n = {m["id"]: m["count"] for m in d["menu"]}
+    assert d["known"] and n["tasks"] + n["pages"] == tasks["count"] and n["pages"] == len(tasks["reviews"])
+    assert [m["path"] for m in d["menu"]][:4] == ["/#chat", "/#tasks", "/#activity", "/#pages"]
+    assert {m["count"] for m in nav.app_menu({"chat", "tasks", "pages"}, None)["menu"]} == {0}
+
+
+def test_app_menu_lists_a_view_once_the_console_has_it():
+    ids = lambda panels, viewer="": [m["id"] for m in nav.app_menu(panels, None, viewer)["menu"]]  # noqa: E731
+    assert ids({"chat"}) == ["chat"] and ids({"chat", "secrets"}) == ["chat", "secrets"]
+    d = nav.app_menu({"chat", "tasks", "secrets", "pages", "config", "account"}, None, "sam")
+    assert [m["id"] for m in d["menu"] + d["settings"]] == ["chat", "tasks", "account"]

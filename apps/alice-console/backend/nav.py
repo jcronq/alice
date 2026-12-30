@@ -237,6 +237,41 @@ def tasks_view(snap: dict, viewer: str = "") -> dict:
     }
 
 
+# ─── the iPhone app's menu (jcronq/alice-ios) ───
+# The app is only the frame around these views; what it lists is decided here.
+# (view, title, SF Symbol). A view is listed as soon as index.html has a panel of
+# that name, so one that comes later ("secrets") needs nothing in the app.
+APP_MENU = (
+    ("chat", "Chat", "bubble.left"), ("tasks", "Tasks", "checklist"),
+    ("activity", "Activity", "waveform.path.ecg"), ("pages", "Pages", "doc.text"),
+    ("secrets", "Secrets", "key"),
+)
+APP_SETTINGS = (
+    ("account", "Profile & sign-in", "person.crop.circle"), ("about", "What Alice knows about you", "person.text.rectangle"),
+    ("model-notes", "Model notes", "note.text"), ("config", "Config", "slider.horizontal.3"),
+    ("services", "Services", "server.rack"), ("inference", "Inference", "cpu"),
+    ("models", "Models", "square.stack.3d.up"), ("credentials", "Credentials", "lock"),
+)
+APP_HOUSEHOLD = {"chat", "tasks", "account"}
+INDEX_HTML = Path(__file__).resolve().parents[1] / "frontend" / "index.html"
+_PANEL_RE = re.compile(r'data-panel="([a-z0-9-]+)"')
+
+
+def app_menu(panels: set[str], tasks: dict | None, viewer: str = "") -> dict:
+    """What the app's sheet lists. ``count``: how many things wait for this
+    person there; each one counts once, a review under Pages, where it opens.
+    ``tasks``: a :func:`tasks_view`; None = not known just now, so no numbers."""
+    waits: dict[str, int] = {}
+    if tasks:
+        waits = {"tasks": tasks["count"] - len(tasks["reviews"]), "pages": len(tasks["reviews"])}
+
+    def rows(entries: tuple) -> list[dict]:
+        return [{"id": v, "title": t, "icon": i, "path": f"/#{v}", "count": waits.get(v, 0)}
+                for v, t, i in entries if v in panels and (not viewer or v in APP_HOUSEHOLD)]
+
+    return {"menu": rows(APP_MENU), "settings": rows(APP_SETTINGS), "known": tasks is not None}
+
+
 def _pipeline_row(r: dict) -> dict:
     return {
         "title": r.get("title") or "", "link": r.get("link") or "", "repo": r.get("repo") or "",
@@ -661,6 +696,15 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
             return tasks_view(await snapshot(), viewer_of(_s))
         except SnapshotUnavailable as e:
             return {"available": False, "reason": str(e), "waiting": [], "notes": [], "reviews": [], "count": 0}
+
+    @r.get("/app")
+    async def app_entries(_s: dict = Depends(require_session)) -> dict:
+        viewer = viewer_of(_s)
+        try:
+            tasks = tasks_view(await snapshot(), viewer)
+        except SnapshotUnavailable:
+            tasks = None
+        return app_menu(set(_PANEL_RE.findall(INDEX_HTML.read_text(encoding="utf-8"))), tasks, viewer)
 
     @r.get("/activity")
     async def activity(_s: dict = Depends(require_session)) -> dict:

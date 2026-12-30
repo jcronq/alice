@@ -311,6 +311,19 @@ simulated for real — short painted viewport, vh/lvh = screen, grows once the d
 is screen-tall; screenshots composited on a black screen — + 1440):
 `python3 apps/alice-console/scripts/verify_ios_fullscreen.py --out /tmp/ios-fs-shots`.
 
+## Inside the iPhone app (jcronq/alice-ios)
+
+The app is a frame: one conversation screen, and behind its "More" button these same pages, each in a
+web view of its own. It is known by its user agent (`AliceApp/1`); nothing is allowed because of it.
+- `frontend/in_app.js` + `html.in-app` in `style.css`: no header, tab bar or second title, black, no
+  microphone in the chat (the app is the microphone). `activateTab()` returns false when the view opens
+  as the app's next screen; whoever calls it and then does something there passes that as `hand`.
+- `GET /api/nav/app`: what the app lists, with the numbers of what waits. **A new view appears in the
+  app by itself** when it is in `APP_MENU` / `APP_SETTINGS` (`backend/nav.py`) and `index.html` has its
+  `data-panel`. `secrets` is in the list already and waits for its panel.
+- Test: `python3 apps/alice-console/scripts/verify_in_app.py --out /tmp/in-app-shots`. Its fakes are also
+  what the app's simulator tests run against.
+
 ## Push notifications (Web Push)
 
 Jason's iPhone gets a notification when Alice posts in the chat and no console

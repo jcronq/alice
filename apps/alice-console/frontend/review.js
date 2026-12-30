@@ -594,6 +594,7 @@
     const item = /^(task|ask)-(.+)$/.exec(s);
     if (item) { window.consoleOpenTodo?.(item[1], item[1] === "task" ? s : item[2]); return; }
     const url = `/review/${s}`;
+    if (window.consoleApp?.opens(url)) return;
     if (push && location.pathname !== url) history.pushState(null, "", url);
     window.consoleActivateTab("review", url);
     if (slug !== s) {
