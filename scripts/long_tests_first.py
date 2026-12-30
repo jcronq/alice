@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 
-LONG_S = 50.0
+LONG_S = 25.0
 KNOWN = Path(os.environ["ALICE_TEST_KNOWN"])    # {test: seconds} of earlier runs; nobody changes it during a run
 TOOK = Path(os.environ["ALICE_TEST_TOOK"])      # this run's
 PROCESSES = int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1"))

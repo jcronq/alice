@@ -42,11 +42,13 @@ ALWAYS = {
 }
 # These copy the whole tree and try the scripts at its top on it. None of the parts in
 # OWN_PARTS runs in them (a recording showed it), so of those only a file that they
-# name by its full path matters, and another test they import.
+# name by its full path matters, and another test they import. The changelog they write
+# themselves; test_alice_release.py reads the real one, and is chosen like any other.
 WHOLE_TREE = {
-    "tests/test_alice_release.py", "tests/test_alice_update.py", "tests/test_autopush_created_date.py",
+    "tests/test_alice_update.py", "tests/test_autopush_created_date.py",
     "tests/test_install_scripts.py", "tests/test_replace_hooks.py",
 }
+RELEASE = "tests/test_alice_release.py"      # copies the tree as well
 OWN_PARTS = ("src/", "apps/", "web_components/", "tests/", "docs/")
 # Where a top-level module name may live.
 IMPORT_ROOTS = ("src", "apps/alice-console", "apps/alice-console/scripts", "apps/alice-hostinfo",
@@ -313,9 +315,9 @@ class Graph:
         for t in tests:
             if t in WHOLE_TREE:
                 text = (self.root / t).read_text(encoding="utf-8")
-                chosen = not own or t in want or any(f in text or is_test(f) and f in self.edges[t] for f in want)
+                chosen = not own or t in want or any("/" in f and f in text or is_test(f) and f in self.edges[t] for f in want)
             else:
-                chosen = t in ALWAYS or bool(reach[t] & want)
+                chosen = t in ALWAYS or bool(reach[t] & want) or not own and t == RELEASE
             if chosen:
                 out.append(t)
         return out, ""
