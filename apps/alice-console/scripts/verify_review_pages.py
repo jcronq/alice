@@ -31,6 +31,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import sys
@@ -341,9 +342,12 @@ async def run(base: str, cfg, out: Path, item: str) -> None:
             await page.dblclick("#picksSend")
             await page.wait_for_selector('[data-testid="review-settled"]')
             said = [s.read_text() for s in surfaces()]
+            plays = []
             want = ("5 of 8 judged.\nHum 1: Keep. Remark: nice and warm\nHum 2: Keep\nHum 3: Not her\nHum 4: Keep\n"
                     "Hum 5: not judged\nHum 6: not judged\nShop: Keep\nNotes: not judged\n")
+            said = [re.sub(r" \(played (\d+) times\)", lambda m: plays.append(int(m[1])) or "", s) for s in said]
             check(len(said) == before + 1 and any(want in s for s in said), f"{tag}: each: one answer, one line for each file")
+            check(plays and plays[0] >= 2, f"{tag}: each: and how often he played the one he played again ({plays})")
             check("You sent your verdicts." in await page.inner_text("#review-ask"), f"{tag}: each: the page says that they were sent")
             await page.wait_for_selector(".each-card")
             check(await verdict("Keep").is_disabled() and await page.locator(".each-play").is_enabled(), f"{tag}: each: sent is sent, but he can still listen")
