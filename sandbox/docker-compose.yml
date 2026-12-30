@@ -65,9 +65,6 @@ services:
       # 127.0.0.1:18080. Speaking sees those sends on its next inbound
       # Signal turn. "0" → legacy (signal-cli on :8080 directly).
       SIGNAL_OUTBOUND_PROXY: "${SIGNAL_OUTBOUND_PROXY:-0}"
-      # "1" → the Signal door (docs/components/public_alice.md): nothing but that proxy reaches signal-cli,
-      # and it asks who may be written to. Needs SIGNAL_OUTBOUND_PROXY=1.
-      SIGNAL_DOOR: "${SIGNAL_DOOR:-0}"
       STATE_DIR: "/state/worker"
       TZ: "${ALICE_TZ:-America/New_York}"
       PATH: "/home/alice/alice-tools/bin:/home/alice/alice/bin:/home/alice/.local/bin:/usr/local/bin:/usr/bin:/bin"

@@ -68,20 +68,6 @@ if [ "${SIGNAL_CALLS:-0}" = "1" ]; then
     fi
 fi
 
-# SIGNAL_DOOR=1: signal-cli answers only on a socket that no program of alice's can open, but for the proxy in front
-# (signal-outbound-proxy), which asks before anything passes. That one then has the console's socket for calls, too.
-AS=(s6-setuidgid alice)
-WAYS=(--http "$HTTP_BIND" "${CALL_ARGS[@]}")
-if [ "${SIGNAL_DOOR:-0}" = "1" ]; then
-    if [ "${SIGNAL_OUTBOUND_PROXY:-0}" != "1" ]; then
-        echo "[signal-daemon] SIGNAL_DOOR=1 needs SIGNAL_OUTBOUND_PROXY=1 — not started" >> "$LOG_FILE"
-        exec sleep infinity
-    fi
-    rm -f /run/alice-door/signal-cli.sock
-    AS=(s6-applyuidgid -u "$(id -u alice)" -g "$(id -g alice)" -G "$(id -g alice),4711")
-    WAYS=(--socket /run/alice-door/signal-cli.sock)
-fi
-
-exec "${AS[@]}" bash -c \
+exec s6-setuidgid alice bash -c \
     'log=$1; shift; exec signal-cli "$@" >> "$log" 2>&1' \
-    -- "$LOG_FILE" -a "$SIGNAL_ACCOUNT" -o json daemon "${WAYS[@]}"
+    -- "$LOG_FILE" -a "$SIGNAL_ACCOUNT" -o json daemon --http "$HTTP_BIND" "${CALL_ARGS[@]}"

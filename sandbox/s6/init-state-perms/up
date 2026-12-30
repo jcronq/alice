@@ -1,9 +1,4 @@
 foreground {
     mkdir -p /state/worker /state/daemon
 }
-foreground {
-    chown -R alice:alice /state
-}
-# The Signal door (docs/components/public_alice.md). Only root opens the key; the folder is for root and for the two
-# processes that get the group 4711: signal-cli, whose socket is in it, and the proxy in front of it.
-/bin/sh -c "umask 077 && mkdir -p /run/alice-door && head -c 32 /dev/urandom > /run/alice-door/key && chown root:4711 /run/alice-door && chmod 0770 /run/alice-door"
+chown -R alice:alice /state
