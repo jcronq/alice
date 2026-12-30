@@ -863,6 +863,11 @@ export const CONV_MAX_UTTER_MS = 30000;   // force-end a run-on utterance (backs
 export const CONV_IDLE_MS = 8 * 3600000;  // no speech for this long → exit, unless the server says otherwise
 export const VAD_ONSET_MS = 120;          // voiced run needed to start an utterance
 export const VAD_ONSET_PLAYING_MS = 300;  // …while Alice is talking (barge-in: sustained speech only)
+// …of which that much within this span: between syllables a voice drops under the bar for a
+// frame or two. Asked for without a gap, half of the owner's own sentences never opened it
+// (133 real clips, 2026-12-30: at a peak of -32 dBFS 57% within 1.5 s, this way 87%; at -44,
+// where an echo would be, none either way). Shorter than the pre-roll, so no word is lost.
+export const VAD_ONSET_SPAN_MS = 480;
 export const VAD_MARGIN_DB = 10;          // over the noise floor = voiced
 export const VAD_MARGIN_PLAYING_DB = 16;  // raised while Alice is talking
 export const VAD_HANGOVER_DB = 4;         // easier to stay voiced once in speech
@@ -1082,11 +1087,16 @@ export function vadStep(prev, db, frameMs, {playing = false, flat = null,
   }
   let event = null;
   if (!st.inSpeech) {
-    st.onsetMs = voiced ? st.onsetMs + frameMs : 0;
+    if (playing) {
+      const run = [...(prev.onsetMs > 0 && prev.run || []), voiced].slice(-Math.max(1, Math.floor(VAD_ONSET_SPAN_MS / frameMs)));
+      while (run.length && !run[0]) run.shift();
+      st.run = run;
+      st.onsetMs = run.filter(Boolean).length * frameMs;
+    } else { st.run = null; st.onsetMs = voiced ? st.onsetMs + frameMs : 0; }
     // Shape of the onset run so far: energy-weighted flatness, decaying
     // over VAD_FLAT_TAU_MS (a door slam just before he speaks fades out).
-    if (!voiced) { st.onE = 0; st.onF = 0; st.onPk = -Infinity; }
-    else {
+    if (!st.onsetMs) { st.onE = 0; st.onF = 0; st.onPk = -Infinity; }
+    else if (voiced) {
       st.onPk = Math.max(st.onPk == null ? -Infinity : st.onPk, db);
       if (flat != null && flat >= 0) {
         const d = Math.exp(-frameMs / VAD_FLAT_TAU_MS), e = Math.pow(10, db / 10);
@@ -1095,12 +1105,13 @@ export function vadStep(prev, db, frameMs, {playing = false, flat = null,
       }
     }
     const shaped = !(st.onE > 0) || st.onF / st.onE <= VAD_FLAT_MAX;
-    if (shaped && st.onsetMs >= (playing ? VAD_ONSET_PLAYING_MS : VAD_ONSET_MS)) {
+    if (shaped && voiced && st.onsetMs >= (playing ? VAD_ONSET_PLAYING_MS : VAD_ONSET_MS)) {
       st.inSpeech = true;
-      st.speechMs = st.onsetMs;
-      st.totalMs = st.onsetMs;
+      st.speechMs = st.run ? st.run.length * frameMs : st.onsetMs;    // since it began
+      st.totalMs = st.speechMs;
       st.silenceMs = 0;
       st.runMs = st.onsetMs;
+      st.run = null;
       st.onsetMs = 0;
       st.onE = 0; st.onF = 0;
       ref = Math.max(ref == null ? -Infinity : ref, st.onPk);

@@ -517,9 +517,19 @@ function stopsHer(st, text) {
   return tmCutsIn(text, {interrupt: st.interrupt}) || /^(?:hey|alice|hey alice)$/.test(plainWords(text));
 }
 
+function talking(st) { return st.alice.state === "speaking" || (st.alice.state === "reply_queued" && st.playing); }
+
 // His words so far cut off what she is thinking or saying.
 function cutOff(st, fx) {
   const u = st.utt;
+  // The sound was there before her voice was (she began while he drew breath, or went on
+  // after a pause), so no onset asked whether it is him. His words say so.
+  if (!st.tentative && talking(st) && u && u.status === "open" && u.clips.length
+      && stopsHer(st, tmUttLiveText(u)) && lookedTwice(u.clips)) {
+    st.tentative = {start: Math.min(...u.clips.map(c => c.start)), ducked: false};
+    resolveTentative(st, fx);
+    return;
+  }
   if (st.over || !u || u.status !== "open" || !owesAnswer(st) || !lookedTwice(u.clips)
       || !tmCutsIn(tmUttLiveText(u), {interrupt: st.interrupt, quiet: true})) return;
   st.over = true;
@@ -653,7 +663,7 @@ function resolveTentative(st, fx) {
     .filter(x => x.t).sort((a, b) => a.start - b.start).map(x => x.t.trim()).join(" ");
   if (stopsHer(st, text) && lookedTwice(probes)) {
     st.tentative = null;
-    if (st.alice.state === "speaking" || (st.alice.state === "reply_queued" && st.playing)) {
+    if (talking(st)) {
       if (!st.over && owesAnswer(st)) { st.over = true; fx.push({do: "cut"}); }
       fx.push({do: "stop_tts", why: "barge-in"});
       aliceAfterSpeech(st);
@@ -728,8 +738,7 @@ export function tmStep(prev, ev) {
     case "vad_start": {
       // Barge-in, tentatively: an onset over Alice ducks her; only words
       // (clip_transcribed → tmConfirms) stop her. Noise restores her volume.
-      const aliceTalking = st.alice.state === "speaking" || (st.alice.state === "reply_queued" && st.playing);
-      if (aliceTalking && (!st.tentative || (ev.voice && !st.tentative.ducked))) {
+      if (talking(st) && (!st.tentative || (ev.voice && !st.tentative.ducked))) {
         const ducked = ev.voice !== false && !tmNoisy(st);
         if (ducked) fx.push({do: "duck", silent: st.interrupt === "voice" || !!ev.sure});
         const open = openStreams(st.utt)[0];     // it may have begun as a mere sound

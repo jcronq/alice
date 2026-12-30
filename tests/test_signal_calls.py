@@ -1388,6 +1388,53 @@ def test_a_message_nothing_carries_on_is_answered_after_all(phone, alice, folder
     asyncio.run(go())
 
 
+def test_the_same_words_sent_again_are_answered_once(phone, alice, folder, tmp_path, monkeypatch):
+    """Live 2026-12-30, twice: he is heard while she thinks, so her turn ends; it was only a cough, so the
+    page sends his words once more. She answered those, and 15 s later the first message as well."""
+    monkeypatch.setattr(calls_module, "STILL_TALKING_S", 0.3)
+    ran, talk = [], "voice_mode: conversation\n"
+    alice._calls._chat_dir = lambda: tmp_path / "chat"
+
+    def say_in_chat(at, text, **more):
+        with (tmp_path / "chat" / ".chat.jsonl").open("a") as fh:
+            fh.write(json.dumps({"from": "owner", "at": at, "text": text, "input": "voice", **more}) + "\n")
+
+    async def interrupted(on, kernel):
+        say(folder, op="cut", at="T1")
+        await kernel.interrupted.wait()
+
+    async def act(on, kernel):
+        ran.append(kernel.prompt)
+        await write(on, "a1", "Yes.")
+
+    async def go():
+        alice._calls.listen()
+        surfaces = alice._surface_watcher.surface_dir
+        async with Console(folder, {"why": "cut", "heard": ""}) as c:
+            c.cut.set()
+            say_in_chat("T1", "is the door locked")
+            await phone(interrupted, name="1-status-chat.md", at="T1", more=talk)
+            assert (surfaces / "1-status-chat.md").exists()
+            say_in_chat("T2", "is the door locked")
+            c.result = {"why": "said", "heard": ""}
+            await phone(act, name="2-status-chat.md", at="T2", more=talk)
+            await asyncio.sleep(0.4)
+            await phone(act, name="1-status-chat.md", at="T1", more=talk)
+            assert len(ran) == 1 and "they said more" in phone.handled()["1-status-chat.md"]
+            assert "surface_answered_after_all" not in phone.events
+
+            # Typed in the same words, or said before: that is no such message.
+            say_in_chat("T3", "is the door locked")
+            say_in_chat("T4", "is the door locked", input=None)
+            say(folder, op="cut", at="T3")
+            await asyncio.sleep(0.4)
+            await phone(act, name="3-status-chat.md", at="T3", more=talk)
+            assert len(ran) == 2
+        alice._calls.close()
+
+    asyncio.run(go())
+
+
 def test_what_joins_from_the_keyboard_is_answered_in_writing(phone, alice, folder):
     async def act(on, kernel):
         await write(on, "a1", "Let me see.")

@@ -45,6 +45,19 @@ REPLYING = [*said(), {"type": "fire", "at": D},
             {"type": "reply_arrived", "at": 4000, "kind": "reply", "key": "r1"}, {"type": "tts_started", "at": 4100}]
 
 SCENARIOS: dict[str, list[dict]] = {
+    # A sound (a breath, the room) is on when she begins; he goes on into words over her voice.
+    "sound_before_her_voice": [
+        *REPLYING[:-2], {"type": "vad_start", "at": 3900}, *REPLYING[-2:],
+        P(4400, [], start=3900), P(4700, [("wait", 4450, 4650)], start=3900),
+        P(4800, [("wait", 4450, 4650), ("no", 4700, 4790)], start=3900), {"type": "fire", "at": 4900},
+    ],
+    # …and only agreement: she goes on.
+    "sound_before_her_voice_okay": [
+        *REPLYING[:-2], {"type": "vad_start", "at": 3900}, *REPLYING[-2:],
+        *[{**P(t, [("okay", 4450, 4650)], start=3900), "busy": True} for t in (4700, 4800)], {"type": "vad_end", "at": 4700},
+        P(5200, [("okay", 4450, 4650)], start=3900),
+        {"type": "clip_transcribed", "at": 5400, "capture_start": 3900, "text": "Okay.", "speaker": "short", "confidence": "none"},
+    ],
     # Required: 10 s of noise after his words (breath, baby, hiss: the VAD
     # stays in speech, no vad_end, the transcript gains no word).
     "noise_10s_after_speech": [
@@ -516,6 +529,15 @@ def test_barge_confirmed_by_partial_words(out):
     assert [e["_at"] for e in _fx(o, "duck")] == [6000]
     st = _fx(o, "stop_tts")
     assert len(st) == 1 and st[0]["_at"] == 6500 and st[0]["why"] == "barge-in"
+
+
+def test_words_stop_her_when_the_sound_began_before_her_voice(out):
+    """No onset comes then, and only an onset used to open an interruption: she talked on."""
+    o = out["sound_before_her_voice"]
+    assert [(e["_at"], e["why"]) for e in _fx(o, "stop_tts")] == [(4800, "barge-in")]
+    assert o["alice"] != "speaking"
+    o = out["sound_before_her_voice_okay"]
+    assert not _fx(o, "stop_tts") and o["alice"] == "speaking" and o["utt"] is None
 
 
 @pytest.mark.parametrize("name,duck,stopped_at", [
