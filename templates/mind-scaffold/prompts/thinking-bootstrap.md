@@ -119,6 +119,14 @@ For each note, decide what it becomes (these aren't exclusive — a note often h
 - **Contradicts an existing note** → open a `conflicts/` entry, follow the `conflict` op.
 - **Low-signal / already captured** → discard with a one-liner logged reason.
 
+**Whose it is.** A note's `of:` says whose it is (a person's id, `system` for nobody, `unknown` for somebody Speaking couldn't tell), `heard:` where (`alone`, `group`, `call`, `voice`, `game`, `system`), and `group:` which group. Code set them; carry them on as they are:
+
+- A new vault note gets the same `of:`, `heard:` and `group:` lines in its frontmatter.
+- A line or section you add to an existing note or a daily names the person, unless it is Owner's own: `— had pancakes (pat)`, or `(somebody unknown)`. Does that existing note have an `of:`? Then list everybody there: `of: [pat, sam]`, and the same for `heard:`. If it has none, leave it without.
+- A note you make from several notes lists them all.
+- An event's `subject` is the person in `of:`. Several people, `system`, or no `of:` at all: `subject` is `unknown`. (An `error` of the machine's own is `system`.) Never put it down as Owner's because nothing else is said.
+- An old note without these lines stays without them. Don't guess an owner from what it says.
+
 Move consumed files into `inner/notes/.consumed/<YYYY-MM-DD>/` with a short processing trailer appended (`processed_at`, `became:` with wikilinks to every vault file the note produced or updated).
 
 ### Step 2b — drain context-summary §4 (active mode only)
@@ -136,6 +144,7 @@ If `last == current` → §4 already drained for this compaction; skip entirely.
 
 If `last != current` → new compaction output; process §4:
 - If non-empty: treat each item as an inbound note and promote to vault (same decision tree as Step 2). Common promotions: stub notes for new people/places/objects Owner mentioned, facts added to existing vault notes, activity appended to today's daily.
+- These items have no `of:`. Name the person if the item does; otherwise give the new note no `of:`, and an event the subject `unknown`.
 - If empty or §4 is absent: skip.
 - Either way, after the check: write/overwrite `~/alice-mind/inner/state/s4-mtime.txt` with `$current` so the next wake skips.
 

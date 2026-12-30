@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterable, Optional
 from claude_agent_sdk import McpSdkServerConfig, create_sdk_mcp_server
 
 from core.config.personae import Personae, placeholder as placeholder_personae
+from core.note_fields import NOBODY_KNOWS, NoteFields
 
 from ..domain.principals import AddressBook
 from ..infra.config import Config
@@ -122,6 +123,7 @@ def build(
     worker_steer: Optional[workers.SteerCallable] = None,
     worker_lister: Optional[workers.ListCallable] = None,
     note_principal: Optional[Callable[[], Optional[str]]] = None,
+    note_fields: Callable[[], NoteFields] = lambda: NOBODY_KNOWS,
     current_acl: Optional[messaging.CurrentACL] = None,
     reply_to: Optional[messaging.ReplyTo] = None,
     may_see_notes: Optional[search_notes.MaySeeNotes] = None,
@@ -163,7 +165,7 @@ def build(
     if personae is None:
         personae = placeholder_personae()
     tool_list: list[Any] = [
-        *inner.build(cfg, personae=personae, note_principal=note_principal),
+        *inner.build(cfg, personae=personae, note_principal=note_principal, note_fields=note_fields),
         *memory.build(cfg, personae=personae, is_private=is_private),
         *config_tools.build(cfg, personae=personae),
         *fs.build(cfg, personae=personae),

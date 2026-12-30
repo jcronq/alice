@@ -6,7 +6,9 @@ rather than filesystem paths. Each tool closes over the Config at build time.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
+import itertools
 import json
 import re
 import time
@@ -16,6 +18,7 @@ from typing import Any, Callable, Optional
 from claude_agent_sdk import SdkMcpTool, tool
 
 from core.config.personae import Personae, placeholder as placeholder_personae
+from core.note_fields import NOBODY_KNOWS, NoteFields
 
 from ..infra.config import Config
 
@@ -57,9 +60,11 @@ def build(
     *,
     personae: Personae | None = None,
     note_principal: Optional[Callable[[], Optional[str]]] = None,
+    note_fields: Callable[[], NoteFields] = lambda: NOBODY_KNOWS,
 ) -> list[SdkMcpTool[Any]]:
     """``note_principal`` returns who the current turn belongs to when a
-    note should be stamped with it, else ``None``."""
+    note should be stamped with it, else ``None``. ``note_fields``: whose the
+    current turn's notes are (:mod:`alice_speaking.note_owner`)."""
     p = personae or placeholder_personae()
     agent = p.agent.name
     inner_dir = cfg.mind_dir / "inner"
@@ -108,12 +113,13 @@ def build(
     )
     async def append_note(args: dict) -> dict:
         content = args.get("content", "")
-        tag = args.get("tag", "").strip()
+        # One line: the header is ours, not the model's.
+        tag = " ".join(args.get("tag", "").split())
         if not isinstance(content, str) or not content.strip():
             return _err("content must be a non-empty string")
         slug = _slugify(tag or content.split("\n", 1)[0])
         notes_dir.mkdir(parents=True, exist_ok=True)
-        path = notes_dir / f"{_stamp_utc()}-{slug}.md"
+        name = f"{_stamp_utc()}-{slug}"
         created = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
         # frontmatter required for surface_dedup / gh-watcher metadata extraction
         header = "---\n"
@@ -125,9 +131,15 @@ def build(
         if principal:
             # JSON string == valid double-quoted YAML scalar.
             header += f"principal: {json.dumps(principal, ensure_ascii=False)}\n"
+        header += note_fields().lines()
         header += "note_type: fleeting\n"
         header += "---\n"
-        path.write_text(header + "\n" + content.rstrip() + "\n")
+        for n in itertools.count(1):
+            path = notes_dir / (f"{name}-{n}.md" if n > 1 else f"{name}.md")
+            # A copy of her may note something under the same tag in the same second.
+            with contextlib.suppress(FileExistsError), path.open("x") as fh:
+                fh.write(header + "\n" + content.rstrip() + "\n")
+                break
         return _ok(f"note written: {path.relative_to(cfg.mind_dir)}")
 
     @tool(

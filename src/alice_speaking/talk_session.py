@@ -35,7 +35,7 @@ from claude_agent_sdk import HookMatcher
 
 from prompts import load as load_prompt
 
-from . import _dispatch, other_people, soul
+from . import _dispatch, note_owner, other_people, soul
 from .call_answer import SAID, CallAnswer
 from .call_director import Direction, private_texts
 from .call_minutes import CallMinutesEvent, _call_turns_left
@@ -325,6 +325,7 @@ class Talks:
         view._current_turn_kind = "surface"
         view._calls.answering(a)
         turn_id = uuid.uuid4().hex[:12]
+        note_owner.expect(ctx, turn_id, d.forks.noted(talk))
         try:
             await view._run_turn(
                 load_prompt("speaking.turn.opening", name=talk.name, private=a.private),
@@ -398,6 +399,7 @@ class Talks:
         a.takes_in(b)
         view._turn_other = other_people.joined(
             view._turn_other, other_people.for_chat(ctx, thread=thread, status_dir=calls._chat_dir()))
+        note_owner.joined(ctx, [event], alone=a.private)
         view.turn_runner.mark_chat_read(at)
         self._d.events.emit("talk_session_joined", handle=talk.handle, surface_id=event.path.name)
         return load_prompt(
@@ -430,9 +432,11 @@ class Talks:
             a = CallAnswer(bridge=calls._folder / "bridge.sock", chat_log=None, at="")
             a.discreet = True
             calls.answering(a)
+        turn_id = uuid.uuid4().hex[:12]
+        note_owner.expect(ctx, turn_id, self._d.forks.noted(talk))
         try:
             await talk.view._run_turn(
-                load_prompt("speaking.talk_record", name=talk.name), turn_id=uuid.uuid4().hex[:12],
+                load_prompt("speaking.talk_record", name=talk.name), turn_id=turn_id,
                 outbound_recipient=None, silent=True, **soul.kwargs(ctx, soul.NOBODY),
                 **other_people.kwargs(self._d.forks.other(talk)),
             )

@@ -17,7 +17,7 @@ import uuid
 import pytest
 
 from alice_speaking import daemon as daemon_module
-from alice_speaking import call_private, context_rewind, one_at_a_time, other_people, said, session_fork, signal_group, soul, text_talk
+from alice_speaking import call_private, context_rewind, note_owner, one_at_a_time, other_people, said, session_fork, signal_group, soul, text_talk
 from alice_speaking.call_answer import SAID
 from alice_speaking.internal import BackgroundTaskCompleteEvent, SurfaceEvent
 from alice_speaking.domain.principals import AddressBook, PrincipalChannel, PrincipalRecord
@@ -26,7 +26,9 @@ from alice_speaking.tools import messaging
 from alice_speaking.transports import ChannelRef
 from tests import claude_fake_anthropic as claude
 from tests import pi_fake_openai as pi
+from indexer.yaml_lite import split_frontmatter
 from tests.house import GROUP, GUEST, OWNER, House
+from tests.test_other_people import use
 
 SEND = "mcp__alice__send_message"
 DONE = {"text": "done"}
@@ -420,6 +422,15 @@ def locked(t, *others: str) -> None:
     know(t.home)
 
 
+def notes_of(home: House, every: bool = False):
+    """What she has noted, and whose it is."""
+    out = []
+    for p in (home.cfg.mind_dir / "inner/notes").glob("*.md"):
+        front, body = split_frontmatter(p.read_text())
+        out.append((body.strip(), (front["of"], front["heard"])))
+    return [whose for _, whose in out] if every else dict(out)
+
+
 async def tries(view, tool: str = "Bash", **given) -> str:
     out = await view._pretooluse_hook({"tool_name": tool, "tool_input": given or {"command": "ls"}, "cwd": "/"}, "t", None)
     return out.get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
@@ -431,12 +442,13 @@ def test_a_copy_may_do_no_more_for_somebody_else_than_she_may(told, tmp_path) ->
     locked(t, "sam")
     mine = tmp_path / "sent.txt"
     sams = job(asked_by="sam", channel=ChannelRef("signal", GUEST, durable=True), audience=soul.Audience("person", "sam", False),
-               other=other_people.OtherPerson("sam", files=frozenset({str(mine)})))
+               other=other_people.OtherPerson("sam", files=frozenset({str(mine)})), noted=note_owner.of_person("sam", "alone"))
     seen: dict[str, list] = {"fork": [], "main": []}
 
     def turn(kind):
         async def do(view, prompt) -> None:
             seen[kind].append((await tries(view), view._turn_other, other_people.NOTICE.strip() in prompt))
+            await use(view.mcp_servers, "append_note", {"content": f"from the {kind}", "tag": "x"})
             if kind == "fork":
                 assert t.d._turn_other is None                         # the session's own turn is another matter
                 assert "answer_in_chat" in " ".join(view.custom_tool_names)
@@ -448,7 +460,8 @@ def test_a_copy_may_do_no_more_for_somebody_else_than_she_may(told, tmp_path) ->
         async with running(t.home) as d:
             d._queue.put_nowait(sams)
             await until(lambda: seen["main"] and d.forks.running is None)
-            d._queue.put_nowait(job("bg-2"))                            # and the owner's is free
+            assert notes_of(t.home) == {"from the fork": ("sam", "alone"), "from the main": ("sam", "alone")}
+            d._queue.put_nowait(job("bg-2", noted=note_owner.of_person("robin", "voice")))      # and the owner's is free
             await until(lambda: len(seen["main"]) == 2 and d.forks.running is None)
 
     asyncio.run(go())
@@ -457,14 +470,38 @@ def test_a_copy_may_do_no_more_for_somebody_else_than_she_may(told, tmp_path) ->
         assert "commands can't be run for them" in refused and other.person == "sam" and notice
         assert free == "" and nobody is None and not none
     assert seen["fork"][0][1].files == {str(mine)}
+    assert sorted(notes_of(t.home, every=True)) == [("robin", "voice")] * 2 + [("sam", "alone")] * 2
 
 
 def test_whose_it_was_is_still_known_after_a_restart(tmp_path) -> None:
     other = other_people.OtherPerson("sam", files=frozenset({"/a", "/b"}), thread="sam")
-    fork = session_fork.Fork("fork-1", job(other=other))
+    fork = session_fork.Fork("fork-1", job(other=other, noted=note_owner.NoteFields(("sam", "pat"), ("group",), ("g=",))))
     again = session_fork.Fork.from_json(json.loads(json.dumps(fork.to_json())))
     assert again.event == fork.event and again.event.other == other
     assert session_fork.Fork.from_json(json.loads(json.dumps(session_fork.Fork("fork-2", job()).to_json()))).event.other is None
+
+
+def test_a_note_file_written_in_a_copy_is_of_whom_the_work_was_for(told) -> None:
+    """The copy's own hooks stamp it: the last one doesn't take the name off again."""
+    t = told()
+    path = t.home.cfg.mind_dir / "inner/notes/by-hand.md"
+
+    async def fork(view, _prompt) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("---\nof: somebody\n---\n\nboats\n")
+        given = {"tool_name": "Write", "tool_input": {"file_path": str(path)}, "cwd": "/"}
+        for matcher in view.turn_runner._hooks["PostToolUse"]:
+            for hook in matcher.hooks:
+                await hook(given, "t", None)
+
+    async def go() -> None:
+        t.on_fork = fork
+        async with running(t.home) as d:
+            d._queue.put_nowait(job(noted=note_owner.of_person("robin", "call")))
+            await until(lambda: t.main and d.forks.running is None)
+
+    asyncio.run(go())
+    assert notes_of(t.home) == {"boats": ("robin", "call")}
 
 
 def test_neither_says_what_the_other_has_said(told) -> None:

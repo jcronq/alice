@@ -90,6 +90,7 @@ from typing import Any, Callable, Iterable, Optional
 from indexer.yaml_lite import _strip_code, split_frontmatter
 
 from alice_thinking import vault_lock
+from core import note_fields
 from alice_thinking._frontmatter import (
     render_frontmatter as _fm_render_frontmatter,
     render_kv as _fm_render_kv,
@@ -715,6 +716,7 @@ def _build_synthesis_note(
         "updated": today.isoformat(),
         "last_accessed": today.isoformat(),
         "access_count": 0,
+        **note_fields.made_from(map(note_fields.read, (note_a_fm, note_b_fm))).as_dict(),
     }
     return _render_frontmatter(fm) + "\n" + body.strip() + "\n"
 

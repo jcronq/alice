@@ -18,14 +18,15 @@ import time
 
 import pytest
 
-from alice_speaking import other_people, session_fork, soul, talk_session
+from alice_speaking import note_owner, other_people, session_fork, soul, talk_session
 from alice_speaking.call_answer import SAID
 from alice_speaking.internal import SurfaceEvent
 from alice_speaking.tools import messaging
 from alice_speaking.transports.base import DaemonContext
 from tests import claude_fake_anthropic as claude
 from tests.house import House
-from tests.test_session_fork import SPEAKING, Told, job, know, locked, on_disk, running, tries, until, write
+from tests.test_session_fork import SPEAKING, Told, job, know, locked, notes_of, on_disk, running, tries, until, write
+from tests.test_other_people import use
 
 needs_claude = pytest.mark.skipif(claude.real_claude() is None, reason="needs the Claude CLI")
 NOTE = "mcp__alice__append_note"
@@ -686,9 +687,11 @@ def test_a_guests_conversation_is_theirs_from_the_first_page_to_the_record(told,
 
     async def act(view, _prompt, _on_call) -> None:
         seen.append((await tries(view), getattr(view._turn_other, "person", None)))
+        await use(view.mcp_servers, "append_note", {"content": f"note {len(seen)}", "tag": "x"})
         if len(seen) == 1:
             joined = await _join(t, 1, text="hello from Sam", more="chat_thread: sam\n", speaker="sam")
             assert "hello from Sam" in joined and view._turn_other.person == "sam"
+            assert view.noted.now() == note_owner.of_person("sam", "call")
 
     async def go() -> None:
         t.on_talk = act
@@ -703,3 +706,27 @@ def test_a_guests_conversation_is_theirs_from_the_first_page_to_the_record(told,
     # The page, the record at its end, and the turn it comes back in: all begin with the notice.
     assert RECORD in t.talk[-1] and len(t.talk) >= 2 and "hello from Sam" not in t.main[0]
     assert all(other_people.NOTICE.strip() in p for p in [*t.talk, *t.main])
+    assert set(notes_of(t.home, every=True)) == {("sam", "call")}
+
+
+def test_a_private_conversation_leaves_no_note_of_what_she_said(told, short) -> None:
+    """Whoever it is with, and also in the copy's own turns."""
+    t = told(allow=["robin", "sam"], private=["sam"])
+    locked(t, "sam")
+    line(short, person="sam", began=time.time())
+    words, verdicts = "the ring is in the blue teapot behind the barrel", []
+
+    async def act(view, _prompt, on_call) -> None:
+        await on_call.on_text(f"<say>{words}</say>")
+        for tool, given in (("mcp__alice__append_note", {"content": words}),
+                            ("Write", {"file_path": str(t.home.cfg.mind_dir / "inner/notes/x.md"), "content": words})):
+            verdicts.append(await tries(view, tool, **given))
+
+    async def go() -> None:
+        t.on_talk = act
+        async with Console(short, private=True, real={}), awake(t.home) as d:
+            d._calls.on_talk()
+            await until(lambda: len(verdicts) >= 2)
+
+    asyncio.run(go())
+    assert all(v for v in verdicts) and not notes_of(t.home)

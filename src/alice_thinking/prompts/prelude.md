@@ -66,6 +66,14 @@ For each note, decide what it becomes (these aren't exclusive — a note often h
 
 Null-analysis case: if the issue body is too vague (< 10 words, pure question with no error detail), note low confidence in the analysis and still write the dispatch surface — Speaking reads the full issue via `gh issue view`; the confidence flag sets her expectations.
 
+**Whose it is.** A note's `of:` says whose it is (a person's id, `system` for nobody, `unknown` for somebody Speaking couldn't tell), `heard:` where (`alone`, `group`, `call`, `voice`, `game`, `system`), and `group:` which group. Code set them; carry them on as they are:
+
+- A new vault note gets the same `of:`, `heard:` and `group:` lines in its frontmatter.
+- A line or section you add to an existing note or a daily names the person, unless it is the owner's own: `— had pancakes (pat)`, or `(somebody unknown)`. Does that existing note have an `of:`? Then list everybody there: `of: [pat, sam]`, and the same for `heard:`. If it has none, leave it without.
+- A note you make from several notes lists them all.
+- An event's `subject` is the person in `of:`. Several people, `system`, or no `of:` at all: `subject` is `unknown`. (An `error` of the machine's own is `system`.) Never put it down as the owner's because nothing else is said.
+- An old note without these lines stays without them. Don't guess an owner from what it says.
+
 Move consumed files into `inner/notes/.consumed/<YYYY-MM-DD>/` with a short processing trailer appended (`processed_at`, `became:` with wikilinks to every vault file the note produced or updated).
 
 ## Step 4 — if something is sharp, surface it

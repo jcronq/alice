@@ -47,9 +47,10 @@ from claude_agent_sdk import HookMatcher
 
 from core import send_log
 from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent
+from core.note_fields import NOBODY_KNOWS, NoteFields
 from prompts import load as load_prompt
 
-from . import context_rewind, other_people, soul, text_talk
+from . import context_rewind, note_owner, other_people, soul, text_talk
 from .call_answer import SAID
 from .call_private import JOB
 from .internal import activity as activity_module
@@ -199,11 +200,13 @@ class Fork:
         else:
             job = doc.pop("job")
             channel, audience, other = job.pop("channel"), job.pop("audience"), job.pop("other", None)
+            noted = {k: tuple(v) for k, v in job.pop("noted", {}).items()}
             event = BackgroundTaskCompleteEvent(
                 **job,
                 channel=ChannelRef(**channel) if channel else None,
                 audience=soul.Audience(**audience) if audience else None,
                 other=other_people.OtherPerson(**{**other, "files": frozenset(other["files"])}) if other else None,
+                noted=NoteFields(**noted) if noted else NOBODY_KNOWS,
             )
         doc["sent"] = [tuple(x) for x in doc.get("sent", ())]
         return cls(event=event, **doc)
@@ -461,6 +464,12 @@ class Forks:
         return other_people.for_chat(DaemonContext(self._d), status_dir=self._d._calls._chat_dir(),
                                      thread=None if person == self._d._calls.owner_id else person)
 
+    def noted(self, fork: Fork) -> NoteFields:
+        """Whose the notes are that come of it (:mod:`.note_owner`)."""
+        if fork.event is not None:
+            return getattr(fork.event, "noted", note_owner.BY_SYSTEM)
+        return note_owner.of_person(getattr(fork, "person", ""), "call")
+
     def _take(self, fork: Fork) -> str:
         self._records.remove(fork)
         self._taken.append(fork)
@@ -518,12 +527,14 @@ class Forks:
         if any(f.unsent for f in self._records):
             end = "Do they still need to hear what was held back? Then send it to them now, by name. Else answer only: noted."
         other = functools.reduce(other_people.joined, map(self.other, self._records), None)
+        turn_id = uuid.uuid4().hex[:12]
+        note_owner.expect(ctx, turn_id, functools.reduce(note_owner.together, map(self.noted, self._records)))
         text = "\n\n".join(self._take(f) for f in list(self._records))
         kind, ctx._current_turn_kind = ctx._current_turn_kind, "fork_record"
         try:
             await ctx._run_turn(
                 f"{text}\n\n{end}",
-                turn_id=uuid.uuid4().hex[:12],
+                turn_id=turn_id,
                 outbound_recipient=None,
                 # A session that begins with it has to be kept.
                 silent=ctx.session_id is not None,
@@ -726,6 +737,7 @@ def beside(
     view.__dict__.update(idle_turn_state())
     view._fork = fork
     view._calls = daemon._calls.beside()
+    view.noted = daemon.noted.beside()
     view.privacy = daemon.privacy.beside(view)
     view.outbox = daemon.outbox.with_check(view.privacy.check)
     # New messages are the main session's, and so is what can be rewound.
@@ -736,7 +748,7 @@ def beside(
     view.mcp_servers, view.custom_tool_names, view.mcp_tool_defs = view._build_tools()
     forks = daemon.forks
     hooks = view._hooks()
-    hooks["PostToolUse"].append(HookMatcher(matcher=None, hooks=[daemon._make_bg_steer_hook(fork.handle)]))
+    hooks["PostToolUse"].append(HookMatcher(matcher=None, hooks=[view._make_bg_steer_hook(fork.handle, None)]))
 
     def open_steer(turn_id: str) -> Any:
         inbox = daemon._bg_pi_steers[fork.handle] = view._open_pi_steer(turn_id)

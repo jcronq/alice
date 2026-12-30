@@ -58,6 +58,7 @@ if TYPE_CHECKING:
 from core.config.auth import ensure_auth_env
 from core.config.model_aliases import CLAUDE_BACKENDS, resolve_model
 from core.kernel import KernelSpec, make_kernel
+from core.note_fields import NoteFields
 from claude_agent_sdk import HookMatcher
 from . import _dispatch as _dispatch_module
 from . import auto_fix as auto_fix_module
@@ -156,6 +157,7 @@ from .transports.modern_mud import (
 )
 from .transports.viewer_chat import ViewerChatEvent
 from . import context_rewind
+from . import note_owner as note_owner_module
 from . import other_people as other_people_module
 from . import soul as soul_module
 from .transports.ws import resolve_token as resolve_ws_token
@@ -455,6 +457,8 @@ class SpeakingDaemon:
         #: Whose turn it is, when they may not see the owner's things.
         self._turn_other: Optional[other_people_module.OtherPerson] = None
         self._others_locked = other_people_module.locked(cfg.speaking)
+        #: Whose the running turn's notes are.
+        self.noted = note_owner_module.NoteOwners()
         self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = self._build_tools()
 
         # Compaction policy + state. Phase 6b of plan 01 replaced
@@ -1035,6 +1039,7 @@ class SpeakingDaemon:
                 if self._current_turn_kind == ModernMudTransport.name
                 else None
             ),
+            note_fields=lambda: self.noted.now(),
             current_acl=lambda: self._current_group_acl,
             reply_to=lambda: self._current_reply_channel,
             may_see_notes=self._may_see_notes,
@@ -1235,6 +1240,9 @@ class SpeakingDaemon:
             brief, preface = forks.brief(voice=bool(voice_mode)), self._turn_preface
             self._turn_preface = ""
             prompt = f"{brief}\n\n{preface}{prompt}" if brief else preface + prompt
+        owners = getattr(self, "noted", None)
+        if owners is not None:
+            owners.begin(turn_id)
         # A live (non-silent) kernel run is what a Send-now chat correction
         # may be injected into — any turn kind, incl. a background-task
         # completion with no channel; never compaction / idle flush.
@@ -1282,6 +1290,8 @@ class SpeakingDaemon:
             self._turn_inbound = []
             if calls is not None:
                 calls.end_turn()
+            if owners is not None:
+                owners.end()
             if activity is not None:
                 activity.end_turn(turn_id)
             if not silent:
@@ -2273,6 +2283,7 @@ class SpeakingDaemon:
         self, key: str, entries: list[tuple[str, Any, str]], transport: str
     ) -> None:
         """Shared post-delivery bookkeeping for both drains."""
+        note_owner_module.joined(self, (event for _text, event, _eid in entries))
         store = getattr(self, "_mid_turn_store", None)
         for text, event, eid in entries:
             if isinstance(event, chat_inject_module.ChatInject):
@@ -2763,6 +2774,7 @@ class SpeakingDaemon:
             description, may_look_up, may_search = self._calls.private_job, False, False
             audience = soul_module.PUBLIC if audience is not None else None
         asked_by = getattr(getattr(self, "_calls", None), "asker", None)
+        noted = note_owner_module.now(self)
         principal = self._current_principal_display_name or "?"
         other = getattr(self, "_turn_other", None)
         try:
@@ -2831,6 +2843,7 @@ class SpeakingDaemon:
                             asked_by=asked_by,
                             audience=audience,
                             other=other,
+                            noted=noted,
                         )
                     )
 
@@ -2884,6 +2897,7 @@ class SpeakingDaemon:
         model can't act on; better to let them queue as the next turn
         from the user's POV. (Alice's design call.)
         """
+        note_owner_module.stamp_written(self, input_data)
         # Cron sidecar mirror — fire regardless of channel / reply
         # state. Even a wakeup fired from an idle self-tick should
         # update active-crons.json.
@@ -3021,6 +3035,7 @@ class SpeakingDaemon:
             description, may_look_up, may_search = self._calls.private_job, False, False
             audience = soul_module.PUBLIC if audience is not None else None
         asked_by = getattr(getattr(self, "_calls", None), "asker", None)
+        noted = note_owner_module.now(self)
         principal = self._current_principal_display_name or "?"
         other = getattr(self, "_turn_other", None)
         started = time.monotonic()
@@ -3054,6 +3069,7 @@ class SpeakingDaemon:
                 getattr(self.cfg, "mind_dir", None),
                 bg_id=handle,
                 description=description,
+                noted=NoteFields() if private else noted,
             )
         except Exception:  # noqa: BLE001 — never block dispatch on this
             log.exception("worker dispatch marker write failed for %s", handle)
@@ -3233,7 +3249,7 @@ class SpeakingDaemon:
                             "PostToolUse": [
                                 HookMatcher(
                                     matcher=None,
-                                    hooks=[self._make_bg_steer_hook(handle)],
+                                    hooks=[self._make_bg_steer_hook(handle, noted)],
                                 )
                             ]
                         }
@@ -3384,6 +3400,7 @@ class SpeakingDaemon:
                             asked_by=asked_by,
                             audience=audience,
                             other=other,
+                            noted=noted,
                         )
                     )
                 except asyncio.QueueFull:
@@ -3410,16 +3427,18 @@ class SpeakingDaemon:
     # ------------------------------------------------------------------
     # Background-worker steering (mcp__alice__steer_worker / list_workers)
 
-    def _make_bg_steer_hook(self, handle: str):
+    def _make_bg_steer_hook(self, handle: str, noted: Any = note_owner_module.NOBODY_KNOWS):
         """PostToolUse hook for one sub-kernel: drain ``handle``'s inbox
         and inject it as ``additionalContext`` for the next LLM round.
-        Mirrors :meth:`_posttooluse_hook`'s Jason-follow-up drain."""
+        Mirrors :meth:`_posttooluse_hook`'s Jason-follow-up drain.
+        A note the job writes as a file is stamped with ``noted``."""
 
         async def _hook(
             input_data: dict[str, Any],
             tool_use_id: Optional[str],
             context: Any,
         ) -> dict[str, Any]:
+            note_owner_module.stamp_written(self, input_data, noted)
             store = self._bg_inbox
             store.heartbeat(handle)
             pending = store.drain(handle)

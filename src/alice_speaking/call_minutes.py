@@ -35,7 +35,7 @@ import httpx
 
 from core.kernel import NullHandler
 
-from . import other_people, soul
+from . import note_owner, other_people, soul
 from .call_answer import SAID
 from .call_director import _rows
 from .domain.principals import PrincipalRecord
@@ -268,6 +268,7 @@ class CallMinutes:
         before = ctx._current_turn_kind, ctx._current_turn_replied
         ctx._current_turn_kind = KIND
         turn_id, text, error = uuid.uuid4().hex[:12], "", ""
+        note_owner.expect(ctx, turn_id, note_owner.of_person(who.id, "call"))
         try:
             text = await ctx._run_turn(
                 prompt, turn_id=turn_id, outbound_recipient=None, on_call=w,
