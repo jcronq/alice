@@ -64,6 +64,8 @@ OLD_S, OLD_TURNS = 90.0, 2   # what has waited for a book is no longer said afte
 AT_S = 2.0                   # how long the chat may take to show a message
 OPENED = ("What they said first they said before they had heard why you call. You say that first and your answer "
           "right after it, in one breath: no greeting, nothing said twice, and only a few words if it is answered already.")
+GREETED = ("You have said hello already. Don't greet {name} a second time: if they only say hello, too, ask what's up "
+           "in two or three other words.")
 
 
 @dataclass(eq=False)
@@ -256,14 +258,15 @@ class Duo(Pair):
         self._wrote: set[int] = set()          # turns with something in the chat
         self._in_chat: set[str] = set()        # her answers that are there, or on their way
 
-    def start(self, first: str) -> None:
-        """``first``: what she says when the call begins. Empty: they speak first (``opened``)."""
-        if first:
-            self.lines.append(hello := self._line("quick", first))
-            hello.told = hello.news(real=True)     # nothing she has to hear of
+    def start(self) -> None:
         for _ in range(2):                     # one that is thrown away may still be under way
             self._call._spawn(quick.warm())
         self._call._spawn(self._say_later())
+
+    def greeted(self, hello: str) -> None:
+        """They have heard her greeting. Both of her know, and it is no answer to anything."""
+        self.lines.append(self._line("quick", hello, private=False, hidden=False))
+        self.take_hint(GREETED.format(name=self._call.who.name), 0)
 
     def opened(self, a: Answer, hello: str, asked: bool) -> None:
         """She has called and says why now, after their ``hello``. ``asked``: they have
@@ -272,8 +275,7 @@ class Duo(Pair):
         line.told = line.news(real=True)
         self._in_chat.add(a.id)                # as when they call: what she begins with isn't
         self.lines[:0] = [*([self._line("them", hello, posted=True)] if hello else []), line]
-        if asked:
-            self._hint, self._hint_at = OPENED, time.monotonic()
+        self.take_hint(OPENED if asked else GREETED.format(name=self._call.who.name), 0)
 
     def _line(self, *a: Any, **kw: Any) -> Line:
         return Line(*a, **{"private": self._call.private, "hidden": self._call.private, **kw})

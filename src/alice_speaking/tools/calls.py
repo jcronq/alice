@@ -52,7 +52,7 @@ def build(*, place_call: PlaceCall, hang_up: HangUp, learn_voice: LearnVoice) ->
             "do it when one of the people you may call has asked for the call, or in "
             "an emergency. Never because you think it would be nice or quicker. It "
             "rings once, for up to a minute, and you are told if nobody answers. "
-            "Once they pick up they hear `opening`; what they say then reaches you "
+            "They pick up and say hello, then they hear `opening`; what they say after that reaches you "
             "as messages in their console chat, so finish this turn right after "
             "calling.\n"
             "To read them a page of the console, a published page or a review page for example, name it in "
@@ -66,7 +66,7 @@ def build(*, place_call: PlaceCall, hang_up: HangUp, learn_voice: LearnVoice) ->
                 "opening": {
                     "type": "string",
                     "description": (
-                        "The first thing they hear: who you are and why you call, in one or "
+                        "What you say to their hello: a short hi, who you are and why you call, in one or "
                         "two plain spoken sentences. Nothing private: others may hear it."
                     ),
                 },

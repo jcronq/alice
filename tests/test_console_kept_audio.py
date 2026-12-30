@@ -27,7 +27,7 @@ from tests.test_alice_console_calls import (  # noqa: E402,F401
 from tests.test_console_conversation import Desk  # noqa: E402
 from tests.test_conversation_waiting import SECRET  # noqa: E402
 from backend import clips, clusters, kept_audio as kept, main  # noqa: E402
-from backend.calls import audio, keep, learn  # noqa: E402
+from backend.calls import audio, keep, learn, phrases  # noqa: E402
 from backend.conversation import waiting  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -716,7 +716,7 @@ def test_with_a_notice_first(nas, house, monkeypatch, calls):  # noqa: F811
     real = session.Call.say
     monkeypatch.setattr(session.Call, "say", lambda self, t, *a: (spoken.append(t), real(self, t, *a))[1])
     monkeypatch.setattr(keep, "HEARD_S", 0.5)
-    monkeypatch.setattr(session, "greeting", lambda _n: "x" * 200)    # long: they talk over this, not over the notice
+    monkeypatch.setattr(phrases, "hellos", lambda _hour: ("x" * 200, "y" * 200))    # long: they talk over this, not over the notice
     during = tone(1.8, ROBINS)
 
     async def go():

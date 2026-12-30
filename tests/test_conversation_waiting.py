@@ -11,7 +11,7 @@ pytest.importorskip("numpy")
 
 from tests import simulated_time  # noqa: E402
 from tests.test_alice_console_calls import KATES, ROBINS, enrolled, house, run, session, tone, until, voice  # noqa: E402,F401
-from tests.test_console_conversation import Desk  # noqa: E402
+from tests.test_console_conversation import Desk, greeted  # noqa: E402
 from backend import speaker  # noqa: E402
 from backend.calls import called  # noqa: E402
 from backend.conversation import waiting  # noqa: E402
@@ -48,6 +48,9 @@ def test_waiting_for_her_name(house, enrolled, monkeypatch, tmp_path, caplog):
             c = await d.client()
             talk = d.talk()
             chat = d.h.log(None)
+            await greeted(d, c)
+            spoken.clear()
+            del c.states[:-1]
 
             async def they_say(text, secs=3.0, hz=ROBINS):
                 monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", text)

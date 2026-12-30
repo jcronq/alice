@@ -12,7 +12,7 @@ privacy holds here. Why it is built this way: [the design](../designs/conversati
 
 It counts from the next conversation. `GET /api/voice/conversation` says `{"on": true}` when both hold.
 
-What differs from a call: nobody rings and nobody is greeted; no minutes afterwards, because all of it stands in the
+What differs from a call: nobody rings; no minutes afterwards, because all of it stands in the
 chat; no time limit, and quiet doesn't end it; one conversation per person, the newest wins, and a Signal call from them
 ends it. To try it without a page: `apps/alice-console/scripts/conversation_client.py`.
 
@@ -21,6 +21,20 @@ ends it. To try it without a page: `apps/alice-console/scripts/conversation_clie
 | `backend/calls/` | the conversation |
 | `backend/conversation/door.py`, `sound.py`, `talk.py` | the socket, the sound, what differs |
 | `tests/test_console_conversation.py` | a real socket, the real engine, stand-ins for the models |
+
+## Who says hello
+
+Whoever answers, as on the phone, and wherever the conversation is. The engine sees to it (`Call._first_words`); a client does nothing.
+
+- **You have begun it** (a button, a call to her): she says hello, about 0.2 seconds after the line stands. One of "Hey, what's up?",
+  "Hi, I'm here.", "Hey there.", "Hi, go ahead."; in the morning also "Good morning." and "Morning, what's up?", in the afternoon "Good
+  afternoon.", in the evening "Good evening." and "Evening, what's up?" (`phrases.py`). Never the one you got last time, and never a name:
+  others may be in the room. The sound is made beforehand. If you are quicker, she leaves it out; if you speak over it, she stops.
+- **She has begun it** (she rings you): she waits for your hello and then says why. If you say nothing for 2.5 seconds, she asks
+  "Are you there?" or "Can you hear me?".
+- Her greeting isn't in the chat, answers nothing and begins no turn of hers. She knows that she said it, and doesn't greet you again.
+- Not after a dropped line: `resume` goes on as if nothing had been. A client that has to begin anew by itself says `"again":true`.
+- A wake word is a request, not a hello: whoever builds that doesn't call `_first_words`.
 
 ## Leaving it on: waiting for her name
 
@@ -48,7 +62,7 @@ Text frames are JSON, binary frames are sound. Unknown `type`s are ignored, by b
 
 | Frame | When |
 |---|---|
-| `{"type":"hello","v":1}` | first. Again after a dropped line: `{"type":"hello","v":1,"resume":"<id>"}` |
+| `{"type":"hello","v":1}` | first. Again after a dropped line: `{"type":"hello","v":1,"resume":"<id>"}`. `"again":true`: the client begins anew by itself, nobody has pressed anything, so nobody is greeted |
 | binary | the microphone: PCM, 16-bit little endian, mono, **16000 Hz**, 20 to 100 ms a frame. **All the time**: silence too, and while she speaks. The server's clock for "he has finished" runs on it |
 | `{"type":"mute","on":true}` / `false` | the microphone is off. Send no sound meanwhile. What was being said is still answered |
 | `{"type":"stop"}` | he tapped "stop": she is quiet at once, and the rest of that answer isn't said |
@@ -91,7 +105,7 @@ gone (signed out everywhere, person removed, other role) it ends, a socket with 
    again; never speed up, never skip.
 5. **Dropped line:** connect again by itself after 0.3, 1, 2, 4 s, with `resume`. For 20 s she goes on
    where she was; sound from the gap is lost, don't send it later. An `id` that is too old gets
-   `over`/`unavailable`: begin anew if the device still shows that it listens, and never silently with an open microphone.
+   `over`/`unavailable`: begin anew, with `"again":true`, if the device still shows that it listens, and never silently with an open microphone.
    A `resume` replaces the old connection at once, also when the server still takes that for alive.
 6. **"Listening" is shown only while sound really goes out** and the last `state` allows it.
 

@@ -418,6 +418,8 @@ def spoken_over_note(name: str, spoken_over: object, on_call: bool) -> str:
         if str(x).strip()
     ]
     heard, out = spoken_over.get("heard"), []
+    if on_call and isinstance(hello := spoken_over.get("greeted"), str) and hello.strip():
+        out.append(f'(You said hello first, when they began: "{hello.strip()[:100]}" It answered nothing. Don\'t greet them again.)')
     if isinstance(heard, str):
         out.append(f'(They spoke while you were answering. All that was heard of your answer: "{heard[-600:]}")'
                    if heard.strip() else "(They spoke before anything of your answer was heard.)")

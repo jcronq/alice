@@ -220,6 +220,7 @@ class House:
         self.folder, self.posts, self.reply, self.ready = folder, [], "All good here.", True
         self.about: list[dict] = []        # what she is told about an answer that was cut off
         self.voices: list[dict] = []       # with each post: whose voice
+        self.greeted: list[str] = []       # …and the hello she is told of
 
     async def __aenter__(self) -> "House":
         self.signal = await Signal(self.folder).open()
@@ -261,6 +262,7 @@ class House:
         self.posts.append((text, thread))
         about = dict(about)
         self.voices.append(about.pop("who", {}))
+        self.greeted.append(about.pop("greeted", ""))
         self.about.append(about)
         self.at = self.write(thread, **{"from": thread or "jason"}, text=text, client_id=client_id)["at"]
         if self.reply:
@@ -408,9 +410,7 @@ def test_she_answers_the_phone(house, monkeypatch, caplog, run):
 
     async def go():
         async with house as h:
-            hello = phrases.greeting("Sam")
-            assert "Sam" in hello
-            await until(lambda: h.bridge._phrases.sound(hello) is not None)
+            await until(lambda: all(h.bridge._phrases.sound(x) is not None for x in phrases.hellos(9) + phrases.hellos(20)))
             monkeypatch.setattr(voice.FakeTTS, "synth", lambda *_a: time.sleep(30))
             line = await h.signal.ring(7, number=SAM)
             await until(lambda: line.heard)
@@ -423,8 +423,7 @@ def test_she_answers_the_phone(house, monkeypatch, caplog, run):
 
 
 def test_they_can_talk_over_the_greeting(house, monkeypatch):
-    monkeypatch.setattr(phrases, "greeting", lambda _n: "x" * 200)
-    monkeypatch.setattr(session, "greeting", lambda _n: "x" * 200)           # 1.5 s of beep
+    monkeypatch.setattr(phrases, "hellos", lambda _hour: ("x" * 200, "y" * 200))           # 1.5 s of beep
 
     async def go():
         async with house as h:
@@ -1288,8 +1287,9 @@ def test_without_relay_servers_she_ends_the_call_and_rings_back(house, quick, sp
             h.signal.relays = True
             await until(lambda: h.signal.did("startCall") == [{"recipient": [ROBIN]}])
             assert len(h.signal.did("listDevices")) == 2      # she made sure of the connection first
+            await until(lambda: len(spoken) == 2)             # nobody says hello
             await h.answered(h.signal.lines[900])
-            assert spoken[0][2] == phrases.ring_back("Robin")
+            assert spoken[0][2] in phrases.THERE and spoken[1][2] == phrases.ring_back("Robin")
             h.signal.lines[900].say(tone(1.6))                # an ordinary call from here on
             await until(lambda: h.posts)
             h.signal.end(900, "remote_hangup")
@@ -2047,9 +2047,27 @@ def test_if_nobody_speaks_she_begins(house, no_fillers, spoken, noise):
             if noise:
                 line.say(tone(12, hz=3200))
             await until(lambda: spoken)
-            assert 1.9 < spoken[0][0] - t < (4.2 if noise else 2.7)
+            assert 1.9 < spoken[0][0] - t < (4.2 if noise else 2.7) and spoken[0][2] in phrases.THERE
+            await until(lambda: len(spoken) == 2)
+            assert 2.4 < spoken[1][0] - spoken[0][0] < (5.0 if noise else 3.6)
             await asyncio.sleep(1)
-            assert h.posts == [] and answers(spoken) == [OPENING]
+            assert h.posts == [] and answers(spoken) == [OPENING] and len(spoken) == 2
+
+    run(go())
+
+
+def test_she_asks_whether_they_are_there_and_they_are(house, hears, no_fillers, spoken):
+    async def go():
+        async with house as h:
+            line = await she_calls(h)
+            await until(lambda: spoken and not line.loud)
+            assert spoken[0][2] in phrases.THERE
+            hears("yes I'm here")
+            line.say(words("yes I'm here"))
+            await until(lambda: len(spoken) == 2)
+            await asyncio.sleep(1.5)
+            assert spoken[1][2] == OPENING and len(spoken) == 2
+            assert h.posts == [("yes I'm here", None)] and h.about == [{"quick": {"hold": True}}]
 
     run(go())
 
@@ -2073,7 +2091,7 @@ def test_a_late_hello_only_holds_her_up(house, hears, no_fillers, spoken):
     async def go():
         async with house as h:
             line = await she_calls(h)
-            await until(lambda: spoken)
+            await until(lambda: answers(spoken))
             hears("hello")
             line.say(tone(0.5))
             await until(lambda: h.bridge.call._answers[0].settled)
@@ -2089,6 +2107,8 @@ def test_talking_over_the_opening_she_knows_how_much_was_heard(house, hears, no_
     async def go():
         async with house as h:
             line = await she_calls(h)
+            await until(lambda: answers(spoken))
+            line.heard.clear()
             await until(lambda: sum(x > 300 for x in line.heard) > 30)     # 0.3 s: a few words of it
             hears("not now I am driving")
             line.say(words("not now I am driving"))
@@ -2101,7 +2121,8 @@ def test_talking_over_the_opening_she_knows_how_much_was_heard(house, hears, no_
 @pytest.mark.parametrize("text,yes", [
     ("Hello?", True), ("Hey, Alice!", True), ("Robin.", True), ("Yes, hello, this is Robin Miller.", True),
     ("Hi, it's Sam.", True), ("Yellow", True), ("Hey Alice, what's up?", True), ("Good morning.", True),
-    ("Katie speaking", True), ("Hello? Are you there?", True),
+    ("Katie speaking", True), ("Hello? Are you there?", True), ("Yes, I am here.", True), ("Yes, I can hear you.", True),
+    ("I'm here with Sam.", False), ("I can call you later.", False),
     ("Hey Alice, what's up with the garage?", False), ("Not now.", False), ("No.", False), ("Stop!", False),
     ("Hi Alice, how are you?", False), ("Call me later", False), ("This is terrible.", False), ("", False),
     ("Hello, you have reached the mailbox of Robin Miller.", False)])
