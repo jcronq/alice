@@ -220,7 +220,7 @@ class TextAnswer(Direction):
         elif "say" in msg:                     # a new one: what she found out is still worth showing
             self.talk.send(n=0, **msg)
 
-    def _speak(self, text: str) -> None:
+    def _speak(self, text: str, *, now: bool = False) -> None:
         # Nobody has asked for anything when it opens, and an aside is only for her to know.
         if self.kind not in ("open", "aside") and not self.talk.over:
             self.talk.heard("big", text)
