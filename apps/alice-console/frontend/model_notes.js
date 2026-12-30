@@ -104,6 +104,7 @@
       if (JSON.stringify(next) === JSON.stringify(data)) return;   // same notes: keep what's open
       data = next;
       render();
+      window.consoleRead?.mount($("#mnRead"), data.models.length ? "models" : "");
     } catch (e) {
       $("#mnErr").hidden = false;
       $("#mnErr").textContent = `Couldn't load the notes: ${e.message}`;

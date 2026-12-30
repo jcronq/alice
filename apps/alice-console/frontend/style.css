@@ -1695,7 +1695,15 @@ a.menu-item { text-decoration: none; }
 .review-file { margin: 0 0 1.2rem; }
 .review-file blockquote { margin: 0.2rem 0 0.4rem; padding-left: 0.7rem; border-left: 3px solid var(--border); color: var(--text-muted); white-space: pre-line; }
 .review-file audio { display: block; width: 100%; height: 44px; }
-.review-read { display: grid; gap: 0.5rem; justify-items: start; }
+/* Read aloud (read_aloud.js), on every page with text. */
+.read-bar { margin: 0 0 1.2rem; max-width: 34rem; }
+.read-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.read-bar [hidden] { display: none; }
+.read-small { min-height: 44px; min-width: 44px; padding: 0 0.7rem; font: inherit; color: var(--text); background: transparent;
+  border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; font-variant-numeric: tabular-nums; }
+.read-time { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.read-line { display: block; width: 100%; height: 44px; margin: 0; accent-color: var(--accent); }
+.review-file .read-bar, #review-read .read-bar { margin-top: 0.8rem; }
 .review-file img, .review-file video { display: block; max-width: 100%; height: auto; border-radius: var(--radius); }
 .review-file img { cursor: zoom-in; }
 .review-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.5rem 1.1rem;

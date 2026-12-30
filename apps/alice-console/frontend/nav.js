@@ -233,11 +233,13 @@
     markActivePage();
     const body = $("#pageBody");
     body.innerHTML = `<p class="dim">Loading ${esc(title)}…</p>`;
+    if (!$(`#pageRead [data-page="page/${slug}"]`)) window.consoleRead?.mount($("#pageRead"), "");
     try {
       const d = await getJSON(`/api/nav/page/${encodeURIComponent(slug)}`);
       if (currentPage !== slug) return;
       pageMarkdown = d.markdown;
       renderPage(body, d.markdown);
+      window.consoleRead?.mount($("#pageRead"), `page/${slug}`);
     } catch (e) {
       if (currentPage === slug) body.innerHTML = `<p class="err">Couldn't load ${esc(title)}: ${esc(e.message)}</p>`;
     }
@@ -257,6 +259,7 @@
     for (let el = body; el; el = el.parentElement) if (el.scrollTop) scrollers.push([el, el.scrollTop]);
     if (document.scrollingElement?.scrollTop) scrollers.push([document.scrollingElement, document.scrollingElement.scrollTop]);
     renderPage(body, d.markdown);
+    window.consoleRead?.mount($("#pageRead"), `page/${slug}`);
     for (const [el, top] of scrollers) el.scrollTop = top;
   }
   let renderedPages = false;
@@ -679,6 +682,7 @@
       $("#aboutUpdated").textContent = String(d.updated).slice(0, 10);
       // Wikilinks → plain text for display.
       $("#aboutBody").innerHTML = md(d.markdown.replace(/\[\[([^\]|]+)\|?([^\]]*)\]\]/g, (_, a, b) => b || a.split("/").pop()));
+      window.consoleRead?.mount($("#aboutRead"), "about");
     } catch (e) { $("#aboutBody").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
   }
 

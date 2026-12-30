@@ -509,8 +509,9 @@ def render_preview(tts: "TTS", vid: str) -> Path:
 
 
 class KokoroTTS:
-    def __init__(self, voice: str | None = None) -> None:
+    def __init__(self, voice: str | None = None, threads: int = 0) -> None:
         self._voice = voice  # None = follow the live setting (current_voice())
+        self._threads = threads
         self._k = None
         self._own: _say_as.Session | None = None
         self._lock = threading.Lock()
@@ -530,7 +531,7 @@ class KokoroTTS:
 
                 path = str(d / "kokoro-v1.0.onnx")
                 model = _say_as.with_lengths(Path(path).read_bytes())
-                session = rt.InferenceSession(model or path, _cpu(), providers=["CPUExecutionProvider"])
+                session = rt.InferenceSession(model or path, _cpu(self._threads), providers=["CPUExecutionProvider"])
                 if model:
                     session._model_path = path                # kokoro_onnx looks whether it exists
                     session._model_bytes = None               # else 325 MB are kept for nothing

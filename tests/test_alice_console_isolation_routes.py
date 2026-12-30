@@ -39,7 +39,7 @@ CONSOLE = {
         GET /login  POST /login  POST /logout  GET /setup  GET /healthz
         POST /login/passkey/options  POST /login/passkey/verify  POST /setup/passkey/options  POST /setup/passkey/verify
         GET /shared/alice-chat/alice-chat.js  MOUNT /shared/alice-chat
-        GET /app.js  GET /in_app.js  GET /nav.js  GET /review.js  GET /model_notes.js  GET /connection.js  GET /pi_models_form.js
+        GET /app.js  GET /in_app.js  GET /nav.js  GET /review.js  GET /read_aloud.js  GET /model_notes.js  GET /connection.js  GET /pi_models_form.js
         GET /voice_config.js  GET /inference_cache.js  GET /login.js  GET /passkey.js  GET /account.js  GET /setup.js  GET /secrets.js
         GET /push.js  GET /sw.js  GET /style.css  GET /inference_cache.css  GET /favicon.ico  GET /manifest.webmanifest
         GET /apple-touch-icon.png  GET /icons/icon-192.png  GET /icons/icon-512.png  GET /icons/icon-maskable-512.png
@@ -93,6 +93,7 @@ CONSOLE = {
         GET /api/nav/activity  GET /api/nav/pages  GET /api/nav/page/{slug}  GET /api/nav/asset/{path:path}
         GET /api/nav/about-me  GET /api/nav/model-notes  GET /api/nav/usage
         GET /api/review/{slug}  GET /api/review/{slug}/file/{file_id}  POST /api/review/{slug}/answer
+        GET /api/read  GET /api/read/sound/{key}  POST /api/read/place
         GET /swipe/{path:path}  GET /move/{path:path}
     """,
 }

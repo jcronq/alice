@@ -457,6 +457,7 @@
     <article class="nav-panel review-page" id="reviewPage">
       <p><a class="review-back" href="/#tasks">← Tasks</a></p>
       <div id="review-head"></div>
+      <div id="review-read"></div>
       <div class="review-box" id="review-ask"></div>
       <div id="review-link"></div>
       <div id="review-files"></div>
@@ -513,7 +514,7 @@
 
   <!-- PAGE — one Alice-published status-site page (markdown) -->
   <section class="tab-panel" data-panel="page">
-    <div class="nav-panel"><article class="md-page" id="pageBody"></article></div>
+    <div class="nav-panel"><div id="pageRead"></div><article class="md-page" id="pageBody"></article></div>
   </section>
 
   <!-- MODEL NOTES — every AI model we've tried (model_notes.js), read-only -->
@@ -522,6 +523,7 @@
       <header class="panel-head"><h2>Model notes</h2>
         <p class="muted">Every AI model we've tried, what it's good for and where it fails.</p></header>
       <p class="err" id="mnErr" hidden></p>
+      <div id="mnRead"></div>
       <input type="search" id="mnSearch" placeholder="Search models, jobs, notes" aria-label="Search models, jobs, notes" autocomplete="off">
       <section id="mnPicksWrap" hidden>
         <h3 class="group-head">Which one for which job</h3>
@@ -579,6 +581,7 @@
         <div><h2>What Alice knows about you</h2>
           <p class="muted"><span id="aboutPath">—</span> · updated <span id="aboutUpdated">—</span></p></div>
       </header>
+      <div id="aboutRead"></div>
       <article class="md-page" id="aboutBody"><p class="dim">Loading…</p></article>
     </div>
   </section>
@@ -647,6 +650,7 @@
 
 <script src="/shared/alice-chat/marked.min.js"></script>
 <script src="/connection.js"></script>
+<script src="/read_aloud.js"></script>
 <script src="/review.js"></script>
 <script src="/nav.js"></script>
 <script src="/model_notes.js"></script>

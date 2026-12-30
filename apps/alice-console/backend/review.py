@@ -94,4 +94,5 @@ def build_router(
         answered()
         return {"ok": True, "action": action, "slug": slug}
 
+    r.item = review  # type: ignore[attr-defined]  # read out (reading/pages.py)
     return r

@@ -384,8 +384,8 @@ Paths in the JSON file are relative to it. Use mp3 for sound: it plays on every
 phone.
 
 A longer text: add it as a file called page.txt (Markdown). It then stands on the
-page itself instead of behind a link. With a file called read-aloud.mp3 beside
-it, the page gets a button that reads it out.
+page itself instead of behind a link. The console reads every page out by itself;
+a file called read-aloud.mp3 beside it is played instead.
 
 Many files that each need a verdict of their own: add a file called each.txt
 with this JSON. The page then shows them one at a time, and his verdicts come

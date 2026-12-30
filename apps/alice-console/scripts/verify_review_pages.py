@@ -202,13 +202,13 @@ async def run(base: str, cfg, out: Path, item: str) -> None:
                   f"{tag}: the text stands on the page, not as a file to open")
             check(await text_page.evaluate("window.bad === undefined"), f"{tag}: nothing in the text runs")
             check(await text_page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{tag}: the text makes no sideways scroll")
-            read = text_page.locator('[data-testid="review-read"]')
+            read = text_page.locator('#review-read [data-testid="read-aloud"]')
             await read.click()
             await text_page.wait_for_timeout(1500)
-            check(await text_page.locator(".review-read audio").evaluate("a => a.currentTime") > 0.3 and "Pause" in await read.inner_text(), f"{tag}: Read aloud plays")
+            check(await text_page.locator("body > audio").evaluate("a => a.currentTime") > 0.3 and "Pause" in await read.inner_text(), f"{tag}: Read aloud plays")
             await read.click()
             await text_page.wait_for_timeout(300)   # the label follows the sound
-            check(await text_page.locator(".review-read audio").evaluate("a => a.paused") and "Go on" in await read.inner_text(), f"{tag}: and pauses, to go on later")
+            check(await text_page.locator("body > audio").evaluate("a => a.paused") and "Go on" in await read.inner_text(), f"{tag}: and pauses, to go on later")
             await whole_page(text_page, out / f"{tag}-text.png")
             await text_page.close()
 
